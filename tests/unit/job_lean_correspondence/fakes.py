@@ -5,7 +5,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from appsec_review.jobs.job_lean_correspondence.correspond import Budget, ComponentRound, update_component
+from appsec_review.jobs.job_lean_correspondence.correspond import Budget, ComponentRound, ComponentUpdate
+from appsec_review.jobs.job_lean_correspondence.shared import Names, Origin, SharedComparisons
 from appsec_review.lean.compare.record import Harness
 from appsec_review.lean.compare.run import Comparison, ControlResult
 from appsec_review.lean.determination.bundle import CorrespondencePart
@@ -25,7 +26,7 @@ def compared(symbol: str, **changes: Any) -> Comparison:
         (UNIT, symbol), seed=7, cases=100, values=100, covered=3, regions=4, lines_missed=[12],
         controls=[ControlResult("flipped sign", True, True), ControlResult("no wrap", False, False)],
         transcript=f"{symbol}\n", transcript_sha256=sha(f"{symbol}\n"), seconds=1.0,
-        arguments=("clang++", "-O1"), binaries={"address": sha("binary")})
+        arguments=("clang++", "-O1"), binaries={"address": sha("binary")}, externals={})
     return replace(good, **changes)
 
 
@@ -50,6 +51,9 @@ class Fake:
     keys: Mapping[str, Exception] = field(default_factory=dict)
     seconds: float = 10.0
     calls: list[tuple[str, ...]] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+    #: What was kept for each comparison, by digest.
+    transcripts: dict[str, str] = field(default_factory=dict)
 
     def key(self, row: ModelFunction) -> Key:
         if row.linkage_name in self.keys:
@@ -77,5 +81,17 @@ def saved(target: Target, done: ComponentRound) -> CorrespondencePart:
 
 def run(target: Target, fake: Fake, previous: CorrespondencePart | None = None, *, total: int = 1000,
         size: int = 6, start: Callable[[], Fake] | None = None) -> ComponentRound:
-    return update_component(state_of(target), HARNESS, start or (lambda: fake), Budget(total, total, size, fake.clock),
-                            previous)
+    budget = Budget(total, total, size, fake.clock)
+    update = update_of(target, fake, previous, start=start)
+    update.compare(budget)
+    return update.finish(budget)
+
+
+def update_of(target: Target, fake: Fake, previous: CorrespondencePart | None = None, *,
+              start: Callable[[], Fake] | None = None, shared: SharedComparisons | None = None,
+              names: Names = lambda _: (), harness: Harness = HARNESS) -> ComponentUpdate:
+    state = replace(state_of(target), native_environment_sha256=harness.sha256)
+    view = (shared or SharedComparisons()).for_contract(
+        Origin(target.contract.contract_id, target.name), state, harness, lambda: names)
+    return ComponentUpdate(state, harness, start or (lambda: fake), previous, view,
+                           lambda sha256, text: fake.transcripts.__setitem__(sha256, text))

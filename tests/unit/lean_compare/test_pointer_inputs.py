@@ -163,6 +163,21 @@ def test_every_named_callable_of_a_std_function_is_tried(library: Library) -> No
     assert named.stored("0.cpp", "0.cpp", None) == (known[4], known[5], known[6])
 
 
+def test_which_callables_there_are_does_not_depend_on_what_a_contract_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    release = """
+declare void @_ZdlPv(ptr noundef)
+define dso_local i32 @release(i32 noundef %n) {
+  call void @_ZdlPv(ptr noundef null)
+  ret i32 0
+}
+"""
+    monkeypatch.setattr(Pointees, "_handlers", lambda *_: iter([("apply", "twice", "0.cpp", "", None)]))
+    monkeypatch.setattr(Pointees, "usable", lambda *_: True)
+    plain, naming = (Library(project(release + PROGRAM), given=lambda _, names=names: names) for names in ((), ("release",)))
+    assert "_ZdlPv" in naming.contracts(("0.cpp", "apply")) - plain.contracts(("0.cpp", "apply"))
+    assert Pointees(naming).stored("0.cpp", "0.cpp", None) == Pointees(plain).stored("0.cpp", "0.cpp", None)
+
+
 def test_inputs_with_the_named_functions_need_no_wider_model() -> None:
     library = Library(project(PROGRAM), given=lambda key: ("twice", "quiet"))
     p = plan(library, "apply")
@@ -208,6 +223,12 @@ def test_the_compared_model_lists_what_the_inputs_name_and_the_published_one_sta
 def test_nothing_changes_for_inputs_that_name_no_function(library: Library) -> None:
     p = plan(library, "twice")
     assert p.library is library and p.module is library.entry(("0.cpp", "twice")) and p.result.given == ()
+
+
+@pytest.mark.parametrize("symbol, looked_up", [("twice", False), ("apply", True), ("keep", True), ("poke", True)])
+def test_a_plan_says_whether_it_looked_for_functions_behind_a_pointer(
+        library: Library, symbol: str, looked_up: bool) -> None:
+    assert plan(library, symbol).result.looked_up is looked_up
 
 
 def test_a_wrong_model_leads_to_another_function_of_the_same_type(library: Library) -> None:

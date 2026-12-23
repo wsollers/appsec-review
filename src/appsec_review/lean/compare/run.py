@@ -17,6 +17,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Container, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -223,6 +224,11 @@ class Comparison:
     chosen: Counter[str] = field(default_factory=Counter)
     #: How the calls of such functions fit what assumptions say about them, by assumption ID.
     described: dict[str, CallChecks] = field(default_factory=dict)
+    #: The functions outside the compared model with the types of the calls. None if nobody asked for them.
+    externals: Mapping[str, Sequence[str]] | None = None
+    #: Whether the inputs, or the lack of some, depend on which functions behind a pointer have a model.
+    #: The published model does not show that.
+    looked_up: bool = True
     controls: list[ControlResult] = field(default_factory=list)
     covered: int = 0
     regions: int = 0
@@ -328,9 +334,12 @@ class Comparer:
         self.leaving_out_throws = leaving_out_throws
         #: Problems that made the evidence weaker without preventing a comparison.
         self.notes: list[str] = []
-        self.pointees = Pointees(library)
 
     # -- preparation
+
+    @cached_property
+    def pointees(self) -> Pointees:
+        return Pointees(self.library)
 
     def heap(self, key: Key) -> str:
         """The allocation kind of input buffers: the one the code under test releases memory as."""
@@ -347,7 +356,8 @@ class Comparer:
 
         Real functions answer them if every one that it needs may run. Otherwise the model chooses all answers
         from what the assumptions allow, which says nothing about whether an assumption is right."""
-        rows = [self.descriptions[n] for n in applying(self.descriptions, library.externals(result.key))]
+        result.externals = library.externals(result.key)
+        rows = [self.descriptions[n] for n in applying(self.descriptions, result.externals)]
         state = self.state(library, result.key)
         result.described = {d.assumption_id: CallChecks(d.symbol, not_run=without_place(d, state)) for d in rows}
         try:
@@ -405,6 +415,7 @@ class Comparer:
             result.reason = f"no input generator: {e}"
             return result
         names = {x[2:] for c in cases for x in c.names}
+        result.looked_up = pointees.asked or bool(names)
         library, module, table = self.with_given(key, names)
         if library is not self.library:
             result.given = tuple(sorted(names - set(self.library.given(key))))
