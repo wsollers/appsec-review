@@ -7,7 +7,7 @@ from typing import Any, ClassVar
 
 from appsec_review.storage.atomic import canonical_json_sha256
 
-from ._fields import Document, Fields, plain, read_lines
+from ._fields import Document, Fields, optional_field, plain, read_lines
 from .claims import Claim
 from .component import ComponentContract
 from .identity import Agent, Dependency, DocumentRef, SnapshotRef, read_dependencies, read_ref, read_snapshot
@@ -62,20 +62,47 @@ class Property:
 
 
 @dataclass(frozen=True, slots=True)
+class StatementModule:
+    """A module that code printed for statements, such as the words for the objects of a library."""
+
+    name: str
+    source: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> StatementModule:
+        read = Fields(raw, where)
+        result = cls(read.lean_name("name"), read.text("source", 200_000))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class LeanStatement:
-    """The rendered ``def <constant> : Prop``. The theorem's type must be this constant."""
+    """The rendered ``def <constant> : Prop``. The theorem's type must be this constant.
+
+    ``modules`` are the ones it needs that belong neither to a model nor to the models' support library.
+    """
 
     module: str
     constant: str
     imports: tuple[str, ...]
     source: str
+    modules: tuple[StatementModule, ...] = optional_field(())
+
+    @property
+    def sources(self) -> dict[str, str]:
+        """The text of the statement and of its own modules, by module name."""
+        return {**{row.name: row.source for row in self.modules}, self.module: self.source}
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> LeanStatement:
         read = Fields(raw, where)
         result = cls(read.lean_name("module"), read.lean_name("constant"),
-                     read.scalars("imports", "lean_name", limit=64, minimum=1), read.text("source", 200_000))
+                     read.scalars("imports", "lean_name", limit=64, minimum=1), read.text("source", 200_000),
+                     read.optional("modules", lambda name: read.items(name, StatementModule.from_mapping, limit=64)) or ())
         read.done()
+        if len(result.sources) != len(result.modules) + 1:
+            raise ValueError(f"{where} has two modules of the same name")
         return result
 
 
