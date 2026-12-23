@@ -512,7 +512,8 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5278 | [Investigate GitHub Copilot claude-opus-5.5 128k prompt-budget enforcement vs 1M catalog limit](#t-5278-investigate-github-copilot-claude-opus-55-128k-prompt-budget-enforcement-vs-1m-catalog-limit) | pipeline | open |
 | T-5279 | [Cache review_admission shard population across all cell roles and isolate RetrievalGap as WORKER_GAP](#t-5279-cache-review_admission-shard-population-across-all-cell-roles-and-isolate-retrievalgap-as-worker_gap) | review | done (2026-12-14, fix/retrieval-gap-and-step-salvage) |
 | T-5280 | [Extract and run CodeQL cert-c-coding-standards for C translation units](#t-5280-extract-and-run-codeql-cert-c-coding-standards-for-c-translation-units) | codeql | open |
-| T-5281 | [Accept the snapshot argument in the integration retrieval manifest patch](#t-5281-accept-the-snapshot-argument-in-the-integration-retrieval-manifest-patch) | testing | open |
+| T-5281 | [Accept the snapshot argument in the integration retrieval manifest patch](#t-5281-accept-the-snapshot-argument-in-the-integration-retrieval-manifest-patch) | testing | done (2026-12-22, ae39acbf5) |
+| T-5282 | [Repair the job tests that the snapshot error was hiding](#t-5282-repair-the-job-tests-that-the-snapshot-error-was-hiding) | testing | open |
 
 ## Active entries
 
@@ -6813,12 +6814,26 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 
 ### T-5281 — Accept the snapshot argument in the integration retrieval manifest patch
 
-- **State:** open
+- **State:** done (2026-12-22, ae39acbf5)
 - **Area:** testing
 - **Why:** `_install_runner_retrieval_manifest_closure_patch` in `tests/integration/conftest.py` replaces `runner._materialize_retrieval_manifest` with a function that takes no `snapshot` argument. `runtime/runner.py` has passed one since `c65acca00`, so an integration test that runs a job through `JobRunner` fails with a `TypeError`.
 - **Scope:** Accept and forward the runner's current arguments in the patch, or remove the patch if the runner no longer needs it. Then remove the bypass in `tests/integration/job_lean_proposition_freeze/test_freeze_in_container.py`.
 - **Done when:** that test passes without its bypass.
 - **Refs:** `tests/integration/conftest.py`, `src/appsec_review/runtime/runner.py`
+
+### T-5282 — Repair the job tests that the snapshot error was hiding
+
+- **State:** open
+- **Area:** testing
+- **Why:** T-5281 stopped most tests that run a job through `JobRunner` before they reached their own checks. With it fixed, 41 of 157 tests in nine integration files still fail, and so do 40 of 72 in `tests/orchestration`. 32 of the 41 already failed before `c65acca00`.
+- **Scope:** Each cause below; none is a fault in the T-5281 fix.
+  - `_wrapped_execute_unit` in `tests/orchestration/conftest.py` does not accept the runner's `oom_guard` argument (10 tests).
+  - Tests that read files the job runtime no longer writes: `latest.json` (14, `test_build_environment_graph.py`) and `attempts/attempt_0001/status.json` (5, `test_ci_configuration_analysis_graph.py`), and three imports of removed `datasets` modules.
+  - `AssertionError: emit_svg = true` (9, `test_threat_model_jobrunner.py`) and `invalid run id: test-run` (10, `test_definitions.py`).
+  - Four tests in `test_review_data_indexing_jobrunner.py` that passed at `c65acca00` and a later change broke: `test_review_packages_keep_complete_membership_and_detect_tampering`, `test_build_facts_keep_order_and_never_expose_exact_argv_or_environment` and both cases of `test_indexing_can_resume_after_real_downstream_attempts`.
+  - Single failures in the evidence collection, inference review, completion and topology tests.
+- **Done when:** both sets pass, or each test that no longer applies is removed with its reason.
+- **Refs:** T-5281, `tests/integration/conftest.py`, `tests/orchestration/conftest.py`
 
 ## Legacy backlog
 

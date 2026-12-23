@@ -16,7 +16,6 @@ from appsec_review.lean.contracts import LEAN_IMAGE_TAG_DEFAULT
 from appsec_review.lean.determination.identity import SourceLocation
 from appsec_review.lean.extract import library
 from appsec_review.lean.runner import LeanContainerRunner
-from appsec_review.runtime import runner
 from appsec_review.runtime.artifacts import unseal_tree
 from tests.unit.job_lean_proposition_freeze import run
 from tests.unit.lean_determination.examples import PATH, claim, sha
@@ -65,8 +64,6 @@ def repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[run.
     made = run.bench(tmp_path, monkeypatch)
     monkeypatch.setattr(library, "lean_lock", turn)
     monkeypatch.setattr(run, "module_text", model_of)
-    # The patch in ../conftest.py does not accept what the runner passes now. This job retrieves nothing.
-    monkeypatch.setattr(runner, "_materialize_retrieval_manifest", lambda **_: (None, None, "none"))
     yield made
     unseal_tree(tmp_path)
 
