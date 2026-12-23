@@ -117,6 +117,9 @@ class LibraryCall:
     def read(cls, assumption_id: str, signature: Signature, callers: tuple[str, ...], text: str,
              words: LibraryWords, variables: Iterable[ModelVariable] = (), code: Code = Code()) -> LibraryCall:
         """Raises ``ExpressionError`` if the text has no exact meaning. The rest is as for ``Outside``."""
+        if signature.copies:
+            raise ExpressionError(f"{' and '.join(signature.copies)} is a structure passed by value in memory, which cannot be "
+                                  "described yet for a function of a library with objects")
         variables = tuple(variables)
         rows = [" ".join(row.split()) for row in text.split(";")]
         some: list[tuple[str, str]] = []
