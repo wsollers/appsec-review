@@ -372,6 +372,8 @@ def _reliance_line(item: Reliance) -> Line:
     out.append(item.text.statement if item.text else "its text is not in the records of this run.")
     if item.text and item.text.kind is AssumptionKind.CALLER_OBLIGATION and item.ground is Ground.OTHER:
         out.append(" The analysed build has no such caller.")
+    if item.text and item.text.ends_by_exception:
+        out.append(" Calls that throw are left out, because an exception that nothing catches ends the program.")
     if item.callers:
         out += [" Asked about these callers: ", *_codes(item.callers), "."]
     if item.contract_id:

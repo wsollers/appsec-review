@@ -116,7 +116,7 @@ class LibraryAdvisories:
             detail.append(f"{undecided}.")
         if incomplete:
             detail.append("There may be more, because the lookup reached its limit.")
-        return LookupAnswer(LookupState.KNOWN, f"{'at least ' * incomplete}{len(sure) + len(other)} known", " ".join(detail))
+        return LookupAnswer(LookupState.KNOWN, f"{'at least ' * incomplete}{len(sure) + len(other)}", " ".join(detail))
 
 
 def _rows(document: Mapping[str, Any] | None, name: str) -> list[Mapping[str, Any]]:
