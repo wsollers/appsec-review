@@ -1115,6 +1115,7 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
                             "measure": None,
                             "bound": None,
                             "may_throw": False,
+                            "may_abort": False,
                         },
                         "claimed_failure": None,
                         "error_kinds": [],
@@ -1133,7 +1134,7 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
         }
         invariants = (
             "Return exactly one of the two variants with exactly its keys, and never add Lean source.",
-            "`property` carries all seven keys. `no_undefined_behavior` uses no expression, `postcondition` uses `ensures`, `guarded_effect` uses `effect` and `guard`, and `bounded_output` uses `measure` and `bound`. Every other expression MUST be `null`.",
+            "`property` carries all eight keys. `no_undefined_behavior` uses no expression, `postcondition` uses `ensures`, `guarded_effect` uses `effect` and `guard`, and `bounded_output` uses `measure` and `bound`. Every other expression MUST be `null`.",
             "`template` MUST be one of the supplied `templates` and `function_id` one of the supplied `functions`.",
             "`claimed_failure` MUST be text when `claimed_failure_needed` is true and `fixed` does not already give it, and `null` when `claimed_failure_needed` is false.",
             "`error_kinds` MUST be empty when the supplied `error_kinds` are `fixed_by_the_rule`, and for every template except `no_undefined_behavior`.",
