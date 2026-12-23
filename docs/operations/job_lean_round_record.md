@@ -118,7 +118,7 @@ checks the record and all rounds against each other.
 ## Gaps
 
 `complete` in `run.json` is true only when every Lean job ended without a gap, every contract has a round, and
-no claim is undecided because a tool failed. Many useful runs are not complete, for example because one
+no claim is undecided because a tool failed or a limit ended the work on it. Many useful runs are not complete, for example because one
 function could not be compared. `complete` says nothing about how many claims are decided.
 
 A run that is not complete is still saved if at least one contract has a round, and the job ends
