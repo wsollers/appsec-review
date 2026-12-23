@@ -1,0 +1,101 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-edge-main",
+  "title": "Smoke C++ edge daemon: start of the program",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "main:0aa323dff7",
+      "role": "entry",
+      "qualified_name": "main",
+      "linkage_name": "main",
+      "unit": "src/main.cpp",
+      "source_path": "src/main.cpp",
+      "start_line": 8,
+      "end_line": 18,
+      "preconditions": [
+        {
+          "precondition_id": "command-line",
+          "statement": "argc is not negative. argv is a live array of argc pointers followed by a null pointer, and each of the first three pointers that exist points to a zero-terminated text of at most 131071 bytes, the longest that Linux passes with 4 KiB pages. The same holds for later ones, but main never reads them and no expression can say it for an open number of texts. Whoever starts the program chooses the texts.",
+          "lean_expr": "0 ≤ argc.toInt ∧ aligned(argv, 8) ∧ initialized(argv, 8 * (argc.toInt + 1)) ∧ ptr(argv + 8 * argc.toInt) = null ∧ (1 ≤ argc.toInt → terminated(ptr(argv + 0)) ∧ strlen(ptr(argv + 0)) ≤ 131071) ∧ (2 ≤ argc.toInt → terminated(ptr(argv + 8)) ∧ strlen(ptr(argv + 8)) ≤ 131071) ∧ (3 ≤ argc.toInt → terminated(ptr(argv + 16)) ∧ strlen(ptr(argv + 16)) ≤ 131071)",
+          "assumption_ids": [
+            "command-line"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "request-socket",
+      "description": "The bytes of one request, which serve_once receives from the socket whose number is the second command line argument. The client chooses them.",
+      "calls": []
+    },
+    {
+      "interface_id": "command-line",
+      "description": "The arguments the program is started with. main passes the first one to frame_fill and reads the second one as the socket number. Whoever starts the process chooses them.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "command-line",
+      "kind": "environment",
+      "statement": "argc is not negative. argv is a live array of argc pointers followed by a null pointer, and each of the first three pointers that exist points to a zero-terminated text of at most 131071 bytes, the longest that Linux passes with 4 KiB pages. The same holds for later ones, but main never reads them and no expression can say it for an open number of texts. Whoever starts the program chooses the texts.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "Linux and the start code of the C library, which call main",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ argc.toInt ∧ aligned(argv, 8) ∧ initialized(argv, 8 * (argc.toInt + 1)) ∧ ptr(argv + 8 * argc.toInt) = null ∧ (1 ≤ argc.toInt → terminated(ptr(argv + 0)) ∧ strlen(ptr(argv + 0)) ≤ 131071) ∧ (2 ≤ argc.toInt → terminated(ptr(argv + 8)) ∧ strlen(ptr(argv + 8)) ≤ 131071) ∧ (3 ≤ argc.toInt → terminated(ptr(argv + 16)) ∧ strlen(ptr(argv + 16)) ≤ 131071)",
+      "origin": "model",
+      "source_refs": [
+        "src/main.cpp main: argc, argv[1] and argv[2]"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "main@src/main.cpp",
+          "sha256": "e42ba94e30e398c4ae5a3dd4ba3a7b604bc3ec8e928d783198369d9d2e3fe31a"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "main@src/main.cpp",
+          "sha256": "79cbc0452583404cd21dd25445677c7c3c9d05ab7ef42a1cbe96a87a4acca824"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "the parts that main calls (frame_reset, frame_tag, frame_fill, maintenance_sync and serve_once)",
+      "reason": "The contracts smoke-core and smoke-edge-request describe these functions. main shares no state with them except the frame that it passes, so this contract holds only what is true when the program starts."
+    },
+    {
+      "subject": "the socket that main serves",
+      "reason": "The second argument gives its number, and 0 is used without one. No file of the project starts smoke_server, so nothing says who opens the socket or what else the process inherits."
+    },
+    {
+      "subject": "other requests and other processes",
+      "reason": "One process of smoke_server serves one request line and then ends. Its state does not carry over to another request except through files. Nothing here covers how many processes run at once or what they share."
+    },
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux, configured by the root CMakeLists.txt with the bundled zlib, bzip2, lz4 and cJSON. The target has no file that deploys smoke_server, so nothing says how it is built where it runs. A result holds for the analysed build. It does not carry over by itself to another compiler, optimisation level or library version."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "build",
+      "analysed": "Clang without optimisation, from CMakeLists.txt, on x86-64 Linux.",
+      "deployed": "Not known: nothing in the repository says how the daemon is built where it runs.",
+      "assumptions": [],
+      "source_paths": []
+    }
+  ]
+}

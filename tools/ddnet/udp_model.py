@@ -504,7 +504,7 @@ def function_record(d: Description) -> dict[str, Any]:
 
 MACRO = re.compile(r"\{(\w+):([^{}]*)\}")
 MEMBER = re.compile(r"\{(\w+)((?:\.\w+)*)\}")
-OFFSETS = re.compile(r"\b([A-Za-z]\w*) \+ (\d+) \+ (\d+)\b(?! \*)")
+OFFSETS = re.compile(r"(\b[A-Za-z]\w*|\)) \+ (\d+) \+ (\d+)\b(?! \*)")
 
 
 class Members:
@@ -749,10 +749,17 @@ class ContractWriter:
                 continue
             what = f"{size} live bytes" + f", aligned to {align}" * (align > 1)
             if name == "this_":
-                key = f"OBJECT-{plain_name(function.row.qualified_name).rpartition('::')[0].replace('::', '.')}"
+                owner = plain_name(function.row.qualified_name).rpartition("::")[0].replace("::", ".")
                 text = f"`this` points to {what}."
-                about = (f"A {key[7:]} method is only called on a live object of that class. The object has {what}, and it "
-                         "stays alive until the method returns. It may be written unless the method is const.")
+                if owner.endswith(")"):  # a lambda, whose class has no name
+                    owner = owner.rpartition(".(")[0]
+                    key = f"OBJECT-{owner}.inner-{size}"
+                    about = (f"An inner function of {owner} is only called while the object with its captured variables is "
+                             f"alive. The object has {what}.")
+                else:
+                    key = f"OBJECT-{owner}"
+                    about = (f"A {owner} method is only called on a live object of that class. The object has {what}, and it "
+                             "stays alive until the method returns. It may be written unless the method is const.")
             else:
                 key, text = f"REFERENCE-{name.strip('_')}-{size}", f"`{name}` refers to {what}."
                 about = (f"The reference argument `{name}` always refers to a live object. The object has {what}, and it "
@@ -823,11 +830,12 @@ class ContractWriter:
         """For a fact that a class keeps itself: which of its functions make it true, keep it and end it.
 
         `established` names the functions that make it true. Every other constructor or destructor ends
-        it, and every other member keeps it. `classes` adds subclasses to the classes named in `state`.
+        it, and every other member keeps it. The classes are those named in `state`. `classes` names them
+        instead when others matter too: a subclass, or a class whose functions reach the state from outside.
         """
         if "state" not in item:
             return None
-        classes = sorted({name.rpartition(".")[0] for name in item["state"]} | {*item.get("classes", ())})
+        classes = sorted(item.get("classes") or {name.rpartition(".")[0] for name in item["state"]})
         rows: dict[str, list[str]] = {"classes": classes, "established_by": [], "kept_by": [], "ended_by": [],
                                      "wordings": []}
         for f in self.functions:

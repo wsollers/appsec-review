@@ -575,7 +575,7 @@
       "guarantor": "operating_system",
       "guarantor_detail": "The GNU C library of the image the program is built in, and the file system behind it",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2); creates; ensures result = null ∨ (created(result) ∧ from_malloc(result) ∧ writable(result, 216) ∧ 0xFBAD0000 ≤ u32(result) ∧ u32(result) ≤ 0xFBADFFFF)",
+      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2); creates; ensures result = null ∨ (created(result) ∧ from_heap(result) ∧ writable(result, 216) ∧ 0xFBAD0000 ≤ u32(result) ∧ u32(result) ≤ 0xFBADFFFF)",
       "origin": "model",
       "source_refs": [
         "src/request.cpp serve_file: fopen",
@@ -617,7 +617,7 @@
       "guarantor": "operating_system",
       "guarantor_detail": "The GNU C library of the image the program is built in, and the file behind the stream",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires from_malloc(arg1) ∧ writable(arg1, 216) ∧ 0xFBAD0000 ≤ u32(arg1) ∧ u32(arg1) ≤ 0xFBADFFFF; changes arg1, 216; releases arg1; ensures result.toInt = 0 ∨ result.toInt = -1",
+      "lean_expr": "returns; requires from_heap(arg1) ∧ writable(arg1, 216) ∧ 0xFBAD0000 ≤ u32(arg1) ∧ u32(arg1) ≤ 0xFBADFFFF; changes arg1, 216; releases arg1; ensures result.toInt = 0 ∨ result.toInt = -1",
       "origin": "model",
       "source_refs": [
         "src/request.cpp serve_file: fclose",
