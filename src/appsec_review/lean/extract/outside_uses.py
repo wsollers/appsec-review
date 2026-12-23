@@ -17,9 +17,11 @@ from dataclasses import dataclass
 from functools import lru_cache
 from math import inf
 
-from appsec_review.lean.determination.expressions import ExpressionError, Sort, Term
+from appsec_review.lean.determination.expressions import ExpressionError, Sort, Term, show
 from appsec_review.lean.determination.outside import Outside, Signature
 
+#: The size of a pointer in bytes.
+POINTER = 8
 #: The facts about memory: for each range the argument with its start, and the one with its size.
 #: A size in brackets is a number of bytes. None is for a range that ends wherever its contents say.
 RANGES: dict[str, tuple[tuple[int, int | tuple[int] | None], ...]] = {
@@ -28,7 +30,7 @@ RANGES: dict[str, tuple[tuple[int, int | tuple[int] | None], ...]] = {
     "separate": ((0, 1), (2, 3)),
     **dict.fromkeys(("terminated", "strlen", "lacks"), ((0, None),)),
     **{f"{sign}{bits}": ((0, (bits // 8,)),) for sign in "iu" for bits in (8, 16, 32, 64)},
-    "ptr": ((0, (8,)),),
+    "ptr": ((0, (POINTER,)),),
 }
 #: The facts that say something about an address or a number, and need no byte there.
 NO_RANGE = frozenset({
@@ -79,11 +81,17 @@ def read_uses(statement: str, text: str) -> Uses | None:
         after = [] if said.ensures is None else list(said.ensures.walk())
     except ExpressionError:
         return None
-    # The statement leaves open what else is in the memory that the call changed, so nothing can be proved
-    # about a pointer from there.
     stores = any(row.op == "fact" and (row.name == "ptr" or row.meaning is not None) for row in after)
     stores |= any(" ".join(clause.split()) == "changes variables" for clause in text.split(";"))
+    # What is in changed memory is open, so it may be a pointer unless the description says that it is not.
+    plain = {(show(row.args[0]), show(row.args[1])) for row in after if row.op == "fact" and row.name == "plain"}
+    stores |= any(not _less_than_a_pointer(size) and (show(start), show(size)) not in plain for start, size, _ in said.changes)
     return Uses(tuple(dict.fromkeys(row for row in found if row is not None)), None in found, stores)
+
+
+def _less_than_a_pointer(size: Term) -> bool:
+    length = _length(size)
+    return length is not None and not length[1] and length[0] < POINTER
 
 
 def _ranges(term: Term) -> Iterator[Range | None]:

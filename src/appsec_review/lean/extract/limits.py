@@ -363,6 +363,9 @@ class _Reader:
         if v.kind in ("zero", "null"):
             return 0, 0
         ins = self.t.defs[v.data][2] if v.kind == "local" and v.data in self.t.defs else None
+        if ins is not None and v.ty[0] == "int" and ins.op in ("call", "invoke"):
+            number = self.always(ins)
+            return (-inf, inf) if number is None else (number, number)
         if ins is None or not ins.args or v.ty[0] != "int" or depth == 0:
             return -inf, inf
         a = ins.args
@@ -382,6 +385,20 @@ class _Reader:
         if ins.op == "lshr" and 0 < constant < width:
             return 0, (1 << (width - constant)) - 1
         return -inf, inf
+
+    def always(self, ins: Instr) -> int | None:
+        """The number that a call returns each time, such as the size of an array that its type fixes."""
+        name = callee_name(ins)
+        if not name or name.startswith("llvm.") or contracts.lookup(name) is not None:
+            return None
+        target = self.p.find(self.key[0], name)
+        fn = self.p.units[target[0]].module.function(target[1]) if target else None
+        if fn is None:
+            return None
+        last = [block.instrs[-1] for block in fn.blocks]
+        given = [row.args[0] if row.args else None for row in last if row.op == "ret"]
+        numbers = {v.data if v is not None and v.kind == "int" else None for v in given}
+        return next(iter(numbers)) if len(numbers) == 1 else None
 
     def length(self, v: Value) -> float:
         """The largest number of bytes that ``v`` can stand for. A library reads it without a sign."""
