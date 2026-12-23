@@ -38,10 +38,11 @@ from .proposition import FrozenProposition
 from .result import DeterminationResult, EarlierDecision
 from .reuse import carry_forward, follow_on, repeated_claims
 from .searching import why_not_met
-from .statement_check import index_checks
+from .statement_check import index_checks, index_failures
 from .tracing import FollowedClaim, Trace, follow_claim, trace_function
 from .triage import ModeledComponent, triage
 from .vocabulary import (
+    CheckSubject,
     ClaimGap,
     DependencyChangeKind,
     DependencyKind,
@@ -639,36 +640,39 @@ class _Records:
 
 
 def _plan_records(previous: RoundBundle, code: _Code, current: DecisionState,
-                  statement_checker: Agent | None) -> _Records:
+                  statement_checkers: Mapping[CheckSubject, Agent] | None) -> _Records:
     records, kept = _plan_correspondences(
         (*previous.correspondences, *previous.kept_correspondences), code, current)
     facts, proved = _plan_facts(previous, current)
     return _Records(records, facts, proved, replace(
         current, correspondences=kept, facts=index_facts(proved, current.checker, current.proof_library_sha256),
-        checks=index_checks(previous.statement_checks, statement_checker)))
+        checks=index_checks(previous.statement_checks, statement_checkers),
+        failures=index_failures(previous.statement_checks, statement_checkers)))
 
 
-def kept_state(previous: RoundBundle, current: DecisionState, statement_checker: Agent | None = None) -> DecisionState:
+def kept_state(previous: RoundBundle, current: DecisionState,
+               statement_checkers: Mapping[CheckSubject, Agent] | None = None) -> DecisionState:
     """``current`` with the records and checks of the previous round that still hold.
 
     This is what another contract's plan needs in ``others`` when its functions keep the same facts. It
     takes no ``measured``, because moving the contract to the new code has already used that.
     """
     _require_current(previous, current)
-    return _plan_records(previous, _Code(CallGraph(previous.inventory), current.graph), current, statement_checker).state
+    return _plan_records(previous, _Code(CallGraph(previous.inventory), current.graph), current,
+                         statement_checkers).state
 
 
 def plan_upkeep(previous: RoundBundle, current: DecisionState,
                 measured: Mapping[tuple[str, str], str] = MappingProxyType({}),
-                statement_checker: Agent | None = None) -> UpkeepPlan:
+                statement_checkers: Mapping[CheckSubject, Agent] | None = None) -> UpkeepPlan:
     """Say what happens to every record and claim of the previous round.
 
     ``current`` holds the new contract, already moved to the new code, the new model and inventory,
     and no correspondence records or proofs of facts. ``measured`` is what ``rebind_contract`` takes. The digests in
     generated assumptions need no entry there, because they were measured with the new model. If part
     of either snapshot did not compile, nothing that rests on code is kept. Earlier statement checks
-    stand, unless ``statement_checker`` is given and another agent made them. ``current.others`` holds
-    the run's other contracts as ``kept_state`` returns them.
+    stand, unless ``statement_checkers`` is given and names another agent for their question.
+    ``current.others`` holds the run's other contracts as ``kept_state`` returns them.
     """
     _require_current(previous, current)
     code = _Code(CallGraph(previous.inventory), current.graph)
@@ -678,7 +682,7 @@ def plan_upkeep(previous: RoundBundle, current: DecisionState,
         previous.contract, current.graph, measured).changed_assumptions}
     assumptions = {key: _plan_assumption(row, now.get(key), code, rebound.get(key, ()))
                    for key, row in sorted(before.items())}
-    records = _plan_records(previous, code, current, statement_checker)
+    records = _plan_records(previous, code, current, statement_checkers)
     models = [_plan_model(row, code, current) for row in previous.manifest.functions]
 
     cases = _cases(previous, code)

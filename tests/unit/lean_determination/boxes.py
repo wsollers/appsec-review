@@ -64,7 +64,7 @@ def box(change: Callable[[dict[str, Any]], object] = lambda raw: None,
     raw = deepcopy(RAW)
     change(raw)
     library = LibraryDescriptions.from_mapping(raw)
-    return library, LibraryUse(library.library_id, library.identity_sha256, sizes, library.terms)
+    return library, LibraryUse(library.library_id, library.identity_sha256, sizes, library.terms.pinned)
 
 
 def described(name: str, text: str, **more: object) -> Callable[[dict[str, Any]], object]:

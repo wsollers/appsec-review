@@ -1006,6 +1006,7 @@ def agents(sets: Iterable[FindingSet], tested: Mapping[str, Any] | None) -> dict
     checked = [row for run in runs for row in run.get("checked_by", ())]
     return {"written_by": sorted({name for run in runs for name in run.get("written_by", ())}),
             "checked_by": sorted({row["model"] for row in checked}),
+            "failures_read_by": sorted({name for run in runs for name in run.get("failures_read_by", ())}),
             "tested": tested["model"] if tested else None,
             "tested_another": tested is not None and any(row != tested for row in checked)}
 

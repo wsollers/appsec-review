@@ -38,6 +38,8 @@ class _Fact:
     objects: dict[FoundObject, None] = field(default_factory=dict)
     ways: dict[str, set[AccessWay]] = field(default_factory=lambda: defaultdict(set))
     reasons: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    callers: set[str] = field(default_factory=set)
+    called_outside: set[str] = field(default_factory=set)
     ran: bool = False
 
     def answer(self) -> FactAccess:
@@ -51,6 +53,7 @@ class _Fact:
             tuple(sorted(self.objects, key=lambda row: (row.kind, row.name, row.line or 0))),
             tuple(FunctionAccess(key, tuple(sorted(ways)), tuple(sorted(self.reasons[key])))
                   for key, ways in sorted(self.ways.items())),
+            tuple(sorted(self.callers)), tuple(sorted(self.called_outside)),
             tuple(self.obstacles))
 
 
@@ -128,7 +131,7 @@ def _follow(program: Program, inventory: SnapshotInventory, main_path: str | Non
         return stop(f"{where} is too large to follow every pointer in it: {error}")
     except RecursionError:
         return stop(f"{where} has expressions that are nested too deeply")
-    changes, names = Changes(objects), _Names(program, target)
+    changes, names = Changes(objects), _Names(objects, target)
     running = {key for _, key in objects.instances}
     for fact in facts:
         rows = [row for row in fact.rows if row.key in running]
@@ -138,6 +141,9 @@ def _follow(program: Program, inventory: SnapshotInventory, main_path: str | Non
             fact.obstacles[f"the fact cannot be followed: {error}"] = None
             continue
         fact.ran |= bool(rows)
+        listed = {row.key for row in rows}
+        fact.callers |= objects.callers(listed)
+        fact.called_outside |= objects.called_outside(listed)
         _note(fact, found, names)
         for key in found.unreached:
             fact.obstacles[f"in {where}, nothing is known about the object that {inventory_name(inventory, key)} gets"] = None
@@ -172,8 +178,8 @@ def _doubt(program: Program, units: Iterable[str]) -> str:
 
 
 class _Names:
-    def __init__(self, program: Program, target: str) -> None:
-        self.program, self.target = program, PurePosixPath(target)
+    def __init__(self, objects: Objects, target: str) -> None:
+        self.program, self.homes, self.target = objects.program, objects.homes, PurePosixPath(target)
         self.variables: Mapping[str, str] = {}
 
     def object(self, thing: Thing) -> FoundObject:
@@ -188,7 +194,7 @@ class _Names:
         key = thing.name.rpartition("#")[0]
         if made is None or made.ins is None or key != thing.owner:
             return None
-        place = self.program.digests[self.program.by_key[key][0]].m.location(made.ins.dbg)
+        place = self.program.digests[self.homes[key][0]].m.location(made.ins.dbg)
         return place[1] or None if place is not None else None
 
     def variable(self, name: str) -> str:

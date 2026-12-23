@@ -130,6 +130,15 @@
       "commit": "ac7c25c6cf3db58adaf520598e41d9d9af892f24"
     },
     {
+      "commit": "f655733e26b224ffeeb12730b955296003aadb9f"
+    },
+    {
+      "commit": "4df6a29d717ac1440d019e63bad185157646278e"
+    },
+    {
+      "commit": "64c4ccbaa8afc068c8dab73a016c99681aeee656"
+    },
+    {
       "commit": "fd89b5e7387bb9f1f19a900f71da7ea06f22deb6",
       "target": "ddnet"
     },
@@ -152,7 +161,11 @@
     },
     {
       "commit": null,
-      "still_missing": "the record of the kind of failure given to a finding without a rule"
+      "still_missing": "the question in job_lean_statement_check about which kinds of failure a finding reports, without which every finding whose author had to name them ends undecided"
+    },
+    {
+      "commit": null,
+      "still_missing": "the comparison of the kinds of failure that the author and the second agent named with what the statement claims"
     },
     {
       "commit": null,
@@ -160,7 +173,7 @@
     },
     {
       "commit": null,
-      "still_missing": "the higher limit on the number of assumptions, without which large contracts are refused"
+      "still_missing": "the result of the program search on the real code of Smoke C++ and DDNet, which may need another commit"
     }
   ],
   "exposures": [

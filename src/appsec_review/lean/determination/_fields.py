@@ -13,6 +13,15 @@ from appsec_review.storage.atomic import canonical_json_sha256
 E = TypeVar("E", bound=StrEnum)
 T = TypeVar("T")
 
+#: What a list in a record may hold, unless its reader says otherwise.
+LIST_LIMIT = 1024
+#: The same for a list that grows with the number of modeled functions: modules, generated assumptions,
+#: callees, and what repeats those in statements, questions and results.
+MODEL_LIST_LIMIT = 32_768
+#: A decision depends on the model of each function and its comparison with the code, and on the text, the
+#: content and the check of each assumption.
+MODEL_DEPENDENCY_LIMIT = 5 * MODEL_LIST_LIMIT
+
 _ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}")
 _SYMBOL_RE = re.compile(r"[A-Za-z_$.?][A-Za-z0-9_$.@?]{0,4095}")
 _LEAN_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_'!?]*(?:\.[A-Za-z_][A-Za-z0-9_'!?]*)*")
@@ -119,14 +128,14 @@ class Fields:
         except ValueError:
             raise self.fail(name, f"must be one of {[item.value for item in kind]}") from None
 
-    def items(self, name: str, read: Callable[[object, str], T], *, limit: int = 1024,
+    def items(self, name: str, read: Callable[[object, str], T], *, limit: int = LIST_LIMIT,
               minimum: int = 0) -> tuple[T, ...]:
         value = self.take(name)
         if not isinstance(value, (list, tuple)) or not minimum <= len(value) <= limit:
             raise self.fail(name, f"must be an array of {minimum}..{limit} items")
         return tuple(read(item, f"{self.where}.{name}[{index}]") for index, item in enumerate(value))
 
-    def scalars(self, name: str, reader: str, *, limit: int = 1024, minimum: int = 0,
+    def scalars(self, name: str, reader: str, *, limit: int = LIST_LIMIT, minimum: int = 0,
                 unique: bool = True) -> tuple[Any, ...]:
         """Read an array whose items use another scalar reader, for example ``identifier``."""
         values = self.items(
@@ -208,6 +217,7 @@ class Document:
         return canonical_json_sha256(self.to_dict())
 
 
-def read_lines(read: Fields, name: str, minimum: int = 0) -> tuple[str, ...]:
+def read_lines(read: Fields, name: str, minimum: int = 0, *, limit: int = LIST_LIMIT) -> tuple[str, ...]:
     """Lines of text, which may be long and may repeat."""
-    return read.items(name, lambda item, at: Fields({"line": item}, at).text("line", 40_000), minimum=minimum)
+    return read.items(name, lambda item, at: Fields({"line": item}, at).text("line", 40_000),
+                      limit=limit, minimum=minimum)

@@ -120,7 +120,12 @@ statement has to cover all of them. These claims end undecided without another c
 | Another failure that no statement covers, or several that none covers together | `failure_not_covered` |
 | An empty list, because the text reports no failure | `no_claimed_failure` |
 
-`job_lean_statement_check` asks another model the same question separately.
+The frozen statement stores the names in `mapping.failure_classes`. An earlier statement that needs them
+and has none is not kept: its author is asked again.
+
+The names count only together with those of a second agent, which reads the finding separately. That
+question belongs to `job_lean_statement_check`, but the job does not ask it yet. Until it does, every
+claim whose author named kinds of failure ends undecided with `failure_class_not_confirmed`.
 
 **Telemetry.** Every model call is written to the run's telemetry when it starts
 (`MODEL_CALL_STARTED`) and when it ends (`MODEL_CALL_COMPLETED`, with its tokens and time). An

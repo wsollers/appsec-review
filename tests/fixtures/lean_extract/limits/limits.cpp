@@ -340,6 +340,23 @@ void right_thread_member(size_t n) {
 }
 void right_text(Row *from, Packet *to) { print_name(to->data, 16, from->name); }
 
+static void clear_some(char *p, size_t n) {
+    if (n > 100) throw 1;
+    memset(p, 0, n); // unchecked
+}
+static int clear_again(char *p, size_t n) {
+    int failed = 0;
+    for (int i = 0; i < 2; i++) {
+        try {
+            clear_some(p, n);
+        } catch (...) {
+            failed++;
+        }
+    }
+    return failed;
+}
+void right_in_a_loop_with_a_handler(Row *r, size_t n) { clear_again(r->name, n); }
+
 // -- an access in a called function: the length is known here and fits
 
 static void clear_number(void *p, int n) {
