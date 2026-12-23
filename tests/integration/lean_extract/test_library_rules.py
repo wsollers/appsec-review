@@ -53,8 +53,8 @@ def withString (l : List Byte) (more : List (List Byte)) (size : Nat := l.length
 
 /-- The string object in block 0 without a length. -/
 def noLength (m : Mem) : Mem :=
-  { m with dyn := m.dyn.modify 0 fun b => { b with data :=
-    b.data.extract 0 8 ++ Array.replicate 8 .undef ++ b.data.extract 16 32 } }
+  let cleared (l : Array Byte) := l.extract 0 8 ++ Array.replicate 8 .undef ++ l.extract 16 32
+  { m with dyn := m.dyn.modify 0 fun b => { b with data := cleared b.data } }
 """
 
 #: Each case has its bad byte after the point where the installed library can stop.
@@ -133,8 +133,8 @@ theorem negative (m : Mem) : ∃ r m', signed .lt m = .ok r m' ∧ r.slt 0#32 = 
 def freed : Mem := { mem [text [1], text [2]] with dyn := #[{ kind := .malloc, live := false, data := #[] }, { kind := .malloc, data := #[] }] }
 #guard answer (ptrEq (P 0) (P 1) at' freed) == some false
 #guard answer (ptrEq (P 0) (P 1) at' { freed with pick := fun _ => 1 }) == some true
-def constants (a b : Bool) : Mem := { pick := fun _ => 1,
-  dyn := #[{ Block.ofNats 1 [1] with named := a }, { Block.ofNats 1 [1] with named := b }] }
+def constants (a b : Bool) : Mem :=
+  { pick := fun _ => 1, dyn := #[{ Block.ofNats 1 [1] with named := a }, { Block.ofNats 1 [1] with named := b }] }
 #guard answer (ptrEq (P 0) (P 1) at' (constants false false)) == some true
 #guard answer (ptrEq (P 0) (P 1) at' (constants true false)) == some true
 #guard answer (ptrEq (P 0) (P 1) at' (constants true true)) == some false
