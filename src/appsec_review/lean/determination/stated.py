@@ -1,0 +1,229 @@
+"""What a statement's Lean text says about its input, read back so that a search can aim for it.
+
+Lean decides which inputs are allowed. A condition that this module cannot read is left out, so the
+search is weaker there and no result changes.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, field
+from functools import cached_property, lru_cache
+from typing import Any
+
+from .proposition import LeanStatement
+
+#: The helper functions that a condition can use, by their Lean names, with the number of arguments.
+HELPERS = {"readable'": 2, "writable'": 2, "initialized'": 2, "exact'": 2, "plain'": 2, "aligned'": 2, "number'": 2,
+           "pointer'": 1, "distance'": 2, "length'": 1, "lacks'": 2, "same'": 3, "separate'": 4, "owned'": 2,
+           "heap'": 1, "moved'": 2}
+#: Helpers with another ``op``. An input has no NaN that the program computed, so there ``exact'`` and
+#: ``initialized'`` say the same.
+RENAMED = {"number'": "stored", "exact'": "initialized"}
+KINDS = {".malloc": "m", ".new": "n", ".newArray": "a"}
+COMPARISONS = ("=", "≠", "<", "≤", ">", "≥")
+#: The most terms one condition may have once it is written out for each index.
+MOST_TERMS = 4000
+#: How many of the first indexes of each ``every`` a longer condition is read for, from the first that fits. It
+#: mostly says something of each element of a vector, and an input has few elements.
+FIRST_INDEXES = (8, 4, 2)
+
+_TOKEN = re.compile(r"[()¬∀]|[^\s()¬]+")
+_DEFINITION = re.compile(r"^def (Allowed|Limits)(\d*) \(\S+ : \S+\)(.*) : Prop :=\n((?:  .*(?:\n|\Z))+)", re.M)
+_BINDER = re.compile(r"\((\S+) : ([^()]*)\)")
+_AFTERWARDS = re.compile(r"^def (?:Claimed|Thrown|Stopped) .* : Prop :=\n((?:  .*(?:\n|\Z))+)", re.M)
+_INFIX = (("→",), ("∨",), ("∧",), COMPARISONS, ("+", "-"), ("*",))
+
+
+class Unreadable(ValueError):
+    """A condition has a form that this module does not know."""
+
+
+class _TooLong(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Node:
+    """A term. ``op`` is an operator, a helper without its mark, or the name of a leaf.
+
+    ``some`` asks whether an optional value is there, and ``get`` is that value. ``stored`` is a number in
+    memory. ``signed`` reads the lowest ``value`` bits as a signed number. ``choice`` is a number that
+    counts only on a condition.
+    """
+
+    op: str
+    args: tuple[Node, ...] = ()
+    value: Any = None
+
+    @cached_property
+    def size(self) -> int:
+        return 1 + sum(a.size for a in self.args)
+
+
+@dataclass(frozen=True)
+class Stated:
+    """The parameters of one compiled version's definitions, and the conditions on them that could be read.
+
+    ``parameters`` has the Lean type of each. ``limits`` are the conditions that only a confirmation
+    has to keep. ``unread`` has the conditions that were left out. ``about_unset_bytes`` says that after the
+    call the statement asks only which bytes are initialized, and for no value that a byte has to have.
+    """
+
+    parameters: Mapping[str, str] = field(default_factory=dict)
+    allowed: tuple[Node, ...] = ()
+    limits: tuple[Node, ...] = ()
+    unread: tuple[str, ...] = ()
+    about_unset_bytes: bool = False
+
+
+def text_of(statement: LeanStatement, space: str) -> str:
+    """The part of a statement's file that defines a namespace of one compiled version, or else all of it."""
+    _, inside, version = space.removeprefix(statement.constant.rpartition(".")[0]).rpartition(".")
+    if not inside:
+        return statement.source
+    return statement.source.partition(f"\nnamespace {version}\n")[2].partition(f"\nend {version}\n")[0]
+
+
+@lru_cache(maxsize=64)
+def read(statement: LeanStatement, space: str) -> Stated:
+    text = text_of(statement, space)
+    parameters: dict[str, str] = {}
+    found: dict[str, list[Node]] = {"Allowed": [], "Limits": []}
+    unread = []
+    for m in _DEFINITION.finditer(text):
+        parameters = dict(_BINDER.findall(m[3]))
+        # The first lines of ``Allowed`` are about the model, and a long one refers to its parts.
+        for line in m[4].rstrip("\n").split("\n"):
+            condition = line.strip().removesuffix(" ∧")
+            if condition.startswith("("):
+                try:
+                    found[m[1]].append(_condition(parameters, _nested(condition)))
+                except (Unreadable, ValueError, IndexError):
+                    unread.append(condition)
+    said = "".join(m[1] for m in _AFTERWARDS.finditer(text))
+    # A value that is read from memory comes with the condition that it is there. ``same'`` needs one too.
+    about = re.search("initialized'|exact'|plain'", said) and not re.search(r"\.isSome|same'", said)
+    return Stated(parameters, tuple(found["Allowed"]), tuple(found["Limits"]), tuple(unread), bool(about))
+
+
+def _condition(parameters: Mapping[str, str], row: list) -> Node:
+    for first in (None, *FIRST_INDEXES):
+        try:
+            return _Reader(parameters, first).read(row, {})
+        except _TooLong:
+            pass
+    raise Unreadable("too many terms")
+
+
+def _nested(text: str) -> list:
+    stack: list[list] = [[]]
+    for token in _TOKEN.findall(text):
+        if token == "(":
+            stack.append([])
+        elif token == ")":
+            done = stack.pop()
+            stack[-1].append(done)
+        else:
+            stack[-1].append(token)
+    if len(stack) != 1:
+        raise Unreadable(text)
+    return stack[0]
+
+
+def _bare(row: Any) -> Any:
+    """A term without the parentheses around it and without the type that is written after it."""
+    while isinstance(row, list):
+        if row[0] != "∀" and ":" in row:
+            row = row[:row.index(":")]
+        if len(row) > 1:
+            break
+        row = row[0]
+    return row
+
+
+def _split(row: list, signs: tuple[str, ...]) -> Iterator[list]:
+    part: list = []
+    for token in row:
+        if isinstance(token, str) and token in signs:
+            yield part
+            part = []
+        else:
+            part.append(token)
+    yield part
+
+
+class _Reader:
+    def __init__(self, parameters: Mapping[str, str], first: int | None = None) -> None:
+        self.parameters, self.first, self.terms = parameters, first, 0
+
+    def read(self, row: Any, known: Mapping[str, int]) -> Node:
+        """``known`` has the value of each index that the term is inside of."""
+        row = _bare(row)
+        self.terms += 1
+        if self.terms > MOST_TERMS:
+            raise _TooLong
+        if isinstance(row, str):
+            return self.atom(row, known)
+        if row[0] == "∀":  # ∀ i'' : Nat, i'' < 4 → …
+            _, name, _, _, _, sign, count, _, *body = row
+            if sign != "<":
+                raise Unreadable(str(row))
+            return Node("∧", tuple(self.read(body, {**known, name: k}) for k in range(int(count))[:self.first]))
+        if row[0] == "if":
+            then, other = row.index("then"), row.index("else")
+            if row[other + 1:] != ["0"]:
+                raise Unreadable(str(row))
+            return Node("choice", (self.read(row[1:then], known), self.read(row[then + 1:other], known)))
+        if row[0] == "total'":  # total' 4 fun i'' => …
+            _, count, _, name, _, *body = row
+            return Node("total", tuple(self.read(body, {**known, name: k}) for k in range(int(count))))
+        for signs in _INFIX:
+            at = next((i for i, t in enumerate(row) if i and isinstance(t, str) and t in signs), None)
+            if at is None:
+                continue
+            if signs[0] in ("∧", "∨"):
+                return Node(signs[0], tuple(self.read(part, known) for part in _split(row, signs)))
+            if any(isinstance(t, str) and t in signs for t in row[at + 1:]):
+                raise Unreadable(str(row))  # it is not clear which of the signs comes first
+            left, right = row[:at], row[at + 1:]
+            if right == ["true"] and row[at] == "=":
+                node = self.read(left, known)
+                return Node("true", (node,)) if node.op == "name" else node
+            return Node(row[at], (self.read(left, known), self.read(right, known)))
+        return self.applied(row, known)
+
+    def applied(self, row: list, known: Mapping[str, int]) -> Node:
+        head, rest = row[0], [t for t in row[1:] if t != "mem'"]
+        if head == "¬":
+            return Node("¬", (self.read(rest, known),))
+        if head == "-":
+            return Node("-", (Node("number", value=0), self.read(rest, known)))
+        if rest[0] == ".isSome" and len(rest) == 1:
+            return Node("some", (self.read(head, known),))
+        if rest[0] == ".getD" and len(rest) == 2:
+            return Node("get", (self.read(head, known),))
+        if head == "BitVec.toNat" and len(rest) == 1:
+            return self.read(rest[0], known)
+        if head == "BitVec.toInt" and len(rest) == 1:
+            inner = rest[0]
+            if isinstance(inner, list) and inner[0] == "BitVec.ofNat" and len(inner) == 3:
+                return Node("signed", (self.read(inner[2], known),), int(inner[1]))
+            return Node("signed", (self.read(inner, known),), int(self.parameters[inner].removeprefix("BitVec ")))
+        if isinstance(head, str) and HELPERS.get(head) == len(rest):
+            return Node(RENAMED.get(head, head[:-1]), tuple(self.read(t, known) for t in rest))
+        raise Unreadable(str(row))
+
+    def atom(self, text: str, known: Mapping[str, int]) -> Node:
+        if text in known:
+            return Node("number", value=known[text])
+        if text in self.parameters:
+            return Node("name", value=text)
+        if re.fullmatch(r"-?\d+", text):
+            return Node("number", value=int(text))
+        if text in (".null", "CxxModel.Ptr.null"):
+            return Node("null")
+        if text in KINDS:
+            return Node("kind", value=KINDS[text])
+        raise Unreadable(text)

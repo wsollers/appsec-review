@@ -31,6 +31,7 @@ from typing import Any
 
 from appsec_review.lean.determination.vocabulary import CheckAnswer, DecisionBasis
 from appsec_review.reporting.formalization_answers import (
+    CHECKER,
     CONFIRMED,
     PIPELINE,
     READINGS,
@@ -704,8 +705,9 @@ def run_notes(sets: Iterable[FindingSet]) -> list[str]:
         notes.append(f"Jobs that had already ended ran again: {', '.join(repeated)}. The later attempt counts, so its "
                      "decisions were made after earlier ones existed.")
     if unknown:
-        notes.append(f"It is not known which attempts of its jobs the pipeline's answers come from "
-                     f"({', '.join(unknown)}), because the saved round no longer lies in its run folder.")
+        notes.append(f"It is not known which attempts of its jobs the pipeline's answers come from, or whether it used "
+                     f"the registered contracts ({', '.join(unknown)}), because the saved round no longer lies in its "
+                     "run folder.")
     for item in given:
         found = item.methods[PIPELINE]
         if found.second:
@@ -932,9 +934,31 @@ def _refutations(sets: Sequence[FindingSet]) -> list[dict[str, Any]]:
     return result
 
 
+def _asked(planted: Mapping[str, Any]) -> dict[str, str]:
+    asked = planted.get("checker", {})
+    if set(asked) != set(CHECKER) or not all(asked.values()):
+        raise ValueError(f"checker in the planted file must have the {', '.join(CHECKER)} of the agent that was asked")
+    return dict(asked)
+
+
+def agents(sets: Iterable[FindingSet], tested: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The models that wrote and checked the pipeline's statements, and whether ``tested`` is that checking agent.
+
+    A test of another version of it says nothing about these decisions. ``tested`` is None if no test ran.
+    """
+    runs = [row for item in sets if PIPELINE in item.methods for row in item.methods[PIPELINE].runs]
+    checked = [row for run in runs for row in run.get("checked_by", ())]
+    return {"written_by": sorted({name for run in runs for name in run.get("written_by", ())}),
+            "checked_by": sorted({row["model"] for row in checked}),
+            "tested": tested["model"] if tested else None,
+            "tested_another": tested is not None and any(row != tested for row in checked)}
+
+
 def score(sets: Sequence[FindingSet], *, planted: Mapping[str, Any] | None = None,
           causes: Mapping[tuple[str, str], str] | None = None) -> dict[str, Any]:
-    tested, causes = planted_summary(planted), causes or {}
+    judges = agents(sets, _asked(planted) if planted else None)
+    tested = {**planted_summary(None if judges["tested_another"] else planted), "agents": judges}
+    causes = causes or {}
     result: dict[str, Any] = {"lists": [_score_list(item) for item in sets], "across_rounds": [], "verdicts": {},
                               "planted_statements": tested}
     for target, source in sorted({(item.target, item.source) for item in sets}):
@@ -1088,9 +1112,12 @@ def score_manifest(path: Path, root: Path) -> dict[str, Any]:
     corrections = manifest.get("corrections", [])
     sets, disagreements = load_sets(manifest, path.parent, root)
     shown = {item.list_id for item in sets}
-    exposures = [row for row in _load(root / REGISTRY_PATH)[0].get("exposures", []) if row["list_id"] in shown]
+    exposures = [row for row in _load(root / REGISTRY_PATH)[0].get("exposures", []) if row["list_id"] in {*shown, "all"}]
     result = {"schema": SCORE_SCHEMA, "second_label_disagreements": disagreements, "corrections": corrections,
               "exposures": exposures,
+              "no_result": [{"list_id": known["list_id"], **{name: row[name] for name in ("run_id", "no_result")}}
+                            for known in _load(root / REGISTRY_PATH)[0]["rounds"] if known["list_id"] in shown
+                            for row in known.get("runs", ()) if "no_result" in row],
               **score(sets, planted=planted, causes=causes), "with_corrected_labels": None}
     if corrections:
         corrected, _ = load_sets(manifest, path.parent, root, corrections)

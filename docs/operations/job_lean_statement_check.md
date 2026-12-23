@@ -140,6 +140,9 @@ asked twice. Neither accepted anything wrong. `claude-sonnet-5.5` was right in a
 `gemini-4-hydrogen` was right in 12 and twice refused a correct description of an outside function, mainly
 because its formal text leaves out changes to `errno`. The published descriptions do that on purpose.
 
+In `profiles/copilot-prod-opus-5.6.toml`, `claude-opus-5.6` writes the statements and `claude-sonnet-5.5`
+checks them. Both models come from the same vendor, so they may share blind spots.
+
 ## Settings
 
 | Setting | Meaning |

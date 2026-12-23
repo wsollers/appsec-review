@@ -20,8 +20,10 @@ from appsec_review.lean.determination.vocabulary import (
     CheckAnswer,
     CheckSubject,
     DecisionBasis,
+    ModelErrorKind,
     Outcome,
     ReproductionLevel,
+    StandingAssumption,
     UndecidedReason,
 )
 
@@ -59,6 +61,7 @@ TITLE = "Lean decisions about the supplied findings"
 # A longer list of findings starts folded.
 _OPEN_ROWS = 12
 _LONG_TEXT = 800
+_NAMED_PROGRAMS = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -248,11 +251,12 @@ def _summary(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
         ("Of these, only because the reported input never arrives, as an agent judged", fmt_int(input_left_out)),
         ("Of these, for the analysed build only and not for the deployed program", fmt_int(refuted.not_carried_over)),
         ("Of these, where the code may still stop the program or throw", fmt_int(refuted.remaining_effects)),
+        ("Of these, taking for granted that no memory error happened earlier", fmt_int(refuted.standing_assumptions)),
         (Link("Undecided", "#undecided"), fmt_int(counts[Outcome.UNDECIDED])),
         (Link("Code removed", "#code-removed"), fmt_int(counts[Outcome.CODE_REMOVED])),
     ]
     yield Table(("", "Count"), tuple(rows))
-    if input_left_out or refuted.not_carried_over or refuted.remaining_effects:
+    if input_left_out or refuted.not_carried_over or refuted.remaining_effects or refuted.standing_assumptions:
         yield Para("A refuted finding can be in several of the lines that begin with \"Of these\".")
     yield Heading(3, "Cost of the run")
     yield Table(_COST_HEAD, (_cost_cells(decisions.record.cost),))
@@ -337,7 +341,7 @@ def _refuted(decisions: LeanDecisions, places: Places, *, answers: Answers) -> I
         yield from _reading(row, "What was proved:")
         yield from _left_out_input(row, places)
         yield Para(Strong("What it rests on"))
-        yield Bullets(tuple(_rests_on(row, answers)))
+        yield Bullets((*_rests_on(row, answers), *_taken_for_granted(row, decisions)))
         yield from _assumptions(row, places)
         yield from _checks(row, places)
         yield from _facts(row, places)
@@ -382,6 +386,49 @@ def _rests_on(row: FindingDecision, answers: Answers) -> Iterator[Line | Bullets
         yield (Strong("Other things outside the target's code, assumed: "),
                f"{many(len(other), 'assumption')} about the model, the compiler, the environment or callers that the "
                "build does not contain.")
+
+
+def _taken_for_granted(row: FindingDecision, decisions: LeanDecisions) -> Iterator[Line | Bullets]:
+    """What nobody checks, with the confirmed findings that a reader has to know about because of it."""
+    if not (standing := row.result.standing_assumptions):
+        return
+    yield (Strong("Taken for granted by every decision that relies on a proof about an object, and checked by "
+                  "nobody: "), " ".join(item.text for item in standing))
+    if StandingAssumption.NO_EARLIER_MEMORY_ERROR not in standing:
+        return
+    lines: list[Line] = []
+    same, unknown = decisions.memory_errors_beside(row)
+    if same:
+        programs = sorted(row.programs.intersection(name for other in same for name in other.programs))
+        more = len(programs) - _NAMED_PROGRAMS
+        lines.append((f"Confirmed memory {_errors(same)} in the same program (", *codes(programs[:_NAMED_PROGRAMS]),
+                      f" and {fmt_int(more)} more" if more > 0 else "", "): ", *_by_kind(same),
+                      ". Whether that can happen before the code of this finding runs was not examined. It does "
+                      "not change the decision."))
+    if unknown:
+        lines.append((f"Confirmed memory {_errors(unknown)} where the records do not say whether it is the same "
+                      "program: ", *_by_kind(unknown), "."))
+    if lines:
+        yield Bullets(tuple(lines))
+
+
+def _errors(rows: Sequence[FindingDecision]) -> str:
+    return "error" if len(rows) == 1 else "errors"
+
+
+def _by_kind(rows: Iterable[FindingDecision]) -> list[Span]:
+    """Links to findings, grouped by the memory error that each one confirmed."""
+    kinds: dict[ModelErrorKind, list[FindingDecision]] = {}
+    for row in rows:
+        if row.memory_error:
+            kinds.setdefault(row.memory_error, []).append(row)
+    out: list[Span] = []
+    for kind, found in kinds.items():
+        out.append("; " if out else "")
+        for row in found:
+            out += [Link(row.claim.claim_id, f"#{row.anchor}"), ", "]
+        out[-1] = f" ({words(kind)})"
+    return out
 
 
 def _reliance_line(item: Reliance) -> Line:
@@ -495,8 +542,10 @@ _LEVELS = {
 def _evidence(row: FindingDecision, places: Places) -> Iterator[Block]:
     result, lines = row.result, list[Line]()
     if result.proof:
-        lines.append(("Theorem ", Code(result.proof.theorem), ", ",
-                      places.source(row.contract_id, result.proof.proof_source_sha256, "proof source"),
+        parts = result.proof.modules
+        sources = (places.source(row.contract_id, part.sha256, "proof source" if len(parts) == 1
+                                 else f"proof module {part.module}") for part in parts)
+        lines.append(("Theorem ", Code(result.proof.theorem), *(span for source in sources for span in (", ", source)),
                       ", axioms: ", *codes(result.proof.axioms), "."))
     if result.correspondence:
         weakest = min(result.correspondence, key=lambda item: item.level.rank)

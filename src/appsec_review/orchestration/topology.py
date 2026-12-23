@@ -151,6 +151,18 @@ def verify_completed_upstreams(run_root: Path, job_ids: Iterable[str], *, option
     return resolved
 
 
+def required_upstreams(described: Mapping[str, Any], job_id: str) -> tuple[str, ...]:
+    """The jobs in a described graph whose artifacts ``job_id`` reads.
+
+    A producer outside the graph is disabled and is not required. A job that only has to run
+    earlier (``schedule_after``) is not required either.
+    """
+    jobs = {item["job_id"]: item for item in described["jobs"]}
+    if job_id not in jobs:
+        raise ValueError(f"job is not in wave1_review: {job_id}")
+    return tuple(dict.fromkeys(art["job"] for art in jobs[job_id]["consumes"] if art["job"] in jobs))
+
+
 def describe_wave1(config: Any, registry: Any, include: Iterable[str] = ()) -> dict[str, Any]:
     """Describe ``wave1_review`` directly from registered ``Artifact`` contracts."""
     from appsec_review.runtime import job_is_enabled

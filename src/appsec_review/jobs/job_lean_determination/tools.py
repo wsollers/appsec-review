@@ -1,7 +1,7 @@
 """The compiled models and the native build of one component, opened when a claim first needs them."""
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 import shutil
 from typing import Any, Generic, TypeVar
@@ -13,7 +13,14 @@ from appsec_review.jobs.job_lean_correspondence.saved import SavedModels
 from appsec_review.jobs.job_lean_correspondence.settings import CorrespondenceSettings
 from appsec_review.jobs.job_lean_model_generation.settings import JOB_ID as MODEL_JOB_ID, ModelGenerationSettings
 from appsec_review.lean.determination import counterexample
-from appsec_review.lean.determination.checker import CompiledModel, ProofCheck, ProofChecker, Question
+from appsec_review.lean.determination.checker import (
+    Compiled,
+    CompiledModel,
+    ProofCheck,
+    ProofChecker,
+    ProofModule,
+    Question,
+)
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.counterexample import (
     Budget,
@@ -65,8 +72,8 @@ class _Opened(Generic[T]):
 class ComponentTools:
     """Searches and checks for the claims of one component.
 
-    ``search`` and ``sensitivity`` share one comparer and must not run at the same time. ``prepare`` and
-    ``check`` may, because the checker keeps every question in a folder of its own.
+    ``search`` and ``sensitivity`` share one comparer and must not run at the same time. ``prepare``,
+    ``compile_module`` and ``check`` may, because the checker keeps their files apart.
     """
 
     def __init__(self, ground: Ground, start: Callable[[], LibraryComparisons], checker: ProofChecker,
@@ -120,8 +127,12 @@ class ComponentTools:
     def prepare(self, statement: FrozenProposition | FactStatement) -> Question:
         return self.checker.prepare(self._model.get(), statement)
 
-    def check(self, question: Question, theorem: str, proof: str) -> ProofCheck:
+    def check(self, question: Question, theorem: str, proof: Sequence[ProofModule]) -> ProofCheck:
         return self.checker.check(question, theorem, proof)
+
+    def compile_module(self, question: Question | None, modules: Sequence[ProofModule]) -> Compiled:
+        """Compile the last module. Without a question it may only use the model, so any proof can use it."""
+        return self.checker.compile_module(question or self._model.get(), modules)
 
 
 class Workshop:
