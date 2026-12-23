@@ -14,6 +14,7 @@ from tests.unit.job_cbmc_analysis.test_cbmc_analysis import SEED, run_units, run
 from tests.unit.job_esbmc_analysis.support import ReplayExecutor, check, seed, settings, unit_fixture
 
 TIMEOUT = (124, "Parsing\n")
+NO_HEADER = (6, "/target/source/unit.c:1:10: fatal error: 'missing.h' file not found\nERROR: PARSING ERROR\n")
 
 
 def failures(result):
@@ -109,13 +110,35 @@ def test_a_pass_without_a_branch_count_is_marked(tmp_path):
 
 
 def test_a_unit_esbmc_cannot_parse_is_one_gap_with_its_error(tmp_path):
-    broken = (6, "/target/source/unit.c:1:10: fatal error: 'missing.h' file not found\nERROR: PARSING ERROR\n")
-    results, executor = check(tmp_path, "read_at", "mix", overrides={"unit.c symbols": broken})
+    results, executor = check(tmp_path, "read_at", "mix", overrides={"unit.c symbols": NO_HEADER})
     [result] = results
     assert result["judgment"] == "inconclusive" and result["gaps"] == ["parse_error"]
     assert "'missing.h' file not found" in result["reason"]
     assert result["seed_observation_ids"] == seed("read_at")["observation_ids"]
     assert executor.keys == ["unit.c symbols"]
+
+
+@pytest.mark.parametrize("missing", [True, False], ids=["header-missing", "readable"])
+def test_build_image_headers_are_searched_last_and_only_when_one_is_missing(tmp_path, missing):
+    scope, row, unit = unit_fixture(tmp_path, "unit.c")
+    (scope.case_root / "sysroot/usr/include/x86_64-linux-gnu").mkdir(parents=True)
+    executor = ReplayExecutor(unit.job.run_root)
+    engine = EsbmcAnalysis(unit, settings(), executor_factory=lambda *_: executor)
+    execute, searched = executor.execute, []
+
+    def library_user(request):
+        argv = request.argv
+        searched.append([argv[at + 1] for at, flag in enumerate(argv) if flag == "--idirafter"])
+        absent = missing and not searched[-1]
+        executor.answers["unit.c symbols"] = NO_HEADER if absent else recorded
+        return execute(request)
+
+    recorded, executor.execute = executor.answers["unit.c symbols"], library_user
+    [result] = engine.translation_unit(scope, row, [seed("read_at")], scope.case_root)
+    headers = ["/target/sysroot/usr/include/x86_64-linux-gnu", "/target/sysroot/usr/include"]
+    assert result["judgment"] == "counterexample_candidate"
+    assert searched == ([[], headers, headers, headers] if missing else [[], [], []])
+    assert ("/target/sysroot/usr/include" in result["admitted_compile_arguments"]) == missing
 
 
 def test_a_finding_outside_any_function_and_a_constructor_get_readable_reasons(tmp_path):

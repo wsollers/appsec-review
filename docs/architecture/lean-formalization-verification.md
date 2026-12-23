@@ -3,7 +3,7 @@ title: "Lean formalization and forked finding verification"
 kind: "architecture"
 subsystem: "scanners and evidence collection"
 status: "current"
-jobs: ["job_lean_claim_intake", "job_lean_coverage_indexing", "job_lean_determination", "job_lean_finding_verification", "job_lean_formalization", "job_lean_history", "job_lean_model_generation", "job_lean_proposition_freeze", "job_lean_round_record", "job_lean_statement_check"]
+jobs: ["job_lean_claim_intake", "job_lean_coverage_indexing", "job_lean_determination", "job_lean_fact_proof", "job_lean_finding_verification", "job_lean_formalization", "job_lean_history", "job_lean_model_generation", "job_lean_proposition_freeze", "job_lean_round_record", "job_lean_statement_check"]
 last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Lean formalization and forked finding verification
@@ -91,6 +91,14 @@ assumption it relies on. Only `yes` lets a later result count. The files in
 - `job.py` runs this for a review, and `src/appsec_review/lean/statement_check_cli.py` for
   `appsec-review lean check-statement`. Both send the same requests.
 
+## Optional proofs of facts about objects (`job_lean_fact_proof`)
+
+[The fact proof job](../operations/job_lean_fact_proof.md) is off by default. It proves what the code keeps
+true about its objects, once for all claims that rest on it. It is separate because it can take many hours
+and must not be repeated when the decisions are. `facts.py` in
+`src/appsec_review/jobs/job_lean_fact_proof/` does the work with the proof search of the next job, and hands
+over the facts and the lemmas about functions that compiled.
+
 ## Optional determination (`job_lean_determination`)
 
 [The determination job](../operations/job_lean_determination.md) is off by default. It gives each claim
@@ -99,10 +107,12 @@ one result: `refuted`, `confirmed`, `code_removed` or `undecided`. The rules are
 `src/appsec_review/jobs/job_lean_determination/` split the work:
 
 - `inputs.py` reads the claims, statements, checks, models and earlier rounds, and plans what to keep.
-- `facts.py` proves facts about objects, for all contracts, before any claim is decided.
+- `stage.py` holds what both jobs share: settings, tools, time limit and publishing.
+- `lemmas.py` hands lemmas about functions from the fact proof job to this one.
 - `decide.py` takes each claim through the search for a failing input and then the proof search.
-- `proving.py` asks a model for proofs and gives each one to the proof checker. The model never sees
-  where a claim came from or what another tool said about it.
+- `proving.py` asks a model for proofs in small pieces and gives each one to the proof checker. The model
+  never sees where a claim came from or what another tool said about it. `pieces.py` makes a Lean module of
+  each piece and keeps those that compile.
 - `outcome.py` builds the results and applies the acceptance rules to each one.
 - `measure.py` and `records.py` keep the time, Lean time and model use of every step.
 
@@ -225,10 +235,13 @@ flowchart LR
   statements --> check["job_lean_statement_check (opt-in)"]
   models -. "Contract and models" .-> check
   check --> answers["Yes, no or cannot tell, for each statement and assumption"]
-  statements --> determine["job_lean_determination (opt-in)"]
+  statements --> factproof["job_lean_fact_proof (opt-in)"]
+  answers --> factproof
+  models -. "Contract and models" .-> factproof
+  comparison["job_lean_correspondence (opt-in)"] -. "Model comparison" .-> factproof
+  factproof --> determine["job_lean_determination (opt-in)"]
+  statements --> determine
   answers --> determine
-  models -. "Contract and models" .-> determine
-  comparison["job_lean_correspondence (opt-in)"] -. "Model comparison" .-> determine
   determine --> decisions["One result for each claim"]
   decisions --> saved["job_lean_round_record (opt-in)"]
   saved -. "Settings of a later run" .-> models

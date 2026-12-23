@@ -23,6 +23,9 @@ as a hypothesis whose ``lean_expr`` is a list of clauses separated by ``;``::
                        such range also has to be writable for the call to be covered. With ``changes
                        P, N if C``, for a pointer that may be null as in ``strtol``, both only count
                        if C is true when the call is made. C must not be about which memory is there.
+``changes variables``  the call may change every variable of the program that is not constant, also behind a
+                       library function. That is for one that calls back into the program without being
+                       given the address of a function.
 ``releases P``         the call releases the heap object that starts at P, as ``free`` would. For the
                        call to be covered, P has to be the start of a live heap object. Any later use
                        or release of that object is an error in the model. At most once, because two
@@ -35,7 +38,11 @@ as a hypothesis whose ``lean_expr`` is a list of clauses separated by ``;``::
 ``ensures C``          what is true of the result and of memory once it has returned.
 
 Conditions use the language of ``expressions.py``. The arguments are ``arg1``, ``arg2`` and so on,
-and an ``i1`` is a truth value. Whatever no clause mentions stays as it was.
+and an ``i1`` is a truth value. ``variable(name)`` and ``errno`` can be named too. A part of ``ensures`` about a
+variable that the model of the question does not have is left out, so one description serves all of them.
+
+Whatever no clause mentions stays as it was, except ``errno`` and variables of the program. ``frame.py`` says
+which of those a call may change, and ``ensures unchanged(...)`` takes one out again.
 
 The statement then speaks about every behaviour that meets the assumptions. Two rules keep an
 assumption from hiding a fault:
@@ -51,13 +58,14 @@ there with a name for the place, and ``stop_name`` says which one.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 import re
-from typing import TypeVar
+from typing import TYPE_CHECKING, TypeVar
 
 from .expressions import (
     AFTER,
     BEFORE,
+    ERRNO,
     MEM,
     POINTER,
     RESULT,
@@ -82,9 +90,14 @@ from .expressions import (
     say,
     show,
     truth,
+    variables_of,
     writable,
 )
+from .frame import Code, Frame
 from .vocabulary import ModelErrorKind
+
+if TYPE_CHECKING:
+    from .model import ModelVariable
 
 PREFIX = "external:"
 TERMINATE = "std::terminate"
@@ -108,6 +121,8 @@ _NO_FORMAT = re.compile(r"open(?:at)?(?:64)?|(?:mq|sem)_open|fcntl(?:64)?|ioctl|
 # Their arguments say what is written, are behind a pointer, or are wide characters. No clause covers that.
 _NOT_DESCRIBED = re.compile(r"(?:__isoc\d+_)?v?[fs]?w?scanf|v(?:f|s|sn|d|as)?printf|__v\w*printf_chk|(?:__)?vsyslog(?:_chk)?"
                             r"|v(?:err|warn)x?|_*v?[fs]?wprintf(?:_chk)?|_Z\w*__va_list_tag\w*")
+# What a C library calls the function behind the macro ``errno``.
+_ERRNO_PLACE = frozenset({"__errno_location", "__errno", "___errno", "_errno", "__error"})
 _FIRST = ("returns", "returns or throws", "returns or ends")
 _ENDS = re.compile(r"([A-Za-z0-9_$.@?/+-]+), compiled as .*, ends the program\.")
 # The library functions with a rule in the model that stops, and the name it gives.
@@ -205,15 +220,25 @@ class Outside:
     releases: Term | None
     creates: bool
     ensures: Term | None
+    frame: Frame = field(default_factory=Frame)
+    unknown: tuple[str, ...] = ()
+    """Variables that the text names and the model does not have."""
 
     @classmethod
-    def read(cls, assumption_id: str, signature: Signature, callers: tuple[str, ...], text: str) -> Outside:
-        """Raises ``ExpressionError`` if the text has no exact meaning."""
+    def read(cls, assumption_id: str, signature: Signature, callers: tuple[str, ...], text: str,
+             variables: Iterable[ModelVariable] = (), code: Code = Code()) -> Outside:
+        """Raises ``ExpressionError`` if the text has no exact meaning.
+
+        ``variables`` are those of the model, and ``code`` is what the build shows about the function.
+        """
+        variables = tuple(variables)
+        known, unknown = {ERRNO, *(row.name for row in variables)}, set()
         first, *rows = [" ".join(row.split()) for row in text.split(";")]
         if first not in _FIRST:
             raise ExpressionError(f"it has to start with {' or '.join(map(repr, _FIRST))}, as in '{EXAMPLE}'")
-        before = Scope(signature.parameters)
-        after = Scope(signature.parameters, signature.result)
+        before = Scope(signature.parameters, variables=None)
+        after = Scope(signature.parameters, signature.result, variables=None)
+        calls_back = False
         changes: list[tuple[Term, Term, Term | None]] = []
         found: dict[str, str] = {}
         for row in rows:
@@ -221,11 +246,17 @@ class Outside:
             if word not in ("requires", "format", "changes", "releases", "creates", "ensures") or (
                     bool(rest) == (word == "creates")):
                 raise ExpressionError(f"{row!r} is not a clause; the clauses are 'requires C', 'format P', 'changes P, N', "
-                                      "'changes P, N if C', 'releases P', 'creates' and 'ensures C'")
-            if word == "changes":
+                                      "'changes P, N if C', 'changes variables', 'releases P', 'creates' and 'ensures C'")
+            if row == "changes variables":
+                calls_back = True
+            elif word == "changes":
                 span, _, only = rest.partition(" if ")
-                changes.append((*clause(word, region, span, before),
-                                clause(word, condition, only, before) if only else None))
+                start, size = clause(word, region, span, before)
+                when = clause(word, condition, only, before) if only else None
+                if (name := _variable(start)) is not None and name not in known:
+                    unknown.add(name)
+                else:
+                    changes.append((start, size, when))
             elif word in found:
                 raise ExpressionError(f"{word} is given twice; " + (
                     "two pointers could name the same object, which the call would then release twice"
@@ -242,7 +273,19 @@ class Outside:
                     for start, size, when in changes), *(() if releases is None else (from_heap(releases),))]
         covered = both(*dict.fromkeys(needed)) if needed else None
         _check_arguments(signature, needed)
+        if strange := {name for row in (*needed, *(term for row in changes for term in row if term is not None))
+                       for name in variables_of(row)} - known:
+            raise ExpressionError(f"{' and '.join(sorted(strange))} is not a variable of this model, so nothing tells which "
+                                  "calls the assumption covers or how much they change")
         ensures = clause("ensures", condition, found["ensures"], after) if "ensures" in found else None
+        if ensures is not None and (missing := variables_of(ensures) - known):
+            unknown |= missing
+            left = [row for row in required(ensures) if variables_of(row) <= known]
+            ensures = both(*left) if left else None
+        if signature.symbol in _ERRNO_PLACE and not any(map(_is_errno, required(ensures) if ensures is not None else ())):
+            raise ExpressionError(f"{signature.symbol} is how compiled code finds errno, so its description has to say "
+                                  "'ensures result = errno'. Otherwise a statement would take errno to be unchanged by calls "
+                                  "that set it")
         for _, _, when in changes:
             if when is not None and len(truth(when)) == 1:
                 raise ExpressionError(f"changes: {show(when)} is {'always' if True in truth(when) else 'never'} true, so "
@@ -258,8 +301,13 @@ class Outside:
             raise ExpressionError("ensures: created(...) needs the clause 'creates'; without it the call creates nothing")
         if ensures is not None and True not in truth(ensures, () if covered is None else (covered,)):
             raise ExpressionError(f"ensures: nothing can meet {show(ensures, False)}")
+        frame = Frame.of(signature.parameters, variables, code, calls_back=calls_back)
         return cls(assumption_id, signature, callers, first == "returns or throws", ends, covered, tuple(changes), releases,
-                   "creates" in found, ensures)
+                   "creates" in found, ensures, frame, tuple(sorted(unknown)))
+
+    def with_errno(self) -> Outside:
+        """The same for a statement that needs to know what may happen to ``errno``."""
+        return replace(self, frame=replace(self.frame, errno=True))
 
     @property
     def symbol(self) -> str:
@@ -286,7 +334,7 @@ class Outside:
     @property
     def helpers(self) -> tuple[str, ...]:
         return (*dict.fromkeys("taken'" if when is None else "takenIf'" for _, _, when in self.changes), *(("released'",) if self.releases is not None else ()),
-                *(("grown'",) if self.creates else ()))
+                *self.frame.helpers, *(("grown'",) if self.creates else ()))
 
     @property
     def unclear(self) -> tuple[str, ...]:
@@ -322,6 +370,7 @@ class Outside:
             memory = f"({what} {memory} {AFTER}{may} {lean(start)} {lean(size)})"
         if returned and self.releases is not None:
             memory = f"(released' {memory} {lean(self.releases)})"
+        memory = self.frame.around(memory)
         return f"(grown' {memory} {AFTER})" if self.creates else memory
 
     def definitions(self, number: int, long: bool = False) -> tuple[str, ...]:
@@ -372,7 +421,7 @@ class Outside:
         yield (f"The assumption covers every call to {name}." if self.covered is None else
                f"The assumption covers a call to {name} only if this is true when it is made: {say(self.covered)}. "
                f"In the exact notation: {show(self.covered)}")
-        ranges = _ranges(self.changes)
+        ranges = " and ".join(filter(None, (_ranges(self.changes), self.frame.words)))
         way = " or throws an exception" if self.throws else " or ends the program there" if self.ends else ""
         yield (f"A covered call to {name} returns{way}, without undefined "
                f"behaviour. It {f'may change {ranges}, to anything, and nothing else' if ranges else 'changes no memory'}. "
@@ -382,6 +431,11 @@ class Outside:
                   f"{say(self.releases)}, and no other. Any later use "
                   "or release of that object makes the statement false, and so does this call if the pointer is null, "
                   "was already released or is not the start of a heap object."))
+        if (spared := self.frame.spared(name, bool(self.changes))) is not None:
+            yield spared
+        if self.unknown:
+            yield (f"What the text says about {' and '.join(self.unknown)} is left out, because the code in question does not "
+                   f"use {'that variable' if len(self.unknown) == 1 else 'those variables'}.")
         if self.ends:
             yield (f"If {name} ends the program, or another program takes its place, no code after the call runs. A "
                    "statement accepts that only if it says that the program may stop. Otherwise such an end makes it "
@@ -411,10 +465,22 @@ class Outside:
             yield (f"Nothing is required about where the object that {name} releases comes from. A call that passes "
                    f"memory from malloc, new or another function, which {name} must not release, is assumed to be "
                    "harmless.")
-        if self.ensures is not None and (row := pins_output(self.ensures)) is not None:
+        pinned = [row for row in required(self.ensures) if not _is_errno(row)] if self.ensures is not None else []
+        if pinned and (row := pins_output(both(*pinned))) is not None:
             yield (f"The assumption about {name} ties its answer to exact values: {show(row, False)}. Where that "
                    "leaves one value, the same call with the same memory always gets the same answer. Check that it "
                    "really does.")
+
+
+def _variable(place: Term) -> str | None:
+    """The variable that the place is in, if it is counted from one."""
+    while place.op.startswith("move"):
+        place = place.args[0]
+    return place.name if place.op == "variable" else None
+
+
+def _is_errno(row: Term) -> bool:
+    return row.op == "=" and {side.op for side in row.args} == {"result", "variable"} and variables_of(row) == {ERRNO}
 
 
 def only_written(name: str, ranges: Iterable[tuple[Term, Term, Term | None]]) -> str:

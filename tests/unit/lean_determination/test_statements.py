@@ -13,7 +13,7 @@ from appsec_review.lean.determination.model import ModelVariable
 from appsec_review.lean.determination.proposition import Property
 from appsec_review.lean.determination.render import NotRendered
 from tests.unit.lean_determination.examples import ROOT, Target, claim, lead
-from tests.unit.lean_determination.scenes import COPY, NO_UB, SCALE, Scene, T, ensures
+from tests.unit.lean_determination.scenes import COPY, NO_UB, SCALE, Scene, T, ensures, left_open
 
 SUPPORT = ROOT / "src/appsec_review/lean/extract/support/CxxModel/Core.lean"
 NEEDS = ("plain(p, n.toNat)", "writable(out, cap.toNat)", "separate(p, n.toNat, out, cap.toNat)")
@@ -129,6 +129,30 @@ def test_variables_are_there_with_unknown_contents() -> None:
     assert "variables'" not in Scene.of(*NEEDS).statement(NO_UB).source
 
 
+def test_reading_names_what_the_model_leaves_out_only_where_the_code_has_it() -> None:
+    def lines(*rows: ModelVariable, registers: bool = False) -> list[str]:
+        scene = Scene.of(*NEEDS, variables=rows)
+        if registers:
+            made = replace(left_open("__cxa_atexit", "i32 (ptr, ptr, ptr)"), assumption_id="library:__cxa_atexit")
+            scene = replace(scene, manifest=replace(
+                scene.manifest, generated_assumptions=(*scene.manifest.generated_assumptions, made),
+                functions=tuple(replace(row, assumption_ids=(*row.assumption_ids, made.assumption_id))
+                                for row in scene.manifest.functions)))
+        row = claim(Target())
+        found = scene.reading(row, scene.frozen(row)).lines
+        return [text for text in found if "declare" in text or "registers to run" in text]
+
+    late = ModelVariable("table", "ns::table", "const Table", 40, False, True)
+    fixed = ModelVariable("limit", "limit", "const int", 4, True, True)
+    assert lines() == lines(ModelVariable("hits", "hits", "int", 4, False), fixed) == []
+    (line,) = lines(late, fixed)
+    assert "Whether something writes to ns::table after it was set up" in line and "does not answer a finding" in line
+    (line,) = lines(ModelVariable("stdout", "stdout", "type not recorded", 8, False, None))
+    assert "Whether stdout is declared const." in line
+    (line,) = lines(registers=True)
+    assert "destructors of static objects" in line and "does not answer a finding" in line
+
+
 @pytest.mark.parametrize("asked", [
     NO_UB, ensures(COPIED), Property(T.GUARDED_EFFECT, effect="result.toInt = 0", guard="n.toNat ≥ 2"),
     Property(T.BOUNDED_OUTPUT, measure="allocated()", bound="100"),
@@ -174,6 +198,15 @@ def test_each_condition_of_a_long_statement_has_its_own_definition() -> None:
     condition = short.split("def Allowed (")[1].split("constants' mem' = true ∧\n  ")[1].split("\n\n")[0]
     assert condition == long.split("def Allowed0 (")[1].split(" : Prop :=\n  ")[1].split("\n\n")[0]
     assert "≤ (20 : Int)" in long.split("def Allowed1 (")[1].split("instance")[0]
+
+
+def test_a_repeated_condition_is_long_sooner() -> None:
+    """Lean gives up on 150 parts for each index, but not on as many that are said once."""
+    body = " ∧ ".join(f"i32(p + 64 * i + {4 * number}) ≤ {number}" for number in range(13))
+    once, every = (Scene.of(row).statement(NO_UB).source for row in (
+        body.replace("i32(p + 64 * i", "i32(p + 64 * 3"), f"every(i, 8, {body})"))
+    assert "instDecidableAnd" not in once
+    assert "Nat.decidableBallLT" in every and "def Allowed0 (" in every
 
 
 def test_a_string_that_does_not_end_neither_has_nor_lacks_a_byte() -> None:

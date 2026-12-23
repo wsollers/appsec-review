@@ -374,11 +374,12 @@ def _blind_spots(claim: Claim, proposition: FrozenProposition, state: DecisionSt
         yield Obstacle(UndecidedReason.STACK_USE_NOT_MODELED, STACK_ASSUMPTION, why)
     if about := not_modeled(claim, failure):
         yield Obstacle(about.reason, None, about.text)
-    kinds = proposition.claimed_error_kinds
-    if kinds and proposition.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR and not names_fault(
-            claim, kinds, failure):
-        yield Obstacle(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, None, f"{NOT_NAMED}: {', '.join(kinds)}")
-    why, endless = why_out_of_bounds(claim, kinds, failure), never_ends(claim, failure)
+    kinds, endless = proposition.claimed_error_kinds, never_ends(claim, failure)
+    if proposition.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR and not (
+            names_fault(claim, kinds, failure) if kinds else endless):
+        yield Obstacle(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, None, f"{NOT_NAMED}: {', '.join(kinds)}" if kinds else (
+            "neither the rule nor the words of the claim say that a call never ends, and the statement names no fault"))
+    why = why_out_of_bounds(claim, kinds, failure)
     counted = _counts_memory(claim, proposition)
     if why is None and not endless and not counted:
         return

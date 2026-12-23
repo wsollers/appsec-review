@@ -881,7 +881,7 @@ PROFILE_MODEL_JOBS: tuple[str, ...] = (
     "job_dependency_intelligence", "job_owasp_control_assessment")
 PROFILE_NAMED_MODEL_JOBS: tuple[str, ...] = (
     "job_poc_generation", "job_lean_finding_verification", "job_lean_proposition_freeze",
-    "job_lean_statement_check", "job_lean_determination")
+    "job_lean_statement_check", "job_lean_determination", "job_lean_fact_proof")
 # Jobs of which a profile may set only `settings.enabled`.
 PROFILE_ENABLED_ONLY_JOBS = frozenset({
     "job_cbmc_analysis", "job_esbmc_analysis", "job_lean_formalization", "job_lean_history", "job_lean_claim_intake",
@@ -1074,6 +1074,8 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
             allowed_named = (
                 {"models", "retry", "enabled", "max_candidates", "max_excerpt_lines", "formulation_workers"}
                 if job_id == "job_lean_finding_verification"
+                else {"enabled", "workers", "total_seconds"}
+                if job_id == "job_lean_fact_proof"
                 else {"models", "retry", "enabled", "workers", "total_seconds"}
                 if job_id == "job_lean_determination"
                 else {"models", "retry", "enabled"}
@@ -1292,7 +1294,8 @@ def _apply_profile(document: dict[str, Any], profile: Mapping[str, Any]) -> None
                 target.update(values)
             continue
         if job_id in PROFILE_NAMED_MODEL_JOBS:
-            for scalar_key in ("enabled", "max_candidates", "max_excerpt_lines", "formulation_workers"):
+            for scalar_key in ("enabled", "max_candidates", "max_excerpt_lines", "formulation_workers", "workers",
+                               "total_seconds"):
                 if scalar_key in settings:
                     base_table(("jobs", job_id, "settings"))[scalar_key] = settings[scalar_key]
             if "models" in settings:
@@ -2206,6 +2209,9 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         elif job_id == "job_lean_proposition_freeze":
             from appsec_review.jobs.job_lean_proposition_freeze.settings import PropositionFreezeSettings
             typed_settings = PropositionFreezeSettings.from_mapping(settings)
+        elif job_id == "job_lean_fact_proof":
+            from appsec_review.jobs.job_lean_fact_proof.settings import FactProofSettings
+            typed_settings = FactProofSettings.from_mapping(settings)
         elif job_id == "job_lean_determination":
             from appsec_review.jobs.job_lean_determination.settings import DeterminationSettings
             typed_settings = DeterminationSettings.from_mapping(settings)

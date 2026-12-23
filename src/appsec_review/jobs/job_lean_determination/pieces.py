@@ -61,13 +61,13 @@ class Draft:
 
 @dataclass(frozen=True, slots=True)
 class Piece:
-    """A draft as a complete module. ``function`` is the model's module of the function it is about.
+    """A draft as a complete module. ``functions`` are the model's modules it may talk about.
 
     ``starts`` has the first line of each part. A piece ``about_statement`` serves that statement only.
     """
 
     module: ProofModule
-    function: str
+    functions: tuple[str, ...]
     draft: Draft
     about_statement: bool
     starts: tuple[tuple[int, str], ...]
@@ -75,6 +75,11 @@ class Piece:
     @property
     def name(self) -> str:
         return self.module.name.rsplit(".", 1)[1]
+
+    @property
+    def function(self) -> str:
+        """The one it is about."""
+        return self.functions[0]
 
     @property
     def namespace(self) -> str:
@@ -157,6 +162,13 @@ class Shelf:
         with self._lock:
             self._pieces = (*self._pieces, piece)
 
+    def take_over(self, piece: Piece) -> None:
+        """Keep a piece that was made elsewhere. Its name is not given to another one."""
+        short, number = piece.name.rsplit("_", 1)
+        with self._lock:
+            self._numbers[short] = max(self._numbers[short], int(number))
+        self.keep(piece)
+
     def turn(self, function: str) -> threading.Lock:
         with self._lock:
             return self._turns.setdefault(function, threading.Lock())
@@ -194,7 +206,7 @@ def assemble(draft: Draft, name: str, functions: Sequence[str], kept: Sequence[P
         starts.append((len(lines) + 1, part))
         lines += text.split("\n")
     lines += ["", f"end {NAMESPACE}.{name}", ""]
-    return Piece(ProofModule(f"{PROOF_MODULE}.{name}", "\n".join(lines)), functions[0], draft, about_statement,
+    return Piece(ProofModule(f"{PROOF_MODULE}.{name}", "\n".join(lines)), tuple(functions), draft, about_statement,
                  tuple(starts))
 
 

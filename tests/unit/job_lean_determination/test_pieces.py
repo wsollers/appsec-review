@@ -201,7 +201,7 @@ def imports(made: Piece) -> list[str]:
     return re.findall(r"^import (\S+)$", made.module.text, re.M)
 
 
-OTHER = Piece(ProofModule(f"{PROOF_MODULE}.read_u16_1", ""), "Model.t.read_u16", Draft(None, ()), False, ())
+OTHER = Piece(ProofModule(f"{PROOF_MODULE}.read_u16_1", ""), ("Model.t.read_u16",), Draft(None, ()), False, ())
 
 
 @pytest.mark.parametrize("definitions, proof, expected, about_statement", [

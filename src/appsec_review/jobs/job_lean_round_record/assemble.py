@@ -177,7 +177,7 @@ class _Assembly:
         """The proofs about this contract's functions, including those only another contract needs."""
         wanted: dict[DocumentRef, None] = {}
         items = []
-        for row in self.made.determination.facts if self.made.determination else ():
+        for row in self.made.facts.facts if self.made.facts else ():
             if row.contract_id == name:
                 wanted[row.proof] = None
                 items.append(replace(row.item, reason=_FACT_REASONS[row.item.disposition]))

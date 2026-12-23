@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from appsec_review.lean.extract.debuginfo import variable_text
+from appsec_review.lean.extract.debuginfo import declared_const, variable_text
 from appsec_review.lean.extract.inventory import Places, UnitDigests
 from appsec_review.lean.extract.library import Library
 from appsec_review.lean.extract.statics import Storage
@@ -165,6 +165,25 @@ def test_a_variable_is_shown_with_its_source_name_and_type() -> None:
     scope = Places(module).scope
     assert variable_text(module, "v", scope) == ("CNet::ms_File", "char *")
     assert variable_text(module, "w", scope) == ("w", "type not recorded")
+
+
+@pytest.mark.parametrize(("ref", "expected"), [
+    ("!3", False), ("!4", True), ("!5", False), ("!6", True), ("!7", True), ("!9", True), ("!99", None),
+], ids=["int", "const-int", "pointer-to-const", "const-pointer", "alias-of-const", "array-of-const", "no-type"])
+def test_what_cpp_calls_const_is_read_from_the_type_of_the_variable_itself(ref: str, expected: bool | None) -> None:
+    text = f"""
+@v = internal global i32 0, align 4, !dbg !1
+!1 = !DIGlobalVariableExpression(var: !2, expr: !DIExpression())
+!2 = distinct !DIGlobalVariable(name: "v", type: {ref}, isLocal: true, isDefinition: true)
+!3 = !DIBasicType(name: "int", size: 32, encoding: DW_ATE_signed)
+!4 = !DIDerivedType(tag: DW_TAG_const_type, baseType: !3)
+!5 = !DIDerivedType(tag: DW_TAG_pointer_type, baseType: !4, size: 64)
+!6 = !DIDerivedType(tag: DW_TAG_const_type, baseType: !5)
+!7 = !DIDerivedType(tag: DW_TAG_typedef, name: "Fixed", baseType: !4)
+!8 = !DISubrange(count: 3)
+!9 = !DICompositeType(tag: DW_TAG_array_type, baseType: !7, elements: !{{!8}})
+"""
+    assert declared_const(project(text).units["0.cpp"].module, "v") is expected
 
 
 FIRST_USE = """
