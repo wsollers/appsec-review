@@ -203,6 +203,9 @@ STATEMENTS = {
     "LACKS": reader("lacks(r, 0x25)").statement(NO_UB),
     "HAS": reader("¬lacks(r, 0x25)").statement(NO_UB),
     "LACKSHIGH": reader("lacks(r, 255)").statement(NO_UB),
+    "SAME": Scene.of("same(p, out, 8)", model="Model.t.unchecked").statement(NO_UB),
+    "DIFFER": Scene.of("¬same(p, out, 8)", model="Model.t.unchecked").statement(NO_UB),
+    "KEPT": reader().statement(ensures("unchanged(r, 8)")),
     "OWNED": Scene.of("from_heap(p)", model="Model.t.checked").statement(NO_UB),
     "BACK": reader(f"{LEFT} = -2").statement(NO_UB),
     "TABLE": reader("every(i, 3, i < u8(r) → u8(r + 1 + 2 * i) < 9)").statement(NO_UB),
@@ -349,6 +352,19 @@ example : ∀ m ∈ [mem [bytes [37, 36]], mem [{ kind := .malloc, data := #[.un
 example : ¬ LACKS.Allowed (mem [bytes [0]]) .null := by decide
 example : LACKSHIGH.Allowed (mem [bytes [127, 0]]) (P 0) := by decide
 example : ¬ LACKSHIGH.Allowed (mem [bytes [255, 0]]) (P 0) := by decide
+
+-- The bits of a NaN that the program computed are open, so it neither equals other bytes nor differs from them.
+def open8 : Block := { kind := .malloc, data := ((List.range 8).map (Byte.nan 8 ·)).toArray }
+def zeros : Block := bytes (List.replicate 8 0)
+example : ∀ m ∈ [mem [open8, open8], mem [open8, zeros], mem [zeros, open8]],
+    ¬ SAME.Allowed m (P 0) 0#64 (P 1) 0#64 ∧ ¬ DIFFER.Allowed m (P 0) 0#64 (P 1) 0#64 := by decide
+example : SAME.Allowed (mem [zeros, zeros]) (P 0) 0#64 (P 1) 0#64 := by decide
+example : DIFFER.Allowed (mem [zeros, bytes [0, 0, 0, 0, 0, 0, 0, 1]]) (P 0) 0#64 (P 1) 0#64 := by decide
+def KEPT.verdict (a b : Block) : Bool × Bool := (compared' (mem [a]) (mem [b]) (P 0) 8, unchanged' (mem [a]) (mem [b]) (P 0) 8)
+example : KEPT.verdict open8 open8 = (true, true) := by decide
+example : KEPT.verdict zeros zeros = (true, true) := by decide
+example : KEPT.verdict zeros (bytes [1, 0, 0, 0, 0, 0, 0, 0]) = (true, false) := by decide
+example : (KEPT.verdict open8 zeros).1 = false ∧ (KEPT.verdict zeros open8).1 = false := by decide
 
 -- An object is new if the memory before the call does not have it.
 example : created' (mem [bytes [1]]) (mem [bytes [1], bytes [2] .malloc]) (P 1) = true := by decide

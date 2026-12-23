@@ -164,6 +164,10 @@ def bytes' (m : {MEM}) (p : {POINTER}) (n : Int) : List {BYTE} :=
     "initialized'": (f"""\
 def initialized' (m : {MEM}) (p : {POINTER}) (n : Int) : Bool :=
   readable' m p n && (bytes' m p n).all fun | .undef => false | _ => true""", ("readable'", "bytes'")),
+    "exact'": (f"""\
+/-- Whether the `n` bytes at `p` are initialized and none is part of a NaN whose bits are open. -/
+def exact' (m : {MEM}) (p : {POINTER}) (n : Int) : Bool :=
+  readable' m p n && (bytes' m p n).all fun | .undef | .nan _ _ => false | _ => true""", ("readable'", "bytes'")),
     "plain'": (f"""\
 def plain' (m : {MEM}) (p : {POINTER}) (n : Int) : Bool :=
   readable' m p n && (bytes' m p n).all fun | .val _ => true | _ => false""", ("readable'", "bytes'")),
@@ -278,6 +282,11 @@ def format' (m : {MEM}) (p : {POINTER}) (vs : List {VALUE}) (changed : List ({PO
     "unchanged'": (f"""\
 def unchanged' (m a : {MEM}) (p : {POINTER}) (n : Int) : Bool :=
   readable' m p n && readable' a p n && bytes' m p n == bytes' a p n""", ("readable'", "bytes'")),
+    "compared'": (f"""\
+/-- Whether it is known if the `n` bytes at `p` changed: not if the bits of a NaN are open and there
+was something else before or after it. -/
+def compared' (m a : {MEM}) (p : {POINTER}) (n : Int) : Bool :=
+  bytes' m p n == bytes' a p n || (bytes' m p n ++ bytes' a p n).all fun | .nan _ _ => false | _ => true""", ("bytes'",)),
     "owned'": (f"""\
 def owned' (k : {KIND}) (m : {MEM}) (p : {POINTER}) : Bool :=
   match object' m p with
@@ -376,16 +385,19 @@ FACTS = MappingProxyType({
                      "null, outside the object, or in another or a released object, the condition is false.",
                      "((distance' {m} {0} {1}).isSome = true)", ("distance'",)),
     "same": Fact((P, P, N), C, "(same' {m} {0} {1} {2} = true)", "the {2} bytes at {0} and at {1} are equal",
-                 "the n bytes from p equal the n bytes from q. Both ranges have to be initialized.",
-                 "(initialized' {m} {0} {2} = true ∧ initialized' {m} {1} {2} = true)", ("initialized'", "same'")),
+                 "the n bytes from p equal the n bytes from q. Both ranges have to be initialized, and hold no NaN "
+                 "that the program computed, because its exact bits are not known.",
+                 "(exact' {m} {0} {2} = true ∧ exact' {m} {1} {2} = true)", ("exact'", "same'")),
     "separate": Fact((P, N, P, N), C, "(separate' {0} {1} {2} {3} = true)",
                      "the {1} bytes at {0} and the {3} bytes at {2} do not overlap",
                      "no byte belongs to both the n bytes from p and the k bytes from q.",
                      needs=("separate'",), memory=False),
     "unchanged": Fact((P, N), C, "(unchanged' {before} {m} {0} {1} = true)",
                       "the {1} bytes at {0} are the same after the call as before it",
-                      "readable(p, n) both before and after the call, with the same n bytes.",
-                      needs=("unchanged'",), after_only=True),
+                      "readable(p, n) both before and after the call, with the same n bytes. The exact bits of a NaN that "
+                      "the program computed are not known: another such NaN in its place counts as the same, and "
+                      "if anything else was or is there, the condition is false.",
+                      "(compared' {before} {m} {0} {1} = true)", ("unchanged'", "compared'"), after_only=True),
     "allocated": Fact((), N, "((allocated' {before} {m} : Nat) : Int)", "the heap memory the call allocated, in bytes",
                       "the total size of all heap objects the call created, including those it released again.",
                       needs=("allocated'",), low=0, after_only=True),

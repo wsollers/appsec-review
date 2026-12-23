@@ -244,6 +244,11 @@ def _without_round(context: JobContext, summary: Mapping[str, Any],
     return tuple(missing)
 
 
+def nothing_modeled(context: JobContext, summary: Mapping[str, Any]) -> tuple[ContractWithoutRound, ...]:
+    """Every contract with the reason why it has no model, if none has one. Otherwise nothing."""
+    return () if context.inputs(LEAN_MODEL_MANIFEST) else _without_round(context, summary, {})
+
+
 def _status(context: JobContext, job_id: str) -> ProducerStatus | None:
     """How the job ended. Of several instances the one that did not do everything counts."""
     found = [ProducerStatus(row["terminal_status"]) for row in context.upstream_statuses(job_id).values()]
