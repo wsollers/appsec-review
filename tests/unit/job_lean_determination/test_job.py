@@ -92,6 +92,20 @@ def test_without_a_yes_there_is_no_proof_search(tmp_path: Path, answers: dict[st
     assert done.row().obstacles
 
 
+@pytest.mark.parametrize("classes, decided", [
+    (None, ("undecided", "failure_class_not_confirmed")),
+    ((), ("undecided", "failure_class_not_confirmed")),
+    ((V.FailureClass.OUT_OF_BOUNDS,), ("confirmed", None)),
+], ids=["nobody-asked", "names-nothing", "named"])
+def test_a_failing_input_counts_only_once_a_second_agent_has_read_the_finding(
+        tmp_path: Path, classes: tuple[V.FailureClass, ...] | None, decided: tuple[str, str | None]) -> None:
+    given = Given.unnamed(target())
+    done = run(tmp_path, given if classes is None else given.read_as(*classes),
+               searched=lambda _, statement: fails(statement))
+    assert done.decided == {"V-1": decided}
+    assert bool(done.used("search")) is (decided[0] == "confirmed") and not done.writer.requests
+
+
 def test_a_failure_on_inputs_that_may_be_impossible_confirms_nothing(tmp_path: Path) -> None:
     done = run(tmp_path, one(limits=NO), searched=lambda _, statement: fails(statement))
     assert done.decided == {"V-1": ("undecided", "input_limits_not_accepted")} and not done.writer.requests

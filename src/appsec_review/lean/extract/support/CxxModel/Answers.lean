@@ -258,6 +258,8 @@ structure Description where
   number : Nat
   symbol : String
   arguments : String
+  /-- False for a function that always throws. -/
+  returns : Bool
   throws : Bool
   /-- It says nothing about calls that throw. -/
   leavesOutThrows : Bool
@@ -326,11 +328,12 @@ A byte that nobody had set and that looks the same afterwards counts as unchange
 byte does that got the value it had. `others` is memory after the call if such bytes were set after all. -/
 def Description.check (d : Description) (args : List Val) (before : Mem) (ending : Ending) (result : Val)
     (after : Mem) (others : List Mem) : Check :=
+  let broken := if d.returns then "returns" else "throws"
   match ending with
   | .throws ty =>
     if d.throws then checkMem (d.kept args true before after) after else .contradicted "returns" s!"throws {ty}"
-  | .ends => if d.ends then checkMem (d.kept args false before after) after else .contradicted "returns" "ends the program"
-  | .returns => (checkMem (d.kept args true before after) after).and (
+  | .ends => if d.ends then checkMem (d.kept args false before after) after else .contradicted broken "ends the program"
+  | .returns => if !d.returns then .contradicted broken s!"returns {showVal result}" else (checkMem (d.kept args true before after) after).and (
     if (after :: others).any (d.returned args before result) then .kept
     else if unknown before args || unknown after (result :: args) then .undecided "ensures needs bytes that are not known"
     else .contradicted "ensures" s!"returns {showVal result}")
@@ -360,7 +363,7 @@ def Description.line (d : Description) (answer : Option Answer) (objects : Objec
     if !d.covered args before then
       if unknown before args then "undecided requires needs bytes that are not known" else "uncovered"
     else match ended with
-      | none => if d.ends then "open ends" else "open"
+      | none => if d.ends then "open ends" else if d.returns then "open" else "open throws"
       | some (ending, v, after, others) =>
         if d.leavesOutThrows && ending.thrown then "uncovered"
         else match d.check args before ending v after others with

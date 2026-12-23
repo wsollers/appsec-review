@@ -63,7 +63,7 @@ def descriptions(state: DecisionState) -> dict[str, Described]:
         callers = tuple(sorted({row.qualified_name for row in state.manifest.functions if name in row.assumption_ids}))
         try:
             outside = Outside.read(name, Signature.read(generated.statement), callers, str(fact.lean_expr), variables,
-                                   code_behind(generated, variables, state.manifest))
+                                   code_behind(generated, variables, state.manifest), state.manifest.function_names)
         except ExpressionError as e:
             out[name] = Described(fact, None, f"it can't be read: {e}")
         else:

@@ -51,7 +51,20 @@ from .blind_spots import (
 from .claims import Claim, PropertyHint
 from .component import ComponentContract
 from .dependencies import proposition_dependencies
-from .expressions import Sort, Term, alternatives, has_input, has_output, reached_through, required, show
+from .expressions import (
+    IS_SET,
+    Sort,
+    Term,
+    alternatives,
+    called,
+    has_input,
+    has_output,
+    not_in,
+    reached_through,
+    required,
+    set_in_result,
+    show,
+)
 from .failures import (
     NOT_COVERED,
     NOT_HONEST,
@@ -254,7 +267,7 @@ def _freeze(claim: Claim, choice: Choice, contract: ComponentContract, manifest:
             tuple(dict.fromkeys(row.precondition_id for question in questions for row, _ in question.preconditions)),
             used_assumptions(function.function_id, contract, manifest, others), _disputed(choice, kinds, questions),
             render_statement(*questions), (),
-            ClaimMapping(choice.author, choice.rationale, choice.derived_failure),
+            ClaimMapping(choice.author, choice.rationale, choice.derived_failure, tuple(sorted(named))),
             proposition_dependencies(claim, function.function_id, contract, manifest, graph, others), others,
             endings_of(claim, named))
         result = FrozenProposition.from_mapping(
@@ -348,8 +361,11 @@ def _check_unset(claim: Claim, choice: Choice, kinds: tuple[ModelErrorKind, ...]
 
     So for a claim about such data, a function that can hand memory on needs a property that says the data is
     set. It may say nothing else that the claim does not, because a false property confirms the claim.
+    If it says so of a result in a register, it has to cover each member that is not a part of a union.
     """
     function = question.function
+    returned = next((row for row in function.registers if row.parameter is None), None)
+    is_set = "" if returned is None else f". For the result, which is a structure in a register, write {IS_SET}(result)"
     old, why = why_left_over(claim, choice.derived_failure), why_unset(claim, choice.derived_failure)
     if why is None and ModelErrorKind.UNINITIALIZED_READ in kinds:
         why = "the claim is taken to report data that was never set"
@@ -361,7 +377,8 @@ def _check_unset(claim: Claim, choice: Choice, kinds: tuple[ModelErrorKind, ...]
     ensures = question.term("ensures") if template is PropertyTemplate.POSTCONDITION else None
     if old is not None and (template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR
                             or ensures is not None and _says_set(ensures, {*ways}, lambda row: False)):
-        raise refused(old, "Such data counts as set, so neither no_undefined_behavior nor initialized(...) tells it from "
+        raise refused(old, "Such data counts as set, so neither no_undefined_behavior nor initialized(...)"
+                           f"{'' if returned is None else f' nor {IS_SET}(...)'} tells it from "
                            "the right data. Use postcondition and say what the bytes or the result have to be")
     if why is None:
         return
@@ -381,13 +398,18 @@ def _check_unset(claim: Claim, choice: Choice, kinds: tuple[ModelErrorKind, ...]
         raise refused(why, "The model reports such data where it is used, not where it is copied, and "
                            f"{function.qualified_name} can hand memory to its caller through {through}. Use postcondition "
                            "and say that the bytes the finding is about are set after the call, as in "
-                           "result.toInt = 0 → initialized(<place>, <size>)")
+                           f"result.toInt = 0 → initialized(<place>, <size>){is_set}")
     if not _says_set(ensures, {*ways}, lambda row: old is not None or signs is not None and _is_exact(row, signs)):
         raise refused(why, "ensures has to say that the bytes the finding is about are set after the call, with "
                            f"initialized(<place>, <size>), a place reached through {through}, and a size above 0. Only a "
                            "condition on what the call returned or stored, such as an error code, or a null test of a "
                            "pointer on the way to that place may excuse it. It may claim nothing else, because the finding "
-                           f"would count as confirmed if that were false. This does not fit: {show(ensures, False)}")
+                           f"would count as confirmed if that were false{is_set}. This does not fit: {show(ensures, False)}")
+    if returned is not None and (covered := set_in_result(ensures)) is not None and (
+            left := [called(row, returned) for row in returned.members if not row.variant and not_in(row, covered)]):
+        raise refused(why, f"ensures says that a part of the result is set, but not that {', '.join(left)} is. {IS_SET}(result) "
+                           "says so for each member that is not a part of a union. This does not fit: "
+                           f"{show(ensures, False)}")
 
 
 def _says_set(term: Term, ways: set[str], also: Callable[[Term], bool]) -> bool:
@@ -403,6 +425,8 @@ def _says_set(term: Term, ways: set[str], also: Callable[[Term], bool]) -> bool:
         return any(done for _, done in rows) and all(done or _excuses(row, "=", term, ways) for row, done in rows)
     if term.op == "every":
         return _says_set(term.args[0], ways, also)
+    if set_in_result(term) is not None:
+        return True
     if term.op != "fact" or term.name != "initialized" or term.before:
         return False
     place, size = term.args

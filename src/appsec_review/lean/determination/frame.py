@@ -37,12 +37,14 @@ class Code:
 
     ``library`` says that it is only code of an installed library, and ``outer`` names the variables that no code of
     the build defines. ``written`` has the variables that compiled code can write, or is None with a ``reason``.
+    ``returns`` says where compiled code can return to its caller, or is None if it cannot or is not there.
     """
 
     library: bool = False
     outer: tuple[str, ...] = ()
     written: tuple[str, ...] | None = None
     reason: str | None = None
+    returns: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

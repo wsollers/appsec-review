@@ -52,6 +52,10 @@ unsigned refuse(unsigned n) {
   if (n & 1) throw std::runtime_error("odd");
   return n;
 }
+void fail(int *p, int v) {
+  *p = v;
+  if (v < 0) throw std::runtime_error("negative");
+}
 
 int use_fill(char *p, unsigned char n) {
   fill(p, n);
@@ -80,6 +84,11 @@ int use_find(Node *p, bool same) {
   return found.set ? found.at->value : -1;
 }
 unsigned use_refuse(unsigned n) { return refuse(n) + refuse(n * 2); }
+int use_fail(short v) {
+  int got = 0;
+  fail(&got, v);
+  return got;
+}
 long use_atol(const char *p) { return atol(p); }
 bool use_getenv(unsigned char n) {
   const char *text = getenv(n % 2 ? "PATH" : "LX_NOT_SET");
@@ -110,10 +119,10 @@ int use_pointer(const char *p, unsigned char n) {
 }
 }
 """
-BOUNDARY = ("fill", "make", "drop", "join", "half", "find", "refuse", "note", "attempt", "first")
+BOUNDARY = ("fill", "make", "drop", "join", "half", "find", "refuse", "fail", "note", "attempt", "first")
 NAMES = (
     *("use_fill", "use_node", "use_join", "use_half", "use_find"),
-    *("use_refuse", "use_atol", "use_getenv", "use_note", "use_errno"),
+    *("use_refuse", "use_fail", "use_atol", "use_getenv", "use_note", "use_errno"),
 )
 
 #: Each function as it is compiled, what it really does, and a wrong description with the clause that shows it.
@@ -143,6 +152,11 @@ DESCRIBED = {
         "i32 (i32)",
         "returns or throws; ensures result.toNat = arg1.toNat",
         ("returns; ensures result.toNat = arg1.toNat", "returns"),
+    ),
+    "fail": (
+        "void (ptr, i32)",
+        "throws; requires arg2.toInt < 0; changes arg1, 4",
+        ("throws; requires arg2.toInt ≠ 1; changes arg1, 4", "throws"),
     ),
     "find": (
         "{ptr, i8} (ptr, i32)",

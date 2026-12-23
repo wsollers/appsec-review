@@ -7,7 +7,7 @@ for each library and version, so that it is judged once and an upgrade reopens w
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import re
 from typing import Any, ClassVar
@@ -23,6 +23,9 @@ LIBRARY_DESCRIPTIONS_SCHEMA = "appsec-review/lean-library-descriptions/1"
 # What a question can be asked about besides the library's own types.
 PLAIN_PARAMETERS = frozenset({"text", "number", "pointer"})
 LIMIT_PREFIX = "limit:"
+# The folder of the stand-ins' Lean files.
+STAND_INS = "data/lean/stand_ins"
+_STAND_IN_FILE = re.compile(rf"{STAND_INS}/(?:[A-Za-z][A-Za-z0-9_]{{0,99}}/){{0,6}}[A-Za-z][A-Za-z0-9_]{{0,99}}\.lean")
 _WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_'!?]*")
 _COMPILED = re.compile(r"[^()\s][^()]* \([^()]*\)")
 
@@ -241,23 +244,27 @@ class LibraryFunction:
 
 @dataclass(frozen=True, slots=True)
 class StandIn:
-    """A Lean file whose ``theorem`` shows that something satisfies all of the descriptions together."""
+    """Lean files that show that something satisfies all of the descriptions together.
 
-    path: str
-    sha256: str
+    Each file may import those before it, and the last one has the theorem.
+    """
+
+    files: tuple[str, ...]
     theorem: str
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> StandIn:
         read = Fields(raw, where)
-        result = cls(read.path("path"), read.sha256("sha256"), read.lean_name("theorem"))
+        result = cls(read.scalars("files", "path", minimum=1), read.lean_name("theorem"))
         read.done()
+        if wrong := [name for name in result.files if not _STAND_IN_FILE.fullmatch(name)]:
+            raise ValueError(f"{where}.files must be Lean files below {STAND_INS}, not {wrong[0]}")
         return result
 
 
 @dataclass(frozen=True, slots=True)
 class LibraryTerms:
-    """The words that the descriptions of one library use. A contract that is in use carries a copy."""
+    """The words that the descriptions of one library use. A contract that is in use carries a copy without ``stand_in``."""
 
     name: str
     version: str
@@ -285,6 +292,11 @@ class LibraryTerms:
     @property
     def title(self) -> str:
         return f"{self.name} {self.version}"
+
+    @property
+    def pinned(self) -> LibraryTerms:
+        """What a contract pins and copies: everything but the stand-in, which changes no description."""
+        return replace(self, stand_in=None)
 
     def used_in(self, expression: str) -> tuple[LibraryType | LibraryQuestion, ...]:
         """The types and questions that an expression names, and those which explaining them needs."""
@@ -323,6 +335,9 @@ class LibraryDescriptions(Document):
     statement may rest on such a file without ``stand_in``. Descriptions without questions are about one
     call each, and one that no result can meet assumes nothing.
 
+    The stand-in changes nothing about what the descriptions say, so it isn't part of the identity. A new
+    one makes no contract outdated.
+
     ``limits`` has what some of the descriptions take for granted. Each becomes an assumption of its own
     in every contract that uses such a description.
     """
@@ -360,6 +375,10 @@ class LibraryDescriptions(Document):
         if repeated := sorted({item for item in symbols if symbols.count(item) > 1}):
             raise ValueError(f"library describes {repeated[:5]} more than once")
         return result
+
+    @property
+    def identity_sha256(self) -> str:
+        return canonical_json_sha256({**self.to_dict(), "terms": plain(self.terms.pinned)})
 
     @property
     def ref(self) -> DocumentRef:

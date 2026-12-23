@@ -170,6 +170,21 @@ extern "C" int inside(unsigned char n) {
   }
   return 0;
 }
+static void outside(unsigned char n) {
+  const std::string name(n / 4 % 32, 'x');
+  if (n % 4 == 0) throw std::out_of_range("far");
+  if (n % 4 == 1) throw std::out_of_range(name);
+  if (n % 4 == 2) throw std::out_of_range("");
+}
+extern "C" void range_error(unsigned char n) { outside(n); }
+extern "C" int range_caught(unsigned char n) {
+  try {
+    outside(n);
+  } catch (const std::logic_error &) {
+    return 1;
+  }
+  return 0;
+}
 static int chosen(unsigned n) {
   if (n % 4 == 0) throw Low{4};
   return static_cast<int>(n);
@@ -315,7 +330,7 @@ SIGNS = ("order", "order_text", "order_start", "digit", "letter", "order_string"
 #: Answers that C++ leaves open. A run of the model picks "no" for each.
 OPEN = ("freed_block", "block_end", "array_end", "two_texts", "two_tables", "is_known")
 #: ``first_use`` sets a static variable up again after an exception kept it from being set up.
-CAUGHT = ("by_type", "again", "inside", "first_use")
+CAUGHT = ("by_type", "again", "inside", "first_use", "range_error", "range_caught")
 #: Those that the memory build can answer with "yes", because it places blocks closer together and gives
 #: freed storage out again. It then ran other code than the rest, and the case proves nothing.
 PLACES = ("freed_block", "block_end", "array_end", "two_texts")

@@ -68,7 +68,7 @@
     },
     "modules": {
       "type": "array",
-      "maxItems": 1024,
+      "maxItems": 32768,
       "items": {
         "$ref": "#/$defs/lean_module"
       }
@@ -83,7 +83,7 @@
     },
     "generated_assumptions": {
       "type": "array",
-      "maxItems": 1024,
+      "maxItems": 32768,
       "items": {
         "$ref": "#/$defs/external_assumption"
       }
@@ -138,6 +138,14 @@
         "$ref": "#/$defs/program_search"
       },
       "description": "For each program of the contract, where it uses the names that some assumption rules out. Absent when no assumption does."
+    },
+    "other_builds": {
+      "type": "array",
+      "maxItems": 100000,
+      "items": {
+        "$ref": "#/$defs/other_build"
+      },
+      "description": "Each function that another project of the target compiles from a file of these functions, and each such file whose code could not be compared. Empty when no other project does. Absent when nothing looked for other projects; then no finding can be refuted."
     }
   },
   "$defs": {
@@ -254,6 +262,7 @@
             "fact_proof",
             "caller_coverage",
             "uncaught_exceptions",
+            "other_builds",
             "shared_facts",
             "checker",
             "settings"
@@ -576,6 +585,13 @@
           "items": {
             "$ref": "#/$defs/translation_unit"
           }
+        },
+        "project": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "\\S",
+          "description": "The folder of the project whose build this is. A point stands for the top folder."
         }
       }
     },
@@ -1151,7 +1167,7 @@
         },
         "callees": {
           "type": "array",
-          "maxItems": 1024,
+          "maxItems": 32768,
           "items": {
             "type": "string",
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
@@ -1160,7 +1176,7 @@
         },
         "assumption_ids": {
           "type": "array",
-          "maxItems": 1024,
+          "maxItems": 32768,
           "items": {
             "type": "string",
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
@@ -1854,6 +1870,200 @@
           ]
         }
       }
+    },
+    "other_build": {
+      "type": "object",
+      "description": "What another project of the target compiles at one place, compared with the functions of this manifest there. A row without lines and name is about the whole file: the other project compiles it, or may do so, and nothing could be compared. code_elsewhere lists lines of the target that are compiled into the function and stand outside its own, as in the inventory.",
+      "additionalProperties": false,
+      "required": [
+        "project",
+        "build_unit_id",
+        "source_path",
+        "start_line",
+        "end_line",
+        "qualified_name",
+        "function_ids",
+        "result",
+        "reason",
+        "main_paths"
+      ],
+      "properties": {
+        "project": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "\\S",
+          "description": "The folder of the other project. A point stands for the top folder."
+        },
+        "build_unit_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "source_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+        },
+        "start_line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "end_line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "qualified_name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S"
+        },
+        "function_ids": {
+          "type": "array",
+          "maxItems": 100000,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "description": "The functions of this manifest that it was compared with. Empty where only the other project has code."
+        },
+        "result": {
+          "type": "string",
+          "enum": [
+            "same",
+            "different",
+            "not_compared"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S",
+          "description": "Null exactly if the code is the same."
+        },
+        "main_paths": {
+          "type": "array",
+          "maxItems": 1024,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+          },
+          "description": "The files in which the other project has a main function."
+        },
+        "code_elsewhere": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "maxItems": 100000,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "source_path",
+              "start_line",
+              "end_line"
+            ],
+            "properties": {
+              "source_path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512,
+                "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+              },
+              "start_line": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "end_line": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "result": {
+                "const": "same"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "reason": {
+                "type": "null"
+              },
+              "function_ids": {
+                "minItems": 1
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "reason": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "qualified_name": {
+                "type": "null"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "start_line": {
+                "type": "null"
+              },
+              "end_line": {
+                "type": "null"
+              },
+              "result": {
+                "const": "not_compared"
+              },
+              "code_elsewhere": {
+                "maxItems": 0
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "start_line": {
+                "type": "integer"
+              },
+              "end_line": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      ]
     },
     "program_search": {
       "type": "object",

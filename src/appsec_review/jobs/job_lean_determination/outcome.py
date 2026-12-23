@@ -203,6 +203,7 @@ def _why_not_confirmed(case: Case, example: Counterexample, checks: Iterable[Che
         return UndecidedReason.EXCEPTION_MAY_BE_CAUGHT, native.started_at
     refused = {row.subject: row for row in checks if row.answer is not CheckAnswer.YES}
     for kind, reason in ((CheckSubject.LEAN_STATEMENT, UndecidedReason.STATEMENT_NOT_ACCEPTED),
+                         (CheckSubject.FAILURE_CLASS, UndecidedReason.FAILURE_CLASS_NOT_CONFIRMED),
                          (CheckSubject.INPUT_LIMITS, UndecidedReason.INPUT_LIMITS_NOT_ACCEPTED),
                          (CheckSubject.OUTSIDE_ANSWER, UndecidedReason.OUTSIDE_ANSWER_NOT_SUPPORTED)):
         if kind in refused:
@@ -247,7 +248,7 @@ def _waiting_for(case: Case) -> str | None:
     upkeep = case.upkeep
     if upkeep is None or not upkeep.reopened or case.ground is None or case.statement is None:
         return None
-    uses = check_uses(case.statement, case.ground.state)
+    uses = check_uses(case.claim, case.statement, case.ground.state)
     open_ones = {row.subject_id for row in uses if row.answer is None} & set(upkeep.reopened)
     names = [row.subject for row in case.obstacles]
     return names[0] if open_ones.issuperset(names) else None

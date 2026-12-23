@@ -334,6 +334,7 @@
     "tool-lean": "review_products",
     "tool-mobsfscan": "scanner_observations",
     "tool-native-cpp": "build_and_deployment",
+    "tool-native-cpp-packages": "build_and_deployment",
     "tool-opengrep": "scanner_observations",
     "tool-osv-scanner": "dependencies_and_advisories",
     "tool-phpcs": "scanner_observations",

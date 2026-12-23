@@ -36,6 +36,7 @@
         "assumption_kind",
         "reported_input",
         "outside_answer",
+        "failure_class",
         "harness",
         "harness_condition",
         "input_limits",
@@ -98,6 +99,38 @@
     },
     "cost": {
       "$ref": "#/$defs/cost"
+    },
+    "failure_classes": {
+      "type": "array",
+      "description": "The kinds of failure that the finding reports, sorted. Only for subject failure_class, and left out when it reports none.",
+      "minItems": 1,
+      "maxItems": 20,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "out_of_bounds",
+          "null_pointer",
+          "released_memory",
+          "unset_data",
+          "undefined_operation",
+          "invalid_call",
+          "endless_loop",
+          "program_stops",
+          "wrong_value",
+          "check_bypassed",
+          "over_limit",
+          "resource_not_released",
+          "concurrency",
+          "exhaustion",
+          "injection",
+          "access_policy",
+          "weak_protection",
+          "disclosure",
+          "several_calls",
+          "other"
+        ]
+      }
     }
   },
   "$defs": {

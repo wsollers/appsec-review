@@ -71,6 +71,7 @@ def test_what_lean_says_about_a_call_is_read_with_its_clause(tmp_path: Path, lin
         (None, SLOW, "0 open", ("undecided", "")),
         (None, ENDED, "0 open ends", ("undecided", "")),
         (None, ENDED, "0 open", ("contradicted", "returns")),
+        (None, ENDED, "0 open throws", ("contradicted", "throws")),
         (None, OVERFLOW, "0 open", ("contradicted", "returns")),
         (None, OVERFLOW, "0 open ends", ("contradicted", "returns")),
     ],
