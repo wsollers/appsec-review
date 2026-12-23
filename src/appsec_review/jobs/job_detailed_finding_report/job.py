@@ -14,6 +14,9 @@ Units:
   ``detailed-finding-report.pdf`` through ``appsec-review/tool-report-latex:1.0.0``.
 - ``acceptance.publish_handoff`` re-proves all upstream bindings and output bytes and publishes the
   schema-validated handoff with ``strict_gaps=True``.
+
+If the run has Lean decisions, the Markdown, HTML and PDF reports show the decision of each defect. The JSON
+report has none.
 """
 from __future__ import annotations
 
@@ -67,6 +70,7 @@ from appsec_review.jobs.job_final_report_publication.pdf import (
     valid_pdf,
 )
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
+from appsec_review.jobs.lean_decisions import read_decisions, with_decisions
 from appsec_review.lean.consumer import load_lean_verification_context
 from appsec_review.reporting.detailed_finding_report import (
     CpgSliceIndex,
@@ -178,6 +182,10 @@ def _settings(unit: UnitContext) -> DetailedFindingReportSettings:
     if not raw:
         return DetailedFindingReportSettings.defaults()
     return DetailedFindingReportSettings.from_mapping(raw)
+
+
+def _shown(report: Mapping[str, Any], assembled: Mapping[str, Any]) -> Mapping[str, Any]:
+    return with_decisions(report, assembled, "finding_id", ("defects", "backlog_defects"))
 
 
 def _validate(context: Any, _result: Any) -> None:
@@ -1247,10 +1255,12 @@ def build_job(
                 lean_verified_count=int(loaded.get("lean_verified_count", 0)),
                 duration_ms=max(0, round((time.monotonic() - started) * 1000)),
             )
+            lean = read_decisions(unit.job, move_refuted=settings.move_refuted_findings)
             return {
                 "artifact": artifact_ref(run_root, out_path),
                 "counts": counts,
                 "settings": settings.identity(),
+                **({"lean": {"marks": lean.marks.as_json()}} if lean else {}),
                 "gaps": assemble_gaps,
                 "terminal_status": (
                     ProducerStatus.COMPLETED_WITH_GAPS.value
@@ -1297,13 +1307,14 @@ def build_job(
                     "dot": artifact_ref(run_root, dot_file),
                 })
 
-            md_text = render_detailed_markdown(report)
-            if md_text != render_detailed_markdown(report):
+            shown = _shown(report, assembled)
+            md_text = render_detailed_markdown(shown)
+            if md_text != render_detailed_markdown(shown):
                 raise IntegrityError("detailed finding report Markdown rendering is not deterministic")
             assert_no_redaction_markers(md_text, artifact_name=REPORT_MARKDOWN)
 
-            html_text = render_detailed_html(report, dossiers_by_pkg=dossiers_by_pkg)
-            if html_text != render_detailed_html(report, dossiers_by_pkg=dossiers_by_pkg):
+            html_text = render_detailed_html(shown, dossiers_by_pkg=dossiers_by_pkg)
+            if html_text != render_detailed_html(shown, dossiers_by_pkg=dossiers_by_pkg):
                 raise IntegrityError("detailed finding report HTML rendering is not deterministic")
             assert_no_redaction_markers(html_text, artifact_name=REPORT_HTML)
 
@@ -1339,7 +1350,7 @@ def build_job(
             result = _render_detailed_pdf(
                 run_root,
                 pdf_dir,
-                report,
+                _shown(report, assembled),
                 report_ref=assembled["artifact"],
                 certified_dossier_count=len(gate.get("attachments", {}).get("dossiers", ())),
                 read_dossier_count=len(bound_dossiers),
@@ -1418,7 +1429,8 @@ def build_job(
                 artifact_name=REPORT_JSON,
             )
 
-            expected_md = render_detailed_markdown(report).encode("utf-8")
+            shown = _shown(report, assembled)
+            expected_md = render_detailed_markdown(shown).encode("utf-8")
             if read_bound(run_root, rendered["artifact"]) != expected_md:
                 raise IntegrityError("detailed-finding-report.md does not match detailed-finding-report.json")
             assert_no_redaction_markers(expected_md.decode("utf-8"), artifact_name=REPORT_MARKDOWN)
@@ -1429,7 +1441,7 @@ def build_job(
                 include_backlog=bool(report["status"]["include_backlog"]),
                 run_root=run_root,
             )
-            expected_html = render_detailed_html(report, dossiers_by_pkg=pub_dossiers_by_pkg).encode("utf-8")
+            expected_html = render_detailed_html(shown, dossiers_by_pkg=pub_dossiers_by_pkg).encode("utf-8")
             if read_bound(run_root, rendered["html"]) != expected_html:
                 raise IntegrityError("detailed-finding-report.html does not match detailed-finding-report.json")
             assert_no_redaction_markers(expected_html.decode("utf-8"), artifact_name=REPORT_HTML)
@@ -1446,7 +1458,7 @@ def build_job(
             receipt = read_bound_json(run_root, files["receipt"])
             _check_gate_schema(gate_schemas, PDF_RECEIPT_SCHEMA_NAME, receipt)
             tex = read_bound(run_root, files["latex"])
-            if tex != render_detailed_latex(report, template_dir=template_dir(repo_root)):
+            if tex != render_detailed_latex(shown, template_dir=template_dir(repo_root)):
                 raise IntegrityError("detailed-finding-report.tex does not match detailed-finding-report.json")
             assert_no_redaction_markers(tex.decode("utf-8"), artifact_name=TEX_NAME)
             if receipt["tex_sha256"] != hashlib.sha256(tex).hexdigest() or receipt["report"] != assembled["artifact"]:

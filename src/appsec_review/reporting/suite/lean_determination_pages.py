@@ -60,19 +60,23 @@ _LONG_TEXT = 800
 
 @dataclass(frozen=True, slots=True)
 class Places:
-    """Where the records lie, as paths from the page's folder. All of them are inside the run folder."""
+    """Where the records lie, as paths from the page's folder.
 
-    run: str
+    Records outside the run folder have no path here, and the page then names them without a link.
+    """
+
+    run: str | None
     rounds: Mapping[str, str]
 
-    def document(self, contract_id: str | None, ref: DocumentRef, text: str) -> Link:
-        return Link(text, f"{self._folder(contract_id)}/documents/{ref.sha256}.json")
+    def document(self, contract_id: str | None, ref: DocumentRef, text: str) -> Span:
+        return self._link(contract_id, f"documents/{ref.sha256}.json", text)
 
-    def source(self, contract_id: str | None, sha256: str, text: str) -> Link:
-        return Link(text, f"{self._folder(contract_id)}/sources/{sha256}")
+    def source(self, contract_id: str | None, sha256: str, text: str) -> Span:
+        return self._link(contract_id, f"sources/{sha256}", text)
 
-    def _folder(self, contract_id: str | None) -> str:
-        return self.run if contract_id is None else self.rounds[contract_id]
+    def _link(self, contract_id: str | None, name: str, text: str) -> Span:
+        folder = self.run if contract_id is None else self.rounds.get(contract_id)
+        return text if folder is None else Link(text, f"{folder}/{name}")
 
 
 def decision_page(decisions: LeanDecisions, places: Places) -> tuple[Block, ...]:
