@@ -3637,6 +3637,72 @@ LEAN_CLAIM_INTAKE = Artifact(
     description='Where each claim came from, how it was followed to this source and what remains of removed code.',
 )
 
+# 43e. job_lean_statement_check
+LEAN_STATEMENT_CHECK = Artifact(
+    job='job_lean_statement_check',
+    name='lean_statement_check',
+    pattern='*.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/lean-statement-check/1',
+    step='check',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Independent answers on whether each frozen statement matches its finding and each assumption is supported, new and kept.',
+)
+LEAN_STATEMENT_CHECK_REQUEST = Artifact(
+    job='job_lean_statement_check',
+    name='lean_statement_check_request',
+    pattern='*.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/lean-statement-check-request/1',
+    step='check',
+    family='formal_verification',
+    disposition='protected',
+    authority='producer_evidence',
+    sensitivity='sensitive',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Everything the checker was shown for each question asked in this run, with target source.',
+)
+LEAN_STATEMENT_CHECK_RESPONSE = Artifact(
+    job='job_lean_statement_check',
+    name='lean_statement_check_response',
+    pattern='*.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/statement-check-response/1',
+    step='check',
+    family='formal_verification',
+    disposition='protected',
+    authority='producer_evidence',
+    sensitivity='sensitive',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='The checker\'s answer to each question asked in this run, with every try at a readable one.',
+)
+LEAN_STATEMENT_CHECK_ROUND_ITEMS = Artifact(
+    job='job_lean_statement_check',
+    name='lean_statement_check_round_items',
+    pattern='*.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/lean-statement-check-round-items/1',
+    step='check',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='What happened to each question of one modeled component in this round, with its model use.',
+)
+
 # 44. job_poc_generation
 POC_GENERATION_SUMMARY = Artifact(
     job='job_poc_generation',
@@ -4241,6 +4307,12 @@ ARTIFACTS_BY_JOB: Mapping[str, tuple[Artifact, ...]] = MappingProxyType({
         LEAN_UNFROZEN_RESULT,
         LEAN_FREEZE_ROUND_ITEMS,
         LEAN_PROPOSITION_FREEZE_TOOL_IO,
+    ),
+    "job_lean_statement_check": (
+        LEAN_STATEMENT_CHECK,
+        LEAN_STATEMENT_CHECK_REQUEST,
+        LEAN_STATEMENT_CHECK_RESPONSE,
+        LEAN_STATEMENT_CHECK_ROUND_ITEMS,
     ),
     "job_lean_claim_intake": (
         LEAN_CLAIM_SET,

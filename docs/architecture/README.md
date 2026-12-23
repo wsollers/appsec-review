@@ -27,6 +27,7 @@ last reconciled: "5c9ed7fb2b00d37d161e309252a99b0868c28035"
 | [Collation pass: facet tags for first-party units before hunting](collation-pass.md) | review inference and guidance | current |
 | [Cross-language CodeQL architecture](cross-language-codeql.md) | code intelligence | historical |
 | [Dataflow-bounded package slices](dataflow-bounded-slices.md) | code intelligence | current |
+| [DDNet UDP stack: components and contracts](ddnet-udp-components.md) | scanners and evidence collection | current |
 | [Build-bound debug-symbol indexing](debug-symbol-indexing.md) | code intelligence | current |
 | [Dependency intelligence enhancement design](dependency-intelligence-enhancement.md) | scanners and evidence collection | current |
 | [Dependency intelligence](dependency-intelligence.md) | scanners and evidence collection | current |

@@ -834,6 +834,26 @@ Jobs: `job_lean_finding_verification`.
 }
 ```
 
+## roles lean_statement_author
+
+Jobs: `job_lean_proposition_freeze`.
+
+```json
+{
+  "responsibility": "Choose the modeled function, statement template and expressions that say exactly what one finding denies, or report that no template can, without judging whether the finding is real."
+}
+```
+
+## roles lean_statement_checker
+
+Jobs: `job_lean_statement_check`.
+
+```json
+{
+  "responsibility": "Answer whether one frozen Lean statement, harness or assumption matches its finding and the supplied source, without deciding whether the finding is a defect."
+}
+```
+
 ## roles native_dependency_resolver
 
 Jobs: `job_dependency_intelligence`.
@@ -1489,6 +1509,32 @@ Jobs: `job_lean_finding_verification`.
     "job_lean_finding_verification"
   ],
   "path": "pipeline/skills/lean-finding-verification/SKILL.md"
+}
+```
+
+## runtime_skills lean-statement-check
+
+Jobs: `job_lean_statement_check`.
+
+```json
+{
+  "jobs": [
+    "job_lean_statement_check"
+  ],
+  "path": "pipeline/skills/lean-statement-check/SKILL.md"
+}
+```
+
+## runtime_skills lean-statement-choice
+
+Jobs: `job_lean_proposition_freeze`.
+
+```json
+{
+  "jobs": [
+    "job_lean_proposition_freeze"
+  ],
+  "path": "pipeline/skills/lean-statement-choice/SKILL.md"
 }
 ```
 
