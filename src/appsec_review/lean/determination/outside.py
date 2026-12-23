@@ -48,6 +48,9 @@ Conditions use the language of ``expressions.py``. The arguments are ``arg1``, `
 and an ``i1`` is a truth value. ``variable(name)`` and ``errno`` can be named too. A part of ``ensures`` about a
 variable that the model of the question does not have is left out, so one description serves all of them.
 
+A description that speaks about a ``std::string``, for example with ``alters string(arg1)``, is read by
+``library_calls.py``, which has more clauses and refuses ``releases`` and ``format``.
+
 Whatever no clause mentions stays as it was, except ``errno`` and variables of the program. ``frame.py`` says
 which of those a call may change, and ``ensures unchanged(...)`` takes one out again.
 
