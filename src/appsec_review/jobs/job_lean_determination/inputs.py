@@ -33,11 +33,12 @@ from appsec_review.jobs.job_lean_proposition_freeze.inputs import (
     load_inventories,
     load_rounds,
 )
-from appsec_review.lean.determination.bundle import contradicting
+from appsec_review.lean.determination.bundle import contradicting, disagreeing
 from appsec_review.lean.determination.claims import Claim, ClaimSet
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.dependencies import DecisionState
 from appsec_review.lean.determination.description_tests import ComparedPart, index_tests
+from appsec_review.lean.determination.disagreements import standing
 from appsec_review.lean.determination.facts import FactProof, index_facts
 from appsec_review.lean.determination.identity import Agent, Tool
 from appsec_review.lean.determination.inventory import CallGraph
@@ -202,7 +203,9 @@ def load_inputs(context: JobContext, claims: ClaimSet, *, proof_checker: Callabl
             items.get("native_environment_sha256", _NOT_COMPARED), checks, proof_library_sha256=library,
             failures=failures))
     recorded = index_tests(parts, (row for earlier in rounds for row in contradicting(earlier.bundle)))
-    grounds = {name: replace(row, state=replace(row.state, description_tests=recorded))
+    differing = standing((row for earlier in rounds for row in disagreeing(earlier.bundle)),
+                         (record for row in grounds.values() for record in row.state.correspondences.values()))
+    grounds = {name: replace(row, state=replace(row.state, description_tests=recorded, disagreements=differing))
                for name, row in grounds.items()}
     inputs = Inputs(
         claims, connected(grounds), unmodeled, _planned(rounds, grounds, statement_checkers),
