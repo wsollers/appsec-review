@@ -273,10 +273,13 @@ class BoundaryFunction:
     none only when the setting names a function that no model calls. ``bodies`` shows whose code they
     replace. ``said_to_end`` are those of the assumptions that include that it never returns, because
     the code declares it so or the models stop at its calls. ``contradicted`` says that a compiled
-    version can return all the same, so nothing may rest on them.
+    version can return all the same, so nothing may rest on them. ``unit`` is set only for a
+    function that is not exported: only code of that unit can call it, and nothing can take its place when
+    the native code is linked.
     """
 
     symbol: str
+    unit: str | None
     source: BoundarySource
     assumption_ids: tuple[str, ...]
     bodies: tuple[BoundaryBody, ...]
@@ -286,15 +289,16 @@ class BoundaryFunction:
 
     @classmethod
     def of(cls, symbol: str, source: BoundarySource, assumption_ids: tuple[str, ...],
-           bodies: tuple[BoundaryBody, ...], said_to_end: tuple[str, ...] = ()) -> BoundaryFunction:
+           bodies: tuple[BoundaryBody, ...], said_to_end: tuple[str, ...] = (),
+           unit: str | None = None) -> BoundaryFunction:
         """With the answers that follow from the compiled versions."""
-        return cls(symbol, source, assumption_ids, bodies, bool(bodies) and all(row.never_returns for row in bodies),
+        return cls(symbol, unit, source, assumption_ids, bodies, bool(bodies) and all(row.never_returns for row in bodies),
                    said_to_end, bool(said_to_end) and any(row.can_return for row in bodies))
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> BoundaryFunction:
         read = Fields(raw, where)
-        result = cls(read.symbol("symbol"), read.enum("source", BoundarySource),
+        result = cls(read.symbol("symbol"), read.optional("unit", read.path), read.enum("source", BoundarySource),
                      read.scalars("assumption_ids", "identifier"),
                      read.items("bodies", BoundaryBody.from_mapping, minimum=1), read.boolean("never_returns"),
                      read.scalars("said_to_end", "identifier"), read.boolean("contradicted"))
@@ -302,9 +306,15 @@ class BoundaryFunction:
         unique_by(result.bodies, lambda row: row.key, f"{where}.bodies")
         if not set(result.said_to_end) <= set(result.assumption_ids):
             raise read.fail("said_to_end", "names an assumption that is not one of assumption_ids")
-        if result != cls.of(result.symbol, result.source, result.assumption_ids, result.bodies, result.said_to_end):
+        if result != cls.of(result.symbol, result.source, result.assumption_ids, result.bodies, result.said_to_end,
+                            result.unit):
             raise read.fail("never_returns", "or contradicted does not follow from the bodies")
         return result
+
+    @property
+    def key(self) -> str:
+        """The name that the models and the assumptions use."""
+        return symbol_key(self.symbol, self.unit)
 
     @property
     def in_target(self) -> bool:
@@ -328,9 +338,10 @@ class Package:
 
 @dataclass(frozen=True, slots=True)
 class LinkedLibrary:
-    """A library file that the analysed build links, and which outside functions come from it.
+    """The one library file in the build image that exports these outside functions.
 
-    ``package`` is the installed package that owns the file. It is null when no package does.
+    The code is compiled but not linked, so this is what a build in that image would link. A function that
+    several files export is in no row. ``package`` owns the file, or is null when no package does.
     """
 
     file: str
@@ -350,32 +361,10 @@ class LinkedLibrary:
 
 
 @dataclass(frozen=True, slots=True)
-class UncaughtExceptions:
-    """Whether the compiled code shows that an exception which nothing catches ends this program.
-
-    ``reasons`` says what stands in the way, so it is empty exactly when it does.
-    """
-
-    program_id: str
-    end_program: bool
-    reasons: tuple[str, ...]
-
-    @classmethod
-    def from_mapping(cls, raw: object, where: str) -> UncaughtExceptions:
-        read = Fields(raw, where)
-        result = cls(read.identifier("program_id"), read.boolean("end_program"), read.scalars("reasons", "text"))
-        read.done()
-        if result.end_program == bool(result.reasons):
-            raise ValueError(f"{where} requires reasons exactly when end_program is false")
-        return result
-
-
-@dataclass(frozen=True, slots=True)
 class ModelManifest(Document):
     """What one translator run produced for one contract, snapshot and build.
 
-    ``linked_libraries`` and ``uncaught_exceptions`` were read from the build. A function or program
-    that they do not name is one about which nothing is known.
+    ``linked_libraries`` were read from the build. The library of a function that is in none is unknown.
     """
 
     SCHEMA: ClassVar[str] = MODEL_MANIFEST_SCHEMA
@@ -396,7 +385,6 @@ class ModelManifest(Document):
     cost: Cost
     boundary_functions: tuple[BoundaryFunction, ...] = optional_field(())
     linked_libraries: tuple[LinkedLibrary, ...] = optional_field(())
-    uncaught_exceptions: tuple[UncaughtExceptions, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> ModelManifest:
@@ -413,16 +401,14 @@ class ModelManifest(Document):
             read.items("generated_assumptions", ExternalAssumption.from_mapping), read_cost(read),
             read.optional("boundary_functions", lambda name: read.items(name, BoundaryFunction.from_mapping)) or (),
             read.optional("linked_libraries", lambda name: read.items(name, LinkedLibrary.from_mapping)) or (),
-            read.optional("uncaught_exceptions", lambda name: read.items(name, UncaughtExceptions.from_mapping)) or (),
         )
         read.done()
         unique_by(result.modules, lambda row: row.module, "manifest.modules")
         unique_by(result.functions, lambda row: row.key, "manifest.functions")
         functions = unique_by(result.functions, lambda row: row.function_id, "manifest.functions")
         unique_by(result.generated_assumptions, lambda row: row.assumption_id, "manifest.generated_assumptions")
-        unique_by(result.boundary_functions, lambda row: row.symbol, "manifest.boundary_functions")
+        unique_by(result.boundary_functions, lambda row: row.key, "manifest.boundary_functions")
         unique_by(result.linked_libraries, lambda row: row.file, "manifest.linked_libraries")
-        unique_by(result.uncaught_exceptions, lambda row: row.program_id, "manifest.uncaught_exceptions")
         linked: set[str] = set()
         for library in result.linked_libraries:
             if twice := sorted(linked.intersection(library.symbols)):
@@ -487,9 +473,10 @@ def check_manifest(manifest: ModelManifest, contract: ComponentContract) -> tupl
         elif scoped.unit is None and versions > 1:
             problems.append(f"contract function {scoped.function_id} has {versions} compiled versions, "
                             "so its unit has to be named")
-    boundary = {row.symbol for row in manifest.boundary_functions}
+    boundary = {row.key for row in manifest.boundary_functions}
     problems.extend(f"contract function {row.function_id} is left to an assumption instead of a model"
-                    for row in contract.functions if row.linkage_name in boundary)
+                    for row in contract.functions if row.linkage_name in boundary
+                    or (found := manifest.function(row.function_id)) is not None and found.key in boundary)
     unused = {row.assumption_id for row in manifest.generated_assumptions} - {
         item for row in manifest.functions for item in row.assumption_ids}
     problems.extend(f"no function names the generated assumption {item}" for item in sorted(unused))
@@ -497,14 +484,11 @@ def check_manifest(manifest: ModelManifest, contract: ComponentContract) -> tupl
     problems.extend(f"function {row.function_id} uses unknown assumption {item}"
                     for row in manifest.functions for item in row.assumption_ids if item not in known)
     ending = {row.assumption_id for row in manifest.generated_assumptions if ends_program(row.statement)}
-    problems.extend(f"boundary function {row.symbol} does not list that {item} says it ends the program"
+    problems.extend(f"boundary function {row.key} does not list that {item} says it ends the program"
                     for row in manifest.boundary_functions
                     for item in row.assumption_ids if item in ending.difference(row.said_to_end))
-    problems.extend(f"boundary function {row.symbol} names unknown assumption {item}"
+    problems.extend(f"boundary function {row.key} names unknown assumption {item}"
                     for row in manifest.boundary_functions for item in row.assumption_ids if item not in known)
-    problems.extend(f"the manifest knows about exceptions in {row.program_id}, which the contract does not list"
-                    for row in manifest.uncaught_exceptions
-                    if row.program_id not in {item.program_id for item in contract.programs})
     problems.extend(f"the contract names library {row.library_id} without its terms, so its descriptions are missing"
                     for row in contract.libraries if row.terms is None)
     return tuple(problems)
@@ -572,6 +556,7 @@ class AgreedErrors:
 class ReplacedCalls:
     """Calls that a stand-in answered while a function was compared, so the called function did not run.
 
+    ``symbol`` is the name that the models use, with the file when the function is not exported.
     ``recorded`` counts answers that the real function had given to the same call. ``chosen`` counts
     answers that were picked because they satisfy the description.
     """
@@ -584,7 +569,7 @@ class ReplacedCalls:
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> ReplacedCalls:
         read = Fields(raw, where)
-        result = cls(read.symbol("symbol"), read.optional("assumption_id", read.identifier),
+        result = cls(read.text("symbol", 5000), read.optional("assumption_id", read.identifier),
                      read.integer("recorded"), read.integer("chosen"))
         read.done()
         if result.chosen and result.assumption_id is None:

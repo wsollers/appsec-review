@@ -579,11 +579,11 @@
     {
       "assumption_id": "external:__isoc23_strtol",
       "kind": "library_behavior",
-      "statement": "__isoc23_strtol, which is strtol, reads a decimal number from a zero-terminated string and stores in *arg2 where it stopped, which is inside the string or at its end. If it found no number, it returns 0 and stores the start of the string. It changes nothing else except errno. The program reads errno only through __errno_location, and the assumption about that function covers the change. This covers calls with base 10 and an aligned pointer apart from the string. Calls with the same arguments and the same memory behind them always have the same result.",
+      "statement": "__isoc23_strtol, which is strtol, reads a decimal number from a zero-terminated string and stores in *arg2 where it stopped, which is inside the string or at its end. If it found no number, it returns 0 and stores the start of the string. If arg2 is null, it stores nothing. It changes nothing else except errno. The program reads errno only through __errno_location, and the assumption about that function covers the change. This covers calls with base 10 and a second argument that is null or an aligned pointer apart from the string. Calls with the same arguments and the same memory behind them always have the same result.",
       "guarantor": "library",
       "guarantor_detail": "The GNU C library of the image the program is built in",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ arg3.toInt = 10 ∧ aligned(arg2, 8) ∧ separate(arg1, strlen(arg1) + 1, arg2, 8); changes arg2, 8; ensures 0 ≤ distance(arg1, ptr(arg2)) ∧ distance(arg1, ptr(arg2)) ≤ strlen(arg1) ∧ (ptr(arg2) = arg1 → result.toInt = 0)",
+      "lean_expr": "returns; requires terminated(arg1) ∧ arg3.toInt = 10 ∧ (arg2 = null ∨ (aligned(arg2, 8) ∧ separate(arg1, strlen(arg1) + 1, arg2, 8))); changes arg2, 8 if arg2 ≠ null; ensures arg2 = null ∨ (0 ≤ distance(arg1, ptr(arg2)) ∧ distance(arg1, ptr(arg2)) ≤ strlen(arg1) ∧ (ptr(arg2) = arg1 → result.toInt = 0))",
       "origin": "model",
       "source_refs": [
         "src/script.cpp next_script_op: strtol"

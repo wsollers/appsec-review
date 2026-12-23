@@ -341,9 +341,12 @@ def _rests_on(run: _Run, part: SavedPart, result: DeterminationResult,
 
     for bundle, graph, uses in run.assumed(part.contract.contract_id, result):
         known, functions = assumption_index(bundle.contract, bundle.manifest), graph.rows
-        left_out = {row.symbol for row in bundle.manifest.boundary_functions}
-        stops = {(name, row.symbol) for row in bundle.manifest.boundary_functions if row.never_returns
-                 for name in row.said_to_end if known[name].lean_expr is None}
+        # An assumption names an exported function by its symbol, or by the inventory key of each version.
+        names = [(row, {row.key, *(body.key for body in row.bodies if body.key)})
+                 for row in bundle.manifest.boundary_functions]
+        left_out = {name for _, all_names in names for name in all_names}
+        stops = {(said, name) for row, all_names in names if row.never_returns for name in all_names
+                 for said in row.said_to_end if known[said].lean_expr is None}
         for use in uses:
             item = known.get(use.assumption_id)
             if item is None or item.internal:
@@ -351,7 +354,8 @@ def _rests_on(run: _Run, part: SavedPart, result: DeterminationResult,
             subjects = {row.subject for row in item.describes}
             called = {row.subject for row in item.describes if row.kind is DependencyKind.LIBRARY}
             for symbol in subjects & left_out | called:
-                bodies = [row for row in functions.values() if row.linkage_name == symbol]
+                bodies = [functions[symbol]] if symbol in functions else [
+                    row for row in functions.values() if row.linkage_name == symbol]
                 for row in bodies:
                     sort(row, item, (item.assumption_id, symbol) in stops)
                 if not bodies and symbol in left_out:
@@ -368,7 +372,7 @@ def _rests_on(run: _Run, part: SavedPart, result: DeterminationResult,
             else:
                 for key in subjects & functions.keys():
                     if functions[key].in_target:
-                        sort(functions[key], item, (item.assumption_id, functions[key].linkage_name) in stops)
+                        sort(functions[key], item, (item.assumption_id, key) in stops)
     return {"judged_callers": callers, "judged_threads": threads, "described": tuple(sorted(described)),
             "stops_only": tuple(sorted(described - effects)), "third_party": tuple(sorted(libraries))}
 

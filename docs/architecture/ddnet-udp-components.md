@@ -182,7 +182,8 @@ gives the exceptions, and the tool fills in the rest:
 - `established` lists the functions that make the fact true, of any class. Every other constructor or
   destructor of the classes in `state` ends it, and every other method keeps it.
 - `ended` and `kept` add functions, also from other classes. `classes` replaces the classes in `state`.
-- A name without template arguments stands for every instance.
+- A name without template arguments stands for every instance. `Class::Name(pArgument)` stands only for the
+  versions of a function that have this parameter.
 - Some functions reach the object through an argument or their result instead of `this`. If the fact must hold
   when such a function is called, a `[[require]]` with `wording = true` says it in that function's words. If
   the function only makes or keeps it, the assumption says it under `wordings`, as pairs of a name and an

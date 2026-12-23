@@ -106,14 +106,6 @@
         "$ref": "#/$defs/linked_library"
       },
       "description": "A function that is in none of them is one whose library is unknown."
-    },
-    "uncaught_exceptions": {
-      "type": "array",
-      "maxItems": 1024,
-      "items": {
-        "$ref": "#/$defs/uncaught_exceptions"
-      },
-      "description": "A program that is not listed is one about which nothing is known."
     }
   },
   "$defs": {
@@ -726,6 +718,7 @@
       "additionalProperties": false,
       "required": [
         "symbol",
+        "unit",
         "source",
         "assumption_ids",
         "bodies",
@@ -738,6 +731,16 @@
           "type": "string",
           "maxLength": 4096,
           "pattern": "^[A-Za-z_$.?][A-Za-z0-9_$.@?]*$"
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Set only for a function that is not exported: the file that can call it. Models and assumptions then name it symbol@unit. Nothing can take its place when the native code is linked, so a comparison cannot run the model's assumption in place of its code.",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
         },
         "source": {
           "enum": [
@@ -1129,7 +1132,7 @@
     },
     "linked_library": {
       "type": "object",
-      "description": "A library file that the analysed build links. package is the installed package that owns it, or null.",
+      "description": "The one library file in the build image that exports these outside functions. package is the installed package that owns it, or null.",
       "additionalProperties": false,
       "required": [
         "file",
@@ -1167,36 +1170,6 @@
           },
           "uniqueItems": true,
           "description": "The outside functions that the build takes from it."
-        }
-      }
-    },
-    "uncaught_exceptions": {
-      "type": "object",
-      "description": "Whether an exception that nothing catches ends this program. reasons is empty exactly when it does.",
-      "additionalProperties": false,
-      "required": [
-        "program_id",
-        "end_program",
-        "reasons"
-      ],
-      "properties": {
-        "program_id": {
-          "type": "string",
-          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
-        },
-        "end_program": {
-          "type": "boolean"
-        },
-        "reasons": {
-          "type": "array",
-          "maxItems": 1024,
-          "items": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 2000,
-            "pattern": "\\S"
-          },
-          "uniqueItems": true
         }
       }
     }

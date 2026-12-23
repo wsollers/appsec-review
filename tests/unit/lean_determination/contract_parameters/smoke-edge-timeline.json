@@ -1,0 +1,24 @@
+{
+  "sources": [
+    "src/timeline.cpp"
+  ],
+  "parameters": {
+    "locate_cue": "spec:Ptr out:Ptr",
+    "snap_mark": "spec:Ptr out:Ptr",
+    "run_track_script": "script:Ptr out:Ptr",
+    "(anonymous namespace)::parse_cue_rate": "cursor:Ptr rate:Ptr",
+    "(anonymous namespace)::make_cue_clock": "rate:Ptr lead_ms:32",
+    "(anonymous namespace)::cue_slot": "clock:Ptr ticks:32",
+    "(anonymous namespace)::snap_up": "tick:32",
+    "(anonymous namespace)::snap_down": "tick:32",
+    "(anonymous namespace)::track_open": "edit:Ptr x0:64",
+    "(anonymous namespace)::track_resume": "edit:Ptr x0:64",
+    "(anonymous namespace)::track_close": "edit:Ptr x0:64",
+    "(anonymous namespace)::track_key": "edit:Ptr at_:64",
+    "(anonymous namespace)::track_hold": "edit:Ptr at_:64",
+    "(anonymous namespace)::track_trim": "edit:Ptr at_:64"
+  },
+  "outside": {
+    "__isoc23_strtol": "i64 (ptr, ptr, i32)"
+  }
+}

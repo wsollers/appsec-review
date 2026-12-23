@@ -72,8 +72,11 @@ def compiled_form(path: str, text: str) -> str:
     """The front-end IR of one source file."""
     rows, marked = [], {word: set[str]() for word in WORDS}
     for line, words in enumerate(text.splitlines(), 1):
+        marks = []
         while words.split(" ")[0] in WORDS:
             word, words = words.split(" ", 1)
+            marks.append(word)
+        for word in marks:
             marked[word].add(words.split()[0])
         if words.strip():
             rows.append((line, *words.split(maxsplit=2)))

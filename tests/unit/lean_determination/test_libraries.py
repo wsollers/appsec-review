@@ -31,8 +31,6 @@ from appsec_review.lean.determination.model import (
     NativeBuild,
     Package,
     ReplacedCalls,
-    UncaughtExceptions,
-    check_manifest,
 )
 from tests.unit.lean_determination.examples import PATH, Target, closed, sha, tool
 
@@ -148,14 +146,11 @@ def test_a_contract_does_not_decide_about_third_party_code_but_about_what_the_pr
             contract, bundled=(changed, replace(changed, path=f"{folder}/inner"))).to_dict())
 
 
-def test_a_manifest_carries_what_the_build_links_and_where_an_uncaught_exception_ends():
-    target = Target()
+def test_a_manifest_says_which_library_file_a_function_comes_from():
     zlib = LinkedLibrary("/usr/lib/libz.so.1", sha("libz"), Package("zlib1g", "1:1.3", "pkg:deb/ubuntu/zlib1g@1.3"),
                          ("uncompress",))
-    rows = (UncaughtExceptions("server", True, ()), UncaughtExceptions("other", False, ("It sets a handler.",)))
-    manifest = closed(replace(target.manifest, linked_libraries=(zlib,), uncaught_exceptions=rows))
-    assert check_manifest(manifest, target.contract) == (
-        "the manifest knows about exceptions in other, which the contract does not list",)
+    manifest = closed(replace(Target().manifest, linked_libraries=(zlib,)))
+    assert manifest.linked_libraries == (zlib,)
     with pytest.raises(ValueError, match="more than one file"):
         ModelManifest.from_mapping(replace(manifest, linked_libraries=(zlib, replace(zlib, file="/lib/z.so"))).to_dict())
 
