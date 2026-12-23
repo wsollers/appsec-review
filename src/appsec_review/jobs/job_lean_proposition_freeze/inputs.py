@@ -15,6 +15,7 @@ from appsec_review.jobs.artifacts import (
     LEAN_MODEL_PACKAGE,
     LEAN_SNAPSHOT_INVENTORY,
 )
+from appsec_review.jobs.job_lean_model_generation.rounds import outside_digests
 from appsec_review.jobs.job_lean_model_generation.settings import ModelGenerationSettings, PreviousRound
 from appsec_review.lean.determination.bundle import RoundBundle, load_bundle
 from appsec_review.lean.determination.claims import Claim, ClaimSet
@@ -178,6 +179,7 @@ def load_rounds(repository_root: Path, configured: Iterable[PreviousRound], clai
                              f"{bundle.contract.contract_id}")
         component = modeled.get(row.contract_id)
         plan = component and plan_upkeep(bundle, DecisionState(
-            component.contract, component.manifest, component.graph, {}, _NO_CHECKER, "0" * 64, "0" * 64))
+            component.contract, component.manifest, component.graph, {}, _NO_CHECKER, "0" * 64, "0" * 64),
+            outside_digests(component.manifest))
         rounds.append(EarlierRound(bundle, plan, earlier_claims(bundle.claims, claims)))
     return tuple(rounds)
