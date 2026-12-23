@@ -407,7 +407,24 @@ def test_a_failure_that_needs_another_open_result_is_found_and_native_code_decid
         assert (result.as_claimed, example.native.reproduced) == (reproduced, reproduced)
         assert "Mem.pick returns 255" in next(v.value for v in example.inputs if v.name == "open results")
         # Each input counts once. What the native code does with it is one of the possible results.
-        assert result.cases <= FEW.cases and not result.disagreements
+        assert result.cases <= FEW.cases and not result.disagreements and not result.unmatched
+
+
+def test_a_wrong_model_shows_when_native_code_matches_none_of_the_tried_open_results(tmp_path: Path) -> None:
+    def returns(value: int) -> Lean:
+        return lambda far, room, n: (lean(far, room, n)[0], True, f"ok i {value}")
+
+    def without_answer(far: bool, room: int, n: int) -> tuple[bool, bool, str]:
+        return lean(far, room, n)[0], False, "stuck {tag} {site} no model"
+
+    found = {}
+    for name, other in (("wrong", returns(2)), ("right", returns(0)), ("unanswered", without_answer)):
+        found[name] = search(question(tmp_path / name, lean=returns(1), another_pick=other,
+                                      native=lambda *_: Run("ok", values=[("i", 0)])), FEW)
+        assert not found[name].failing and not found[name].disagreements
+    assert len(found["wrong"].unmatched) == found["wrong"].allowed
+    assert "native matches none of 2 tried runs" in found["wrong"].unmatched[0]
+    assert not found["right"].unmatched and not found["unanswered"].unmatched
 
 
 def test_an_input_outside_the_assumptions_is_never_a_confirmation(tmp_path: Path) -> None:
