@@ -182,14 +182,15 @@ def constantsIn (b : Block) : List String :=
     | _ => none
   else []
 
-/-- The constants that the results or the printed blocks point to, directly or through each other. -/
-def showConstants (m : Mem) (vs : List Val) : String := Id.run do
+/-- The constants that the results or the printed blocks point to, directly or through each other. `stack` is
+the one given to `showMem`. -/
+def showConstants (m : Mem) (vs : List Val) (stack : Bool := false) : String := Id.run do
   let mut next := vs.filterMap fun
     | .ptr p => constantOf p
     | _ => none
   for b in m.dyn do
     match b.kind with
-    | .stack | .exn _ => pure ()
+    | .stack | .exn _ => if stack then next := next ++ constantsIn b
     | _ => next := next ++ constantsIn b
   for (_, b) in m.glob do
     if b.kind matches .global then next := next ++ constantsIn b
