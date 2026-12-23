@@ -28,13 +28,14 @@ from appsec_review.lean.determination.counterexample import (
     version_evidence,
 )
 from appsec_review.lean.determination.facts import FactStatement
+from appsec_review.lean.determination.proposition import Property
 from appsec_review.lean.determination.vocabulary import FactPart, ModelErrorKind, ReproductionLevel
 from appsec_review.lean.extract.capture import CompileUnit, capture
 from appsec_review.lean.extract.library import LeanBuild, Library
 from appsec_review.lean.extract.translate import Project
 from appsec_review.lean.runner import LeanContainerRunner
 from tests.unit.lean_determination.examples import ROOT
-from tests.unit.lean_determination.scenes import NO_UB, Scene
+from tests.unit.lean_determination.scenes import NO_UB, Scene, ensures
 from tests.unit.lean_determination.test_counterexample import IR, SECOND, SOURCE, UNIT, question
 
 ROW = (("row", "const char *", "Ptr"), ("n", "unsigned int", "BitVec 32"))
@@ -83,8 +84,8 @@ def items(tmp_path: Path) -> Question:
     return replace(question(tmp_path / "records", other=IR), comparer=comparer)
 
 
-def about(asked: Question, need: str, limit: str = "") -> Question:
-    """The question with a rendered statement: no undefined behaviour when ``need`` holds.
+def about(asked: Question, need: str, limit: str = "", said: Property = NO_UB) -> Question:
+    """The question with a rendered statement: ``said`` is true when ``need`` holds.
 
     ``limit`` is what else the contract says about an input that confirms a finding.
     """
@@ -99,7 +100,7 @@ def about(asked: Question, need: str, limit: str = "") -> Question:
                                                  for row in contract.functions))
 
     contract = given(scene.contract, "parse")
-    statement = replace(scene, contract=contract, manifest=replace(scene.manifest, contract=contract.ref)).statement(NO_UB)
+    statement = replace(scene, contract=contract, manifest=replace(scene.manifest, contract=contract.ref)).statement(said)
     return replace(asked, proposition=replace(asked.proposition, statement=statement), contract=given(asked.contract, "item"))
 
 
@@ -140,6 +141,17 @@ def test_a_failure_that_needs_another_open_result_is_confirmed(tmp_path: Path) -
     example = result.counterexample
     assert not result.reason and not result.disagreements and result.as_claimed and example is not None
     assert any(value.name == "open results" for value in example.inputs)
+
+
+def test_padding_that_nobody_writes_is_no_failure(tmp_path: Path) -> None:
+    """No value can be read from the padding before or after the call, so the statement is false there."""
+    text = SOURCE.replace("char item", "struct pair { char one; int two; }; char item").replace("row[n]", "row[n].one").replace(
+        "const char *row", "const struct pair *row")
+    assert text.count("struct pair") == 3
+    asked = replace(question(tmp_path / "records"), comparer=compile_and_model(tmp_path, {UNIT: text}, (UNIT, ())))
+    result = search(about(asked, "plain(row, 1) /\\ n.toNat = 0", said=ensures("u8(row + 1) = old(u8(row + 1))")), FEW)
+    assert not result.reason and result.allowed and not result.disagreements
+    assert not result.failing and "leaves unset" in result.unset
 
 
 def test_a_sufficient_bound_holds_and_fails_on_a_variant(item: Question) -> None:

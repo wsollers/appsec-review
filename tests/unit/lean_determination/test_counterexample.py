@@ -192,6 +192,9 @@ class Build:
         occurs = self.runner.occurs if outcome.startswith("ok") else "0" * len(self.runner.occurs)
         text = f"{cid} {allowed:d}{within} {holds:d} {occurs}- {outcome.format(tag=tag, site=site)}\n"
         text += f"{cid}~ 0 0 - {outcome.format(tag=tag, site=site)}\n" if outcome.startswith("ub") else ""
+        if self.runner.filled is not None and outcome.startswith("ok") and not holds:
+            allowed, holds, outcome = self.runner.filled(far, room, n)
+            text += f"{cid}= {allowed:d}{within} {holds:d} {occurs}- {outcome.format(tag=tag, site=site)}\n"
         if self.runner.other is not None and not entered:
             allowed, holds, outcome = self.runner.other(far, room, n)
             text += f"{cid}?255 {allowed:d}{within} {holds:d} {occurs}- {outcome.format(tag=tag, site=site)}\n"
@@ -217,12 +220,14 @@ class Runs(Comparer):
 
 def comparer(tmp: Path, *, lean: Lean = lean, native: Native = native, occurs: str = "1",
              rejected: Mapping[str, str] | None = None, within: Callable[[int], bool] = bool,
-             other: str = "", another_pick: Lean | None = None, ir: str = IR) -> Comparer:
+             other: str = "", another_pick: Lean | None = None, filled: Lean | None = None,
+             ir: str = IR) -> Comparer:
     """``ir`` is what the source compiles to, and ``other`` is the same for the second file.
 
     The native function sees the ``item`` of the second file as ``other``.
 
-    ``another_pick`` answers for the runs in which open results are something else.
+    ``another_pick`` answers for the runs in which open results are something else, and ``filled`` for
+    those in which every byte of the input has a value.
     """
     (tmp / "source/src").mkdir(parents=True)
     (tmp / "source" / UNIT).write_text(SOURCE)
@@ -234,7 +239,7 @@ def comparer(tmp: Path, *, lean: Lean = lean, native: Native = native, occurs: s
             project.add_unit(unit, text)
             units[unit] = CapturedUnit(unit, ("cc", "-c", unit), "/target", "0" * 64, tmp / f"{n}.ll")
     runner = SimpleNamespace(lean=lean, native=native, occurs=occurs, within=within, sites={},
-                             other=another_pick)
+                             other=another_pick, filled=filled)
     build = Build(tmp / "lean", runner, rejected or {}, {})
     result = Runs(Library(project), Capture(tmp / "source", {}, units), None, build, tmp / "work")  # type: ignore[arg-type]
     for unit in units:
@@ -426,6 +431,17 @@ def test_a_wrong_model_shows_when_native_code_matches_none_of_the_tried_open_res
     assert len(found["wrong"].unmatched) == found["wrong"].allowed
     assert "native matches none of 2 tried runs" in found["wrong"].unmatched[0]
     assert not found["right"].unmatched and not found["unanswered"].unmatched
+
+
+@pytest.mark.parametrize("allowed, holds, counts", ((True, True, False), (False, False, False), (True, False, True)),
+                         ids=("then true", "then not allowed", "still false"))
+def test_a_statement_that_only_lacks_the_value_of_an_unset_byte_shows_no_failure(
+        tmp_path: Path, allowed: bool, holds: bool, counts: bool) -> None:
+    result = search(question(tmp_path, lean=lambda *_: (True, False, "ok i 0"), filled=lambda *_: (allowed, holds, "ok i 0"),
+                             native=lambda *_: Run("ok", values=[("i", 0)])), FEW)
+    assert bool(result.failing) is (result.counterexample is not None) is counts
+    # The statement is false all the same, so whoever asks learns that no proof exists.
+    assert ("bytes that the input leaves unset. Input: row = " in result.unset) is not counts
 
 
 def test_an_input_outside_the_assumptions_is_never_a_confirmation(tmp_path: Path) -> None:
@@ -647,6 +663,9 @@ def test_an_allowed_input_that_breaks_a_fact_is_described(tmp_path: Path) -> Non
     assert result.satisfiability is not None and result.satisfiability.satisfiable
     assert result.failing is not None
     assert "undefined behaviour (oobRead) at src/row.c:2" in result.failing and "n = 0x" in result.failing
+    unset = allowed_input(comparer(tmp_path / "unset", lean=lambda *_: (True, False, "ok i 0"), native=model_only,
+                                   filled=lambda *_: (True, True, "ok i 0")), (UNIT, "item"), FACT, FEW)
+    assert "false there only because it reads bytes that the input leaves unset" in (unset.failing or "")
 
 
 def test_a_fact_without_an_allowed_input_is_told_from_one_that_cannot_run(tmp_path: Path) -> None:
