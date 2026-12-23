@@ -38,6 +38,7 @@ evidence failure. A proof about a hand-written model is such a case, and so is a
 | Target | Role | Findings |
 |---|---|---|
 | Smoke C++ at `60a3030` | Supporting evidence | Every finding in run `2026-12-22-0001`, after merging duplicates |
+| Smoke C++, [harder cases](#harder-smoke-c-cases) | Reported separately | 36, not written yet |
 | DDNet UDP stack, from its fix history | Deciding evidence | 37, of which at least 30 must have certain labels |
 | DDNet UDP stack, from GitHub's scan | Decides the GitHub question | Every default-suite alert in UDP code |
 | DDNet UDP stack, from commit history | Reported separately | Not available yet |
@@ -66,6 +67,20 @@ file.
 
 Scanner alerts the review never examined are not included. The review neither reported nor rejected
 them.
+
+### Harder Smoke C++ cases
+
+At the user's request, a separate session adds 36 cases to Smoke C++ that are harder to judge. Some are
+real and some are not. They are a second list with its own result, and they do not change the first list,
+its commit or either verdict.
+
+The [rules for these cases](../../data/lean/evaluation/smoke-cpp-hard-rules.md) were fixed before any case
+was committed. They cover the number and spread, what makes a case hard, how it is labelled, when it may be
+replaced and how the result is judged. How many cases are real is private. `registry.json` records the
+SHA-256 of the rules and of that private part.
+
+These cases are left out of every count behind the two verdicts. If the pipeline wrongly refutes a real one,
+the text of the first verdict must say so.
 
 ### DDNet list
 
@@ -760,3 +775,4 @@ own program counts as a pipeline confirmation.
 | 2026-12-22 | Fixed how the score report reads: a baseline has no row for findings it was never asked about, and a missing comparison says that either side may have no answers. No number, rule or threshold changes | The source-reading baseline had been scored, in private. Nothing else |
 | 2026-12-22 | Recorded the as-is history ranking on the four fix-history snapshots by hash. It measures search hints and enters no verdict. Rules and thresholds are unchanged | The source-reading baseline had been scored, in private. Nothing else |
 | 2026-12-22 | Recorded the ESBMC version, the header it needs, and which files CBMC and ESBMC can read. No search has run. Rules and thresholds are unchanged | The source-reading baseline had been scored, in private. Nothing else |
+| 2026-12-22 | At the user's request, added a separate set of 36 harder Smoke C++ cases and registered its rules by hash before any case was committed. It has its own result. The first Smoke C++ list, the DDNet lists, both verdicts and every threshold are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
