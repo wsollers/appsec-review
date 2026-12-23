@@ -18,6 +18,7 @@ from appsec_review.jobs.artifacts import (
     LEAN_CLAIM_SET,
     LEAN_COMPONENT_CONTRACT,
     LEAN_CORRESPONDENCE_ROUND_ITEMS,
+    LEAN_DESCRIPTION_TESTS,
     LEAN_DETERMINATION_RESULT,
     LEAN_DETERMINATION_ROUND_ITEMS,
     LEAN_FACT_PROOF,
@@ -53,7 +54,7 @@ from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.facts import FactProof, FactStatement
 from appsec_review.lean.determination.identity import Cost, DocumentRef
 from appsec_review.lean.determination.inventory import SnapshotInventory
-from appsec_review.lean.determination.model import FunctionCorrespondence, ModelManifest
+from appsec_review.lean.determination.model import DescriptionTests, FunctionCorrespondence, ModelManifest
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.result import DeterminationResult
 from appsec_review.lean.determination.reuse import earlier_claims
@@ -70,7 +71,7 @@ CONSUMES = (
     LEAN_CLAIM_INTAKE, LEAN_CLAIM_SET,
     LEAN_COMPONENT_CONTRACT, LEAN_SNAPSHOT_INVENTORY, LEAN_MODEL_MANIFEST, LEAN_MODEL_ROUND_ITEMS,
     LEAN_MODEL_GENERATION_TOOL_IO,
-    LEAN_FUNCTION_CORRESPONDENCE, LEAN_CORRESPONDENCE_ROUND_ITEMS,
+    LEAN_FUNCTION_CORRESPONDENCE, LEAN_DESCRIPTION_TESTS, LEAN_CORRESPONDENCE_ROUND_ITEMS,
     LEAN_FROZEN_PROPOSITION, LEAN_UNFROZEN_RESULT, LEAN_FREEZE_ROUND_ITEMS,
     LEAN_STATEMENT_CHECK, LEAN_STATEMENT_CHECK_ROUND_ITEMS,
     LEAN_FACT_STATEMENT, LEAN_FACT_PROOF, LEAN_FACT_PROOF_SOURCE, LEAN_FACT_ROUND_ITEMS,
@@ -91,6 +92,7 @@ class Component:
     manifest: ModelManifest
     inventory: SnapshotInventory
     correspondences: tuple[FunctionCorrespondence, ...]
+    description_tests: tuple[DescriptionTests, ...]
     checks: tuple[StatementCheck, ...]
     items: tuple[RoundItem, ...]
 
@@ -197,8 +199,8 @@ def _components(context: JobContext, asked: tuple[StatementCheckRoundItems, ...]
     manifests = {PurePosixPath(row.relative_path).parent.as_posix(): ModelManifest.from_mapping(row.read_json())
                  for row in context.inputs(LEAN_MODEL_MANIFEST)}
     inventories = _by_ref(load_inventories(context))
-    model_items, compare_items, records = (folders(row) for row in (
-        LEAN_MODEL_ROUND_ITEMS, LEAN_CORRESPONDENCE_ROUND_ITEMS, LEAN_FUNCTION_CORRESPONDENCE))
+    model_items, compare_items, records, tests = (folders(row) for row in (
+        LEAN_MODEL_ROUND_ITEMS, LEAN_CORRESPONDENCE_ROUND_ITEMS, LEAN_FUNCTION_CORRESPONDENCE, LEAN_DESCRIPTION_TESTS))
     checks, documents = _by_ref(_read(context, LEAN_STATEMENT_CHECK, StatementCheck.from_mapping)), {
         row.contract: row for row in asked}
     found: dict[str, Component] = {}
@@ -219,6 +221,7 @@ def _components(context: JobContext, asked: tuple[StatementCheckRoundItems, ...]
         found[name] = Component(
             contract, manifest, inventories[manifest.inventory],
             tuple(FunctionCorrespondence.from_mapping(item.read_json()) for item in records.get(folder, ())),
+            tuple(DescriptionTests.from_mapping(item.read_json()) for item in tests.get(folder, ())),
             _checks_of(document, checks),
             (*(item for rows in (model_items, compare_items)
                for item in _component_items(next(iter(rows.get(folder, ())), None), contract)),

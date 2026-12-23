@@ -103,7 +103,7 @@ Which run this one continues from is a setting of
 | Artifact | Files |
 | --- | --- |
 | `lean_run_record` | `run.json`, and the documents and proof sources of the uncovered claims in `documents/` and `sources/` |
-| `lean_round_bundle` | `<contract>/bundle.json`, with its documents and proof sources in `documents/` and `sources/` |
+| `lean_round_bundle` | `<contract>/bundle.json`, with its documents and proof sources in `documents/` and `sources/`. The documents include `lean_description_tests`: what the comparison found about the contract's assumptions, which it does not test again for an unchanged function |
 | `lean_maintenance_round` | `<contract>.json`: what was kept or done again in that round, and what it cost |
 | `lean_next_run_settings` | `next-run.toml` |
 
