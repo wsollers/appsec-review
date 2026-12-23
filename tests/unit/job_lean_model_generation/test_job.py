@@ -13,6 +13,7 @@ import pytest
 from appsec_review.config import load_config
 from appsec_review.jobs.job_lean_model_generation import job as job_module
 from appsec_review.jobs.job_lean_model_generation.rounds import outside_digests
+from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.identity import OutsideSource
 from appsec_review.lean.determination.model import ModelManifest
@@ -111,6 +112,16 @@ def test_an_edit_replaces_only_the_models_that_rest_on_it(bench: Bench) -> None:
     assert by_name(got.dispositions(NAME)) == {"low": "regenerated", "next": "regenerated", "print": "reused"}
 
 
+def test_describing_a_function_of_one_file_replaces_only_the_models_that_call_it(bench: Bench) -> None:
+    files = {"a.c": "local low and 1\nnext call low\n", "b.c": "local low and 2\nlast call low\n"}
+    contract = bench.contract(files, ("next", "last"))
+    settings = save_round(bench.run({NAME: contract}, files), NAME, bench.folder)
+    got = bench.run({NAME: fakes.describing(contract, "low@a.c")}, files, settings)
+
+    assert {row.key: got.dispositions(NAME)[row.function_id] for row in manifest_of(got).functions} == {
+        "next": "regenerated", "last": "reused", "low@b.c": "reused"}
+
+
 def test_moved_code_keeps_its_model_and_the_contract_gets_the_new_lines(bench: Bench) -> None:
     contract = bench.contract()
     settings = save_round(bench.run({NAME: contract}), NAME, bench.folder)
@@ -207,8 +218,9 @@ def test_the_code_that_alone_stops_a_model_is_reported_with_its_file(bench: Benc
     got = bench.run({NAME: bench.contract(files, ("next", "wait"))}, files)
 
     rows = {row["function_id"].split(":")[0]: row for row in got.component(NAME)["not_modeled"]}
-    assert rows["next"]["blocked_by"] == [
-        {"symbol": "low", "name": "low", "bodies": [{"key": "low", "source_path": "a.c", "outside": None}]}]
+    assert rows["next"]["blocked_by"] == [{
+        "symbol": "low", "assumption_id": "external:low", "name": "low",
+        "bodies": [{"key": "low", "source_path": "a.c", "outside": None}]}]
     assert "low (a.c) is compiled from the target" in rows["next"]["detail"]
     assert rows["wait"]["blocked_by"] == [] and "outside its contract: low (a.c)" in got.messages
 
@@ -323,6 +335,8 @@ def test_a_failing_component_leaves_the_others(bench: Bench) -> None:
     got = bench.run(contracts, files, settings)
 
     assert got.component(NAME)["status"] == "failed" and got.component("second")["status"] == "generated"
+    assert {name: got.component(name)["configured_contract"] for name in contracts} == {
+        name: plain(ComponentContract.from_mapping(row).ref) for name, row in contracts.items()}
     assert set(functions_of(got, "second")) == {"other", "last"}
 
 

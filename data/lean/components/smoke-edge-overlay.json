@@ -1,0 +1,2280 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-edge-overlay",
+  "title": "Smoke C++ edge daemon: captions drawn as text and the stack of layers",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "anonymous-namespace-.LayerStack.LayerStack:a86fa16fbf",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::LayerStack::LayerStack",
+      "linkage_name": "_ZN12_GLOBAL__N_110LayerStackC2Ev",
+      "unit": "src/overlay.cpp",
+      "source_path": "src/overlay.cpp",
+      "start_line": 170,
+      "end_line": 191,
+      "preconditions": [
+        {
+          "precondition_id": "stack-storage",
+          "statement": "The object is a live, aligned LayerStack of 80 bytes.",
+          "lean_expr": "writable(this_, 80) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "stack-storage"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.LayerStack.coverage:11f5a2ee96",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::LayerStack::coverage",
+      "linkage_name": "_ZNK12_GLOBAL__N_110LayerStack8coverageEv",
+      "unit": "src/overlay.cpp",
+      "source_path": "src/overlay.cpp",
+      "start_line": 257,
+      "end_line": 265,
+      "preconditions": [
+        {
+          "precondition_id": "stack-storage",
+          "statement": "The object is a live, aligned LayerStack of 80 bytes.",
+          "lean_expr": "writable(this_, 80) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "stack-storage"
+          ]
+        },
+        {
+          "precondition_id": "layer-values",
+          "statement": "There are 0 to 8 layers, each with an opacity from 0 to 100 and a flag that is 0 or 1.",
+          "lean_expr": "plain(this_ + 72, 4) ∧ u32(this_ + 72) ≤ 8 ∧ plain(this_, 5) ∧ u32(this_) ≤ 100 ∧ u8(this_ + 4) ≤ 1 ∧ plain(this_ + 8, 5) ∧ u32(this_ + 8) ≤ 100 ∧ u8(this_ + 12) ≤ 1 ∧ plain(this_ + 16, 5) ∧ u32(this_ + 16) ≤ 100 ∧ u8(this_ + 20) ≤ 1 ∧ plain(this_ + 24, 5) ∧ u32(this_ + 24) ≤ 100 ∧ u8(this_ + 28) ≤ 1 ∧ plain(this_ + 32, 5) ∧ u32(this_ + 32) ≤ 100 ∧ u8(this_ + 36) ≤ 1 ∧ plain(this_ + 40, 5) ∧ u32(this_ + 40) ≤ 100 ∧ u8(this_ + 44) ≤ 1 ∧ plain(this_ + 48, 5) ∧ u32(this_ + 48) ≤ 100 ∧ u8(this_ + 52) ≤ 1 ∧ plain(this_ + 56, 5) ∧ u32(this_ + 56) ≤ 100 ∧ u8(this_ + 60) ≤ 1",
+          "assumption_ids": [
+            "layer-values"
+          ]
+        },
+        {
+          "precondition_id": "layer-active",
+          "statement": "The active layer is null or points to one of the layers in use.",
+          "lean_expr": "initialized(this_ + 64, 8) ∧ (ptr(this_ + 64) = null ∨ (1 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_) ∨ (2 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 8) ∨ (3 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 16) ∨ (4 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 24) ∨ (5 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 32) ∨ (6 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 40) ∨ (7 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 48) ∨ (8 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 56))",
+          "assumption_ids": [
+            "layer-active"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.LayerStack.depth:e86465d02d",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::LayerStack::depth",
+      "linkage_name": "_ZNK12_GLOBAL__N_110LayerStack5depthEv",
+      "unit": "src/overlay.cpp",
+      "source_path": "src/overlay.cpp",
+      "start_line": 177,
+      "end_line": 177,
+      "preconditions": [
+        {
+          "precondition_id": "stack-storage",
+          "statement": "The object is a live, aligned LayerStack of 80 bytes.",
+          "lean_expr": "writable(this_, 80) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "stack-storage"
+          ]
+        },
+        {
+          "precondition_id": "layer-values",
+          "statement": "There are 0 to 8 layers, each with an opacity from 0 to 100 and a flag that is 0 or 1.",
+          "lean_expr": "plain(this_ + 72, 4) ∧ u32(this_ + 72) ≤ 8 ∧ plain(this_, 5) ∧ u32(this_) ≤ 100 ∧ u8(this_ + 4) ≤ 1 ∧ plain(this_ + 8, 5) ∧ u32(this_ + 8) ≤ 100 ∧ u8(this_ + 12) ≤ 1 ∧ plain(this_ + 16, 5) ∧ u32(this_ + 16) ≤ 100 ∧ u8(this_ + 20) ≤ 1 ∧ plain(this_ + 24, 5) ∧ u32(this_ + 24) ≤ 100 ∧ u8(this_ + 28) ≤ 1 ∧ plain(this_ + 32, 5) ∧ u32(this_ + 32) ≤ 100 ∧ u8(this_ + 36) ≤ 1 ∧ plain(this_ + 40, 5) ∧ u32(this_ + 40) ≤ 100 ∧ u8(this_ + 44) ≤ 1 ∧ plain(this_ + 48, 5) ∧ u32(this_ + 48) ≤ 100 ∧ u8(this_ + 52) ≤ 1 ∧ plain(this_ + 56, 5) ∧ u32(this_ + 56) ≤ 100 ∧ u8(this_ + 60) ≤ 1",
+          "assumption_ids": [
+            "layer-values"
+          ]
+        },
+        {
+          "precondition_id": "layer-active",
+          "statement": "The active layer is null or points to one of the layers in use.",
+          "lean_expr": "initialized(this_ + 64, 8) ∧ (ptr(this_ + 64) = null ∨ (1 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_) ∨ (2 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 8) ∨ (3 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 16) ∨ (4 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 24) ∨ (5 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 32) ∨ (6 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 40) ∨ (7 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 48) ∨ (8 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 56))",
+          "assumption_ids": [
+            "layer-active"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.LayerStack.fade:0ed078c41c",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::LayerStack::fade",
+      "linkage_name": "_ZN12_GLOBAL__N_110LayerStack4fadeEl",
+      "unit": "src/overlay.cpp",
+      "source_path": "src/overlay.cpp",
+      "start_line": 249,
+      "end_line": 255,
+      "preconditions": [
+        {
+          "precondition_id": "stack-storage",
+          "statement": "The object is a live, aligned LayerStack of 80 bytes.",
+          "lean_expr": "writable(this_, 80) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "stack-storage"
+          ]
+        },
+        {
+          "precondition_id": "layer-values",
+          "statement": "There are 0 to 8 layers, each with an opacity from 0 to 100 and a flag that is 0 or 1.",
+          "lean_expr": "plain(this_ + 72, 4) ∧ u32(this_ + 72) ≤ 8 ∧ plain(this_, 5) ∧ u32(this_) ≤ 100 ∧ u8(this_ + 4) ≤ 1 ∧ plain(this_ + 8, 5) ∧ u32(this_ + 8) ≤ 100 ∧ u8(this_ + 12) ≤ 1 ∧ plain(this_ + 16, 5) ∧ u32(this_ + 16) ≤ 100 ∧ u8(this_ + 20) ≤ 1 ∧ plain(this_ + 24, 5) ∧ u32(this_ + 24) ≤ 100 ∧ u8(this_ + 28) ≤ 1 ∧ plain(this_ + 32, 5) ∧ u32(this_ + 32) ≤ 100 ∧ u8(this_ + 36) ≤ 1 ∧ plain(this_ + 40, 5) ∧ u32(this_ + 40) ≤ 100 ∧ u8(this_ + 44) ≤ 1 ∧ plain(this_ + 48, 5) ∧ u32(this_ + 48) ≤ 100 ∧ u8(this_ + 52) ≤ 1 ∧ plain(this_ + 56, 5) ∧ u32(this_ + 56) ≤ 100 ∧ u8(this_ + 60) ≤ 1",
+          "assumption_ids": [
+            "layer-values"
+          ]
+        },
+        {
+          "precondition_id": "layer-active",
+          "statement": "The active layer is null or points to one of the layers in use.",
+          "lean_expr": "initialized(this_ + 64, 8) ∧ (ptr(this_ + 64) = null ∨ (1 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_) ∨ (2 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 8) ∨ (3 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 16) ∨ (4 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 24) ∨ (5 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 32) ∨ (6 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 40) ∨ (7 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 48) ∨ (8 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 56))",
+          "assumption_ids": [
+            "layer-active"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.LayerStack.hide:cc7a2f530f",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::LayerStack::hide",
+      "linkage_name": "_ZN12_GLOBAL__N_110LayerStack4hideEl",
+      "unit": "src/overlay.cpp",
+      "source_path": "src/overlay.cpp",
+      "start_line": 231,
+      "end_line": 238,
+      "preconditions": [
+        {
+          "precondition_id": "stack-storage",
+          "statement": "The object is a live, aligned LayerStack of 80 bytes.",
+          "lean_expr": "writable(this_, 80) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "stack-storage"
+          ]
+        },
+        {
+          "precondition_id": "layer-values",
+          "statement": "There are 0 to 8 layers, each with an opacity from 0 to 100 and a flag that is 0 or 1.",
+          "lean_expr": "plain(this_ + 72, 4) ∧ u32(this_ + 72) ≤ 8 ∧ plain(this_, 5) ∧ u32(this_) ≤ 100 ∧ u8(this_ + 4) ≤ 1 ∧ plain(this_ + 8, 5) ∧ u32(this_ + 8) ≤ 100 ∧ u8(this_ + 12) ≤ 1 ∧ plain(this_ + 16, 5) ∧ u32(this_ + 16) ≤ 100 ∧ u8(this_ + 20) ≤ 1 ∧ plain(this_ + 24, 5) ∧ u32(this_ + 24) ≤ 100 ∧ u8(this_ + 28) ≤ 1 ∧ plain(this_ + 32, 5) ∧ u32(this_ + 32) ≤ 100 ∧ u8(this_ + 36) ≤ 1 ∧ plain(this_ + 40, 5) ∧ u32(this_ + 40) ≤ 100 ∧ u8(this_ + 44) ≤ 1 ∧ plain(this_ + 48, 5) ∧ u32(this_ + 48) ≤ 100 ∧ u8(this_ + 52) ≤ 1 ∧ plain(this_ + 56, 5) ∧ u32(this_ + 56) ≤ 100 ∧ u8(this_ + 60) ≤ 1",
+          "assumption_ids": [
+            "layer-values"
+          ]
+        },
+        {
+          "precondition_id": "layer-active",
+          "statement": "The active layer is null or points to one of the layers in use.",
+          "lean_expr": "initialized(this_ + 64, 8) ∧ (ptr(this_ + 64) = null ∨ (1 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_) ∨ (2 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 8) ∨ (3 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 16) ∨ (4 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 24) ∨ (5 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 32) ∨ (6 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 40) ∨ (7 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 48) ∨ (8 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 56))",
+          "assumption_ids": [
+            "layer-active"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.LayerStack.pop:cbcee1c54d",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::LayerStack::pop",
+      "linkage_name": "_ZN12_GLOBAL__N_110LayerStack3popEv",
+      "unit": "src/overlay.cpp",
+      "source_path": "src/overlay.cpp",
+      "start_line": 222,
+      "end_line": 229,
+      "preconditions": [
+        {
+          "precondition_id": "stack-storage",
+          "statement": "The object is a live, aligned LayerStack of 80 bytes.",
+          "lean_expr": "writable(this_, 80) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "stack-storage"
+          ]
+        },
+        {
+          "precondition_id": "layer-values",
+          "statement": "There are 0 to 8 layers, each with an opacity from 0 to 100 and a flag that is 0 or 1.",
+          "lean_expr": "plain(this_ + 72, 4) ∧ u32(this_ + 72) ≤ 8 ∧ plain(this_, 5) ∧ u32(this_) ≤ 100 ∧ u8(this_ + 4) ≤ 1 ∧ plain(this_ + 8, 5) ∧ u32(this_ + 8) ≤ 100 ∧ u8(this_ + 12) ≤ 1 ∧ plain(this_ + 16, 5) ∧ u32(this_ + 16) ≤ 100 ∧ u8(this_ + 20) ≤ 1 ∧ plain(this_ + 24, 5) ∧ u32(this_ + 24) ≤ 100 ∧ u8(this_ + 28) ≤ 1 ∧ plain(this_ + 32, 5) ∧ u32(this_ + 32) ≤ 100 ∧ u8(this_ + 36) ≤ 1 ∧ plain(this_ + 40, 5) ∧ u32(this_ + 40) ≤ 100 ∧ u8(this_ + 44) ≤ 1 ∧ plain(this_ + 48, 5) ∧ u32(this_ + 48) ≤ 100 ∧ u8(this_ + 52) ≤ 1 ∧ plain(this_ + 56, 5) ∧ u32(this_ + 56) ≤ 100 ∧ u8(this_ + 60) ≤ 1",
+          "assumption_ids": [
+            "layer-values"
+          ]
+        },
+        {
+          "precondition_id": "layer-active",
+          "statement": "The active layer is null or points to one of the layers in use.",
+          "lean_expr": "initialized(this_ + 64, 8) ∧ (ptr(this_ + 64) = null ∨ (1 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_) ∨ (2 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 8) ∨ (3 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 16) ∨ (4 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 24) ∨ (5 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 32) ∨ (6 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 40) ∨ (7 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 48) ∨ (8 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 56))",
+          "assumption_ids": [
+            "layer-active"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.LayerStack.push:e7679d1600",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::LayerStack::push",
+      "linkage_name": "_ZN12_GLOBAL__N_110LayerStack4pushEl",
+      "unit": "src/overlay.cpp",
+      "source_path": "src/overlay.cpp",
+      "start_line": 211,
+      "end_line": 220,
+      "preconditions": [
+        {
+          "precondition_id": "stack-storage",
+          "statement": "The object is a live, aligned LayerStack of 80 bytes.",
+          "lean_expr": "writable(this_, 80) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "stack-storage"
+          ]
+        },
+        {
+          "precondition_id": "layer-values",
+          "statement": "There are 0 to 8 layers, each with an opacity from 0 to 100 and a flag that is 0 or 1.",
+          "lean_expr": "plain(this_ + 72, 4) ∧ u32(this_ + 72) ≤ 8 ∧ plain(this_, 5) ∧ u32(this_) ≤ 100 ∧ u8(this_ + 4) ≤ 1 ∧ plain(this_ + 8, 5) ∧ u32(this_ + 8) ≤ 100 ∧ u8(this_ + 12) ≤ 1 ∧ plain(this_ + 16, 5) ∧ u32(this_ + 16) ≤ 100 ∧ u8(this_ + 20) ≤ 1 ∧ plain(this_ + 24, 5) ∧ u32(this_ + 24) ≤ 100 ∧ u8(this_ + 28) ≤ 1 ∧ plain(this_ + 32, 5) ∧ u32(this_ + 32) ≤ 100 ∧ u8(this_ + 36) ≤ 1 ∧ plain(this_ + 40, 5) ∧ u32(this_ + 40) ≤ 100 ∧ u8(this_ + 44) ≤ 1 ∧ plain(this_ + 48, 5) ∧ u32(this_ + 48) ≤ 100 ∧ u8(this_ + 52) ≤ 1 ∧ plain(this_ + 56, 5) ∧ u32(this_ + 56) ≤ 100 ∧ u8(this_ + 60) ≤ 1",
+          "assumption_ids": [
+            "layer-values"
+          ]
+        },
+        {
+          "precondition_id": "layer-active",
+          "statement": "The active layer is null or points to one of the layers in use.",
+          "lean_expr": "initialized(this_ + 64, 8) ∧ (ptr(this_ + 64) = null ∨ (1 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_) ∨ (2 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 8) ∨ (3 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 16) ∨ (4 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 24) ∨ (5 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 32) ∨ (6 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 40) ∨ (7 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 48) ∨ (8 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 56))",
+          "assumption_ids": [
+            "layer-active"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.LayerStack.select_active:d828a162fa",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::LayerStack::select_active",
+      "linkage_name": "_ZN12_GLOBAL__N_110LayerStack13select_activeEv",
+      "unit": "src/overlay.cpp",
+      "source_path": "src/overlay.cpp",
+      "start_line": 202,
+      "end_line": 209,
+      "preconditions": [
+        {
+          "precondition_id": "stack-storage",
+          "statement": "The object is a live, aligned LayerStack of 80 bytes.",
+          "lean_expr": "writable(this_, 80) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "stack-storage"
+          ]
+        },
+        {
+          "precondition_id": "layer-values",
+          "statement": "There are 0 to 8 layers, each with an opacity from 0 to 100 and a flag that is 0 or 1.",
+          "lean_expr": "plain(this_ + 72, 4) ∧ u32(this_ + 72) ≤ 8 ∧ plain(this_, 5) ∧ u32(this_) ≤ 100 ∧ u8(this_ + 4) ≤ 1 ∧ plain(this_ + 8, 5) ∧ u32(this_ + 8) ≤ 100 ∧ u8(this_ + 12) ≤ 1 ∧ plain(this_ + 16, 5) ∧ u32(this_ + 16) ≤ 100 ∧ u8(this_ + 20) ≤ 1 ∧ plain(this_ + 24, 5) ∧ u32(this_ + 24) ≤ 100 ∧ u8(this_ + 28) ≤ 1 ∧ plain(this_ + 32, 5) ∧ u32(this_ + 32) ≤ 100 ∧ u8(this_ + 36) ≤ 1 ∧ plain(this_ + 40, 5) ∧ u32(this_ + 40) ≤ 100 ∧ u8(this_ + 44) ≤ 1 ∧ plain(this_ + 48, 5) ∧ u32(this_ + 48) ≤ 100 ∧ u8(this_ + 52) ≤ 1 ∧ plain(this_ + 56, 5) ∧ u32(this_ + 56) ≤ 100 ∧ u8(this_ + 60) ≤ 1",
+          "assumption_ids": [
+            "layer-values"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.LayerStack.show:e905392180",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::LayerStack::show",
+      "linkage_name": "_ZN12_GLOBAL__N_110LayerStack4showEl",
+      "unit": "src/overlay.cpp",
+      "source_path": "src/overlay.cpp",
+      "start_line": 240,
+      "end_line": 247,
+      "preconditions": [
+        {
+          "precondition_id": "stack-storage",
+          "statement": "The object is a live, aligned LayerStack of 80 bytes.",
+          "lean_expr": "writable(this_, 80) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "stack-storage"
+          ]
+        },
+        {
+          "precondition_id": "layer-values",
+          "statement": "There are 0 to 8 layers, each with an opacity from 0 to 100 and a flag that is 0 or 1.",
+          "lean_expr": "plain(this_ + 72, 4) ∧ u32(this_ + 72) ≤ 8 ∧ plain(this_, 5) ∧ u32(this_) ≤ 100 ∧ u8(this_ + 4) ≤ 1 ∧ plain(this_ + 8, 5) ∧ u32(this_ + 8) ≤ 100 ∧ u8(this_ + 12) ≤ 1 ∧ plain(this_ + 16, 5) ∧ u32(this_ + 16) ≤ 100 ∧ u8(this_ + 20) ≤ 1 ∧ plain(this_ + 24, 5) ∧ u32(this_ + 24) ≤ 100 ∧ u8(this_ + 28) ≤ 1 ∧ plain(this_ + 32, 5) ∧ u32(this_ + 32) ≤ 100 ∧ u8(this_ + 36) ≤ 1 ∧ plain(this_ + 40, 5) ∧ u32(this_ + 40) ≤ 100 ∧ u8(this_ + 44) ≤ 1 ∧ plain(this_ + 48, 5) ∧ u32(this_ + 48) ≤ 100 ∧ u8(this_ + 52) ≤ 1 ∧ plain(this_ + 56, 5) ∧ u32(this_ + 56) ≤ 100 ∧ u8(this_ + 60) ≤ 1",
+          "assumption_ids": [
+            "layer-values"
+          ]
+        },
+        {
+          "precondition_id": "layer-active",
+          "statement": "The active layer is null or points to one of the layers in use.",
+          "lean_expr": "initialized(this_ + 64, 8) ∧ (ptr(this_ + 64) = null ∨ (1 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_) ∨ (2 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 8) ∨ (3 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 16) ∨ (4 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 24) ∨ (5 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 32) ∨ (6 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 40) ∨ (7 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 48) ∨ (8 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 56))",
+          "assumption_ids": [
+            "layer-active"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.LayerStack.visible_count:98e438d0c3",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::LayerStack::visible_count",
+      "linkage_name": "_ZNK12_GLOBAL__N_110LayerStack13visible_countEv",
+      "unit": "src/overlay.cpp",
+      "source_path": "src/overlay.cpp",
+      "start_line": 194,
+      "end_line": 200,
+      "preconditions": [
+        {
+          "precondition_id": "stack-storage",
+          "statement": "The object is a live, aligned LayerStack of 80 bytes.",
+          "lean_expr": "writable(this_, 80) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "stack-storage"
+          ]
+        },
+        {
+          "precondition_id": "layer-values",
+          "statement": "There are 0 to 8 layers, each with an opacity from 0 to 100 and a flag that is 0 or 1.",
+          "lean_expr": "plain(this_ + 72, 4) ∧ u32(this_ + 72) ≤ 8 ∧ plain(this_, 5) ∧ u32(this_) ≤ 100 ∧ u8(this_ + 4) ≤ 1 ∧ plain(this_ + 8, 5) ∧ u32(this_ + 8) ≤ 100 ∧ u8(this_ + 12) ≤ 1 ∧ plain(this_ + 16, 5) ∧ u32(this_ + 16) ≤ 100 ∧ u8(this_ + 20) ≤ 1 ∧ plain(this_ + 24, 5) ∧ u32(this_ + 24) ≤ 100 ∧ u8(this_ + 28) ≤ 1 ∧ plain(this_ + 32, 5) ∧ u32(this_ + 32) ≤ 100 ∧ u8(this_ + 36) ≤ 1 ∧ plain(this_ + 40, 5) ∧ u32(this_ + 40) ≤ 100 ∧ u8(this_ + 44) ≤ 1 ∧ plain(this_ + 48, 5) ∧ u32(this_ + 48) ≤ 100 ∧ u8(this_ + 52) ≤ 1 ∧ plain(this_ + 56, 5) ∧ u32(this_ + 56) ≤ 100 ∧ u8(this_ + 60) ≤ 1",
+          "assumption_ids": [
+            "layer-values"
+          ]
+        },
+        {
+          "precondition_id": "layer-active",
+          "statement": "The active layer is null or points to one of the layers in use.",
+          "lean_expr": "initialized(this_ + 64, 8) ∧ (ptr(this_ + 64) = null ∨ (1 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_) ∨ (2 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 8) ∨ (3 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 16) ∨ (4 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 24) ∨ (5 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 32) ∨ (6 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 40) ∨ (7 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 48) ∨ (8 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 56))",
+          "assumption_ids": [
+            "layer-active"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.append_rows:1ce501768d",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::append_rows",
+      "linkage_name": "_ZN12_GLOBAL__N_111append_rowsERKNS_13CaptionCanvasEPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "unit": "src/overlay.cpp",
+      "source_path": "src/overlay.cpp",
+      "start_line": 158,
+      "end_line": 168,
+      "preconditions": [
+        {
+          "precondition_id": "canvas-variable",
+          "statement": "canvas points to a live, aligned CaptionCanvas of 24 bytes.",
+          "lean_expr": "writable(canvas, 24) ∧ aligned(canvas, 8)",
+          "assumption_ids": [
+            "canvas-variable"
+          ]
+        },
+        {
+          "precondition_id": "canvas-state",
+          "statement": "canvas has 8 to 80 columns, 1 to 24 rows, a column up to the number of columns, and a set byte for each cell.",
+          "lean_expr": "initialized(canvas, 8) ∧ plain(canvas + 8, 16) ∧ 8 ≤ u32(canvas + 8) ∧ u32(canvas + 8) ≤ 80 ∧ 1 ≤ u32(canvas + 12) ∧ u32(canvas + 12) ≤ 24 ∧ u32(canvas + 20) ≤ u32(canvas + 8) ∧ from_malloc(ptr(canvas)) ∧ writable(ptr(canvas), u32(canvas + 12) * u32(canvas + 8)) ∧ plain(ptr(canvas), u32(canvas + 12) * u32(canvas + 8)) ∧ separate(ptr(canvas), u32(canvas + 12) * u32(canvas + 8), canvas, 24)",
+          "assumption_ids": [
+            "canvas-state"
+          ]
+        },
+        {
+          "precondition_id": "canvas-row",
+          "statement": "The current row is between 0 and 1013.",
+          "lean_expr": "u32(canvas + 16) ≤ 1013",
+          "assumption_ids": [
+            "canvas-row"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "output-string",
+          "statement": "out points to a live std::string apart from the canvas and its cells.",
+          "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ u64(out + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(out), u64(out + 8) + 1) ∧ separate(out, 32, canvas, 24) ∧ separate(out, 32, ptr(canvas), u32(canvas + 12) * u32(canvas + 8)) ∧ ((ptr(out) = out + 16 ∧ u64(out + 8) ≤ 15) ∨ (from_new(ptr(out)) ∧ writable(ptr(out), u64(out + 16) + 1) ∧ ¬ writable(ptr(out), u64(out + 16) + 2) ∧ separate(ptr(out), u64(out + 16) + 1, out, 32) ∧ separate(ptr(out), u64(out + 16) + 1, canvas, 24) ∧ separate(ptr(out), u64(out + 16) + 1, ptr(canvas), u32(canvas + 12) * u32(canvas + 8))))",
+          "assumption_ids": [
+            "output-string"
+          ]
+        },
+        {
+          "precondition_id": "output-length",
+          "statement": "The text in out has at most 19 bytes.",
+          "lean_expr": "u64(out + 8) ≤ 19",
+          "assumption_ids": [
+            "output-length"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "rows-memory",
+          "statement": "Every request for memory during the call succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "rows-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.canvas_put:20a6877551",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::canvas_put",
+      "linkage_name": "_ZN12_GLOBAL__N_110canvas_putEPNS_13CaptionCanvasEc",
+      "unit": "src/overlay.cpp",
+      "source_path": "src/overlay.cpp",
+      "start_line": 119,
+      "end_line": 125,
+      "preconditions": [
+        {
+          "precondition_id": "canvas-variable",
+          "statement": "canvas points to a live, aligned CaptionCanvas of 24 bytes.",
+          "lean_expr": "writable(canvas, 24) ∧ aligned(canvas, 8)",
+          "assumption_ids": [
+            "canvas-variable"
+          ]
+        },
+        {
+          "precondition_id": "canvas-state",
+          "statement": "canvas has 8 to 80 columns, 1 to 24 rows, a column up to the number of columns, and a set byte for each cell.",
+          "lean_expr": "initialized(canvas, 8) ∧ plain(canvas + 8, 16) ∧ 8 ≤ u32(canvas + 8) ∧ u32(canvas + 8) ≤ 80 ∧ 1 ≤ u32(canvas + 12) ∧ u32(canvas + 12) ≤ 24 ∧ u32(canvas + 20) ≤ u32(canvas + 8) ∧ from_malloc(ptr(canvas)) ∧ writable(ptr(canvas), u32(canvas + 12) * u32(canvas + 8)) ∧ plain(ptr(canvas), u32(canvas + 12) * u32(canvas + 8)) ∧ separate(ptr(canvas), u32(canvas + 12) * u32(canvas + 8), canvas, 24)",
+          "assumption_ids": [
+            "canvas-state"
+          ]
+        },
+        {
+          "precondition_id": "canvas-row",
+          "statement": "The current row is between 0 and 1013.",
+          "lean_expr": "u32(canvas + 16) ≤ 1013",
+          "assumption_ids": [
+            "canvas-row"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "cell-character",
+          "statement": "c is a character from 0x20 to 0x7e.",
+          "lean_expr": "0x20 ≤ c.toNat ∧ c.toNat ≤ 0x7e",
+          "assumption_ids": [
+            "cell-character"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.draw_word:697ff20268",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::draw_word",
+      "linkage_name": "_ZN12_GLOBAL__N_19draw_wordEPNS_13CaptionCanvasERKNS_11CaptionWordE",
+      "unit": "src/overlay.cpp",
+      "source_path": "src/overlay.cpp",
+      "start_line": 138,
+      "end_line": 156,
+      "preconditions": [
+        {
+          "precondition_id": "word-storage",
+          "statement": "word points to a live, aligned CaptionWord with at least one byte of text.",
+          "lean_expr": "writable(word, 16) ∧ aligned(word, 8) ∧ 1 ≤ u32(word + 8)",
+          "assumption_ids": [
+            "word-storage"
+          ]
+        },
+        {
+          "precondition_id": "word-content",
+          "statement": "word has a length from 0 to 1023, a flag that is 0 or 1, and that many set bytes of text.",
+          "lean_expr": "initialized(word, 8) ∧ plain(word + 8, 5) ∧ u32(word + 8) ≤ 1023 ∧ u8(word + 12) ≤ 1 ∧ (u32(word + 8) = 0 ∨ plain(ptr(word), u32(word + 8)))",
+          "assumption_ids": [
+            "word-content"
+          ]
+        },
+        {
+          "precondition_id": "canvas-variable",
+          "statement": "canvas points to a live, aligned CaptionCanvas of 24 bytes.",
+          "lean_expr": "writable(canvas, 24) ∧ aligned(canvas, 8)",
+          "assumption_ids": [
+            "canvas-variable"
+          ]
+        },
+        {
+          "precondition_id": "canvas-state",
+          "statement": "canvas has 8 to 80 columns, 1 to 24 rows, a column up to the number of columns, and a set byte for each cell.",
+          "lean_expr": "initialized(canvas, 8) ∧ plain(canvas + 8, 16) ∧ 8 ≤ u32(canvas + 8) ∧ u32(canvas + 8) ≤ 80 ∧ 1 ≤ u32(canvas + 12) ∧ u32(canvas + 12) ≤ 24 ∧ u32(canvas + 20) ≤ u32(canvas + 8) ∧ from_malloc(ptr(canvas)) ∧ writable(ptr(canvas), u32(canvas + 12) * u32(canvas + 8)) ∧ plain(ptr(canvas), u32(canvas + 12) * u32(canvas + 8)) ∧ separate(ptr(canvas), u32(canvas + 12) * u32(canvas + 8), canvas, 24)",
+          "assumption_ids": [
+            "canvas-state"
+          ]
+        },
+        {
+          "precondition_id": "canvas-row",
+          "statement": "The current row is between 0 and 1013.",
+          "lean_expr": "u32(canvas + 16) ≤ 1013",
+          "assumption_ids": [
+            "canvas-row"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "word-apart",
+          "statement": "word and its text overlap neither the canvas nor its cells.",
+          "lean_expr": "separate(word, 16, canvas, 24) ∧ separate(word, 16, ptr(canvas), u32(canvas + 12) * u32(canvas + 8)) ∧ separate(ptr(word), u32(word + 8), canvas, 24) ∧ separate(ptr(word), u32(word + 8), ptr(canvas), u32(canvas + 12) * u32(canvas + 8))",
+          "assumption_ids": [
+            "word-apart"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.fold_caption:1e18f98d8d",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::fold_caption",
+      "linkage_name": "_ZN12_GLOBAL__N_112fold_captionB5cxx11EPKc",
+      "unit": "src/overlay.cpp",
+      "source_path": "src/overlay.cpp",
+      "start_line": 44,
+      "end_line": 57,
+      "preconditions": [
+        {
+          "precondition_id": "caption-text",
+          "statement": "text points to a zero-terminated text of at most 1023 bytes.",
+          "lean_expr": "terminated(text) ∧ strlen(text) ≤ 1023",
+          "assumption_ids": [
+            "caption-text"
+          ]
+        },
+        {
+          "precondition_id": "caption-result",
+          "statement": "The result is built in live, aligned storage apart from the text.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8) ∧ separate(agg_result, 32, text, strlen(text) + 1)",
+          "assumption_ids": [
+            "caption-result"
+          ]
+        },
+        {
+          "precondition_id": "fold-memory",
+          "statement": "Every request for memory during the call succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "fold-memory"
+          ]
+        },
+        {
+          "precondition_id": "caption-length",
+          "statement": "The caption has at most 1013 bytes.",
+          "lean_expr": "terminated(text) ∧ strlen(text) ≤ 1013",
+          "assumption_ids": [
+            "caption-length"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.glyph_advance:83e8dd244f",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::glyph_advance",
+      "linkage_name": "_ZN12_GLOBAL__N_113glyph_advanceEci",
+      "unit": "src/overlay.cpp",
+      "source_path": "src/overlay.cpp",
+      "start_line": 75,
+      "end_line": 79,
+      "preconditions": [
+        {
+          "precondition_id": "font-weight",
+          "statement": "weight is 0 or 1.",
+          "lean_expr": "weight.toNat ≤ 1",
+          "assumption_ids": [
+            "font-weight"
+          ]
+        },
+        {
+          "precondition_id": "glyph-character",
+          "statement": "c is a character from 0x21 to 0x7e.",
+          "lean_expr": "0x21 ≤ c.toNat ∧ c.toNat ≤ 0x7e",
+          "assumption_ids": [
+            "glyph-character"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.measure_rows:9a18521766",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::measure_rows",
+      "linkage_name": "_ZN12_GLOBAL__N_112measure_rowsEPKci",
+      "unit": "src/overlay.cpp",
+      "source_path": "src/overlay.cpp",
+      "start_line": 100,
+      "end_line": 117,
+      "preconditions": [
+        {
+          "precondition_id": "folded-text",
+          "statement": "text points to a zero-terminated text of at most 1023 bytes.",
+          "lean_expr": "terminated(text) ∧ strlen(text) ≤ 1023",
+          "assumption_ids": [
+            "folded-text"
+          ]
+        },
+        {
+          "precondition_id": "column-count",
+          "statement": "cols is between 8 and 80.",
+          "lean_expr": "8 ≤ cols.toInt ∧ cols.toInt ≤ 80",
+          "assumption_ids": [
+            "column-count"
+          ]
+        },
+        {
+          "precondition_id": "caption-length",
+          "statement": "The caption has at most 1013 bytes.",
+          "lean_expr": "terminated(text) ∧ strlen(text) ≤ 1013",
+          "assumption_ids": [
+            "caption-length"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.next_row:611ec2629d",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::next_row",
+      "linkage_name": "_ZN12_GLOBAL__N_18next_rowEPNS_13CaptionCanvasE",
+      "unit": "src/overlay.cpp",
+      "source_path": "src/overlay.cpp",
+      "start_line": 133,
+      "end_line": 136,
+      "preconditions": [
+        {
+          "precondition_id": "canvas-variable",
+          "statement": "canvas points to a live, aligned CaptionCanvas of 24 bytes.",
+          "lean_expr": "writable(canvas, 24) ∧ aligned(canvas, 8)",
+          "assumption_ids": [
+            "canvas-variable"
+          ]
+        },
+        {
+          "precondition_id": "canvas-state",
+          "statement": "canvas has 8 to 80 columns, 1 to 24 rows, a column up to the number of columns, and a set byte for each cell.",
+          "lean_expr": "initialized(canvas, 8) ∧ plain(canvas + 8, 16) ∧ 8 ≤ u32(canvas + 8) ∧ u32(canvas + 8) ≤ 80 ∧ 1 ≤ u32(canvas + 12) ∧ u32(canvas + 12) ≤ 24 ∧ u32(canvas + 20) ≤ u32(canvas + 8) ∧ from_malloc(ptr(canvas)) ∧ writable(ptr(canvas), u32(canvas + 12) * u32(canvas + 8)) ∧ plain(ptr(canvas), u32(canvas + 12) * u32(canvas + 8)) ∧ separate(ptr(canvas), u32(canvas + 12) * u32(canvas + 8), canvas, 24)",
+          "assumption_ids": [
+            "canvas-state"
+          ]
+        },
+        {
+          "precondition_id": "canvas-row",
+          "statement": "The current row is between 0 and 1013.",
+          "lean_expr": "u32(canvas + 16) ≤ 1013",
+          "assumption_ids": [
+            "canvas-row"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.next_word:691e41133b",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::next_word",
+      "linkage_name": "_ZN12_GLOBAL__N_19next_wordEPPKcPNS_11CaptionWordE",
+      "unit": "src/overlay.cpp",
+      "source_path": "src/overlay.cpp",
+      "start_line": 59,
+      "end_line": 73,
+      "preconditions": [
+        {
+          "precondition_id": "cursor-variable",
+          "statement": "cursor is the address of a live, aligned pointer variable.",
+          "lean_expr": "writable(cursor, 8) ∧ aligned(cursor, 8)",
+          "assumption_ids": [
+            "cursor-variable"
+          ]
+        },
+        {
+          "precondition_id": "caption-cursor",
+          "statement": "*cursor points into a zero-terminated text of at most 1023 bytes, apart from the pointer itself.",
+          "lean_expr": "terminated(ptr(cursor)) ∧ strlen(ptr(cursor)) ≤ 1023 ∧ separate(ptr(cursor), strlen(ptr(cursor)) + 1, cursor, 8)",
+          "assumption_ids": [
+            "caption-cursor"
+          ]
+        },
+        {
+          "precondition_id": "word-variable",
+          "statement": "word points to a live, aligned CaptionWord of 16 bytes, apart from the pointer behind cursor and from the text.",
+          "lean_expr": "writable(word, 16) ∧ aligned(word, 8) ∧ separate(word, 16, cursor, 8) ∧ separate(word, 16, ptr(cursor), strlen(ptr(cursor)) + 1)",
+          "assumption_ids": [
+            "word-variable"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.put_run:2d3bbf9c0d",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::put_run",
+      "linkage_name": "_ZN12_GLOBAL__N_17put_runEPNS_13CaptionCanvasEPKci",
+      "unit": "src/overlay.cpp",
+      "source_path": "src/overlay.cpp",
+      "start_line": 127,
+      "end_line": 131,
+      "preconditions": [
+        {
+          "precondition_id": "canvas-variable",
+          "statement": "canvas points to a live, aligned CaptionCanvas of 24 bytes.",
+          "lean_expr": "writable(canvas, 24) ∧ aligned(canvas, 8)",
+          "assumption_ids": [
+            "canvas-variable"
+          ]
+        },
+        {
+          "precondition_id": "canvas-state",
+          "statement": "canvas has 8 to 80 columns, 1 to 24 rows, a column up to the number of columns, and a set byte for each cell.",
+          "lean_expr": "initialized(canvas, 8) ∧ plain(canvas + 8, 16) ∧ 8 ≤ u32(canvas + 8) ∧ u32(canvas + 8) ≤ 80 ∧ 1 ≤ u32(canvas + 12) ∧ u32(canvas + 12) ≤ 24 ∧ u32(canvas + 20) ≤ u32(canvas + 8) ∧ from_malloc(ptr(canvas)) ∧ writable(ptr(canvas), u32(canvas + 12) * u32(canvas + 8)) ∧ plain(ptr(canvas), u32(canvas + 12) * u32(canvas + 8)) ∧ separate(ptr(canvas), u32(canvas + 12) * u32(canvas + 8), canvas, 24)",
+          "assumption_ids": [
+            "canvas-state"
+          ]
+        },
+        {
+          "precondition_id": "canvas-row",
+          "statement": "The current row is between 0 and 1013.",
+          "lean_expr": "u32(canvas + 16) ≤ 1013",
+          "assumption_ids": [
+            "canvas-row"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "run-text",
+          "statement": "len is between 1 and the number of columns, and text has that many set bytes apart from the canvas and its cells.",
+          "lean_expr": "1 ≤ len.toInt ∧ len.toInt ≤ u32(canvas + 8) ∧ plain(text, len.toNat) ∧ separate(text, len.toNat, canvas, 24) ∧ separate(text, len.toNat, ptr(canvas), u32(canvas + 12) * u32(canvas + 8))",
+          "assumption_ids": [
+            "run-text"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.widest_word:75c84c57af",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::widest_word",
+      "linkage_name": "_ZN12_GLOBAL__N_111widest_wordEPKci",
+      "unit": "src/overlay.cpp",
+      "source_path": "src/overlay.cpp",
+      "start_line": 90,
+      "end_line": 98,
+      "preconditions": [
+        {
+          "precondition_id": "folded-text",
+          "statement": "text points to a zero-terminated text of at most 1023 bytes.",
+          "lean_expr": "terminated(text) ∧ strlen(text) ≤ 1023",
+          "assumption_ids": [
+            "folded-text"
+          ]
+        },
+        {
+          "precondition_id": "font-weight",
+          "statement": "weight is 0 or 1.",
+          "lean_expr": "weight.toNat ≤ 1",
+          "assumption_ids": [
+            "font-weight"
+          ]
+        },
+        {
+          "precondition_id": "caption-length",
+          "statement": "The caption has at most 1013 bytes.",
+          "lean_expr": "terminated(text) ∧ strlen(text) ≤ 1013",
+          "assumption_ids": [
+            "caption-length"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.word_advance:db5bb83ea2",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::word_advance",
+      "linkage_name": "_ZN12_GLOBAL__N_112word_advanceERKNS_11CaptionWordEi",
+      "unit": "src/overlay.cpp",
+      "source_path": "src/overlay.cpp",
+      "start_line": 82,
+      "end_line": 88,
+      "preconditions": [
+        {
+          "precondition_id": "font-weight",
+          "statement": "weight is 0 or 1.",
+          "lean_expr": "weight.toNat ≤ 1",
+          "assumption_ids": [
+            "font-weight"
+          ]
+        },
+        {
+          "precondition_id": "word-storage",
+          "statement": "word points to a live, aligned CaptionWord with at least one byte of text.",
+          "lean_expr": "writable(word, 16) ∧ aligned(word, 8) ∧ 1 ≤ u32(word + 8)",
+          "assumption_ids": [
+            "word-storage"
+          ]
+        },
+        {
+          "precondition_id": "word-content",
+          "statement": "word has a length from 0 to 1023, a flag that is 0 or 1, and that many set bytes of text.",
+          "lean_expr": "initialized(word, 8) ∧ plain(word + 8, 5) ∧ u32(word + 8) ≤ 1023 ∧ u8(word + 12) ≤ 1 ∧ (u32(word + 8) = 0 ∨ plain(ptr(word), u32(word + 8)))",
+          "assumption_ids": [
+            "word-content"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "render_caption:6f60047b83",
+      "role": "entry",
+      "qualified_name": "render_caption",
+      "linkage_name": "_Z14render_captionPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "source_path": "src/overlay.cpp",
+      "start_line": 269,
+      "end_line": 298,
+      "preconditions": [
+        {
+          "precondition_id": "command-text",
+          "statement": "spec is a zero-terminated text of at most 1023 bytes.",
+          "lean_expr": "terminated(spec) ∧ strlen(spec) ≤ 1023",
+          "assumption_ids": [
+            "command-text"
+          ]
+        },
+        {
+          "precondition_id": "result-string",
+          "statement": "out points to a new, empty std::string that does not overlap spec.",
+          "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ ptr(out) = out + 16 ∧ u64(out + 8) = 0 ∧ u8(out + 16) = 0 ∧ separate(out, 32, spec, strlen(spec) + 1)",
+          "assumption_ids": [
+            "result-string"
+          ]
+        },
+        {
+          "precondition_id": "caption-command-length",
+          "statement": "The text has at most 1015 bytes and does not end with a line feed or a carriage return.",
+          "lean_expr": "terminated(spec) ∧ strlen(spec) ≤ 1015 ∧ (strlen(spec) = 0 ∨ (u8(spec + strlen(spec) - 1) ≠ 10 ∧ u8(spec + strlen(spec) - 1) ≠ 13))",
+          "assumption_ids": [
+            "caption-command-length"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "caption-memory",
+          "statement": "Every request for memory during the call succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "caption-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "run_layer_script:8202109a42",
+      "role": "entry",
+      "qualified_name": "run_layer_script",
+      "linkage_name": "_Z16run_layer_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "source_path": "src/overlay.cpp",
+      "start_line": 300,
+      "end_line": 322,
+      "preconditions": [
+        {
+          "precondition_id": "script-text",
+          "statement": "script is a zero-terminated text of at most 1023 bytes.",
+          "lean_expr": "terminated(script) ∧ strlen(script) ≤ 1023",
+          "assumption_ids": [
+            "script-text"
+          ]
+        },
+        {
+          "precondition_id": "script-result",
+          "statement": "out points to a new, empty std::string that does not overlap script.",
+          "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ ptr(out) = out + 16 ∧ u64(out + 8) = 0 ∧ u8(out + 16) = 0 ∧ separate(out, 32, script, strlen(script) + 1)",
+          "assumption_ids": [
+            "script-result"
+          ]
+        },
+        {
+          "precondition_id": "script-length",
+          "statement": "The text has at most 1016 bytes and does not end with a line feed or a carriage return.",
+          "lean_expr": "terminated(script) ∧ strlen(script) ≤ 1016 ∧ (strlen(script) = 0 ∨ (u8(script + strlen(script) - 1) ≠ 10 ∧ u8(script + strlen(script) - 1) ≠ 13))",
+          "assumption_ids": [
+            "script-length"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "script-memory",
+          "statement": "Every request for memory during the call succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "script-memory"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "request-socket",
+      "description": "The bytes of one request, which serve_once receives from the socket whose number is the second command line argument. The client chooses them.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "command-text",
+      "kind": "caller_obligation",
+      "statement": "spec is a zero-terminated text of at most 1023 bytes. handle_studio_request passes the rest of the request line, which serve_once received into a static array of 1024 bytes and ended with a zero. The client chooses the text, so it can be empty or hold any bytes except zero.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_studio_request, which passes on part of the request line that serve_once received",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(spec) ∧ strlen(spec) ≤ 1023",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0",
+        "src/request.cpp handle_request: last branch",
+        "src/studio.cpp kStudioVerbs and handle_studio_request"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z14render_captionPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z21handle_studio_requestPKcPci",
+          "sha256": "33b26d3efa7c9d97ffbedc341d22333d5272436541d20ba39f2fcb4ee5b31662"
+        }
+      ]
+    },
+    {
+      "assumption_id": "result-string",
+      "kind": "caller_obligation",
+      "statement": "out points to a new, empty std::string that does not overlap spec. handle_studio_request declares it directly before the call and passes it on unchanged. The text of an empty string is stored inside the object, after a pointer and a length.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_studio_request, with its new local string out",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ ptr(out) = out + 16 ∧ u64(out + 8) = 0 ∧ u8(out + 16) = 0 ∧ separate(out, 32, spec, strlen(spec) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "src/studio.cpp kStudioVerbs and handle_studio_request"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z21handle_studio_requestPKcPci",
+          "sha256": "1aed7c3c3e1b954116d19bb01d0dc7a835ad15a77eda2f7559825a219880949b"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z14render_captionPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "caption-command-length",
+      "kind": "caller_obligation",
+      "statement": "The text has at most 1015 bytes and does not end with a line feed or a carriage return. A request has at most 1023 bytes, the command word CAPTION and the space after it take 8 of them, and trim_line_end removes line ends before the call.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_studio_request, which passes on part of the request line that serve_once received",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(spec) ∧ strlen(spec) ≤ 1015 ∧ (strlen(spec) = 0 ∨ (u8(spec + strlen(spec) - 1) ≠ 10 ∧ u8(spec + strlen(spec) - 1) ≠ 13))",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0",
+        "src/request.cpp handle_request: last branch",
+        "src/studio.cpp kStudioVerbs and handle_studio_request",
+        "src/studio.cpp trim_line_end"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z21handle_studio_requestPKcPci",
+          "sha256": "1aed7c3c3e1b954116d19bb01d0dc7a835ad15a77eda2f7559825a219880949b"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z14render_captionPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z21handle_studio_requestPKcPci",
+          "sha256": "33b26d3efa7c9d97ffbedc341d22333d5272436541d20ba39f2fcb4ee5b31662"
+        }
+      ]
+    },
+    {
+      "assumption_id": "caption-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The function folds a text of at most 1023 bytes, keeps at most 24 rows of 80 cells and writes them into the result, so it needs less than 64 KiB. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and the repository has no file that deploys the daemon or limits its memory.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux with default overcommit, for less than 64 KiB",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "src/overlay.cpp render_caption: malloc, *out = ... and append_rows"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z14render_captionPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f709e493ade43e95fd8f9818ae3b9f6f844189c26c1334e2b3f206bc04d520c1"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z14render_captionPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "script-text",
+      "kind": "caller_obligation",
+      "statement": "script is a zero-terminated text of at most 1023 bytes. handle_studio_request passes the rest of the request line, which serve_once received into a static array of 1024 bytes and ended with a zero. The client chooses the text, so it can be empty or hold any bytes except zero.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_studio_request, which passes on part of the request line that serve_once received",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(script) ∧ strlen(script) ≤ 1023",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0",
+        "src/request.cpp handle_request: last branch",
+        "src/studio.cpp kStudioVerbs and handle_studio_request"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z16run_layer_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z21handle_studio_requestPKcPci",
+          "sha256": "33b26d3efa7c9d97ffbedc341d22333d5272436541d20ba39f2fcb4ee5b31662"
+        }
+      ]
+    },
+    {
+      "assumption_id": "script-result",
+      "kind": "caller_obligation",
+      "statement": "out points to a new, empty std::string that does not overlap script. handle_studio_request declares it directly before the call and passes it on unchanged. The text of an empty string is stored inside the object, after a pointer and a length.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_studio_request, with its new local string out",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ ptr(out) = out + 16 ∧ u64(out + 8) = 0 ∧ u8(out + 16) = 0 ∧ separate(out, 32, script, strlen(script) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "src/studio.cpp kStudioVerbs and handle_studio_request"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z21handle_studio_requestPKcPci",
+          "sha256": "1aed7c3c3e1b954116d19bb01d0dc7a835ad15a77eda2f7559825a219880949b"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z16run_layer_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "script-length",
+      "kind": "caller_obligation",
+      "statement": "The text has at most 1016 bytes and does not end with a line feed or a carriage return. A request has at most 1023 bytes, the command word LAYERS and the space after it take 7 of them, and trim_line_end removes line ends before the call.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_studio_request, which passes on part of the request line that serve_once received",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(script) ∧ strlen(script) ≤ 1016 ∧ (strlen(script) = 0 ∨ (u8(script + strlen(script) - 1) ≠ 10 ∧ u8(script + strlen(script) - 1) ≠ 13))",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0",
+        "src/request.cpp handle_request: last branch",
+        "src/studio.cpp kStudioVerbs and handle_studio_request",
+        "src/studio.cpp trim_line_end"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z21handle_studio_requestPKcPci",
+          "sha256": "1aed7c3c3e1b954116d19bb01d0dc7a835ad15a77eda2f7559825a219880949b"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z16run_layer_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z21handle_studio_requestPKcPci",
+          "sha256": "33b26d3efa7c9d97ffbedc341d22333d5272436541d20ba39f2fcb4ee5b31662"
+        }
+      ]
+    },
+    {
+      "assumption_id": "script-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The function joins short constants and three numbers, so it needs less than 1 KiB. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and the repository has no file that deploys the daemon or limits its memory.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux with default overcommit, for less than 1 KiB",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "src/overlay.cpp run_layer_script: *out = ..."
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z16run_layer_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "63ce3d10a877738ff93f6b077f70cf7bc0d6064c0b40ffa7e2cdf323dae57fc1"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z16run_layer_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "caption-text",
+      "kind": "caller_obligation",
+      "statement": "text points to a zero-terminated text of at most 1023 bytes. render_caption passes the rest of the text it was given, from the byte after the colon on. That text lies in the static request line of serve_once. The client chooses it.",
+      "guarantor": "caller",
+      "guarantor_detail": "render_caption, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(text) ∧ strlen(text) ≤ 1023",
+      "origin": "model",
+      "source_refs": [
+        "src/overlay.cpp render_caption",
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0",
+        "src/studio.cpp kStudioVerbs and handle_studio_request"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_112fold_captionB5cxx11EPKc@src/overlay.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "caption-result",
+      "kind": "caller_obligation",
+      "statement": "The returned std::string is built in live, aligned storage that the compiler reserves in the caller for this one result. It does not overlap the text, which lies in the static request line.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8) ∧ separate(agg_result, 32, text, strlen(text) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "src/overlay.cpp fold_caption: std::string folded",
+        "src/overlay.cpp render_caption"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_112fold_captionB5cxx11EPKc@src/overlay.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "fold-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The result has as many bytes as the text, which is at most 1023. A std::string doubles its block when it is full, so the function needs less than 4 KiB. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and the repository has no file that deploys the daemon or limits its memory.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux with default overcommit, for less than 4 KiB",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "src/overlay.cpp fold_caption: push_back"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112fold_captionB5cxx11EPKc@src/overlay.cpp",
+          "sha256": "1760c025a832cdfb196b519651ae1f2e915131885048da70ea9304341711f14f"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_112fold_captionB5cxx11EPKc@src/overlay.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "folded-text",
+      "kind": "caller_obligation",
+      "statement": "text points to a zero-terminated text of at most 1023 bytes. render_caption passes the characters of its folded text. fold_caption writes one byte for each byte of its input, and it writes only line feeds and bytes from 0x20 to 0x7e, so the text ends at its terminator and is no longer than the request line.",
+      "guarantor": "caller",
+      "guarantor_detail": "render_caption, the only caller, with text.c_str()",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(text) ∧ strlen(text) ≤ 1023",
+      "origin": "model",
+      "source_refs": [
+        "src/overlay.cpp render_caption",
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0",
+        "src/studio.cpp kStudioVerbs and handle_studio_request",
+        "src/overlay.cpp fold_caption"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112fold_captionB5cxx11EPKc@src/overlay.cpp",
+          "sha256": "1760c025a832cdfb196b519651ae1f2e915131885048da70ea9304341711f14f"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_111widest_wordEPKci@src/overlay.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_112measure_rowsEPKci@src/overlay.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "column-count",
+      "kind": "caller_obligation",
+      "statement": "cols is between 8 and 80. render_caption passes the number that read_bounded_int has accepted with these limits. The client chooses it.",
+      "guarantor": "caller",
+      "guarantor_detail": "render_caption, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "8 ≤ cols.toInt ∧ cols.toInt ≤ 80",
+      "origin": "model",
+      "source_refs": [
+        "src/overlay.cpp render_caption: kMinCaptionCols, kMaxCaptionCols"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112measure_rowsEPKci@src/overlay.cpp",
+          "sha256": "a61c8a3eb3f57c619ff4241c570e6e0c3242761267e5a281345df086ea409d67"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z16read_bounded_intPPKciiPi",
+          "sha256": "03d0428e06b86013bce46cac2f5f82f5f395a89e8600aa9c5863890f8fc05572"
+        }
+      ]
+    },
+    {
+      "assumption_id": "font-weight",
+      "kind": "caller_obligation",
+      "statement": "weight is 0 or 1. render_caption passes 1 if the command has a b after the number and 0 if not. widest_word and word_advance pass it on unchanged.",
+      "guarantor": "caller",
+      "guarantor_detail": "render_caption, through widest_word and word_advance",
+      "formal_role": "hypothesis",
+      "lean_expr": "weight.toNat ≤ 1",
+      "origin": "model",
+      "source_refs": [
+        "src/overlay.cpp render_caption: skip_char(&spec, 'b') ? 1 : 0",
+        "src/overlay.cpp widest_word and word_advance"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111widest_wordEPKci@src/overlay.cpp",
+          "sha256": "75b369bf37a27a27af1ddf6b6e8aa6a49a00daab7f0786316e9b8102541c99b4"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112word_advanceERKNS_11CaptionWordEi@src/overlay.cpp",
+          "sha256": "88e2de874e48a1807a9ff0899e17a9c9906de853e98d288235c92fe4aed9116d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_113glyph_advanceEci@src/overlay.cpp",
+          "sha256": "c17891c92556c77aab46bc19525321458eb47c8abc63d1111d04c423fdaeef77"
+        }
+      ]
+    },
+    {
+      "assumption_id": "caption-length",
+      "kind": "caller_obligation",
+      "statement": "The caption has at most 1013 bytes. A request has at most 1023 bytes, and the command word CAPTION, the space after it, one digit and the colon take 10. fold_caption does not change the length.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_studio_request, which passes on part of the request line that serve_once received",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(text) ∧ strlen(text) ≤ 1013",
+      "origin": "model",
+      "source_refs": [
+        "src/overlay.cpp render_caption",
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0",
+        "src/studio.cpp kStudioVerbs and handle_studio_request",
+        "src/overlay.cpp fold_caption"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_111widest_wordEPKci@src/overlay.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_112fold_captionB5cxx11EPKc@src/overlay.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_112measure_rowsEPKci@src/overlay.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "cursor-variable",
+      "kind": "caller_obligation",
+      "statement": "cursor is the address of a live, aligned pointer variable. measure_rows and widest_word pass the address of their own parameter, and render_caption passes the address of a local variable.",
+      "guarantor": "caller",
+      "guarantor_detail": "measure_rows, widest_word and render_caption",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(cursor, 8) ∧ aligned(cursor, 8)",
+      "origin": "model",
+      "source_refs": [
+        "src/overlay.cpp measure_rows, widest_word and render_caption: next_word"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19next_wordEPPKcPNS_11CaptionWordE@src/overlay.cpp",
+          "sha256": "3d684de4cb51f309c53b5fd0a9213dc5c6e46ae481b0b7f6a964e9c254b485bc"
+        }
+      ]
+    },
+    {
+      "assumption_id": "caption-cursor",
+      "kind": "data_invariant",
+      "statement": "The pointer that cursor refers to points into a zero-terminated text, has at most 1023 bytes left in it, and lies apart from the text. next_word moves the pointer forward and has to keep it inside the text or at its zero byte. No other code writes it.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "next_word, the only function that moves the pointer",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(ptr(cursor)) ∧ strlen(ptr(cursor)) ≤ 1023 ∧ separate(ptr(cursor), strlen(ptr(cursor)) + 1, cursor, 8)",
+      "origin": "model",
+      "source_refs": [
+        "src/overlay.cpp next_word",
+        "src/overlay.cpp measure_rows, widest_word and render_caption: next_word"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19next_wordEPPKcPNS_11CaptionWordE@src/overlay.cpp",
+          "sha256": "234bdc6e65fd82165dcec1cd8c6ad7ad90ebf10d43c5ad0d08940e0ed2b8811d"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [],
+        "established_by": [],
+        "kept_by": [
+          "anonymous-namespace-.next_word:691e41133b"
+        ],
+        "ended_by": [],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": "caption-cursor-start"
+      }
+    },
+    {
+      "assumption_id": "caption-cursor-start",
+      "kind": "caller_obligation",
+      "statement": "Before the first call of next_word, the pointer points to the first character of the folded text, which is zero-terminated and has at most 1023 bytes. measure_rows and widest_word use their own parameter for it, and render_caption a local variable. Each of them passes the address of that same pointer to every later call and never writes it itself. render_caption passes the characters of its folded text. fold_caption writes one byte for each byte of its input, and it writes only line feeds and bytes from 0x20 to 0x7e, so the text ends at its terminator and is no longer than the request line.",
+      "guarantor": "caller",
+      "guarantor_detail": "render_caption, measure_rows and widest_word, which each set the pointer",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(ptr(cursor)) ∧ strlen(ptr(cursor)) ≤ 1023 ∧ separate(ptr(cursor), strlen(ptr(cursor)) + 1, cursor, 8)",
+      "origin": "model",
+      "source_refs": [
+        "src/overlay.cpp measure_rows, widest_word and render_caption: next_word",
+        "src/overlay.cpp fold_caption",
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0",
+        "src/studio.cpp kStudioVerbs and handle_studio_request"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112fold_captionB5cxx11EPKc@src/overlay.cpp",
+          "sha256": "1760c025a832cdfb196b519651ae1f2e915131885048da70ea9304341711f14f"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_19next_wordEPPKcPNS_11CaptionWordE@src/overlay.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "word-variable",
+      "kind": "caller_obligation",
+      "statement": "word points to a live, aligned CaptionWord of 16 bytes that overlaps neither the pointer behind cursor nor the text. Each caller passes a local variable. The text belongs to the folded std::string of render_caption.",
+      "guarantor": "caller",
+      "guarantor_detail": "measure_rows, widest_word and render_caption, each with a local CaptionWord",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(word, 16) ∧ aligned(word, 8) ∧ separate(word, 16, cursor, 8) ∧ separate(word, 16, ptr(cursor), strlen(ptr(cursor)) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "src/overlay.cpp struct CaptionWord",
+        "src/overlay.cpp measure_rows, widest_word and render_caption: CaptionWord word"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19next_wordEPPKcPNS_11CaptionWordE@src/overlay.cpp",
+          "sha256": "3d684de4cb51f309c53b5fd0a9213dc5c6e46ae481b0b7f6a964e9c254b485bc"
+        }
+      ]
+    },
+    {
+      "assumption_id": "word-storage",
+      "kind": "caller_obligation",
+      "statement": "word points to a live, aligned CaptionWord of 16 bytes that next_word has filled, and it is not an empty word. widest_word and render_caption pass a local variable, and only after next_word has returned true.",
+      "guarantor": "caller",
+      "guarantor_detail": "widest_word and render_caption, directly after next_word",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(word, 16) ∧ aligned(word, 8) ∧ 1 ≤ u32(word + 8)",
+      "origin": "model",
+      "source_refs": [
+        "src/overlay.cpp widest_word: while (next_word(&text, &word))",
+        "src/overlay.cpp render_caption: while (next_word(&cursor, &word))"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112word_advanceERKNS_11CaptionWordEi@src/overlay.cpp",
+          "sha256": "88e2de874e48a1807a9ff0899e17a9c9906de853e98d288235c92fe4aed9116d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19draw_wordEPNS_13CaptionCanvasERKNS_11CaptionWordE@src/overlay.cpp",
+          "sha256": "7cfdb0c9c438036371218e795658045f786cef77c6ec379fa8d3ad634eb99e3b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19next_wordEPPKcPNS_11CaptionWordE@src/overlay.cpp",
+          "sha256": "234bdc6e65fd82165dcec1cd8c6ad7ad90ebf10d43c5ad0d08940e0ed2b8811d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "word-content",
+      "kind": "data_invariant",
+      "statement": "A CaptionWord that next_word has filled has a length from 0 to 1023, a flag that is 0 or 1, and that many readable, set bytes at its text pointer. Its text is a part of the folded caption. next_word makes this true whatever the variable held before. word_advance and draw_word only read the word and have to leave it alone. The folded text stays where it is until render_caption returns. The bytes of a word are all from 0x21 to 0x7e, because fold_caption writes no others except spaces and line feeds, which separate the words. The formal text leaves that out, because no expression can name every byte of a range.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "next_word, the only function that writes a CaptionWord",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(word, 8) ∧ plain(word + 8, 5) ∧ u32(word + 8) ≤ 1023 ∧ u8(word + 12) ≤ 1 ∧ (u32(word + 8) = 0 ∨ plain(ptr(word), u32(word + 8)))",
+      "origin": "model",
+      "source_refs": [
+        "src/overlay.cpp struct CaptionWord",
+        "src/overlay.cpp next_word",
+        "src/overlay.cpp fold_caption"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112fold_captionB5cxx11EPKc@src/overlay.cpp",
+          "sha256": "1760c025a832cdfb196b519651ae1f2e915131885048da70ea9304341711f14f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112word_advanceERKNS_11CaptionWordEi@src/overlay.cpp",
+          "sha256": "6d23f1158f59466d8b4ea4d6102d0ebd85e7bb2c0f222310388dc1f4901e8159"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19draw_wordEPNS_13CaptionCanvasERKNS_11CaptionWordE@src/overlay.cpp",
+          "sha256": "b6c765ef5d0ab428dba834d4ee399ae450f350fee69327a38456bbfeb8e7775e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19next_wordEPPKcPNS_11CaptionWordE@src/overlay.cpp",
+          "sha256": "234bdc6e65fd82165dcec1cd8c6ad7ad90ebf10d43c5ad0d08940e0ed2b8811d"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::CaptionWord"
+        ],
+        "established_by": [
+          "anonymous-namespace-.next_word:691e41133b"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.word_advance:db5bb83ea2",
+          "anonymous-namespace-.draw_word:697ff20268"
+        ],
+        "ended_by": [],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "glyph-character",
+      "kind": "caller_obligation",
+      "statement": "c is a character from 0x21 to 0x7e. word_advance passes the bytes of one word of the folded caption. fold_caption writes only line feeds and bytes from 0x20 to 0x7e, and next_word ends a word at a space or a line feed.",
+      "guarantor": "caller",
+      "guarantor_detail": "word_advance, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "0x21 ≤ c.toNat ∧ c.toNat ≤ 0x7e",
+      "origin": "model",
+      "source_refs": [
+        "src/overlay.cpp word_advance: glyph_advance(word.text[i], weight)",
+        "src/overlay.cpp fold_caption",
+        "src/overlay.cpp next_word"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112fold_captionB5cxx11EPKc@src/overlay.cpp",
+          "sha256": "1760c025a832cdfb196b519651ae1f2e915131885048da70ea9304341711f14f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112word_advanceERKNS_11CaptionWordEi@src/overlay.cpp",
+          "sha256": "6d23f1158f59466d8b4ea4d6102d0ebd85e7bb2c0f222310388dc1f4901e8159"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19next_wordEPPKcPNS_11CaptionWordE@src/overlay.cpp",
+          "sha256": "234bdc6e65fd82165dcec1cd8c6ad7ad90ebf10d43c5ad0d08940e0ed2b8811d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_113glyph_advanceEci@src/overlay.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "canvas-variable",
+      "kind": "caller_obligation",
+      "statement": "canvas points to a live, aligned CaptionCanvas of 24 bytes. render_caption keeps it in a local variable and passes its address to draw_word and append_rows. draw_word, put_run and canvas_put pass it on.",
+      "guarantor": "caller",
+      "guarantor_detail": "render_caption, with its local canvas",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(canvas, 24) ∧ aligned(canvas, 8)",
+      "origin": "model",
+      "source_refs": [
+        "src/overlay.cpp render_caption: CaptionCanvas canvas",
+        "src/overlay.cpp struct CaptionCanvas"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110canvas_putEPNS_13CaptionCanvasEc@src/overlay.cpp",
+          "sha256": "3f12fbe85c25fec23be919d225f65c4cd355ee96fbf7cd31bb5b94121152aa96"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111append_rowsERKNS_13CaptionCanvasEPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@src/overlay.cpp",
+          "sha256": "65d30ce3341c20c2a784ce24858820288595eb61f45dbae3aa3300db40803c91"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_17put_runEPNS_13CaptionCanvasEPKci@src/overlay.cpp",
+          "sha256": "4c20588ef9247820a2f6f6abeca0fd0978324d8cefbb0e14570e26f480bc8747"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_18next_rowEPNS_13CaptionCanvasE@src/overlay.cpp",
+          "sha256": "3916ecbbfe3f3fb895beea4c85a8e096710d082547b766cee85b6b64ec975fee"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19draw_wordEPNS_13CaptionCanvasERKNS_11CaptionWordE@src/overlay.cpp",
+          "sha256": "7cfdb0c9c438036371218e795658045f786cef77c6ec379fa8d3ad634eb99e3b"
+        }
+      ]
+    },
+    {
+      "assumption_id": "canvas-state",
+      "kind": "data_invariant",
+      "statement": "All fields of the canvas are set. It has 8 to 80 columns and 1 to 24 rows, and its column is between 0 and the number of columns. Its cells are one live block from malloc with one byte for each column of each row, all of them set, apart from the canvas. canvas_put, put_run, next_row and draw_word have to keep it, and append_rows only reads the canvas. render_caption ends it by releasing the block, after the last call.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "canvas_put and next_row, the only functions that change a canvas, and their callers put_run and draw_word",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(canvas, 8) ∧ plain(canvas + 8, 16) ∧ 8 ≤ u32(canvas + 8) ∧ u32(canvas + 8) ≤ 80 ∧ 1 ≤ u32(canvas + 12) ∧ u32(canvas + 12) ≤ 24 ∧ u32(canvas + 20) ≤ u32(canvas + 8) ∧ from_malloc(ptr(canvas)) ∧ writable(ptr(canvas), u32(canvas + 12) * u32(canvas + 8)) ∧ plain(ptr(canvas), u32(canvas + 12) * u32(canvas + 8)) ∧ separate(ptr(canvas), u32(canvas + 12) * u32(canvas + 8), canvas, 24)",
+      "origin": "model",
+      "source_refs": [
+        "src/overlay.cpp render_caption: malloc(area), memset",
+        "src/overlay.cpp struct CaptionCanvas",
+        "src/overlay.cpp canvas_put, put_run, next_row and draw_word"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110canvas_putEPNS_13CaptionCanvasEc@src/overlay.cpp",
+          "sha256": "1a6c111be69d1007785ce63e61396184cc146fae38d2e949a1641f0679e7dce8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111append_rowsERKNS_13CaptionCanvasEPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@src/overlay.cpp",
+          "sha256": "f175d278f98273f8d883ce937834f43490924817acfd6922ad323d5ef30d643e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_17put_runEPNS_13CaptionCanvasEPKci@src/overlay.cpp",
+          "sha256": "1db8043980e418354b20fab298b1ab60ccea11f7c5d351b2ea8182dcbf2d6b6f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_18next_rowEPNS_13CaptionCanvasE@src/overlay.cpp",
+          "sha256": "6ae9ff7b9e3472560f0d2682376661248bbd0e3ae7ca002f9b5f80295f9e4f56"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19draw_wordEPNS_13CaptionCanvasERKNS_11CaptionWordE@src/overlay.cpp",
+          "sha256": "b6c765ef5d0ab428dba834d4ee399ae450f350fee69327a38456bbfeb8e7775e"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::CaptionCanvas"
+        ],
+        "established_by": [],
+        "kept_by": [
+          "anonymous-namespace-.canvas_put:20a6877551",
+          "anonymous-namespace-.put_run:2d3bbf9c0d",
+          "anonymous-namespace-.next_row:611ec2629d",
+          "anonymous-namespace-.draw_word:697ff20268",
+          "anonymous-namespace-.append_rows:1ce501768d"
+        ],
+        "ended_by": [],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": "canvas-state-start"
+      }
+    },
+    {
+      "assumption_id": "canvas-state-start",
+      "kind": "caller_obligation",
+      "statement": "Before render_caption draws the first word, it asks for rows times cols bytes, returns if it gets none, and fills them with spaces. cols comes from read_bounded_int with the limits 8 and 80. rows comes from measure_rows, which starts at 1 and only adds, and render_caption returns if there are more than 24. The canvas starts at row 0 and column 0.",
+      "guarantor": "caller",
+      "guarantor_detail": "render_caption, which creates the only canvas in a local variable",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(canvas, 8) ∧ plain(canvas + 8, 16) ∧ 8 ≤ u32(canvas + 8) ∧ u32(canvas + 8) ≤ 80 ∧ 1 ≤ u32(canvas + 12) ∧ u32(canvas + 12) ≤ 24 ∧ u32(canvas + 20) ≤ u32(canvas + 8) ∧ from_malloc(ptr(canvas)) ∧ writable(ptr(canvas), u32(canvas + 12) * u32(canvas + 8)) ∧ plain(ptr(canvas), u32(canvas + 12) * u32(canvas + 8)) ∧ separate(ptr(canvas), u32(canvas + 12) * u32(canvas + 8), canvas, 24)",
+      "origin": "model",
+      "source_refs": [
+        "src/overlay.cpp render_caption: CaptionCanvas canvas, memset",
+        "src/overlay.cpp measure_rows"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z16read_bounded_intPPKciiPi",
+          "sha256": "03d0428e06b86013bce46cac2f5f82f5f395a89e8600aa9c5863890f8fc05572"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112measure_rowsEPKci@src/overlay.cpp",
+          "sha256": "510a12f2cc5d9d719598c9b825960f9ec6bd4807741603a8fc84f26f4679f8cd"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_110canvas_putEPNS_13CaptionCanvasEc@src/overlay.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_111append_rowsERKNS_13CaptionCanvasEPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@src/overlay.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_17put_runEPNS_13CaptionCanvasEPKci@src/overlay.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_18next_rowEPNS_13CaptionCanvasE@src/overlay.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_19draw_wordEPNS_13CaptionCanvasERKNS_11CaptionWordE@src/overlay.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "canvas-row",
+      "kind": "caller_obligation",
+      "statement": "The current row is between 0 and 1013. It starts at 0, and each step to the next row follows at least one byte of the caption, which has at most 1013 bytes.",
+      "guarantor": "caller",
+      "guarantor_detail": "render_caption, which draws the words of one caption on a new canvas",
+      "formal_role": "hypothesis",
+      "lean_expr": "u32(canvas + 16) ≤ 1013",
+      "origin": "model",
+      "source_refs": [
+        "src/overlay.cpp render_caption: CaptionCanvas canvas, draw_word",
+        "src/overlay.cpp draw_word: next_row",
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0",
+        "src/studio.cpp kStudioVerbs and handle_studio_request"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19draw_wordEPNS_13CaptionCanvasERKNS_11CaptionWordE@src/overlay.cpp",
+          "sha256": "b6c765ef5d0ab428dba834d4ee399ae450f350fee69327a38456bbfeb8e7775e"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_110canvas_putEPNS_13CaptionCanvasEc@src/overlay.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_111append_rowsERKNS_13CaptionCanvasEPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@src/overlay.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_17put_runEPNS_13CaptionCanvasEPKci@src/overlay.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_18next_rowEPNS_13CaptionCanvasE@src/overlay.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_19draw_wordEPNS_13CaptionCanvasERKNS_11CaptionWordE@src/overlay.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "cell-character",
+      "kind": "caller_obligation",
+      "statement": "c is a character from 0x20 to 0x7e. put_run passes a space, a hyphen or a byte of the folded caption. fold_caption writes only line feeds and bytes from 0x20 to 0x7e, and next_word ends a word at a line feed.",
+      "guarantor": "caller",
+      "guarantor_detail": "put_run, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "0x20 ≤ c.toNat ∧ c.toNat ≤ 0x7e",
+      "origin": "model",
+      "source_refs": [
+        "src/overlay.cpp put_run",
+        "src/overlay.cpp draw_word: put_run",
+        "src/overlay.cpp fold_caption",
+        "src/overlay.cpp next_word"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112fold_captionB5cxx11EPKc@src/overlay.cpp",
+          "sha256": "1760c025a832cdfb196b519651ae1f2e915131885048da70ea9304341711f14f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19draw_wordEPNS_13CaptionCanvasERKNS_11CaptionWordE@src/overlay.cpp",
+          "sha256": "b6c765ef5d0ab428dba834d4ee399ae450f350fee69327a38456bbfeb8e7775e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19next_wordEPPKcPNS_11CaptionWordE@src/overlay.cpp",
+          "sha256": "234bdc6e65fd82165dcec1cd8c6ad7ad90ebf10d43c5ad0d08940e0ed2b8811d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_110canvas_putEPNS_13CaptionCanvasEc@src/overlay.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "run-text",
+      "kind": "caller_obligation",
+      "statement": "len is between 1 and the number of columns, and text points to at least that many readable, set bytes apart from the canvas and its cells. draw_word passes a constant text of one character, one column less than a full row of a longer word, or the rest of a word that fits into one row. The caption is a std::string of render_caption, so it overlaps neither the canvas nor the block of cells.",
+      "guarantor": "caller",
+      "guarantor_detail": "draw_word, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ len.toInt ∧ len.toInt ≤ u32(canvas + 8) ∧ plain(text, len.toNat) ∧ separate(text, len.toNat, canvas, 24) ∧ separate(text, len.toNat, ptr(canvas), u32(canvas + 12) * u32(canvas + 8))",
+      "origin": "model",
+      "source_refs": [
+        "src/overlay.cpp draw_word: put_run",
+        "src/overlay.cpp render_caption"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19next_wordEPPKcPNS_11CaptionWordE@src/overlay.cpp",
+          "sha256": "234bdc6e65fd82165dcec1cd8c6ad7ad90ebf10d43c5ad0d08940e0ed2b8811d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_17put_runEPNS_13CaptionCanvasEPKci@src/overlay.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "word-apart",
+      "kind": "caller_obligation",
+      "statement": "The CaptionWord and its text overlap neither the canvas nor its cells. The word and the canvas are two local variables of render_caption, the text belongs to its folded std::string, and the cells are a block of their own from malloc.",
+      "guarantor": "caller",
+      "guarantor_detail": "render_caption, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(word, 16, canvas, 24) ∧ separate(word, 16, ptr(canvas), u32(canvas + 12) * u32(canvas + 8)) ∧ separate(ptr(word), u32(word + 8), canvas, 24) ∧ separate(ptr(word), u32(word + 8), ptr(canvas), u32(canvas + 12) * u32(canvas + 8))",
+      "origin": "model",
+      "source_refs": [
+        "src/overlay.cpp render_caption"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19draw_wordEPNS_13CaptionCanvasERKNS_11CaptionWordE@src/overlay.cpp",
+          "sha256": "7cfdb0c9c438036371218e795658045f786cef77c6ec379fa8d3ad634eb99e3b"
+        }
+      ]
+    },
+    {
+      "assumption_id": "output-string",
+      "kind": "caller_obligation",
+      "statement": "out points to a live, aligned std::string that render_caption was given and has assigned a text to. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Such a text is stored either inside its object, which has room for 15 bytes, or in a block of its own from operator new that has room for exactly the capacity and a terminator. Neither the object nor its text overlaps the canvas or its cells. The canvas is a local variable of render_caption, and the cells are a block of their own from malloc.",
+      "guarantor": "caller",
+      "guarantor_detail": "render_caption, the only caller, with the string of handle_studio_request",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ u64(out + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(out), u64(out + 8) + 1) ∧ separate(out, 32, canvas, 24) ∧ separate(out, 32, ptr(canvas), u32(canvas + 12) * u32(canvas + 8)) ∧ ((ptr(out) = out + 16 ∧ u64(out + 8) ≤ 15) ∨ (from_new(ptr(out)) ∧ writable(ptr(out), u64(out + 16) + 1) ∧ ¬ writable(ptr(out), u64(out + 16) + 2) ∧ separate(ptr(out), u64(out + 16) + 1, out, 32) ∧ separate(ptr(out), u64(out + 16) + 1, canvas, 24) ∧ separate(ptr(out), u64(out + 16) + 1, ptr(canvas), u32(canvas + 12) * u32(canvas + 8))))",
+      "origin": "model",
+      "source_refs": [
+        "src/overlay.cpp render_caption: *out = ..., append_rows(canvas, out)"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_111append_rowsERKNS_13CaptionCanvasEPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@src/overlay.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "output-length",
+      "kind": "caller_obligation",
+      "statement": "The text in out has at most 19 bytes. render_caption assigns it directly before the call: two constants of 5 bytes, a number of rows with at most 2 digits and a width with at most 7. The width is a sum of at most 1013 glyph widths of at most 1015.",
+      "guarantor": "caller",
+      "guarantor_detail": "render_caption, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(out + 8) ≤ 19",
+      "origin": "model",
+      "source_refs": [
+        "src/overlay.cpp render_caption: *out = ...",
+        "src/overlay.cpp kGlyphAdvance and widest_word"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111append_rowsERKNS_13CaptionCanvasEPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@src/overlay.cpp",
+          "sha256": "65d30ce3341c20c2a784ce24858820288595eb61f45dbae3aa3300db40803c91"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111widest_wordEPKci@src/overlay.cpp",
+          "sha256": "4b1d0cc869df3990453ea9909db21715398e4da097cafebcf59766676611fe27"
+        }
+      ]
+    },
+    {
+      "assumption_id": "rows-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The function adds at most 24 rows of 81 bytes to a short text. A std::string doubles its block when it is full, so the function needs less than 16 KiB. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and the repository has no file that deploys the daemon or limits its memory.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux with default overcommit, for less than 16 KiB",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "src/overlay.cpp append_rows: push_back and append"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111append_rowsERKNS_13CaptionCanvasEPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@src/overlay.cpp",
+          "sha256": "f175d278f98273f8d883ce937834f43490924817acfd6922ad323d5ef30d643e"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_111append_rowsERKNS_13CaptionCanvasEPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@src/overlay.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "stack-storage",
+      "kind": "caller_obligation",
+      "statement": "The object is a live, aligned LayerStack of 80 bytes. run_layer_script keeps the only one in a local variable, and its own functions pass it on.",
+      "guarantor": "caller",
+      "guarantor_detail": "run_layer_script, with its local variable stack",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 80) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "src/overlay.cpp run_layer_script: LayerStack stack",
+        "src/overlay.cpp class LayerStack"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LayerStack13select_activeEv@src/overlay.cpp",
+          "sha256": "aba870b2fab3570a08216be517f50f772b29f54747b517e5ad03a9728d0e8863"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LayerStack3popEv@src/overlay.cpp",
+          "sha256": "6961ea6400747921364903a3b72231d335166c06561b9a5d94356cad26610761"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LayerStack4fadeEl@src/overlay.cpp",
+          "sha256": "796e5bbb9aca0aeecdce12805d14dce89a2612dc9e854e412513dbbf60e207f4"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LayerStack4hideEl@src/overlay.cpp",
+          "sha256": "8407584f7d18ce866f550455e026cb1231afe6a6e97348298da95ab995519b44"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LayerStack4pushEl@src/overlay.cpp",
+          "sha256": "90c460afcb5bff188123c4558f9259e3db42f6ce9cdd4c752c49f17c8aa7eb30"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LayerStack4showEl@src/overlay.cpp",
+          "sha256": "f58c8fc198c486147dff8277587de3016231e5c556c414bc65a7f44704862159"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LayerStackC2Ev@src/overlay.cpp",
+          "sha256": "8ede06094853eefd67fb0c1a65931b5a2e73b77de28a9f1f596a753a3a0f403e"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110LayerStack13visible_countEv@src/overlay.cpp",
+          "sha256": "91cfcafabd8e3a6f5ac005a6f93dbad11c8502652c34664bea0ad68ec9db5644"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110LayerStack5depthEv@src/overlay.cpp",
+          "sha256": "2800bdbd231ddb211ee106802339e550bfe44b596f350371054924301d7bd862"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110LayerStack8coverageEv@src/overlay.cpp",
+          "sha256": "94d474cff0218c309a9b19d78a42f3a3de5f9844bab126da416988ab52da7798"
+        }
+      ]
+    },
+    {
+      "assumption_id": "layer-values",
+      "kind": "data_invariant",
+      "statement": "The number of layers is between 0 and 8. Each of the 8 places holds an opacity from 0 to 100 and a visible flag that is 0 or 1, also the places that are not in use. The constructor sets everything to zero. push, pop, hide, show and fade have to keep this. push accepts only an opacity from 0 to 100, and fade scales one by at most 100 percent. The other functions change none of these fields. The fields are private, so no other code writes them.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of LayerStack",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(this_ + 72, 4) ∧ u32(this_ + 72) ≤ 8 ∧ plain(this_, 5) ∧ u32(this_) ≤ 100 ∧ u8(this_ + 4) ≤ 1 ∧ plain(this_ + 8, 5) ∧ u32(this_ + 8) ≤ 100 ∧ u8(this_ + 12) ≤ 1 ∧ plain(this_ + 16, 5) ∧ u32(this_ + 16) ≤ 100 ∧ u8(this_ + 20) ≤ 1 ∧ plain(this_ + 24, 5) ∧ u32(this_ + 24) ≤ 100 ∧ u8(this_ + 28) ≤ 1 ∧ plain(this_ + 32, 5) ∧ u32(this_ + 32) ≤ 100 ∧ u8(this_ + 36) ≤ 1 ∧ plain(this_ + 40, 5) ∧ u32(this_ + 40) ≤ 100 ∧ u8(this_ + 44) ≤ 1 ∧ plain(this_ + 48, 5) ∧ u32(this_ + 48) ≤ 100 ∧ u8(this_ + 52) ≤ 1 ∧ plain(this_ + 56, 5) ∧ u32(this_ + 56) ≤ 100 ∧ u8(this_ + 60) ≤ 1",
+      "origin": "model",
+      "source_refs": [
+        "src/overlay.cpp class LayerStack",
+        "src/overlay.cpp LayerStack::push, pop, hide, show and fade"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LayerStack13select_activeEv@src/overlay.cpp",
+          "sha256": "3b311ee3344c7516b1851c437e1c2d65b2bb21bc430c644a251d1129683d7fd5"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LayerStack3popEv@src/overlay.cpp",
+          "sha256": "c5f155406875e9506a80e7509b5ecbadc5e7b5c7999f64edb8ee1dfb6d0db395"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LayerStack4fadeEl@src/overlay.cpp",
+          "sha256": "e6e04ebfe5fc73c68b2c32a1857acc0516fe6ae893972caadab268fa3cb5530a"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LayerStack4hideEl@src/overlay.cpp",
+          "sha256": "6e5db843d0d220a2781b97329a1d002bc9bedb36dc7d1b785904349908a31f62"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LayerStack4pushEl@src/overlay.cpp",
+          "sha256": "2e4f4c831b83784791bb48a2d29af5b34b61c844a5ca9d393234a1aad5551b79"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LayerStack4showEl@src/overlay.cpp",
+          "sha256": "456741ce75d8f7068cda1ea6778f04693a697e4a6531df08408bbccab401b47b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LayerStackC2Ev@src/overlay.cpp",
+          "sha256": "1cebc5b79889ea8baf19037dcf49e76cab78f4996f52f9b0322ae75ef53841b3"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_110LayerStack13visible_countEv@src/overlay.cpp",
+          "sha256": "a136f238317e50330c7fb8d1caf35de53aab2542e131022106d1fe1fd6162e35"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_110LayerStack5depthEv@src/overlay.cpp",
+          "sha256": "670f5e3b961a3c81b2a62b54f8e8949d4ba357450ab1e6b7ddcec3398d9b3773"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_110LayerStack8coverageEv@src/overlay.cpp",
+          "sha256": "42e258b116e8d6d390fe26a406617548f66eabea47691c00ada67876656cc812"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::LayerStack"
+        ],
+        "established_by": [
+          "anonymous-namespace-.LayerStack.LayerStack:a86fa16fbf"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.LayerStack.push:e7679d1600",
+          "anonymous-namespace-.LayerStack.pop:cbcee1c54d",
+          "anonymous-namespace-.LayerStack.hide:cc7a2f530f",
+          "anonymous-namespace-.LayerStack.show:e905392180",
+          "anonymous-namespace-.LayerStack.fade:0ed078c41c",
+          "anonymous-namespace-.LayerStack.depth:e86465d02d",
+          "anonymous-namespace-.LayerStack.coverage:11f5a2ee96",
+          "anonymous-namespace-.LayerStack.visible_count:98e438d0c3",
+          "anonymous-namespace-.LayerStack.select_active:d828a162fa"
+        ],
+        "ended_by": [],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "layer-active",
+      "kind": "data_invariant",
+      "statement": "The active layer is null or points to one of the layers in use. The constructor sets it to null. select_active sets it to null and then to the last visible layer below the number of layers, if there is one. push, pop, hide and show change the layers and then call select_active, so they keep this. The other functions change neither the pointer nor the number of layers. The field is private, so no other code writes it.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of LayerStack",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 64, 8) ∧ (ptr(this_ + 64) = null ∨ (1 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_) ∨ (2 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 8) ∨ (3 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 16) ∨ (4 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 24) ∨ (5 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 32) ∨ (6 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 40) ∨ (7 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 48) ∨ (8 ≤ u32(this_ + 72) ∧ ptr(this_ + 64) = this_ + 56))",
+      "origin": "model",
+      "source_refs": [
+        "src/overlay.cpp class LayerStack",
+        "src/overlay.cpp LayerStack::select_active"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LayerStack13select_activeEv@src/overlay.cpp",
+          "sha256": "3b311ee3344c7516b1851c437e1c2d65b2bb21bc430c644a251d1129683d7fd5"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LayerStack3popEv@src/overlay.cpp",
+          "sha256": "c5f155406875e9506a80e7509b5ecbadc5e7b5c7999f64edb8ee1dfb6d0db395"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LayerStack4fadeEl@src/overlay.cpp",
+          "sha256": "e6e04ebfe5fc73c68b2c32a1857acc0516fe6ae893972caadab268fa3cb5530a"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LayerStack4hideEl@src/overlay.cpp",
+          "sha256": "6e5db843d0d220a2781b97329a1d002bc9bedb36dc7d1b785904349908a31f62"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LayerStack4pushEl@src/overlay.cpp",
+          "sha256": "2e4f4c831b83784791bb48a2d29af5b34b61c844a5ca9d393234a1aad5551b79"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LayerStack4showEl@src/overlay.cpp",
+          "sha256": "456741ce75d8f7068cda1ea6778f04693a697e4a6531df08408bbccab401b47b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LayerStackC2Ev@src/overlay.cpp",
+          "sha256": "1cebc5b79889ea8baf19037dcf49e76cab78f4996f52f9b0322ae75ef53841b3"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_110LayerStack13visible_countEv@src/overlay.cpp",
+          "sha256": "a136f238317e50330c7fb8d1caf35de53aab2542e131022106d1fe1fd6162e35"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_110LayerStack5depthEv@src/overlay.cpp",
+          "sha256": "670f5e3b961a3c81b2a62b54f8e8949d4ba357450ab1e6b7ddcec3398d9b3773"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_110LayerStack8coverageEv@src/overlay.cpp",
+          "sha256": "42e258b116e8d6d390fe26a406617548f66eabea47691c00ada67876656cc812"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::LayerStack"
+        ],
+        "established_by": [
+          "anonymous-namespace-.LayerStack.LayerStack:a86fa16fbf",
+          "anonymous-namespace-.LayerStack.select_active:d828a162fa"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.LayerStack.push:e7679d1600",
+          "anonymous-namespace-.LayerStack.pop:cbcee1c54d",
+          "anonymous-namespace-.LayerStack.hide:cc7a2f530f",
+          "anonymous-namespace-.LayerStack.show:e905392180",
+          "anonymous-namespace-.LayerStack.fade:0ed078c41c",
+          "anonymous-namespace-.LayerStack.depth:e86465d02d",
+          "anonymous-namespace-.LayerStack.coverage:11f5a2ee96",
+          "anonymous-namespace-.LayerStack.visible_count:98e438d0c3"
+        ],
+        "ended_by": [],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "external:__isoc23_strtol",
+      "kind": "library_behavior",
+      "statement": "__isoc23_strtol, which is strtol, reads a decimal number from a zero-terminated string and stores in *arg2 where it stopped, which is inside the string or at its end. If it found no number, it returns 0 and stores the start of the string. It changes nothing else except errno, which neither this contract's functions nor those of src/script.cpp read. This covers calls with base 10 and an aligned pointer apart from the string. Calls with the same arguments and the same memory behind them always have the same result.",
+      "guarantor": "library",
+      "guarantor_detail": "The GNU C library of the image the program is built in",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg1) ∧ arg3.toInt = 10 ∧ aligned(arg2, 8) ∧ separate(arg1, strlen(arg1) + 1, arg2, 8); changes arg2, 8; ensures 0 ≤ distance(arg1, ptr(arg2)) ∧ distance(arg1, ptr(arg2)) ≤ strlen(arg1) ∧ (ptr(arg2) = arg1 → result.toInt = 0)",
+      "origin": "model",
+      "source_refs": [
+        "src/script.cpp read_bounded_int: strtol",
+        "src/overlay.cpp render_caption"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "__isoc23_strtol",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:strcspn",
+      "kind": "library_behavior",
+      "statement": "strcspn counts the bytes at the start of a zero-terminated string that do not occur in the second one, which has to be zero-terminated too. The count is at most the length of the string. If the second string is a single character, the byte after the counted ones is that character or the zero byte. It changes no memory. Calls with the same arguments and the same memory behind them always have the same result.",
+      "guarantor": "library",
+      "guarantor_detail": "The GNU C library of the image the program is built in",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2); ensures result.toNat ≤ strlen(arg1) ∧ (u8(arg2) = 0 ∨ u8(arg2 + 1) ≠ 0 ∨ u8(arg1 + result.toNat) = 0 ∨ u8(arg1 + result.toNat) = u8(arg2))",
+      "origin": "model",
+      "source_refs": [
+        "src/script.cpp next_script_op: strcspn"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "strcspn",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:memchr",
+      "kind": "library_behavior",
+      "statement": "memchr looks for the byte arg2 among the arg3 bytes at arg1, which have to be set. It returns the address of the first one, or null if there is none. It changes no memory. The formal text covers byte values from 0 to 255 and does not say that null means there is none. Calls with the same arguments and the same memory behind them always have the same result.",
+      "guarantor": "library",
+      "guarantor_detail": "The GNU C library of the image the program is built in",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires initialized(arg1, arg3.toNat) ∧ arg2.toNat ≤ 255; ensures result = null ∨ (0 ≤ distance(arg1, result) ∧ distance(arg1, result) < arg3.toNat ∧ u8(result) = arg2.toNat)",
+      "origin": "model",
+      "source_refs": [
+        "src/script.cpp next_script_op: std::string_view::find"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "memchr",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:_ZSt24__throw_out_of_range_fmtPKcz",
+      "kind": "library_behavior",
+      "statement": "std::__throw_out_of_range_fmt always throws a std::out_of_range, or a std::bad_alloc if memory has run out, and never returns. No clause can say that a call never returns, so the formal text allows both. The call takes a format text, the name of the function that failed and two numbers. std::string_view::substr makes it only if the position is behind the end.",
+      "guarantor": "library",
+      "guarantor_detail": "The GNU C++ library of the image the program is built in",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns or throws; requires terminated(arg1) ∧ terminated(arg2); creates",
+      "origin": "model",
+      "source_refs": [
+        "src/script.cpp next_script_op: std::string_view::substr"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "_ZSt24__throw_out_of_range_fmtPKcz",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "other requests and other processes",
+      "reason": "One process of smoke_server serves one request line and then ends. Its state does not carry over to another request except through files. Nothing here covers how many processes run at once or what they share."
+    },
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux, configured by the root CMakeLists.txt with the bundled zlib, bzip2, lz4 and cJSON. The target has no file that deploys smoke_server, so nothing says how it is built where it runs. A result holds for the analysed build. It does not carry over by itself to another compiler, optimisation level or library version."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "build",
+      "analysed": "Clang without optimisation, from CMakeLists.txt, on x86-64 Linux.",
+      "deployed": "Not known: nothing in the repository says how the daemon is built where it runs.",
+      "assumptions": [],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "smoke_server",
+      "main_path": "src/main.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ]
+}

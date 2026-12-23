@@ -66,14 +66,18 @@ class Modeled(Checkout):
     own: tuple[tuple[str, str, str], ...] = ()  # inputs that only the model has
     memcpy: str | None = None  # the installed library whose memcpy parse relies on
     ends: tuple[str, ...] = ()  # functions parse can call that end the program
+    outside: tuple[tuple[str, str, str], ...] = ()  # name, compiled type and description of others it can call
 
     @property
     def contract(self) -> ComponentContract:
         given = super().contract
         rows = tuple(Precondition(f"p{number}", f"need {number}", text, ("caller-length",))
                      for number, text in enumerate(self.needs))
-        return replace(given, functions=tuple(replace(row, preconditions=rows) if row.preconditions else row
-                                              for row in given.functions))
+        stated = tuple(replace(left_open(name, compiled), statement="It does what its manual says.", lean_expr=text,
+                               formal_role=FormalRole.HYPOTHESIS, origin=AuthorKind.HUMAN)
+                       for name, compiled, text in self.outside)
+        return replace(given, assumptions=(*given.assumptions, *stated), functions=tuple(
+            replace(row, preconditions=rows) if row.preconditions else row for row in given.functions))
 
     @property
     def modules(self) -> dict[str, str]:
@@ -83,14 +87,16 @@ class Modeled(Checkout):
     @property
     def manifest(self) -> ModelManifest:
         given = super().manifest
+        own = (*((("ext", "functions that are not modeled", "Ext"),) if self.outside else ()), *self.own)
         rows = tuple(replace(row, model_symbol=f"Model.t.{row.function_id}.run", result_type=RESULT,
-                             parameters=tuple(ModelParameter(*item) for item in (*self.own, *COPY))) if row.modeled else row
+                             parameters=tuple(ModelParameter(*item) for item in (*own, *COPY))) if row.modeled else row
                      for row in given.functions)
         relied = () if self.memcpy is None else (ExternalAssumption(
             "library:memcpy", AssumptionKind.LIBRARY_BEHAVIOR, "memcpy copies the bytes.", Guarantor.LIBRARY,
             "As installed in the image.", FormalRole.AMBIENT, None, AuthorKind.DETERMINISTIC, (),
             (Dependency(DependencyKind.LIBRARY, "memcpy", sha256(self.memcpy.encode()).hexdigest()),)),)
         relied += tuple(left_open(symbol, None, ends=True) for symbol in self.ends)
+        relied += tuple(left_open(name, compiled) for name, compiled, _ in self.outside)
         rows = tuple(replace(row, assumption_ids=(*row.assumption_ids, *(item.assumption_id for item in relied)))
                      if row.function_id == "parse" else row for row in rows)
         return replace(given, functions=rows, generated_assumptions=relied, support_library=replace(
