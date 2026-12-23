@@ -43,6 +43,7 @@ from appsec_review.lean.left_files import is_regular, left_file_sha256
 from .acceptance import counterexample_matches
 from .claims import Claim
 from .component import ComponentContract
+from .facts import FactStatement
 from .identity import NamedValue, SourceLocation, lines_sha256
 from .model import ModelFunction
 from .proposition import FrozenProposition, LeanStatement
@@ -565,19 +566,13 @@ class SearchResult:
 
 
 @dataclass
-class _Runs:
-    """Cases of one function, with what the statement and the native build say about them."""
+class _Asked:
+    """Cases of one function, with what a statement says about them in the model."""
 
-    question: Question
     comparer: Comparer
-    root: Path
     start: Entry
     cases: dict[str, Input] = field(default_factory=dict)
     answers: dict[str, Answer] = field(default_factory=dict)
-    native: dict[str, Run] = field(default_factory=dict)
-    #: The number of each replayed case in the native build's own output.
-    numbers: dict[str, str] = field(default_factory=dict)
-    folder: Path | None = None
     plan: Any = None
 
     def generate(self, prefix: str, count: int, seed: int) -> dict[str, Input]:
@@ -589,9 +584,79 @@ class _Runs:
 
     def ask(self, cases: Mapping[str, Input], others: Mapping[str, str] | None = None) -> None:
         self.cases |= cases
+        self.answers |= evaluate(self.comparer, self.start, cases, others)
+
+    @property
+    def allowed(self) -> dict[str, Answer]:
+        return {cid: a for cid, a in self.answers.items() if a.allowed}
+
+    def seen(self) -> dict[str, str | None]:
+        """The first allowed input for a normal return and for each situation of the statement."""
+        count = max((len(a.occurs) for a in self.answers.values()), default=0)
+        found: dict[str, str | None] = dict.fromkeys((NORMAL_RETURN, *(f"situation {k}" for k in range(count))))
+        for cid, a in self.allowed.items():
+            for name, happened in zip(found, (a.run.status == "ok", *a.occurs), strict=False):
+                if happened and found[name] is None:
+                    found[name] = cid
+        return found
+
+    def locate(self, site: tuple[str, int]) -> tuple[str, int] | None:
+        return self.comparer.locate([self.plan])(site)
+
+    def values(self, cid: str, prefix: str = "") -> tuple[NamedValue, ...]:
+        """The arguments by name, and the whole case in the form the drivers read."""
+        case, project = self.cases[cid], self.comparer.library.project
+        translated = self.comparer.library.translated(self.start.key)
+        assert isinstance(translated, Translated)
+        unit = project.units[translated.unit]
+        rows = parameters(unit.module, unit.layout, translated.function)
+        out = []
+        for n, (row, (kind, x, y)) in enumerate(zip(rows, case.args, strict=True)):
+            name = f"{row.name or f'argument {n}'}{f' from byte {row.offset}' if row.offset else ''}"
+            value = "null" if kind == "n" else f"{x:#x}" if kind == "i" else (
+                f"byte {y} of buffer {x}, which has {len(case.buffers[x].data)} bytes")
+            out.append(NamedValue(f"{prefix}{name}"[:200], value))
+        line = case.line("case", 0)
+        return (*out, NamedValue(f"{prefix}case", line)) if len(line) <= 65536 else tuple(out)
+
+    def row(self, cid: str) -> dict[str, object]:
+        a = self.answers[cid]
+        return {"case": self.cases[cid].line(cid, 0), "allowed": a.allowed, "within_limits": a.within,
+                "holds": a.holds, "occurs": list(a.occurs), "model": _plain(a.run),
+                "relaxed": a.relaxed and _plain(a.relaxed)}
+
+    def write(self, path: Path, proposition_sha256: str, **about: object) -> None:
+        """Everything the result rests on, one JSON object per line."""
+        first = {"function": self.start.function_id, "unit": self.start.key[0], "symbol": self.start.key[1],
+                 "proposition": proposition_sha256,
+                 "statement": sha256(self.start.statement.source.encode()).hexdigest(),
+                 "model": model_digest(self.comparer.library, self.start.key), **about}
+        rows = [first, *(self.row(cid) for cid in self.answers)]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(json.dumps(row, sort_keys=True) + "\n" for row in rows))
+
+
+@dataclass
+class _Runs(_Asked):
+    """The cases of a question, with what the native build says about them too."""
+
+    question: Question = field(kw_only=True)
+    root: Path = field(kw_only=True)
+    native: dict[str, Run] = field(default_factory=dict)
+    #: The number of each replayed case in the native build's own output.
+    numbers: dict[str, str] = field(default_factory=dict)
+    folder: Path | None = None
+
+    def ask(self, cases: Mapping[str, Input], others: Mapping[str, str] | None = None) -> None:
+        self.cases |= cases
         covered = models(self.comparer.library, (one.key for one in self.question.versions))
         self.answers |= evaluate(self.comparer, self.start, cases, {**(others or {}), **covered},
                                  self.question.limited(self.start))
+
+    def row(self, cid: str) -> dict[str, object]:
+        native = self.native.get(cid)
+        return {**super().row(cid), "native_case": self.numbers.get(cid), "native": native and _plain(native),
+                "native_memory": native and native.memory and _plain(native.memory)}
 
     def replay(self, ids: Iterable[str], folder: Path) -> None:
         """Run cases natively. The build has to answer every case of the plan it is given."""
@@ -614,9 +679,6 @@ class _Runs:
         private = frozenset(n for n, b in enumerate(case.buffers) if b.private)
         return Case(len(case.buffers), private, self.comparer.library.replaced(self.start.key), self.locate,
                     self.comparer.unwatched([self.plan]))
-
-    def locate(self, site: tuple[str, int]) -> tuple[str, int] | None:
-        return self.comparer.locate([self.plan])(site)
 
     def use(self, site: tuple[str, int]) -> frozenset[ModelErrorKind]:
         """How the code uses an element address that the model blames."""
@@ -679,38 +741,6 @@ class _Runs:
         """The native binaries and what they printed."""
         return native_files(self.folder) if self.folder else ()
 
-    def values(self, cid: str, prefix: str = "") -> tuple[NamedValue, ...]:
-        """The arguments by name, and the whole case in the form the drivers read."""
-        case, project = self.cases[cid], self.comparer.library.project
-        translated = self.comparer.library.translated(self.start.key)
-        assert isinstance(translated, Translated)
-        unit = project.units[translated.unit]
-        rows = parameters(unit.module, unit.layout, translated.function)
-        out = []
-        for n, (row, (kind, x, y)) in enumerate(zip(rows, case.args, strict=True)):
-            name = f"{row.name or f'argument {n}'}{f' from byte {row.offset}' if row.offset else ''}"
-            value = "null" if kind == "n" else f"{x:#x}" if kind == "i" else (
-                f"byte {y} of buffer {x}, which has {len(case.buffers[x].data)} bytes")
-            out.append(NamedValue(f"{prefix}{name}"[:200], value))
-        line = case.line("case", 0)
-        return (*out, NamedValue(f"{prefix}case", line)) if len(line) <= 65536 else tuple(out)
-
-    def write(self, path: Path, **about: object) -> None:
-        """Everything the result rests on, one JSON object per line."""
-        statement = self.start.statement
-        rows: list[dict] = [{
-            "function": self.start.function_id, "unit": self.start.key[0], "symbol": self.start.key[1], "proposition": self.question.proposition.ref.sha256,
-            "statement": sha256(statement.source.encode()).hexdigest(),
-            "model": model_digest(self.comparer.library, self.start.key), **about}]
-        for cid, a in self.answers.items():
-            native = self.native.get(cid)
-            rows.append({
-                "case": self.cases[cid].line(cid, 0), "allowed": a.allowed, "within_limits": a.within, "holds": a.holds,
-                "occurs": list(a.occurs), "model": _plain(a.run), "relaxed": a.relaxed and _plain(a.relaxed),
-                "native_case": self.numbers.get(cid), "native": native and _plain(native), "native_memory": native and native.memory and _plain(native.memory)})
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("".join(json.dumps(row, sort_keys=True) + "\n" for row in rows))
-
 
 def _plain(run: Run) -> dict:
     fields = {"status": run.status, "detail": run.detail, "kind": run.kind, "site": run.site, "report": run.report,
@@ -764,6 +794,55 @@ def search(question: Question, budget: Budget = Budget()) -> SearchResult:  # no
         {name: r for name, r in tried.items() if r is not own})
 
 
+@dataclass(frozen=True)
+class FactInputs:
+    """Whether a fact's statement says anything, and an input on which it is false in the model.
+
+    ``satisfiability`` is empty when the statement could not be evaluated, and ``reason`` says why.
+    ``failing`` describes an allowed input that breaks the statement, so no proof of it exists. The
+    native build is not run, because this says nothing about a finding. ``files`` has the log.
+    """
+
+    satisfiability: SatisfiabilityCheck | None = None
+    failing: str | None = None
+    reason: str | None = None
+    files: tuple[Path, ...] = ()
+
+
+def allowed_input(comparer: Comparer, key: Key, statement: FactStatement,
+                  budget: Budget = Budget()) -> FactInputs:  # noqa: B008
+    """Look for an input that a fact's statement allows. ``key`` is the function it is about."""
+    asked, frozen = _Asked(comparer, Entry(statement.function_id, key, statement.statement)), statement.ref.sha256
+    try:
+        for n in range(budget.rounds):
+            asked.ask(asked.generate(str(n), budget.cases, budget.seed + n))
+            if asked.allowed:
+                break
+    except NotRun as e:
+        return FactInputs(reason=str(e))
+    log = comparer.work / "counterexample" / frozen[:16] / "allowed.jsonl"
+    asked.write(log, frozen, seed=budget.seed, rounds=n + 1, cases_per_round=budget.cases)
+    allowed, seen = asked.allowed, asked.seen()
+    chosen = next((cid for cid in (*seen.values(), *allowed) if cid), None)
+    broken = min((cid for cid, a in allowed.items() if a.broken),
+                 key=lambda cid: len(asked.cases[cid].line("", 0)), default=None)
+    return FactInputs(
+        SatisfiabilityCheck(frozen, bool(allowed), bool(allowed) and None not in seen.values(),
+                            asked.values(chosen) if chosen else (), _digest(log)),
+        _breaks(asked, broken) if broken else None, files=(log,))
+
+
+def _breaks(asked: _Asked, cid: str) -> str:
+    """How an input breaks a statement in the model, in words."""
+    run = asked.answers[cid].run
+    place = run.site and asked.locate(run.site)
+    where = f" at {place[0].removeprefix(TARGET)}:{place[1]}" if place else ""
+    ended = {"ub": f"has undefined behaviour ({run.kind}){where}", "threw": f"throws ({run.detail})",
+             "aborted": f"stops the program ({run.detail})"}.get(run.status, "returns")
+    given = "; ".join(f"{v.name} = {v.value}" for v in asked.values(cid) if v.name != "case")
+    return f"The model {ended} on an allowed input, and the statement is false there. Input: {given or 'no arguments'}."[:4000]
+
+
 def _shortfall(result: SearchResult) -> tuple[bool, ...]:
     """What keeps a version's counterexample from confirming the finding, most important first."""
     example = result.counterexample
@@ -776,25 +855,20 @@ def _shortfall(result: SearchResult) -> tuple[bool, ...]:
 def _search(question: Question, budget: Budget, work: Path) -> SearchResult:
     """The search for one function."""
     comparer, frozen = question.comparer, question.proposition.ref.sha256
-    runs = _Runs(question, comparer, comparer.capture.source_root, question.start)
-    seen: dict[str, str] = {}
+    runs = _Runs(comparer, question.start, question=question, root=comparer.capture.source_root)
     try:
         for n in range(budget.rounds):
             runs.ask(runs.generate(str(n), budget.cases, budget.seed + n))
-            allowed = {cid: a for cid, a in runs.answers.items() if a.allowed}
-            wanted = [NORMAL_RETURN, *(f"situation {k}" for k in range(len(next(iter(runs.answers.values())).occurs)))]
-            for cid, a in allowed.items():
-                for name, happened in zip(wanted, (a.run.status == "ok", *a.occurs), strict=False):
-                    if happened:
-                        seen.setdefault(name, cid)
-            if len(seen) == len(wanted) and any(a.within is not False and runs.looks_claimed(a) for a in allowed.values()):
+            allowed, seen = runs.allowed, runs.seen()
+            if None not in seen.values() and any(
+                    a.within is not False and runs.looks_claimed(a) for a in allowed.values()):
                 break
         answered = [cid for cid, a in allowed.items() if a.run.status in ANSWERED]
         runs.replay(answered, work / "native")
     except NotRun as e:
         return SearchResult(reason=str(e))
     log = work / "search.jsonl"
-    runs.write(log, seed=budget.seed, rounds=n + 1, cases_per_round=budget.cases)
+    runs.write(log, frozen, seed=budget.seed, rounds=n + 1, cases_per_round=budget.cases)
     log_sha256 = _digest(log)
 
     if not allowed:
@@ -802,8 +876,8 @@ def _search(question: Question, budget: Budget, work: Path) -> SearchResult:
         proved = contradictory(comparer.build, question.start, inputs)
         assumptions = Assumptions.CONTRADICTORY if proved else Assumptions.NOT_FOUND
     else:
-        assumptions = Assumptions.SATISFIED if len(seen) == len(wanted) else Assumptions.SITUATION_NOT_REACHED
-    chosen = list(dict.fromkeys(seen[name] for name in wanted if name in seen)) or list(islice(allowed, 1))
+        assumptions = Assumptions.SATISFIED if None not in seen.values() else Assumptions.SITUATION_NOT_REACHED
+    chosen = list(dict.fromkeys(cid for cid in seen.values() if cid)) or list(islice(allowed, 1))
     rows = [runs.values(cid, f"input {n}: " if len(chosen) > 1 else "") for n, cid in enumerate(chosen, 1)]
     witnesses = tuple(v for row in rows for v in row)[:256]
 
@@ -823,7 +897,7 @@ def _search(question: Question, budget: Budget, work: Path) -> SearchResult:
             disagreements.append(f"case {cid}: {verdict.why}")
     return SearchResult(
         example, as_claimed, SatisfiabilityCheck(frozen, bool(allowed), assumptions is Assumptions.SATISFIED, witnesses, log_sha256),
-        {name: runs.values(seen[name]) for name in wanted if name in seen}, assumptions,
+        {name: runs.values(cid) for name, cid in seen.items() if cid}, assumptions,
         len(runs.answers), len(allowed), len(failures),
         dict(Counter(a.run.status for a in allowed.values() if a.run.status not in ANSWERED)),
         tuple(disagreements), notes, "", (log, *runs.files, *more))
@@ -860,7 +934,7 @@ def _from_entry(question: Question, budget: Budget, example: Counterexample,
     library, notes = question.comparer.library, []
     beyond: tuple[Counterexample, tuple[Path, ...]] | None = None
     for n, entry in enumerate(question.entries):
-        runs = _Runs(question, question.comparer, question.comparer.capture.source_root, entry)
+        runs = _Runs(question.comparer, entry, question=question, root=question.comparer.capture.source_root)
         if question.level(entry) is not ReproductionLevel.COMPONENT_ENTRY:
             notes.append(f"{entry.function_id} is not an entry function in the contract")
             continue
@@ -880,7 +954,7 @@ def _from_entry(question: Question, budget: Budget, example: Counterexample,
             notes.append(f"{entry.function_id}: {e}"[:2000])
             continue
         log = work / f"{n}.jsonl"
-        runs.write(log, seed=budget.seed, entry=entry.function_id, search_log_sha256=example.log_sha256)
+        runs.write(log, question.proposition.ref.sha256, seed=budget.seed, entry=entry.function_id, search_log_sha256=example.log_sha256)
         broke_limits = False
         for cid in runs.native:
             failure, within = runs.failure(cid), runs.answers[cid].within
@@ -1337,7 +1411,7 @@ def attempt(question: Question, edit: Edit, comparer: Comparer, original: Iterab
         digest = model_digest(comparer.library, key)
         if digest == model_digest(library, key):
             return Attempt(edit, "same model", version=version), None
-        runs = _Runs(question, comparer, comparer.work / "edited", question.start)
+        runs = _Runs(comparer, question.start, question=question, root=comparer.work / "edited")
         cases = runs.generate("variant", budget.cases, budget.seed)
         before = models(library, (one.key for one in question.versions))
         runs.ask(cases | {f"original.{i}": case for i, case in enumerate(original)}, before)
@@ -1356,7 +1430,7 @@ def attempt(question: Question, edit: Edit, comparer: Comparer, original: Iterab
     except NotRun as e:
         return Attempt(edit, e.stage, e.detail, version), None
     log = folder / "variant.jsonl"
-    runs.write(log, seed=budget.seed, edit=edit.what)
+    runs.write(log, question.proposition.ref.sha256, seed=budget.seed, edit=edit.what)
     log_sha256 = _digest(log)
     example, as_claimed = _best(runs, {cid: runs.failure(cid) for cid in runs.native}, log_sha256)
     assert example is not None and example.native is not None

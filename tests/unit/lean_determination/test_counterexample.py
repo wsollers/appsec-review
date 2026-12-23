@@ -24,16 +24,19 @@ from appsec_review.lean.determination.counterexample import (
     Failure,
     Question,
     SearchResult,
+    allowed_input,
     examine,
     search,
     sensitivity,
     version_evidence,
 )
+from appsec_review.lean.determination.facts import FactStatement
 from appsec_review.lean.determination.identity import SourceLocation
 from appsec_review.lean.determination.model import ModelFunction
 from appsec_review.lean.determination.proposition import LeanStatement
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
+    FactPart,
     FunctionRole,
     ModelErrorKind,
     ReproductionLevel,
@@ -578,6 +581,41 @@ def test_a_version_that_cannot_be_run_is_named_unless_the_failure_was_found(tmp_
 
 
 # -- variants
+
+
+# -- facts about objects
+
+FACT = FactStatement("fact:sized:item", "sized", FactPart.ESTABLISHED, "item", ("item",), (), STATEMENT,
+                     ("item makes the size right.",), ())
+
+
+def model_only(*_: Any) -> Run:
+    raise AssertionError("a fact is only asked of the model")
+
+
+def test_an_allowed_input_shows_that_a_fact_says_something(tmp_path: Path) -> None:
+    result = allowed_input(comparer(tmp_path, lean=careful, native=model_only), (UNIT, "item"), FACT, FEW)
+    check = result.satisfiability
+    assert check is not None and (check.satisfiable, check.proposition_sha256) == (True, FACT.ref.sha256)
+    assert {"row", "n"} <= {value.name for value in check.inputs}
+    assert (result.failing, result.reason) == (None, None)
+    assert [C.left_file_sha256(file) for file in result.files] == [check.log_sha256]
+
+
+def test_an_allowed_input_that_breaks_a_fact_is_described(tmp_path: Path) -> None:
+    result = allowed_input(comparer(tmp_path, native=model_only), (UNIT, "item"), FACT, FEW)
+    assert result.satisfiability is not None and result.satisfiability.satisfiable
+    assert result.failing is not None
+    assert "undefined behaviour (oobRead) at src/row.c:2" in result.failing and "n = 0x" in result.failing
+
+
+def test_a_fact_without_an_allowed_input_is_told_from_one_that_cannot_run(tmp_path: Path) -> None:
+    broken = comparer(tmp_path / "a", lean=lambda *_: (False, False, "ub oobRead {tag} {site}"), native=model_only)
+    none = allowed_input(broken, (UNIT, "item"), FACT, FEW)
+    assert none.satisfiability is not None and not none.satisfiability.satisfiable
+    assert (none.failing, none.reason) == (None, None)
+    unmodeled = allowed_input(comparer(tmp_path / "b", other=PEER), (SECOND, "item"), FACT, FEW)
+    assert unmodeled.satisfiability is None and (unmodeled.reason or "").startswith("not modeled")
 
 
 @pytest.fixture
