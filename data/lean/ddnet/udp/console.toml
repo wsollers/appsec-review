@@ -508,6 +508,21 @@ text = "pError is a zero-terminated string of fewer than 256 bytes"
 lean = "terminated(pError) ∧ strlen(pError) < 256"
 assumption = "REFUSAL-TEXT"
 
+# ------------------------------------------------------------------------ functions outside the console
+
+[[outside]]
+symbol = "_Z20net_set_non_blockingP18NETSOCKET_INTERNAL"
+system = ["ioctl"]
+guarantor = "operating_system"
+statement = """`net_set_non_blocking` changes a setting of the operating system's socket, and returns any number. The socket has to be a
+live object. If the setting cannot be changed, the call logs that, and the server's logger can send the line on during the call.
+The connection that `CConsoleNetConnection::Init` sets up is offline then, and so are all connections in `CNetConsole::Open`, so
+the line is not sent to them and does not change them. Other online connections may change, which the model does not show."""
+why = """src/base/net.cpp:688-719 calls ioctl and logs its errors. The logger calls CServer::SendLogLine, which sends to online clients.
+Init calls Reset first, and Open starts with a new console. CNetConsole::Send returns at once for a connection that is not online."""
+refs = ["src/base/net.cpp:688-719", "src/engine/server/server_logger.cpp:12-41", "src/engine/server/server.cpp:660-670", "src/engine/shared/econ.cpp:152-169", "src/engine/shared/network_console.cpp:8-33", "src/engine/shared/network_console.cpp:148-154", "src/engine/shared/network_console_conn.cpp:21-56"]
+lean = "returns; requires readable(arg1, {NETSOCKET_INTERNAL})"
+
 # ------------------------------------------------------------------------ what this contract leaves out
 
 [[exclusion]]
@@ -517,5 +532,5 @@ so these two functions and CNetConsole::Update, which calls both, have no model.
 
 [[exclusion]]
 subject = "Log lines during a call"
-reason = """The server's logger sends a log line to the console clients at once, through CNetConsole::Send. A function that logs can therefore send to a client
-and change its connection. The models leave this out for calls that log."""
+reason = """net_set_non_blocking can log, and the server's logger sends a log line to the online console clients at once, through CNetConsole::Send.
+The connections of other clients can therefore change while CConsoleNetConnection::Init runs. Its model does not show that."""
