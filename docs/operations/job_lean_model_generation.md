@@ -89,7 +89,7 @@ macros, options or headers. In Smoke C++, the review builds the top folder, whil
 **What is compared.** The files that contain or may include code of the contract's functions are compiled to LLVM IR.
 A function is the same if its own code, everything it runs and the layout of the types in it are the same.
 Functions that the contract describes instead of modeling have to be the same too, down to the last one they call.
-So have the library files behind outside functions. The optimization level alone is no difference, but the other
+So do the library files behind outside functions. The optimization level alone is no difference, but the other
 code that it selects in headers is.
 
 **The result.** `other_builds` in the manifest has one row for each function that another project compiles in a
