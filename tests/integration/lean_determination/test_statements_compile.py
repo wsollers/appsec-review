@@ -5,6 +5,7 @@ the lock that keeps the machine to one Lean container.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 import shutil
@@ -13,7 +14,7 @@ import subprocess
 import pytest
 
 from appsec_review.lean.contracts import LEAN_IMAGE_TAG_DEFAULT
-from appsec_review.lean.determination.proposition import Property
+from appsec_review.lean.determination.proposition import LeanStatement, Property
 from appsec_review.lean.extract.library import LeanBuild
 from appsec_review.lean.runner import LeanContainerRunner
 from tests.unit.lean_determination.examples import ROOT
@@ -233,7 +234,9 @@ example : ¬ NEVER.exercised := by
 """
 
 
-def test_every_template_compiles_and_decides(tmp_path: Path) -> None:
+def compiled(tmp_path: Path, models: Mapping[str, tuple[str, str]], statements: Mapping[str, LeanStatement],
+             verdicts: str) -> dict[str, str]:
+    """What Lean has against the models, the statements about them, or the verdicts."""
     docker = shutil.which("docker")
     if docker is None or subprocess.run([docker, "image", "inspect", LEAN_IMAGE_TAG_DEFAULT], capture_output=True,
                                         check=False).returncode:
@@ -242,10 +245,13 @@ def test_every_template_compiles_and_decides(tmp_path: Path) -> None:
         pytest.skip("this checkout has no deploy/dagster/host-pins.toml, which pins the Lean image")
     build = LeanBuild(LeanContainerRunner(repository_root=ROOT, run_root=tmp_path), tmp_path / "lean")
     build.add({f"Model.t.{name}": HEAD.replace("NAME", name).replace("GLOBALS", constants)
-               + body.replace("(site ", f"(Model.t.{name}.site ") for name, (body, constants) in MODELS.items()})
-    build.add({row.module: row.source for row in STATEMENTS.values()})
-    verdicts = VERDICTS
-    for name, row in STATEMENTS.items():
+               + body.replace("(site ", f"(Model.t.{name}.site ") for name, (body, constants) in models.items()})
+    build.add({row.module: row.source for row in statements.values()})
+    for name, row in statements.items():
         verdicts = verdicts.replace(f"{name}.", f"{row.module}.")
-    build.add({"Verdicts": "".join(f"import {row.module}\n" for row in STATEMENTS.values()) + verdicts})
-    assert build.compile([*(row.module for row in STATEMENTS.values()), "Verdicts"]) == {}
+    build.add({"Verdicts": "".join(f"import {row.module}\n" for row in statements.values()) + verdicts})
+    return build.compile([*(row.module for row in statements.values()), "Verdicts"])
+
+
+def test_every_template_compiles_and_decides(tmp_path: Path) -> None:
+    assert compiled(tmp_path, MODELS, STATEMENTS, VERDICTS) == {}

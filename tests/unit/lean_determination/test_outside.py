@@ -1,0 +1,194 @@
+"""Statements about models that call code outside themselves, and what may be assumed about that code."""
+from __future__ import annotations
+
+from dataclasses import replace
+import re
+
+import pytest
+
+from appsec_review.lean.determination import vocabulary as V
+from appsec_review.lean.determination.proposition import FrozenProposition
+from appsec_review.lean.determination.render import NotRendered
+from appsec_review.lean.determination.result import DeterminationResult
+from tests.unit.lean_determination.examples import FUNCTIONS, Target, claim
+from tests.unit.lean_determination.scenes import NO_UB, Scene, ensures
+
+R = V.UndecidedReason
+RECV_TYPE = "i64 (i32, ptr, i64, i32)"
+RECV = ("returns; changes arg2, arg3.toNat; ensures -1 ≤ result.toInt ∧ result.toInt ≤ arg3.toNat ∧ "
+        "(result.toInt > 0 → plain(arg2, result.toInt))")
+
+
+def calling(text: str | None, compiled: str = RECV_TYPE, symbol: str = "recv") -> Scene:
+    return Scene.of("writable(out, cap.toNat)", outside={symbol: (compiled, text)})
+
+
+def why(scene: Scene) -> NotRendered:
+    with pytest.raises(NotRendered) as refused:
+        scene.statement(NO_UB)
+    return refused.value
+
+
+def definition(source: str, name: str) -> str:
+    found = re.search(rf"^def {name}[ :].*?(?=\n\n)", source, re.MULTILINE | re.DOTALL)
+    assert found is not None
+    return found.group()
+
+
+def test_statement_is_about_every_behaviour_that_meets_the_assumptions() -> None:
+    scene = Scene.of("n.toNat > 0", outside={"recv": (RECV_TYPE, RECV), "clock": ("i64 ()", "returns")})
+    source = scene.statement(ensures("result.toInt = 0")).source
+    assert "∀ (ext' : CxxModel.Ext), Outside ext' → ∀ (mem' : CxxModel.Mem)" in definition(source, "statement")
+    assert "Outside ext' ∧ Allowed" in definition(source, "exercised")
+    assert definition(source, "Outside").endswith("Outside0 ext' ∧ Outside1 ext'")
+    assert "Model.t.parse.run ext' p n out cap mem'" in definition(source, "outcome")
+    assert "ext'" not in definition(source, "Allowed")
+    assert "Ext.none" not in source
+
+
+def test_only_what_is_named_may_change() -> None:
+    def kept(text: str) -> str:
+        found = re.search(r"\.ok value' after' => after' = (\{.*?\}) ∧", calling(text).statement(NO_UB).source)
+        assert found is not None
+        return found[1]
+
+    size = "(BitVec.toNat arg3 : Int)"
+    assert kept("returns") == "{ mem' with calls := after'.calls }"
+    assert kept("returns; changes arg2, arg3.toNat") == (
+        f"{{ (taken' mem' after' arg2 {size}) with calls := after'.calls }}")
+    assert kept("returns; creates") == "{ (grown' mem' after') with calls := after'.calls }"
+    assert kept("returns; changes arg2, arg3.toNat; creates; changes arg2, 1") == (
+        f"{{ (grown' (taken' (taken' mem' after' arg2 {size}) after' arg2 (1 : Int)) after')"
+        " with calls := after'.calls }")
+
+
+@pytest.mark.parametrize(("text", "accepted"), [("returns", False), ("returns or throws", True)])
+def test_exception_may_only_leave_a_function_that_is_said_to_throw(text: str, accepted: bool) -> None:
+    answer = definition(calling(text).statement(NO_UB).source, "Answer0")
+    assert (".threw _ after' =>" in answer) is accepted
+    assert answer.endswith("| _ => False")
+
+
+def test_range_that_may_change_has_to_be_writable() -> None:
+    covered = definition(calling("returns; requires arg3.toNat < 9; changes arg2, arg3.toNat").statement(NO_UB).source,
+                         "Covered0")
+    assert "writable' mem' arg2 (BitVec.toNat arg3 : Int)" in covered and "< (9 : Int)" in covered
+
+
+def test_nothing_is_assumed_where_no_return_could_be_as_described() -> None:
+    possible = "(∃ value' after', Answer0 mem' arg1 arg2 arg3 arg4 (.ok value' after')) →"
+    assert possible in definition(calling(RECV).statement(NO_UB).source, "Outside0")
+    assert possible not in definition(calling("returns; changes arg2, arg3.toNat").statement(NO_UB).source, "Outside0")
+
+
+@pytest.mark.parametrize(("text", "part"), [
+    ("the call is harmless", "has to start with 'returns'"),
+    ("requires arg3.toNat < 9", "has to start with 'returns'"),
+    ("returns; writes arg2", "'writes arg2' is not a clause"),
+    ("returns; creates 3", "'creates 3' is not a clause"),
+    ("returns; ensures", "'ensures' is not a clause"),
+    ("returns; ensures result.toInt > 0; ensures result.toInt < 9", "ensures is given twice"),
+    ("returns; requires arg1.toInt < arg1.toInt", "no call can meet"),
+    ("returns; ensures result.toInt < result.toInt", "nothing can meet"),
+    ("returns; ensures arg3.toNat > 2", "mentions neither the result nor memory after the call"),
+    ("returns; changes arg2, 0 - 1", "changes: 0 - 1 is never more than 0 bytes"),
+    ("returns; changes arg2", "changes: "),
+    ("returns; requires n.toNat > 0", "requires: "),
+    ("returns; requires result.toInt > 0", "requires: "),
+], ids=lambda row: re.sub(r"\W+", "-", row)[:40])
+def test_assumption_without_an_exact_meaning_is_refused(text: str, part: str) -> None:
+    refusal = why(calling(text))
+    assert refusal.reason is R.PROPERTY_NOT_EXPRESSIBLE and refusal.subject == "external:recv"
+    assert refusal.explanation.startswith("assumption external:recv: ") and part in refusal.explanation
+
+
+def test_function_that_no_assumption_describes_is_named() -> None:
+    scene = Scene.of(outside={"recv": (RECV_TYPE, None), "clock": ("i64 ()", "returns"), "send": (RECV_TYPE, None)})
+    refusal = why(scene)
+    assert refusal.reason is R.PROPERTY_NOT_EXPRESSIBLE and refusal.subject == "external:recv"
+    assert "parse can call recv, send outside the model" in refusal.explanation
+    assert "external:clock" not in refusal.explanation
+
+
+@pytest.mark.parametrize("compiled", ["i32 (ptr, ...)", "void (ptr, i128)", "double (double)", "{ ptr, i64 } (i32)"])
+def test_value_without_a_meaning_in_the_language_is_refused(compiled: str) -> None:
+    refusal = why(calling("returns", compiled))
+    assert refusal.reason is R.PROPERTY_NOT_EXPRESSIBLE and f"recv is compiled as {compiled}" in refusal.explanation
+
+
+def test_model_whose_outside_functions_are_unknown_is_refused() -> None:
+    assert why(Scene.of(outside={})).reason is R.TOOL_FAILURE
+
+
+def test_reading_says_what_is_assumed_about_each_function() -> None:
+    row = claim(Target())
+    scene = Scene.of("writable(out, cap.toNat)", outside={
+        "recv": (RECV_TYPE, RECV), "log_line": ("void (ptr)", "returns or throws; creates")})
+    reading = scene.reading(row, scene.frozen(row))
+    text = "\n".join(reading.lines)
+    for part in (
+        "whatever log_line and recv may do within the assumptions below",
+        "recv is outside the model. It is called by parse, compiled as i64 (i32, ptr, i64, i32)",
+        "covers a call to recv only if this is true when it is made: arg2 points to at least arg3 (unsigned) bytes of "
+        "live memory that may be written.",
+        "returns, without undefined behaviour. It may change the arg3 (unsigned) bytes at arg2, to anything, and "
+        "nothing else. It creates no new objects",
+        "Once recv has returned, this is true: ",
+        "result.toInt > 0 → plain(arg2, result.toInt)",
+        "The assumption covers every call to log_line.",
+        "log_line returns or throws an exception, without undefined behaviour. It changes no memory. It may create new",
+        "Nothing is assumed about what log_line returns.",
+        "equal calls may get different answers",
+        "What log_line and recv may do outside the program's memory",
+        "enters the statement only as what is assumed about calls to recv",
+    ):
+        assert part in text
+    assert "external:" not in text
+    assert any("Nothing is required of arg1 of log_line" in line for line in reading.warnings)
+    assert not any("of recv" in line for line in reading.warnings)
+
+
+def test_reading_does_not_list_functions_that_cannot_be_called() -> None:
+    scene = Scene.of(outside={"recv": (RECV_TYPE, RECV), "getpid": ("i32 ()", None)},
+                     assumption_ids=("external:recv",))
+    row = claim(Target())
+    text = "\n".join(scene.reading(row, scene.frozen(row)).lines)
+    assert "getpid" not in text and "records 1 assumption about library functions that this code cannot call" in text
+
+
+@pytest.mark.parametrize(("text", "warned"), [
+    ("returns; ensures result.toInt = 5", True),
+    ("returns; ensures arg3.toNat > 2 → result.toInt = arg1.toInt", True),
+    ("returns; changes arg2, 4; ensures u32(arg2) = arg3.toNat", True),
+    ("returns; ensures result.toInt ≥ 0", False),
+    (RECV, False),
+], ids=["constant", "only-sometimes", "in-memory", "range", "recv"])
+def test_reading_warns_about_an_answer_that_never_varies(text: str, warned: bool) -> None:
+    row, scene = claim(Target()), calling(text)
+    found = [line for line in scene.reading(row, scene.frozen(row)).warnings if "always gets the same answer" in line]
+    assert bool(found) is warned
+
+
+@pytest.mark.parametrize(("rule", "text", "possible"), [
+    ("CWE-787", RECV, True),
+    ("CWE-787", "returns; requires readable(arg2, arg3.toNat)", False),
+    ("CWE-787", "returns", False),
+    ("CWE-908", "returns; requires plain(arg2, arg3.toNat)", True),
+])
+def test_fault_can_be_a_call_that_the_assumption_does_not_cover(rule: str, text: str, possible: bool) -> None:
+    result = calling(text).freeze(claim(Target(), cwe=rule, hint=None))
+    assert isinstance(result, FrozenProposition) is possible
+    if isinstance(result, DeterminationResult):
+        assert result.undecided_reason is R.PROPERTY_NOT_EXPRESSIBLE
+
+
+def test_callee_that_leaves_the_model_counts_too() -> None:
+    """The assumption is recorded for the function with the call, which can be deeper than the one asked about."""
+    scene = calling(RECV)
+    direct, helper = scene.manifest.function("parse"), scene.manifest.function("read_u16")
+    assert direct is not None and helper is not None and FUNCTIONS[0].linkage_name == "read_u16"
+    moved = {"parse": replace(direct, assumption_ids=()), "read_u16": replace(helper, assumption_ids=("external:recv",))}
+    manifest = replace(scene.manifest, functions=tuple(moved.get(row.function_id, row)
+                                                       for row in scene.manifest.functions))
+    question = replace(scene, manifest=manifest).question(NO_UB)
+    assert [(row.symbol, row.callers) for row in question.outside] == [("recv", ("read_u16",))]

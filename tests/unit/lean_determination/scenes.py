@@ -1,18 +1,22 @@
 """The synthetic target of ``examples.py`` with the signatures a generated model really has."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.claims import Claim
-from appsec_review.lean.determination.component import ComponentContract, Precondition
+from appsec_review.lean.determination.component import ComponentContract, ExternalAssumption, Precondition
+from appsec_review.lean.determination.identity import Dependency
 from appsec_review.lean.determination.inventory import CallGraph
 from appsec_review.lean.determination.mapping import Choice, freeze
 from appsec_review.lean.determination.model import LeanModule, ModelManifest, ModelParameter
 from appsec_review.lean.determination.proposition import FrozenProposition, LeanStatement, Property
 from appsec_review.lean.determination.render import Question, Reading, describe, read_question, render_statement
 from appsec_review.lean.determination.result import DeterminationResult
+from appsec_review.lean.extract import manifest as generator
 from tests.unit.lean_determination.examples import Target, agent, sha
 
 T, K = V.PropertyTemplate, V.ModelErrorKind
@@ -26,6 +30,13 @@ def ensures(text: str) -> Property:
     return Property(T.POSTCONDITION, ensures=text)
 
 
+def left_open(symbol: str, compiled: str) -> ExternalAssumption:
+    """What the model generator writes about a function that it has neither code nor a rule for."""
+    pins = [Dependency(V.DependencyKind.LIBRARY, symbol, sha("libc"))], "As installed in the image."
+    stand_in = SimpleNamespace(pins=lambda unit, name: pins)
+    return generator._Outside.external(cast(Any, stand_in), "unit", symbol, compiled)
+
+
 @dataclass(frozen=True)
 class Scene:
     """Records in which ``parse`` has the given signature and preconditions."""
@@ -37,18 +48,27 @@ class Scene:
     @classmethod
     def of(cls, *needs: str, target: Target = Target(), parameters: tuple[tuple[str, str, str], ...] = COPY,
            result: str = "BitVec 32", model: str = "Model.t.parse", pin: tuple[V.DependencyKind, str] | None = None,
-           **changes: Any) -> Scene:
+           outside: Mapping[str, tuple[str, str | None]] | None = None, **changes: Any) -> Scene:
+        """``outside`` gives the compiled type of each function outside the model, and what is assumed about it."""
         graph, contract, manifest = target.graph, target.contract, target.manifest
         assumption = contract.assumptions[0]
         if pin is not None:
             assumption = replace(assumption, describes=(*assumption.describes, graph.dependency(*pin)))
         rows = tuple(Precondition(f"p{number}", f"need {number}", text, (assumption.assumption_id,))
                      for number, text in enumerate(needs))
-        contract = replace(contract, assumptions=(assumption,), functions=tuple(
+        generated = tuple(left_open(symbol, compiled) for symbol, (compiled, _) in (outside or {}).items())
+        stated = tuple(replace(row, statement="It does what its manual says.", formal_role=V.FormalRole.HYPOTHESIS,
+                               lean_expr=text, origin=V.AuthorKind.HUMAN)
+                       for row, (_, text) in zip(generated, (outside or {}).values()) if text is not None)
+        if outside is not None:
+            parameters = (("ext", "behavior of functions that are not modeled", "Ext"), *parameters)
+            changes = {"assumption_ids": tuple(row.assumption_id for row in generated), **changes}
+        contract = replace(contract, assumptions=(assumption, *stated), functions=tuple(
             replace(row, preconditions=rows) if row.function_id == "parse" else row for row in contract.functions))
         changes = {"model_symbol": f"{model}.run", "result_type": result,
                    "parameters": tuple(ModelParameter(*row) for row in parameters), **changes}
-        manifest = replace(manifest, contract=contract.ref, modules=(LeanModule(model, "parse.lean", sha(model)),),
+        manifest = replace(manifest, contract=contract.ref, generated_assumptions=generated,
+                           modules=(LeanModule(model, "parse.lean", sha(model)),),
                            functions=tuple(replace(row, **changes) if row.function_id == "parse" else row
                                            for row in manifest.functions))
         return cls(contract, manifest, graph)
