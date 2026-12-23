@@ -134,10 +134,24 @@ HASH_TABLE = re.compile(r"_ZNK?St10_HashtableI")
 VA_LIST, VA_AREAS = 24, (8, 16)
 
 
+class Sizes(Layout):
+    """The data layout with vectors, which the model does not have."""
+
+    def size_align(self, ty: Type) -> tuple[int, int]:
+        if ty[0] != "vector":
+            return super().size_align(ty)
+        element = self.m.expand(ty[2])
+        bits = ty[1] * (element[1] if element[0] == "int" else 8 * self.size(element))
+        size = 1
+        while size * 8 < bits:
+            size *= 2
+        return size, size
+
+
 class Reader:
     """The effects of one function of a compiled unit."""
 
-    def __init__(self, module: Module, layout: Layout, fn: Function) -> None:
+    def __init__(self, module: Module, layout: Sizes, fn: Function) -> None:
         self.m, self.lay, self.fn = module, layout, fn
         self.out = Effects(
             tuple(p.name if p.name is not None else f" {k}" for k, p in enumerate(fn.params)), vararg=fn.vararg

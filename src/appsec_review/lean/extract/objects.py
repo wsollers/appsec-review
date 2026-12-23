@@ -26,7 +26,7 @@ from dataclasses import dataclass, field, replace
 from math import gcd, lcm
 
 from .inventory import Program
-from .llir import Function, IRSyntaxError, Layout, Module, Type, Value
+from .llir import Function, IRSyntaxError, Module, Type, Value
 from .pointers import (
     ANYWHERE,
     INLINE,
@@ -40,6 +40,7 @@ from .pointers import (
     Operand,
     Reader,
     Shift,
+    Sizes,
     by_rule,
     outside,
     renamed,
@@ -172,10 +173,12 @@ class Objects:
         self.program, self.asked, self.target, self.small = program, frozenset(asked), f"{target}/", small
         self.effects: dict[str, Effects] = {}
         self.codes: dict[str, Code] = {}
-        self.layouts: dict[str, Layout] = {}
+        self.layouts: dict[str, Sizes] = {}
         starts = None if mains is None else {unit for unit, _ in mains}
         self.units = {unit: d for unit, d in program.digests.items()
                       if starts is None or unit in starts or "main" not in d.m.defines}
+        #: Where each function is read. A copy in a file of another program would call that program's functions.
+        self.homes = {program.keys[k]: k for k in sorted(program.bodies, reverse=True) if k[0] in self.units}
         #: The units that define each variable.
         self.where: dict[str, list[str]] = {}
         #: The size of an element, for the instructions that make an array.
@@ -227,13 +230,13 @@ class Objects:
 
     def in_target(self, key: str) -> bool:
         """Whether the target's own source has this function."""
-        unit, name = self.program.by_key[key]
+        unit, name = self.homes[key]
         place = self.program.places[unit].of(name)
         return not place.generated and (place.file or "").startswith(self.target)
 
     def body(self, key: str) -> Effects:
         if key not in self.effects:
-            unit, name = self.program.by_key[key]
+            unit, name = self.homes[key]
             m = self.program.digests[unit].m
             fn = m.function(name)
             found = Reader(m, self.layout(unit), fn).read()
@@ -262,9 +265,9 @@ class Objects:
                     if first.data in products:
                         self.elements[id(ins)] = products[first.data]
 
-    def layout(self, unit: str) -> Layout:
+    def layout(self, unit: str) -> Sizes:
         if unit not in self.layouts:
-            self.layouts[unit] = Layout(self.program.digests[unit].m)
+            self.layouts[unit] = Sizes(self.program.digests[unit].m)
         return self.layouts[unit]
 
     def placed(self, unit: str, e: Effect) -> Effect:
@@ -1210,7 +1213,7 @@ class Changed:
 class _Constant(Reader):
     """Reads addresses in constants."""
 
-    def __init__(self, module: Module, layout: Layout) -> None:
+    def __init__(self, module: Module, layout: Sizes) -> None:
         self.m, self.lay, self.temps = module, layout, 0
         self.out = Effects(())
 
