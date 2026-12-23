@@ -1,0 +1,639 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-edge-request",
+  "title": "Smoke C++ edge daemon: reading a request, choosing its command and the small commands",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "anonymous-namespace-.global_cache:a0b7d091f5",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::global_cache",
+      "linkage_name": "_ZN12_GLOBAL__N_112global_cacheEv",
+      "unit": "src/request.cpp",
+      "source_path": "src/request.cpp",
+      "start_line": 31,
+      "end_line": 34,
+      "preconditions": []
+    },
+    {
+      "function_id": "decode_image:0d8244c0ef",
+      "role": "internal",
+      "qualified_name": "decode_image",
+      "linkage_name": "_Z12decode_imagePKhm",
+      "source_path": "src/request.cpp",
+      "start_line": 79,
+      "end_line": 93,
+      "preconditions": [
+        {
+          "precondition_id": "image-text",
+          "statement": "data is a zero-terminated string of at most 1019 bytes, and len is its length.",
+          "lean_expr": "terminated(data) ∧ strlen(data) ≤ 1019 ∧ strlen(data) = len.toNat",
+          "assumption_ids": [
+            "image-text"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "handle_request:8e5b4ac280",
+      "role": "internal",
+      "qualified_name": "handle_request",
+      "linkage_name": "_Z14handle_requestPcmiP7Session",
+      "source_path": "src/request.cpp",
+      "start_line": 107,
+      "end_line": 288,
+      "preconditions": [
+        {
+          "precondition_id": "request-line",
+          "statement": "line has 1024 writable bytes that are all set, len is between 1 and 1023, and a zero follows the first len bytes.",
+          "lean_expr": "writable(line, 1024) ∧ plain(line, 1024) ∧ 1 ≤ len.toNat ∧ len.toNat ≤ 1023 ∧ u8(line + len.toNat) = 0",
+          "assumption_ids": [
+            "request-line"
+          ]
+        },
+        {
+          "precondition_id": "request-session",
+          "statement": "session is null or the open block of 96 bytes that session_open returned for this request, apart from line.",
+          "lean_expr": "session = null ∨ (from_malloc(session) ∧ writable(session, 96) ∧ aligned(session, 8) ∧ separate(line, 1024, session, 96) ∧ (ptr(session + 40) = null ∨ separate(line, 1024, ptr(session + 40), 64)))",
+          "assumption_ids": [
+            "request-session"
+          ]
+        },
+        {
+          "precondition_id": "session-scratch",
+          "statement": "The scratch pointer is null or the start of a live malloc block of 64 bytes apart from the session.",
+          "lean_expr": "session = null ∨ ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64))",
+          "assumption_ids": [
+            "session-scratch"
+          ]
+        },
+        {
+          "precondition_id": "session-fields",
+          "statement": "A session that is not null still holds what session_open wrote.",
+          "lean_expr": "session = null ∨ (u64(session) = 0x00746c7561666564 ∧ u32(session + 32) = 0 ∧ u8(session + 48) = 0 ∧ (ptr(session + 40) = null ∨ u8(ptr(session + 40)) = 0))",
+          "assumption_ids": [
+            "session-fields"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "log_message:510bfb303d",
+      "role": "internal",
+      "qualified_name": "log_message",
+      "linkage_name": "_Z11log_messagePKc",
+      "source_path": "src/request.cpp",
+      "start_line": 39,
+      "end_line": 42,
+      "preconditions": [
+        {
+          "precondition_id": "log-text",
+          "statement": "fmt is a zero-terminated string of at most 1019 bytes.",
+          "lean_expr": "terminated(fmt) ∧ strlen(fmt) ≤ 1019",
+          "assumption_ids": [
+            "log-text"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "read_asset:bbe516ad51",
+      "role": "internal",
+      "qualified_name": "read_asset",
+      "linkage_name": "_Z10read_assetPKcPcm",
+      "source_path": "src/request.cpp",
+      "start_line": 59,
+      "end_line": 76,
+      "preconditions": [
+        {
+          "precondition_id": "asset-text",
+          "statement": "name is a zero-terminated string of at most 1017 bytes.",
+          "lean_expr": "terminated(name) ∧ strlen(name) ≤ 1017",
+          "assumption_ids": [
+            "asset-text"
+          ]
+        },
+        {
+          "precondition_id": "asset-output",
+          "statement": "out has 512 writable bytes apart from name, and cap is 512.",
+          "lean_expr": "writable(out, 512) ∧ cap.toNat = 512 ∧ separate(name, strlen(name) + 1, out, 512)",
+          "assumption_ids": [
+            "asset-output"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "run_tool:a776618260",
+      "role": "internal",
+      "qualified_name": "run_tool",
+      "linkage_name": "_Z8run_toolPKc",
+      "source_path": "src/request.cpp",
+      "start_line": 96,
+      "end_line": 104,
+      "preconditions": [
+        {
+          "precondition_id": "tool-text",
+          "statement": "name is a zero-terminated string of at most 1018 bytes.",
+          "lean_expr": "terminated(name) ∧ strlen(name) ≤ 1018",
+          "assumption_ids": [
+            "tool-text"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "serve_file:666265b77b",
+      "role": "internal",
+      "qualified_name": "serve_file",
+      "linkage_name": "_Z10serve_filePKcPcm",
+      "source_path": "src/request.cpp",
+      "start_line": 45,
+      "end_line": 55,
+      "preconditions": [
+        {
+          "precondition_id": "template-text",
+          "statement": "name is a zero-terminated string of at most 1019 bytes.",
+          "lean_expr": "terminated(name) ∧ strlen(name) ≤ 1019",
+          "assumption_ids": [
+            "template-text"
+          ]
+        },
+        {
+          "precondition_id": "template-output",
+          "statement": "out has 512 writable bytes apart from name, and cap is 512.",
+          "lean_expr": "writable(out, 512) ∧ cap.toNat = 512 ∧ separate(name, strlen(name) + 1, out, 512)",
+          "assumption_ids": [
+            "template-output"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "serve_once:7dd2ca1db6",
+      "role": "entry",
+      "qualified_name": "serve_once",
+      "linkage_name": "_Z10serve_oncei",
+      "source_path": "src/request.cpp",
+      "start_line": 291,
+      "end_line": 302,
+      "preconditions": []
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "request-socket",
+      "description": "The bytes of one request, which serve_once receives from the socket whose number is the second command line argument. The client chooses them.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "log-text",
+      "kind": "caller_obligation",
+      "statement": "fmt is a zero-terminated string of at most 1019 bytes. handle_request passes the argument of the LOG command. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 4. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, and handle_request, which passes part of it",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(fmt) ∧ strlen(fmt) ≤ 1019",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: LOG branch",
+        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z11log_messagePKc",
+          "sha256": "fa698aba48f40e121fe5020dc9d5a2ee3a5a56b0498bda9dd7e5db0681824292"
+        }
+      ]
+    },
+    {
+      "assumption_id": "tool-text",
+      "kind": "caller_obligation",
+      "statement": "name is a zero-terminated string of at most 1018 bytes. handle_request passes the argument of the TOOL command. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 5. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, and handle_request, which passes part of it",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(name) ∧ strlen(name) ≤ 1018",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: TOOL branch",
+        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z8run_toolPKc",
+          "sha256": "3b650be9c7ed2de2f51dbeafcf0213313af1b5c70c6fe1e7d469175a5b1dd96e"
+        }
+      ]
+    },
+    {
+      "assumption_id": "image-text",
+      "kind": "caller_obligation",
+      "statement": "data is a zero-terminated string of at most 1019 bytes. len is the strlen of the argument. handle_request passes the argument of the IMG command. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 4. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, and handle_request, which passes part of it",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(data) ∧ strlen(data) ≤ 1019 ∧ strlen(data) = len.toNat",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: IMG branch",
+        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z12decode_imagePKhm",
+          "sha256": "12859786321448f4f6bd25b7aafccb198eac37fba378281028162d9f2bec9243"
+        }
+      ]
+    },
+    {
+      "assumption_id": "template-text",
+      "kind": "caller_obligation",
+      "statement": "name is a zero-terminated string of at most 1019 bytes. handle_request passes the argument of the GET command. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 4. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, and handle_request, which passes part of it",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(name) ∧ strlen(name) ≤ 1019",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: GET branch",
+        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z10serve_filePKcPcm",
+          "sha256": "e379e987e49e03657f20f288ccd803af574aa97417a61159daa443f0b90a122d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "template-output",
+      "kind": "caller_obligation",
+      "statement": "out points to 512 writable bytes that do not overlap name, and cap is 512. handle_request passes its local array reply with sizeof(reply). name lies in the static request line of serve_once.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_request, which passes reply and sizeof(reply)",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 512) ∧ cap.toNat = 512 ∧ separate(name, strlen(name) + 1, out, 512)",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: reply and GET branch",
+        "src/request.cpp serve_once: static char line"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z10serve_filePKcPcm",
+          "sha256": "e379e987e49e03657f20f288ccd803af574aa97417a61159daa443f0b90a122d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "asset-text",
+      "kind": "caller_obligation",
+      "statement": "name is a zero-terminated string of at most 1017 bytes. handle_request passes the argument of the ASSET command. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 6. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, and handle_request, which passes part of it",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(name) ∧ strlen(name) ≤ 1017",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: ASSET branch",
+        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z10read_assetPKcPcm",
+          "sha256": "6d9781b77e1ba905b91ae0b5558a58dc829653dcc5e5ee259924157271549043"
+        }
+      ]
+    },
+    {
+      "assumption_id": "asset-output",
+      "kind": "caller_obligation",
+      "statement": "out points to 512 writable bytes that do not overlap name, and cap is 512. handle_request passes its local array reply with sizeof(reply). name lies in the static request line of serve_once.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_request, which passes reply and sizeof(reply)",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 512) ∧ cap.toNat = 512 ∧ separate(name, strlen(name) + 1, out, 512)",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: reply and ASSET branch",
+        "src/request.cpp serve_once: static char line"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z10read_assetPKcPcm",
+          "sha256": "6d9781b77e1ba905b91ae0b5558a58dc829653dcc5e5ee259924157271549043"
+        }
+      ]
+    },
+    {
+      "assumption_id": "request-line",
+      "kind": "caller_obligation",
+      "statement": "line points to 1024 writable bytes that have all been set, len is between 1 and 1023, and the byte at line + len is zero. serve_once passes its static array of 1024 bytes and the number of bytes recv put into it, and writes the zero after them. A static array starts out as zeros. The client chooses the bytes before it, and they can include zeros. sock can be any number, because main reads it from the command line.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(line, 1024) ∧ plain(line, 1024) ∧ 1 ≤ len.toNat ∧ len.toNat ≤ 1023 ∧ u8(line + len.toNat) = 0",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp serve_once: recv into line, then line[n] = 0",
+        "src/request.cpp serve_once: static char line, n <= 0",
+        "src/main.cpp main: serve_once(sock)"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z14handle_requestPcmiP7Session",
+          "sha256": "ed76c63b53342f8b85fd6403dfefb9a143d1fe2db2b0d72fbf40a5cdd676787b"
+        }
+      ]
+    },
+    {
+      "assumption_id": "request-session",
+      "kind": "caller_obligation",
+      "statement": "session is null or the live malloc block of 96 bytes that session_open returned for this request. It is still open, and no command has used it. serve_once opens a session for each request, passes it on at once and closes it only after handle_request has returned. session is null only if there was no memory for it. line is a static array, so it overlaps neither the session nor its scratch block.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which passes on the result of session_open",
+      "formal_role": "hypothesis",
+      "lean_expr": "session = null ∨ (from_malloc(session) ∧ writable(session, 96) ∧ aligned(session, 8) ∧ separate(line, 1024, session, 96) ∧ (ptr(session + 40) = null ∨ separate(line, 1024, ptr(session + 40), 64)))",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp serve_once: session_open, handle_request, session_close",
+        "src/session.cpp session_open",
+        "src/cache.h struct Session"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z12session_openPKc",
+          "sha256": "a1342b1839b55a4a0004a5729dee524ef024c6ca286322ebcd83bd9660a9598c"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z14handle_requestPcmiP7Session",
+          "sha256": "ed76c63b53342f8b85fd6403dfefb9a143d1fe2db2b0d72fbf40a5cdd676787b"
+        }
+      ]
+    },
+    {
+      "assumption_id": "session-scratch",
+      "kind": "data_invariant",
+      "statement": "Between calls, the scratch pointer of an open session is null or the start of a live malloc block of at least 64 bytes that is separate from the session. session_open makes this true. session_touch, session_set_tag, session_rekey and emit_session_audit have to keep it. session_touch, for the text reset, and session_rekey release the old block and store a new one, and in between it is not true. session_close ends it by releasing both blocks. In this build, only session_open, session_touch and session_rekey write Session.scratch.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The functions of src/session.cpp; no other code writes a field of Session",
+      "formal_role": "hypothesis",
+      "lean_expr": "session = null ∨ ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64))",
+      "origin": "model",
+      "source_refs": [
+        "src/session.cpp session_open",
+        "src/session.cpp session_touch",
+        "src/session.cpp session_rekey",
+        "src/session.cpp session_close",
+        "src/cache.h struct Session"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z12session_openPKc",
+          "sha256": "a1342b1839b55a4a0004a5729dee524ef024c6ca286322ebcd83bd9660a9598c"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z13session_rekeyP7SessionPKcm",
+          "sha256": "c205d4e7b4769ee79f656ab17645c647c4ff8a580a9f1a24243da29001a006f0"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z13session_touchP7SessionPKc",
+          "sha256": "216afa22437efaae6f28471c71a24df0579229cef0ce9057bbcfca7d253205ca"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z15session_set_tagP7SessionPKc",
+          "sha256": "1add9d0626b439d9dbce69d5b6c58c8cf6c2fec6eeae6ac7dabdfb89982bdd02"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z18emit_session_auditPK7SessioniPcm",
+          "sha256": "c6913b89640aa14d66f5b2f7dda9c4783d5e476df2af6aff06ab3f5c518f693f"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "session-fields",
+      "kind": "data_invariant",
+      "statement": "A session that no command has used yet has the name \"default\", no hits, an empty audit tag and, if there is a scratch block, an empty text in it. session_open makes this true. No function has to keep it: session_touch changes the hits and the scratch text, session_set_tag the tag and session_rekey the scratch text. The rest of the name, of the tag and of the scratch block has never been written. In this build, only session_open writes Session.name.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The functions of src/session.cpp; no other code writes a field of Session",
+      "formal_role": "hypothesis",
+      "lean_expr": "session = null ∨ (u64(session) = 0x00746c7561666564 ∧ u32(session + 32) = 0 ∧ u8(session + 48) = 0 ∧ (ptr(session + 40) = null ∨ u8(ptr(session + 40)) = 0))",
+      "origin": "model",
+      "source_refs": [
+        "src/session.cpp session_open",
+        "src/request.cpp serve_once: session_open(\"default\")"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z12session_openPKc",
+          "sha256": "a1342b1839b55a4a0004a5729dee524ef024c6ca286322ebcd83bd9660a9598c"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:printf",
+      "kind": "library_behavior",
+      "statement": "printf writes its first argument, a zero-terminated format text, to the standard output and returns how many characters it wrote, or a negative number. It changes no memory the program can already reach, except the standard output stream and errno. The first call can also allocate a buffer that belongs to the stream. This covers only a format text without a percent sign, which asks for no further argument. Two calls with the same arguments and the same memory behind them can have different results.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The GNU C library of the image the program is built in, and the file or terminal behind the standard output",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg1) ∧ lacks(arg1, 0x25); creates",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp log_message: printf",
+        "C11 7.21.6.1 and 7.21.6.3: characters other than % are copied unchanged to the output stream"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "printf",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:putchar",
+      "kind": "library_behavior",
+      "statement": "putchar writes one character to the standard output and returns it, or EOF, which is -1. It changes no memory the program can already reach, except the standard output stream and errno. The first call can also allocate a buffer that belongs to the stream. This covers the character codes 0 to 255. Two calls with the same arguments and the same memory behind them can have different results.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The GNU C library of the image the program is built in, and the file or terminal behind the standard output",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires 0 ≤ arg1.toInt ∧ arg1.toInt ≤ 255; creates; ensures result.toInt = arg1.toInt ∨ result.toInt = -1",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp log_message: putchar",
+        "C11 7.21.7.8 and 7.21.7.7: returns the character written, or EOF"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "putchar",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:realpath",
+      "kind": "library_behavior",
+      "statement": "realpath looks up a path, a zero-terminated string, and returns null or its second argument. That argument has to be a buffer of 4096 bytes, which is PATH_MAX, apart from the path. If realpath does not return null, the buffer holds an absolute path of at most 4095 bytes that starts with a slash, and a zero after it. If it returns null, the buffer can hold anything. It changes nothing else except errno. Two calls with the same arguments and the same memory behind them can have different results.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The GNU C library of the image the program is built in, and the file system it asks",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg1) ∧ separate(arg1, strlen(arg1) + 1, arg2, 4096); changes arg2, 4096; ensures result = null ∨ (result = arg2 ∧ terminated(arg2) ∧ strlen(arg2) ≤ 4095 ∧ u8(arg2) = 47)",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp read_asset: realpath",
+        "realpath(3), Linux manual: a null-terminated absolute path, up to PATH_MAX bytes"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "realpath",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:strncmp",
+      "kind": "library_behavior",
+      "statement": "strncmp compares two zero-terminated strings up to their end or up to arg3 bytes, whichever comes first, and changes no memory. It returns 0 exactly when they agree that far. Calls with the same arguments and the same memory behind them always have the same result.",
+      "guarantor": "library",
+      "guarantor_detail": "The GNU C library of the image the program is built in",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2); ensures ((arg3.toNat ≤ strlen(arg1) ∧ arg3.toNat ≤ strlen(arg2) ∧ same(arg1, arg2, arg3.toNat)) ∨ (strlen(arg1) = strlen(arg2) ∧ same(arg1, arg2, strlen(arg1))) → result.toInt = 0) ∧ (result.toInt = 0 → (arg3.toNat ≤ strlen(arg1) ∧ arg3.toNat ≤ strlen(arg2) ∧ same(arg1, arg2, arg3.toNat)) ∨ (strlen(arg1) = strlen(arg2) ∧ same(arg1, arg2, strlen(arg1))))",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp read_asset: strncmp",
+        "C11 7.24.4.4, and strncmp(3), Linux manual"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "strncmp",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:fopen",
+      "kind": "library_behavior",
+      "statement": "fopen reads the path and the mode, which have to be zero-terminated strings, and returns null or a new open FILE. It changes no memory the program can already reach, except errno. A FILE of the GNU C library is the start of a block from malloc and takes 216 bytes, and while the stream is open the upper half of its first 4 bytes holds the number 0xFBAD. Nothing is said about what the file contains. Two calls with the same arguments and the same memory behind them can have different results.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The GNU C library of the image the program is built in, and the file system behind it",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2); creates; ensures result = null ∨ (created(result) ∧ from_heap(result) ∧ writable(result, 216) ∧ 0xFBAD0000 ≤ u32(result) ∧ u32(result) ≤ 0xFBADFFFF)",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp serve_file: fopen",
+        "src/request.cpp read_asset: fopen"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "fopen",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:fread",
+      "kind": "library_behavior",
+      "statement": "fread reads at most arg3 items of arg2 bytes from an open FILE into the buffer, which has to have room for all of them and must not overlap the FILE. It returns how many whole items it read, and those bytes are set. It changes only the buffer, the FILE and errno, and the FILE stays open. The first call can also allocate a buffer that belongs to the stream. A FILE of the GNU C library is the start of a block from malloc and takes 216 bytes, and while the stream is open the upper half of its first 4 bytes holds the number 0xFBAD. Two calls with the same arguments and the same memory behind them can have different results.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The GNU C library of the image the program is built in, and the file or process the stream reads from",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires 0xFBAD0000 ≤ u32(arg4) ∧ u32(arg4) ≤ 0xFBADFFFF ∧ separate(arg1, arg2.toNat * arg3.toNat, arg4, 216); changes arg1, arg2.toNat * arg3.toNat; changes arg4, 216; creates; ensures result.toNat ≤ arg3.toNat ∧ plain(arg1, arg2.toNat * result.toNat) ∧ 0xFBAD0000 ≤ u32(arg4) ∧ u32(arg4) ≤ 0xFBADFFFF",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp serve_file: fread",
+        "src/request.cpp read_asset: fread"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "fread",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:fclose",
+      "kind": "library_behavior",
+      "statement": "fclose ends a stream that is still open, releases its FILE and returns 0 or EOF, which is -1. The FILE is gone even if it returns EOF. A FILE of the GNU C library is the start of a block from malloc and takes 216 bytes, and while the stream is open the upper half of its first 4 bytes holds the number 0xFBAD. Two calls with the same arguments and the same memory behind them can have different results.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The GNU C library of the image the program is built in, and the file behind the stream",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires from_heap(arg1) ∧ writable(arg1, 216) ∧ 0xFBAD0000 ≤ u32(arg1) ∧ u32(arg1) ≤ 0xFBADFFFF; changes arg1, 216; releases arg1; ensures result.toInt = 0 ∨ result.toInt = -1",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp serve_file: fclose",
+        "src/request.cpp read_asset: fclose"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "fclose",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "files on the host (/var/lib/smoke in src/request.cpp)",
+      "reason": "serve_file and read_asset rely on the file system of the host. Which files and links exist there, what they contain and whether another program changes them between two calls is not described, so identical requests can have different results."
+    },
+    {
+      "subject": "the request counter and the cache (g_requests and global_cache in src/request.cpp)",
+      "reason": "Both are set up when the process starts or on first use and keep their value until it ends. No expression can name such an object yet, so nothing here says what they hold before a call. main handles one request and then returns, so each process counts at most one."
+    },
+    {
+      "subject": "signals and waiting",
+      "reason": "The assumptions about C library functions describe calls that return. Writing to a closed socket or pipe can end the process, and a call can wait for as long as the other side does. Nothing here says how long."
+    },
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux, configured by the root CMakeLists.txt with the bundled zlib, bzip2, lz4 and cJSON. The target has no file that deploys smoke_server, so nothing says how it is built where it runs. A result holds for the analysed build. It does not carry over by itself to another compiler, optimisation level or library version."
+    },
+    {
+      "subject": "other requests and other processes",
+      "reason": "One process of smoke_server serves one request line and then ends. Its state does not carry over to another request except through files. Nothing here covers how many processes run at once or what they share."
+    }
+  ]
+}
