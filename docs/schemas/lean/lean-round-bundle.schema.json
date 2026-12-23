@@ -17,6 +17,8 @@
     "propositions",
     "results",
     "statement_checks",
+    "fact_statements",
+    "fact_proofs",
     "history",
     "kept_inventories",
     "kept_correspondences",
@@ -68,6 +70,20 @@
       }
     },
     "statement_checks": {
+      "type": "array",
+      "description": "Every independent check so far, oldest first.",
+      "items": {
+        "$ref": "#/$defs/reference"
+      }
+    },
+    "fact_statements": {
+      "type": "array",
+      "description": "Every independent check so far, oldest first.",
+      "items": {
+        "$ref": "#/$defs/reference"
+      }
+    },
+    "fact_proofs": {
       "type": "array",
       "description": "Every independent check so far, oldest first.",
       "items": {

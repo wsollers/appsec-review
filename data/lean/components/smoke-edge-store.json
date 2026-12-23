@@ -767,7 +767,25 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [],
+        "established_by": [
+          "init_endpoint_record:8b18eb0e0a"
+        ],
+        "kept_by": [
+          "update_endpoint_uri:a04e11b479"
+        ],
+        "ended_by": [
+          "free_endpoint_record:bcc60be550"
+        ],
+        "wordings": [
+          {
+            "function_id": "init_endpoint_record:8b18eb0e0a",
+            "lean_expr": "¬result ∨ (from_malloc(ptr(rec + 128)) ∧ writable(ptr(rec + 128), 48) ∧ separate(rec, 136, ptr(rec + 128), 48))"
+          }
+        ]
+      }
     },
     {
       "assumption_id": "endpoint-fields",
@@ -795,7 +813,24 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [],
+        "established_by": [
+          "init_endpoint_record:8b18eb0e0a"
+        ],
+        "kept_by": [],
+        "ended_by": [
+          "update_endpoint_uri:a04e11b479",
+          "free_endpoint_record:bcc60be550"
+        ],
+        "wordings": [
+          {
+            "function_id": "init_endpoint_record:8b18eb0e0a",
+            "lean_expr": "¬result ∨ (initialized(rec, 136) ∧ u64(rec) = 1 ∧ u64(rec + 8) = 0 ∧ u64(rec + 16) = 0x00747365772d7375 ∧ u8(ptr(rec + 128)) = 0)"
+          }
+        ]
+      }
     },
     {
       "assumption_id": "endpoint-closing-fields",
@@ -828,7 +863,19 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [],
+        "established_by": [
+          "update_endpoint_uri:a04e11b479"
+        ],
+        "kept_by": [],
+        "ended_by": [
+          "init_endpoint_record:8b18eb0e0a",
+          "free_endpoint_record:bcc60be550"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "endpoint-uri",
@@ -1073,7 +1120,37 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "BlobCache"
+        ],
+        "established_by": [
+          "BlobCache.BlobCache:112cb97de1"
+        ],
+        "kept_by": [
+          "BlobCache.put:0e44e81692",
+          "BlobCache.find_slice:b72041e6a5",
+          "BlobCache.evict_prefix:5e835b022f",
+          "BlobCache.update_policy:764f236702",
+          "BlobCache.copy_policy_prefix:12d697a8be",
+          "lookup_with_background_trim:f54eb6c281",
+          "lookup_with_background_trim.-unnamed-.operator:424545d888"
+        ],
+        "ended_by": [
+          "BlobCache.-BlobCache:9f4e70a406"
+        ],
+        "wordings": [
+          {
+            "function_id": "lookup_with_background_trim:f54eb6c281",
+            "lean_expr": "u32(cache) = 0 ∧ u32(cache + 16) = 0"
+          },
+          {
+            "function_id": "lookup_with_background_trim.-unnamed-.operator:424545d888",
+            "lean_expr": "u32(ptr(this_)) = 0 ∧ u32(ptr(this_) + 16) = 0"
+          }
+        ]
+      }
     },
     {
       "assumption_id": "cache-empty",
@@ -1102,7 +1179,26 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "BlobCache"
+        ],
+        "established_by": [
+          "BlobCache.BlobCache:112cb97de1"
+        ],
+        "kept_by": [
+          "BlobCache.update_policy:764f236702",
+          "BlobCache.copy_policy_prefix:12d697a8be"
+        ],
+        "ended_by": [
+          "BlobCache.put:0e44e81692",
+          "BlobCache.find_slice:b72041e6a5",
+          "BlobCache.evict_prefix:5e835b022f",
+          "BlobCache.-BlobCache:9f4e70a406"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "cache-entry",
@@ -1147,7 +1243,37 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "BlobCache"
+        ],
+        "established_by": [
+          "BlobCache.put:0e44e81692"
+        ],
+        "kept_by": [
+          "BlobCache.find_slice:b72041e6a5",
+          "BlobCache.update_policy:764f236702",
+          "BlobCache.copy_policy_prefix:12d697a8be"
+        ],
+        "ended_by": [
+          "BlobCache.BlobCache:112cb97de1",
+          "BlobCache.evict_prefix:5e835b022f",
+          "lookup_with_background_trim:f54eb6c281",
+          "lookup_with_background_trim.-unnamed-.operator:424545d888",
+          "BlobCache.-BlobCache:9f4e70a406"
+        ],
+        "wordings": [
+          {
+            "function_id": "lookup_with_background_trim:f54eb6c281",
+            "lean_expr": "u64(cache + 64) = 1 ∧ from_new(ptr(cache + 56)) ∧ writable(ptr(cache + 56), 72) ∧ aligned(ptr(cache + 56), 8) ∧ separate(cache, 112, ptr(cache + 56), 72) ∧ ptr(ptr(cache + 56)) = null ∧ ptr(ptr(cache + 56) + 8) = ptr(cache + 56) + 24 ∧ u64(ptr(cache + 56) + 16) = 7 ∧ u64(ptr(cache + 56) + 24) = 0x00746f683a706d74"
+          },
+          {
+            "function_id": "lookup_with_background_trim.-unnamed-.operator:424545d888",
+            "lean_expr": "u64(ptr(this_) + 64) = 1 ∧ from_new(ptr(ptr(this_) + 56)) ∧ writable(ptr(ptr(this_) + 56), 72) ∧ aligned(ptr(ptr(this_) + 56), 8) ∧ separate(ptr(this_), 112, ptr(ptr(this_) + 56), 72) ∧ ptr(ptr(ptr(this_) + 56)) = null ∧ ptr(ptr(ptr(this_) + 56) + 8) = ptr(ptr(this_) + 56) + 24 ∧ u64(ptr(ptr(this_) + 56) + 16) = 7 ∧ u64(ptr(ptr(this_) + 56) + 24) = 0x00746f683a706d74"
+          }
+        ]
+      }
     },
     {
       "assumption_id": "cache-value",
@@ -1192,7 +1318,37 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "BlobCache"
+        ],
+        "established_by": [
+          "BlobCache.put:0e44e81692"
+        ],
+        "kept_by": [
+          "BlobCache.find_slice:b72041e6a5",
+          "BlobCache.update_policy:764f236702",
+          "BlobCache.copy_policy_prefix:12d697a8be"
+        ],
+        "ended_by": [
+          "BlobCache.BlobCache:112cb97de1",
+          "BlobCache.evict_prefix:5e835b022f",
+          "lookup_with_background_trim:f54eb6c281",
+          "lookup_with_background_trim.-unnamed-.operator:424545d888",
+          "BlobCache.-BlobCache:9f4e70a406"
+        ],
+        "wordings": [
+          {
+            "function_id": "lookup_with_background_trim:f54eb6c281",
+            "lean_expr": "(ptr(ptr(cache + 56) + 40) = null ∧ ptr(ptr(cache + 56) + 48) = null ∧ ptr(ptr(cache + 56) + 56) = null) ∨ (from_new(ptr(ptr(cache + 56) + 40)) ∧ ptr(ptr(cache + 56) + 56) = ptr(ptr(cache + 56) + 48) ∧ 1 ≤ distance(ptr(ptr(cache + 56) + 40), ptr(ptr(cache + 56) + 48)) ∧ distance(ptr(ptr(cache + 56) + 40), ptr(ptr(cache + 56) + 48)) ≤ 1017 ∧ writable(ptr(ptr(cache + 56) + 40), distance(ptr(ptr(cache + 56) + 40), ptr(ptr(cache + 56) + 48))) ∧ plain(ptr(ptr(cache + 56) + 40), distance(ptr(ptr(cache + 56) + 40), ptr(ptr(cache + 56) + 48))))"
+          },
+          {
+            "function_id": "lookup_with_background_trim.-unnamed-.operator:424545d888",
+            "lean_expr": "(ptr(ptr(ptr(this_) + 56) + 40) = null ∧ ptr(ptr(ptr(this_) + 56) + 48) = null ∧ ptr(ptr(ptr(this_) + 56) + 56) = null) ∨ (from_new(ptr(ptr(ptr(this_) + 56) + 40)) ∧ ptr(ptr(ptr(this_) + 56) + 56) = ptr(ptr(ptr(this_) + 56) + 48) ∧ 1 ≤ distance(ptr(ptr(ptr(this_) + 56) + 40), ptr(ptr(ptr(this_) + 56) + 48)) ∧ distance(ptr(ptr(ptr(this_) + 56) + 40), ptr(ptr(ptr(this_) + 56) + 48)) ≤ 1017 ∧ writable(ptr(ptr(ptr(this_) + 56) + 40), distance(ptr(ptr(ptr(this_) + 56) + 40), ptr(ptr(ptr(this_) + 56) + 48))) ∧ plain(ptr(ptr(ptr(this_) + 56) + 40), distance(ptr(ptr(ptr(this_) + 56) + 40), ptr(ptr(ptr(this_) + 56) + 48))))"
+          }
+        ]
+      }
     },
     {
       "assumption_id": "cache-buckets",
@@ -1237,7 +1393,37 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "BlobCache"
+        ],
+        "established_by": [
+          "BlobCache.put:0e44e81692"
+        ],
+        "kept_by": [
+          "BlobCache.find_slice:b72041e6a5",
+          "BlobCache.update_policy:764f236702",
+          "BlobCache.copy_policy_prefix:12d697a8be"
+        ],
+        "ended_by": [
+          "BlobCache.BlobCache:112cb97de1",
+          "BlobCache.evict_prefix:5e835b022f",
+          "lookup_with_background_trim:f54eb6c281",
+          "lookup_with_background_trim.-unnamed-.operator:424545d888",
+          "BlobCache.-BlobCache:9f4e70a406"
+        ],
+        "wordings": [
+          {
+            "function_id": "lookup_with_background_trim:f54eb6c281",
+            "lean_expr": "u64(cache + 48) = 13 ∧ from_new(ptr(cache + 40)) ∧ writable(ptr(cache + 40), 104) ∧ aligned(ptr(cache + 40), 8) ∧ ptr(ptr(cache + 40) + 0) = null ∧ ptr(ptr(cache + 40) + 8) = null ∧ ptr(ptr(cache + 40) + 16) = null ∧ ptr(ptr(cache + 40) + 24) = null ∧ ptr(ptr(cache + 40) + 32) = null ∧ ptr(ptr(cache + 40) + 40) = null ∧ ptr(ptr(cache + 40) + 48) = null ∧ ptr(ptr(cache + 40) + 56) = cache + 56 ∧ ptr(ptr(cache + 40) + 64) = null ∧ ptr(ptr(cache + 40) + 72) = null ∧ ptr(ptr(cache + 40) + 80) = null ∧ ptr(ptr(cache + 40) + 88) = null ∧ ptr(ptr(cache + 40) + 96) = null"
+          },
+          {
+            "function_id": "lookup_with_background_trim.-unnamed-.operator:424545d888",
+            "lean_expr": "u64(ptr(this_) + 48) = 13 ∧ from_new(ptr(ptr(this_) + 40)) ∧ writable(ptr(ptr(this_) + 40), 104) ∧ aligned(ptr(ptr(this_) + 40), 8) ∧ ptr(ptr(ptr(this_) + 40) + 0) = null ∧ ptr(ptr(ptr(this_) + 40) + 8) = null ∧ ptr(ptr(ptr(this_) + 40) + 16) = null ∧ ptr(ptr(ptr(this_) + 40) + 24) = null ∧ ptr(ptr(ptr(this_) + 40) + 32) = null ∧ ptr(ptr(ptr(this_) + 40) + 40) = null ∧ ptr(ptr(ptr(this_) + 40) + 48) = null ∧ ptr(ptr(ptr(this_) + 40) + 56) = ptr(this_) + 56 ∧ ptr(ptr(ptr(this_) + 40) + 64) = null ∧ ptr(ptr(ptr(this_) + 40) + 72) = null ∧ ptr(ptr(ptr(this_) + 40) + 80) = null ∧ ptr(ptr(ptr(this_) + 40) + 88) = null ∧ ptr(ptr(ptr(this_) + 40) + 96) = null"
+          }
+        ]
+      }
     },
     {
       "assumption_id": "cache-blocks",
@@ -1282,7 +1468,37 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "BlobCache"
+        ],
+        "established_by": [
+          "BlobCache.put:0e44e81692"
+        ],
+        "kept_by": [
+          "BlobCache.find_slice:b72041e6a5",
+          "BlobCache.update_policy:764f236702",
+          "BlobCache.copy_policy_prefix:12d697a8be"
+        ],
+        "ended_by": [
+          "BlobCache.BlobCache:112cb97de1",
+          "BlobCache.evict_prefix:5e835b022f",
+          "lookup_with_background_trim:f54eb6c281",
+          "lookup_with_background_trim.-unnamed-.operator:424545d888",
+          "BlobCache.-BlobCache:9f4e70a406"
+        ],
+        "wordings": [
+          {
+            "function_id": "lookup_with_background_trim:f54eb6c281",
+            "lean_expr": "u64(ptr(cache + 56) + 64) = 0xc5ecc4807c3b78c2 ∧ separate(cache, 112, ptr(cache + 40), 104) ∧ separate(ptr(cache + 56), 72, ptr(cache + 40), 104) ∧ (ptr(ptr(cache + 56) + 40) = null ∨ (separate(cache, 112, ptr(ptr(cache + 56) + 40), distance(ptr(ptr(cache + 56) + 40), ptr(ptr(cache + 56) + 48))) ∧ separate(ptr(cache + 56), 72, ptr(ptr(cache + 56) + 40), distance(ptr(ptr(cache + 56) + 40), ptr(ptr(cache + 56) + 48))) ∧ separate(ptr(ptr(cache + 56) + 40), distance(ptr(ptr(cache + 56) + 40), ptr(ptr(cache + 56) + 48)), ptr(cache + 40), 104)))"
+          },
+          {
+            "function_id": "lookup_with_background_trim.-unnamed-.operator:424545d888",
+            "lean_expr": "u64(ptr(ptr(this_) + 56) + 64) = 0xc5ecc4807c3b78c2 ∧ separate(ptr(this_), 112, ptr(ptr(this_) + 40), 104) ∧ separate(ptr(ptr(this_) + 56), 72, ptr(ptr(this_) + 40), 104) ∧ (ptr(ptr(ptr(this_) + 56) + 40) = null ∨ (separate(ptr(this_), 112, ptr(ptr(ptr(this_) + 56) + 40), distance(ptr(ptr(ptr(this_) + 56) + 40), ptr(ptr(ptr(this_) + 56) + 48))) ∧ separate(ptr(ptr(this_) + 56), 72, ptr(ptr(ptr(this_) + 56) + 40), distance(ptr(ptr(ptr(this_) + 56) + 40), ptr(ptr(ptr(this_) + 56) + 48))) ∧ separate(ptr(ptr(ptr(this_) + 56) + 40), distance(ptr(ptr(ptr(this_) + 56) + 40), ptr(ptr(ptr(this_) + 56) + 48)), ptr(ptr(this_) + 40), 104)))"
+          }
+        ]
+      }
     },
     {
       "assumption_id": "cache-policy",
@@ -1321,7 +1537,26 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "BlobCache"
+        ],
+        "established_by": [
+          "BlobCache.BlobCache:112cb97de1"
+        ],
+        "kept_by": [
+          "BlobCache.put:0e44e81692",
+          "BlobCache.find_slice:b72041e6a5",
+          "BlobCache.evict_prefix:5e835b022f",
+          "BlobCache.update_policy:764f236702",
+          "BlobCache.copy_policy_prefix:12d697a8be"
+        ],
+        "ended_by": [
+          "BlobCache.-BlobCache:9f4e70a406"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "cache-at-exit",
@@ -1366,7 +1601,26 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "BlobCache"
+        ],
+        "established_by": [
+          "BlobCache.BlobCache:112cb97de1",
+          "BlobCache.evict_prefix:5e835b022f"
+        ],
+        "kept_by": [
+          "BlobCache.update_policy:764f236702",
+          "BlobCache.copy_policy_prefix:12d697a8be"
+        ],
+        "ended_by": [
+          "BlobCache.put:0e44e81692",
+          "BlobCache.find_slice:b72041e6a5",
+          "BlobCache.-BlobCache:9f4e70a406"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "cache-ending",
@@ -1718,6 +1972,15 @@
     {
       "subject": "the build that was analysed",
       "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux, configured by the root CMakeLists.txt with the bundled zlib, bzip2, lz4 and cJSON. The target has no file that deploys smoke_server, so nothing says how it is built where it runs. A result holds for the analysed build. It does not carry over by itself to another compiler, optimisation level or library version."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "build",
+      "analysed": "Clang without optimisation, from CMakeLists.txt, on x86-64 Linux.",
+      "deployed": "Not known: nothing in the repository says how the daemon is built where it runs.",
+      "assumptions": [],
+      "source_paths": []
     }
   ]
 }
