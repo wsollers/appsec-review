@@ -34,7 +34,9 @@ A statement from an earlier round is kept unchanged when nothing it depends on h
 2. For each claim, keep the earlier statement if the upkeep plan allows it. If the model, the
    support library and the Lean version are unchanged, it is not compiled again.
 3. Otherwise trace the claim to current code. End it as undecided if the code is gone, is not in the
-   model or cannot be traced, or if no kind of statement fits.
+   model or cannot be traced, or if no kind of statement fits. A statement is about one compiled
+   function. When a finding's line was compiled in several versions, such as a header function that
+   several source files include, the claim is undecided and the reason lists the versions.
 4. Ask the model for a kind of statement, a function and the expressions. Render the Lean from that
    answer and compile it together with the modules it needs.
 5. After a refusal the model can fix, or a Lean error, ask again with the error, up to
