@@ -54,9 +54,10 @@ component contract.
   threads and signal handlers also shows every function that starts a thread or installs a handler, and
   what those threads and handlers run. Calls into libraries are recognized by name. A question about a
   fact shows the functions that the contracts list for it, the other members of those classes, and
-  their callers. If the build has several compiled versions of the checked function, the request lists
+  their callers with what those call. If the build has several compiled versions of the checked function, the request lists
   each one with its callers and says whether the statement covers it;
-- a list of what was left out because it did not fit.
+- a list of what was left out because it did not fit. Calls further down are shown a whole step at a
+  time, and the list says how many functions below the last shown step are missing.
 
 The request never contains the finding's ID or where it came from, an earlier decision, another tool's
 output, or the reasoning of the model that wrote the statement. The job does not read
@@ -93,7 +94,11 @@ setting, role, skill or answer format changes. If one checker answered twice, th
 
 The job finishes with gaps. Each gap names the statement, assumption or entry function, and only the
 findings that need that answer stay undecided. `assumption_kind:<name>` is the question about the kind
-of that assumption. Failed model calls and timeouts can be retried by running the job again.
+of that assumption.
+
+Resuming the run reuses the finished job and doesn't ask failed questions again. The exception is a job
+that got no answer at all because every call failed or timed out, for example without access to the
+model. Its gaps are retryable, so a resume runs it again once the model can be reached.
 
 ## Checking outside a run
 
@@ -149,7 +154,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `check` | `check.statement_questions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_statement_check/job.py#L239) |
+| `check` | `check.statement_questions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_statement_check/job.py#L245) |
 
 ### Accepted input declarations
 

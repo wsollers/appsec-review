@@ -33,6 +33,24 @@ def test_a_statement_that_cannot_be_asked_about_is_reported_as_a_gap(tmp_path: P
         "proposition:FINDING-3"]
 
 
+@pytest.mark.parametrize(("problem", "again"), [
+    (ProviderError("not logged in"), True), (TimeoutError("no reply"), True), (says("perhaps"), False),
+], ids=["provider-error", "timeout", "unreadable-answer"])
+def test_only_a_job_that_never_reached_the_model_is_run_again(
+        tmp_path: Path, problem: ModelResult | Exception, again: bool) -> None:
+    done = run(tmp_path, inputs(), scene.Model(lambda _: problem))
+    assert done.checks == () and len(done.unit["gaps"]) == 4
+    assert {row["retryable"] for row in done.unit["gaps"]} == {again}
+
+
+def test_an_answer_kept_from_an_earlier_round_is_enough_to_reuse_the_job(tmp_path: Path) -> None:
+    first = run(tmp_path, inputs([freeze(scene.target(), FINDINGS[0])]))
+    second = run(tmp_path, inputs(), scene.Model(lambda _: ProviderError("down")), name="run-2",
+                 previous=(test_job.earlier_round(first.checks),))
+    (gap,) = second.unit["gaps"]
+    assert (gap["scope_id"], gap["retryable"]) == ("proposition:FINDING-2", False)
+
+
 def test_an_answer_without_its_response_is_refused(tmp_path: Path) -> None:
     done = run(tmp_path, inputs())
     next(done.context.output_dir(A.LEAN_STATEMENT_CHECK_RESPONSE).glob("*.json")).unlink()

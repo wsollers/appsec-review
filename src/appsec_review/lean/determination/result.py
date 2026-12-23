@@ -8,7 +8,7 @@ from typing import Any, ClassVar
 from appsec_review.storage.atomic import canonical_json_sha256
 
 from ..contracts import ALLOWED_STANDARD_AXIOMS
-from ._fields import Document, Fields, plain, unique_by
+from ._fields import Document, Fields, optional_field, plain, unique_by
 from .component import BuildDifference
 from .identity import (
     Cost,
@@ -24,6 +24,8 @@ from .identity import (
     read_tool,
 )
 from .vocabulary import (
+    SHOWN_BY_SOURCE,
+    AssumptionKind,
     AssumptionSupport,
     CheckAnswer,
     CheckSubject,
@@ -377,6 +379,38 @@ class CheckUse:
 
 
 @dataclass(frozen=True, slots=True)
+class RuledOutInput:
+    """A condition of the contract that leaves out the reported input, and the two answers that allowed it.
+
+    ``assumption_check`` says that the condition is true. ``input_check`` says that the source shows
+    the reported input never arrives. The code may well fail on that input: the finding is not real
+    only because no caller passes it.
+    """
+
+    assumption_id: str
+    kind: AssumptionKind
+    assumption_check: DocumentRef
+    input_check: DocumentRef
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> RuledOutInput:
+        read = Fields(raw, where)
+        result = cls(read.identifier("assumption_id"), read.enum("kind", AssumptionKind),
+                     read_ref(read, "assumption_check"), read_ref(read, "input_check"))
+        read.done()
+        if result.kind not in SHOWN_BY_SOURCE:
+            raise ValueError(f"{where} rests on a {result.kind.value}, which source cannot show")
+        return result
+
+    @property
+    def answers(self) -> tuple[CheckUse, CheckUse]:
+        """How ``checks`` lists the two answers."""
+        yes = CheckAnswer.YES
+        return (CheckUse(CheckSubject.ASSUMPTION, self.assumption_id, yes, self.assumption_check),
+                CheckUse(CheckSubject.REPORTED_INPUT, self.assumption_id, yes, self.input_check))
+
+
+@dataclass(frozen=True, slots=True)
 class CorrespondenceUse:
     function_id: str
     level: CorrespondenceLevel
@@ -482,6 +516,17 @@ def _check_uses(row: SharedPart | DeterminationResult, where: str) -> None:
     unique_by(row.checks, lambda item: f"{item.subject.value}:{item.subject_id}", f"{where}.checks")
 
 
+def _check_ruled_out(row: DeterminationResult, inputs: tuple[RuledOutInput, ...]) -> None:
+    unique_by(inputs, lambda item: item.assumption_id, "result.ruled_out_inputs")
+    allowed = {answer for item in inputs for answer in item.answers}
+    asked = {check for check in row.checks if check.subject is CheckSubject.REPORTED_INPUT}
+    if not allowed <= set(row.checks) or row.outcome is Outcome.REFUTED and not asked <= allowed:
+        raise ValueError("a refutation names every condition that leaves out the reported input, with the yes to that "
+                         "condition and the yes that the input never arrives")
+    if unknown := {item.assumption_id for item in inputs} - {item.assumption_id for item in row.assumptions}:
+        raise ValueError(f"result.ruled_out_inputs names {min(unknown)}, which is not among its assumptions")
+
+
 def decision_basis(outcome: Outcome, previous: EarlierDecision | None, *, reused: bool,
                    ran_again: bool) -> DecisionBasis:
     """The only basis a decision may report, given the previous one and what was done this time."""
@@ -509,6 +554,8 @@ class DeterminationResult(Document):
     ``may_abort`` the program may stop, a possible denial of service: that is never shown as safe.
     ``other_versions`` has the evidence for further compiled versions of the function. ``shared`` has
     one entry for each other contract whose functions keep a fact that this decision relies on.
+    ``ruled_out_inputs`` has every condition a refutation needs because it leaves out the reported
+    input. Every refutation says so, and none needed is an empty list. Other outcomes have ``None``.
     """
 
     SCHEMA: ClassVar[str] = DETERMINATION_RESULT_SCHEMA
@@ -543,6 +590,7 @@ class DeterminationResult(Document):
     remaining_effects: tuple[RemainingEffect, ...] = ()
     other_versions: tuple[VersionEvidence, ...] = ()
     shared: tuple[SharedPart, ...] = ()
+    ruled_out_inputs: tuple[RuledOutInput, ...] | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> DeterminationResult:
@@ -571,6 +619,8 @@ class DeterminationResult(Document):
             read.enums("remaining_effects", RemainingEffect),
             read.items("other_versions", VersionEvidence.from_mapping, limit=64),
             read.optional("shared", lambda name: read.items(name, SharedPart.from_mapping, limit=64)) or (),
+            read.optional("ruled_out_inputs", lambda name: read.items(
+                name, RuledOutInput.from_mapping, limit=64)),
         )
         read.done()
         _check_uses(result, "result")
@@ -600,6 +650,9 @@ class DeterminationResult(Document):
                              "and no counterexample")
         if result.remaining_effects and result.outcome is not Outcome.REFUTED:
             raise ValueError("only a refutation leaves remaining effects")
+        if (result.ruled_out_inputs is None) == (result.outcome is Outcome.REFUTED):
+            raise ValueError("a refutation, and nothing else, says which conditions leave out the reported input")
+        _check_ruled_out(result, result.ruled_out_inputs or ())
         if (result.build is None) != (result.proposition is None):
             raise ValueError("result requires the analysed build exactly when it has a proposition")
         if result.outcome is Outcome.CONFIRMED and (result.counterexample is None or result.proof is not None):

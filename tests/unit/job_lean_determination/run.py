@@ -202,7 +202,7 @@ class Workbench:
     searched: Callable[[Claim, FrozenProposition], SearchResult] = lambda row, statement: passes(statement)
     varied: Callable[[Claim, FrozenProposition], SensitivityResult] = lambda row, statement: varies(statement)
     tried: Callable[[FactStatement], FactInputs] = lambda statement: allows(statement)
-    refuses: Callable[[str], str | Exception | None] = lambda source: None
+    refuses: Callable[[str], str | tuple[Refusal, str] | Exception | None] = lambda source: None
     used: list[tuple[str, str]] = field(default_factory=list)
     entries: dict[str, tuple[str, ...]] = field(default_factory=dict)
     closed: bool = False
@@ -259,7 +259,7 @@ class Workbench:
         said, log = self.refuses(proof), self._log("check.json")
         if isinstance(said, Exception):
             raise said
-        refusal = None if said is None else Refusal.DOES_NOT_COMPILE
+        refusal, said = said if isinstance(said, tuple) else (Refusal.DOES_NOT_COMPILE if said else None, said)
         evidence = ProofEvidence(question.ref.sha256, theorem, sha256(proof.encode()).hexdigest(), True, True, (),
                                  self.checker, sha("log")) if said is None else None
         return ProofCheck(evidence, refusal, said or "", log, sha("log"))
@@ -370,7 +370,7 @@ def _module(place: Target, name: str) -> str:
     """The text whose digest the example manifest gives for a module."""
     key = name.removeprefix("Model.t.")
     if isinstance(place, CompiledTwice):
-        return key if key == "parse_b" else _module(place.once, name)
+        return name if key == "parse_b" else _module(place.once, name)
     return f"model {place.graph.digest(V.DependencyKind.FUNCTION_CLOSURE, place.graph.rows[key].key)}" + (
         " rewritten" * (key in place.rewritten))
 

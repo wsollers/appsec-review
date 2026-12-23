@@ -79,7 +79,7 @@ def test_no_model_is_asked_when_no_answer_could_be_used(
 @pytest.mark.parametrize("settings, line, reason, text", [
     ({"own": (("odd", "", "Odd"),)}, 3, "tool_failure", "the model manifest entry of read_u16 cannot be used"),
     ({"functions": (FUNCTIONS[0], *(replace(FUNCTIONS[1], unit=unit) for unit in ("b.cpp", "a.cpp"))),
-      "scope": ("read_u16",)}, 14, "function_not_in_scope", "several of the claimed code: parse in a.cpp, parse in b.cpp"),
+      "scope": ("read_u16",)}, 14, "function_not_in_scope", "no contract function reaches them all: parse in a.cpp, parse in b.cpp"),
 ], ids=["before-its-callers", "several-versions"])
 def test_a_reason_names_the_claimed_code(repository: Bench, settings: dict[str, Any], line: int, reason: str,
                                          text: str) -> None:

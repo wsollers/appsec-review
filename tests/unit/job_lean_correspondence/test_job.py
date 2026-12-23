@@ -147,6 +147,26 @@ def test_a_component_that_cannot_be_read_does_not_stop_the_others(tmp_path: Path
     assert gap["scope_id"] == "another" and "no model was generated for this contract" in gap["reason"]
 
 
+@pytest.mark.parametrize("blocked, retryable", [({"packet", "another"}, True), ({"another"}, False)],
+                         ids=["no-result", "one-component"])
+def test_only_a_job_without_any_result_is_worth_repeating(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blocked: set[str], retryable: bool) -> None:
+    target, fake = Target(), Fake()
+    install(monkeypatch, fake)
+
+    def start(state: Any, *_: Any) -> Fake:
+        if state.contract.contract_id in blocked:
+            raise RuntimeError("the image is missing")
+        return fake
+
+    monkeypatch.setattr(correspondence_job, "start_comparisons", start)
+    outputs = {**published(target, "a", "another"), **published(target, "p")}
+
+    result = execute(context(tmp_path / "run", outputs, target.graph.inventory))
+
+    assert {gap["scope_id"]: gap["retryable"] for gap in result["gaps"]} == dict.fromkeys(blocked, retryable)
+
+
 def test_the_largest_component_goes_last_and_gets_the_time_the_others_left(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     small, large = Target(), Target(scope=("serve",))

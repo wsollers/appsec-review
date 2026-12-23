@@ -10,6 +10,7 @@ from appsec_review.inference import Infer
 from appsec_review.lean import asking, validate_lean_document
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.claims import Claim
+from appsec_review.lean.determination.component import Precondition
 from appsec_review.lean.determination.expressions import EVERY, FACTS, Sort
 from appsec_review.lean.determination.model import assumption_index
 from appsec_review.lean.determination.proposition import Property, used_assumptions
@@ -42,18 +43,38 @@ class Answer:
 Reply = asking.Reply[Answer]
 
 
-def _function(function_id: str, component: Component) -> dict[str, Any]:
+_Conditions = tuple[tuple[str, str | None, bool], ...]
+
+
+def _conditions(rows: Iterable[Precondition]) -> _Conditions:
+    return tuple((row.statement, row.lean_expr, row.confirms_only) for row in rows)
+
+
+def _written(rows: _Conditions) -> list[dict[str, Any]]:
+    return [{"statement": statement, "expression": text, **({"not_assumed": True} if confirms_only else {})}
+            for statement, text, confirms_only in rows]
+
+
+def _function(function_id: str, others: Iterable[str], component: Component) -> dict[str, Any]:
+    """``others`` are the other compiled versions that a statement about this function covers."""
     scoped, modeled = component.contract.function(function_id), component.manifest.function(function_id)
     assert scoped is not None and modeled is not None
     question = read_question(Property(PropertyTemplate.NO_UNDEFINED_BEHAVIOR), modeled, component.contract,
                              component.manifest)
+    units: dict[_Conditions, list[str]] = {}
+    for item in others:
+        row = component.contract.function(item)
+        assert row is not None
+        units.setdefault(_conditions(row.preconditions), []).append(row.unit or "an unnamed unit")
     return {
         "function_id": function_id, "name": modeled.qualified_name, "role": scoped.role,
         "place": f"{modeled.source_path}:{modeled.start_line}-{modeled.end_line}",
         "parameters": [{"name": row.name, "source_type": row.source_type, "lean_type": row.lean_type}
                        for row in question.inputs],
         "result_lean_type": modeled.result_type,
-        "preconditions": [{"statement": row.statement, "expression": row.lean_expr} for row in scoped.preconditions],
+        "preconditions": _written(_conditions(scoped.preconditions)),
+        **({"unit": scoped.unit or "an unnamed unit", "other_compiled_versions": [
+            {"units": names, "preconditions": _written(needs)} for needs, names in units.items()]} if units else {}),
     }
 
 
@@ -68,27 +89,28 @@ def memory_facts() -> list[dict[str, Any]]:
     return [*rows, {"write": "every(i, n, C)", "gives": Sort.CONDITION.value, "means": EVERY}]
 
 
-def describe_question(claim: Claim, component: Component, functions: Iterable[str],
+def describe_question(claim: Claim, component: Component, functions: Mapping[str, tuple[str, ...]],
                       templates: Iterable[PropertyTemplate], shown: Shown) -> dict[str, Any]:
-    """Everything the author is told.
+    """Everything the author is told. ``functions`` gives each one's compiled versions, itself first.
 
     Record IDs, scanner severity, alert state, commits and earlier decisions are left out, because
     they can tell the author what others think of the finding.
     """
-    contract, manifest, chosen = component.contract, component.manifest, tuple(functions)
+    contract, manifest = component.contract, component.manifest
     finding = plain(FindingText.of(claim))
     hint = claim.hint or hint_for(claim.alert.rule_id if claim.alert else None, claim.cwe)
     named = assumption_index(contract, manifest)
-    used = sorted({item for function in chosen for item in used_assumptions(function, contract, manifest)})
-    symbols = {row.model_symbol.removesuffix(".run") for item in chosen for row in manifest.closure(item)
-               if row.model_symbol}
+    used = sorted({item for first, *others in functions.values()
+                   for item in used_assumptions(first, contract, manifest, tuple(others))})
+    symbols = {row.model_symbol.removesuffix(".run") for versions in functions.values() for item in versions
+               for row in manifest.closure(item) if row.model_symbol}
     return {
         "finding": finding,
         "claimed_failure_needed": claim.statement is None,
         "templates": [row.value for row in templates],
         "error_kinds": ({"fixed_by_the_rule": [row.value for row in hint.error_kinds]} if hint else
                         {"choose_from": [row.value for row in ModelErrorKind]}),
-        "functions": [_function(item, component) for item in chosen],
+        "functions": [_function(first, others, component) for first, *others in functions.values()],
         "assumptions": [{"assumption_id": item, "kind": named[item].kind.value, "statement": named[item].statement,
                          **({"formal_text": named[item].lean_expr} if named[item].lean_expr else {})}
                         for item in used if item in named],
