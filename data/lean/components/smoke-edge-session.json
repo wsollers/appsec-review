@@ -21,19 +21,27 @@
       "end_line": 19,
       "preconditions": [
         {
-          "precondition_id": "session-storage",
-          "statement": "session is null or the live malloc block from session_open, with scratch null or a live malloc block of 64 bytes.",
-          "lean_expr": "session = null ∨ (from_malloc(session) ∧ writable(session, 96) ∧ aligned(session, 8) ∧ (ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64))))",
+          "precondition_id": "session-new",
+          "statement": "session is null or the open block of 96 bytes that session_open returned for this request.",
+          "lean_expr": "session = null ∨ (from_malloc(session) ∧ writable(session, 96) ∧ aligned(session, 8))",
           "assumption_ids": [
-            "session-storage"
+            "session-new"
           ]
         },
         {
-          "precondition_id": "session-fresh",
+          "precondition_id": "session-scratch",
+          "statement": "The scratch pointer is null or the start of a live malloc block of 64 bytes apart from the session.",
+          "lean_expr": "session = null ∨ ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64))",
+          "assumption_ids": [
+            "session-scratch"
+          ]
+        },
+        {
+          "precondition_id": "session-fields",
           "statement": "A session that is not null still holds what session_open wrote.",
           "lean_expr": "session = null ∨ (u64(session) = 0x00746c7561666564 ∧ u32(session + 32) = 0 ∧ u8(session + 48) = 0 ∧ (ptr(session + 40) = null ∨ u8(ptr(session + 40)) = 0))",
           "assumption_ids": [
-            "session-fresh"
+            "session-fields"
           ]
         },
         {
@@ -83,19 +91,27 @@
       "end_line": 88,
       "preconditions": [
         {
-          "precondition_id": "session-storage",
-          "statement": "session is null or the live malloc block from session_open, with scratch null or a live malloc block of 64 bytes.",
-          "lean_expr": "session = null ∨ (from_malloc(session) ∧ writable(session, 96) ∧ aligned(session, 8) ∧ (ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64))))",
+          "precondition_id": "session-used-once",
+          "statement": "session is null or the open block of 96 bytes that session_open returned for this request.",
+          "lean_expr": "session = null ∨ (from_malloc(session) ∧ writable(session, 96) ∧ aligned(session, 8))",
           "assumption_ids": [
-            "session-storage"
+            "session-used-once"
           ]
         },
         {
-          "precondition_id": "session-at-close",
+          "precondition_id": "session-scratch",
+          "statement": "The scratch pointer is null or the start of a live malloc block of 64 bytes apart from the session.",
+          "lean_expr": "session = null ∨ ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64))",
+          "assumption_ids": [
+            "session-scratch"
+          ]
+        },
+        {
+          "precondition_id": "session-closing-fields",
           "statement": "A session that is not null has its first name and at most one hit.",
           "lean_expr": "session = null ∨ (u64(session) = 0x00746c7561666564 ∧ u32(session + 32) ≤ 1)",
           "assumption_ids": [
-            "session-at-close"
+            "session-closing-fields"
           ]
         }
       ]
@@ -129,19 +145,27 @@
       "end_line": 80,
       "preconditions": [
         {
-          "precondition_id": "session-storage",
-          "statement": "session is null or the live malloc block from session_open, with scratch null or a live malloc block of 64 bytes.",
-          "lean_expr": "session = null ∨ (from_malloc(session) ∧ writable(session, 96) ∧ aligned(session, 8) ∧ (ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64))))",
+          "precondition_id": "session-new",
+          "statement": "session is null or the open block of 96 bytes that session_open returned for this request.",
+          "lean_expr": "session = null ∨ (from_malloc(session) ∧ writable(session, 96) ∧ aligned(session, 8))",
           "assumption_ids": [
-            "session-storage"
+            "session-new"
           ]
         },
         {
-          "precondition_id": "session-fresh",
+          "precondition_id": "session-scratch",
+          "statement": "The scratch pointer is null or the start of a live malloc block of 64 bytes apart from the session.",
+          "lean_expr": "session = null ∨ ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64))",
+          "assumption_ids": [
+            "session-scratch"
+          ]
+        },
+        {
+          "precondition_id": "session-fields",
           "statement": "A session that is not null still holds what session_open wrote.",
           "lean_expr": "session = null ∨ (u64(session) = 0x00746c7561666564 ∧ u32(session + 32) = 0 ∧ u8(session + 48) = 0 ∧ (ptr(session + 40) = null ∨ u8(ptr(session + 40)) = 0))",
           "assumption_ids": [
-            "session-fresh"
+            "session-fields"
           ]
         },
         {
@@ -164,19 +188,27 @@
       "end_line": 65,
       "preconditions": [
         {
-          "precondition_id": "session-storage",
-          "statement": "session is null or the live malloc block from session_open, with scratch null or a live malloc block of 64 bytes.",
-          "lean_expr": "session = null ∨ (from_malloc(session) ∧ writable(session, 96) ∧ aligned(session, 8) ∧ (ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64))))",
+          "precondition_id": "session-new",
+          "statement": "session is null or the open block of 96 bytes that session_open returned for this request.",
+          "lean_expr": "session = null ∨ (from_malloc(session) ∧ writable(session, 96) ∧ aligned(session, 8))",
           "assumption_ids": [
-            "session-storage"
+            "session-new"
           ]
         },
         {
-          "precondition_id": "session-fresh",
+          "precondition_id": "session-scratch",
+          "statement": "The scratch pointer is null or the start of a live malloc block of 64 bytes apart from the session.",
+          "lean_expr": "session = null ∨ ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64))",
+          "assumption_ids": [
+            "session-scratch"
+          ]
+        },
+        {
+          "precondition_id": "session-fields",
           "statement": "A session that is not null still holds what session_open wrote.",
           "lean_expr": "session = null ∨ (u64(session) = 0x00746c7561666564 ∧ u32(session + 32) = 0 ∧ u8(session + 48) = 0 ∧ (ptr(session + 40) = null ∨ u8(ptr(session + 40)) = 0))",
           "assumption_ids": [
-            "session-fresh"
+            "session-fields"
           ]
         },
         {
@@ -199,19 +231,27 @@
       "end_line": 48,
       "preconditions": [
         {
-          "precondition_id": "session-storage",
-          "statement": "session is null or the live malloc block from session_open, with scratch null or a live malloc block of 64 bytes.",
-          "lean_expr": "session = null ∨ (from_malloc(session) ∧ writable(session, 96) ∧ aligned(session, 8) ∧ (ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64))))",
+          "precondition_id": "session-new",
+          "statement": "session is null or the open block of 96 bytes that session_open returned for this request.",
+          "lean_expr": "session = null ∨ (from_malloc(session) ∧ writable(session, 96) ∧ aligned(session, 8))",
           "assumption_ids": [
-            "session-storage"
+            "session-new"
           ]
         },
         {
-          "precondition_id": "session-fresh",
+          "precondition_id": "session-scratch",
+          "statement": "The scratch pointer is null or the start of a live malloc block of 64 bytes apart from the session.",
+          "lean_expr": "session = null ∨ ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64))",
+          "assumption_ids": [
+            "session-scratch"
+          ]
+        },
+        {
+          "precondition_id": "session-fields",
           "statement": "A session that is not null still holds what session_open wrote.",
           "lean_expr": "session = null ∨ (u64(session) = 0x00746c7561666564 ∧ u32(session + 32) = 0 ∧ u8(session + 48) = 0 ∧ (ptr(session + 40) = null ∨ u8(ptr(session + 40)) = 0))",
           "assumption_ids": [
-            "session-fresh"
+            "session-fields"
           ]
         },
         {
@@ -254,20 +294,88 @@
       ]
     },
     {
-      "assumption_id": "session-storage",
+      "assumption_id": "session-new",
       "kind": "caller_obligation",
-      "statement": "session is null, or it is the start of the live malloc block of 96 bytes that session_open returned. Its scratch pointer is then null or the start of another live malloc block of at least 64 bytes. serve_once opens the session, lets handle_request run one command with it, and closes it once. session_touch, session_set_tag and session_rekey leave scratch null or pointing to a live malloc block of 64 bytes. session is null only if there was no memory for it.",
+      "statement": "session is null or the live malloc block of 96 bytes that session_open returned for this request. It is still open, and no other command has used it. serve_once opens a new session for each request, handle_request runs exactly one command, and serve_once closes the session only after that. session is null only if there was no memory for it.",
       "guarantor": "caller",
-      "guarantor_detail": "serve_once and handle_request, which pass on what session_open returned and release nothing themselves",
+      "guarantor_detail": "serve_once, which opens a session for each request, and handle_request, which runs one command with it",
       "formal_role": "hypothesis",
-      "lean_expr": "session = null ∨ (from_malloc(session) ∧ writable(session, 96) ∧ aligned(session, 8) ∧ (ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64))))",
+      "lean_expr": "session = null ∨ (from_malloc(session) ∧ writable(session, 96) ∧ aligned(session, 8))",
       "origin": "model",
       "source_refs": [
         "src/request.cpp serve_once: session_open, handle_request, session_close",
-        "src/request.cpp handle_request: SESSION, TAG, AUDIT and REKEY branches",
+        "src/request.cpp handle_request: one chain of if and else if",
+        "src/cache.h struct Session"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z12session_openPKc",
+          "sha256": "a1342b1839b55a4a0004a5729dee524ef024c6ca286322ebcd83bd9660a9598c"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z13session_rekeyP7SessionPKcm",
+          "sha256": "017de15dbf5de07bdba485785c20f311b420fef173f7c7ae7c7a91043aef99e3"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z13session_touchP7SessionPKc",
+          "sha256": "0ec830ec448a2533b9d920f4fab52e5c8022e98c09658b06d757575eca88bc2e"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z15session_set_tagP7SessionPKc",
+          "sha256": "c5068d7fe1d574abf86a8ca02fa3b4b0c7165691f64824066c6bde68f1c36d69"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z18emit_session_auditPK7SessioniPcm",
+          "sha256": "f098dc9b4324a5845f89f8833d11a7699d85cf09f402755d192039b8e5befba9"
+        }
+      ]
+    },
+    {
+      "assumption_id": "session-used-once",
+      "kind": "caller_obligation",
+      "statement": "session is null or the live malloc block of 96 bytes that session_open returned for this request. It is still open, and at most one command has used it. serve_once closes the session once, after handle_request has returned, and does not use it afterwards.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which closes what it opened, and handle_request, which runs at most one command",
+      "formal_role": "hypothesis",
+      "lean_expr": "session = null ∨ (from_malloc(session) ∧ writable(session, 96) ∧ aligned(session, 8))",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp serve_once: session_open, handle_request, session_close",
+        "src/request.cpp handle_request: one chain of if and else if",
+        "src/cache.h struct Session"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z12session_openPKc",
+          "sha256": "a1342b1839b55a4a0004a5729dee524ef024c6ca286322ebcd83bd9660a9598c"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z13session_closeP7Session",
+          "sha256": "85e7a5bd36a5171f11ca70c2a25532f360e26796fc31057a855a12646aee0740"
+        }
+      ]
+    },
+    {
+      "assumption_id": "session-scratch",
+      "kind": "data_invariant",
+      "statement": "Between calls, the scratch pointer of an open session is null or the start of a live malloc block of at least 64 bytes that is separate from the session. session_open makes this true. session_touch, session_set_tag, session_rekey and emit_session_audit have to keep it. session_touch, for the text reset, and session_rekey release the old block and store a new one, and in between it is not true. session_close ends it by releasing both blocks. In this build, only session_open, session_touch and session_rekey write Session.scratch.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The functions of src/session.cpp; no other code writes a field of Session",
+      "formal_role": "hypothesis",
+      "lean_expr": "session = null ∨ ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64))",
+      "origin": "model",
+      "source_refs": [
         "src/session.cpp session_open",
         "src/session.cpp session_touch",
         "src/session.cpp session_rekey",
+        "src/session.cpp session_close",
         "src/cache.h struct Session"
       ],
       "describes": [
@@ -297,45 +405,24 @@
           "sha256": "c6913b89640aa14d66f5b2f7dda9c4783d5e476df2af6aff06ab3f5c518f693f"
         },
         {
-          "kind": "transitive_callers",
-          "subject": "_Z13session_closeP7Session",
-          "sha256": "85e7a5bd36a5171f11ca70c2a25532f360e26796fc31057a855a12646aee0740"
-        },
-        {
-          "kind": "transitive_callers",
-          "subject": "_Z13session_rekeyP7SessionPKcm",
-          "sha256": "017de15dbf5de07bdba485785c20f311b420fef173f7c7ae7c7a91043aef99e3"
-        },
-        {
-          "kind": "transitive_callers",
-          "subject": "_Z13session_touchP7SessionPKc",
-          "sha256": "0ec830ec448a2533b9d920f4fab52e5c8022e98c09658b06d757575eca88bc2e"
-        },
-        {
-          "kind": "transitive_callers",
-          "subject": "_Z15session_set_tagP7SessionPKc",
-          "sha256": "c5068d7fe1d574abf86a8ca02fa3b4b0c7165691f64824066c6bde68f1c36d69"
-        },
-        {
-          "kind": "transitive_callers",
-          "subject": "_Z18emit_session_auditPK7SessioniPcm",
-          "sha256": "f098dc9b4324a5845f89f8833d11a7699d85cf09f402755d192039b8e5befba9"
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
       ]
     },
     {
-      "assumption_id": "session-fresh",
-      "kind": "caller_obligation",
-      "statement": "If session is not null, it still holds what session_open wrote: the name \"default\", no hits, an empty audit tag and, if there is a scratch block, an empty text in it. Each request gets its own session, and handle_request runs exactly one command, so no other command has changed it. The rest of the name, of the tag and of the scratch block has never been written.",
-      "guarantor": "caller",
-      "guarantor_detail": "serve_once, which opens a new session for each request, and handle_request, which runs one command",
+      "assumption_id": "session-fields",
+      "kind": "data_invariant",
+      "statement": "A session that no command has used yet has the name \"default\", no hits, an empty audit tag and, if there is a scratch block, an empty text in it. session_open makes this true. No function has to keep it: session_touch changes the hits and the scratch text, session_set_tag the tag and session_rekey the scratch text. The rest of the name, of the tag and of the scratch block has never been written. In this build, only session_open writes Session.name.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The functions of src/session.cpp; no other code writes a field of Session",
       "formal_role": "hypothesis",
       "lean_expr": "session = null ∨ (u64(session) = 0x00746c7561666564 ∧ u32(session + 32) = 0 ∧ u8(session + 48) = 0 ∧ (ptr(session + 40) = null ∨ u8(ptr(session + 40)) = 0))",
       "origin": "model",
       "source_refs": [
-        "src/request.cpp serve_once: session_open, handle_request, session_close",
-        "src/request.cpp handle_request: one chain of if and else if",
-        "src/session.cpp session_open"
+        "src/session.cpp session_open",
+        "src/request.cpp serve_once: session_open(\"default\")"
       ],
       "describes": [
         {
@@ -344,40 +431,27 @@
           "sha256": "a1342b1839b55a4a0004a5729dee524ef024c6ca286322ebcd83bd9660a9598c"
         },
         {
-          "kind": "transitive_callers",
-          "subject": "_Z13session_rekeyP7SessionPKcm",
-          "sha256": "017de15dbf5de07bdba485785c20f311b420fef173f7c7ae7c7a91043aef99e3"
-        },
-        {
-          "kind": "transitive_callers",
-          "subject": "_Z13session_touchP7SessionPKc",
-          "sha256": "0ec830ec448a2533b9d920f4fab52e5c8022e98c09658b06d757575eca88bc2e"
-        },
-        {
-          "kind": "transitive_callers",
-          "subject": "_Z15session_set_tagP7SessionPKc",
-          "sha256": "c5068d7fe1d574abf86a8ca02fa3b4b0c7165691f64824066c6bde68f1c36d69"
-        },
-        {
-          "kind": "transitive_callers",
-          "subject": "_Z18emit_session_auditPK7SessioniPcm",
-          "sha256": "f098dc9b4324a5845f89f8833d11a7699d85cf09f402755d192039b8e5befba9"
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
       ]
     },
     {
-      "assumption_id": "session-at-close",
-      "kind": "caller_obligation",
-      "statement": "If session is not null, its name is still \"default\" and it has at most one hit. session_open sets both, no function changes the name, and only session_touch counts a hit, once per call.",
-      "guarantor": "caller",
-      "guarantor_detail": "serve_once and handle_request, which run at most one session command before the session is closed",
+      "assumption_id": "session-closing-fields",
+      "kind": "data_invariant",
+      "statement": "After at most one command, an open session still has the name \"default\", and it has at most one hit. session_open makes this true. session_touch adds one hit for each call. session_set_tag, session_rekey and emit_session_audit have to leave the name and the hits alone, and session_touch the name. session_close ends it.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The functions of src/session.cpp; no other code writes a field of Session",
       "formal_role": "hypothesis",
       "lean_expr": "session = null ∨ (u64(session) = 0x00746c7561666564 ∧ u32(session + 32) ≤ 1)",
       "origin": "model",
       "source_refs": [
-        "src/request.cpp serve_once: session_open, handle_request, session_close",
-        "src/request.cpp handle_request: one chain of if and else if",
-        "src/session.cpp session_touch"
+        "src/session.cpp session_open",
+        "src/session.cpp session_touch",
+        "src/session.cpp session_set_tag",
+        "src/session.cpp session_rekey",
+        "src/worker.cpp emit_session_audit"
       ],
       "describes": [
         {
@@ -406,9 +480,9 @@
           "sha256": "c6913b89640aa14d66f5b2f7dda9c4783d5e476df2af6aff06ab3f5c518f693f"
         },
         {
-          "kind": "transitive_callers",
-          "subject": "_Z13session_closeP7Session",
-          "sha256": "85e7a5bd36a5171f11ca70c2a25532f360e26796fc31057a855a12646aee0740"
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
       ]
     },
@@ -668,8 +742,12 @@
       "reason": "The assumptions about C library functions describe calls that return. A command that never ends keeps sample_pid_rss waiting, and nothing here says how long a call takes."
     },
     {
-      "subject": "other builds of the edge daemon",
-      "reason": "The models come from one x86-64 Linux build of CMakeLists.txt with Clang, without a build type and therefore without optimisation. No file in the repository builds an image of the daemon, so the build that runs elsewhere is not known. Object sizes, field positions and the behaviour of the C library above are those of this build."
+      "subject": "other requests and other processes",
+      "reason": "One process of smoke_server serves one request line and then ends. Its state does not carry over to another request except through files. Nothing here covers how many processes run at once or what they share."
+    },
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux, configured by the root CMakeLists.txt with the bundled zlib, bzip2, lz4 and cJSON. The target has no file that deploys smoke_server, so nothing says how it is built where it runs. A result holds for the analysed build. It does not carry over by itself to another compiler, optimisation level or library version."
     }
   ],
   "differences": [
