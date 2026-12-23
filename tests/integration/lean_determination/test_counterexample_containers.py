@@ -203,7 +203,7 @@ def test_inputs_are_searched_for_a_valid_string(tmp_path: Path) -> None:
     comparer = compile_and_model(tmp_path, {"src/row.cpp": FRAME}, ("src/row.cpp", ("-std=c++17",)))
     key, half = ("src/row.cpp", "item"), 1 << 31
     statement = Scene.of(
-        f"pick.toNat < {half} → string(s) ∧ apart(string(s), f, 96) ∧ every(i, 2, has_text(s))",
+        f"pick.toNat < {half} → string(s) ∧ apart(string(s), f, 96) ∧ has_text(s)",
         f"{half} ≤ pick.toNat → string(f)", parameters=(*PARAMETERS, ("pick", "unsigned int", "BitVec 32")),
         result="BitVec 32", model=comparer.library.module(key).name).statement(NO_UB)
     start = Entry("item", key, statement)
