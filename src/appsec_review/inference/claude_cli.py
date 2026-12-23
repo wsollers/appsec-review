@@ -274,6 +274,9 @@ def _run(executable: str, prompt: str, schema: str, *, model: str, reasoning: st
         raise ProviderError("Claude CLI exited with a nonzero status", code="cli_exit")
     try:
         proposal = parse_model_payload(completed.stdout, schema)
+        if _stop_reason(_envelope(completed.stdout)) == "max_tokens":
+            # The object that parsed may be one the model was still going to correct or replace.
+            raise ModelOutputError("Claude CLI answer was cut off at the output limit")
     except ModelOutputError as exc:
         raise contract_failure(exc, completed.stdout, retained_bytes=retained_bytes) from exc
     usage = {}

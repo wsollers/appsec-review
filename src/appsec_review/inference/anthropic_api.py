@@ -12,7 +12,7 @@ from urllib.parse import quote
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from .claude_cli import ModelOutputError, parse_model_payload
+from .claude_cli import ModelOutputError, _usage, parse_model_payload
 from .cyber_filter import build_policy_detail, is_cyber_policy_rejection
 from .request import ModelRequest, ModelResult, ReviewModelRequest, review_user_text
 from .untrusted_boundary import sanitize_transport_request
@@ -86,6 +86,9 @@ def _post(body: Mapping[str, Any], schema: str, *, key: str, endpoint: str,
     stop_reason_str = stop_reason[:256] if isinstance(stop_reason, str) and stop_reason else None
     try:
         proposal = parse_model_payload(text, schema)
+        if stop_reason_str == "max_tokens":
+            # The object that parsed may be one the model was still going to correct or replace.
+            raise ModelOutputError("the answer was cut off at the output limit")
     except ModelOutputError as exc:
         failure_class = ("truncated_output" if stop_reason_str == "max_tokens"
                          else "refusal" if stop_reason_str == "refusal"
@@ -96,6 +99,7 @@ def _post(body: Mapping[str, Any], schema: str, *, key: str, endpoint: str,
             rejected_output=text.encode("utf-8")[:131072].decode("utf-8", "ignore"),
             failure_class=failure_class,
             stop_reason=stop_reason_str,
+            usage=_usage(envelope),
         )
         for note in getattr(exc, "__notes__", ()) or ():
             if isinstance(note, str):
