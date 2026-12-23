@@ -2484,7 +2484,7 @@
     {
       "assumption_id": "sessions-names",
       "kind": "data_invariant",
-      "statement": "The player, display tag, subject, role and region of the session at the root of the tree are live texts of fewer than 65535 bytes. The same holds for every other session, which no expression can say. Each text comes from a constant, from one datagram of at most 65535 bytes or from format_endpoint. The constructor of SessionState makes this true for a new session. ensure_session writes the player and the display tag and on_ticket_join the player, subject, role and region, and both have to keep it. The destructor ends it.",
+      "statement": "The player, display tag, subject, role and region of the session at the root of the tree are live texts of fewer than 65535 bytes. The same holds for every other session, which no expression can say. Each text comes from a constant or from one datagram of at most 65535 bytes. The constructor of SessionState makes this true for a new session. ensure_session writes the player and the display tag and on_ticket_join the player, subject, role and region, and both have to keep it. The destructor ends it.",
       "guarantor": "component_owner",
       "guarantor_detail": "The member functions of StudioUdpServer in gameserver/src/udp_server.cpp; no other code reaches a field of the object",
       "formal_role": "hypothesis",
@@ -2520,7 +2520,7 @@
     {
       "assumption_id": "sessions-texts",
       "kind": "data_invariant",
-      "statement": "The playlist, build, peer address and camera preset of the session at the root of the tree are live texts of fewer than 65535 bytes. The same holds for every other session, which no expression can say. Each text comes from a constant, from one datagram of at most 65535 bytes or from format_endpoint. The constructor of SessionState makes this true for a new session. on_ticket_join writes the playlist, ensure_session the build and the peer address and on_camera_sync the preset, and all three have to keep it. The destructor ends it.",
+      "statement": "The playlist, build, peer address and camera preset of the session at the root of the tree are live texts of fewer than 65535 bytes. The same holds for every other session, which no expression can say. Each text comes from a constant, from one datagram of at most 65535 bytes or, for the peer address, from format_endpoint. The constructor of SessionState makes this true for a new session. on_ticket_join writes the playlist, ensure_session the build and the peer address and on_camera_sync the preset, and all three have to keep it. The destructor ends it.",
       "guarantor": "component_owner",
       "guarantor_detail": "The member functions of StudioUdpServer in gameserver/src/udp_server.cpp; no other code reaches a field of the object",
       "formal_role": "hypothesis",
