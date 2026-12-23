@@ -107,31 +107,35 @@ def layout(binary: str) -> tuple[dict[int, set[str]], list[int]]:
 
 
 def copies(binary: str, places: list[list]) -> list[str]:
-    """Where the checks of the given loads return to.
+    """Where the checks of the given loads return to, and the bytes that each of them has to check.
 
-    A place is a function, file, line, column and size. The binary has one check in front of each load."""
-    wanted: dict[str, set[tuple]] = {}
-    for function, *place in places:
-        wanted.setdefault(function, set()).add(tuple(place))
+    A place is a function, file, line, column and size, followed by a number with a bit for each such byte.
+    The binary has one check in front of each load."""
+    wanted: dict[str, dict[tuple, int]] = {}
+    for function, *place, needed in places:
+        known = wanted.setdefault(function, {})
+        known[tuple(place)] = known.get(tuple(place), 0) | needed
     if not wanted:
         return []
     starts = functions_of(binary)
-    here: set[tuple] = set()
-    call: tuple[str, int, set[tuple]] | None = None
-    found: dict[str, tuple[str, int, set[tuple]]] = {}
+    here: dict[tuple, int] = {}
+    call: tuple[str, int, dict[tuple, int]] | None = None
+    found: dict[str, tuple[str, int, dict[tuple, int]]] = {}
     for line in disassembly(binary):
         if m := FUNCTION.match(line.rstrip()):
-            here = {p for name in starts.get(int(m[1], 16), ()) for p in wanted.get(name, ())}
+            here = {p: n for name in starts.get(int(m[1], 16), ()) for p, n in wanted.get(name, {}).items()}
         elif m := INSTRUCTION.match(line):
             if call:
                 found[call[0]] = (m[1], *call[1:])
             m = LOAD.match(line) if here else None
             call = (m[1], int(m[2]), here) if m else None
     table = look_up(binary, sorted(found))
-    return sorted(
-        back for at, (back, size, places) in found.items()
-        if (table[at].get("FileName", ""), table[at].get("Line", 0), table[at].get("Column", 0), size) in places
-    )
+    lines = []
+    for at, (back, size, known) in found.items():
+        place = (*(table[at].get(k, other) for k, other in (("FileName", ""), ("Line", 0), ("Column", 0))), size)
+        if place in known:
+            lines.append(f"{back} {known[place]:x}")
+    return sorted(lines)
 
 
 def installed(library: str) -> bool:

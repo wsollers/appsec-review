@@ -1,0 +1,16 @@
+{
+  "sources": [
+    "gameserver/src/udp_server.cpp"
+  ],
+  "parameters": {
+    "(anonymous namespace)::StudioUdpServer::handle_datagram": "agg_result:Ptr this_:Ptr data:Ptr len:64 peer_endpoint:Ptr",
+    "(anonymous namespace)::StudioUdpServer::StudioUdpServer": "this_:Ptr storage_host:Ptr storage_port:Ptr",
+    "(anonymous namespace)::StudioUdpServer::~StudioUdpServer": "this_:Ptr"
+  },
+  "outside": {},
+  "in_words": [
+    "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff whole-entries",
+    "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff entries",
+    "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26 entries"
+  ]
+}

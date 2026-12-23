@@ -39,6 +39,7 @@ from appsec_review.lean.determination.dependencies import DecisionState
 from appsec_review.lean.determination.describing import LIBRARIES_DIR, pin_descriptions
 from appsec_review.lean.determination.identity import DocumentRef, Tool
 from appsec_review.lean.determination.inventory import CallGraph
+from appsec_review.lean.determination.library_sizes import check_sizes
 from appsec_review.lean.determination.model import LinkedLibrary, ModelManifest, check_manifest
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.upkeep import plan_upkeep
@@ -358,8 +359,9 @@ class _Generation:
             package = make(rebound.contract)
         # Only the generator knows which library functions a model uses and which copy, so the contract is
         # pinned after it.
-        pinned = rebind_contract(pin_descriptions(contract, package.manifest), profile.graph,
-                                 outside_digests(package.manifest))
+        described = pin_descriptions(contract, package.manifest)
+        check_sizes(described, (unit.module for unit in program.project.units.values()))
+        pinned = rebind_contract(described, profile.graph, outside_digests(package.manifest))
         if pinned.contract != rebound.contract:
             rebound, package = pinned, make(pinned.contract)
         if new := sorted({row.key for row in package.manifest.functions if row.modeled} - compared):

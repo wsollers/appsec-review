@@ -9,6 +9,7 @@ import shutil
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -169,16 +170,47 @@ def driver_copies(monkeypatch: pytest.MonkeyPatch, places: list[list], line: int
 
 def test_only_the_load_of_the_structure_may_pass(monkeypatch: pytest.MonkeyPatch) -> None:
     place = ["make", "/target/0.cpp", 7, 3, 8]
-    assert driver_copies(monkeypatch, [place]) == ["1005"]
+    assert driver_copies(monkeypatch, [[*place, 0]]) == ["1005 0"]
+    assert driver_copies(monkeypatch, [[*place, 0xF1]]) == ["1005 f1"]
     assert driver_copies(monkeypatch, []) == []
-    assert driver_copies(monkeypatch, [place], line=8) == []
-    assert driver_copies(monkeypatch, [["take", *place[1:]]]) == []
+    assert driver_copies(monkeypatch, [[*place, 0]], line=8) == []
+    assert driver_copies(monkeypatch, [["take", *place[1:], 0]]) == []
 
 
 def test_the_model_records_where_it_loads_a_structure(program: Project) -> None:
     translated = program.translate(UNIT, "make")
-    assert [size for _, size in translated.copies] == [8]  # type: ignore[union-attr]
+    assert [found for _, *found in translated.copies] == [[8, ()]]  # type: ignore[union-attr]
     assert program.translate(UNIT, "full").copies == []  # type: ignore[union-attr]
+
+
+#: The load at line 5 can share its place with a second one.
+TWO_REGISTERS = """
+define {{ ptr, {part} }} @spot() !dbg !90 {{
+  %p = alloca {{ i64, i64 }}, align 8
+  %a = load {{ ptr, {part} }}, ptr %p, align 8, !dbg !98
+  {more}
+  ret {{ ptr, {part} }} %a
+}}
+""" + TYPES.replace("{", "{{").replace("}", "}}") + """
+!98 = !DILocation(line: 5, column: 3, scope: !90)
+"""
+
+
+@pytest.mark.parametrize(
+    ("part", "more", "places"),
+    [
+        ("i32", "", [("spot", "/target/0.cpp", 5, 3, 16, 0xFFF)]),
+        ("i64", "", []),
+        ("i32", "%b = load i64, ptr %p, align 8, !dbg !98", [("spot", "/target/0.cpp", 5, 3, 16, 0xFFF)]),
+        ("i32", "%b = load {{ i64, i64 }}, ptr %p, align 8, !dbg !98", []),
+        ("i32", "%b = load {{ i32, i64 }}, ptr %p, align 8, !dbg !98", []),
+    ],
+    ids=["unused", "full", "other-size", "all-needed", "other-bytes"],
+)
+def test_only_bytes_outside_every_member_go_unchecked(part: str, more: str, places: list[tuple]) -> None:
+    library = Library(project(TWO_REGISTERS.format(part=part, more=more.format())))
+    plan = SimpleNamespace(library=library, result=SimpleNamespace(key=(UNIT, "spot")))
+    assert run.Comparer(library, None, None, None, Path()).copies([plan]) == places  # type: ignore[arg-type,list-item]
 
 
 def test_the_runtime_checks_each_size_with_the_place_it_returns_to() -> None:

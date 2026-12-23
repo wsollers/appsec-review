@@ -25,6 +25,7 @@ from appsec_review.lean.extract.capture import Capture, native_request
 from appsec_review.lean.extract.indirect import Table, print_closed
 from appsec_review.lean.extract.leanprint import LeanModule
 from appsec_review.lean.extract.library import Key, LeanBuild, Library
+from appsec_review.lean.extract.llir import IRSyntaxError, Layout, Type
 from appsec_review.lean.extract.statics import Storage
 from appsec_review.lean.extract.translate import Refused, Translated
 from appsec_review.lean.left_files import UnusableFile, is_regular, left_file_sha256, read_left_file
@@ -83,6 +84,13 @@ NESTED_FUEL = 5_000
 CASES_PER_COMMAND = 40_000
 _UPDATE = re.compile(r"= (?:atomicrmw|cmpxchg) .*!dbg !(\d+)")
 DEALLOCATORS = {"_ZdlPv": "n", "_ZdlPvm": "n", "_ZdaPv": "a", "_ZdaPvm": "a", "free": "m", "realloc": "m"}
+
+
+def _load_size(layout: Layout, ty: Type | None) -> int | None:
+    try:
+        return layout.size(ty) if ty else None
+    except IRSyntaxError:
+        return None
 
 
 def step_limit(library: Library, key: Key) -> int:
@@ -381,21 +389,27 @@ class Comparer:
                 raise UnusableFile(f"the native {name} binary is missing or not a regular file")
         return runs, Coverage(result["blocks"], result["paths"], result["taken"])
 
-    def copies(self, plans: Sequence[_Plan]) -> list[tuple[str, str, int, int, int]]:
-        """The loads that only move a structure into a register: function, file, line, column and size.
+    def copies(self, plans: Sequence[_Plan]) -> list[tuple[str, str, int, int, int, int]]:
+        """The loads of structures with bytes that need no value: function, file, line, column, size, and a
+        number with a bit for each byte that does.
 
-        A place where the model also has another load is left out, because the native build does not tell
-        the two apart. Its check then stays as it is."""
+        A place where the model also has another load of this size is left out, because the native build
+        does not tell the two apart. Its check then stays as it is."""
         found = set()
         for key in {k for p in plans for k in p.library.closure(p.result.key)}:
             t = self.library.translated(key)
             if not isinstance(t, Translated) or not t.copies:
                 continue
-            module = self.library.project.units[t.unit].module
-            loads = [module.location(i.dbg) for b in t.function.blocks for i in b.instrs if i.op == "load"]
-            for place, n in Counter(module.location(dbg) for dbg, _ in t.copies).items():
-                if place and loads.count(place) == n:
-                    found.update((t.symbol, *place, size) for dbg, size in t.copies if module.location(dbg) == place)
+            unit = self.library.project.units[t.unit]
+            loads = Counter((unit.module.location(i.dbg), _load_size(unit.layout, i.ty))
+                            for b in t.function.blocks for i in b.instrs if i.op == "load")
+            needed: dict[tuple[Any, int], list[int]] = {}
+            for dbg, size, parts in t.copies:
+                bits = sum(1 << at for off, n in parts for at in range(off, off + n))
+                needed.setdefault((unit.module.location(dbg), size), []).append(bits)
+            for (place, size), every in needed.items():
+                if place and len(set(every)) == 1 and loads[place, size] == len(every) and not loads[place, None]:
+                    found.add((t.symbol, *place, size, every[0]))
         return sorted(found)
 
     def named(self, plans: Sequence[_Plan]) -> dict[str, tuple[str, str]]:

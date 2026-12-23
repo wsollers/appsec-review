@@ -209,17 +209,30 @@ extern "C" RAW void __sanitizer_cov_trace_pc_guard(uint32_t *guard) {
 // ---- indeterminate values
 
 #if LX_MEMORY
-// MemorySanitizer waits until a value decides a branch. The model stops at the load, so check there. A few
-// loads only move a structure into a register, and the driver lists the addresses they return to. The model
-// lets bytes without a value pass there, and so does this. MemorySanitizer keeps them marked, so their first
-// use is still reported.
-static uintptr_t *g_copies;
+// MemorySanitizer waits until a value decides a branch. The model stops at the load, so check there. The
+// load of a structure can include bytes that belong to no member. The driver lists the addresses that the
+// checks of such loads return to, each with a bit for every byte that the model checks. That is none if the
+// load only moves the structure into a register. MemorySanitizer keeps all other bytes marked, so their
+// first use is still reported.
+struct Copy {
+  uintptr_t back;
+  unsigned long needed;
+};
+static Copy *g_copies;
 static size_t g_ncopies;
 
+RAW static bool allowed(const void *p, size_t n, const void *from) {
+  for (size_t i = 0; i < g_ncopies; i++) {
+    if (g_copies[i].back != reinterpret_cast<uintptr_t>(from)) continue;
+    for (size_t at = 0; at < n; at++)
+      if (g_copies[i].needed >> at & 1 && __msan_test_shadow(static_cast<const char *>(p) + at, 1) >= 0) return false;
+    return true;
+  }
+  return false;
+}
+
 RAW static void loaded(const void *p, size_t n, const void *from) {
-  if (!g_active || __msan_test_shadow(p, n) < 0) return;
-  for (size_t i = 0; i < g_ncopies; i++)
-    if (g_copies[i] == reinterpret_cast<uintptr_t>(from)) return;
+  if (!g_active || __msan_test_shadow(p, n) < 0 || allowed(p, n, from)) return;
   g_active = false;
   static const char text[] = "==1==ERROR: MemorySanitizer: load of an indeterminate value\n";
   if (write(2, text, sizeof text - 1) < 0) _exit(76);
@@ -595,10 +608,10 @@ int main(int argc, char **argv) {
 #if LX_MEMORY
   FILE *copies = fopen(argv[5], "r");
   if (!copies || fscanf(copies, "%zu", &g_ncopies) != 1) return 2;
-  g_copies = static_cast<uintptr_t *>(calloc(g_ncopies + 1, sizeof *g_copies));
+  g_copies = static_cast<Copy *>(calloc(g_ncopies + 1, sizeof *g_copies));
   if (!g_copies) return 2;
   for (size_t i = 0; i < g_ncopies; i++)
-    if (fscanf(copies, "%lx", &g_copies[i]) != 1) return 2;
+    if (fscanf(copies, "%lx %lx", &g_copies[i].back, &g_copies[i].needed) != 2) return 2;
   fclose(copies);
 #endif
   int prot = PROT_READ | PROT_WRITE, flags = MAP_SHARED | MAP_ANONYMOUS | MAP_NORESERVE;

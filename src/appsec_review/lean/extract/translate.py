@@ -85,8 +85,8 @@ class Translated:
     code: set[str] = field(default_factory=set)
     #: Whether the function itself does floating-point arithmetic that depends on the rounding mode.
     rounds: bool = False
-    #: The loads that only move a structure into a register: debug location and size.
-    copies: list[tuple[int | None, int]] = field(default_factory=list)
+    #: The loads of structures with bytes that need no value: debug location, size, and the parts that do.
+    copies: list[tuple[int | None, int, tuple[tuple[int, int], ...]]] = field(default_factory=list)
     #: Variables that the function can reach in the same way. The model does not know what they hold.
     state: dict[str, Storage] = field(default_factory=dict)
 
@@ -818,7 +818,7 @@ class _Translator:
         al = ins.info.get("align", 1)
         if spec := self.held(ins):
             used = raw(f"[{', '.join(f'({off}, {size})' for off, size in spec.ranges)}]")
-            self.out.copies.append((ins.dbg, spec.size))
+            self.out.copies.append((ins.dbg, spec.size, ()))
             return self.bind(ins.name or "x", "loadHeld", spec.ty, nat(spec.size), used, self.val(p), nat(al), dbg=ins.dbg)
         self.check_coerced(p, ins.ty)
         base = self.val(p)
@@ -826,6 +826,9 @@ class _Translator:
         if ty[0] not in ("struct", "array"):
             return self.load_scalar(ins.name or "x", base, ty, al, ins.dbg)
         out = []
+        parts, size = tuple((off, self.lay.size(t)) for off, t in self.lay.leaves(ty)), self.lay.size(ty)
+        if sum(n for _, n in parts) < size:
+            self.out.copies.append((ins.dbg, size, parts))
         for off, t in self.lay.leaves(ty):
             q = self.bind("field", "ptrIndex", "p", base, const(off, "Z"), dbg=ins.dbg) if off else base
             a = min(al, off & -off) if off else al

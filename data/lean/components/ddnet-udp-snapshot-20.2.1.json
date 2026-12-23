@@ -9,7 +9,7 @@
     "content_sha256": null,
     "git_sha": "176fc2f9ab85ace703c6ec10da0249b01995ba94"
   },
-  "build_profile": "linux-x86_64-clang18-relwithdebinfo-server",
+  "build_profile": "linux-x86_64-clang18-relwithdebinfo",
   "functions": [
     {
       "function_id": "CSnapshot.GetItem:d355fe3185",
@@ -49,9 +49,9 @@
           "confirms_only": false
         },
         {
-          "precondition_id": "place",
-          "statement": "The item's offset is a multiple of 4 and not negative, and the item's header lies inside the data.",
-          "lean_expr": "0 ≤ i32(this_ + 8 + 4 * Index.toInt) ∧ i32(this_ + 8 + 4 * Index.toInt) + 4 ≤ i32(this_) ∧ aligned(this_ + 8 + 4 * i32(this_ + 4) + i32(this_ + 8 + 4 * Index.toInt), 4)",
+          "precondition_id": "items",
+          "statement": "Each item's offset is a multiple of 4 and not negative, and the item's header ends before the next item, or before the end of the data if it is the last.",
+          "lean_expr": "every(i, 1024, i < i32(this_ + 4) → 0 ≤ i32(this_ + 8 + 4 * i) ∧ i32(this_ + 8 + 4 * i) + 4 ≤ i32(this_) ∧ aligned(this_ + 8 + 4 * i32(this_ + 4) + i32(this_ + 8 + 4 * i), 4) ∧ (i + 1 < i32(this_ + 4) → i32(this_ + 8 + 4 * i) + 4 ≤ i32(this_ + 8 + 4 * (i + 1))))",
           "assumption_ids": [
             "SNAPSHOT-ITEM-PLACE"
           ],
@@ -97,9 +97,9 @@
           "confirms_only": false
         },
         {
-          "precondition_id": "place",
-          "statement": "The offset of the item, and that of the next one if there is one, are multiples of 4 from 0 to the size of the data.",
-          "lean_expr": "0 ≤ i32(this_ + 8 + 4 * Index.toInt) ∧ i32(this_ + 8 + 4 * Index.toInt) ≤ i32(this_) ∧ aligned(this_ + 8 + 4 * i32(this_ + 4) + i32(this_ + 8 + 4 * Index.toInt), 4) ∧ (i32(this_ + 4) ≤ Index.toInt + 1 ∨ 0 ≤ i32(this_ + 8 + 4 * (Index.toInt + 1)) ∧ i32(this_ + 8 + 4 * (Index.toInt + 1)) ≤ i32(this_) ∧ aligned(this_ + 8 + 4 * i32(this_ + 4) + i32(this_ + 8 + 4 * (Index.toInt + 1)), 4))",
+          "precondition_id": "items",
+          "statement": "Each item's offset is a multiple of 4 from 0 to the size of the data.",
+          "lean_expr": "every(i, 1024, i < i32(this_ + 4) → 0 ≤ i32(this_ + 8 + 4 * i) ∧ i32(this_ + 8 + 4 * i) ≤ i32(this_) ∧ aligned(this_ + 8 + 4 * i32(this_ + 4) + i32(this_ + 8 + 4 * i), 4))",
           "assumption_ids": [
             "SNAPSHOT-ITEM-OFFSETS"
           ],
@@ -176,6 +176,15 @@
             "SNAPSHOT-LAYOUT"
           ],
           "confirms_only": false
+        },
+        {
+          "precondition_id": "items",
+          "statement": "Each item's offset is a multiple of 4 and not negative, and the item's header ends before the next item, or before the end of the data if it is the last.",
+          "lean_expr": "every(i, 1024, i < i32(this_ + 4) → 0 ≤ i32(this_ + 8 + 4 * i) ∧ i32(this_ + 8 + 4 * i) + 4 ≤ i32(this_) ∧ aligned(this_ + 8 + 4 * i32(this_ + 4) + i32(this_ + 8 + 4 * i), 4) ∧ (i + 1 < i32(this_ + 4) → i32(this_ + 8 + 4 * i) + 4 ≤ i32(this_ + 8 + 4 * (i + 1))))",
+          "assumption_ids": [
+            "SNAPSHOT-ITEM-PLACE"
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -217,9 +226,9 @@
           "confirms_only": false
         },
         {
-          "precondition_id": "place",
-          "statement": "The item's offset is a multiple of 4 and not negative, and the item's header lies inside the data.",
-          "lean_expr": "0 ≤ i32(this_ + 8 + 4 * Index.toInt) ∧ i32(this_ + 8 + 4 * Index.toInt) + 4 ≤ i32(this_) ∧ aligned(this_ + 8 + 4 * i32(this_ + 4) + i32(this_ + 8 + 4 * Index.toInt), 4)",
+          "precondition_id": "items",
+          "statement": "Each item's offset is a multiple of 4 and not negative, and the item's header ends before the next item, or before the end of the data if it is the last.",
+          "lean_expr": "every(i, 1024, i < i32(this_ + 4) → 0 ≤ i32(this_ + 8 + 4 * i) ∧ i32(this_ + 8 + 4 * i) + 4 ≤ i32(this_) ∧ aligned(this_ + 8 + 4 * i32(this_ + 4) + i32(this_ + 8 + 4 * i), 4) ∧ (i + 1 < i32(this_ + 4) → i32(this_ + 8 + 4 * i) + 4 ≤ i32(this_ + 8 + 4 * (i + 1))))",
           "assumption_ids": [
             "SNAPSHOT-ITEM-PLACE"
           ],
@@ -275,6 +284,15 @@
             "SNAPSHOT-LAYOUT"
           ],
           "confirms_only": false
+        },
+        {
+          "precondition_id": "items",
+          "statement": "Each item's offset is a multiple of 4 and not negative, and the item's header ends before the next item, or before the end of the data if it is the last.",
+          "lean_expr": "every(i, 1024, i < i32(this_ + 4) → 0 ≤ i32(this_ + 8 + 4 * i) ∧ i32(this_ + 8 + 4 * i) + 4 ≤ i32(this_) ∧ aligned(this_ + 8 + 4 * i32(this_ + 4) + i32(this_ + 8 + 4 * i), 4) ∧ (i + 1 < i32(this_ + 4) → i32(this_ + 8 + 4 * i) + 4 ≤ i32(this_ + 8 + 4 * (i + 1))))",
+          "assumption_ids": [
+            "SNAPSHOT-ITEM-PLACE"
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -303,6 +321,15 @@
           "lean_expr": "0 ≤ i32(this_ + 4) ∧ i32(this_ + 4) ≤ 1024 ∧ 0 ≤ i32(this_) ∧ 8 + 4 * i32(this_ + 4) + i32(this_) ≤ 65536 ∧ plain(this_, 8 + 4 * i32(this_ + 4) + i32(this_)) ∧ aligned(this_, 4) ∧ aligned(this_ + (8 + 4 * i32(this_ + 4) + i32(this_)), 4)",
           "assumption_ids": [
             "SNAPSHOT-LAYOUT"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "items",
+          "statement": "Each item's offset is a multiple of 4 and not negative, and the item's header ends before the next item, or before the end of the data if it is the last.",
+          "lean_expr": "every(i, 1024, i < i32(this_ + 4) → 0 ≤ i32(this_ + 8 + 4 * i) ∧ i32(this_ + 8 + 4 * i) + 4 ≤ i32(this_) ∧ aligned(this_ + 8 + 4 * i32(this_ + 4) + i32(this_ + 8 + 4 * i), 4) ∧ (i + 1 < i32(this_ + 4) → i32(this_ + 8 + 4 * i) + 4 ≤ i32(this_ + 8 + 4 * (i + 1))))",
+          "assumption_ids": [
+            "SNAPSHOT-ITEM-PLACE"
           ],
           "confirms_only": false
         }
@@ -378,6 +405,15 @@
           "confirms_only": false
         },
         {
+          "precondition_id": "items",
+          "statement": "Each item's offset in `pSnapshot` is a multiple of 4 and not negative, and the item's header ends before the next item, or before the end of the data if it is the last.",
+          "lean_expr": "every(i, 1024, i < i32(pSnapshot + 4) → 0 ≤ i32(pSnapshot + 8 + 4 * i) ∧ i32(pSnapshot + 8 + 4 * i) + 4 ≤ i32(pSnapshot) ∧ aligned(pSnapshot + 8 + 4 * i32(pSnapshot + 4) + i32(pSnapshot + 8 + 4 * i), 4) ∧ (i + 1 < i32(pSnapshot + 4) → i32(pSnapshot + 8 + 4 * i) + 4 ≤ i32(pSnapshot + 8 + 4 * (i + 1))))",
+          "assumption_ids": [
+            "SNAPSHOT-ITEM-PLACE"
+          ],
+          "confirms_only": false
+        },
+        {
           "precondition_id": "hash-list-place",
           "statement": "The hash list and the snapshot do not overlap.",
           "lean_expr": "separate(pHashlist, 256 * 516, pSnapshot, 8 + 4 * i32(pSnapshot + 4) + i32(pSnapshot))",
@@ -404,6 +440,15 @@
           "lean_expr": "readable(pHashlist, 256 * 516) ∧ aligned(pHashlist, 4)",
           "assumption_ids": [
             "HASH-LIST"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "hash-contents",
+          "statement": "Each of the 256 buckets uses 0 to 64 places, and the keys and item numbers in them are initialized.",
+          "lean_expr": "every(i, 256, 0 ≤ i32(pHashlist + 516 * i) ∧ i32(pHashlist + 516 * i) ≤ 64 ∧ plain(pHashlist + 516 * i + 4, 4 * i32(pHashlist + 516 * i)) ∧ plain(pHashlist + 516 * i + 260, 4 * i32(pHashlist + 516 * i)))",
+          "assumption_ids": [
+            "HASH-LIST-CONTENTS"
           ],
           "confirms_only": false
         }
@@ -517,6 +562,24 @@
             "REFERENCE-Old-524432"
           ],
           "confirms_only": false
+        },
+        {
+          "precondition_id": "old-numbers",
+          "statement": "The 64 fixed item sizes and all counters of `Old` are initialized.",
+          "lean_expr": "plain(Old + 0, 128) ∧ plain(Old + 128, 262144) ∧ plain(Old + 262272, 262144)",
+          "assumption_ids": [
+            "COPIED-DELTA"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "old-place",
+          "statement": "`this` and `Old` do not overlap.",
+          "lean_expr": "separate(this_, 524432, Old, 524432)",
+          "assumption_ids": [
+            "COPIED-DELTA-PLACE"
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -605,6 +668,24 @@
           "lean_expr": "0 ≤ i32(pTo + 4) ∧ i32(pTo + 4) ≤ 1024 ∧ 0 ≤ i32(pTo) ∧ 8 + 4 * i32(pTo + 4) + i32(pTo) ≤ 65536 ∧ plain(pTo, 8 + 4 * i32(pTo + 4) + i32(pTo)) ∧ aligned(pTo, 4) ∧ aligned(pTo + (8 + 4 * i32(pTo + 4) + i32(pTo)), 4)",
           "assumption_ids": [
             "SNAPSHOT-LAYOUT"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "old-items",
+          "statement": "Each item's offset in `pFrom` is a multiple of 4 and not negative, and the item's header ends before the next item, or before the end of the data if it is the last.",
+          "lean_expr": "every(i, 1024, i < i32(pFrom + 4) → 0 ≤ i32(pFrom + 8 + 4 * i) ∧ i32(pFrom + 8 + 4 * i) + 4 ≤ i32(pFrom) ∧ aligned(pFrom + 8 + 4 * i32(pFrom + 4) + i32(pFrom + 8 + 4 * i), 4) ∧ (i + 1 < i32(pFrom + 4) → i32(pFrom + 8 + 4 * i) + 4 ≤ i32(pFrom + 8 + 4 * (i + 1))))",
+          "assumption_ids": [
+            "OLD-SNAPSHOT-ITEMS"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "new-items",
+          "statement": "Each item's offset in `pTo` is a multiple of 4 and not negative, and the item's header ends before the next item, or before the end of the data if it is the last.",
+          "lean_expr": "every(i, 1024, i < i32(pTo + 4) → 0 ≤ i32(pTo + 8 + 4 * i) ∧ i32(pTo + 8 + 4 * i) + 4 ≤ i32(pTo) ∧ aligned(pTo + 8 + 4 * i32(pTo + 4) + i32(pTo + 8 + 4 * i), 4) ∧ (i + 1 < i32(pTo + 4) → i32(pTo + 8 + 4 * i) + 4 ≤ i32(pTo + 8 + 4 * (i + 1))))",
+          "assumption_ids": [
+            "SNAPSHOT-ITEM-PLACE"
           ],
           "confirms_only": false
         },
@@ -978,9 +1059,9 @@
           "confirms_only": false
         },
         {
-          "precondition_id": "place",
-          "statement": "The item's offset is a multiple of 4 and not negative. The item's header ends before the next item, or before the end of the data if it is the last.",
-          "lean_expr": "0 ≤ i32(this_ + 65540 + 4 * Index.toInt) ∧ i32(this_ + 65540 + 4 * Index.toInt) + 4 ≤ i32(this_ + 65536) ∧ aligned(this_ + 0 + i32(this_ + 65540 + 4 * Index.toInt), 4) ∧ (i32(this_ + 69636) ≤ Index.toInt + 1 ∨ i32(this_ + 65540 + 4 * Index.toInt) + 4 ≤ i32(this_ + 65540 + 4 * (Index.toInt + 1)) ∧ i32(this_ + 65540 + 4 * (Index.toInt + 1)) ≤ i32(this_ + 65536) ∧ aligned(this_ + 0 + i32(this_ + 65540 + 4 * (Index.toInt + 1)), 4))",
+          "precondition_id": "items",
+          "statement": "Each item's offset is a multiple of 4 and not negative, and the item's header ends before the next item, or before the end of the data if it is the last.",
+          "lean_expr": "every(i, 1024, i < i32(this_ + 69636) → 0 ≤ i32(this_ + 65540 + 4 * i) ∧ i32(this_ + 65540 + 4 * i) + 4 ≤ i32(this_ + 65536) ∧ aligned(this_ + 0 + i32(this_ + 65540 + 4 * i), 4) ∧ (i + 1 < i32(this_ + 69636) → i32(this_ + 65540 + 4 * i) + 4 ≤ i32(this_ + 65540 + 4 * (i + 1))))",
           "assumption_ids": [
             "BUILDER-ITEM-PLACE"
           ],
@@ -1026,9 +1107,9 @@
           "confirms_only": false
         },
         {
-          "precondition_id": "place",
-          "statement": "The item's offset is a multiple of 4 and not negative. The item's header ends before the next item, or before the end of the data if it is the last.",
-          "lean_expr": "0 ≤ i32(this_ + 65540 + 4 * Index.toInt) ∧ i32(this_ + 65540 + 4 * Index.toInt) + 4 ≤ i32(this_ + 65536) ∧ aligned(this_ + 0 + i32(this_ + 65540 + 4 * Index.toInt), 4) ∧ (i32(this_ + 69636) ≤ Index.toInt + 1 ∨ i32(this_ + 65540 + 4 * Index.toInt) + 4 ≤ i32(this_ + 65540 + 4 * (Index.toInt + 1)) ∧ i32(this_ + 65540 + 4 * (Index.toInt + 1)) ≤ i32(this_ + 65536) ∧ aligned(this_ + 0 + i32(this_ + 65540 + 4 * (Index.toInt + 1)), 4))",
+          "precondition_id": "items",
+          "statement": "Each item's offset is a multiple of 4 and not negative, and the item's header ends before the next item, or before the end of the data if it is the last.",
+          "lean_expr": "every(i, 1024, i < i32(this_ + 69636) → 0 ≤ i32(this_ + 65540 + 4 * i) ∧ i32(this_ + 65540 + 4 * i) + 4 ≤ i32(this_ + 65536) ∧ aligned(this_ + 0 + i32(this_ + 65540 + 4 * i), 4) ∧ (i + 1 < i32(this_ + 69636) → i32(this_ + 65540 + 4 * i) + 4 ≤ i32(this_ + 65540 + 4 * (i + 1))))",
           "assumption_ids": [
             "BUILDER-ITEM-PLACE"
           ],
@@ -1074,9 +1155,9 @@
           "confirms_only": false
         },
         {
-          "precondition_id": "place",
-          "statement": "The item's offset is a multiple of 4 and not negative. The item's header ends before the next item, or before the end of the data if it is the last.",
-          "lean_expr": "0 ≤ i32(this_ + 65540 + 4 * Index.toInt) ∧ i32(this_ + 65540 + 4 * Index.toInt) + 4 ≤ i32(this_ + 65536) ∧ aligned(this_ + 0 + i32(this_ + 65540 + 4 * Index.toInt), 4) ∧ (i32(this_ + 69636) ≤ Index.toInt + 1 ∨ i32(this_ + 65540 + 4 * Index.toInt) + 4 ≤ i32(this_ + 65540 + 4 * (Index.toInt + 1)) ∧ i32(this_ + 65540 + 4 * (Index.toInt + 1)) ≤ i32(this_ + 65536) ∧ aligned(this_ + 0 + i32(this_ + 65540 + 4 * (Index.toInt + 1)), 4))",
+          "precondition_id": "items",
+          "statement": "Each item's offset is a multiple of 4 and not negative, and the item's header ends before the next item, or before the end of the data if it is the last.",
+          "lean_expr": "every(i, 1024, i < i32(this_ + 69636) → 0 ≤ i32(this_ + 65540 + 4 * i) ∧ i32(this_ + 65540 + 4 * i) + 4 ≤ i32(this_ + 65536) ∧ aligned(this_ + 0 + i32(this_ + 65540 + 4 * i), 4) ∧ (i + 1 < i32(this_ + 69636) → i32(this_ + 65540 + 4 * i) + 4 ≤ i32(this_ + 65540 + 4 * (i + 1))))",
           "assumption_ids": [
             "BUILDER-ITEM-PLACE"
           ],
@@ -1111,6 +1192,15 @@
             "BUILDER-CONTENTS"
           ],
           "confirms_only": false
+        },
+        {
+          "precondition_id": "items",
+          "statement": "Each item's offset is a multiple of 4 and not negative, and the item's header ends before the next item, or before the end of the data if it is the last.",
+          "lean_expr": "every(i, 1024, i < i32(this_ + 69636) → 0 ≤ i32(this_ + 65540 + 4 * i) ∧ i32(this_ + 65540 + 4 * i) + 4 ≤ i32(this_ + 65536) ∧ aligned(this_ + 0 + i32(this_ + 65540 + 4 * i), 4) ∧ (i + 1 < i32(this_ + 69636) → i32(this_ + 65540 + 4 * i) + 4 ≤ i32(this_ + 65540 + 4 * (i + 1))))",
+          "assumption_ids": [
+            "BUILDER-ITEM-PLACE"
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -1141,6 +1231,15 @@
             "BUILDER-CONTENTS"
           ],
           "confirms_only": false
+        },
+        {
+          "precondition_id": "items",
+          "statement": "Each item's offset is a multiple of 4 and not negative, and the item's header ends before the next item, or before the end of the data if it is the last.",
+          "lean_expr": "every(i, 1024, i < i32(this_ + 69636) → 0 ≤ i32(this_ + 65540 + 4 * i) ∧ i32(this_ + 65540 + 4 * i) + 4 ≤ i32(this_ + 65536) ∧ aligned(this_ + 0 + i32(this_ + 65540 + 4 * i), 4) ∧ (i + 1 < i32(this_ + 69636) → i32(this_ + 65540 + 4 * i) + 4 ≤ i32(this_ + 65540 + 4 * (i + 1))))",
+          "assumption_ids": [
+            "BUILDER-ITEM-PLACE"
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -1169,6 +1268,15 @@
           "lean_expr": "0 ≤ i32(this_ + 69636) ∧ i32(this_ + 69636) ≤ 1024 ∧ 0 ≤ i32(this_ + 65536) ∧ 8 + 4 * i32(this_ + 69636) + i32(this_ + 65536) ≤ 65536 ∧ plain(this_ + 0, i32(this_ + 65536)) ∧ plain(this_ + 65540, 4 * i32(this_ + 69636)) ∧ aligned(this_ + 0 + i32(this_ + 65536), 4)",
           "assumption_ids": [
             "BUILDER-CONTENTS"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "items",
+          "statement": "Each item's offset is a multiple of 4 and not negative, and the item's header ends before the next item, or before the end of the data if it is the last.",
+          "lean_expr": "every(i, 1024, i < i32(this_ + 69636) → 0 ≤ i32(this_ + 65540 + 4 * i) ∧ i32(this_ + 65540 + 4 * i) + 4 ≤ i32(this_ + 65536) ∧ aligned(this_ + 0 + i32(this_ + 65540 + 4 * i), 4) ∧ (i + 1 < i32(this_ + 69636) → i32(this_ + 65540 + 4 * i) + 4 ≤ i32(this_ + 65540 + 4 * (i + 1))))",
+          "assumption_ids": [
+            "BUILDER-ITEM-PLACE"
           ],
           "confirms_only": false
         },
@@ -1672,6 +1780,84 @@
       ]
     },
     {
+      "function_id": "CSnapshotDelta.GetDataRate:39eaef26ee",
+      "role": "internal",
+      "qualified_name": "CSnapshotDelta::GetDataRate",
+      "linkage_name": "_ZNK14CSnapshotDelta11GetDataRateEi",
+      "unit": null,
+      "source_path": "src/engine/shared/snapshot.h",
+      "start_line": 121,
+      "end_line": 121,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 524432 live bytes, aligned to 8.",
+          "lean_expr": "readable(this_, 524432) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CSnapshotDelta"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "number",
+          "statement": "`Index` is 0 to 32767.",
+          "lean_expr": "0 ≤ Index.toInt ∧ Index.toInt ≤ 32767",
+          "assumption_ids": [
+            "COUNTER-NUMBER"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "counters",
+          "statement": "All counters of the data rate are initialized.",
+          "lean_expr": "plain(this_ + 128, 262144)",
+          "assumption_ids": [
+            "DATA-RATES"
+          ],
+          "confirms_only": false
+        }
+      ]
+    },
+    {
+      "function_id": "CSnapshotDelta.GetDataUpdates:c106e9e8e0",
+      "role": "internal",
+      "qualified_name": "CSnapshotDelta::GetDataUpdates",
+      "linkage_name": "_ZNK14CSnapshotDelta14GetDataUpdatesEi",
+      "unit": null,
+      "source_path": "src/engine/shared/snapshot.h",
+      "start_line": 122,
+      "end_line": 122,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 524432 live bytes, aligned to 8.",
+          "lean_expr": "readable(this_, 524432) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CSnapshotDelta"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "number",
+          "statement": "`Index` is 0 to 32767.",
+          "lean_expr": "0 ≤ Index.toInt ∧ Index.toInt ≤ 32767",
+          "assumption_ids": [
+            "COUNTER-NUMBER"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "counters",
+          "statement": "All counters of the updates are initialized.",
+          "lean_expr": "plain(this_ + 262272, 262144)",
+          "assumption_ids": [
+            "DATA-UPDATES"
+          ],
+          "confirms_only": false
+        }
+      ]
+    },
+    {
       "function_id": "CSnapshotStorage.CSnapshotStorage:ead6e6364b",
       "role": "internal",
       "qualified_name": "CSnapshotStorage::CSnapshotStorage",
@@ -1787,7 +1973,7 @@
     {
       "assumption_id": "SNAPSHOT-HEADER",
       "kind": "data_invariant",
-      "statement": "A snapshot keeps this fact: the number of items is 0 to 1024, and the size of the data is not negative. CSnapshotBuilder::Finish establishes it by writing both numbers. For data from a datagram or a demo file, CSnapshot::IsValid establishes it by checking both before it uses them. In the empty snapshot, and in a buffer filled with zeros, both are zero. No method of CSnapshot changes them, and a copy of a whole snapshot has the same numbers. The fact ends when the memory is used for other data. In this build, only these functions write CSnapshot.m_DataSize, CSnapshot.m_NumItems through a pointer, reference or object of the class: CSnapshotStorage::Add (snapshot.cpp:677), CSnapshotBuilder::Finish (snapshot.cpp:804).",
+      "statement": "A snapshot keeps this fact: the number of items is 0 to 1024, and the size of the data is not negative. CSnapshotBuilder::Finish establishes it by writing both numbers. For data from a datagram or a demo file, CSnapshot::IsValid establishes it by checking both before it uses them. In the empty snapshot, and in a buffer filled with zeros, both are zero. No method of CSnapshot changes them, and a copy of a whole snapshot has the same numbers. The fact ends when the memory is used for other data. In this build, only these functions write CSnapshot.m_DataSize, CSnapshot.m_NumItems through a pointer, reference or object of the class: CClient::OnDemoPlayerSnapshot (client.cpp:2756), CSnapshotStorage::Add (snapshot.cpp:677), CSnapshotBuilder::Finish (snapshot.cpp:804), CClientSnapshotHandler::OnDemoPlayerSnapshot (demo_extract_chat.cpp:122).",
       "guarantor": "component_owner",
       "guarantor_detail": "IsValid compares both numbers with their limits before it calls TotalSize (snapshot.cpp:139-144). Finish copies them from the builder, which keeps the same limits (snapshot.cpp:812-817, 887-930). GetItem, InvalidateItem and the builder's Init7 call DataStart only for snapshots that passed one of the two, or for copies of them.",
       "formal_role": "hypothesis",
@@ -1800,14 +1986,14 @@
         "src/engine/shared/snapshot.cpp:804-819",
         "src/engine/shared/sixup_translate_snapshot.cpp:6-20",
         "src/engine/client/client.cpp:2208-2297",
-        "src/engine/client/client.cpp:4129-4140",
+        "src/engine/client/client.cpp:4130-4140",
         "src/tools/demo_extract_chat.cpp:32-41"
       ],
       "describes": [
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
         }
       ],
       "keepers": {
@@ -1858,13 +2044,13 @@
           }
         ],
         "contracts": [],
-        "starts_by": null
+        "starts_by": "COPIED-SNAPSHOT"
       }
     },
     {
       "assumption_id": "SNAPSHOT-OFFSET-MEMORY",
       "kind": "data_invariant",
-      "statement": "A snapshot keeps this fact: the memory behind the header has room for one 4-byte offset for each item. CSnapshotBuilder::Finish establishes it, because it only writes into buffers of 65536 bytes. CSnapshot::IsValid establishes it for data from a datagram or a demo file by comparing the total size with the size of the data. No method of CSnapshot changes the number of items, and a copy of a whole snapshot has this memory too. The fact ends when the memory is used for other data. In this build, only these functions write CSnapshot.m_NumItems through a pointer, reference or object of the class: CSnapshotStorage::Add (snapshot.cpp:677), CSnapshotBuilder::Finish (snapshot.cpp:804).",
+      "statement": "A snapshot keeps this fact: the memory behind the header has room for one 4-byte offset for each item. CSnapshotBuilder::Finish establishes it, because it only writes into buffers of 65536 bytes. CSnapshot::IsValid establishes it for data from a datagram or a demo file by comparing the total size with the size of the data. No method of CSnapshot changes the number of items, and a copy of a whole snapshot has this memory too. The fact ends when the memory is used for other data. In this build, only these functions write CSnapshot.m_NumItems through a pointer, reference or object of the class: CClient::OnDemoPlayerSnapshot (client.cpp:2756), CSnapshotStorage::Add (snapshot.cpp:677), CSnapshotBuilder::Finish (snapshot.cpp:804), CClientSnapshotHandler::OnDemoPlayerSnapshot (demo_extract_chat.cpp:122).",
       "guarantor": "component_owner",
       "guarantor_detail": "DataStart is called by Finish on a buffer of 65536 bytes with at most 1024 items (snapshot.cpp:811-817), and by GetItem, InvalidateItem and the builder's Init7 on complete snapshots (snapshot.cpp:24, 73, engine/shared/sixup_translate_snapshot.cpp:19).",
       "formal_role": "hypothesis",
@@ -1881,7 +2067,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
         }
       ],
       "keepers": {
@@ -1932,13 +2118,13 @@
           }
         ],
         "contracts": [],
-        "starts_by": null
+        "starts_by": "COPIED-SNAPSHOT"
       }
     },
     {
       "assumption_id": "SNAPSHOT-LAYOUT",
       "kind": "data_invariant",
-      "statement": "A snapshot keeps this fact: it has at most 1024 items and at most 65536 bytes in total. The header, the offsets and the data follow each other in live memory, and all these bytes are initialized. The start and the total size are multiples of 4. CSnapshotBuilder::Finish establishes it for the snapshot it makes, and CSnapshot::IsValid for one that it accepts. It holds for the empty snapshot and for a buffer filled with zeros. A copy of a whole snapshot has it too: CSnapshotStorage::Add, CDemoRecorder::RecordSnapshot, CDemoPlayer::DoTick, CClient and demo_extract_chat make such copies. The methods of CSnapshot keep it, and so do CSnapshotDelta::CreateDelta for `pTo` and GenerateHash for `pSnapshot`. It ends when the memory is released or used for other data. In this build, only these functions write CSnapshot.m_DataSize, CSnapshot.m_NumItems through a pointer, reference or object of the class: CSnapshotStorage::Add (snapshot.cpp:677), CSnapshotBuilder::Finish (snapshot.cpp:804).",
+      "statement": "A snapshot keeps this fact: it has at most 1024 items and at most 65536 bytes in total. The header, the offsets and the data follow each other in live memory, and all these bytes are initialized. The start and the total size are multiples of 4. CSnapshotBuilder::Finish establishes it for the snapshot it makes, and CSnapshot::IsValid for one that it accepts. It holds for the empty snapshot and for a buffer filled with zeros. A copy of a whole snapshot has it too: CSnapshotStorage::Add, CDemoRecorder::RecordSnapshot, CDemoPlayer::DoTick, CClient and demo_extract_chat make such copies. The methods of CSnapshot keep it, and so do CSnapshotDelta::CreateDelta for `pTo` and GenerateHash for `pSnapshot`. It ends when the memory is released or used for other data. In this build, only these functions write CSnapshot.m_DataSize, CSnapshot.m_NumItems through a pointer, reference or object of the class: CClient::OnDemoPlayerSnapshot (client.cpp:2756), CSnapshotStorage::Add (snapshot.cpp:677), CSnapshotBuilder::Finish (snapshot.cpp:804), CClientSnapshotHandler::OnDemoPlayerSnapshot (demo_extract_chat.cpp:122).",
       "guarantor": "component_owner",
       "guarantor_detail": "Finish copies the builder's initialized data. IsValid checks the numbers and the total size (snapshot.cpp:139-144) of data from Finish or CVariableInt::Decompress, which writes every byte it reports. CreateDelta gets as `pTo` what Finish just made (server.cpp:1067-1124) or RecordSnapshot's argument (demo.cpp:335), which comes from there (server.cpp:1042-1079, client.cpp:2282) or passed IsValid (demo.cpp:705-743, client.cpp:2215). GenerateHash gets a snapshot of CreateDelta.",
       "formal_role": "hypothesis",
@@ -1957,7 +2143,7 @@
         "src/engine/shared/compression.cpp:37-55",
         "src/engine/client/client.cpp:2193-2300",
         "src/engine/client/client.cpp:2756-2792",
-        "src/engine/client/client.cpp:4129-4140",
+        "src/engine/client/client.cpp:4130-4140",
         "src/game/client/sixup_translate_snapshot.cpp:12-72",
         "src/game/client/sixup_translate_snapshot.cpp:436-490",
         "src/tools/demo_extract_chat.cpp:32-133"
@@ -1966,7 +2152,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
         }
       ],
       "keepers": {
@@ -2031,8 +2217,40 @@
           }
         ],
         "contracts": [],
-        "starts_by": null
+        "starts_by": "COPIED-SNAPSHOT"
       }
+    },
+    {
+      "assumption_id": "COPIED-SNAPSHOT",
+      "kind": "caller_obligation",
+      "statement": "A snapshot can also start in two other ways, and then it has the facts of a complete snapshot from the start. It can be a copy of all bytes of a snapshot that has them. The copy that CSnapshotStorage::Add makes is one, because its callers pass a complete snapshot and its size. Or it is a CSnapshotBuffer filled with zeros, which is a snapshot without items. Any other snapshot was made by CSnapshotBuilder::Finish, was accepted by CSnapshot::IsValid, or is the empty one, before a function that needs these facts gets it.",
+      "guarantor": "caller",
+      "guarantor_detail": "RecordSnapshot (demo.cpp:326, 340), DoTick (demo.cpp:715, 732), CClient (client.cpp:2257, 2788-2789) and demo_extract_chat (demo_extract_chat.cpp:130) copy as many bytes as Finish returned or IsValid compared with the total size, or the whole buffer. CClient and demo_extract_chat fill their buffers with zeros first (client.cpp:4130, demo_extract_chat.cpp:35).",
+      "formal_role": "ambient",
+      "lean_expr": null,
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/snapshot.h:73-80",
+        "src/engine/shared/snapshot.cpp:136-173",
+        "src/engine/shared/snapshot.cpp:677-715",
+        "src/engine/shared/snapshot.cpp:804-819",
+        "src/engine/server/server.cpp:1062-1094",
+        "src/engine/shared/demo.cpp:312-343",
+        "src/engine/shared/demo.cpp:690-745",
+        "src/engine/client/client.cpp:2208-2297",
+        "src/engine/client/client.cpp:2756-2792",
+        "src/engine/client/client.cpp:4128-4140",
+        "src/tools/demo_extract_chat.cpp:32-41",
+        "src/tools/demo_extract_chat.cpp:122-133"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+        }
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "SNAPSHOT-ITEM-NUMBER",
@@ -2064,17 +2282,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN9CSnapshot14InvalidateItemEi",
-          "sha256": "79cbc0452583404cd21dd25445677c7c3c9d05ab7ef42a1cbe96a87a4acca824"
+          "sha256": "d755399dd745b8217208e3aaba29dfd8ad8643c0b020be6056c4b0ec7a0566bb"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CSnapshot11GetItemSizeEi",
-          "sha256": "893afb30ed4f6d4ca7306ae23f5965c8497039bff2aff80a011b637fec38315a"
+          "sha256": "e7c72fb2a39cd59c5d3e6d71d26575d0da05600939403b6add0fec780d9fb37f"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CSnapshot7GetItemEi",
-          "sha256": "19539d0a96653a36e3c3dbf53e4d7cda26e3272d1672519805415fb6d697e0ad"
+          "sha256": "7530ff0f51fe6e47583ad5f3287e34fd7872793d18bc4874beb380d121910c21"
         }
       ],
       "keepers": null
@@ -2082,11 +2300,11 @@
     {
       "assumption_id": "SNAPSHOT-ITEM-PLACE",
       "kind": "data_invariant",
-      "statement": "A snapshot keeps this fact for each of its items: the item's offset is a multiple of 4 and not negative, and the data has at least the item's 4-byte header from there on. It holds for a snapshot that CSnapshotBuilder::Finish made or CSnapshot::IsValid accepted. The methods of CSnapshot do not change offsets, and a copy of a whole snapshot has the same ones. It ends when the memory is used for other data. In this build, only these functions write CSnapshot.m_DataSize, CSnapshot.m_NumItems through a pointer, reference or object of the class: CSnapshotStorage::Add (snapshot.cpp:677), CSnapshotBuilder::Finish (snapshot.cpp:804).",
+      "statement": "A snapshot keeps this fact for each of its items: the item's offset is a multiple of 4 and not negative, and at least its 4-byte header fits before the next item or the end of the data. CSnapshotBuilder::Finish establishes it for the snapshot it makes, and CSnapshot::IsValid for one that it accepts. It also holds for a snapshot without items. The methods of CSnapshot do not change offsets, and neither do CSnapshotDelta::CreateDelta for `pTo` and GenerateHash for `pSnapshot`. A copy of a whole snapshot has the same offsets. The fact ends when the memory is used for other data. In this build, only these functions write CSnapshot.m_DataSize, CSnapshot.m_NumItems through a pointer, reference or object of the class: CClient::OnDemoPlayerSnapshot (client.cpp:2756), CSnapshotStorage::Add (snapshot.cpp:677), CSnapshotBuilder::Finish (snapshot.cpp:804), CClientSnapshotHandler::OnDemoPlayerSnapshot (demo_extract_chat.cpp:122).",
       "guarantor": "component_owner",
       "guarantor_detail": "IsValid checks each offset (snapshot.cpp:148-157) and that no item has a negative size (snapshot.cpp:160-170). NewItemRaw adds each item at the end of the data and then counts its header and data (snapshot.cpp:906-930).",
       "formal_role": "hypothesis",
-      "lean_expr": "0 ≤ i32(this_ + 8 + 4 * Index.toInt) ∧ i32(this_ + 8 + 4 * Index.toInt) + 4 ≤ i32(this_) ∧ aligned(this_ + 8 + 4 * i32(this_ + 4) + i32(this_ + 8 + 4 * Index.toInt), 4)",
+      "lean_expr": "every(i, 1024, i < i32(this_ + 4) → 0 ≤ i32(this_ + 8 + 4 * i) ∧ i32(this_ + 8 + 4 * i) + 4 ≤ i32(this_) ∧ aligned(this_ + 8 + 4 * i32(this_ + 4) + i32(this_ + 8 + 4 * i), 4) ∧ (i + 1 < i32(this_ + 4) → i32(this_ + 8 + 4 * i) + 4 ≤ i32(this_ + 8 + 4 * (i + 1))))",
       "origin": "model",
       "source_refs": [
         "src/engine/shared/snapshot.cpp:20-34",
@@ -2098,7 +2316,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
         }
       ],
       "keepers": {
@@ -2107,7 +2325,8 @@
         ],
         "established_by": [
           "CSnapshot.IsValid:c220195993",
-          "CSnapshotBuilder.Finish:a628b5a6ef"
+          "CSnapshotBuilder.Finish:a628b5a6ef",
+          "CSnapshot.EmptySnapshot:f4a595ab53"
         ],
         "kept_by": [
           "CSnapshot.GetItem:d355fe3185",
@@ -2119,28 +2338,60 @@
           "CSnapshot.FindItem:8150b4c554",
           "CSnapshot.Crc:c3a6953b61",
           "CSnapshot.DebugDump:0bc8686b36",
+          "GenerateHash:826ed13a42",
+          "CSnapshotDelta.CreateDelta:9cb5caba4e",
           "CSnapshot.Offsets:104cce9ebc",
           "CSnapshot.DataStart:39d1477b50",
           "CSnapshot.OffsetSize:033896f67b",
           "CSnapshot.TotalSize:53abb3595e",
           "CSnapshot.NumItems:29ac76e91e",
-          "CSnapshot.DataSize:c800a14c20",
-          "CSnapshot.EmptySnapshot:f4a595ab53"
+          "CSnapshot.DataSize:c800a14c20"
         ],
         "ended_by": [],
-        "wordings": [],
+        "wordings": [
+          {
+            "function_id": "CSnapshot.IsValid:c220195993",
+            "lean_expr": "¬result ∨ every(i, 1024, i < i32(this_ + 4) → 0 ≤ i32(this_ + 8 + 4 * i) ∧ i32(this_ + 8 + 4 * i) + 4 ≤ i32(this_) ∧ aligned(this_ + 8 + 4 * i32(this_ + 4) + i32(this_ + 8 + 4 * i), 4) ∧ (i + 1 < i32(this_ + 4) → i32(this_ + 8 + 4 * i) + 4 ≤ i32(this_ + 8 + 4 * (i + 1))))",
+            "object": null,
+            "apart_by": null
+          },
+          {
+            "function_id": "GenerateHash:826ed13a42",
+            "lean_expr": "every(i, 1024, i < i32(pSnapshot + 4) → 0 ≤ i32(pSnapshot + 8 + 4 * i) ∧ i32(pSnapshot + 8 + 4 * i) + 4 ≤ i32(pSnapshot) ∧ aligned(pSnapshot + 8 + 4 * i32(pSnapshot + 4) + i32(pSnapshot + 8 + 4 * i), 4) ∧ (i + 1 < i32(pSnapshot + 4) → i32(pSnapshot + 8 + 4 * i) + 4 ≤ i32(pSnapshot + 8 + 4 * (i + 1))))",
+            "object": null,
+            "apart_by": null
+          },
+          {
+            "function_id": "CSnapshotDelta.CreateDelta:9cb5caba4e",
+            "lean_expr": "every(i, 1024, i < i32(pTo + 4) → 0 ≤ i32(pTo + 8 + 4 * i) ∧ i32(pTo + 8 + 4 * i) + 4 ≤ i32(pTo) ∧ aligned(pTo + 8 + 4 * i32(pTo + 4) + i32(pTo + 8 + 4 * i), 4) ∧ (i + 1 < i32(pTo + 4) → i32(pTo + 8 + 4 * i) + 4 ≤ i32(pTo + 8 + 4 * (i + 1))))",
+            "object": null,
+            "apart_by": null
+          },
+          {
+            "function_id": "CSnapshotBuilder.Finish:a628b5a6ef",
+            "lean_expr": "every(i, 1024, i < i32(pBuffer + 4) → 0 ≤ i32(pBuffer + 8 + 4 * i) ∧ i32(pBuffer + 8 + 4 * i) + 4 ≤ i32(pBuffer) ∧ aligned(pBuffer + 8 + 4 * i32(pBuffer + 4) + i32(pBuffer + 8 + 4 * i), 4) ∧ (i + 1 < i32(pBuffer + 4) → i32(pBuffer + 8 + 4 * i) + 4 ≤ i32(pBuffer + 8 + 4 * (i + 1))))",
+            "object": null,
+            "apart_by": null
+          },
+          {
+            "function_id": "CSnapshot.EmptySnapshot:f4a595ab53",
+            "lean_expr": "every(i, 1024, i < i32(result + 4) → 0 ≤ i32(result + 8 + 4 * i) ∧ i32(result + 8 + 4 * i) + 4 ≤ i32(result) ∧ aligned(result + 8 + 4 * i32(result + 4) + i32(result + 8 + 4 * i), 4) ∧ (i + 1 < i32(result + 4) → i32(result + 8 + 4 * i) + 4 ≤ i32(result + 8 + 4 * (i + 1))))",
+            "object": null,
+            "apart_by": null
+          }
+        ],
         "contracts": [],
-        "starts_by": null
+        "starts_by": "COPIED-SNAPSHOT"
       }
     },
     {
       "assumption_id": "SNAPSHOT-ITEM-OFFSETS",
       "kind": "data_invariant",
-      "statement": "A snapshot keeps this fact for each of its items: the item's offset and that of the next item, if there is one, are multiples of 4 from 0 to the size of the data. It holds for a snapshot that CSnapshotBuilder::Finish made, and CSnapshot::IsValid establishes it for other data before it asks for the size of an item. The methods of CSnapshot do not change offsets, and a copy of a whole snapshot has the same ones. It ends when the memory is used for other data. In this build, only these functions write CSnapshot.m_DataSize, CSnapshot.m_NumItems through a pointer, reference or object of the class: CSnapshotStorage::Add (snapshot.cpp:677), CSnapshotBuilder::Finish (snapshot.cpp:804).",
+      "statement": "A snapshot keeps this fact for each of its items: the item's offset is a multiple of 4 from 0 to the size of the data. CSnapshotBuilder::Finish establishes it for the snapshot it makes. CSnapshot::IsValid establishes it for other data before it asks for the size of an item. It also holds for a snapshot without items. The methods of CSnapshot do not change offsets, and a copy of a whole snapshot has the same ones. The fact ends when the memory is used for other data. In this build, only these functions write CSnapshot.m_DataSize, CSnapshot.m_NumItems through a pointer, reference or object of the class: CClient::OnDemoPlayerSnapshot (client.cpp:2756), CSnapshotStorage::Add (snapshot.cpp:677), CSnapshotBuilder::Finish (snapshot.cpp:804), CClientSnapshotHandler::OnDemoPlayerSnapshot (demo_extract_chat.cpp:122).",
       "guarantor": "component_owner",
       "guarantor_detail": "IsValid checks each offset first and only then calls GetItemSize (snapshot.cpp:148-163). NewItemRaw uses the size of the data so far as the offset, and all sizes are multiples of 4 (snapshot.cpp:887, 906-930). The other callers of GetItemSize have complete snapshots.",
       "formal_role": "hypothesis",
-      "lean_expr": "0 ≤ i32(this_ + 8 + 4 * Index.toInt) ∧ i32(this_ + 8 + 4 * Index.toInt) ≤ i32(this_) ∧ aligned(this_ + 8 + 4 * i32(this_ + 4) + i32(this_ + 8 + 4 * Index.toInt), 4) ∧ (i32(this_ + 4) ≤ Index.toInt + 1 ∨ 0 ≤ i32(this_ + 8 + 4 * (Index.toInt + 1)) ∧ i32(this_ + 8 + 4 * (Index.toInt + 1)) ≤ i32(this_) ∧ aligned(this_ + 8 + 4 * i32(this_ + 4) + i32(this_ + 8 + 4 * (Index.toInt + 1)), 4))",
+      "lean_expr": "every(i, 1024, i < i32(this_ + 4) → 0 ≤ i32(this_ + 8 + 4 * i) ∧ i32(this_ + 8 + 4 * i) ≤ i32(this_) ∧ aligned(this_ + 8 + 4 * i32(this_ + 4) + i32(this_ + 8 + 4 * i), 4))",
       "origin": "model",
       "source_refs": [
         "src/engine/shared/snapshot.cpp:20-34",
@@ -2152,7 +2403,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
         }
       ],
       "keepers": {
@@ -2161,7 +2412,8 @@
         ],
         "established_by": [
           "CSnapshot.IsValid:c220195993",
-          "CSnapshotBuilder.Finish:a628b5a6ef"
+          "CSnapshotBuilder.Finish:a628b5a6ef",
+          "CSnapshot.EmptySnapshot:f4a595ab53"
         ],
         "kept_by": [
           "CSnapshot.GetItem:d355fe3185",
@@ -2178,13 +2430,31 @@
           "CSnapshot.OffsetSize:033896f67b",
           "CSnapshot.TotalSize:53abb3595e",
           "CSnapshot.NumItems:29ac76e91e",
-          "CSnapshot.DataSize:c800a14c20",
-          "CSnapshot.EmptySnapshot:f4a595ab53"
+          "CSnapshot.DataSize:c800a14c20"
         ],
         "ended_by": [],
-        "wordings": [],
+        "wordings": [
+          {
+            "function_id": "CSnapshot.IsValid:c220195993",
+            "lean_expr": "¬result ∨ every(i, 1024, i < i32(this_ + 4) → 0 ≤ i32(this_ + 8 + 4 * i) ∧ i32(this_ + 8 + 4 * i) ≤ i32(this_) ∧ aligned(this_ + 8 + 4 * i32(this_ + 4) + i32(this_ + 8 + 4 * i), 4))",
+            "object": null,
+            "apart_by": null
+          },
+          {
+            "function_id": "CSnapshotBuilder.Finish:a628b5a6ef",
+            "lean_expr": "every(i, 1024, i < i32(pBuffer + 4) → 0 ≤ i32(pBuffer + 8 + 4 * i) ∧ i32(pBuffer + 8 + 4 * i) ≤ i32(pBuffer) ∧ aligned(pBuffer + 8 + 4 * i32(pBuffer + 4) + i32(pBuffer + 8 + 4 * i), 4))",
+            "object": null,
+            "apart_by": null
+          },
+          {
+            "function_id": "CSnapshot.EmptySnapshot:f4a595ab53",
+            "lean_expr": "every(i, 1024, i < i32(result + 4) → 0 ≤ i32(result + 8 + 4 * i) ∧ i32(result + 8 + 4 * i) ≤ i32(result) ∧ aligned(result + 8 + 4 * i32(result + 4) + i32(result + 8 + 4 * i), 4))",
+            "object": null,
+            "apart_by": null
+          }
+        ],
         "contracts": [],
-        "starts_by": null
+        "starts_by": "COPIED-SNAPSHOT"
       }
     },
     {
@@ -2207,17 +2477,43 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CSnapshot7IsValidEm",
-          "sha256": "a051717f1b893556361f67bbe23635ec70cf195274fc56588f03906dfeacd7fa"
+          "sha256": "be93510645187ddbe2adf176aa871e7ef5bb6db1cb15b683e176521bd36bdaf4"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12CVariableInt10DecompressEPKviPvi",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN14CSnapshotDelta11UnpackDeltaEPK9CSnapshotP15CSnapshotBufferPKvi",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "COPIED-ITEM",
+      "kind": "caller_obligation",
+      "statement": "An item that CSnapshotBuilder::NewItemRaw did not write is in the data that CSnapshot::IsValid gets, or it was copied together with the rest of a snapshot. In both cases all bytes of the item are initialized before a method of CSnapshotItem is called on it.",
+      "guarantor": "caller",
+      "guarantor_detail": "CVariableInt::Decompress writes every byte that it reports (compression.cpp:37-55), and UnpackDelta returns what CSnapshotBuilder::Finish made (snapshot.cpp:626). The copies are those in COPIED-SNAPSHOT and the one in the builder's Init7 (engine/shared/sixup_translate_snapshot.cpp:16-19).",
+      "formal_role": "ambient",
+      "lean_expr": null,
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/compression.cpp:37-55",
+        "src/engine/shared/snapshot.cpp:513-627",
+        "src/engine/shared/snapshot.cpp:804-819",
+        "src/engine/shared/sixup_translate_snapshot.cpp:6-20",
+        "src/engine/shared/demo.cpp:660-745",
+        "src/engine/client/client.cpp:2193-2297"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
         }
       ],
       "keepers": null
@@ -2241,7 +2537,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
         }
       ],
       "keepers": {
@@ -2269,7 +2565,7 @@
           }
         ],
         "contracts": [],
-        "starts_by": null
+        "starts_by": "COPIED-ITEM"
       }
     },
     {
@@ -2321,15 +2617,64 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CSnapshotDelta11CreateDeltaEPK9CSnapshotS2_P20CSnapshotDeltaBuffer",
-          "sha256": "3fd5d098f38d0df98e063cd5e31470535476324b0fbe8cfbd3e880a268010a89"
+          "sha256": "e95e18aada72cb6a3b25812e30073cdc44a6494c82f24276c1751650cb4cdce4"
         }
       ],
       "keepers": null
     },
     {
+      "assumption_id": "HASH-LIST-CONTENTS",
+      "kind": "data_invariant",
+      "statement": "A hash list keeps this fact: each of its 256 buckets uses 0 to 64 places, and the keys and item numbers in the used places are initialized. GenerateHash establishes it. GetItemIndexHashed keeps it. It ends when CSnapshotDelta::CreateDelta returns, because the list is a local array of that function. In this build, only these functions write CItemList.m_Num, CItemList.m_aKeys, CItemList.m_aIndex through a pointer, reference or object of the class: GenerateHash (snapshot.cpp:199).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "GenerateHash first sets the number of used places in every bucket to 0. Then it writes the key and the item number into the next place of a bucket before it counts the place, and it only does so while fewer than 64 are used (snapshot.cpp:199-215).",
+      "formal_role": "hypothesis",
+      "lean_expr": "every(i, 256, 0 ≤ i32(this_ + 516 * i) ∧ i32(this_ + 516 * i) ≤ 64 ∧ plain(this_ + 516 * i + 4, 4 * i32(this_ + 516 * i)) ∧ plain(this_ + 516 * i + 260, 4 * i32(this_ + 516 * i)))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/snapshot.cpp:175-227",
+        "src/engine/shared/snapshot.cpp:298-333"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "CItemList"
+        ],
+        "established_by": [
+          "GenerateHash:826ed13a42"
+        ],
+        "kept_by": [
+          "GetItemIndexHashed:0ca0dcfbe2"
+        ],
+        "ended_by": [],
+        "wordings": [
+          {
+            "function_id": "GenerateHash:826ed13a42",
+            "lean_expr": "every(i, 256, 0 ≤ i32(pHashlist + 516 * i) ∧ i32(pHashlist + 516 * i) ≤ 64 ∧ plain(pHashlist + 516 * i + 4, 4 * i32(pHashlist + 516 * i)) ∧ plain(pHashlist + 516 * i + 260, 4 * i32(pHashlist + 516 * i)))",
+            "object": null,
+            "apart_by": null
+          },
+          {
+            "function_id": "GetItemIndexHashed:0ca0dcfbe2",
+            "lean_expr": "every(i, 256, 0 ≤ i32(pHashlist + 516 * i) ∧ i32(pHashlist + 516 * i) ≤ 64 ∧ plain(pHashlist + 516 * i + 4, 4 * i32(pHashlist + 516 * i)) ∧ plain(pHashlist + 516 * i + 260, 4 * i32(pHashlist + 516 * i)))",
+            "object": null,
+            "apart_by": null
+          }
+        ],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
       "assumption_id": "OLD-SNAPSHOT",
       "kind": "data_invariant",
-      "statement": "The snapshot that CSnapshotDelta::CreateDelta gets as `pFrom` keeps the fact in SNAPSHOT-LAYOUT: it has at most 1024 items and at most 65536 bytes in total, and all these bytes are initialized. CSnapshotBuilder::Finish or CSnapshot::IsValid established it, or the snapshot is a whole copy or the empty one. The methods of CSnapshot and CreateDelta keep it. It ends when the memory is released or used for other data. In this build, only these functions write CSnapshot.m_DataSize, CSnapshot.m_NumItems through a pointer, reference or object of the class: CSnapshotStorage::Add (snapshot.cpp:677), CSnapshotBuilder::Finish (snapshot.cpp:804).",
+      "statement": "The snapshot that CSnapshotDelta::CreateDelta gets as `pFrom` keeps the fact in SNAPSHOT-LAYOUT: it has at most 1024 items and at most 65536 bytes in total, and all these bytes are initialized. CSnapshotBuilder::Finish or CSnapshot::IsValid established it, or the snapshot is a whole copy or the empty one. The methods of CSnapshot and CreateDelta keep it. It ends when the memory is released or used for other data. In this build, only these functions write CSnapshot.m_DataSize, CSnapshot.m_NumItems through a pointer, reference or object of the class: CClient::OnDemoPlayerSnapshot (client.cpp:2756), CSnapshotStorage::Add (snapshot.cpp:677), CSnapshotBuilder::Finish (snapshot.cpp:804), CClientSnapshotHandler::OnDemoPlayerSnapshot (demo_extract_chat.cpp:122).",
       "guarantor": "component_owner",
       "guarantor_detail": "CServer::DoSnapshot passes a stored snapshot or the empty one (server.cpp:1097-1124). CDemoRecorder::RecordSnapshot passes its copy of an earlier snapshot (demo.cpp:326-340).",
       "formal_role": "hypothesis",
@@ -2349,7 +2694,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
         }
       ],
       "keepers": {
@@ -2407,7 +2752,89 @@
           }
         ],
         "contracts": [],
-        "starts_by": null
+        "starts_by": "COPIED-SNAPSHOT"
+      }
+    },
+    {
+      "assumption_id": "OLD-SNAPSHOT-ITEMS",
+      "kind": "data_invariant",
+      "statement": "The snapshot that CSnapshotDelta::CreateDelta gets as `pFrom` keeps the fact in SNAPSHOT-ITEM-PLACE: each item's offset is a multiple of 4 and not negative, and at least its 4-byte header fits before the next item or the end of the data. CSnapshotBuilder::Finish or CSnapshot::IsValid established it, or the snapshot is a whole copy or the empty one. The methods of CSnapshot and CreateDelta keep it. It ends when the memory is released or used for other data. In this build, only these functions write CSnapshot.m_DataSize, CSnapshot.m_NumItems through a pointer, reference or object of the class: CClient::OnDemoPlayerSnapshot (client.cpp:2756), CSnapshotStorage::Add (snapshot.cpp:677), CSnapshotBuilder::Finish (snapshot.cpp:804), CClientSnapshotHandler::OnDemoPlayerSnapshot (demo_extract_chat.cpp:122).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The snapshot is the one in OLD-SNAPSHOT. IsValid checks each offset and that no item has a negative size (snapshot.cpp:148-170), and NewItemRaw adds each item at the end of the data (snapshot.cpp:906-930).",
+      "formal_role": "hypothesis",
+      "lean_expr": "every(i, 1024, i < i32(this_ + 4) → 0 ≤ i32(this_ + 8 + 4 * i) ∧ i32(this_ + 8 + 4 * i) + 4 ≤ i32(this_) ∧ aligned(this_ + 8 + 4 * i32(this_ + 4) + i32(this_ + 8 + 4 * i), 4) ∧ (i + 1 < i32(this_ + 4) → i32(this_ + 8 + 4 * i) + 4 ≤ i32(this_ + 8 + 4 * (i + 1))))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/snapshot.cpp:136-173",
+        "src/engine/shared/snapshot.cpp:804-819",
+        "src/engine/shared/snapshot.cpp:881-934",
+        "src/engine/server/server.cpp:1097-1124",
+        "src/engine/shared/demo.cpp:312-343",
+        "src/engine/client/client.cpp:2278-2300"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "CSnapshot"
+        ],
+        "established_by": [
+          "CSnapshot.IsValid:c220195993",
+          "CSnapshotBuilder.Finish:a628b5a6ef",
+          "CSnapshot.EmptySnapshot:f4a595ab53"
+        ],
+        "kept_by": [
+          "CSnapshot.GetItem:d355fe3185",
+          "CSnapshot.GetItemSize:2f0ef76de9",
+          "CSnapshot.GetItemType:ac998992e8",
+          "CSnapshot.GetExternalItemType:08f20fca93",
+          "CSnapshot.GetItemIndex:a5cacda011",
+          "CSnapshot.InvalidateItem:682627c677",
+          "CSnapshot.FindItem:8150b4c554",
+          "CSnapshot.Crc:c3a6953b61",
+          "CSnapshot.DebugDump:0bc8686b36",
+          "CSnapshotDelta.CreateDelta:9cb5caba4e",
+          "CSnapshot.Offsets:104cce9ebc",
+          "CSnapshot.DataStart:39d1477b50",
+          "CSnapshot.OffsetSize:033896f67b",
+          "CSnapshot.TotalSize:53abb3595e",
+          "CSnapshot.NumItems:29ac76e91e",
+          "CSnapshot.DataSize:c800a14c20"
+        ],
+        "ended_by": [],
+        "wordings": [
+          {
+            "function_id": "CSnapshot.IsValid:c220195993",
+            "lean_expr": "¬result ∨ every(i, 1024, i < i32(this_ + 4) → 0 ≤ i32(this_ + 8 + 4 * i) ∧ i32(this_ + 8 + 4 * i) + 4 ≤ i32(this_) ∧ aligned(this_ + 8 + 4 * i32(this_ + 4) + i32(this_ + 8 + 4 * i), 4) ∧ (i + 1 < i32(this_ + 4) → i32(this_ + 8 + 4 * i) + 4 ≤ i32(this_ + 8 + 4 * (i + 1))))",
+            "object": null,
+            "apart_by": null
+          },
+          {
+            "function_id": "CSnapshotDelta.CreateDelta:9cb5caba4e",
+            "lean_expr": "every(i, 1024, i < i32(pFrom + 4) → 0 ≤ i32(pFrom + 8 + 4 * i) ∧ i32(pFrom + 8 + 4 * i) + 4 ≤ i32(pFrom) ∧ aligned(pFrom + 8 + 4 * i32(pFrom + 4) + i32(pFrom + 8 + 4 * i), 4) ∧ (i + 1 < i32(pFrom + 4) → i32(pFrom + 8 + 4 * i) + 4 ≤ i32(pFrom + 8 + 4 * (i + 1))))",
+            "object": null,
+            "apart_by": null
+          },
+          {
+            "function_id": "CSnapshotBuilder.Finish:a628b5a6ef",
+            "lean_expr": "every(i, 1024, i < i32(pBuffer + 4) → 0 ≤ i32(pBuffer + 8 + 4 * i) ∧ i32(pBuffer + 8 + 4 * i) + 4 ≤ i32(pBuffer) ∧ aligned(pBuffer + 8 + 4 * i32(pBuffer + 4) + i32(pBuffer + 8 + 4 * i), 4) ∧ (i + 1 < i32(pBuffer + 4) → i32(pBuffer + 8 + 4 * i) + 4 ≤ i32(pBuffer + 8 + 4 * (i + 1))))",
+            "object": null,
+            "apart_by": null
+          },
+          {
+            "function_id": "CSnapshot.EmptySnapshot:f4a595ab53",
+            "lean_expr": "every(i, 1024, i < i32(result + 4) → 0 ≤ i32(result + 8 + 4 * i) ∧ i32(result + 8 + 4 * i) + 4 ≤ i32(result) ∧ aligned(result + 8 + 4 * i32(result + 4) + i32(result + 8 + 4 * i), 4) ∧ (i + 1 < i32(result + 4) → i32(result + 8 + 4 * i) + 4 ≤ i32(result + 8 + 4 * (i + 1))))",
+            "object": null,
+            "apart_by": null
+          }
+        ],
+        "contracts": [],
+        "starts_by": "COPIED-SNAPSHOT"
       }
     },
     {
@@ -2428,7 +2855,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CSnapshotDelta11CreateDeltaEPK9CSnapshotS2_P20CSnapshotDeltaBuffer",
-          "sha256": "3fd5d098f38d0df98e063cd5e31470535476324b0fbe8cfbd3e880a268010a89"
+          "sha256": "e95e18aada72cb6a3b25812e30073cdc44a6494c82f24276c1751650cb4cdce4"
         }
       ],
       "keepers": null
@@ -2450,7 +2877,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
         }
       ],
       "keepers": {
@@ -2468,7 +2895,9 @@
           "CSnapshotDelta.EmptyDelta:4eb5f0e50f",
           "CSnapshotDelta.CreateDelta:9cb5caba4e",
           "CSnapshotDelta.DebugDumpDelta:02cdcee4e9",
-          "CSnapshotDelta.UnpackDelta:6c5abf7b67"
+          "CSnapshotDelta.UnpackDelta:6c5abf7b67",
+          "CSnapshotDelta.GetDataRate:39eaef26ee",
+          "CSnapshotDelta.GetDataUpdates:c106e9e8e0"
         ],
         "ended_by": [],
         "wordings": [],
@@ -2494,7 +2923,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
         }
       ],
       "keepers": {
@@ -2512,7 +2941,9 @@
           "CSnapshotDelta.EmptyDelta:4eb5f0e50f",
           "CSnapshotDelta.CreateDelta:9cb5caba4e",
           "CSnapshotDelta.DebugDumpDelta:02cdcee4e9",
-          "CSnapshotDelta.UnpackDelta:6c5abf7b67"
+          "CSnapshotDelta.UnpackDelta:6c5abf7b67",
+          "CSnapshotDelta.GetDataRate:39eaef26ee",
+          "CSnapshotDelta.GetDataUpdates:c106e9e8e0"
         ],
         "ended_by": [],
         "wordings": [
@@ -2526,6 +2957,159 @@
         "contracts": [],
         "starts_by": null
       }
+    },
+    {
+      "assumption_id": "DATA-UPDATES",
+      "kind": "data_invariant",
+      "statement": "The class keeps this fact: all 32768 counters of the updates are initialized. Both constructors establish it. If it holds before a call of any other method, it holds after that call. UnpackDelta adds 1 to one counter. The fact ends when the object is destroyed. In this build, only these functions write CSnapshotDelta.m_aSnapshotDataUpdates through a pointer, reference or object of the class: CSnapshotDelta::CSnapshotDelta (snapshot.cpp:269), CSnapshotDelta::CSnapshotDelta (snapshot.cpp:277), CSnapshotDelta::UnpackDelta (snapshot.cpp:513).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The array is private (snapshot.h:112). The first constructor sets all of it to 0 and the second copies it (snapshot.cpp:269-283). After that, only UnpackDelta changes it (snapshot.cpp:614).",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(this_ + 262272, 262144)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/snapshot.h:93-128",
+        "src/engine/shared/snapshot.cpp:269-283",
+        "src/engine/shared/snapshot.cpp:555-623"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "CSnapshotDelta"
+        ],
+        "established_by": [
+          "CSnapshotDelta.CSnapshotDelta:c0c0a32f34",
+          "CSnapshotDelta.CSnapshotDelta:79e840c98d"
+        ],
+        "kept_by": [
+          "CSnapshotDelta.DiffItem:f4e4080c67",
+          "CSnapshotDelta.UndiffItem:d311e1c84d",
+          "CSnapshotDelta.SetStaticsize:0308b89544",
+          "CSnapshotDelta.EmptyDelta:4eb5f0e50f",
+          "CSnapshotDelta.CreateDelta:9cb5caba4e",
+          "CSnapshotDelta.DebugDumpDelta:02cdcee4e9",
+          "CSnapshotDelta.UnpackDelta:6c5abf7b67",
+          "CSnapshotDelta.GetDataRate:39eaef26ee",
+          "CSnapshotDelta.GetDataUpdates:c106e9e8e0"
+        ],
+        "ended_by": [],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "COPIED-DELTA",
+      "kind": "data_invariant",
+      "statement": "The CSnapshotDelta that the copy constructor gets as `Old` keeps this fact: its 64 fixed item sizes and its 65536 counters are initialized. The default constructor establishes it. The copy constructor only reads `Old`, and if the fact holds before a call of any other method, it holds after that call. It ends when the object is destroyed. In this build, only these functions write CSnapshotDelta.m_aItemSizes, CSnapshotDelta.m_aSnapshotDataRate, CSnapshotDelta.m_aSnapshotDataUpdates through a pointer, reference or object of the class: CSnapshotDelta::CSnapshotDelta (snapshot.cpp:269), CSnapshotDelta::CSnapshotDelta (snapshot.cpp:277), CSnapshotDelta::SetStaticsize (snapshot.cpp:285), CSnapshotDelta::UnpackDelta (snapshot.cpp:513).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "CDemoEdit::CDemoEdit is the only caller. It copies the two objects that belong to CClient (demoedit.cpp:8-10, client.cpp:4058), which the default constructor made (client.h:211-212).",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(this_ + 0, 128) ∧ plain(this_ + 128, 262144) ∧ plain(this_ + 262272, 262144)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/snapshot.h:93-128",
+        "src/engine/shared/snapshot.cpp:269-290",
+        "src/engine/shared/snapshot.cpp:555-623",
+        "src/engine/client/demoedit.cpp:8-21",
+        "src/engine/client/client.h:209-213",
+        "src/engine/client/client.cpp:4054-4059"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "CSnapshotDelta"
+        ],
+        "established_by": [
+          "CSnapshotDelta.CSnapshotDelta:c0c0a32f34"
+        ],
+        "kept_by": [
+          "CSnapshotDelta.DiffItem:f4e4080c67",
+          "CSnapshotDelta.UndiffItem:d311e1c84d",
+          "CSnapshotDelta.CSnapshotDelta:79e840c98d",
+          "CSnapshotDelta.SetStaticsize:0308b89544",
+          "CSnapshotDelta.EmptyDelta:4eb5f0e50f",
+          "CSnapshotDelta.CreateDelta:9cb5caba4e",
+          "CSnapshotDelta.DebugDumpDelta:02cdcee4e9",
+          "CSnapshotDelta.UnpackDelta:6c5abf7b67",
+          "CSnapshotDelta.GetDataRate:39eaef26ee",
+          "CSnapshotDelta.GetDataUpdates:c106e9e8e0"
+        ],
+        "ended_by": [],
+        "wordings": [
+          {
+            "function_id": "CSnapshotDelta.CSnapshotDelta:79e840c98d",
+            "lean_expr": "plain(Old + 0, 128) ∧ plain(Old + 128, 262144) ∧ plain(Old + 262272, 262144)",
+            "object": null,
+            "apart_by": null
+          }
+        ],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "COPIED-DELTA-PLACE",
+      "kind": "caller_obligation",
+      "statement": "The CSnapshotDelta that the copy constructor makes does not overlap the one that it copies.",
+      "guarantor": "caller",
+      "guarantor_detail": "The only caller, CDemoEdit::CDemoEdit, makes two members of its own from two objects that belong to CClient (demoedit.cpp:8-10).",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(this_, 524432, Old, 524432)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/client/demoedit.cpp:8-21",
+        "src/engine/client/demoedit.h:1-40",
+        "src/engine/client/client.cpp:4054-4059"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN14CSnapshotDeltaC2ERKS_",
+          "sha256": "e07eb787fae2b4c5c8287c9c4615050af799772c55348916ad6329684eaf3179"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "COUNTER-NUMBER",
+      "kind": "caller_obligation",
+      "statement": "CSnapshotDelta::GetDataRate and GetDataUpdates get an item type from 0 to 32767.",
+      "guarantor": "caller",
+      "guarantor_detail": "The only caller, CClient::RenderDebug, counts from 0 to the last type in the protocol and from 32767 down to 32704 (client.cpp:1026, 1042).",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ Index.toInt ∧ Index.toInt ≤ 32767",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/snapshot.h:36-39",
+        "src/engine/shared/snapshot.h:110-122",
+        "src/engine/client/client.cpp:1018-1076"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK14CSnapshotDelta11GetDataRateEi",
+          "sha256": "19cdff3f26b044501a1d871bf529ec2e20f1080964f0a6ef2d525061942d4a26"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK14CSnapshotDelta14GetDataUpdatesEi",
+          "sha256": "617bcf8dcc4ba2c50b7855cc59ba84061a560214774855b47f61e2280f596035"
+        }
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "FIXED-SIZE",
@@ -2547,17 +3131,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CSnapshotDelta13SetStaticsizeEim",
-          "sha256": "b882cf796f5c4d68dd0c52c5379ace5baf276490765e7aedb5b6737b43f54505"
+          "sha256": "4c06198a63e018eed3fb15f674d99915edafeabe732ffb946ea9009071607323"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN7CServer17SnapSetStaticsizeEii",
-          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN7CServer18SnapSetStaticsize7Eii",
-          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
         }
       ],
       "keepers": null
@@ -2581,7 +3165,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CSnapshotDelta8DiffItemEPKiS1_Pii",
-          "sha256": "27bd9a2d17d15d67bb11bee59eb41786d85eb67d87edde82ee5e117d187a9c5b"
+          "sha256": "ecfc4dbeba9a772835fcbe2de6a187ee129f90c38c28c9da82784adf49d560ff"
         }
       ],
       "keepers": null
@@ -2605,12 +3189,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CSnapshotDelta10UndiffItemEPKiS1_PiiPm",
-          "sha256": "3d82e9c4abf6fd25750471ef90de23b36869fa38884482e3e0ded8d6a0cbe434"
+          "sha256": "60e7733c6bcdd6b2fb3af0c54ca65ee1784b77a95fc042ed703999a5a31a2a5d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CSnapshotDelta11UnpackDeltaEPK9CSnapshotP15CSnapshotBufferPKvi",
-          "sha256": "e30a0a28c2fea2ad90e059c24aea63731ab7cc76214aa433e52bbbb9a9e11608"
+          "sha256": "6448b5a0515f66c2331fc96b3c508ed2a93f4d4afb3ee1085e1823abd370092c"
         }
       ],
       "keepers": null
@@ -2632,7 +3216,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CSnapshotDelta10UndiffItemEPKiS1_PiiPm",
-          "sha256": "3d82e9c4abf6fd25750471ef90de23b36869fa38884482e3e0ded8d6a0cbe434"
+          "sha256": "60e7733c6bcdd6b2fb3af0c54ca65ee1784b77a95fc042ed703999a5a31a2a5d"
         }
       ],
       "keepers": null
@@ -2640,7 +3224,7 @@
     {
       "assumption_id": "STORAGE-ENDS",
       "kind": "data_invariant",
-      "statement": "The class keeps this fact: the list is empty and both ends are null, or neither end is null. Then both are the same holder, or two separate ones: the first has a next holder, the last has a previous one, and the tick of the first is smaller. The constructor and Init establish it with an empty list. If it holds before a call of Add, PurgeUntil, PurgeAll or Get, it holds after that call. It ends when the object is destroyed. In this build, only these functions write CSnapshotStorage.m_pFirst, CSnapshotStorage.m_pLast, CSnapshotStorage::CHolder.m_pPrev, CSnapshotStorage::CHolder.m_pNext, CSnapshotStorage::CHolder.m_Tick through a pointer, reference or object of the class: CSnapshotStorage::Init (snapshot.cpp:631), CSnapshotStorage::PurgeAll (snapshot.cpp:637), CSnapshotStorage::PurgeUntil (snapshot.cpp:650), CSnapshotStorage::Add (snapshot.cpp:677).",
+      "statement": "The class keeps this fact: the list is empty and both ends are null, or neither end is null. Then both are the same holder, or two separate ones: the first has a next holder, the last has a previous one, and the tick of the first is smaller. The constructor and Init establish it with an empty list. If it holds before a call of Add, PurgeUntil, PurgeAll or Get, it holds after that call. It ends when the object is destroyed. In this build, only these functions write CSnapshotStorage.m_pFirst, CSnapshotStorage.m_pLast, CSnapshotStorage::CHolder.m_pPrev, CSnapshotStorage::CHolder.m_pNext, CSnapshotStorage::CHolder.m_Tick through a pointer, reference or object of the class: mem_zero (mem.h:56), CClient::DemoPlayer_Play (client.cpp:4075), CSnapshotStorage::Init (snapshot.cpp:631), CSnapshotStorage::PurgeAll (snapshot.cpp:637), CSnapshotStorage::PurgeUntil (snapshot.cpp:650), CSnapshotStorage::Add (snapshot.cpp:677).",
       "guarantor": "component_owner",
       "guarantor_detail": "Only the class changes the list. Add links a new holder behind the last one and requires a greater tick (snapshot.cpp:703-714). PurgeUntil and PurgeAll release holders from the start and set both ends to null once none is left (snapshot.cpp:637-675).",
       "formal_role": "hypothesis",
@@ -2654,7 +3238,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
         }
       ],
       "keepers": {
@@ -2683,7 +3267,7 @@
     {
       "assumption_id": "STORAGE-FIRST",
       "kind": "data_invariant",
-      "statement": "The class keeps this fact: m_pFirst is null or points to a live holder from malloc whose numbers are initialized and that has no previous holder. The constructor and Init establish it with an empty list. If it holds before a call of Add, PurgeUntil, PurgeAll or Get, it holds after that call. It ends when the object is destroyed. In this build, only these functions write CSnapshotStorage.m_pFirst, CSnapshotStorage::CHolder.m_pPrev through a pointer, reference or object of the class: CSnapshotStorage::Init (snapshot.cpp:631), CSnapshotStorage::PurgeAll (snapshot.cpp:637), CSnapshotStorage::PurgeUntil (snapshot.cpp:650), CSnapshotStorage::Add (snapshot.cpp:677).",
+      "statement": "The class keeps this fact: m_pFirst is null or points to a live holder from malloc whose numbers are initialized and that has no previous holder. The constructor and Init establish it with an empty list. If it holds before a call of Add, PurgeUntil, PurgeAll or Get, it holds after that call. It ends when the object is destroyed. In this build, only these functions write CSnapshotStorage.m_pFirst, CSnapshotStorage::CHolder.m_pPrev through a pointer, reference or object of the class: mem_zero (mem.h:56), CSnapshotStorage::Init (snapshot.cpp:631), CSnapshotStorage::PurgeAll (snapshot.cpp:637), CSnapshotStorage::PurgeUntil (snapshot.cpp:650), CSnapshotStorage::Add (snapshot.cpp:677).",
       "guarantor": "component_owner",
       "guarantor_detail": "Add allocates and fills a holder before it links it (snapshot.cpp:682-714). When PurgeUntil releases the first holder, it makes the next one the first and clears its m_pPrev (snapshot.cpp:654-674).",
       "formal_role": "hypothesis",
@@ -2697,7 +3281,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
         }
       ],
       "keepers": {
@@ -2726,7 +3310,7 @@
     {
       "assumption_id": "STORAGE-LAST",
       "kind": "data_invariant",
-      "statement": "The class keeps this fact: m_pLast is null or points to a live holder from malloc whose numbers are initialized and that has no next holder. The constructor and Init establish it with an empty list. If it holds before a call of Add, PurgeUntil, PurgeAll or Get, it holds after that call. It ends when the object is destroyed. In this build, only these functions write CSnapshotStorage.m_pLast, CSnapshotStorage::CHolder.m_pNext through a pointer, reference or object of the class: CSnapshotStorage::Init (snapshot.cpp:631), CSnapshotStorage::PurgeAll (snapshot.cpp:637), CSnapshotStorage::PurgeUntil (snapshot.cpp:650), CSnapshotStorage::Add (snapshot.cpp:677).",
+      "statement": "The class keeps this fact: m_pLast is null or points to a live holder from malloc whose numbers are initialized and that has no next holder. The constructor and Init establish it with an empty list. If it holds before a call of Add, PurgeUntil, PurgeAll or Get, it holds after that call. It ends when the object is destroyed. In this build, only these functions write CSnapshotStorage.m_pLast, CSnapshotStorage::CHolder.m_pNext through a pointer, reference or object of the class: mem_zero (mem.h:56), CSnapshotStorage::Init (snapshot.cpp:631), CSnapshotStorage::PurgeAll (snapshot.cpp:637), CSnapshotStorage::PurgeUntil (snapshot.cpp:650), CSnapshotStorage::Add (snapshot.cpp:677).",
       "guarantor": "component_owner",
       "guarantor_detail": "Add allocates and fills a holder and clears its m_pNext before it makes it the last one (snapshot.cpp:682-714). PurgeUntil and PurgeAll set m_pLast to null when they have released every holder (snapshot.cpp:637-675).",
       "formal_role": "hypothesis",
@@ -2740,7 +3324,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
         }
       ],
       "keepers": {
@@ -2769,7 +3353,7 @@
     {
       "assumption_id": "STORAGE-SNAPSHOT",
       "kind": "data_invariant",
-      "statement": "The class keeps this fact: the list is empty, or the first holder's snapshot comes from malloc and has 8 to 65536 bytes, which is the size that the holder records. It shares no memory with the holder or the storage. The constructor and Init establish it with an empty list. If it holds before a call of Add, PurgeUntil, PurgeAll or Get, it holds after that call. It ends when the object is destroyed. In this build, only these functions write CSnapshotStorage::CHolder.m_pSnap, CSnapshotStorage::CHolder.m_SnapSize through a pointer, reference or object of the class: CSnapshotStorage::Add (snapshot.cpp:677).",
+      "statement": "The class keeps this fact: the list is empty, or the first holder's snapshot comes from malloc and has 8 to 65536 bytes, which is the size that the holder records. It shares no memory with the holder or the storage. The constructor and Init establish it with an empty list. If it holds before a call of Add, PurgeUntil, PurgeAll or Get, it holds after that call. It ends when the object is destroyed. In this build, only these functions write CSnapshotStorage::CHolder.m_pSnap, CSnapshotStorage::CHolder.m_SnapSize through a pointer, reference or object of the class: mem_zero (mem.h:56), CClient::DemoPlayer_Play (client.cpp:4075), CSnapshotStorage::Add (snapshot.cpp:677).",
       "guarantor": "component_owner",
       "guarantor_detail": "The snapshot comes from a malloc call of its own in Add (snapshot.cpp:686-688). The size is what CSnapshotBuilder::Finish returned (server.cpp:1067-1094, client.cpp:2209-2272). Only PurgeUntil and PurgeAll release it (snapshot.cpp:642-644, 659-661).",
       "formal_role": "hypothesis",
@@ -2785,7 +3369,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
         }
       ],
       "keepers": {
@@ -2814,7 +3398,7 @@
     {
       "assumption_id": "STORAGE-SECOND-SNAPSHOT",
       "kind": "data_invariant",
-      "statement": "The class keeps this fact: the list is empty, or the first holder's second snapshot is null or comes from malloc. It shares no memory with the holder, its snapshot or the storage. The constructor and Init establish it with an empty list. If it holds before a call of Add, PurgeUntil, PurgeAll or Get, it holds after that call. It ends when the object is destroyed. In this build, only these functions write CSnapshotStorage::CHolder.m_pAltSnap through a pointer, reference or object of the class: CSnapshotStorage::Add (snapshot.cpp:677).",
+      "statement": "The class keeps this fact: the list is empty, or the first holder's second snapshot is null or comes from malloc. It shares no memory with the holder, its snapshot or the storage. The constructor and Init establish it with an empty list. If it holds before a call of Add, PurgeUntil, PurgeAll or Get, it holds after that call. It ends when the object is destroyed. In this build, only these functions write CSnapshotStorage::CHolder.m_pAltSnap through a pointer, reference or object of the class: mem_zero (mem.h:56), CClient::DemoPlayer_Play (client.cpp:4075), CSnapshotStorage::Add (snapshot.cpp:677).",
       "guarantor": "component_owner",
       "guarantor_detail": "Add sets the member to null or to the result of a malloc call of its own (snapshot.cpp:690-700). Only PurgeUntil and PurgeAll release it (snapshot.cpp:642-644, 659-661).",
       "formal_role": "hypothesis",
@@ -2828,7 +3412,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
         }
       ],
       "keepers": {
@@ -2874,12 +3458,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotStorage3AddEilmPKvmS1_",
-          "sha256": "513dcf45d6ba745ab8b2d44d82285ed0b52074cdd87a8d0223e9472de06246c0"
+          "sha256": "5e8aae634873dbccc1d3aa608982312ef0b363b2fff5fdc4097ead85d27b58e3"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN16CSnapshotBuilder6FinishEP15CSnapshotBuffer",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         }
       ],
       "keepers": null
@@ -2907,12 +3491,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotStorage3AddEilmPKvmS1_",
-          "sha256": "513dcf45d6ba745ab8b2d44d82285ed0b52074cdd87a8d0223e9472de06246c0"
+          "sha256": "5e8aae634873dbccc1d3aa608982312ef0b363b2fff5fdc4097ead85d27b58e3"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN7CServer10DoSnapshotEv",
-          "sha256": "1ccdf1bad501478732095920505bb3544001cfea616b1fc2f099b9b210ab0925"
+          "sha256": "b1f123b9bcea71d827d3af3abe8a126fabdd78a4f895b892269b9dcd2299adee"
         }
       ],
       "keepers": null
@@ -2936,7 +3520,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK16CSnapshotStorage3GetEiPlPPK9CSnapshotS4_",
-          "sha256": "03a3a051db9d18d9cc3f40d430701726a1f0ef763ccfa4028d784ea38f454286"
+          "sha256": "cbf7646d735b82fa71e76325da467fb8d5378f4fb4aa67b744f955871486f1c5"
         }
       ],
       "keepers": null
@@ -2959,7 +3543,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK16CSnapshotStorage3GetEiPlPPK9CSnapshotS4_",
-          "sha256": "03a3a051db9d18d9cc3f40d430701726a1f0ef763ccfa4028d784ea38f454286"
+          "sha256": "cbf7646d735b82fa71e76325da467fb8d5378f4fb4aa67b744f955871486f1c5"
         }
       ],
       "keepers": null
@@ -2995,7 +3579,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
         }
       ],
       "keepers": {
@@ -3043,7 +3627,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotBuilder11GetItemDataEi",
-          "sha256": "e8f1e3a4b0572bacf08487135ade4f78b2af95ce23e256f2433f080c8041d982"
+          "sha256": "3e69bc65e8da9d0214b354e44894bcb4d5aae69507570bff2d80bc505c6e2cea"
         },
         {
           "kind": "direct_callers",
@@ -3053,7 +3637,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK16CSnapshotBuilder11GetItemSizeEi",
-          "sha256": "abf5a3ad06ce65ee9ea1e38377098d2cb9064a21fa5310fb4cbb821e0b6f1ca4"
+          "sha256": "f508e1fb280460902fe611487d1c0a2e644dcb4ef694e4a097c9c09f47e41158"
         }
       ],
       "keepers": null
@@ -3065,7 +3649,7 @@
       "guarantor": "component_owner",
       "guarantor_detail": "NewItemRaw uses the size of the data so far as the offset and then adds the size of the header and of the item, which is not negative and a multiple of 4 (snapshot.cpp:887, 906-930).",
       "formal_role": "hypothesis",
-      "lean_expr": "0 ≤ i32(this_ + 65540 + 4 * Index.toInt) ∧ i32(this_ + 65540 + 4 * Index.toInt) + 4 ≤ i32(this_ + 65536) ∧ aligned(this_ + 0 + i32(this_ + 65540 + 4 * Index.toInt), 4) ∧ (i32(this_ + 69636) ≤ Index.toInt + 1 ∨ i32(this_ + 65540 + 4 * Index.toInt) + 4 ≤ i32(this_ + 65540 + 4 * (Index.toInt + 1)) ∧ i32(this_ + 65540 + 4 * (Index.toInt + 1)) ≤ i32(this_ + 65536) ∧ aligned(this_ + 0 + i32(this_ + 65540 + 4 * (Index.toInt + 1)), 4))",
+      "lean_expr": "every(i, 1024, i < i32(this_ + 69636) → 0 ≤ i32(this_ + 65540 + 4 * i) ∧ i32(this_ + 65540 + 4 * i) + 4 ≤ i32(this_ + 65536) ∧ aligned(this_ + 0 + i32(this_ + 65540 + 4 * i), 4) ∧ (i + 1 < i32(this_ + 69636) → i32(this_ + 65540 + 4 * i) + 4 ≤ i32(this_ + 65540 + 4 * (i + 1))))",
       "origin": "model",
       "source_refs": [
         "src/engine/shared/snapshot.h:163-201",
@@ -3077,7 +3661,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
         }
       ],
       "keepers": {
@@ -3131,7 +3715,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
         }
       ],
       "keepers": {
@@ -3184,12 +3768,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CSnapshotDelta11UnpackDeltaEPK9CSnapshotP15CSnapshotBufferPKvi",
-          "sha256": "e30a0a28c2fea2ad90e059c24aea63731ab7cc76214aa433e52bbbb9a9e11608"
+          "sha256": "6448b5a0515f66c2331fc96b3c508ed2a93f4d4afb3ee1085e1823abd370092c"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotBuilder6FinishEP15CSnapshotBuffer",
-          "sha256": "5469c30937485396c6097e0adf768f460a904dba766af7880611b39813e94a35"
+          "sha256": "a7306ebb49aba9a5f2998d65c0762030e8f853e33bf12ad8d29f82cfa33f6d61"
         }
       ],
       "keepers": null
@@ -3212,7 +3796,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK16CSnapshotBuilder16GetTypeFromIndexEi",
-          "sha256": "a6aa5a345db264a6d5472c575a46479e9a205bb9e12fbffca0d0375bb67e3fa1"
+          "sha256": "751ea20d215447a432466f55b47cb802fa38fa2adec843ec7bbf7ae167f23c45"
         }
       ],
       "keepers": null
@@ -3231,72 +3815,72 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN9CSnapshot14InvalidateItemEi",
-          "sha256": "79cbc0452583404cd21dd25445677c7c3c9d05ab7ef42a1cbe96a87a4acca824"
+          "sha256": "d755399dd745b8217208e3aaba29dfd8ad8643c0b020be6056c4b0ec7a0566bb"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CSnapshot10OffsetSizeEv",
-          "sha256": "e02ee503a1b3e541e5ec986302ae53608b109e2a2067f7da0f0e6f4c912594ce"
+          "sha256": "6799810eaa3a2fd476fa62703ac3e51c42206d495a04bcd7c978831610a93f5e"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CSnapshot11GetItemSizeEi",
-          "sha256": "893afb30ed4f6d4ca7306ae23f5965c8497039bff2aff80a011b637fec38315a"
+          "sha256": "e7c72fb2a39cd59c5d3e6d71d26575d0da05600939403b6add0fec780d9fb37f"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CSnapshot11GetItemTypeEi",
-          "sha256": "dc876aa580bce255e521395019bd9a6022570284fee5b410a9e3c5aa5277dbf3"
+          "sha256": "10b634f5ce9a2c09a724246981b47e4ff4f9ab22741a47e433a7e56a882d4d3a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CSnapshot12GetItemIndexEi",
-          "sha256": "a8a42a91f1cfc83849e7b682976a38ec9f5dfdcbf55e0249b3164d8bb34913cc"
+          "sha256": "ae8c4bbb9c1cb22c0b43b0aee22df60cfe7d21d9c4d49e5de6c87fddb57b62cd"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CSnapshot19GetExternalItemTypeEi",
-          "sha256": "7ec7382059ddd6041a9ed0fd3d35080042de74ed034f2c4926776865b795775b"
+          "sha256": "b79341610a3e2a246ab0cbdf9697cf996da2a99cb87fd67e667b0c6e3e2d0483"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CSnapshot3CrcEv",
-          "sha256": "a19a11369db683ad52c46b9e5da84b7960dbff3b4aa9e00d8bae8560058c9369"
+          "sha256": "f7cc7c6c831196d723443e9631e66cd3c3829971bc317847060f825219a0883e"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CSnapshot7GetItemEi",
-          "sha256": "19539d0a96653a36e3c3dbf53e4d7cda26e3272d1672519805415fb6d697e0ad"
+          "sha256": "7530ff0f51fe6e47583ad5f3287e34fd7872793d18bc4874beb380d121910c21"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CSnapshot7IsValidEm",
-          "sha256": "a051717f1b893556361f67bbe23635ec70cf195274fc56588f03906dfeacd7fa"
+          "sha256": "be93510645187ddbe2adf176aa871e7ef5bb6db1cb15b683e176521bd36bdaf4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CSnapshot7OffsetsEv",
-          "sha256": "3deb75f797c713f4a51664213258e9c26ae961806a5ddf34d3266a0d0ed5b8bf"
+          "sha256": "7049ffc99a54629e8e36e14aa2b4b8526d54a24c6778c05e2266cff07a13b539"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CSnapshot8DataSizeEv",
-          "sha256": "2d3a00a82461246de6c3db2d0230b9528a18620478adafd4256d2b7c337b4802"
+          "sha256": "de4753e3e5df7903ece2ca6fe37ff474ea5ac9d150bfb677cdcd256c73855b7f"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CSnapshot8FindItemEii",
-          "sha256": "79cbc0452583404cd21dd25445677c7c3c9d05ab7ef42a1cbe96a87a4acca824"
+          "sha256": "54be544afc9e157cfa3ba0e8d7ce670b2cfce30013f84ed3fb2a9f883bdaed9d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CSnapshot8NumItemsEv",
-          "sha256": "a5a4e4c12d99eebe5fcb5a5fdc045eb87ebf35a31d5b093dbc35e3099643c9e3"
+          "sha256": "d3466f3655c3d46959d89fab1b8eb18c0655b85cda2de826b771cbe0a6986449"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CSnapshot9DataStartEv",
-          "sha256": "8a486e10394ecebd8fabb38ec2fe3c8756ed00eeb89757dc46220874451878ca"
+          "sha256": "7e6f15f4569dc92de3939e3a1974cab4bbbaf8fd8043bac9d850ff64db0cd686"
         },
         {
           "kind": "direct_callers",
@@ -3306,7 +3890,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CSnapshot9TotalSizeEv",
-          "sha256": "c7d40392050a19ec2a5f591a4893aeb436d101a4507513cb175282fb8e9c9729"
+          "sha256": "75bf8f32c3220aeec65f3597de84ff62f537f8593cf44abba228721170486b70"
         }
       ],
       "keepers": null
@@ -3325,17 +3909,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CSnapshotDelta11CreateDeltaEPK9CSnapshotS2_P20CSnapshotDeltaBuffer",
-          "sha256": "3fd5d098f38d0df98e063cd5e31470535476324b0fbe8cfbd3e880a268010a89"
+          "sha256": "e95e18aada72cb6a3b25812e30073cdc44a6494c82f24276c1751650cb4cdce4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CSnapshotDelta11UnpackDeltaEPK9CSnapshotP15CSnapshotBufferPKvi",
-          "sha256": "e30a0a28c2fea2ad90e059c24aea63731ab7cc76214aa433e52bbbb9a9e11608"
+          "sha256": "6448b5a0515f66c2331fc96b3c508ed2a93f4d4afb3ee1085e1823abd370092c"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CSnapshotDelta13SetStaticsizeEim",
-          "sha256": "b882cf796f5c4d68dd0c52c5379ace5baf276490765e7aedb5b6737b43f54505"
+          "sha256": "4c06198a63e018eed3fb15f674d99915edafeabe732ffb946ea9009071607323"
         },
         {
           "kind": "direct_callers",
@@ -3345,17 +3929,27 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CSnapshotDeltaC2ERKS_",
-          "sha256": "79cbc0452583404cd21dd25445677c7c3c9d05ab7ef42a1cbe96a87a4acca824"
+          "sha256": "e07eb787fae2b4c5c8287c9c4615050af799772c55348916ad6329684eaf3179"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CSnapshotDeltaC2Ev",
-          "sha256": "210052f3d8540cf925924600da3a1ffe05c75cb9152b2d96eea72aebfc548e2c"
+          "sha256": "8d4370a6a6fb64564c3a062022328b929e9446525b2d6af89a79f36953d2d887"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK14CSnapshotDelta10EmptyDeltaEv",
-          "sha256": "79cbc0452583404cd21dd25445677c7c3c9d05ab7ef42a1cbe96a87a4acca824"
+          "sha256": "95570990c8e89e1ddd6fcc052f5a23fc747ee165207d96460cc09999bc6e886d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK14CSnapshotDelta11GetDataRateEi",
+          "sha256": "19cdff3f26b044501a1d871bf529ec2e20f1080964f0a6ef2d525061942d4a26"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK14CSnapshotDelta14GetDataUpdatesEi",
+          "sha256": "617bcf8dcc4ba2c50b7855cc59ba84061a560214774855b47f61e2280f596035"
         }
       ],
       "keepers": null
@@ -3374,7 +3968,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CSnapshotDeltaC2ERKS_",
-          "sha256": "79cbc0452583404cd21dd25445677c7c3c9d05ab7ef42a1cbe96a87a4acca824"
+          "sha256": "e07eb787fae2b4c5c8287c9c4615050af799772c55348916ad6329684eaf3179"
         }
       ],
       "keepers": null
@@ -3393,37 +3987,37 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotStorage10PurgeUntilEi",
-          "sha256": "b648111ff6023cd5c92ba3a97108fe648012d9926ea6f60c9b98c04ef67e499b"
+          "sha256": "4cc501fb56906b9ea1580999188c0af7971565a30595eb39b964fc11dff52c98"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotStorage3AddEilmPKvmS1_",
-          "sha256": "513dcf45d6ba745ab8b2d44d82285ed0b52074cdd87a8d0223e9472de06246c0"
+          "sha256": "5e8aae634873dbccc1d3aa608982312ef0b363b2fff5fdc4097ead85d27b58e3"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotStorage4InitEv",
-          "sha256": "705da3101e5d55ab9a086832182e41399d1c8e4ed5d7edf412459f43aa809e2d"
+          "sha256": "d11cd960d6203a58a78ff3c8804cd95fc096dacc66f016203c5cb743e0ee6948"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotStorage8PurgeAllEv",
-          "sha256": "3487c7fbaa934fc44f47b3a4e9619314b3dabef1b32c37b7f0a149bd2df40ce8"
+          "sha256": "e1f3600c7f07d364bdbf51fb716f2484cc0f3736468cc6182133be01257cb659"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotStorageC2Ev",
-          "sha256": "ad06a20ac6812f7ed86c8bafa1d631ba5e0c484553cccf3584350bdd84835547"
+          "sha256": "b27fe04f5656cf6f5930f2b9b12a146a231ca1a46f60ee5dbd23f159c9937a83"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotStorageD2Ev",
-          "sha256": "58b25b114e87f4e1cffede22ae4251b8b1c1fde18d904dcaaed5beb74c6c2591"
+          "sha256": "26423a35215b30074ab45e9ffb3783b1d36d7c65ac197ab457bb09ef06dd331d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK16CSnapshotStorage3GetEiPlPPK9CSnapshotS4_",
-          "sha256": "03a3a051db9d18d9cc3f40d430701726a1f0ef763ccfa4028d784ea38f454286"
+          "sha256": "cbf7646d735b82fa71e76325da467fb8d5378f4fb4aa67b744f955871486f1c5"
         }
       ],
       "keepers": null
@@ -3442,42 +4036,42 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotBuilder10NewItemRawEiii",
-          "sha256": "3ae8567eb45335bcfa192402225cce637277a4d7654a8270224050b4385b2b99"
+          "sha256": "1fc44a74c2f1d846162a8f07b763a42e765689c495482e82b0cf137ecb0edc08"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotBuilder11GetItemDataEi",
-          "sha256": "e8f1e3a4b0572bacf08487135ade4f78b2af95ce23e256f2433f080c8041d982"
+          "sha256": "3e69bc65e8da9d0214b354e44894bcb4d5aae69507570bff2d80bc505c6e2cea"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotBuilder18FindItemIndexByKeyEi",
-          "sha256": "3d0ec1415333e893c53e9a5ab207c3e810dd9b037e5d082347d34d345652cd30"
+          "sha256": "a1e95c4a90ce9767d373d6c8ca3f13aca8663ffa8e2734a34f08ed7641cb08e5"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotBuilder19AddExtendedItemTypeEi",
-          "sha256": "f338840ea5f52fdae0e13a97414ae321c7bf990e9dbb75bb7de32d9a565c8ed8"
+          "sha256": "f7932b58e1508bb803bba2affa136db6d57ee0131f4642f4a8ee804959ed3f16"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotBuilder22FinishIfNoDroppedItemsEP15CSnapshotBuffer",
-          "sha256": "79cbc0452583404cd21dd25445677c7c3c9d05ab7ef42a1cbe96a87a4acca824"
+          "sha256": "439e3851ffa761f2c74149b378afd7c01fbd665e496c5c8fa524ace87b8f0eb9"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotBuilder24GetExtendedItemTypeIndexEi",
-          "sha256": "80e611bf518a5790f93f0f39ad6e2548f0eac4f3dc2b84477eb52b0fa2ab6da7"
+          "sha256": "41a57aecf4cc51866b33a6d243c04405b0bc0925705144bb28ee03b3b7c616a3"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotBuilder4InitEb",
-          "sha256": "52d49b231898e1754ce71f3a166b6d78955b724ef2f924c36dba60ecd11b9d8b"
+          "sha256": "d2a201702db887f06fa9a3358d5b8f6d6d3f5208ad26ad95ca70ba2ac6a2b06d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotBuilder6FinishEP15CSnapshotBuffer",
-          "sha256": "5469c30937485396c6097e0adf768f460a904dba766af7880611b39813e94a35"
+          "sha256": "a7306ebb49aba9a5f2998d65c0762030e8f853e33bf12ad8d29f82cfa33f6d61"
         },
         {
           "kind": "direct_callers",
@@ -3487,22 +4081,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotBuilder7NewItemEiiPKvi",
-          "sha256": "1b9281b5895b07334ff35fc9dc04f0264c38e2d0815ca686e09239b7bd08e15f"
+          "sha256": "fe72b13ffc90f4766d7b12d6f6afe8d0c83767d809e08123326a1738169ccff2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotBuilderC2Ev",
-          "sha256": "8c0db55496212eb77af373a9390d7697403be9d0570cb45be03943fd95242065"
+          "sha256": "4c6820e20ccd24d931318fdc03823b3a4a5a6d42f3c87463d6e566955428464c"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK16CSnapshotBuilder11GetItemSizeEi",
-          "sha256": "abf5a3ad06ce65ee9ea1e38377098d2cb9064a21fa5310fb4cbb821e0b6f1ca4"
+          "sha256": "f508e1fb280460902fe611487d1c0a2e644dcb4ef694e4a097c9c09f47e41158"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK16CSnapshotBuilder16GetTypeFromIndexEi",
-          "sha256": "a6aa5a345db264a6d5472c575a46479e9a205bb9e12fbffca0d0375bb67e3fa1"
+          "sha256": "751ea20d215447a432466f55b47cb802fa38fa2adec843ec7bbf7ae167f23c45"
         }
       ],
       "keepers": null
@@ -3526,27 +4120,27 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN13CSnapshotItem4DataEv",
-          "sha256": "426aa93fd36a21fb8778930795c9759882391d53a89800db344e4299f4ada061"
+          "sha256": "0c7f155a36264125bd80a09f22643c1925eef9bd16a2dd6427469ea0a3b87e5b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK13CSnapshotItem12InternalTypeEv",
-          "sha256": "f61360f48cbf50fb40866c1d278235aa0a2f8aab0bf02ca44e48dafe6f3bad90"
+          "sha256": "71a7f22a65cbf15d334fc3c56182d7500b5b3034606bfdb588b3b0d6598fc99b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK13CSnapshotItem2IdEv",
-          "sha256": "f3a63d83503f55ddb7d4669cd31836249a0ec31ab845025062df2b0e9f73093c"
+          "sha256": "84e61637c986cf6b7ab90ae70114dda71a6c7f325b14c2e2258f3e60cd10d10b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK13CSnapshotItem3KeyEv",
-          "sha256": "fcf0337816aa5c26662018d1002c9cfe813c62ffc001b662258a73e2038f958a"
+          "sha256": "3714befdadf69f8550454d78b66e294c6d15b0870e919c4cb951c8a2d4689bfe"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK13CSnapshotItem4DataEv",
-          "sha256": "3aa99ba3b4c58a170e34d50981dda3f4ad7719e62cc3ef24698f6e738961d52c"
+          "sha256": "b44127c067cbdc9713b9acf42b2f296b08cb816f04995aebad53f033d8dbca4a"
         }
       ],
       "keepers": null
@@ -3565,7 +4159,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15CSnapshotBuffer10AsSnapshotEv",
-          "sha256": "944e0ac92a380f2365b390bb7df9f55efa9504b0a254212816265b6957338892"
+          "sha256": "bf7f9bfba02776cd5de2fff5b4671e69727ebb10333eb22dfdd6b48af26a066f"
         }
       ],
       "keepers": null
@@ -3573,34 +4167,47 @@
     {
       "assumption_id": "external:_Z7dbg_msgPKcS0_z",
       "kind": "library_behavior",
-      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code. The system name, the format string and every pointer after them have to be zero-terminated strings. This covers a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
       "guarantor": "library",
-      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). A nested log call does nothing.",
+      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2)",
+      "lean_expr": "returns; requires terminated(arg1); format arg2",
       "origin": "model",
       "source_refs": [
         "src/base/dbg.cpp:57-63",
         "src/base/log.cpp:76-140",
         "src/engine/server/server_logger.cpp:14-42",
         "src/engine/server/server.cpp:660-670",
-        "src/engine/server/server.cpp:1496-1515"
+        "src/engine/server/server.cpp:1496-1515",
+        "src/game/client/components/console.cpp:54-72",
+        "src/game/client/components/console.cpp:767-778",
+        "src/engine/shared/assertion_logger.cpp:35-44"
       ],
       "describes": [
         {
           "kind": "function_closure",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN14CConsoleLogger3LogEPK11CLogMessage",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN16CAssertionLogger3LogEPK11CLogMessage",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         },
         {
           "kind": "library",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         }
       ],
       "keepers": null
@@ -3608,9 +4215,9 @@
     {
       "assumption_id": "external:dbg_assert_imp",
       "kind": "library_behavior",
-      "statement": "It logs the failed condition, calls the registered handler if there is one, and stops the process.",
+      "statement": "It logs the failed condition and stops the process. In between, it calls the registered handler if there is one and no assertion has failed before. It never returns.",
       "guarantor": "library",
-      "guarantor_detail": "src/base/dbg.cpp:21-50 ends with `__builtin_trap`. `dbg_assert` is active in every build type (src/base/dbg.h:27), so a failed check is an intended stop and nothing after it runs.",
+      "guarantor_detail": "src/base/dbg.cpp:21-50 ends with `__builtin_trap`. `dbg_assert` is active in every build type (src/base/dbg.h:27), so a failed check is an intended stop. Only an exception from the logger or from the handler could leave the function before that (dbg.cpp:32-39).",
       "formal_role": "ambient",
       "lean_expr": null,
       "origin": "model",
@@ -3622,222 +4229,300 @@
         {
           "kind": "function_closure",
           "subject": "dbg_assert_imp",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         },
         {
           "kind": "library",
           "subject": "dbg_assert_imp",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         }
       ],
       "keepers": null
     },
     {
-      "assumption_id": "external:_Z7dbg_msgPKcS0_z/07109607ba",
+      "assumption_id": "external:_Z7dbg_msgPKcS0_z/31e09da002",
       "kind": "library_behavior",
-      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code. The system name, the format string and every pointer after them have to be zero-terminated strings. This covers a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
       "guarantor": "library",
-      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). A nested log call does nothing.",
+      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2)",
+      "lean_expr": "returns; requires terminated(arg1); format arg2",
       "origin": "model",
       "source_refs": [
         "src/base/dbg.cpp:57-63",
         "src/base/log.cpp:76-140",
         "src/engine/server/server_logger.cpp:14-42",
         "src/engine/server/server.cpp:660-670",
-        "src/engine/server/server.cpp:1496-1515"
+        "src/engine/server/server.cpp:1496-1515",
+        "src/game/client/components/console.cpp:54-72",
+        "src/game/client/components/console.cpp:767-778",
+        "src/engine/shared/assertion_logger.cpp:35-44"
       ],
       "describes": [
         {
           "kind": "function_closure",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN14CConsoleLogger3LogEPK11CLogMessage",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN16CAssertionLogger3LogEPK11CLogMessage",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         },
         {
           "kind": "library",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         }
       ],
       "keepers": null
     },
     {
-      "assumption_id": "external:_Z7dbg_msgPKcS0_z/601e176ef9",
+      "assumption_id": "external:_Z7dbg_msgPKcS0_z/49a2baa95a",
       "kind": "library_behavior",
-      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code. The system name, the format string and every pointer after them have to be zero-terminated strings. This covers a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
       "guarantor": "library",
-      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). A nested log call does nothing.",
+      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2)",
+      "lean_expr": "returns; requires terminated(arg1); format arg2",
       "origin": "model",
       "source_refs": [
         "src/base/dbg.cpp:57-63",
         "src/base/log.cpp:76-140",
         "src/engine/server/server_logger.cpp:14-42",
         "src/engine/server/server.cpp:660-670",
-        "src/engine/server/server.cpp:1496-1515"
+        "src/engine/server/server.cpp:1496-1515",
+        "src/game/client/components/console.cpp:54-72",
+        "src/game/client/components/console.cpp:767-778",
+        "src/engine/shared/assertion_logger.cpp:35-44"
       ],
       "describes": [
         {
           "kind": "function_closure",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN14CConsoleLogger3LogEPK11CLogMessage",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN16CAssertionLogger3LogEPK11CLogMessage",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         },
         {
           "kind": "library",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         }
       ],
       "keepers": null
     },
     {
-      "assumption_id": "external:_Z7dbg_msgPKcS0_z/65503eb5a4",
+      "assumption_id": "external:_Z7dbg_msgPKcS0_z/76a9b58577",
       "kind": "library_behavior",
-      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code. The system name, the format string and every pointer after them have to be zero-terminated strings. This covers a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
       "guarantor": "library",
-      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). A nested log call does nothing.",
+      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2)",
+      "lean_expr": "returns; requires terminated(arg1); format arg2",
       "origin": "model",
       "source_refs": [
         "src/base/dbg.cpp:57-63",
         "src/base/log.cpp:76-140",
         "src/engine/server/server_logger.cpp:14-42",
         "src/engine/server/server.cpp:660-670",
-        "src/engine/server/server.cpp:1496-1515"
+        "src/engine/server/server.cpp:1496-1515",
+        "src/game/client/components/console.cpp:54-72",
+        "src/game/client/components/console.cpp:767-778",
+        "src/engine/shared/assertion_logger.cpp:35-44"
       ],
       "describes": [
         {
           "kind": "function_closure",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN14CConsoleLogger3LogEPK11CLogMessage",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN16CAssertionLogger3LogEPK11CLogMessage",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         },
         {
           "kind": "library",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         }
       ],
       "keepers": null
     },
     {
-      "assumption_id": "external:_Z7dbg_msgPKcS0_z/b69e6f0889",
+      "assumption_id": "external:_Z7dbg_msgPKcS0_z/8507f6c10f",
       "kind": "library_behavior",
-      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code. The system name, the format string and every pointer after them have to be zero-terminated strings. This covers a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
       "guarantor": "library",
-      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). A nested log call does nothing.",
+      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2)",
+      "lean_expr": "returns; requires terminated(arg1); format arg2",
       "origin": "model",
       "source_refs": [
         "src/base/dbg.cpp:57-63",
         "src/base/log.cpp:76-140",
         "src/engine/server/server_logger.cpp:14-42",
         "src/engine/server/server.cpp:660-670",
-        "src/engine/server/server.cpp:1496-1515"
+        "src/engine/server/server.cpp:1496-1515",
+        "src/game/client/components/console.cpp:54-72",
+        "src/game/client/components/console.cpp:767-778",
+        "src/engine/shared/assertion_logger.cpp:35-44"
       ],
       "describes": [
         {
           "kind": "function_closure",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN14CConsoleLogger3LogEPK11CLogMessage",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN16CAssertionLogger3LogEPK11CLogMessage",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         },
         {
           "kind": "library",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         }
       ],
       "keepers": null
     },
     {
-      "assumption_id": "external:_Z7dbg_msgPKcS0_z/d584e0e920",
+      "assumption_id": "external:_Z7dbg_msgPKcS0_z/984c504674",
       "kind": "library_behavior",
-      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code. The system name, the format string and every pointer after them have to be zero-terminated strings. This covers a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
       "guarantor": "library",
-      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). A nested log call does nothing.",
+      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2)",
+      "lean_expr": "returns; requires terminated(arg1); format arg2",
       "origin": "model",
       "source_refs": [
         "src/base/dbg.cpp:57-63",
         "src/base/log.cpp:76-140",
         "src/engine/server/server_logger.cpp:14-42",
         "src/engine/server/server.cpp:660-670",
-        "src/engine/server/server.cpp:1496-1515"
+        "src/engine/server/server.cpp:1496-1515",
+        "src/game/client/components/console.cpp:54-72",
+        "src/game/client/components/console.cpp:767-778",
+        "src/engine/shared/assertion_logger.cpp:35-44"
       ],
       "describes": [
         {
           "kind": "function_closure",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN14CConsoleLogger3LogEPK11CLogMessage",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN16CAssertionLogger3LogEPK11CLogMessage",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         },
         {
           "kind": "library",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         }
       ],
       "keepers": null
     },
     {
-      "assumption_id": "external:_Z7dbg_msgPKcS0_z/e332c0fbbc",
+      "assumption_id": "external:_Z7dbg_msgPKcS0_z/eee389aacf",
       "kind": "library_behavior",
-      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code. The system name, the format string and every pointer after them have to be zero-terminated strings. This covers a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
       "guarantor": "library",
-      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). A nested log call does nothing.",
+      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2)",
+      "lean_expr": "returns; requires terminated(arg1); format arg2",
       "origin": "model",
       "source_refs": [
         "src/base/dbg.cpp:57-63",
         "src/base/log.cpp:76-140",
         "src/engine/server/server_logger.cpp:14-42",
         "src/engine/server/server.cpp:660-670",
-        "src/engine/server/server.cpp:1496-1515"
+        "src/engine/server/server.cpp:1496-1515",
+        "src/game/client/components/console.cpp:54-72",
+        "src/game/client/components/console.cpp:767-778",
+        "src/engine/shared/assertion_logger.cpp:35-44"
       ],
       "describes": [
         {
           "kind": "function_closure",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN14CConsoleLogger3LogEPK11CLogMessage",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN16CAssertionLogger3LogEPK11CLogMessage",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         },
         {
           "kind": "library",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         }
       ],
       "keepers": null
@@ -3845,9 +4530,9 @@
     {
       "assumption_id": "external:dbg_assert_imp/71bc2b9377",
       "kind": "library_behavior",
-      "statement": "It logs the failed condition, calls the registered handler if there is one, and stops the process.",
+      "statement": "It logs the failed condition and stops the process. In between, it calls the registered handler if there is one and no assertion has failed before. It never returns.",
       "guarantor": "library",
-      "guarantor_detail": "src/base/dbg.cpp:21-50 ends with `__builtin_trap`. `dbg_assert` is active in every build type (src/base/dbg.h:27), so a failed check is an intended stop and nothing after it runs.",
+      "guarantor_detail": "src/base/dbg.cpp:21-50 ends with `__builtin_trap`. `dbg_assert` is active in every build type (src/base/dbg.h:27), so a failed check is an intended stop. Only an exception from the logger or from the handler could leave the function before that (dbg.cpp:32-39).",
       "formal_role": "ambient",
       "lean_expr": null,
       "origin": "model",
@@ -3859,12 +4544,12 @@
         {
           "kind": "function_closure",
           "subject": "dbg_assert_imp",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         },
         {
           "kind": "library",
           "subject": "dbg_assert_imp",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         }
       ],
       "keepers": null
@@ -3872,28 +4557,24 @@
   ],
   "exclusions": [
     {
-      "subject": "Callers in the game client and in the tools",
-      "reason": "Dedicated server only: what this contract says about callers covers the dedicated server and no other program. The game client and the tools of DDNet also use the UDP code, but they are not compiled here."
+      "subject": "Rust code and the tool map_render",
+      "reason": "Neither is compiled here, so neither is in the call graph. The bindings of the Rust code reach only IConsole and dbg_assert_imp, and none of map_render's own files refers to a function of the UDP code."
     },
     {
       "subject": "Limits on arguments that no condition states",
       "reason": "The conditions state only what was checked in the source. An argument, or a part of one, that no condition mentions may have any value."
     },
     {
-      "subject": "Inline functions of the UDP headers that no file of the server calls",
+      "subject": "What the global variables hold that these functions read",
+      "reason": "A condition cannot name a global variable. So no condition says which values the configuration (g_Config) has or whether the two files of the network log are open."
+    },
+    {
+      "subject": "Inline functions of the UDP headers that no compiled file calls",
       "reason": "The compiler produces no code for them, so there is nothing to model."
     },
     {
       "subject": "Windows, macOS, 32-bit and websocket builds",
       "reason": "The compiled code comes from one x86-64 Linux build without websockets."
-    },
-    {
-      "subject": "What holds for every item of a snapshot or of a builder",
-      "reason": "No condition can speak about every element of an array. The facts about the place and size of an item are stated only for the item that a call names. So they are missing where a function goes through all items: GetItemIndex, Crc, GenerateHash, CreateDelta and FindItemIndexByKey."
-    },
-    {
-      "subject": "What the buckets of a hash list hold",
-      "reason": "GenerateHash sets how many of the 64 places in each of the 256 buckets are used, and fills those with keys and item numbers. No condition can speak about every bucket, so GetItemIndexHashed can only rely on the memory of the list."
     },
     {
       "subject": "The holders between the first and the last one of a snapshot storage",
@@ -3904,6 +4585,1298 @@
       "reason": "UnpackDelta, FindItem, GetItemType, GetExternalItemType and the builder's Init, NewItem, NewItemRaw, AddExtendedItemType and GetExtendedItemTypeIndex have no model. Facts that they establish are assumed here with their source, not proved."
     }
   ],
-  "differences": [],
-  "programs": []
+  "differences": [
+    {
+      "difference_id": "compiler",
+      "analysed": "Clang 18 without optimization, with DDNet's other options for the build type RelWithDebInfo.",
+      "deployed": "DDNet does not fix the compiler. Whoever builds or packages it chooses one, normally with -O2 and _FORTIFY_SOURCE.",
+      "assumptions": [],
+      "source_paths": []
+    },
+    {
+      "difference_id": "platform",
+      "analysed": "Linux on 64-bit x86.",
+      "deployed": "DDNet also runs on Windows, macOS, Android and other processors, where other code replaces parts of src/base.",
+      "assumptions": [],
+      "source_paths": []
+    },
+    {
+      "difference_id": "build-options",
+      "analysed": "MYSQL, UPNP, WEBSOCKETS, ANTIBOT, AUTOUPDATE, STEAM and DISCORD are off, which is the default in CMakeLists.txt.",
+      "deployed": "A build can switch each of them on, which adds or replaces code around the UDP code.",
+      "assumptions": [],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "DDNet",
+      "main_path": "src/engine/client/client.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    },
+    {
+      "program_id": "DDNet-Server",
+      "main_path": "src/engine/server/main.cpp",
+      "callers_checked": true,
+      "function_ids": [
+        "CSnapshot.GetItem:d355fe3185",
+        "CSnapshot.GetItemSize:2f0ef76de9",
+        "CSnapshot.GetItemType:ac998992e8",
+        "CSnapshot.GetExternalItemType:08f20fca93",
+        "CSnapshot.GetItemIndex:a5cacda011",
+        "CSnapshot.InvalidateItem:682627c677",
+        "CSnapshot.FindItem:8150b4c554",
+        "CSnapshot.Crc:c3a6953b61",
+        "CSnapshot.DebugDump:0bc8686b36",
+        "CSnapshot.IsValid:c220195993",
+        "CalcHashId:7a4d64395e",
+        "GenerateHash:826ed13a42",
+        "GetItemIndexHashed:0ca0dcfbe2",
+        "CSnapshotDelta.DiffItem:f4e4080c67",
+        "CSnapshotDelta.UndiffItem:d311e1c84d",
+        "CSnapshotDelta.CSnapshotDelta:c0c0a32f34",
+        "CSnapshotDelta.CSnapshotDelta:79e840c98d",
+        "CSnapshotDelta.SetStaticsize:0308b89544",
+        "CSnapshotDelta.EmptyDelta:4eb5f0e50f",
+        "CSnapshotDelta.CreateDelta:9cb5caba4e",
+        "CSnapshotDelta.DebugDumpDelta:02cdcee4e9",
+        "CSnapshotDelta.UnpackDelta:6c5abf7b67",
+        "CSnapshotStorage.Init:6e89087ebd",
+        "CSnapshotStorage.PurgeAll:791307fcab",
+        "CSnapshotStorage.PurgeUntil:101cacb763",
+        "CSnapshotStorage.Add:f7f5eef346",
+        "CSnapshotStorage.Get:8cc70a6b85",
+        "CSnapshotBuilder.Init:f9ab146a2c",
+        "CSnapshotBuilder.GetItem:4c24c21518",
+        "CSnapshotBuilder.GetItemSize:334601431e",
+        "CSnapshotBuilder.GetItemData:fd853234ec",
+        "CSnapshotBuilder.FindItemIndexByKey:a5d8817940",
+        "CSnapshotBuilder.FinishIfNoDroppedItems:e039fe3244",
+        "CSnapshotBuilder.Finish:a628b5a6ef",
+        "CSnapshotBuilder.GetTypeFromIndex:f1bd9b47ce",
+        "CSnapshotBuilder.AddExtendedItemType:7da31958ba",
+        "CSnapshotBuilder.GetExtendedItemTypeIndex:726aa7afa2",
+        "CSnapshotBuilder.NewItem:937e606931",
+        "CSnapshotBuilder.NewItemRaw:99364141d2",
+        "CSnapshotItem.Data:9d702d89db",
+        "CSnapshotItem.Data:e5177e6dfa",
+        "CSnapshotItem.InternalType:1c55cee25b",
+        "CSnapshotItem.Id:c3ed8c1921",
+        "CSnapshotItem.Key:488dce357b",
+        "CSnapshotItem.Invalidate:15a893b60f",
+        "CSnapshot.Offsets:104cce9ebc",
+        "CSnapshot.DataStart:39d1477b50",
+        "CSnapshot.OffsetSize:033896f67b",
+        "CSnapshot.TotalSize:53abb3595e",
+        "CSnapshot.NumItems:29ac76e91e",
+        "CSnapshot.DataSize:c800a14c20",
+        "CSnapshot.EmptySnapshot:f4a595ab53",
+        "CSnapshotBuffer.AsSnapshot:32b37651cc",
+        "CSnapshotStorage.CSnapshotStorage:ead6e6364b",
+        "CSnapshotStorage.-CSnapshotStorage:8857c2ab10",
+        "CSnapshotBuilder.CSnapshotBuilder:527a28335c"
+      ]
+    },
+    {
+      "program_id": "config_retrieve",
+      "main_path": "src/tools/config_retrieve.cpp",
+      "callers_checked": true,
+      "function_ids": [
+        "CSnapshot.GetItem:d355fe3185",
+        "CSnapshot.GetItemSize:2f0ef76de9",
+        "CSnapshot.GetItemType:ac998992e8",
+        "CSnapshot.GetExternalItemType:08f20fca93",
+        "CSnapshot.GetItemIndex:a5cacda011",
+        "CSnapshot.InvalidateItem:682627c677",
+        "CSnapshot.FindItem:8150b4c554",
+        "CSnapshot.Crc:c3a6953b61",
+        "CSnapshot.DebugDump:0bc8686b36",
+        "CSnapshot.IsValid:c220195993",
+        "CalcHashId:7a4d64395e",
+        "GenerateHash:826ed13a42",
+        "GetItemIndexHashed:0ca0dcfbe2",
+        "CSnapshotDelta.DiffItem:f4e4080c67",
+        "CSnapshotDelta.UndiffItem:d311e1c84d",
+        "CSnapshotDelta.CSnapshotDelta:c0c0a32f34",
+        "CSnapshotDelta.CSnapshotDelta:79e840c98d",
+        "CSnapshotDelta.SetStaticsize:0308b89544",
+        "CSnapshotDelta.EmptyDelta:4eb5f0e50f",
+        "CSnapshotDelta.CreateDelta:9cb5caba4e",
+        "CSnapshotDelta.DebugDumpDelta:02cdcee4e9",
+        "CSnapshotDelta.UnpackDelta:6c5abf7b67",
+        "CSnapshotStorage.Init:6e89087ebd",
+        "CSnapshotStorage.PurgeAll:791307fcab",
+        "CSnapshotStorage.PurgeUntil:101cacb763",
+        "CSnapshotStorage.Add:f7f5eef346",
+        "CSnapshotStorage.Get:8cc70a6b85",
+        "CSnapshotBuilder.Init:f9ab146a2c",
+        "CSnapshotBuilder.GetItem:4c24c21518",
+        "CSnapshotBuilder.GetItemSize:334601431e",
+        "CSnapshotBuilder.GetItemData:fd853234ec",
+        "CSnapshotBuilder.FindItemIndexByKey:a5d8817940",
+        "CSnapshotBuilder.FinishIfNoDroppedItems:e039fe3244",
+        "CSnapshotBuilder.Finish:a628b5a6ef",
+        "CSnapshotBuilder.GetTypeFromIndex:f1bd9b47ce",
+        "CSnapshotBuilder.AddExtendedItemType:7da31958ba",
+        "CSnapshotBuilder.GetExtendedItemTypeIndex:726aa7afa2",
+        "CSnapshotBuilder.NewItem:937e606931",
+        "CSnapshotBuilder.NewItemRaw:99364141d2",
+        "CSnapshotItem.Data:9d702d89db",
+        "CSnapshotItem.Data:e5177e6dfa",
+        "CSnapshotItem.InternalType:1c55cee25b",
+        "CSnapshotItem.Id:c3ed8c1921",
+        "CSnapshotItem.Key:488dce357b",
+        "CSnapshotItem.Invalidate:15a893b60f",
+        "CSnapshot.Offsets:104cce9ebc",
+        "CSnapshot.DataStart:39d1477b50",
+        "CSnapshot.OffsetSize:033896f67b",
+        "CSnapshot.TotalSize:53abb3595e",
+        "CSnapshot.NumItems:29ac76e91e",
+        "CSnapshot.DataSize:c800a14c20",
+        "CSnapshotBuffer.AsSnapshot:32b37651cc",
+        "CSnapshotBuilder.CSnapshotBuilder:527a28335c"
+      ]
+    },
+    {
+      "program_id": "config_store",
+      "main_path": "src/tools/config_store.cpp",
+      "callers_checked": true,
+      "function_ids": [
+        "CSnapshot.GetItem:d355fe3185",
+        "CSnapshot.GetItemSize:2f0ef76de9",
+        "CSnapshot.GetItemType:ac998992e8",
+        "CSnapshot.GetExternalItemType:08f20fca93",
+        "CSnapshot.GetItemIndex:a5cacda011",
+        "CSnapshot.InvalidateItem:682627c677",
+        "CSnapshot.FindItem:8150b4c554",
+        "CSnapshot.Crc:c3a6953b61",
+        "CSnapshot.DebugDump:0bc8686b36",
+        "CSnapshot.IsValid:c220195993",
+        "CalcHashId:7a4d64395e",
+        "GenerateHash:826ed13a42",
+        "GetItemIndexHashed:0ca0dcfbe2",
+        "CSnapshotDelta.DiffItem:f4e4080c67",
+        "CSnapshotDelta.UndiffItem:d311e1c84d",
+        "CSnapshotDelta.CSnapshotDelta:c0c0a32f34",
+        "CSnapshotDelta.CSnapshotDelta:79e840c98d",
+        "CSnapshotDelta.SetStaticsize:0308b89544",
+        "CSnapshotDelta.EmptyDelta:4eb5f0e50f",
+        "CSnapshotDelta.CreateDelta:9cb5caba4e",
+        "CSnapshotDelta.DebugDumpDelta:02cdcee4e9",
+        "CSnapshotDelta.UnpackDelta:6c5abf7b67",
+        "CSnapshotStorage.Init:6e89087ebd",
+        "CSnapshotStorage.PurgeAll:791307fcab",
+        "CSnapshotStorage.PurgeUntil:101cacb763",
+        "CSnapshotStorage.Add:f7f5eef346",
+        "CSnapshotStorage.Get:8cc70a6b85",
+        "CSnapshotBuilder.Init:f9ab146a2c",
+        "CSnapshotBuilder.GetItem:4c24c21518",
+        "CSnapshotBuilder.GetItemSize:334601431e",
+        "CSnapshotBuilder.GetItemData:fd853234ec",
+        "CSnapshotBuilder.FindItemIndexByKey:a5d8817940",
+        "CSnapshotBuilder.FinishIfNoDroppedItems:e039fe3244",
+        "CSnapshotBuilder.Finish:a628b5a6ef",
+        "CSnapshotBuilder.GetTypeFromIndex:f1bd9b47ce",
+        "CSnapshotBuilder.AddExtendedItemType:7da31958ba",
+        "CSnapshotBuilder.GetExtendedItemTypeIndex:726aa7afa2",
+        "CSnapshotBuilder.NewItem:937e606931",
+        "CSnapshotBuilder.NewItemRaw:99364141d2",
+        "CSnapshotItem.Data:9d702d89db",
+        "CSnapshotItem.Data:e5177e6dfa",
+        "CSnapshotItem.InternalType:1c55cee25b",
+        "CSnapshotItem.Id:c3ed8c1921",
+        "CSnapshotItem.Key:488dce357b",
+        "CSnapshotItem.Invalidate:15a893b60f",
+        "CSnapshot.Offsets:104cce9ebc",
+        "CSnapshot.DataStart:39d1477b50",
+        "CSnapshot.OffsetSize:033896f67b",
+        "CSnapshot.TotalSize:53abb3595e",
+        "CSnapshot.NumItems:29ac76e91e",
+        "CSnapshot.DataSize:c800a14c20",
+        "CSnapshotBuffer.AsSnapshot:32b37651cc",
+        "CSnapshotBuilder.CSnapshotBuilder:527a28335c"
+      ]
+    },
+    {
+      "program_id": "crapnet",
+      "main_path": "src/tools/crapnet.cpp",
+      "callers_checked": true,
+      "function_ids": [
+        "CSnapshot.GetItem:d355fe3185",
+        "CSnapshot.GetItemSize:2f0ef76de9",
+        "CSnapshot.GetItemType:ac998992e8",
+        "CSnapshot.GetExternalItemType:08f20fca93",
+        "CSnapshot.GetItemIndex:a5cacda011",
+        "CSnapshot.InvalidateItem:682627c677",
+        "CSnapshot.FindItem:8150b4c554",
+        "CSnapshot.Crc:c3a6953b61",
+        "CSnapshot.DebugDump:0bc8686b36",
+        "CSnapshot.IsValid:c220195993",
+        "CalcHashId:7a4d64395e",
+        "GenerateHash:826ed13a42",
+        "GetItemIndexHashed:0ca0dcfbe2",
+        "CSnapshotDelta.DiffItem:f4e4080c67",
+        "CSnapshotDelta.UndiffItem:d311e1c84d",
+        "CSnapshotDelta.CSnapshotDelta:c0c0a32f34",
+        "CSnapshotDelta.CSnapshotDelta:79e840c98d",
+        "CSnapshotDelta.SetStaticsize:0308b89544",
+        "CSnapshotDelta.EmptyDelta:4eb5f0e50f",
+        "CSnapshotDelta.CreateDelta:9cb5caba4e",
+        "CSnapshotDelta.DebugDumpDelta:02cdcee4e9",
+        "CSnapshotDelta.UnpackDelta:6c5abf7b67",
+        "CSnapshotStorage.Init:6e89087ebd",
+        "CSnapshotStorage.PurgeAll:791307fcab",
+        "CSnapshotStorage.PurgeUntil:101cacb763",
+        "CSnapshotStorage.Add:f7f5eef346",
+        "CSnapshotStorage.Get:8cc70a6b85",
+        "CSnapshotBuilder.Init:f9ab146a2c",
+        "CSnapshotBuilder.GetItem:4c24c21518",
+        "CSnapshotBuilder.GetItemSize:334601431e",
+        "CSnapshotBuilder.GetItemData:fd853234ec",
+        "CSnapshotBuilder.FindItemIndexByKey:a5d8817940",
+        "CSnapshotBuilder.FinishIfNoDroppedItems:e039fe3244",
+        "CSnapshotBuilder.Finish:a628b5a6ef",
+        "CSnapshotBuilder.GetTypeFromIndex:f1bd9b47ce",
+        "CSnapshotBuilder.AddExtendedItemType:7da31958ba",
+        "CSnapshotBuilder.GetExtendedItemTypeIndex:726aa7afa2",
+        "CSnapshotBuilder.NewItem:937e606931",
+        "CSnapshotBuilder.NewItemRaw:99364141d2",
+        "CSnapshotItem.Data:9d702d89db",
+        "CSnapshotItem.Data:e5177e6dfa",
+        "CSnapshotItem.InternalType:1c55cee25b",
+        "CSnapshotItem.Id:c3ed8c1921",
+        "CSnapshotItem.Key:488dce357b",
+        "CSnapshotItem.Invalidate:15a893b60f",
+        "CSnapshot.Offsets:104cce9ebc",
+        "CSnapshot.DataStart:39d1477b50",
+        "CSnapshot.OffsetSize:033896f67b",
+        "CSnapshot.TotalSize:53abb3595e",
+        "CSnapshot.NumItems:29ac76e91e",
+        "CSnapshot.DataSize:c800a14c20",
+        "CSnapshotBuffer.AsSnapshot:32b37651cc",
+        "CSnapshotBuilder.CSnapshotBuilder:527a28335c"
+      ]
+    },
+    {
+      "program_id": "demo_extract_chat",
+      "main_path": "src/tools/demo_extract_chat.cpp",
+      "callers_checked": true,
+      "function_ids": [
+        "CSnapshot.GetItem:d355fe3185",
+        "CSnapshot.GetItemSize:2f0ef76de9",
+        "CSnapshot.GetItemType:ac998992e8",
+        "CSnapshot.GetExternalItemType:08f20fca93",
+        "CSnapshot.GetItemIndex:a5cacda011",
+        "CSnapshot.InvalidateItem:682627c677",
+        "CSnapshot.FindItem:8150b4c554",
+        "CSnapshot.Crc:c3a6953b61",
+        "CSnapshot.DebugDump:0bc8686b36",
+        "CSnapshot.IsValid:c220195993",
+        "CalcHashId:7a4d64395e",
+        "GenerateHash:826ed13a42",
+        "GetItemIndexHashed:0ca0dcfbe2",
+        "CSnapshotDelta.DiffItem:f4e4080c67",
+        "CSnapshotDelta.UndiffItem:d311e1c84d",
+        "CSnapshotDelta.CSnapshotDelta:c0c0a32f34",
+        "CSnapshotDelta.CSnapshotDelta:79e840c98d",
+        "CSnapshotDelta.SetStaticsize:0308b89544",
+        "CSnapshotDelta.EmptyDelta:4eb5f0e50f",
+        "CSnapshotDelta.CreateDelta:9cb5caba4e",
+        "CSnapshotDelta.DebugDumpDelta:02cdcee4e9",
+        "CSnapshotDelta.UnpackDelta:6c5abf7b67",
+        "CSnapshotStorage.Init:6e89087ebd",
+        "CSnapshotStorage.PurgeAll:791307fcab",
+        "CSnapshotStorage.PurgeUntil:101cacb763",
+        "CSnapshotStorage.Add:f7f5eef346",
+        "CSnapshotStorage.Get:8cc70a6b85",
+        "CSnapshotBuilder.Init:f9ab146a2c",
+        "CSnapshotBuilder.GetItem:4c24c21518",
+        "CSnapshotBuilder.GetItemSize:334601431e",
+        "CSnapshotBuilder.GetItemData:fd853234ec",
+        "CSnapshotBuilder.FindItemIndexByKey:a5d8817940",
+        "CSnapshotBuilder.FinishIfNoDroppedItems:e039fe3244",
+        "CSnapshotBuilder.Finish:a628b5a6ef",
+        "CSnapshotBuilder.GetTypeFromIndex:f1bd9b47ce",
+        "CSnapshotBuilder.AddExtendedItemType:7da31958ba",
+        "CSnapshotBuilder.GetExtendedItemTypeIndex:726aa7afa2",
+        "CSnapshotBuilder.NewItem:937e606931",
+        "CSnapshotBuilder.NewItemRaw:99364141d2",
+        "CSnapshotItem.Data:9d702d89db",
+        "CSnapshotItem.Data:e5177e6dfa",
+        "CSnapshotItem.InternalType:1c55cee25b",
+        "CSnapshotItem.Id:c3ed8c1921",
+        "CSnapshotItem.Key:488dce357b",
+        "CSnapshotItem.Invalidate:15a893b60f",
+        "CSnapshot.Offsets:104cce9ebc",
+        "CSnapshot.DataStart:39d1477b50",
+        "CSnapshot.OffsetSize:033896f67b",
+        "CSnapshot.TotalSize:53abb3595e",
+        "CSnapshot.NumItems:29ac76e91e",
+        "CSnapshot.DataSize:c800a14c20",
+        "CSnapshotBuffer.AsSnapshot:32b37651cc",
+        "CSnapshotBuilder.CSnapshotBuilder:527a28335c"
+      ]
+    },
+    {
+      "program_id": "dilate",
+      "main_path": "src/tools/dilate.cpp",
+      "callers_checked": true,
+      "function_ids": [
+        "CSnapshot.GetItem:d355fe3185",
+        "CSnapshot.GetItemSize:2f0ef76de9",
+        "CSnapshot.GetItemType:ac998992e8",
+        "CSnapshot.GetExternalItemType:08f20fca93",
+        "CSnapshot.GetItemIndex:a5cacda011",
+        "CSnapshot.InvalidateItem:682627c677",
+        "CSnapshot.FindItem:8150b4c554",
+        "CSnapshot.Crc:c3a6953b61",
+        "CSnapshot.DebugDump:0bc8686b36",
+        "CSnapshot.IsValid:c220195993",
+        "CalcHashId:7a4d64395e",
+        "GenerateHash:826ed13a42",
+        "GetItemIndexHashed:0ca0dcfbe2",
+        "CSnapshotDelta.DiffItem:f4e4080c67",
+        "CSnapshotDelta.UndiffItem:d311e1c84d",
+        "CSnapshotDelta.CSnapshotDelta:c0c0a32f34",
+        "CSnapshotDelta.CSnapshotDelta:79e840c98d",
+        "CSnapshotDelta.SetStaticsize:0308b89544",
+        "CSnapshotDelta.EmptyDelta:4eb5f0e50f",
+        "CSnapshotDelta.CreateDelta:9cb5caba4e",
+        "CSnapshotDelta.DebugDumpDelta:02cdcee4e9",
+        "CSnapshotDelta.UnpackDelta:6c5abf7b67",
+        "CSnapshotStorage.Init:6e89087ebd",
+        "CSnapshotStorage.PurgeAll:791307fcab",
+        "CSnapshotStorage.PurgeUntil:101cacb763",
+        "CSnapshotStorage.Add:f7f5eef346",
+        "CSnapshotStorage.Get:8cc70a6b85",
+        "CSnapshotBuilder.Init:f9ab146a2c",
+        "CSnapshotBuilder.GetItem:4c24c21518",
+        "CSnapshotBuilder.GetItemSize:334601431e",
+        "CSnapshotBuilder.GetItemData:fd853234ec",
+        "CSnapshotBuilder.FindItemIndexByKey:a5d8817940",
+        "CSnapshotBuilder.FinishIfNoDroppedItems:e039fe3244",
+        "CSnapshotBuilder.Finish:a628b5a6ef",
+        "CSnapshotBuilder.GetTypeFromIndex:f1bd9b47ce",
+        "CSnapshotBuilder.AddExtendedItemType:7da31958ba",
+        "CSnapshotBuilder.GetExtendedItemTypeIndex:726aa7afa2",
+        "CSnapshotBuilder.NewItem:937e606931",
+        "CSnapshotBuilder.NewItemRaw:99364141d2",
+        "CSnapshotItem.Data:9d702d89db",
+        "CSnapshotItem.Data:e5177e6dfa",
+        "CSnapshotItem.InternalType:1c55cee25b",
+        "CSnapshotItem.Id:c3ed8c1921",
+        "CSnapshotItem.Key:488dce357b",
+        "CSnapshotItem.Invalidate:15a893b60f",
+        "CSnapshot.Offsets:104cce9ebc",
+        "CSnapshot.DataStart:39d1477b50",
+        "CSnapshot.OffsetSize:033896f67b",
+        "CSnapshot.TotalSize:53abb3595e",
+        "CSnapshot.NumItems:29ac76e91e",
+        "CSnapshot.DataSize:c800a14c20",
+        "CSnapshotBuffer.AsSnapshot:32b37651cc",
+        "CSnapshotBuilder.CSnapshotBuilder:527a28335c"
+      ]
+    },
+    {
+      "program_id": "dummy_map",
+      "main_path": "src/tools/dummy_map.cpp",
+      "callers_checked": true,
+      "function_ids": [
+        "CSnapshot.GetItem:d355fe3185",
+        "CSnapshot.GetItemSize:2f0ef76de9",
+        "CSnapshot.GetItemType:ac998992e8",
+        "CSnapshot.GetExternalItemType:08f20fca93",
+        "CSnapshot.GetItemIndex:a5cacda011",
+        "CSnapshot.InvalidateItem:682627c677",
+        "CSnapshot.FindItem:8150b4c554",
+        "CSnapshot.Crc:c3a6953b61",
+        "CSnapshot.DebugDump:0bc8686b36",
+        "CSnapshot.IsValid:c220195993",
+        "CalcHashId:7a4d64395e",
+        "GenerateHash:826ed13a42",
+        "GetItemIndexHashed:0ca0dcfbe2",
+        "CSnapshotDelta.DiffItem:f4e4080c67",
+        "CSnapshotDelta.UndiffItem:d311e1c84d",
+        "CSnapshotDelta.CSnapshotDelta:c0c0a32f34",
+        "CSnapshotDelta.CSnapshotDelta:79e840c98d",
+        "CSnapshotDelta.SetStaticsize:0308b89544",
+        "CSnapshotDelta.EmptyDelta:4eb5f0e50f",
+        "CSnapshotDelta.CreateDelta:9cb5caba4e",
+        "CSnapshotDelta.DebugDumpDelta:02cdcee4e9",
+        "CSnapshotDelta.UnpackDelta:6c5abf7b67",
+        "CSnapshotStorage.Init:6e89087ebd",
+        "CSnapshotStorage.PurgeAll:791307fcab",
+        "CSnapshotStorage.PurgeUntil:101cacb763",
+        "CSnapshotStorage.Add:f7f5eef346",
+        "CSnapshotStorage.Get:8cc70a6b85",
+        "CSnapshotBuilder.Init:f9ab146a2c",
+        "CSnapshotBuilder.GetItem:4c24c21518",
+        "CSnapshotBuilder.GetItemSize:334601431e",
+        "CSnapshotBuilder.GetItemData:fd853234ec",
+        "CSnapshotBuilder.FindItemIndexByKey:a5d8817940",
+        "CSnapshotBuilder.FinishIfNoDroppedItems:e039fe3244",
+        "CSnapshotBuilder.Finish:a628b5a6ef",
+        "CSnapshotBuilder.GetTypeFromIndex:f1bd9b47ce",
+        "CSnapshotBuilder.AddExtendedItemType:7da31958ba",
+        "CSnapshotBuilder.GetExtendedItemTypeIndex:726aa7afa2",
+        "CSnapshotBuilder.NewItem:937e606931",
+        "CSnapshotBuilder.NewItemRaw:99364141d2",
+        "CSnapshotItem.Data:9d702d89db",
+        "CSnapshotItem.Data:e5177e6dfa",
+        "CSnapshotItem.InternalType:1c55cee25b",
+        "CSnapshotItem.Id:c3ed8c1921",
+        "CSnapshotItem.Key:488dce357b",
+        "CSnapshotItem.Invalidate:15a893b60f",
+        "CSnapshot.Offsets:104cce9ebc",
+        "CSnapshot.DataStart:39d1477b50",
+        "CSnapshot.OffsetSize:033896f67b",
+        "CSnapshot.TotalSize:53abb3595e",
+        "CSnapshot.NumItems:29ac76e91e",
+        "CSnapshot.DataSize:c800a14c20",
+        "CSnapshotBuffer.AsSnapshot:32b37651cc",
+        "CSnapshotBuilder.CSnapshotBuilder:527a28335c"
+      ]
+    },
+    {
+      "program_id": "map_convert_07",
+      "main_path": "src/tools/map_convert_07.cpp",
+      "callers_checked": true,
+      "function_ids": [
+        "CSnapshot.GetItem:d355fe3185",
+        "CSnapshot.GetItemSize:2f0ef76de9",
+        "CSnapshot.GetItemType:ac998992e8",
+        "CSnapshot.GetExternalItemType:08f20fca93",
+        "CSnapshot.GetItemIndex:a5cacda011",
+        "CSnapshot.InvalidateItem:682627c677",
+        "CSnapshot.FindItem:8150b4c554",
+        "CSnapshot.Crc:c3a6953b61",
+        "CSnapshot.DebugDump:0bc8686b36",
+        "CSnapshot.IsValid:c220195993",
+        "CalcHashId:7a4d64395e",
+        "GenerateHash:826ed13a42",
+        "GetItemIndexHashed:0ca0dcfbe2",
+        "CSnapshotDelta.DiffItem:f4e4080c67",
+        "CSnapshotDelta.UndiffItem:d311e1c84d",
+        "CSnapshotDelta.CSnapshotDelta:c0c0a32f34",
+        "CSnapshotDelta.CSnapshotDelta:79e840c98d",
+        "CSnapshotDelta.SetStaticsize:0308b89544",
+        "CSnapshotDelta.EmptyDelta:4eb5f0e50f",
+        "CSnapshotDelta.CreateDelta:9cb5caba4e",
+        "CSnapshotDelta.DebugDumpDelta:02cdcee4e9",
+        "CSnapshotDelta.UnpackDelta:6c5abf7b67",
+        "CSnapshotStorage.Init:6e89087ebd",
+        "CSnapshotStorage.PurgeAll:791307fcab",
+        "CSnapshotStorage.PurgeUntil:101cacb763",
+        "CSnapshotStorage.Add:f7f5eef346",
+        "CSnapshotStorage.Get:8cc70a6b85",
+        "CSnapshotBuilder.Init:f9ab146a2c",
+        "CSnapshotBuilder.GetItem:4c24c21518",
+        "CSnapshotBuilder.GetItemSize:334601431e",
+        "CSnapshotBuilder.GetItemData:fd853234ec",
+        "CSnapshotBuilder.FindItemIndexByKey:a5d8817940",
+        "CSnapshotBuilder.FinishIfNoDroppedItems:e039fe3244",
+        "CSnapshotBuilder.Finish:a628b5a6ef",
+        "CSnapshotBuilder.GetTypeFromIndex:f1bd9b47ce",
+        "CSnapshotBuilder.AddExtendedItemType:7da31958ba",
+        "CSnapshotBuilder.GetExtendedItemTypeIndex:726aa7afa2",
+        "CSnapshotBuilder.NewItem:937e606931",
+        "CSnapshotBuilder.NewItemRaw:99364141d2",
+        "CSnapshotItem.Data:9d702d89db",
+        "CSnapshotItem.Data:e5177e6dfa",
+        "CSnapshotItem.InternalType:1c55cee25b",
+        "CSnapshotItem.Id:c3ed8c1921",
+        "CSnapshotItem.Key:488dce357b",
+        "CSnapshotItem.Invalidate:15a893b60f",
+        "CSnapshot.Offsets:104cce9ebc",
+        "CSnapshot.DataStart:39d1477b50",
+        "CSnapshot.OffsetSize:033896f67b",
+        "CSnapshot.TotalSize:53abb3595e",
+        "CSnapshot.NumItems:29ac76e91e",
+        "CSnapshot.DataSize:c800a14c20",
+        "CSnapshotBuffer.AsSnapshot:32b37651cc",
+        "CSnapshotBuilder.CSnapshotBuilder:527a28335c"
+      ]
+    },
+    {
+      "program_id": "map_diff",
+      "main_path": "src/tools/map_diff.cpp",
+      "callers_checked": true,
+      "function_ids": [
+        "CSnapshot.GetItem:d355fe3185",
+        "CSnapshot.GetItemSize:2f0ef76de9",
+        "CSnapshot.GetItemType:ac998992e8",
+        "CSnapshot.GetExternalItemType:08f20fca93",
+        "CSnapshot.GetItemIndex:a5cacda011",
+        "CSnapshot.InvalidateItem:682627c677",
+        "CSnapshot.FindItem:8150b4c554",
+        "CSnapshot.Crc:c3a6953b61",
+        "CSnapshot.DebugDump:0bc8686b36",
+        "CSnapshot.IsValid:c220195993",
+        "CalcHashId:7a4d64395e",
+        "GenerateHash:826ed13a42",
+        "GetItemIndexHashed:0ca0dcfbe2",
+        "CSnapshotDelta.DiffItem:f4e4080c67",
+        "CSnapshotDelta.UndiffItem:d311e1c84d",
+        "CSnapshotDelta.CSnapshotDelta:c0c0a32f34",
+        "CSnapshotDelta.CSnapshotDelta:79e840c98d",
+        "CSnapshotDelta.SetStaticsize:0308b89544",
+        "CSnapshotDelta.EmptyDelta:4eb5f0e50f",
+        "CSnapshotDelta.CreateDelta:9cb5caba4e",
+        "CSnapshotDelta.DebugDumpDelta:02cdcee4e9",
+        "CSnapshotDelta.UnpackDelta:6c5abf7b67",
+        "CSnapshotStorage.Init:6e89087ebd",
+        "CSnapshotStorage.PurgeAll:791307fcab",
+        "CSnapshotStorage.PurgeUntil:101cacb763",
+        "CSnapshotStorage.Add:f7f5eef346",
+        "CSnapshotStorage.Get:8cc70a6b85",
+        "CSnapshotBuilder.Init:f9ab146a2c",
+        "CSnapshotBuilder.GetItem:4c24c21518",
+        "CSnapshotBuilder.GetItemSize:334601431e",
+        "CSnapshotBuilder.GetItemData:fd853234ec",
+        "CSnapshotBuilder.FindItemIndexByKey:a5d8817940",
+        "CSnapshotBuilder.FinishIfNoDroppedItems:e039fe3244",
+        "CSnapshotBuilder.Finish:a628b5a6ef",
+        "CSnapshotBuilder.GetTypeFromIndex:f1bd9b47ce",
+        "CSnapshotBuilder.AddExtendedItemType:7da31958ba",
+        "CSnapshotBuilder.GetExtendedItemTypeIndex:726aa7afa2",
+        "CSnapshotBuilder.NewItem:937e606931",
+        "CSnapshotBuilder.NewItemRaw:99364141d2",
+        "CSnapshotItem.Data:9d702d89db",
+        "CSnapshotItem.Data:e5177e6dfa",
+        "CSnapshotItem.InternalType:1c55cee25b",
+        "CSnapshotItem.Id:c3ed8c1921",
+        "CSnapshotItem.Key:488dce357b",
+        "CSnapshotItem.Invalidate:15a893b60f",
+        "CSnapshot.Offsets:104cce9ebc",
+        "CSnapshot.DataStart:39d1477b50",
+        "CSnapshot.OffsetSize:033896f67b",
+        "CSnapshot.TotalSize:53abb3595e",
+        "CSnapshot.NumItems:29ac76e91e",
+        "CSnapshot.DataSize:c800a14c20",
+        "CSnapshotBuffer.AsSnapshot:32b37651cc",
+        "CSnapshotBuilder.CSnapshotBuilder:527a28335c"
+      ]
+    },
+    {
+      "program_id": "map_extract",
+      "main_path": "src/tools/map_extract.cpp",
+      "callers_checked": true,
+      "function_ids": [
+        "CSnapshot.GetItem:d355fe3185",
+        "CSnapshot.GetItemSize:2f0ef76de9",
+        "CSnapshot.GetItemType:ac998992e8",
+        "CSnapshot.GetExternalItemType:08f20fca93",
+        "CSnapshot.GetItemIndex:a5cacda011",
+        "CSnapshot.InvalidateItem:682627c677",
+        "CSnapshot.FindItem:8150b4c554",
+        "CSnapshot.Crc:c3a6953b61",
+        "CSnapshot.DebugDump:0bc8686b36",
+        "CSnapshot.IsValid:c220195993",
+        "CalcHashId:7a4d64395e",
+        "GenerateHash:826ed13a42",
+        "GetItemIndexHashed:0ca0dcfbe2",
+        "CSnapshotDelta.DiffItem:f4e4080c67",
+        "CSnapshotDelta.UndiffItem:d311e1c84d",
+        "CSnapshotDelta.CSnapshotDelta:c0c0a32f34",
+        "CSnapshotDelta.CSnapshotDelta:79e840c98d",
+        "CSnapshotDelta.SetStaticsize:0308b89544",
+        "CSnapshotDelta.EmptyDelta:4eb5f0e50f",
+        "CSnapshotDelta.CreateDelta:9cb5caba4e",
+        "CSnapshotDelta.DebugDumpDelta:02cdcee4e9",
+        "CSnapshotDelta.UnpackDelta:6c5abf7b67",
+        "CSnapshotStorage.Init:6e89087ebd",
+        "CSnapshotStorage.PurgeAll:791307fcab",
+        "CSnapshotStorage.PurgeUntil:101cacb763",
+        "CSnapshotStorage.Add:f7f5eef346",
+        "CSnapshotStorage.Get:8cc70a6b85",
+        "CSnapshotBuilder.Init:f9ab146a2c",
+        "CSnapshotBuilder.GetItem:4c24c21518",
+        "CSnapshotBuilder.GetItemSize:334601431e",
+        "CSnapshotBuilder.GetItemData:fd853234ec",
+        "CSnapshotBuilder.FindItemIndexByKey:a5d8817940",
+        "CSnapshotBuilder.FinishIfNoDroppedItems:e039fe3244",
+        "CSnapshotBuilder.Finish:a628b5a6ef",
+        "CSnapshotBuilder.GetTypeFromIndex:f1bd9b47ce",
+        "CSnapshotBuilder.AddExtendedItemType:7da31958ba",
+        "CSnapshotBuilder.GetExtendedItemTypeIndex:726aa7afa2",
+        "CSnapshotBuilder.NewItem:937e606931",
+        "CSnapshotBuilder.NewItemRaw:99364141d2",
+        "CSnapshotItem.Data:9d702d89db",
+        "CSnapshotItem.Data:e5177e6dfa",
+        "CSnapshotItem.InternalType:1c55cee25b",
+        "CSnapshotItem.Id:c3ed8c1921",
+        "CSnapshotItem.Key:488dce357b",
+        "CSnapshotItem.Invalidate:15a893b60f",
+        "CSnapshot.Offsets:104cce9ebc",
+        "CSnapshot.DataStart:39d1477b50",
+        "CSnapshot.OffsetSize:033896f67b",
+        "CSnapshot.TotalSize:53abb3595e",
+        "CSnapshot.NumItems:29ac76e91e",
+        "CSnapshot.DataSize:c800a14c20",
+        "CSnapshotBuffer.AsSnapshot:32b37651cc",
+        "CSnapshotBuilder.CSnapshotBuilder:527a28335c"
+      ]
+    },
+    {
+      "program_id": "map_find_env",
+      "main_path": "src/tools/map_find_env.cpp",
+      "callers_checked": true,
+      "function_ids": [
+        "CSnapshot.GetItem:d355fe3185",
+        "CSnapshot.GetItemSize:2f0ef76de9",
+        "CSnapshot.GetItemType:ac998992e8",
+        "CSnapshot.GetExternalItemType:08f20fca93",
+        "CSnapshot.GetItemIndex:a5cacda011",
+        "CSnapshot.InvalidateItem:682627c677",
+        "CSnapshot.FindItem:8150b4c554",
+        "CSnapshot.Crc:c3a6953b61",
+        "CSnapshot.DebugDump:0bc8686b36",
+        "CSnapshot.IsValid:c220195993",
+        "CalcHashId:7a4d64395e",
+        "GenerateHash:826ed13a42",
+        "GetItemIndexHashed:0ca0dcfbe2",
+        "CSnapshotDelta.DiffItem:f4e4080c67",
+        "CSnapshotDelta.UndiffItem:d311e1c84d",
+        "CSnapshotDelta.CSnapshotDelta:c0c0a32f34",
+        "CSnapshotDelta.CSnapshotDelta:79e840c98d",
+        "CSnapshotDelta.SetStaticsize:0308b89544",
+        "CSnapshotDelta.EmptyDelta:4eb5f0e50f",
+        "CSnapshotDelta.CreateDelta:9cb5caba4e",
+        "CSnapshotDelta.DebugDumpDelta:02cdcee4e9",
+        "CSnapshotDelta.UnpackDelta:6c5abf7b67",
+        "CSnapshotStorage.Init:6e89087ebd",
+        "CSnapshotStorage.PurgeAll:791307fcab",
+        "CSnapshotStorage.PurgeUntil:101cacb763",
+        "CSnapshotStorage.Add:f7f5eef346",
+        "CSnapshotStorage.Get:8cc70a6b85",
+        "CSnapshotBuilder.Init:f9ab146a2c",
+        "CSnapshotBuilder.GetItem:4c24c21518",
+        "CSnapshotBuilder.GetItemSize:334601431e",
+        "CSnapshotBuilder.GetItemData:fd853234ec",
+        "CSnapshotBuilder.FindItemIndexByKey:a5d8817940",
+        "CSnapshotBuilder.FinishIfNoDroppedItems:e039fe3244",
+        "CSnapshotBuilder.Finish:a628b5a6ef",
+        "CSnapshotBuilder.GetTypeFromIndex:f1bd9b47ce",
+        "CSnapshotBuilder.AddExtendedItemType:7da31958ba",
+        "CSnapshotBuilder.GetExtendedItemTypeIndex:726aa7afa2",
+        "CSnapshotBuilder.NewItem:937e606931",
+        "CSnapshotBuilder.NewItemRaw:99364141d2",
+        "CSnapshotItem.Data:9d702d89db",
+        "CSnapshotItem.Data:e5177e6dfa",
+        "CSnapshotItem.InternalType:1c55cee25b",
+        "CSnapshotItem.Id:c3ed8c1921",
+        "CSnapshotItem.Key:488dce357b",
+        "CSnapshotItem.Invalidate:15a893b60f",
+        "CSnapshot.Offsets:104cce9ebc",
+        "CSnapshot.DataStart:39d1477b50",
+        "CSnapshot.OffsetSize:033896f67b",
+        "CSnapshot.TotalSize:53abb3595e",
+        "CSnapshot.NumItems:29ac76e91e",
+        "CSnapshot.DataSize:c800a14c20",
+        "CSnapshotBuffer.AsSnapshot:32b37651cc",
+        "CSnapshotBuilder.CSnapshotBuilder:527a28335c"
+      ]
+    },
+    {
+      "program_id": "map_optimize",
+      "main_path": "src/tools/map_optimize.cpp",
+      "callers_checked": true,
+      "function_ids": [
+        "CSnapshot.GetItem:d355fe3185",
+        "CSnapshot.GetItemSize:2f0ef76de9",
+        "CSnapshot.GetItemType:ac998992e8",
+        "CSnapshot.GetExternalItemType:08f20fca93",
+        "CSnapshot.GetItemIndex:a5cacda011",
+        "CSnapshot.InvalidateItem:682627c677",
+        "CSnapshot.FindItem:8150b4c554",
+        "CSnapshot.Crc:c3a6953b61",
+        "CSnapshot.DebugDump:0bc8686b36",
+        "CSnapshot.IsValid:c220195993",
+        "CalcHashId:7a4d64395e",
+        "GenerateHash:826ed13a42",
+        "GetItemIndexHashed:0ca0dcfbe2",
+        "CSnapshotDelta.DiffItem:f4e4080c67",
+        "CSnapshotDelta.UndiffItem:d311e1c84d",
+        "CSnapshotDelta.CSnapshotDelta:c0c0a32f34",
+        "CSnapshotDelta.CSnapshotDelta:79e840c98d",
+        "CSnapshotDelta.SetStaticsize:0308b89544",
+        "CSnapshotDelta.EmptyDelta:4eb5f0e50f",
+        "CSnapshotDelta.CreateDelta:9cb5caba4e",
+        "CSnapshotDelta.DebugDumpDelta:02cdcee4e9",
+        "CSnapshotDelta.UnpackDelta:6c5abf7b67",
+        "CSnapshotStorage.Init:6e89087ebd",
+        "CSnapshotStorage.PurgeAll:791307fcab",
+        "CSnapshotStorage.PurgeUntil:101cacb763",
+        "CSnapshotStorage.Add:f7f5eef346",
+        "CSnapshotStorage.Get:8cc70a6b85",
+        "CSnapshotBuilder.Init:f9ab146a2c",
+        "CSnapshotBuilder.GetItem:4c24c21518",
+        "CSnapshotBuilder.GetItemSize:334601431e",
+        "CSnapshotBuilder.GetItemData:fd853234ec",
+        "CSnapshotBuilder.FindItemIndexByKey:a5d8817940",
+        "CSnapshotBuilder.FinishIfNoDroppedItems:e039fe3244",
+        "CSnapshotBuilder.Finish:a628b5a6ef",
+        "CSnapshotBuilder.GetTypeFromIndex:f1bd9b47ce",
+        "CSnapshotBuilder.AddExtendedItemType:7da31958ba",
+        "CSnapshotBuilder.GetExtendedItemTypeIndex:726aa7afa2",
+        "CSnapshotBuilder.NewItem:937e606931",
+        "CSnapshotBuilder.NewItemRaw:99364141d2",
+        "CSnapshotItem.Data:9d702d89db",
+        "CSnapshotItem.Data:e5177e6dfa",
+        "CSnapshotItem.InternalType:1c55cee25b",
+        "CSnapshotItem.Id:c3ed8c1921",
+        "CSnapshotItem.Key:488dce357b",
+        "CSnapshotItem.Invalidate:15a893b60f",
+        "CSnapshot.Offsets:104cce9ebc",
+        "CSnapshot.DataStart:39d1477b50",
+        "CSnapshot.OffsetSize:033896f67b",
+        "CSnapshot.TotalSize:53abb3595e",
+        "CSnapshot.NumItems:29ac76e91e",
+        "CSnapshot.DataSize:c800a14c20",
+        "CSnapshotBuffer.AsSnapshot:32b37651cc",
+        "CSnapshotBuilder.CSnapshotBuilder:527a28335c"
+      ]
+    },
+    {
+      "program_id": "map_replace_area",
+      "main_path": "src/tools/map_replace_area.cpp",
+      "callers_checked": true,
+      "function_ids": [
+        "CSnapshot.GetItem:d355fe3185",
+        "CSnapshot.GetItemSize:2f0ef76de9",
+        "CSnapshot.GetItemType:ac998992e8",
+        "CSnapshot.GetExternalItemType:08f20fca93",
+        "CSnapshot.GetItemIndex:a5cacda011",
+        "CSnapshot.InvalidateItem:682627c677",
+        "CSnapshot.FindItem:8150b4c554",
+        "CSnapshot.Crc:c3a6953b61",
+        "CSnapshot.DebugDump:0bc8686b36",
+        "CSnapshot.IsValid:c220195993",
+        "CalcHashId:7a4d64395e",
+        "GenerateHash:826ed13a42",
+        "GetItemIndexHashed:0ca0dcfbe2",
+        "CSnapshotDelta.DiffItem:f4e4080c67",
+        "CSnapshotDelta.UndiffItem:d311e1c84d",
+        "CSnapshotDelta.CSnapshotDelta:c0c0a32f34",
+        "CSnapshotDelta.CSnapshotDelta:79e840c98d",
+        "CSnapshotDelta.SetStaticsize:0308b89544",
+        "CSnapshotDelta.EmptyDelta:4eb5f0e50f",
+        "CSnapshotDelta.CreateDelta:9cb5caba4e",
+        "CSnapshotDelta.DebugDumpDelta:02cdcee4e9",
+        "CSnapshotDelta.UnpackDelta:6c5abf7b67",
+        "CSnapshotStorage.Init:6e89087ebd",
+        "CSnapshotStorage.PurgeAll:791307fcab",
+        "CSnapshotStorage.PurgeUntil:101cacb763",
+        "CSnapshotStorage.Add:f7f5eef346",
+        "CSnapshotStorage.Get:8cc70a6b85",
+        "CSnapshotBuilder.Init:f9ab146a2c",
+        "CSnapshotBuilder.GetItem:4c24c21518",
+        "CSnapshotBuilder.GetItemSize:334601431e",
+        "CSnapshotBuilder.GetItemData:fd853234ec",
+        "CSnapshotBuilder.FindItemIndexByKey:a5d8817940",
+        "CSnapshotBuilder.FinishIfNoDroppedItems:e039fe3244",
+        "CSnapshotBuilder.Finish:a628b5a6ef",
+        "CSnapshotBuilder.GetTypeFromIndex:f1bd9b47ce",
+        "CSnapshotBuilder.AddExtendedItemType:7da31958ba",
+        "CSnapshotBuilder.GetExtendedItemTypeIndex:726aa7afa2",
+        "CSnapshotBuilder.NewItem:937e606931",
+        "CSnapshotBuilder.NewItemRaw:99364141d2",
+        "CSnapshotItem.Data:9d702d89db",
+        "CSnapshotItem.Data:e5177e6dfa",
+        "CSnapshotItem.InternalType:1c55cee25b",
+        "CSnapshotItem.Id:c3ed8c1921",
+        "CSnapshotItem.Key:488dce357b",
+        "CSnapshotItem.Invalidate:15a893b60f",
+        "CSnapshot.Offsets:104cce9ebc",
+        "CSnapshot.DataStart:39d1477b50",
+        "CSnapshot.OffsetSize:033896f67b",
+        "CSnapshot.TotalSize:53abb3595e",
+        "CSnapshot.NumItems:29ac76e91e",
+        "CSnapshot.DataSize:c800a14c20",
+        "CSnapshotBuffer.AsSnapshot:32b37651cc",
+        "CSnapshotBuilder.CSnapshotBuilder:527a28335c"
+      ]
+    },
+    {
+      "program_id": "map_replace_image",
+      "main_path": "src/tools/map_replace_image.cpp",
+      "callers_checked": true,
+      "function_ids": [
+        "CSnapshot.GetItem:d355fe3185",
+        "CSnapshot.GetItemSize:2f0ef76de9",
+        "CSnapshot.GetItemType:ac998992e8",
+        "CSnapshot.GetExternalItemType:08f20fca93",
+        "CSnapshot.GetItemIndex:a5cacda011",
+        "CSnapshot.InvalidateItem:682627c677",
+        "CSnapshot.FindItem:8150b4c554",
+        "CSnapshot.Crc:c3a6953b61",
+        "CSnapshot.DebugDump:0bc8686b36",
+        "CSnapshot.IsValid:c220195993",
+        "CalcHashId:7a4d64395e",
+        "GenerateHash:826ed13a42",
+        "GetItemIndexHashed:0ca0dcfbe2",
+        "CSnapshotDelta.DiffItem:f4e4080c67",
+        "CSnapshotDelta.UndiffItem:d311e1c84d",
+        "CSnapshotDelta.CSnapshotDelta:c0c0a32f34",
+        "CSnapshotDelta.CSnapshotDelta:79e840c98d",
+        "CSnapshotDelta.SetStaticsize:0308b89544",
+        "CSnapshotDelta.EmptyDelta:4eb5f0e50f",
+        "CSnapshotDelta.CreateDelta:9cb5caba4e",
+        "CSnapshotDelta.DebugDumpDelta:02cdcee4e9",
+        "CSnapshotDelta.UnpackDelta:6c5abf7b67",
+        "CSnapshotStorage.Init:6e89087ebd",
+        "CSnapshotStorage.PurgeAll:791307fcab",
+        "CSnapshotStorage.PurgeUntil:101cacb763",
+        "CSnapshotStorage.Add:f7f5eef346",
+        "CSnapshotStorage.Get:8cc70a6b85",
+        "CSnapshotBuilder.Init:f9ab146a2c",
+        "CSnapshotBuilder.GetItem:4c24c21518",
+        "CSnapshotBuilder.GetItemSize:334601431e",
+        "CSnapshotBuilder.GetItemData:fd853234ec",
+        "CSnapshotBuilder.FindItemIndexByKey:a5d8817940",
+        "CSnapshotBuilder.FinishIfNoDroppedItems:e039fe3244",
+        "CSnapshotBuilder.Finish:a628b5a6ef",
+        "CSnapshotBuilder.GetTypeFromIndex:f1bd9b47ce",
+        "CSnapshotBuilder.AddExtendedItemType:7da31958ba",
+        "CSnapshotBuilder.GetExtendedItemTypeIndex:726aa7afa2",
+        "CSnapshotBuilder.NewItem:937e606931",
+        "CSnapshotBuilder.NewItemRaw:99364141d2",
+        "CSnapshotItem.Data:9d702d89db",
+        "CSnapshotItem.Data:e5177e6dfa",
+        "CSnapshotItem.InternalType:1c55cee25b",
+        "CSnapshotItem.Id:c3ed8c1921",
+        "CSnapshotItem.Key:488dce357b",
+        "CSnapshotItem.Invalidate:15a893b60f",
+        "CSnapshot.Offsets:104cce9ebc",
+        "CSnapshot.DataStart:39d1477b50",
+        "CSnapshot.OffsetSize:033896f67b",
+        "CSnapshot.TotalSize:53abb3595e",
+        "CSnapshot.NumItems:29ac76e91e",
+        "CSnapshot.DataSize:c800a14c20",
+        "CSnapshotBuffer.AsSnapshot:32b37651cc",
+        "CSnapshotBuilder.CSnapshotBuilder:527a28335c"
+      ]
+    },
+    {
+      "program_id": "map_resave",
+      "main_path": "src/tools/map_resave.cpp",
+      "callers_checked": true,
+      "function_ids": [
+        "CSnapshot.GetItem:d355fe3185",
+        "CSnapshot.GetItemSize:2f0ef76de9",
+        "CSnapshot.GetItemType:ac998992e8",
+        "CSnapshot.GetExternalItemType:08f20fca93",
+        "CSnapshot.GetItemIndex:a5cacda011",
+        "CSnapshot.InvalidateItem:682627c677",
+        "CSnapshot.FindItem:8150b4c554",
+        "CSnapshot.Crc:c3a6953b61",
+        "CSnapshot.DebugDump:0bc8686b36",
+        "CSnapshot.IsValid:c220195993",
+        "CalcHashId:7a4d64395e",
+        "GenerateHash:826ed13a42",
+        "GetItemIndexHashed:0ca0dcfbe2",
+        "CSnapshotDelta.DiffItem:f4e4080c67",
+        "CSnapshotDelta.UndiffItem:d311e1c84d",
+        "CSnapshotDelta.CSnapshotDelta:c0c0a32f34",
+        "CSnapshotDelta.CSnapshotDelta:79e840c98d",
+        "CSnapshotDelta.SetStaticsize:0308b89544",
+        "CSnapshotDelta.EmptyDelta:4eb5f0e50f",
+        "CSnapshotDelta.CreateDelta:9cb5caba4e",
+        "CSnapshotDelta.DebugDumpDelta:02cdcee4e9",
+        "CSnapshotDelta.UnpackDelta:6c5abf7b67",
+        "CSnapshotStorage.Init:6e89087ebd",
+        "CSnapshotStorage.PurgeAll:791307fcab",
+        "CSnapshotStorage.PurgeUntil:101cacb763",
+        "CSnapshotStorage.Add:f7f5eef346",
+        "CSnapshotStorage.Get:8cc70a6b85",
+        "CSnapshotBuilder.Init:f9ab146a2c",
+        "CSnapshotBuilder.GetItem:4c24c21518",
+        "CSnapshotBuilder.GetItemSize:334601431e",
+        "CSnapshotBuilder.GetItemData:fd853234ec",
+        "CSnapshotBuilder.FindItemIndexByKey:a5d8817940",
+        "CSnapshotBuilder.FinishIfNoDroppedItems:e039fe3244",
+        "CSnapshotBuilder.Finish:a628b5a6ef",
+        "CSnapshotBuilder.GetTypeFromIndex:f1bd9b47ce",
+        "CSnapshotBuilder.AddExtendedItemType:7da31958ba",
+        "CSnapshotBuilder.GetExtendedItemTypeIndex:726aa7afa2",
+        "CSnapshotBuilder.NewItem:937e606931",
+        "CSnapshotBuilder.NewItemRaw:99364141d2",
+        "CSnapshotItem.Data:9d702d89db",
+        "CSnapshotItem.Data:e5177e6dfa",
+        "CSnapshotItem.InternalType:1c55cee25b",
+        "CSnapshotItem.Id:c3ed8c1921",
+        "CSnapshotItem.Key:488dce357b",
+        "CSnapshotItem.Invalidate:15a893b60f",
+        "CSnapshot.Offsets:104cce9ebc",
+        "CSnapshot.DataStart:39d1477b50",
+        "CSnapshot.OffsetSize:033896f67b",
+        "CSnapshot.TotalSize:53abb3595e",
+        "CSnapshot.NumItems:29ac76e91e",
+        "CSnapshot.DataSize:c800a14c20",
+        "CSnapshotBuffer.AsSnapshot:32b37651cc",
+        "CSnapshotBuilder.CSnapshotBuilder:527a28335c"
+      ]
+    },
+    {
+      "program_id": "map_test",
+      "main_path": "src/tools/map_test.cpp",
+      "callers_checked": true,
+      "function_ids": [
+        "CSnapshot.GetItem:d355fe3185",
+        "CSnapshot.GetItemSize:2f0ef76de9",
+        "CSnapshot.GetItemType:ac998992e8",
+        "CSnapshot.GetExternalItemType:08f20fca93",
+        "CSnapshot.GetItemIndex:a5cacda011",
+        "CSnapshot.InvalidateItem:682627c677",
+        "CSnapshot.FindItem:8150b4c554",
+        "CSnapshot.Crc:c3a6953b61",
+        "CSnapshot.DebugDump:0bc8686b36",
+        "CSnapshot.IsValid:c220195993",
+        "CalcHashId:7a4d64395e",
+        "GenerateHash:826ed13a42",
+        "GetItemIndexHashed:0ca0dcfbe2",
+        "CSnapshotDelta.DiffItem:f4e4080c67",
+        "CSnapshotDelta.UndiffItem:d311e1c84d",
+        "CSnapshotDelta.CSnapshotDelta:c0c0a32f34",
+        "CSnapshotDelta.CSnapshotDelta:79e840c98d",
+        "CSnapshotDelta.SetStaticsize:0308b89544",
+        "CSnapshotDelta.EmptyDelta:4eb5f0e50f",
+        "CSnapshotDelta.CreateDelta:9cb5caba4e",
+        "CSnapshotDelta.DebugDumpDelta:02cdcee4e9",
+        "CSnapshotDelta.UnpackDelta:6c5abf7b67",
+        "CSnapshotStorage.Init:6e89087ebd",
+        "CSnapshotStorage.PurgeAll:791307fcab",
+        "CSnapshotStorage.PurgeUntil:101cacb763",
+        "CSnapshotStorage.Add:f7f5eef346",
+        "CSnapshotStorage.Get:8cc70a6b85",
+        "CSnapshotBuilder.Init:f9ab146a2c",
+        "CSnapshotBuilder.GetItem:4c24c21518",
+        "CSnapshotBuilder.GetItemSize:334601431e",
+        "CSnapshotBuilder.GetItemData:fd853234ec",
+        "CSnapshotBuilder.FindItemIndexByKey:a5d8817940",
+        "CSnapshotBuilder.FinishIfNoDroppedItems:e039fe3244",
+        "CSnapshotBuilder.Finish:a628b5a6ef",
+        "CSnapshotBuilder.GetTypeFromIndex:f1bd9b47ce",
+        "CSnapshotBuilder.AddExtendedItemType:7da31958ba",
+        "CSnapshotBuilder.GetExtendedItemTypeIndex:726aa7afa2",
+        "CSnapshotBuilder.NewItem:937e606931",
+        "CSnapshotBuilder.NewItemRaw:99364141d2",
+        "CSnapshotItem.Data:9d702d89db",
+        "CSnapshotItem.Data:e5177e6dfa",
+        "CSnapshotItem.InternalType:1c55cee25b",
+        "CSnapshotItem.Id:c3ed8c1921",
+        "CSnapshotItem.Key:488dce357b",
+        "CSnapshotItem.Invalidate:15a893b60f",
+        "CSnapshot.Offsets:104cce9ebc",
+        "CSnapshot.DataStart:39d1477b50",
+        "CSnapshot.OffsetSize:033896f67b",
+        "CSnapshot.TotalSize:53abb3595e",
+        "CSnapshot.NumItems:29ac76e91e",
+        "CSnapshot.DataSize:c800a14c20",
+        "CSnapshotBuffer.AsSnapshot:32b37651cc",
+        "CSnapshotBuilder.CSnapshotBuilder:527a28335c"
+      ]
+    },
+    {
+      "program_id": "packetgen",
+      "main_path": "src/tools/packetgen.cpp",
+      "callers_checked": true,
+      "function_ids": [
+        "CSnapshot.GetItem:d355fe3185",
+        "CSnapshot.GetItemSize:2f0ef76de9",
+        "CSnapshot.GetItemType:ac998992e8",
+        "CSnapshot.GetExternalItemType:08f20fca93",
+        "CSnapshot.GetItemIndex:a5cacda011",
+        "CSnapshot.InvalidateItem:682627c677",
+        "CSnapshot.FindItem:8150b4c554",
+        "CSnapshot.Crc:c3a6953b61",
+        "CSnapshot.DebugDump:0bc8686b36",
+        "CSnapshot.IsValid:c220195993",
+        "CalcHashId:7a4d64395e",
+        "GenerateHash:826ed13a42",
+        "GetItemIndexHashed:0ca0dcfbe2",
+        "CSnapshotDelta.DiffItem:f4e4080c67",
+        "CSnapshotDelta.UndiffItem:d311e1c84d",
+        "CSnapshotDelta.CSnapshotDelta:c0c0a32f34",
+        "CSnapshotDelta.CSnapshotDelta:79e840c98d",
+        "CSnapshotDelta.SetStaticsize:0308b89544",
+        "CSnapshotDelta.EmptyDelta:4eb5f0e50f",
+        "CSnapshotDelta.CreateDelta:9cb5caba4e",
+        "CSnapshotDelta.DebugDumpDelta:02cdcee4e9",
+        "CSnapshotDelta.UnpackDelta:6c5abf7b67",
+        "CSnapshotStorage.Init:6e89087ebd",
+        "CSnapshotStorage.PurgeAll:791307fcab",
+        "CSnapshotStorage.PurgeUntil:101cacb763",
+        "CSnapshotStorage.Add:f7f5eef346",
+        "CSnapshotStorage.Get:8cc70a6b85",
+        "CSnapshotBuilder.Init:f9ab146a2c",
+        "CSnapshotBuilder.GetItem:4c24c21518",
+        "CSnapshotBuilder.GetItemSize:334601431e",
+        "CSnapshotBuilder.GetItemData:fd853234ec",
+        "CSnapshotBuilder.FindItemIndexByKey:a5d8817940",
+        "CSnapshotBuilder.FinishIfNoDroppedItems:e039fe3244",
+        "CSnapshotBuilder.Finish:a628b5a6ef",
+        "CSnapshotBuilder.GetTypeFromIndex:f1bd9b47ce",
+        "CSnapshotBuilder.AddExtendedItemType:7da31958ba",
+        "CSnapshotBuilder.GetExtendedItemTypeIndex:726aa7afa2",
+        "CSnapshotBuilder.NewItem:937e606931",
+        "CSnapshotBuilder.NewItemRaw:99364141d2",
+        "CSnapshotItem.Data:9d702d89db",
+        "CSnapshotItem.Data:e5177e6dfa",
+        "CSnapshotItem.InternalType:1c55cee25b",
+        "CSnapshotItem.Id:c3ed8c1921",
+        "CSnapshotItem.Key:488dce357b",
+        "CSnapshotItem.Invalidate:15a893b60f",
+        "CSnapshot.Offsets:104cce9ebc",
+        "CSnapshot.DataStart:39d1477b50",
+        "CSnapshot.OffsetSize:033896f67b",
+        "CSnapshot.TotalSize:53abb3595e",
+        "CSnapshot.NumItems:29ac76e91e",
+        "CSnapshot.DataSize:c800a14c20",
+        "CSnapshotBuffer.AsSnapshot:32b37651cc",
+        "CSnapshotBuilder.CSnapshotBuilder:527a28335c"
+      ]
+    },
+    {
+      "program_id": "stun",
+      "main_path": "src/tools/stun.cpp",
+      "callers_checked": true,
+      "function_ids": [
+        "CSnapshot.GetItem:d355fe3185",
+        "CSnapshot.GetItemSize:2f0ef76de9",
+        "CSnapshot.GetItemType:ac998992e8",
+        "CSnapshot.GetExternalItemType:08f20fca93",
+        "CSnapshot.GetItemIndex:a5cacda011",
+        "CSnapshot.InvalidateItem:682627c677",
+        "CSnapshot.FindItem:8150b4c554",
+        "CSnapshot.Crc:c3a6953b61",
+        "CSnapshot.DebugDump:0bc8686b36",
+        "CSnapshot.IsValid:c220195993",
+        "CalcHashId:7a4d64395e",
+        "GenerateHash:826ed13a42",
+        "GetItemIndexHashed:0ca0dcfbe2",
+        "CSnapshotDelta.DiffItem:f4e4080c67",
+        "CSnapshotDelta.UndiffItem:d311e1c84d",
+        "CSnapshotDelta.CSnapshotDelta:c0c0a32f34",
+        "CSnapshotDelta.CSnapshotDelta:79e840c98d",
+        "CSnapshotDelta.SetStaticsize:0308b89544",
+        "CSnapshotDelta.EmptyDelta:4eb5f0e50f",
+        "CSnapshotDelta.CreateDelta:9cb5caba4e",
+        "CSnapshotDelta.DebugDumpDelta:02cdcee4e9",
+        "CSnapshotDelta.UnpackDelta:6c5abf7b67",
+        "CSnapshotStorage.Init:6e89087ebd",
+        "CSnapshotStorage.PurgeAll:791307fcab",
+        "CSnapshotStorage.PurgeUntil:101cacb763",
+        "CSnapshotStorage.Add:f7f5eef346",
+        "CSnapshotStorage.Get:8cc70a6b85",
+        "CSnapshotBuilder.Init:f9ab146a2c",
+        "CSnapshotBuilder.GetItem:4c24c21518",
+        "CSnapshotBuilder.GetItemSize:334601431e",
+        "CSnapshotBuilder.GetItemData:fd853234ec",
+        "CSnapshotBuilder.FindItemIndexByKey:a5d8817940",
+        "CSnapshotBuilder.FinishIfNoDroppedItems:e039fe3244",
+        "CSnapshotBuilder.Finish:a628b5a6ef",
+        "CSnapshotBuilder.GetTypeFromIndex:f1bd9b47ce",
+        "CSnapshotBuilder.AddExtendedItemType:7da31958ba",
+        "CSnapshotBuilder.GetExtendedItemTypeIndex:726aa7afa2",
+        "CSnapshotBuilder.NewItem:937e606931",
+        "CSnapshotBuilder.NewItemRaw:99364141d2",
+        "CSnapshotItem.Data:9d702d89db",
+        "CSnapshotItem.Data:e5177e6dfa",
+        "CSnapshotItem.InternalType:1c55cee25b",
+        "CSnapshotItem.Id:c3ed8c1921",
+        "CSnapshotItem.Key:488dce357b",
+        "CSnapshotItem.Invalidate:15a893b60f",
+        "CSnapshot.Offsets:104cce9ebc",
+        "CSnapshot.DataStart:39d1477b50",
+        "CSnapshot.OffsetSize:033896f67b",
+        "CSnapshot.TotalSize:53abb3595e",
+        "CSnapshot.NumItems:29ac76e91e",
+        "CSnapshot.DataSize:c800a14c20",
+        "CSnapshotBuffer.AsSnapshot:32b37651cc",
+        "CSnapshotBuilder.CSnapshotBuilder:527a28335c"
+      ]
+    },
+    {
+      "program_id": "twping",
+      "main_path": "src/tools/twping.cpp",
+      "callers_checked": true,
+      "function_ids": [
+        "CSnapshot.GetItem:d355fe3185",
+        "CSnapshot.GetItemSize:2f0ef76de9",
+        "CSnapshot.GetItemType:ac998992e8",
+        "CSnapshot.GetExternalItemType:08f20fca93",
+        "CSnapshot.GetItemIndex:a5cacda011",
+        "CSnapshot.InvalidateItem:682627c677",
+        "CSnapshot.FindItem:8150b4c554",
+        "CSnapshot.Crc:c3a6953b61",
+        "CSnapshot.DebugDump:0bc8686b36",
+        "CSnapshot.IsValid:c220195993",
+        "CalcHashId:7a4d64395e",
+        "GenerateHash:826ed13a42",
+        "GetItemIndexHashed:0ca0dcfbe2",
+        "CSnapshotDelta.DiffItem:f4e4080c67",
+        "CSnapshotDelta.UndiffItem:d311e1c84d",
+        "CSnapshotDelta.CSnapshotDelta:c0c0a32f34",
+        "CSnapshotDelta.CSnapshotDelta:79e840c98d",
+        "CSnapshotDelta.SetStaticsize:0308b89544",
+        "CSnapshotDelta.EmptyDelta:4eb5f0e50f",
+        "CSnapshotDelta.CreateDelta:9cb5caba4e",
+        "CSnapshotDelta.DebugDumpDelta:02cdcee4e9",
+        "CSnapshotDelta.UnpackDelta:6c5abf7b67",
+        "CSnapshotStorage.Init:6e89087ebd",
+        "CSnapshotStorage.PurgeAll:791307fcab",
+        "CSnapshotStorage.PurgeUntil:101cacb763",
+        "CSnapshotStorage.Add:f7f5eef346",
+        "CSnapshotStorage.Get:8cc70a6b85",
+        "CSnapshotBuilder.Init:f9ab146a2c",
+        "CSnapshotBuilder.GetItem:4c24c21518",
+        "CSnapshotBuilder.GetItemSize:334601431e",
+        "CSnapshotBuilder.GetItemData:fd853234ec",
+        "CSnapshotBuilder.FindItemIndexByKey:a5d8817940",
+        "CSnapshotBuilder.FinishIfNoDroppedItems:e039fe3244",
+        "CSnapshotBuilder.Finish:a628b5a6ef",
+        "CSnapshotBuilder.GetTypeFromIndex:f1bd9b47ce",
+        "CSnapshotBuilder.AddExtendedItemType:7da31958ba",
+        "CSnapshotBuilder.GetExtendedItemTypeIndex:726aa7afa2",
+        "CSnapshotBuilder.NewItem:937e606931",
+        "CSnapshotBuilder.NewItemRaw:99364141d2",
+        "CSnapshotItem.Data:9d702d89db",
+        "CSnapshotItem.Data:e5177e6dfa",
+        "CSnapshotItem.InternalType:1c55cee25b",
+        "CSnapshotItem.Id:c3ed8c1921",
+        "CSnapshotItem.Key:488dce357b",
+        "CSnapshotItem.Invalidate:15a893b60f",
+        "CSnapshot.Offsets:104cce9ebc",
+        "CSnapshot.DataStart:39d1477b50",
+        "CSnapshot.OffsetSize:033896f67b",
+        "CSnapshot.TotalSize:53abb3595e",
+        "CSnapshot.NumItems:29ac76e91e",
+        "CSnapshot.DataSize:c800a14c20",
+        "CSnapshotBuffer.AsSnapshot:32b37651cc",
+        "CSnapshotBuilder.CSnapshotBuilder:527a28335c"
+      ]
+    },
+    {
+      "program_id": "unicode_confusables",
+      "main_path": "src/tools/unicode_confusables.cpp",
+      "callers_checked": true,
+      "function_ids": [
+        "CSnapshot.GetItem:d355fe3185",
+        "CSnapshot.GetItemSize:2f0ef76de9",
+        "CSnapshot.GetItemType:ac998992e8",
+        "CSnapshot.GetExternalItemType:08f20fca93",
+        "CSnapshot.GetItemIndex:a5cacda011",
+        "CSnapshot.InvalidateItem:682627c677",
+        "CSnapshot.FindItem:8150b4c554",
+        "CSnapshot.Crc:c3a6953b61",
+        "CSnapshot.DebugDump:0bc8686b36",
+        "CSnapshot.IsValid:c220195993",
+        "CalcHashId:7a4d64395e",
+        "GenerateHash:826ed13a42",
+        "GetItemIndexHashed:0ca0dcfbe2",
+        "CSnapshotDelta.DiffItem:f4e4080c67",
+        "CSnapshotDelta.UndiffItem:d311e1c84d",
+        "CSnapshotDelta.CSnapshotDelta:c0c0a32f34",
+        "CSnapshotDelta.CSnapshotDelta:79e840c98d",
+        "CSnapshotDelta.SetStaticsize:0308b89544",
+        "CSnapshotDelta.EmptyDelta:4eb5f0e50f",
+        "CSnapshotDelta.CreateDelta:9cb5caba4e",
+        "CSnapshotDelta.DebugDumpDelta:02cdcee4e9",
+        "CSnapshotDelta.UnpackDelta:6c5abf7b67",
+        "CSnapshotStorage.Init:6e89087ebd",
+        "CSnapshotStorage.PurgeAll:791307fcab",
+        "CSnapshotStorage.PurgeUntil:101cacb763",
+        "CSnapshotStorage.Add:f7f5eef346",
+        "CSnapshotStorage.Get:8cc70a6b85",
+        "CSnapshotBuilder.Init:f9ab146a2c",
+        "CSnapshotBuilder.GetItem:4c24c21518",
+        "CSnapshotBuilder.GetItemSize:334601431e",
+        "CSnapshotBuilder.GetItemData:fd853234ec",
+        "CSnapshotBuilder.FindItemIndexByKey:a5d8817940",
+        "CSnapshotBuilder.FinishIfNoDroppedItems:e039fe3244",
+        "CSnapshotBuilder.Finish:a628b5a6ef",
+        "CSnapshotBuilder.GetTypeFromIndex:f1bd9b47ce",
+        "CSnapshotBuilder.AddExtendedItemType:7da31958ba",
+        "CSnapshotBuilder.GetExtendedItemTypeIndex:726aa7afa2",
+        "CSnapshotBuilder.NewItem:937e606931",
+        "CSnapshotBuilder.NewItemRaw:99364141d2",
+        "CSnapshotItem.Data:9d702d89db",
+        "CSnapshotItem.Data:e5177e6dfa",
+        "CSnapshotItem.InternalType:1c55cee25b",
+        "CSnapshotItem.Id:c3ed8c1921",
+        "CSnapshotItem.Key:488dce357b",
+        "CSnapshotItem.Invalidate:15a893b60f",
+        "CSnapshot.Offsets:104cce9ebc",
+        "CSnapshot.DataStart:39d1477b50",
+        "CSnapshot.OffsetSize:033896f67b",
+        "CSnapshot.TotalSize:53abb3595e",
+        "CSnapshot.NumItems:29ac76e91e",
+        "CSnapshot.DataSize:c800a14c20",
+        "CSnapshotBuffer.AsSnapshot:32b37651cc",
+        "CSnapshotBuilder.CSnapshotBuilder:527a28335c"
+      ]
+    },
+    {
+      "program_id": "uuid",
+      "main_path": "src/tools/uuid.cpp",
+      "callers_checked": true,
+      "function_ids": [
+        "CSnapshot.GetItem:d355fe3185",
+        "CSnapshot.GetItemSize:2f0ef76de9",
+        "CSnapshot.GetItemType:ac998992e8",
+        "CSnapshot.GetExternalItemType:08f20fca93",
+        "CSnapshot.GetItemIndex:a5cacda011",
+        "CSnapshot.InvalidateItem:682627c677",
+        "CSnapshot.FindItem:8150b4c554",
+        "CSnapshot.Crc:c3a6953b61",
+        "CSnapshot.DebugDump:0bc8686b36",
+        "CSnapshot.IsValid:c220195993",
+        "CalcHashId:7a4d64395e",
+        "GenerateHash:826ed13a42",
+        "GetItemIndexHashed:0ca0dcfbe2",
+        "CSnapshotDelta.DiffItem:f4e4080c67",
+        "CSnapshotDelta.UndiffItem:d311e1c84d",
+        "CSnapshotDelta.CSnapshotDelta:c0c0a32f34",
+        "CSnapshotDelta.CSnapshotDelta:79e840c98d",
+        "CSnapshotDelta.SetStaticsize:0308b89544",
+        "CSnapshotDelta.EmptyDelta:4eb5f0e50f",
+        "CSnapshotDelta.CreateDelta:9cb5caba4e",
+        "CSnapshotDelta.DebugDumpDelta:02cdcee4e9",
+        "CSnapshotDelta.UnpackDelta:6c5abf7b67",
+        "CSnapshotStorage.Init:6e89087ebd",
+        "CSnapshotStorage.PurgeAll:791307fcab",
+        "CSnapshotStorage.PurgeUntil:101cacb763",
+        "CSnapshotStorage.Add:f7f5eef346",
+        "CSnapshotStorage.Get:8cc70a6b85",
+        "CSnapshotBuilder.Init:f9ab146a2c",
+        "CSnapshotBuilder.GetItem:4c24c21518",
+        "CSnapshotBuilder.GetItemSize:334601431e",
+        "CSnapshotBuilder.GetItemData:fd853234ec",
+        "CSnapshotBuilder.FindItemIndexByKey:a5d8817940",
+        "CSnapshotBuilder.FinishIfNoDroppedItems:e039fe3244",
+        "CSnapshotBuilder.Finish:a628b5a6ef",
+        "CSnapshotBuilder.GetTypeFromIndex:f1bd9b47ce",
+        "CSnapshotBuilder.AddExtendedItemType:7da31958ba",
+        "CSnapshotBuilder.GetExtendedItemTypeIndex:726aa7afa2",
+        "CSnapshotBuilder.NewItem:937e606931",
+        "CSnapshotBuilder.NewItemRaw:99364141d2",
+        "CSnapshotItem.Data:9d702d89db",
+        "CSnapshotItem.Data:e5177e6dfa",
+        "CSnapshotItem.InternalType:1c55cee25b",
+        "CSnapshotItem.Id:c3ed8c1921",
+        "CSnapshotItem.Key:488dce357b",
+        "CSnapshotItem.Invalidate:15a893b60f",
+        "CSnapshot.Offsets:104cce9ebc",
+        "CSnapshot.DataStart:39d1477b50",
+        "CSnapshot.OffsetSize:033896f67b",
+        "CSnapshot.TotalSize:53abb3595e",
+        "CSnapshot.NumItems:29ac76e91e",
+        "CSnapshot.DataSize:c800a14c20",
+        "CSnapshotBuffer.AsSnapshot:32b37651cc",
+        "CSnapshotBuilder.CSnapshotBuilder:527a28335c"
+      ]
+    }
+  ]
 }
