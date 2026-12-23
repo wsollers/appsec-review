@@ -139,6 +139,9 @@
       "commit": "64c4ccbaa8afc068c8dab73a016c99681aeee656"
     },
     {
+      "commit": "f1a0605ccfdb3aa98688c17e15538888e4bd6ad6"
+    },
+    {
       "commit": "fd89b5e7387bb9f1f19a900f71da7ea06f22deb6",
       "target": "ddnet"
     },
@@ -158,10 +161,6 @@
       "commit": null,
       "target": "appsec-review-smoke-cpp",
       "still_missing": "the fix for the build plan, which leaves out the separate builds of app and gameserver"
-    },
-    {
-      "commit": null,
-      "still_missing": "the question in job_lean_statement_check about which kinds of failure a finding reports, without which every finding whose author had to name them ends undecided"
     },
     {
       "commit": null,
