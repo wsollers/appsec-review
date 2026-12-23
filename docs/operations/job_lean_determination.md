@@ -85,8 +85,9 @@ contradicted. The claim is then undecided with `description_contradicted`.
 - **What counts as resting on it:** The claimed function uses the description itself, through a function it calls,
   or through a fact about an object, also one from another contract.
 - **It counts against the description** and not only against the function that made the call. It therefore applies
-  in every contract that describes the same function with the same Lean text. The English words don't matter. A
-  description with another Lean text starts without contradictions.
+  in every contract that describes the same function with the same Lean text. The English words don't matter, and
+  neither does the type that the function is compiled with, because calls with different arguments give one
+  function several types. A description with another Lean text starts without contradictions.
 - **How long it counts:** In all later rounds that continue this one, until the Lean text changes.
   `kept_description_tests` of the round keeps it. A later comparison that passes doesn't end it, because the
   records don't show whether the same call was checked again ([T-5294](../TODO.md)). If the comparison itself was
@@ -287,11 +288,24 @@ The job ends with gaps that name each claim that a failure or a limit left open.
   `job_lean_fact_proof` again tries them with the current ones.
 - **Records about descriptions are missing:** The gap gives their number for each contract. Claims that rest on
   such a description can't be refuted. They can still be confirmed.
+- **A record of an earlier job is missing or can't be read:** The gap names the kind of record, the component,
+  the number of records and the first error. The record then counts in the way that can't refute anything wrongly:
+  - Without exactly one readable statement or result, the claim is undecided because of `tool_failure`. The next
+    round does it again.
+  - A comparison counts as not made, a fact as not proved.
+  - An answer of the independent check may have been a "no". So no answer to the same question counts, not even
+    one from an earlier round. If the record doesn't even show which question it answers, no answer counts at all.
+  - Without lemmas from the facts job, the proof search starts without them.
+  - If the configuration has no settings of `job_lean_model_generation`, nobody knows which earlier rounds exist.
+    The job goes on as if there were none.
 - **`total_seconds` is over:** The job stops asking, keeps everything that is finished and publishes. A
   claim for which no proof was tried yet is undecided because of `not_reached`, and one whose proof was
   cut off because of `resource_limit`. The next run continues with both. The order in which claims get
   their turn depends only on their IDs, not on the tool or list that reported them.
 - **The Lean image cannot be started at all:** The job fails.
+- **The claim set, a contract, a model or a named earlier round can't be read:** The job fails. Without them
+  it can't say which claims exist, what the statements are about, or which "no" and which contradictions
+  earlier rounds recorded.
 
 An `undecided` result alone is not a gap. The result names its reasons.
 
@@ -336,7 +350,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `publish` | `publish.decisions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/stage.py#L146) |
+| `publish` | `publish.decisions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/stage.py#L158) |
 
 ### Accepted input declarations
 

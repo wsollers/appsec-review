@@ -103,18 +103,18 @@
         },
         {
           "precondition_id": "players",
-          "statement": "points_ is a std::map with at most 256 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 256 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "statement": "points_ is a valid std::map with at most 256 entries, each with a name and points from 0 to 102399.",
+          "lean_expr": "map(this_, 40) ∧ u64(this_ + 40) ≤ 256 ∧ each(i, u64(this_ + 40), string(entry(this_, 40, i)) ∧ u64(entry(this_, 40, i) + 8) < 65535 ∧ 0 ≤ i32(entry(this_, 40, i) + 32) ∧ i32(entry(this_, 40, i) + 32) ≤ 102399)",
           "assumption_ids": [
             "ledger-players"
           ]
         },
         {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
+          "precondition_id": "names",
+          "statement": "The entries of points_ own their names.",
+          "lean_expr": "disjoint((this_, 48), owned(map(this_, 40)), each(i, u64(this_ + 40), owned(string(entry(this_, 40, i)))))",
           "assumption_ids": [
-            "map-entries"
+            "ledger-names"
           ]
         },
         {
@@ -127,16 +127,16 @@
         },
         {
           "precondition_id": "player-apart",
-          "statement": "player and its text are no part of the object.",
-          "lean_expr": "separate(this_, 48, player, 32) ∧ separate(this_, 48, ptr(player), u64(player + 8) + 1)",
+          "statement": "player and its text are no part of the object, of its maps or of anything that their entries hold.",
+          "lean_expr": "separate(this_, 48, player, 32) ∧ separate(this_, 48, ptr(player), u64(player + 8) + 1) ∧ apart(map(this_, 40), string(player)) ∧ each(i, u64(this_ + 40), apart(owned(string(entry(this_, 40, i))), string(player)))",
           "assumption_ids": [
             "player-apart"
           ]
         },
         {
           "precondition_id": "total",
-          "statement": "total is a live, aligned number of 4 bytes apart from the ledger and the name.",
-          "lean_expr": "writable(total, 4) ∧ aligned(total, 4) ∧ separate(total, 4, this_, 48) ∧ separate(total, 4, player, 32) ∧ separate(total, 4, ptr(player), u64(player + 8) + 1)",
+          "statement": "total is a live, aligned number of 4 bytes apart from the ledger, its entries and the name.",
+          "lean_expr": "writable(total, 4) ∧ aligned(total, 4) ∧ separate(total, 4, this_, 48) ∧ separate(total, 4, player, 32) ∧ separate(total, 4, ptr(player), u64(player + 8) + 1) ∧ apart(map(this_, 40), total, 4) ∧ each(i, u64(this_ + 40), apart(owned(string(entry(this_, 40, i))), total, 4))",
           "assumption_ids": [
             "total-out"
           ]
@@ -171,18 +171,18 @@
         },
         {
           "precondition_id": "players",
-          "statement": "points_ is a std::map with at most 256 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 256 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "statement": "points_ is a valid std::map with at most 256 entries, each with a name and points from 0 to 102399.",
+          "lean_expr": "map(this_, 40) ∧ u64(this_ + 40) ≤ 256 ∧ each(i, u64(this_ + 40), string(entry(this_, 40, i)) ∧ u64(entry(this_, 40, i) + 8) < 65535 ∧ 0 ≤ i32(entry(this_, 40, i) + 32) ∧ i32(entry(this_, 40, i) + 32) ≤ 102399)",
           "assumption_ids": [
             "ledger-players"
           ]
         },
         {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
+          "precondition_id": "names",
+          "statement": "The entries of points_ own their names.",
+          "lean_expr": "disjoint((this_, 48), owned(map(this_, 40)), each(i, u64(this_ + 40), owned(string(entry(this_, 40, i)))))",
           "assumption_ids": [
-            "map-entries"
+            "ledger-names"
           ]
         },
         {
@@ -195,16 +195,16 @@
         },
         {
           "precondition_id": "player-apart",
-          "statement": "player and its text are no part of the object.",
-          "lean_expr": "separate(this_, 48, player, 32) ∧ separate(this_, 48, ptr(player), u64(player + 8) + 1)",
+          "statement": "player and its text are no part of the object, of its maps or of anything that their entries hold.",
+          "lean_expr": "separate(this_, 48, player, 32) ∧ separate(this_, 48, ptr(player), u64(player + 8) + 1) ∧ apart(map(this_, 40), string(player)) ∧ each(i, u64(this_ + 40), apart(owned(string(entry(this_, 40, i))), string(player)))",
           "assumption_ids": [
             "player-apart"
           ]
         },
         {
           "precondition_id": "total",
-          "statement": "total is a live, aligned number of 4 bytes apart from the ledger and the name.",
-          "lean_expr": "writable(total, 4) ∧ aligned(total, 4) ∧ separate(total, 4, this_, 48) ∧ separate(total, 4, player, 32) ∧ separate(total, 4, ptr(player), u64(player + 8) + 1)",
+          "statement": "total is a live, aligned number of 4 bytes apart from the ledger, its entries and the name.",
+          "lean_expr": "writable(total, 4) ∧ aligned(total, 4) ∧ separate(total, 4, this_, 48) ∧ separate(total, 4, player, 32) ∧ separate(total, 4, ptr(player), u64(player + 8) + 1) ∧ apart(map(this_, 40), total, 4) ∧ each(i, u64(this_ + 40), apart(owned(string(entry(this_, 40, i))), total, 4))",
           "assumption_ids": [
             "total-out"
           ]
@@ -258,18 +258,18 @@
         },
         {
           "precondition_id": "players",
-          "statement": "points_ is a std::map with at most 256 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 256 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "statement": "points_ is a valid std::map with at most 256 entries, each with a name and points from 0 to 102399.",
+          "lean_expr": "map(this_, 40) ∧ u64(this_ + 40) ≤ 256 ∧ each(i, u64(this_ + 40), string(entry(this_, 40, i)) ∧ u64(entry(this_, 40, i) + 8) < 65535 ∧ 0 ≤ i32(entry(this_, 40, i) + 32) ∧ i32(entry(this_, 40, i) + 32) ≤ 102399)",
           "assumption_ids": [
             "ledger-players"
           ]
         },
         {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
+          "precondition_id": "names",
+          "statement": "The entries of points_ own their names.",
+          "lean_expr": "disjoint((this_, 48), owned(map(this_, 40)), each(i, u64(this_ + 40), owned(string(entry(this_, 40, i)))))",
           "assumption_ids": [
-            "map-entries"
+            "ledger-names"
           ]
         }
       ]
@@ -294,18 +294,18 @@
         },
         {
           "precondition_id": "players",
-          "statement": "points_ is a std::map with at most 256 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 256 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "statement": "points_ is a valid std::map with at most 256 entries, each with a name and points from 0 to 102399.",
+          "lean_expr": "map(this_, 40) ∧ u64(this_ + 40) ≤ 256 ∧ each(i, u64(this_ + 40), string(entry(this_, 40, i)) ∧ u64(entry(this_, 40, i) + 8) < 65535 ∧ 0 ≤ i32(entry(this_, 40, i) + 32) ∧ i32(entry(this_, 40, i) + 32) ≤ 102399)",
           "assumption_ids": [
             "ledger-players"
           ]
         },
         {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
+          "precondition_id": "names",
+          "statement": "The entries of points_ own their names.",
+          "lean_expr": "disjoint((this_, 48), owned(map(this_, 40)), each(i, u64(this_ + 40), owned(string(entry(this_, 40, i)))))",
           "assumption_ids": [
-            "map-entries"
+            "ledger-names"
           ]
         }
       ]
@@ -382,15 +382,19 @@
     {
       "assumption_id": "ledger-players",
       "kind": "data_invariant",
-      "statement": "Between calls, points_ is a std::map with at most 256 entries, one for each player with points. award adds an entry only when there are fewer. A map without entries has no root, and its first and last links point back to its own header. The number of entries is at offset 40 in the analysed build.",
+      "statement": "Between calls, points_ is a valid std::map with at most 256 entries, one for each player with points. award adds an entry only when there are fewer. Each entry is in a block of its own from operator new. It holds the name of the player, a live text of fewer than 65535 bytes, and the points, which award keeps from 0 to 102399. An entry has 40 bytes in the analysed build, with the points at offset 32, and the number of entries is at offset 40 of the map. A name comes from the JSON text of one datagram, which main receives into 65535 bytes, and decoding a JSON string never makes it longer.",
       "guarantor": "component_owner",
       "guarantor_detail": "PointLedger: award is its only function that changes the map",
       "formal_role": "hypothesis",
-      "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 256 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+      "lean_expr": "map(this_, 40) ∧ u64(this_ + 40) ≤ 256 ∧ each(i, u64(this_ + 40), string(entry(this_, 40, i)) ∧ u64(entry(this_, 40, i) + 8) < 65535 ∧ 0 ≤ i32(entry(this_, 40, i) + 32) ∧ i32(entry(this_, 40, i) + 32) ≤ 102399)",
       "origin": "model",
       "source_refs": [
-        "gameserver/src/rank_board.hpp: class PointLedger, award, kMaxRankedPlayers",
-        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h"
+        "gameserver/src/rank_board.hpp: class PointLedger, points_, award, kMaxRankedPlayers, kPointCap",
+        "gameserver/src/session_tools.hpp: SessionTools::on_rank",
+        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h",
+        "libstdc++ of GCC 13, bits/basic_string.h",
+        "gameserver/src/udp_server.cpp: main, recv_buf",
+        "gameserver/src/session_tools.hpp: field_text"
       ],
       "describes": [
         {
@@ -418,44 +422,6 @@
           "subject": "_ZN10studio_udp11PointLedgerD2Ev@gameserver/src/udp_server.cpp",
           "sha256": "ee1c1e51853ccc6149231dabdeab290d0da00a86686a79e3768f9a6c554d8017"
         },
-        {
-          "kind": "program",
-          "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
-        }
-      ],
-      "keepers": {
-        "classes": [
-          "studio_udp::PointLedger"
-        ],
-        "established_by": [
-          "studio_udp.PointLedger.PointLedger:99122cead9"
-        ],
-        "kept_by": [
-          "studio_udp.PointLedger.award:54d3904a46",
-          "studio_udp.PointLedger.award:59a32a56c1"
-        ],
-        "ended_by": [
-          "studio_udp.PointLedger.-PointLedger:8bb0a185e3",
-          "studio_udp.PointLedger.-PointLedger:d2047eb36f"
-        ],
-        "wordings": []
-      }
-    },
-    {
-      "assumption_id": "map-entries",
-      "kind": "library_behavior",
-      "statement": "points_ holds the points of each player under the player's name. The C++ library keeps the entries of a std::map in a valid tree. Every entry is a live block of its own from operator new that holds the complete key and value, the links between the entries agree with each other and with the header, the keys are in order, and the map's count is the number of entries.",
-      "guarantor": "library",
-      "guarantor_detail": "std::map of the C++ library",
-      "formal_role": "ambient",
-      "lean_expr": null,
-      "origin": "model",
-      "source_refs": [
-        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h",
-        "gameserver/src/rank_board.hpp: class PointLedger, points_"
-      ],
-      "describes": [
         {
           "kind": "library",
           "subject": "_ZNKSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEiSt4lessIS5_ESaISt4pairIKS5_iEEE4sizeEv",
@@ -485,8 +451,124 @@
           "kind": "library",
           "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEiSt4lessIS5_ESaISt4pairIKS5_iEEEixERS9_@gameserver/src/udp_server.cpp",
           "sha256": "a44f3a8a2e4b3b5262e2809702472cc76d732ad2609c729c3f289f39d0efdee2"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::PointLedger"
+        ],
+        "established_by": [
+          "studio_udp.PointLedger.PointLedger:99122cead9"
+        ],
+        "kept_by": [
+          "studio_udp.PointLedger.award:54d3904a46",
+          "studio_udp.PointLedger.award:59a32a56c1"
+        ],
+        "ended_by": [
+          "studio_udp.PointLedger.-PointLedger:8bb0a185e3",
+          "studio_udp.PointLedger.-PointLedger:d2047eb36f"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "ledger-names",
+      "kind": "data_invariant",
+      "statement": "Between calls, the name in each entry of points_ is stored inside the entry or in a block of its own from operator new. No other entry uses that block. Neither it nor an entry is part of the ledger. award copies the name when it adds an entry.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "PointLedger: award is its only function that changes the map",
+      "formal_role": "hypothesis",
+      "lean_expr": "disjoint((this_, 48), owned(map(this_, 40)), each(i, u64(this_ + 40), owned(string(entry(this_, 40, i)))))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/rank_board.hpp: class PointLedger, points_, award",
+        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h",
+        "libstdc++ of GCC 13, bits/basic_string.h"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp11PointLedger5awardERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEElRi@gameserver/src/session_tools_test.cpp",
+          "sha256": "4cb0aa92a12b4b23984d584d70ec049072171ead8368f5a5209c17b6499e2ad1"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp11PointLedger5awardERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEElRi@gameserver/src/udp_server.cpp",
+          "sha256": "8f8b7b6151bf052a5c73397413315a762892a8dcde229780a61ccbea72dff536"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp11PointLedgerC2Ev",
+          "sha256": "7bbb07be40d5ae8a7e74e3985746bf315ce47709bc7e4712285e7f3bd5773693"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp11PointLedgerD2Ev@gameserver/src/session_tools_test.cpp",
+          "sha256": "e5c2fe5de3b944781c19c92bd7076402cd56dfd53af5d01013b5bc9527921074"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp11PointLedgerD2Ev@gameserver/src/udp_server.cpp",
+          "sha256": "ee1c1e51853ccc6149231dabdeab290d0da00a86686a79e3768f9a6c554d8017"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEiSt4lessIS5_ESaISt4pairIKS5_iEEE4sizeEv",
+          "sha256": "97d09f857bea83d25cc0beb32d65975a1e7fde37965c5c5714a6b42f022fd011"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEiSt4lessIS5_ESaISt4pairIKS5_iEEE5countERS9_",
+          "sha256": "ee6ca2939c856f94e6cb86c746f28a9f8bdb3a529e34b0bc45372f9614dedffe"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEiSt4lessIS5_ESaISt4pairIKS5_iEEED2Ev@gameserver/src/session_tools_test.cpp",
+          "sha256": "01e6c3e719400242553953fa136b109479a1740841fe7d22f4f945b3a003e170"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEiSt4lessIS5_ESaISt4pairIKS5_iEEED2Ev@gameserver/src/udp_server.cpp",
+          "sha256": "eb826615ab7be03c32334571791d937ee5656ebff1c17e6d9193beb581ed9003"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEiSt4lessIS5_ESaISt4pairIKS5_iEEEixERS9_@gameserver/src/session_tools_test.cpp",
+          "sha256": "1eef5dbc221f1acfb3803055d740324b6bb5d0bad32c9fe7340282316e512e92"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEiSt4lessIS5_ESaISt4pairIKS5_iEEEixERS9_@gameserver/src/udp_server.cpp",
+          "sha256": "a44f3a8a2e4b3b5262e2809702472cc76d732ad2609c729c3f289f39d0efdee2"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::PointLedger"
+        ],
+        "established_by": [
+          "studio_udp.PointLedger.PointLedger:99122cead9"
+        ],
+        "kept_by": [
+          "studio_udp.PointLedger.award:54d3904a46",
+          "studio_udp.PointLedger.award:59a32a56c1"
+        ],
+        "ended_by": [
+          "studio_udp.PointLedger.-PointLedger:8bb0a185e3",
+          "studio_udp.PointLedger.-PointLedger:d2047eb36f"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "player",
@@ -518,11 +600,11 @@
     {
       "assumption_id": "player-apart",
       "kind": "caller_obligation",
-      "statement": "player and its text are no part of the object. player is a local variable or a temporary value of the caller with a text of its own.",
+      "statement": "player and its text are no part of the object, of its maps or of anything that their entries hold. player is a local variable or a temporary value of the caller with a text of its own.",
       "guarantor": "caller",
       "guarantor_detail": "SessionTools::on_rank",
       "formal_role": "hypothesis",
-      "lean_expr": "separate(this_, 48, player, 32) ∧ separate(this_, 48, ptr(player), u64(player + 8) + 1)",
+      "lean_expr": "separate(this_, 48, player, 32) ∧ separate(this_, 48, ptr(player), u64(player + 8) + 1) ∧ apart(map(this_, 40), string(player)) ∧ each(i, u64(this_ + 40), apart(owned(string(entry(this_, 40, i))), string(player)))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/session_tools.hpp: SessionTools::on_rank"
@@ -543,11 +625,11 @@
     {
       "assumption_id": "total-out",
       "kind": "caller_obligation",
-      "statement": "total refers to a live, aligned number of 4 bytes apart from the ledger, the name and the name's text. It is a local variable of on_rank.",
+      "statement": "total refers to a live, aligned number of 4 bytes apart from the ledger, its entries, the name and the texts. It is a local variable of on_rank.",
       "guarantor": "caller",
       "guarantor_detail": "SessionTools::on_rank",
       "formal_role": "hypothesis",
-      "lean_expr": "writable(total, 4) ∧ aligned(total, 4) ∧ separate(total, 4, this_, 48) ∧ separate(total, 4, player, 32) ∧ separate(total, 4, ptr(player), u64(player + 8) + 1)",
+      "lean_expr": "writable(total, 4) ∧ aligned(total, 4) ∧ separate(total, 4, this_, 48) ∧ separate(total, 4, player, 32) ∧ separate(total, 4, ptr(player), u64(player + 8) + 1) ∧ apart(map(this_, 40), total, 4) ∧ each(i, u64(this_ + 40), apart(owned(string(entry(this_, 40, i))), total, 4))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/session_tools.hpp: SessionTools::on_rank"
@@ -746,8 +828,8 @@
   ],
   "exclusions": [
     {
-      "subject": "the entries of a std::map",
-      "reason": "The conditions describe the header of a map and its number of entries. What the entries hold is only said in words, so a result about a function that searches or changes a map stays open. A description of std::map that several contracts share can replace the condition in words."
+      "subject": "the order of the keys in a std::map",
+      "reason": "The conditions say that a std::map is a valid tree with the right links, colours and number of entries. They don't say that its keys are in order or differ from each other. A proof holds for any order. An input that fails can hold a map that no program builds, so its keys have to be checked before it confirms a finding."
     },
     {
       "subject": "what a client sends in a request",

@@ -47,41 +47,5 @@
   "outside": {
     "_ZnwmRKSt9nothrow_t": "ptr (i64, ptr)",
     "__isoc23_strtol": "i64 (ptr, ptr, i32)"
-  },
-  "in_words": [
-    "studio_udp.SessionTools.on_map_pin:e6fa4b5f47 entries",
-    "studio_udp.SessionTools.on_map_pin:fa1e6ed8e0 entries",
-    "studio_udp.SessionTools.on_aim_lead:9c748151c1 entries",
-    "studio_udp.SessionTools.on_aim_lead:a76155c38f entries",
-    "studio_udp.SessionTools.on_interest:6590659012 entries",
-    "studio_udp.SessionTools.on_interest:3a892c18b0 entries",
-    "studio_udp.SessionTools.on_snapshot:affec4a470 entries",
-    "studio_udp.SessionTools.on_snapshot:545d384315 entries",
-    "studio_udp.SessionTools.on_spectate:1336c381f0 entries",
-    "studio_udp.SessionTools.on_spectate:8ace130082 entries",
-    "studio_udp.SessionTools.on_event_log:1835a0b754 entries",
-    "studio_udp.SessionTools.on_event_log:40dc02b00c entries",
-    "studio_udp.SessionTools.session_slot-studio_udp.RailPlayer:e412ea6ab1 entries",
-    "studio_udp.SessionTools.session_slot-studio_udp.RailPlayer:b978379e59 entries",
-    "studio_udp.SessionTools.session_slot-studio_udp.LeadEstimator:98c51657c4 entries",
-    "studio_udp.SessionTools.session_slot-studio_udp.LeadEstimator:f6123a23c2 entries",
-    "studio_udp.SessionTools.session_slot-studio_udp.LinkStats:7ab73cb983 entries",
-    "studio_udp.SessionTools.session_slot-studio_udp.LinkStats:563d896d81 entries",
-    "studio_udp.SessionTools.on_camera_rail:61d1fb1b27 entries",
-    "studio_udp.SessionTools.on_camera_rail:0903373b18 entries",
-    "studio_udp.SessionTools.on_link_report:4ece9c9115 entries",
-    "studio_udp.SessionTools.on_link_report:2b03d06f48 entries",
-    "studio_udp.SessionTools.read_rail_keys:bf66fb18bc entries",
-    "studio_udp.SessionTools.read_rail_keys:862e316afa entries",
-    "studio_udp.SessionTools.handle:4cb9b62aec entries",
-    "studio_udp.SessionTools.handle:ce50ca8c60 entries",
-    "studio_udp.SessionTools.on_rank:934965d178 entries",
-    "studio_udp.SessionTools.on_rank:84aff8f195 entries",
-    "studio_udp.SessionTools.on_squad:8e0d1bcf6a entries",
-    "studio_udp.SessionTools.on_squad:c56ea3b2dd entries",
-    "studio_udp.SessionTools.on_ballot:b8381f0977 entries",
-    "studio_udp.SessionTools.on_ballot:e4f45149ec entries",
-    "studio_udp.SessionTools.-SessionTools:21db325dbc entries",
-    "studio_udp.SessionTools.-SessionTools:269f5231c1 entries"
-  ]
+  }
 }

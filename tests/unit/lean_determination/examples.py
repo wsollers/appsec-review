@@ -90,6 +90,7 @@ from appsec_review.lean.determination.model import (
     ModelFunction,
     ModelManifest,
     ModelParameter,
+    NamedFunction,
     NativeBuild,
     ProgramExceptions,
     ReturnReason,
@@ -297,6 +298,7 @@ class Target:
     @cached_property
     def manifest(self) -> ModelManifest:
         contract, graph = self.contract, self.graph
+        named = sorted({name for row in contract.functions for name in contract.callback_names(row.function_id)})
         rows = []
         for key in sorted({key for item in contract.functions for key in graph.closure(item.function_id)}):
             row = graph.rows[key]
@@ -325,7 +327,8 @@ class Target:
                              str(row.model_sha256)) for row in rows if row.modeled),
             tuple(rows), tuple({item.assumption_id: item for _, item in self.generated}.values()), Cost(wall_ms=5),
             uncaught_exceptions=self.uncaught, searches=self.searches, other_builds=self.builds,
-            boundary_functions=self.boundary))
+            boundary_functions=self.boundary, named_functions=tuple(NamedFunction(name, tuple(
+                key for key, row in graph.rows.items() if row.linkage_name == name)) for name in named)))
 
     @cached_property
     def state(self) -> DecisionState:

@@ -606,15 +606,19 @@ def run(root: Path, given: Given, writer: Writer | None = None, *, name: str = "
         previous: Iterable[RoundBundle] = (), previous_run: SavedRun | None = None, named: str = "",
         source: str = scene.SOURCE, without: Iterable[Artifact] = (),
         settings: Mapping[str, Any] | None = None, revised: Mapping[str, Any] | None = None, facts: bool = True,
-        facts_failed: bool = False, **answers: Any) -> Ran:
+        facts_failed: bool = False, files: Mapping[Artifact, Mapping[str, Any]] | None = None,
+        between: Callable[[Path], object] | None = None, rounds_named: bool = True, **answers: Any) -> Ran:
     """Run both jobs with their validators. ``answers`` are the scripted answers of the ``Workbench``.
 
     ``named`` is the file in its folder that the configured path of each earlier round names, if any.
     Without ``facts`` only the job for claims runs. With ``facts_failed`` it finds what the runtime leaves of a job
     for facts that failed twice. ``revised`` are settings that were changed after the job for facts.
+    ``files`` replaces documents of ``given``. ``between`` gets the folder of what the job for facts published before
+    the other job starts. Without ``rounds_named`` the configuration has no settings of the model job.
     """
     run_root, rounds = root / name, []
-    _publish(run_root, {key: {} if key in set(without) else row for key, row in given.files.items()})
+    _publish(run_root, {key: {} if key in set(without) else row
+                        for key, row in {**given.files, **(files or {})}.items()})
     for number, bundle in enumerate(previous):
         folder = root / f"{name}-round-{number}"
         rounds.append({"contract_id": bundle.contract.contract_id, "path": str((folder / named).relative_to(ROOT)),
@@ -625,7 +629,7 @@ def run(root: Path, given: Given, writer: Writer | None = None, *, name: str = "
         shared["previous_run"] = {"path": str(folder.relative_to(ROOT)),
                                   "sha256": save_run(folder, previous_run, previous).sha256}
     settings, configuration = {"enabled": True, **(settings or {})}, run_root / "data" / "configuration"
-    base = _configure(configuration, settings, shared)
+    base = _configure(configuration, settings, shared if rounds_named else None)
     changed = {**settings, **revised} if revised else settings
     latest = _configure(configuration / "revisions", changed, shared, base) if revised else base
     writer, bench = writer or Writer(), Workbench(root / f"{name}-logs", given.target.checker, **answers)
@@ -652,6 +656,8 @@ def run(root: Path, given: Given, writer: Writer | None = None, *, name: str = "
         for trace in attempt.rglob("traceback.txt"):
             raise AssertionError(trace.read_text())
         assert bench.closed or not bench.used
+        for validate in job.output_validators:
+            validate(context, result)
         return context, result
 
     before = None
@@ -659,15 +665,15 @@ def run(root: Path, given: Given, writer: Writer | None = None, *, name: str = "
         before = perform(job_lean_fact_proof, {name: value for name, value in settings.items()
                                                if name in ("enabled", "workers", "total_seconds")}, base, facts_failed)
         _succeeded(before[0].attempt_root)
-    done = Ran(given, *perform(job_lean_determination, changed, latest), None if facts_failed else before, bench, writer)
-    done.check_output()
-    return done
+        if between is not None:
+            between(before[0].attempt_root / "out")
+    return Ran(given, *perform(job_lean_determination, changed, latest), None if facts_failed else before, bench, writer)
 
 
-def _configure(folder: Path, settings: Mapping[str, Any], shared: Mapping[str, Any], base: str | None = None) -> str:
+def _configure(folder: Path, settings: Mapping[str, Any], shared: Mapping[str, Any] | None, base: str | None = None) -> str:
     """Store one version of the run's configuration, as a change of ``base`` if there is one."""
-    document = {"jobs": {"job_lean_model_generation": {"settings": shared},
-                         "job_lean_determination": {"settings": settings},
+    models = {} if shared is None else {"job_lean_model_generation": {"settings": shared}}
+    document = {"jobs": {**models, "job_lean_determination": {"settings": settings},
                          "job_lean_statement_check": {"settings": {}}}}
     text = json.dumps(document)
     digest = hashlib.sha256(text.encode()).hexdigest()

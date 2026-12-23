@@ -12,7 +12,7 @@ import time
 from typing import Any, Mapping, Sequence
 
 from .cyber_filter import build_policy_detail, is_cyber_policy_rejection
-from .request import ModelRequest, ModelResult, ReviewModelRequest, review_user_text
+from .request import ModelRequest, ModelResult, ReviewModelRequest, plan_wire, review_user_text
 from .untrusted_boundary import sanitize_transport_request
 from .errors import (
     ExecutionContractError, FailureCategory, ModelOutputError, ModelTimeout, ProviderError, failure_category,
@@ -225,15 +225,10 @@ def send(request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int, bi
         raise ProviderError("configured Claude CLI is unavailable", code="cli_unavailable")
     sanitized, _ = sanitize_transport_request(request)
     prompt = (review_user_text(sanitized)
-              if isinstance(sanitized, ReviewModelRequest) else json.dumps(_plan_prompt(sanitized), sort_keys=True))
+              if isinstance(sanitized, ReviewModelRequest) else plan_wire(sanitized)[1])
     return _run(executable, prompt, request.schema, model=request.model, reasoning=request.reasoning,
                 timeout_seconds=timeout_seconds, auth_mode=auth_mode,
                 retained_bytes=retained_reply_bytes(request.max_output_tokens))
-
-
-def _plan_prompt(request: ModelRequest) -> dict[str, Any]:
-    from .request import plan_prompt
-    return plan_prompt(request)
 
 
 _GITHUB_TOKEN_NAMES = ("GH_TOKEN", "GITHUB_TOKEN", "COPILOT_GITHUB_TOKEN")
