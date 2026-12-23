@@ -744,7 +744,8 @@ class ContractWriter:
         for item in names:
             if item not in self.known:
                 raise SystemExit(f"{name} needs the unknown assumption {item}")
-            self.formal.setdefault(item, set()).add(expressions.show(term))
+            if not self.known[item].get("ambient"):
+                self.formal.setdefault(item, set()).add(expressions.show(term))
             users = self.users.setdefault(item, [])
             if function not in users:
                 users.append(function)
@@ -819,7 +820,8 @@ class ContractWriter:
         rows = list(self.objects(function))
         for item in self.component.get("require", ()):
             if applies(item["of"], function) and item.get("with", "") in ("", *(p[0] for p in function.parameters)):
-                rows.append(self.condition(function, item["id"], item["text"], item["lean"], item["assumption"]))
+                row = self.condition(function, item["id"], item["text"], item["lean"], item["assumption"])
+                rows.append({**row, "confirms_only": True} if item.get("confirms_only") else row)
         return rows
 
     def describes(self, item: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -921,8 +923,13 @@ class ContractWriter:
         """The one expression that the preconditions resting on an assumption use.
 
         An assumption without one weighs on every finding about the component, so only facts about outside
-        functions and the environment may lack it.
+        functions and the environment may lack it, and a duty marked `ambient`: the part of others in a fact
+        that a class keeps itself, such as not closing the socket that an object holds.
         """
+        if item.get("ambient"):
+            if key not in self.users:
+                raise SystemExit(f"{key} supports no precondition")
+            return None
         found = self.formal.get(key, set())
         writable = {text.replace("readable", "writable") for text in found}
         if len(found) > 1 and len(writable) == 1:

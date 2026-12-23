@@ -98,3 +98,30 @@ def test_a_structure_passed_by_value_is_a_live_copy_apart_from_the_object(
     row = list(writer.objects(function))[-1]
 
     assert (row["precondition_id"], row["assumption_ids"], row["lean_expr"]) == ("value-Part", [key], formal)
+
+
+def test_the_part_of_others_in_a_fact_that_a_class_keeps_has_no_expression_of_its_own(udp_model, nested):
+    function = SimpleNamespace(component="part", row=SimpleNamespace(qualified_name="CPart::Send", key="f"),
+                               parameters=[("this_", "Ptr", SimpleNamespace(name="this", attrs={}))],
+                               code=SimpleNamespace(params=[SimpleNamespace(name="this", attrs={})]))
+    kept = {"id": "SOCKET", "kind": "data_invariant"}
+    duty = {"id": "SOCKET-OPEN", "kind": "caller_obligation", "ambient": True}
+    order = {"id": "OPENED-FIRST", "kind": "caller_obligation"}
+    unused = {"id": "UNUSED", "kind": "caller_obligation", "ambient": True}
+    writer = udp_model.ContractWriter(
+        SimpleNamespace(functions=[function], members=SimpleNamespace(value=str),
+                        program=SimpleNamespace(by_key={"f": ("unit", "f")}, project=nested)),
+        {"id": "part", "macros": {}, "assumption": [kept, duty, order, unused], "require": [
+            {"id": "socket", "of": "CPart::Send", "text": "The socket is open.", "lean": "writable(ptr(this_), 1)",
+             "assumption": ["SOCKET", "SOCKET-OPEN"]},
+            {"id": "opened", "of": "CPart::Send", "text": "Open came first.", "lean": "ptr(this_) ≠ null",
+             "assumption": "OPENED-FIRST", "confirms_only": True}]})
+
+    socket, opened = writer.preconditions(function)
+
+    assert (socket["assumption_ids"], socket.get("confirms_only")) == (["SOCKET", "SOCKET-OPEN"], None)
+    assert opened["confirms_only"] is True
+    assert writer.formal_text("SOCKET", kept) == socket["lean_expr"]
+    assert writer.formal_text("SOCKET-OPEN", duty) is None
+    with pytest.raises(SystemExit, match="UNUSED supports no precondition"):
+        writer.formal_text("UNUSED", unused)
