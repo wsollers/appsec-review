@@ -518,6 +518,9 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5284 | [Stop containers that a killed worker left running](#t-5284-stop-containers-that-a-killed-worker-left-running) | pipeline | open |
 | T-5285 | [Limit an unreadable execution folder to its CodeQL scope](#t-5285-limit-an-unreadable-execution-folder-to-its-codeql-scope) | codeql | open |
 | T-5286 | [Check where the Windows build keeps its own records](#t-5286-check-where-the-windows-build-keeps-its-own-records) | windows | open |
+| T-5287 | [Report where special compiler options were used or left out](#t-5287-report-where-special-compiler-options-were-used-or-left-out) | native | open |
+| T-5288 | [Give the CodeQL images Node.js for TypeScript](#t-5288-give-the-codeql-images-nodejs-for-typescript) | codeql | open |
+| T-5289 | [Record every option the C++ replay leaves out](#t-5289-record-every-option-the-c-replay-leaves-out) | native | open |
 
 ## Active entries
 
@@ -6874,6 +6877,33 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** List every file that the Windows build job writes for itself and reads again, and where it lies relative to the folders a build can write. Move any that share such a folder to the metadata folder, as the other builds do.
 - **Done when:** the list is in the job's operations document, and a test shows that a build which replaces its output folder leaves the job's records unchanged.
 - **Refs:** `src/appsec_review/jobs/job_language_build/windows.py`
+
+### T-5287 — Report where special compiler options were used or left out
+
+- **State:** open
+- **Area:** native
+- **Why:** A compile command can have options that load code into the compiler or read more options from a file, such as `-fplugin=`, `-specs=` or `@file`. The analyses treat them in two ways, and most results do not say which. `job_sanitizer_build` and the build mode of `job_codeql_analysis` run the target's own build commands again, so the options apply in full, and neither job reports it. `job_clang_static_analysis`, `job_svf_alias_analysis`, `job_cpg_analysis`, `job_cpp_symbol_index`, `job_cbmc_analysis` and `job_esbmc_analysis` take their commands from `job_cpp_compiled_analysis`, which has already left these options out. If macros or include paths may be missing because of that, only the C++ job has a gap for it. This was found by reading the code.
+- **Scope:** Name the affected files in the results of the two jobs that run the build again. Keep the options there, because without them the build makes a different program. Let the other six jobs repeat the C++ job's gap for the files they analyze, using `dropped_options` in the normalized commands. No change is needed in `job_evidence_collection` (cppcheck gets no options from the target), `job_remediation_validation` (refuses options it does not know), `job_poc_generation` (leaves these options out and records it) or `job_lean_model_generation` (makes no model of such a file).
+- **Done when:** for a target with one file that is compiled with `@file`, a test of each of the eight jobs finds that file named in the job's result.
+- **Refs:** `src/appsec_review/jobs/compiler_options.py`, `src/appsec_review/jobs/cpp_index_scopes.py`, `docs/operations/cpp-compiled-analysis.md`
+
+### T-5288 — Give the CodeQL images Node.js for TypeScript
+
+- **State:** open
+- **Area:** codeql
+- **Why:** CodeQL needs Node.js to read TypeScript, and none of the CodeQL images on the review host had `node` on its `PATH`. In a small test project with TypeScript files, creating the JavaScript database ended with exit code 2 in the `preinstalled-source` image. The scope was reported as failed, not as clean. That Node.js is the cause is likely but was not confirmed.
+- **Scope:** Confirm the cause by running the same project in an image with Node.js. If it is confirmed, add a pinned Node.js to the image used for JavaScript and TypeScript scopes that are not built.
+- **Done when:** a project with one TypeScript file gives a database that contains the file, and the scope's result says so.
+- **Refs:** `src/appsec_review/codeql/runtime.py`, `src/appsec_review/jobs/job_codeql_analysis/`, T-118
+
+### T-5289 — Record every option the C++ replay leaves out
+
+- **State:** open
+- **Area:** native
+- **Why:** `job_cpp_compiled_analysis` keeps only some kinds of options when it repeats a compile command: include paths, `-x`, `--target`, `-D`, `-U`, `-std=`, `-f…`, `-m…` and `-W…`. Options that load code are recorded when they are left out, but others are not. Some of those change what is compiled: `-O2` defines `__OPTIMIZE__`, `-pthread` defines `_REENTRANT`, and `-ansi`, `-undef`, `-nostdinc` and `-isysroot` change the language, the macros or the headers. The replay, every job that uses its commands and the Lean models can then describe slightly different code, and no result says so. This was found by reading the code.
+- **Scope:** Keep the options that affect preprocessing or the language where the analysis compiler supports them. Record every other option that is left out, except those that only name outputs or control messages. Decide for each recorded kind whether it is a gap, and whether `job_lean_model_generation` can still make a model of the file.
+- **Done when:** a test with one command for each option above shows that it is either in the replayed command or recorded as left out.
+- **Refs:** `src/appsec_review/jobs/job_cpp_compiled_analysis/job.py` (`_sanitize_arguments`), `src/appsec_review/jobs/job_lean_model_generation/project.py`
 
 ## Legacy backlog
 

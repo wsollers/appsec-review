@@ -101,7 +101,7 @@ def test_each_cost_is_counted_once(tmp_path: Path) -> None:
         confirmed(ONE, FIRST, STATEMENT), still_open(ONE, SECOND, wall_ms=300), loose(SCRIPT))))
     # The model, the statement, the decision, the claim the freeze job settled, two preparations and the question.
     assert made.run.record.cost.wall_ms == 5 + 40 + 90 + 300 + 2 * 1000 + 7
-    assert made.run.record.cost.model_calls == 1
+    assert made.run.record.cost.model_calls == 1 + 1
 
 
 def test_the_written_settings_start_the_next_run(tmp_path: Path) -> None:
@@ -135,6 +135,26 @@ def test_a_moved_claim_keeps_its_history(tmp_path: Path, contracts: tuple[Target
     earlier = now.result("V-1").previous
     assert earlier is not None and earlier.outcome is V.Outcome.CONFIRMED
     assert now.result("V-1").outcome is V.Outcome.UNDECIDED
+
+
+def test_a_kept_statement_still_names_the_earlier_contract(tmp_path: Path) -> None:
+    before = saved(tmp_path, first_run())
+    first, second, script = later(*ALL)
+    settled = (before.after(still_open(serving(TWO), second)), before.after(loose(script)))
+    now = saved(tmp_path, Upstream(TWO, (first, second, script), (TWO, serving(TWO)), propositions=(STATEMENT,),
+                                   unfrozen=settled, results=(before.after(confirmed(TWO, first, STATEMENT)), *settled)), before)
+    packet, = (row for row in now.rounds if row.contract_id == "packet")
+    assert packet.propositions == (STATEMENT,) and STATEMENT.contract != packet.contract.ref
+    assert now.where == before.where and now.result("V-1").outcome is V.Outcome.CONFIRMED
+    assert [row.disposition for row in packet.record.items if row.kind is V.ItemKind.PROPOSITION] == [V.Disposition.REUSED]
+
+
+def test_an_undecided_result_need_not_name_its_contract(tmp_path: Path) -> None:
+    bare = undecided(FIRST, V.UndecidedReason.TOOL_FAILURE, "The evidence could not be recorded.", cost=FREE)
+    unfrozen = first_run().unfrozen
+    made = saved(tmp_path, first_run(results=(bare, *unfrozen), homes={"V-1": "packet"}))
+    assert made.where["V-1"] == "packet" and made.result("V-1") == bare
+    assert not made.run.record.complete and set(made.gaps) == {"claims"}
 
 
 def test_a_dropped_claim_is_refused(tmp_path: Path) -> None:
