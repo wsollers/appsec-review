@@ -4692,6 +4692,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "schema",
+      "path": "docs/schemas/lean/lean-model-disagreement.schema.json",
+      "reason": "Closed JSON Schema contract (lean-model-disagreement.schema.json) for an input on which a model does not do what the compiled code does.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
       "path": "docs/schemas/lean/lean-model-manifest.schema.json",
       "reason": "Closed JSON Schema contract (lean-model-manifest.schema.json) for the generated Lean models of one component.",
       "subsystem": "scanners and evidence collection"

@@ -12,7 +12,10 @@ import pytest
 from appsec_review.jobs.artifacts import LEAN_DESCRIPTION_TESTS
 from appsec_review.jobs.job_lean_determination import decide
 from appsec_review.lean.determination.acceptance import undecided
+from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.component import ComponentContract, Precondition
+from appsec_review.lean.determination.counterexample import SearchResult
+from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.vocabulary import DecisionBasis, DependencyKind, FailureClass, UndecidedReason
 from tests.unit.job_lean_determination.run import (
     Calling,
@@ -26,6 +29,7 @@ from tests.unit.job_lean_determination.run import (
     lemma,
     lemmas,
     needs,
+    passes,
     proves,
     run,
     target,
@@ -223,6 +227,20 @@ def test_a_refutation_is_reopened_when_a_function_outside_the_contract_starts_to
         (DependencyKind.UNCAUGHT_EXCEPTIONS, RECV.assumption_id)]
     assert result.previous.result == before.results["V-1"].ref
     assert not done.writer.requests and not done.used("check")
+
+
+@pytest.mark.parametrize("wrong", ["V-1", "V-2"], ids=["earlier", "now"])
+def test_a_disagreement_of_another_round_or_claim_stops_a_refutation(tmp_path: Path, wrong: str) -> None:
+    """V-2 is new in the second round. The model of ``parse`` is the same in both."""
+    def searched(row: Claim, statement: FrozenProposition) -> SearchResult:
+        found = ("n = 3: the model returned 0 and the code 7",) if row.claim_id == wrong else ()
+        return passes(statement, disagreements=found)
+
+    before = first(tmp_path, searched=searched)
+    place = before.given.target
+    done = run(tmp_path, Given.of(place, finding(place), finding(place, 2)), name="run-2",
+               previous=[before.as_round()], searched=searched)
+    assert {name: outcome for name, (outcome, _) in done.decided.items()} == {"V-1": "undecided", "V-2": "undecided"}
 
 
 def test_a_confirmed_claim_is_not_refuted_while_its_code_is_the_same(tmp_path: Path) -> None:
