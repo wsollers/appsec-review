@@ -491,6 +491,7 @@ _SUBJECTS: Mapping[CheckSubject, str] = {
     CheckSubject.HARNESS_LIMITS: "The listed limits of the test code are complete",
     CheckSubject.HARNESS_SETUP: "The setup of the test code can happen",
     CheckSubject.OUTSIDE_ANSWER: "The outside function can give this answer",
+    CheckSubject.FAILURE_CLASS: "A second agent reads failures in the words of the",
 }
 
 

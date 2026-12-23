@@ -96,7 +96,7 @@ def expand(contract: ComponentContract, libraries: Mapping[str, LibraryDescripti
         if library.identity_sha256 != use.sha256:
             raise ValueError(f"{where} as {use.sha256[:12]}, but its file is now {library.identity_sha256[:12]}")
         use.check_sizes(library.terms)
-        uses.append(replace(use, terms=library.terms))
+        uses.append(replace(use, terms=library.terms.pinned))
         rows += [limit_assumption(library, limit) for limit in library.limits]
         for entry in library.functions:
             for item in entry.symbols:

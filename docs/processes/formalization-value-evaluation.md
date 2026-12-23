@@ -1177,6 +1177,7 @@ for each finding.
   | `832f97e927671a0e703b27576f439b24ed819c14`, `f150c89013de944fe64c551aa83af8afb135864a` | No report was written if a run could not save a round. A result kept after a limit had ended the work on it gave the wrong reason |
   | `e9603a29429d54e7cfabae68ddbdccc86992c0bc`, `ffca3c179d365a30989bcb6977739c20b05b4d61` | A model copied characters of a `std::string` that were never set without reporting it. The second commit contains the first and documents it |
   | `ac7c25c6cf3db58adaf520598e41d9d9af892f24` | The configured limits on the length of a prompt and of an answer never reached the model, and nothing recorded that |
+  | `f655733e26b224ffeeb12730b955296003aadb9f` | Nothing searched the programs for names that a library description rules out, so no refutation could rest on a description with such a limit |
   | `fd89b5e7387bb9f1f19a900f71da7ea06f22deb6`, `6b2312ad014a0ab107da12355f0e32572e4797a2`, `d31c2bb7a3e1e4e1d4fae4186377d580d3cf912d`, `4ee1b70cf7fa6146514384fcd56b789f9259dd3b` | Only for DDNet: its C++ build was refused, or most of its files had no syntax tree or no compiler output, so no model could be made |
 
   More fixes are still to come. Their commits are added here before the first run that needs them. Until then the
@@ -1188,6 +1189,9 @@ for each finding.
   - **Every run:** a higher limit on the number of assumptions. The format holds 1,024, and a contract that needs more
     is refused as a whole. That affects ten Smoke C++ contracts and possibly some for DDNet. The contracts and their
     functions stay as registered.
+  - **Every run:** the result of that search on the real code of Smoke C++ and DDNet. The search is published and has
+    unit tests, but nobody knows yet how many of the limits it can show to be met. It may need another commit. A
+    limit that isn't shown leaves a refutation undecided and never affects a confirmation.
   - **Smoke C++:** the root project compiles the files of `app` and `gameserver` too, so the build plan leaves out
     their own projects. The Dockerfiles build exactly those two, with other macros and headers. With the fix, a
     refutation stays undecided, with a reason of its own, if the function's code differs between the builds or can't
@@ -1422,3 +1426,4 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | At the coordinator's request: every run needs one more fix that is still to come, so that a wrong result confirms only a finding that reports one. The plan now says the same for the native tests of every baseline. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | At the coordinator's request: the fix for characters of a `std::string` that were never set, and the four that DDNet's build needs, are published and are now required by commit. DDNet's full build with them is still to come and may need another one. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | At the coordinator's request: the fix that makes the limits on prompt and answer length reach the model is published and now required by commit. Every run needs one more fix that is still to come, a higher limit on the number of assumptions in a contract. For DDNet, ESBMC now gets the build image's headers for every file, not only after a file failed, because the parallel job always did so. No DDNet session has started. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | At the coordinator's request: the search for names that library descriptions rule out is published and now required by commit. Whether it is enough is open until it has run on the real code, so no run can be named before that. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
