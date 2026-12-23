@@ -29,9 +29,12 @@ Selection = tuple[tuple[Excerpt, ...], tuple[str, ...]]
 
 _AROUND = 5
 _NAMED = 100
+_STARTS_NAMED = 20
 _INCLUDE = re.compile(r'\s*#\s*(?:include|import)\s*(?:"([^"]+)"|<([^>]*/[^>]+)>)')
 _REFERENCE = re.compile(r"(.+?):([1-9]\d{0,8})(?:-([1-9]\d{0,8}))?")
-_STARTS_THREAD = re.compile(r"pthread_create|thrd_create|St6thread|St7jthread|St5async|CreateThread|_beginthread")
+_STARTS_THREAD = re.compile(r"thread_?(?:create|new|start|spawn)|create_?thread|thrd_create|_M_start_thread|_beginthread"
+                            r"|GOMP_parallel|__kmpc_fork_call", re.IGNORECASE)
+_HANDLES_SIGNALS = re.compile(r"(?:bsd_|__sysv_)?signal|sigaction|sigset|timer_create|SetConsoleCtrlHandler")
 
 
 def _readable(line: str) -> str:
@@ -314,12 +317,16 @@ def for_assumption(code: Code, assumption: ExternalAssumption) -> Selection:
     shown.callers(subjects(kind.TRANSITIVE_CALLERS), all_of_them=True)
     known = [key for key in subjects(kind.FUNCTION_CLOSURE) if key in code.graph.rows]
     shown.functions(_nearest_first(known, code.graph.callees), "which the function in question calls")
+    threads = assumption.kind is AssumptionKind.CONCURRENCY
     if subjects(kind.PROGRAM):
-        if assumption.kind is AssumptionKind.CONCURRENCY:
-            _threads(code, shown)
+        starts = _starts(code) if threads else ()
+        shown.functions(starts, _STARTS)
         shown.callers(relying, all_of_them=True)
-        shown.note("This is about the whole program. Only the functions that rely on it, and what can reach them, "
-                   "were chosen to be shown.")
+        if threads:
+            _threads(code, shown, starts)
+        else:
+            shown.note("This is about the whole program. Only the functions that rely on it, and what can reach them, "
+                       "were chosen to be shown.")
     shown.functions(relying, "which relies on this")
     return shown.result()
 
@@ -337,12 +344,54 @@ def for_entry(code: Code, function_id: str) -> Selection:
     return shown.result()
 
 
-def _threads(code: Code, shown: _Shown) -> None:
-    starts = sorted(row.key for row in code.graph.inventory.functions if row.in_target
-                    and any(_STARTS_THREAD.search(name) for name in (*row.callees, *row.external_callees)))
-    shown.functions(starts, "which starts a thread")
-    if not starts:
-        shown.note("No function in the source was found to start a thread.")
+_STARTS = "which starts a thread or installs a signal handler"
+
+
+def _starts(code: Code) -> tuple[str, ...]:
+    """The target's functions that start a thread or install a signal handler.
+
+    The call itself is often in a library template, such as the constructor of ``std::thread``. Its
+    callers are followed until they are the target's own.
+    """
+    graph = code.graph
+    calling = [row.key for row in graph.inventory.functions
+               if any(_STARTS_THREAD.search(name) or _HANDLES_SIGNALS.fullmatch(name)
+                      for name in (*row.callees, *row.external_callees))]
+    through = _nearest_first(calling, lambda key: () if graph.rows[key].in_target else graph.callers(key))
+    return tuple(sorted(key for key in (*calling, *through) if graph.rows[key].in_target))
+
+
+def _threads(code: Code, shown: _Shown, starts: tuple[str, ...]) -> None:
+    """What the threads and handlers run, and a note on how they were searched for."""
+    graph, rows = code.graph, code.graph.rows
+    using = sorted({key for start in starts for key in graph.callers(start) if rows[key].in_target} - set(starts))
+    shown.functions(using, "which calls one that starts a thread or installs a signal handler")
+    runs = _handed_over(code, (*starts, *using))
+    shown.functions(runs, "which may run in another thread or a signal handler")
+    shown.functions(_nearest_first(runs, graph.callees), "which another thread or a signal handler may call")
+    named = [f"{rows[key].qualified_name} ({rows[key].source_path}:{rows[key].start_line})" for key in starts]
+    more = f" and {len(named) - _STARTS_NAMED} more" if len(named) > _STARTS_NAMED else ""
+    shown.note("Every compiled function of this code was searched for calls that start a thread or install a signal "
+               "handler. Calls into other libraries were judged by their names only. Found: "
+               + (", ".join(named[:_STARTS_NAMED]) + more if named else "none") + ".")
+
+
+def _handed_over(code: Code, keys: Iterable[str]) -> tuple[str, ...]:
+    """The functions that these name without calling them, and the ones written inside these."""
+    inside: dict[str, None] = {}
+    rows = [row for row in code.graph.inventory.functions
+            if row.in_target and row.source_path is not None and row.start_line is not None]
+    for key in keys:
+        start = code.graph.rows[key]
+        if start.source_path is None or start.start_line is None:
+            continue
+        first, last = start.start_line, start.end_line or start.start_line
+        words = set(re.findall(r"\w+", "\n".join((code.files.lines(start.source_path) or ())[first - 1:last])))
+        for row in rows:
+            within = row.source_path == start.source_path and first <= row.start_line <= (row.end_line or 0) <= last
+            if row.key != key and (within or row.address_taken and row.qualified_name.rsplit("::", 1)[-1] in words):
+                inside[row.key] = None
+    return tuple(sorted(inside))
 
 
 def for_harness(code: Code, claim: Claim, reading: HarnessReading) -> Selection:
