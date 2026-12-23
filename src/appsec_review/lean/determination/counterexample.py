@@ -52,6 +52,7 @@ from .identity import NamedValue, SourceLocation, lines_sha256
 from .library_module import OBJECTS
 from .model import ModelFunction
 from .proposition import FrozenProposition, LeanStatement
+from .repair import Types, repaired
 from .result import Counterexample, NativeReproduction, SatisfiabilityCheck, SensitivityCheck, VersionEvidence
 from .vocabulary import (
     AssumptionKind,
@@ -668,16 +669,19 @@ def fitted(case: Input, near: Sequence[Sequence[int]], module: Module, rows: Seq
 
 
 def planned(comparer: Comparer, start: Entry, count: int, seed: int) -> Any:
-    """Generated cases for a function. In every other one, the numbers come from its statement."""
+    """Generated cases for a function. Every other one is changed to meet the conditions of its statement."""
     plan = comparer.plan(start.key, count, seed, CONTROLS)
-    near = numbers(start)
-    if isinstance(plan, Comparison) or not any(near):
+    near, said = numbers(start), stated.read(start.statement, start.space)
+    if isinstance(plan, Comparison) or not (any(near) or said.allowed or said.limits):
         return plan
     unit = comparer.library.project.units[plan.translated.unit]
-    rows = parameters(unit.module, unit.layout, plan.translated.function)
-    return replace(plan, cases=[
-        fitted(case, near, unit.module, rows, random.Random(f"{seed}:{n}")) if n % 2 else case
-        for n, case in enumerate(plan.cases)])
+    rows, types = parameters(unit.module, unit.layout, plan.translated.function), Types(unit.module)
+
+    def aimed(case: Input, rng: random.Random) -> Input:
+        return repaired(fitted(case, near, unit.module, rows, rng), said, types, rows, rng)
+
+    return replace(plan, cases=[aimed(case, random.Random(f"{seed}:{n}")) if n % 2 else case
+                                for n, case in enumerate(plan.cases)])
 
 
 def _contents(buffer: Buffer) -> str:

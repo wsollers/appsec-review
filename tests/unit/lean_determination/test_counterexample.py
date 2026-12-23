@@ -746,18 +746,20 @@ def test_inputs_use_the_numbers_that_the_statement_has_for_each_parameter(tmp_pa
         return sum(all(257 <= case.args[n][1] <= 65535 for n in range(3)) and held(case, 3) == 0 for case in cases)
 
     cases = cases_for(tmp_path / "a", zero, *ranges)
-    assert allowed(cases) >= 15
-    assert {256, 257, 65535, 65536} <= {case.args[1][1] for case in cases}
+    assert allowed(cases) >= 300
+    assert {257, 65535} <= {case.args[1][1] for case in cases}
     assert allowed(cases_for(tmp_path / "b", "writable(out, 8)")) == 0
 
 
-def test_the_numbers_of_a_statement_do_not_change_what_is_inside_a_structure(tmp_path: Path) -> None:
+def test_a_statement_changes_what_is_inside_a_structure_but_not_its_size(tmp_path: Path) -> None:
     def structures(cases: list[Input]) -> list[list[int | None]]:
         return [case.buffers[case.args[4][1]].data for case in cases if case.args[4][0] == "p"]
 
-    cases = cases_for(tmp_path / "a", "u32(last) = 4242 /\\ readable(last, 512) /\\ stride.toNat = 4242")
-    assert structures(cases) == structures(cases_for(tmp_path / "b", "readable(last, 4)"))
-    assert 4242 in {case.args[2][1] for case in cases}
+    asked = structures(cases_for(tmp_path / "a", "u32(last) = 4242 /\\ readable(last, 512)"))
+    other = structures(cases_for(tmp_path / "b", "readable(last, 4)"))
+    assert {len(data) for data in asked} <= {len(data) for data in other}
+    assert sum(data[:4] == [0x92, 0x10, 0, 0] for data in asked) >= 300
+    assert not any(data[:4] == [0x92, 0x10, 0, 0] for data in other)
 
 
 def test_a_version_uses_the_numbers_of_its_own_conditions() -> None:

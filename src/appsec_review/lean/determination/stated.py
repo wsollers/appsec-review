@@ -15,12 +15,19 @@ from typing import Any
 from .proposition import LeanStatement
 
 #: The helper functions that a condition can use, by their Lean names, with the number of arguments.
-HELPERS = {"readable'": 2, "writable'": 2, "initialized'": 2, "plain'": 2, "aligned'": 2, "number'": 2, "pointer'": 1,
-           "distance'": 2, "length'": 1, "lacks'": 2, "same'": 3, "separate'": 4, "owned'": 2, "heap'": 1, "moved'": 2}
+HELPERS = {"readable'": 2, "writable'": 2, "initialized'": 2, "exact'": 2, "plain'": 2, "aligned'": 2, "number'": 2,
+           "pointer'": 1, "distance'": 2, "length'": 1, "lacks'": 2, "same'": 3, "separate'": 4, "owned'": 2,
+           "heap'": 1, "moved'": 2}
+#: Helpers with another ``op``. An input has no NaN that the program computed, so there ``exact'`` and
+#: ``initialized'`` say the same.
+RENAMED = {"number'": "stored", "exact'": "initialized"}
 KINDS = {".malloc": "m", ".new": "n", ".newArray": "a"}
 COMPARISONS = ("=", "≠", "<", "≤", ">", "≥")
 #: The most terms one condition may have once it is written out for each index.
 MOST_TERMS = 4000
+#: How many of the first indexes of each ``every`` a longer condition is read for, from the first that fits. It
+#: mostly says something of each element of a vector, and an input has few elements.
+FIRST_INDEXES = (8, 4, 2)
 
 _TOKEN = re.compile(r"[()¬∀]|[^\s()¬]+")
 _DEFINITION = re.compile(r"^def (Allowed|Limits)(\d*) \(\S+ : \S+\)(.*) : Prop :=\n((?:  .*(?:\n|\Z))+)", re.M)
@@ -33,12 +40,17 @@ class Unreadable(ValueError):
     """A condition has a form that this module does not know."""
 
 
+class _TooLong(Exception):
+    pass
+
+
 @dataclass(frozen=True)
 class Node:
     """A term. ``op`` is an operator, a helper without its mark, or the name of a leaf.
 
-    ``some`` asks whether an optional value is there, and ``get`` is that value. ``signed`` reads the
-    lowest ``value`` bits as a signed number. ``choice`` is a number that counts only on a condition.
+    ``some`` asks whether an optional value is there, and ``get`` is that value. ``stored`` is a number in
+    memory. ``signed`` reads the lowest ``value`` bits as a signed number. ``choice`` is a number that
+    counts only on a condition.
     """
 
     op: str
@@ -87,13 +99,22 @@ def read(statement: LeanStatement, space: str) -> Stated:
             condition = line.strip().removesuffix(" ∧")
             if condition.startswith("("):
                 try:
-                    found[m[1]].append(_Reader(parameters).read(_nested(condition), {}))
+                    found[m[1]].append(_condition(parameters, _nested(condition)))
                 except (Unreadable, ValueError, IndexError):
                     unread.append(condition)
     said = "".join(m[1] for m in _AFTERWARDS.finditer(text))
     # A value that is read from memory comes with the condition that it is there. ``same'`` needs one too.
-    about = re.search("initialized'|plain'", said) and not re.search(r"\.isSome|same'", said)
+    about = re.search("initialized'|exact'|plain'", said) and not re.search(r"\.isSome|same'", said)
     return Stated(parameters, tuple(found["Allowed"]), tuple(found["Limits"]), tuple(unread), bool(about))
+
+
+def _condition(parameters: Mapping[str, str], row: list) -> Node:
+    for first in (None, *FIRST_INDEXES):
+        try:
+            return _Reader(parameters, first).read(row, {})
+        except _TooLong:
+            pass
+    raise Unreadable("too many terms")
 
 
 def _nested(text: str) -> list:
@@ -111,6 +132,17 @@ def _nested(text: str) -> list:
     return stack[0]
 
 
+def _bare(row: Any) -> Any:
+    """A term without the parentheses around it and without the type that is written after it."""
+    while isinstance(row, list):
+        if row[0] != "∀" and ":" in row:
+            row = row[:row.index(":")]
+        if len(row) > 1:
+            break
+        row = row[0]
+    return row
+
+
 def _split(row: list, signs: tuple[str, ...]) -> Iterator[list]:
     part: list = []
     for token in row:
@@ -123,25 +155,22 @@ def _split(row: list, signs: tuple[str, ...]) -> Iterator[list]:
 
 
 class _Reader:
-    def __init__(self, parameters: Mapping[str, str]) -> None:
-        self.parameters, self.terms = parameters, 0
+    def __init__(self, parameters: Mapping[str, str], first: int | None = None) -> None:
+        self.parameters, self.first, self.terms = parameters, first, 0
 
     def read(self, row: Any, known: Mapping[str, int]) -> Node:
         """``known`` has the value of each index that the term is inside of."""
+        row = _bare(row)
         self.terms += 1
         if self.terms > MOST_TERMS:
-            raise Unreadable("too many terms")
+            raise _TooLong
         if isinstance(row, str):
             return self.atom(row, known)
         if row[0] == "∀":  # ∀ i'' : Nat, i'' < 4 → …
             _, name, _, _, _, sign, count, _, *body = row
             if sign != "<":
                 raise Unreadable(str(row))
-            return Node("∧", tuple(self.read(body, {**known, name: k}) for k in range(int(count))))
-        if ":" in row:
-            row = row[:row.index(":")]
-        if len(row) == 1:
-            return self.read(row[0], known)
+            return Node("∧", tuple(self.read(body, {**known, name: k}) for k in range(int(count))[:self.first]))
         if row[0] == "if":
             then, other = row.index("then"), row.index("else")
             if row[other + 1:] != ["0"]:
@@ -156,6 +185,8 @@ class _Reader:
                 continue
             if signs[0] in ("∧", "∨"):
                 return Node(signs[0], tuple(self.read(part, known) for part in _split(row, signs)))
+            if any(isinstance(t, str) and t in signs for t in row[at + 1:]):
+                raise Unreadable(str(row))  # it is not clear which of the signs comes first
             left, right = row[:at], row[at + 1:]
             if right == ["true"] and row[at] == "=":
                 node = self.read(left, known)
@@ -181,7 +212,7 @@ class _Reader:
                 return Node("signed", (self.read(inner[2], known),), int(inner[1]))
             return Node("signed", (self.read(inner, known),), int(self.parameters[inner].removeprefix("BitVec ")))
         if isinstance(head, str) and HELPERS.get(head) == len(rest):
-            return Node(head[:-1], tuple(self.read(t, known) for t in rest))
+            return Node(RENAMED.get(head, head[:-1]), tuple(self.read(t, known) for t in rest))
         raise Unreadable(str(row))
 
     def atom(self, text: str, known: Mapping[str, int]) -> Node:

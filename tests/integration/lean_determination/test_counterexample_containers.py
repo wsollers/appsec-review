@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
+import random
 import shutil
 import subprocess
 
@@ -17,12 +18,16 @@ from appsec_review.container_runtime.catalog import load_catalog
 from appsec_review.container_runtime.executor import ContainerExecutor
 from appsec_review.lean.compare.run import Comparer
 from appsec_review.lean.contracts import LEAN_IMAGE_TAG_DEFAULT
+from appsec_review.lean.determination import stated
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.counterexample import (
     Assumptions,
     Budget,
+    Entry,
     Question,
     allowed_input,
+    evaluate,
+    planned,
     search,
     sensitivity,
     version_evidence,
@@ -30,18 +35,32 @@ from appsec_review.lean.determination.counterexample import (
 from appsec_review.lean.determination.facts import FactStatement
 from appsec_review.lean.determination.model import ModelVariable
 from appsec_review.lean.determination.proposition import Property
+from appsec_review.lean.determination.repair import Attempt, Types
 from appsec_review.lean.determination.vocabulary import FactPart, ModelErrorKind, ReproductionLevel
 from appsec_review.lean.extract.capture import CompileUnit, capture
+from appsec_review.lean.extract.debuginfo import parameters
 from appsec_review.lean.extract.library import LeanBuild, Library
 from appsec_review.lean.extract.translate import Project, Translated
 from appsec_review.lean.runner import LeanContainerRunner
 from tests.unit.lean_determination.examples import ROOT
 from tests.unit.lean_determination.scenes import NO_UB, Scene, ensures
 from tests.unit.lean_determination.test_counterexample import IR, SECOND, SOURCE, UNIT, question
+from tests.unit.lean_determination.test_repair import CONDITIONS, PARAMETERS
 
 ROW = (("row", "const char *", "Ptr"), ("n", "unsigned int", "BitVec 32"))
 NATIVE_IMAGE = "appsec-review/tool-native-cpp"
 FEW = Budget(rounds=1, cases=120, edits=4)
+FRAME = """#include <cstddef>
+#include <string>
+#include <vector>
+enum mode : unsigned { idle = 3, packed = 9 };
+struct frame { char name[64]; char tag[8]; size_t used; mode kind; bool on; frame *next; };
+extern "C" unsigned item(frame *f, const char *text, size_t n, const std::string &s, const std::vector<int> &v, unsigned pick) {
+  return pick + sizeof(frame);
+}
+// The debug information describes a class in full only where a constructor of it is compiled.
+std::vector<int> three() { return std::vector<int>(3); }
+"""
 
 
 def compile_and_model(tmp_path: Path, files: dict[str, str], *units: tuple[str, tuple[str, ...]]) -> Comparer:
@@ -146,6 +165,34 @@ def test_a_failure_that_needs_another_open_result_is_confirmed(tmp_path: Path) -
     example = result.counterexample
     assert not result.reason and not result.disagreements and result.as_claimed and example is not None
     assert any(value.name == "open results" for value in example.inputs)
+
+
+def test_lean_and_the_search_read_a_condition_alike(tmp_path: Path) -> None:
+    """``pick`` says which of the conditions of the unit tests an input has to meet."""
+    comparer = compile_and_model(tmp_path, {"src/row.cpp": FRAME}, ("src/row.cpp", ("-std=c++17",)))
+    key = ("src/row.cpp", "item")
+    needs = [f"pick.toNat = {k} -> ({need})" for k, (need, _) in enumerate(CONDITIONS)]
+    statement = Scene.of(*needs, parameters=(*PARAMETERS, ("pick", "unsigned int", "BitVec 32")), result="BitVec 32",
+                         model=comparer.library.module(key).name).statement(NO_UB)
+    start = Entry("item", key, statement)
+    plan = planned(comparer, start, 600, 1)
+    cases = {f"{n}": case for n, case in enumerate(plan.cases)}
+    answers = evaluate(comparer, start, cases)
+    assert answers.keys() == cases.keys()
+
+    said, unit = stated.read(statement, start.space), comparer.library.project.units[key[0]]
+    rows, types = parameters(unit.module, unit.layout, plan.translated.function), Types(unit.module)
+    assert len(said.allowed) == len(needs)
+
+    def met(cid: str) -> bool:
+        state = Attempt(types, rows, said, cases[cid], (), random.Random(1))
+        return all(map(state.value, said.allowed))
+
+    assert [cid for cid in cases if met(cid) != answers[cid].allowed] == []
+    asked = {cid: k for cid, case in cases.items() if (k := case.args[5][1]) < len(needs)}
+    assert set(asked.values()) == set(range(len(needs)))
+    changed, others = ([answers[cid].allowed for cid in asked if int(cid) % 2 == odd] for odd in (1, 0))
+    assert sum(changed) > 0.6 * len(changed) and sum(others) < 0.5 * len(others)
 
 
 def test_padding_that_nobody_writes_is_no_failure(tmp_path: Path) -> None:
