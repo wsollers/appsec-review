@@ -94,6 +94,7 @@
         "correspondence_disagrees",
         "no_proof_or_counterexample",
         "resource_limit",
+        "not_reached",
         "statement_not_bound",
         "statement_not_accepted",
         "assumption_not_supported",

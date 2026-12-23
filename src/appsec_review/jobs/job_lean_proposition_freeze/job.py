@@ -43,6 +43,7 @@ from .inputs import (
     CONSUMES,
     Component,
     Inputs,
+    load_choice,
     load_claims,
     load_components,
     load_contracts,
@@ -155,6 +156,9 @@ def _gaps(unit: UnitContext, inputs: Inputs, done: tuple[Done, ...]) -> list[Any
     rows += [(GapCode.INPUT_UNAVAILABLE, row.round_id,
               f"this run has no model of {row.contract_id}, so its earlier statements were not reused")
              for row in inputs.rounds if row.plan is None]
+    if inputs.choice is None and inputs.contracts:
+        rows.append((GapCode.INPUT_UNAVAILABLE, "contract-choice", "contract-choice.json was not published, so claims "
+                     "about code that several contracts list stay undecided"))
     rows += [(GapCode.PRODUCER_REPORTED_GAP, row.row.claim.sha256, row.row.explanation[:480])
              for row in done if row.row.undecided_reason in _FAILED]
     return [producer_gap(code, text, unit_id=unit.unit_id, scope_id=scope) for code, scope, text in rows]
@@ -167,8 +171,7 @@ def _publish(unit: UnitContext, inputs: Inputs, done: tuple[Done, ...], spent: C
         job.write_json(artifact, f"{row.record.ref.sha256}.json", row.record.to_dict())
     document = FreezeRoundItems(
         job.run_id, inputs.claims.ref,
-        tuple(row.ref for row in sorted((*(item.contract for item in inputs.components), *inputs.unmodeled),
-                                        key=lambda row: row.contract_id)),
+        tuple(row.ref for row in inputs.contracts),
         tuple(row.manifest.ref for row in inputs.components),
         tuple(row.round_id for row in inputs.rounds), spent,
         (*(row.item for row in done if row.item is not None), *freezer.ended(inputs.claims.claims)),
@@ -190,7 +193,7 @@ def _unit(repository_root: Path, infer: Infer,
             raise ValueError("no lean_claim_set was published")
         components, unmodeled = load_components(job, contracts)
         rounds = load_rounds(job, repository_root, claims, components)
-        inputs = Inputs(claims, components, unmodeled, rounds)
+        inputs = Inputs(claims, components, unmodeled, rounds, load_choice(job, contracts))
         done, spent, freezer = _freeze_all(unit, settings, inputs, repository_root, infer, runner_factory)
         document = _publish(unit, inputs, done, spent, freezer)
         gaps = _gaps(unit, inputs, done)

@@ -1,0 +1,32 @@
+{
+  "sources": [
+    "app/src/api.cpp",
+    "app/src/studio_routes.cpp"
+  ],
+  "parameters": {
+    "(anonymous namespace)::reply_json": "res:Ptr body:Ptr",
+    "(anonymous namespace)::check_subject": "req:Ptr require_subject:Ptr",
+    "(anonymous namespace)::parse_json_object": "agg_result:Ptr req:Ptr",
+    "camera::register_studio_routes": "server:Ptr require_subject:Ptr",
+    "camera.register_studio_routes.-unnamed-.-lambda:d981fbf13a": "this_:Ptr x0:Ptr",
+    "camera.register_studio_routes.-unnamed-.-lambda:c949f96b7b": "this_:Ptr x0:Ptr",
+    "camera.register_studio_routes.-unnamed-.-lambda:3cb7a0734e": "this_:Ptr",
+    "camera.register_studio_routes.-unnamed-.-lambda:00a5ca80cf": "this_:Ptr x0:Ptr",
+    "camera.register_studio_routes.-unnamed-.-lambda:7f3fba8645": "this_:Ptr x0:Ptr",
+    "camera.register_studio_routes.-unnamed-.-lambda:2ac4d13ce3": "this_:Ptr",
+    "camera.register_studio_routes.-unnamed-.-lambda:9b6dd447f0": "this_:Ptr x0:Ptr",
+    "camera.register_studio_routes.-unnamed-.-lambda:a9adda6ae8": "this_:Ptr x0:Ptr",
+    "camera.register_studio_routes.-unnamed-.-lambda:26221fa069": "this_:Ptr",
+    "camera.register_studio_routes.-unnamed-.-lambda:ff9ad7cd32": "this_:Ptr x0:Ptr",
+    "camera.register_studio_routes.-unnamed-.-lambda:9fa6e524da": "this_:Ptr x0:Ptr",
+    "camera.register_studio_routes.-unnamed-.-lambda:9571611560": "this_:Ptr",
+    "camera.register_studio_routes.-unnamed-.operator:e76f9fb001": "this_:Ptr req:Ptr res:Ptr",
+    "camera.register_studio_routes.-unnamed-.operator:c19147ccb9": "this_:Ptr req:Ptr res:Ptr",
+    "camera.register_studio_routes.-unnamed-.operator:5f50de7049": "this_:Ptr req:Ptr res:Ptr",
+    "camera.register_studio_routes.-unnamed-.operator:243f82d8d4": "this_:Ptr req:Ptr res:Ptr",
+    "main": ""
+  },
+  "outside": {
+    "getenv": "ptr (ptr)"
+  }
+}
