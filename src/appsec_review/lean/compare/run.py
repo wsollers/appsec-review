@@ -44,10 +44,7 @@ NAMED = re.compile(r'\.(glob|code) "([\w.$@%/+-]+)"')
 RUNTIME = ("native_runtime.cpp", "native_case.h")
 CALLS = "native_calls.cpp"
 #: Functions of which C++ only fixes the sign of the result, or only whether it is zero.
-SIGNS = [
-    *("memcmp", "bcmp", "strcmp", "isdigit"),
-    *(f"_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7compareE{p}" for p in ("RKS4_", "PKc", "mmRKS4_", "mmPKc")),
-]
+SIGNS = ["memcmp", "bcmp", "strcmp", "isdigit"]
 #: Functions that each build calls through the runtime, which corrects what the sanitizer does with them.
 WRAPPED = {
     "address": ["malloc", "calloc", *SIGNS, "__asan_memcpy", "__asan_memmove", "__asan_memset"],
