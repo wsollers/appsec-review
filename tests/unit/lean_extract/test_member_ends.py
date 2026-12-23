@@ -47,6 +47,56 @@ def test_the_call_names_what_is_left_of_the_member(how: str, printed: str) -> No
     assert printed in text(ROW + CALL.format(how=how), "f")
 
 
+CAUGHT = """
+declare i32 @__gxx_personality_v0(...)
+declare ptr @__cxa_allocate_exception(i64)
+declare void @__cxa_throw(ptr, ptr, ptr)
+declare ptr @__cxa_begin_catch(ptr)
+declare void @__cxa_end_catch()
+@_ZTIi = external constant ptr
+define dso_local void @clear_some(ptr noundef %p, i64 noundef %n) {
+  %many = icmp ugt i64 %n, 100
+  br i1 %many, label %bad, label %good
+bad:
+  %e = call ptr @__cxa_allocate_exception(i64 4)
+  store i32 1, ptr %e
+  call void @__cxa_throw(ptr %e, ptr @_ZTIi, ptr null)
+  unreachable
+good:
+  call void @clear(ptr noundef %p, i64 noundef %n)
+  ret void
+}
+define dso_local void @again(ptr noundef %p, i64 noundef %n) personality ptr @__gxx_personality_v0 {
+start:
+  br label %loop
+loop:
+  %i = phi i32 [ 0, %start ], [ %j, %next ]
+  %more = icmp ult i32 %i, 2
+  br i1 %more, label %body, label %done
+body:
+  invoke void @clear_some(ptr noundef %p, i64 noundef %n) to label %next unwind label %pad
+pad:
+  %x = landingpad { ptr, i32 } catch ptr null
+  %c = extractvalue { ptr, i32 } %x, 0
+  %d = call ptr @__cxa_begin_catch(ptr %c)
+  call void @__cxa_end_catch()
+  br label %next
+next:
+  %j = add i32 %i, 1
+  br label %loop
+done:
+  ret void
+}
+"""
+
+
+def test_a_block_that_only_passes_an_end_to_a_call_in_a_try_gets_it() -> None:
+    again = text(ROW + CAUGHT, "again")
+    calls = [part for part in again.split("\ndef ") if "M.invoke" in part]
+    assert len(calls) == 1 and ".runWithin p n p'left" in calls[0]
+    assert "(p'left : Option Nat)" in calls[0].partition(":=")[0]
+
+
 def test_an_argument_without_a_known_end_leaves_the_call_as_it_was() -> None:
     moved = "%q = getelementptr inbounds i8, ptr %name, i64 %n\n  call void @clear(ptr noundef %q, i64 noundef %n)"
     f = text(ROW + CALL.format(how=moved), "f")

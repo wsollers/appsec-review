@@ -420,6 +420,11 @@ measure how often that happens.
 **The planted tests hold only for the version of the agent that was asked**: its model, settings and instructions. If
 another version checked any of the pipeline's decisions, the tests count as not run, and the report says so.
 
+**No planted test covers the agent that names a finding's failures.** It reads the text of findings whose rule and CWE
+don't say what failure they report. It has the checking agent's model but instructions of its own, so it doesn't count
+as another version of the checking agent. Its answer is needed in addition to the author's and the checking agent's,
+and never replaces one. The report names its model.
+
 **The author and the checking agent use models of the same vendor.** As set on 2026-12-23, `claude-opus-5.6` writes the
 statements and `claude-sonnet-5.5` checks them. They may share mistakes, and a planted test shows such a mistake only
 if one of its items happens to contain it. The report names the models that the saved runs used, and their vendor,
@@ -1178,17 +1183,21 @@ for each finding.
   | `e9603a29429d54e7cfabae68ddbdccc86992c0bc`, `ffca3c179d365a30989bcb6977739c20b05b4d61` | A model copied characters of a `std::string` that were never set without reporting it. The second commit contains the first and documents it |
   | `ac7c25c6cf3db58adaf520598e41d9d9af892f24` | The configured limits on the length of a prompt and of an answer never reached the model, and nothing recorded that |
   | `f655733e26b224ffeeb12730b955296003aadb9f` | Nothing searched the programs for names that a library description rules out, so no refutation could rest on a description with such a limit |
+  | `4df6a29d717ac1440d019e63bad185157646278e` | A contract that needs more than 1,024 assumptions was refused as a whole. That affected ten Smoke C++ contracts and possibly some for DDNet |
+  | `64c4ccbaa8afc068c8dab73a016c99681aeee656` | A finding without a usable rule or CWE could be decided on the author's word alone about what failure it reports |
   | `fd89b5e7387bb9f1f19a900f71da7ea06f22deb6`, `6b2312ad014a0ab107da12355f0e32572e4797a2`, `d31c2bb7a3e1e4e1d4fae4186377d580d3cf912d`, `4ee1b70cf7fa6146514384fcd56b789f9259dd3b` | Only for DDNet: its C++ build was refused, or most of its files had no syntax tree or no compiler output, so no model could be made |
 
   More fixes are still to come. Their commits are added here before the first run that needs them. Until then the
   script refuses every such run.
-  - **Every run:** the record of the kind of failure given to a finding without a rule, and the fix so that a wrong
-    result confirms only a finding that reports one. Without the second one, a finding that reports only a memory
-    error could be confirmed by a run that returned a wrong result without any memory error. The same check decides
-    whether a broken variant fails as claimed, so refutations depend on it too.
-  - **Every run:** a higher limit on the number of assumptions. The format holds 1,024, and a contract that needs more
-    is refused as a whole. That affects ten Smoke C++ contracts and possibly some for DDNet. The contracts and their
-    functions stay as registered.
+  - **Every run:** two more parts for findings whose rule and CWE don't say what failure they report. The author of the
+    statement names the kinds of failure, and a second agent has to name them too. `job_lean_statement_check` doesn't
+    ask that agent yet, so until then all these findings end undecided with `failure_class_not_confirmed`. A run
+    started now would make the pipeline look worse than it is. After that, both lists have to be compared with what
+    the statement claims.
+  - **Every run:** the fix so that a wrong result confirms only a finding that reports one. Without it, a finding that
+    reports only a memory error could be confirmed by a run that returned a wrong result without any memory error.
+    The same check decides whether a broken variant fails as claimed, so refutations depend on it too. It may come
+    in the same commit as the comparison above.
   - **Every run:** the result of that search on the real code of Smoke C++ and DDNet. The search is published and has
     unit tests, but nobody knows yet how many of the limits it can show to be met. It may need another commit. A
     limit that isn't shown leaves a refutation undecided and never affects a confirmation.
@@ -1427,3 +1436,4 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | At the coordinator's request: the fix for characters of a `std::string` that were never set, and the four that DDNet's build needs, are published and are now required by commit. DDNet's full build with them is still to come and may need another one. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | At the coordinator's request: the fix that makes the limits on prompt and answer length reach the model is published and now required by commit. Every run needs one more fix that is still to come, a higher limit on the number of assumptions in a contract. For DDNet, ESBMC now gets the build image's headers for every file, not only after a file failed, because the parallel job always did so. No DDNet session has started. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | At the coordinator's request: the search for names that library descriptions rule out is published and now required by commit. Whether it is enough is open until it has run on the real code, so no run can be named before that. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | At the coordinator's request: the higher limit on assumptions and the record of the failures that a second agent reads in a finding are published and now required by commit. Two parts for those failures are still to come. The agent that names them no longer counts as another version of the checking agent, because every planted test would then have counted as not run. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |

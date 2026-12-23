@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from appsec_review.lean.determination._fields import plain
+from appsec_review.lean.determination._fields import LIST_LIMIT, plain
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.inventory import CallGraph
 from appsec_review.lean.determination.model import (
@@ -320,3 +320,15 @@ def test_a_row_says_which_variables_change_or_why_that_is_not_known() -> None:
     for wrong in ({"changed_variables": []}, {"changed_reason": None}):
         with pytest.raises(ValueError, match="given exactly if"):
             BoundaryFunction.from_mapping({**mapping, **wrong}, "row")
+
+
+def test_a_manifest_has_room_for_more_functions_than_an_ordinary_list(tmp_path: Path) -> None:
+    names = [f"f{number}" for number in range(LIST_LIMIT + 1)]
+    lines = "".join(f"{name} and {number}\n" for number, name in enumerate(names))
+    code = Code(tmp_path, {"a.c": f"{lines}all call {' '.join(names)}\n"}, ("all",))
+    contract = code.contract()
+
+    manifest = closed(code.manifest(contract))
+    everything, = (row for row in manifest.functions if row.linkage_name == "all")
+    assert min(map(len, (manifest.modules, manifest.generated_assumptions, everything.callees))) > LIST_LIMIT
+    assert check_manifest(manifest, contract) == ()
