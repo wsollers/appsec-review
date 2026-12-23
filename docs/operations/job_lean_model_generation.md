@@ -845,6 +845,10 @@ it calls. While the list is not empty, no out-of-bounds finding about the functi
 | Loop over an array member, such as `for (char &c : row.name)`, or the loop with which the compiler builds, copies or destroys its elements | The pointer starts and ends at constant distances from the same address, the loop stops when it equals the end, and every element in between is inside the member. |
 | The last member of a class that a parameter of the function points to, such as `name` in `rename(Row *row, unsigned i)` | The member ends exactly where the class ends. A proof also covers memory in which only this one object exists, and there the end of the member is the end of the memory. The same goes for a first member and an access before it. |
 | Call through a pointer that gets a part of an object | No function with an assumption and no library rule has the type of the call. A modeled function behind the pointer has a list of its own. Any other address ends in a call without an assumption, about which nothing can be proved. |
+| Call of a function outside the model that gets a pointer into a member, or could find one in memory | The contract describes the function, and each range that the description names after `requires`, `changes`, `releases`, `format` or `scan` stays in the member that its pointer was made for. A length counts if it is constant or bounded at the call. A call that ends the program has to get no pointer into a member. |
+
+A length also counts as constant if it comes from a modeled function that returns the same number every time, such as
+`std::array::size()`.
 
 The rule for the last member holds only while the contract says nothing about bytes outside that one object. So `own_objects`
 in the manifest names each such parameter with the size of its class. If the contract does describe other bytes there, or
@@ -860,6 +864,10 @@ These stay in the list even if they are fine:
 - anything passed on inside functions that call each other in a circle, or by a function that is only called
   through a pointer
 - a loop that stops at `p < end` instead of `p != end`, or whose end is not constant
+- a call of an outside function whose description names a text with an unknown end, such as `terminated(arg1)`, or memory
+  behind a pointer that it reads from memory, such as `ptr(arg1 + 8)`, while a pointer into a member may be there
+- an access through a pointer that an outside function returned or stored, if the function could reach a member. Memory
+  that it changes may hold such a pointer unless the description says `plain` about it or it is shorter than a pointer
 
 `uses_stored_pointers` says whether the function, or anything it calls, uses memory through a pointer that it reads
 from memory, makes from a number, or gets from outside the model. It is `false` only when every access goes through a

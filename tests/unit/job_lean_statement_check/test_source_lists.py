@@ -25,6 +25,7 @@ from tests.unit.lean_determination.examples import freeze, harness
 K, S = SourceListKind, CheckSubject
 FURTHER_UP = "NOT SHOWN, BUT THEY CALL ONE OF THE CALLERS"
 CALLERS = {K.CAN_CALL, K.IS_CALLED}
+DIRECT = {*CALLERS, K.CALLER_WITHOUT_SOURCE, K.CALLS_CALLER}
 BROKEN = (IncompleteUnit("src/other.cpp", "It does not compile."),)
 
 
@@ -42,8 +43,8 @@ def test_every_question_says_which_lists_it_has(tmp_path: Path) -> None:
     kinds = {(row.subject, frozenset(item.kind for item in row.request.lists or ())) for row in found.tasks}
     assert kinds == {
         (S.LEAN_STATEMENT, frozenset({K.OTHER})),
-        (S.ASSUMPTION, frozenset({*CALLERS, K.CALLS_CALLER, K.OTHER})),
-        (S.ASSUMPTION_KIND, frozenset({*CALLERS, K.CALLS_CALLER, K.OTHER})),
+        (S.ASSUMPTION, frozenset({*DIRECT, K.OTHER})),
+        (S.ASSUMPTION_KIND, frozenset({*DIRECT, K.OTHER})),
         (S.INPUT_LIMITS, frozenset({*CALLERS, K.OTHER})),
         *((subject, frozenset({*CALLERS, K.OTHER})) for subject in (S.HARNESS, S.HARNESS_CONDITION, S.HARNESS_LIMITS))}
     assert {item.kind for row in found.tasks for item in row.request.lists or () if item.count} == {K.OTHER}
@@ -71,7 +72,8 @@ def test_who_calls_the_callers_decides_only_for_a_duty_of_every_caller(tmp_path:
     assert lists[further_up].missing[0].startswith("outer (")
     _, omitted, _ = for_assumption(code, scene.contract.assumption("caller-length"))
     assert len([row for row in omitted if "outer (" in row]) == 1
-    assert any(row.startswith(FURTHER_UP) for row in omitted) == (further_up is K.CALLS_CALLER)
+    only_direct = kind is DependencyKind.DIRECT_CALLERS
+    assert any(row.startswith(FURTHER_UP) for row in omitted) == only_direct == (K.CALLER_WITHOUT_SOURCE in lists)
 
 
 def test_the_list_counts_what_the_sentence_names(tmp_path: Path) -> None:
@@ -105,15 +107,17 @@ def test_the_model_reads_the_sentence_and_not_the_record(tmp_path: Path) -> None
     assert request.summary["check"]["omitted"] == list(task.request.omitted)
 
 
-@pytest.mark.parametrize(("more", "answer"), [
-    ({"passes_on": "no"}, "yes"), ({"passes_on": "yes"}, "cannot_tell"), ({}, "cannot_tell")])
-def test_the_model_also_answers_what_the_direct_callers_hand_on(tmp_path: Path, more: dict[str, str], answer: str) -> None:
-    task, model = caller_question(tmp_path, 1500, "serve"), Model(lambda _: says(**more))
+@pytest.mark.parametrize(("passes_on", "answer"), [
+    ("no", "yes"), ("yes", "cannot_tell"), (None, "cannot_tell")])
+@pytest.mark.parametrize("limit", [1500, 60_000])
+def test_the_model_also_answers_what_the_direct_callers_hand_on(tmp_path: Path, limit: int, passes_on: str | None,
+                                                                answer: str) -> None:
+    task, model = caller_question(tmp_path, limit, "serve"), Model(lambda _: says(passes_on=passes_on))
     check = ask(checker(), task, infer=model).check
     (request,) = model.requests
     assert "hand on something" in request.summary["check"]["caller_question"]
     assert check is not None and check.answer == answer
-    assert (None if check.passes_on is None else check.passes_on.value) == more.get("passes_on")
+    assert (None if check.passes_on is None else check.passes_on.value) == passes_on
 
 
 def test_a_question_is_asked_again_once_it_shows_what_was_missing(tmp_path: Path) -> None:

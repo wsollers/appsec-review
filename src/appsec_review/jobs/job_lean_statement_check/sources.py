@@ -49,6 +49,7 @@ _CAN_CALL = "NOT SHOWN, BUT THEY CAN CALL THE FUNCTION"
 _ALL_AROUND = "THE ONLY FUNCTIONS IN WHICH THE ORDER MATTERS"
 _IS_CALLED = "NOT SHOWN, BUT SHOWN CODE CALLS THEM"
 _CALLS_CALLER = "NOT SHOWN, BUT THEY CALL ONE OF THE CALLERS"
+_NO_SOURCE = "NO SOURCE HERE, BUT THEY CALL THE FUNCTION DIRECTLY"
 _INCLUDE = re.compile(r'\s*#\s*(?:include|import)\s*(?:"([^"]+)"|<([^>]*/[^>]+)>)')
 _REFERENCE = re.compile(r"(.+?):([1-9]\d{0,8})(?:-([1-9]\d{0,8}))?")
 _NAMES_IN = re.compile(r"([^\s:]+\.\w+)(?::\s*|\s+)(\S.*)", re.DOTALL)
@@ -583,14 +584,23 @@ def _place_of(row: FunctionFingerprint) -> str:
     return _name(row)[:300] + (f" ({row.source_path}:{row.start_line})" if row.in_target and row.source_path else "")
 
 
+def _written_here(row: FunctionFingerprint) -> bool:
+    return row.in_target and not row.compiler_generated
+
+
+def _next_written(code: Code, start: Iterable[str], step: Callable[[str], Iterable[str]]) -> list[FunctionFingerprint]:
+    """From ``start``, the nearest functions with source here, also behind generated and library code."""
+    rows, start = code.graph.rows, frozenset(start)
+    return [rows[key] for key in _nearest_first(
+        sorted(start), lambda key: step(key) if key in start or not _written_here(rows[key]) else ())
+        if _written_here(rows[key])]
+
+
 def _behind(code: Code, row: FunctionFingerprint) -> str:
     """The target's functions that library code calls directly, such as the lambda in a std::function."""
-    if row.in_target and not row.compiler_generated:
+    if _written_here(row):
         return ""
-    rows, known = code.graph.rows, {row.key}
-    found = [rows[key] for key in _nearest_first((row.key,), lambda key: () if key not in known and rows[key].in_target
-                                                 and not rows[key].compiler_generated else rows[key].callees)
-             if rows[key].in_target and not rows[key].compiler_generated]
+    found = _next_written(code, (row.key,), lambda key: code.graph.rows[key].callees)
     return f", which runs {', '.join(map(_place_of, found[:_CALLERS_NAMED]))}" if found else ""
 
 
@@ -635,6 +645,7 @@ def for_assumption(code: Code, assumption: ExternalAssumption, others: Mapping[s
         shown.below(having, "which code that has the object calls, and may hand it to")
         groups += _may_change(code, shown, having)
     direct, every = subjects(kind.DIRECT_CALLERS), subjects(kind.TRANSITIVE_CALLERS)
+    only_direct = set(direct).difference(every)
     of_callers = assumption.kind is AssumptionKind.CALLER_OBLIGATION and bool(direct or every)
     shown.callers(direct, all_of_them=False)
     shown.callers(every, all_of_them=True)
@@ -644,6 +655,7 @@ def for_assumption(code: Code, assumption: ExternalAssumption, others: Mapping[s
         callers.update(_nearest_first((key for key in every if key in rows), code.graph.callers))
         shown.below(callers, "which one of the callers calls", all_of_them=False)
         groups += _brings(code, shown, (key for key in (*direct, *every) if key in rows))
+        _name_without_source(code, shown, _without_source(code, {*direct, *every}))
     known = [key for key in (*subjects(kind.FUNCTION_CLOSURE), *compiled) if key in code.graph.rows]
     shown.below(known, "which the function in question calls")
     threads = assumption.kind is AssumptionKind.CONCURRENCY
@@ -658,7 +670,11 @@ def for_assumption(code: Code, assumption: ExternalAssumption, others: Mapping[s
                        "what can reach them were chosen to be shown.")
     shown.functions(relying, "which relies on this")
     shown.declarations()
-    return shown.result(*groups, lists=(_further_up(code, shown, direct),) if of_callers else ())
+    if not of_callers or not only_direct:
+        return shown.result(*groups)
+    unreadable = [_place_of(code.graph.rows[key]) for key in _without_source(code, only_direct)]
+    return shown.result(*groups, lists=(SourceList.of(SourceListKind.CALLER_WITHOUT_SOURCE, unreadable),
+                                        _further_up(code, shown, only_direct)))
 
 
 def _with_threads(code: Code, assumption: ExternalAssumption) -> Selection | None:
@@ -784,16 +800,37 @@ def _brings(code: Code, shown: _Shown, called: Iterable[str]) -> tuple[_Group, .
             _Group(SourceListKind.IS_CALLED, _IS_CALLED, below.__contains__))
 
 
+def _without_source(code: Code, called: Iterable[str]) -> list[str]:
+    """The direct callers of ``called`` that the compiler made or that belong to a library.
+
+    Those that name a function come before those that only make some call through a pointer.
+    """
+    rows, called = code.graph.rows, code.graph.rows.keys() & set(called)
+    return sorted({row for key in called for row in code.graph.callers(key) if not _written_here(rows[row])},
+                  key=lambda key: (called.isdisjoint(rows[key].callees), key))
+
+
+def _name_without_source(code: Code, shown: _Shown, callers: list[str]) -> None:
+    """Nobody can read what these do, so the agent is told which they are and what runs them."""
+    names = [_place_of(code.graph.rows[key]) for key in callers]
+    for number, key in enumerate(callers[:_CALLERS_NAMED]):
+        behind = _next_written(code, (key,), code.graph.callers)
+        if behind:
+            more = f" and {len(behind) - _CALLERS_NAMED} more" if len(behind) > _CALLERS_NAMED else ""
+            names[number] += f", called by {', '.join(map(_place_of, behind[:_CALLERS_NAMED]))}{more}"
+    if names:
+        shown.note(_listing(_NO_SOURCE, names))
+
+
 def _further_up(code: Code, shown: _Shown, called: Iterable[str]) -> SourceList:
     """Who calls the direct callers of ``called``, for a condition that is only about these callers.
 
     They are named and not shown, because an answer must not rest on code that the condition does not record.
     They matter when a caller only hands on what it was given.
     """
-    graph = code.graph
-    callers = {row for key in called if key in graph.rows for row in graph.callers(key)}
-    above = sorted({row for key in callers for row in graph.callers(key)} - callers)
-    names = [_place_of(graph.rows[key]) for key in above if shown.is_missing(key) and not shown.is_named(key)]
+    callers = {row for key in code.graph.rows.keys() & set(called) for row in code.graph.callers(key)}
+    names = [_place_of(row) for row in sorted(_next_written(code, callers, code.graph.callers), key=lambda row: row.key)
+             if shown.is_missing(row.key) and not shown.is_named(row.key)]
     if names:
         shown.note(_listing(_CALLS_CALLER, names))
     return SourceList.of(SourceListKind.CALLS_CALLER, names)

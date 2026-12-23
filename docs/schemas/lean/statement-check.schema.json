@@ -151,7 +151,7 @@
         "no",
         "cannot_tell"
       ],
-      "description": "Whether a direct caller hands on something that the condition depends on and that code not shown decides. Only for a condition where code above the direct callers was missing, and only if the agent answered it. A yes counts only with no."
+      "description": "Whether a direct caller hands on something that the condition depends on and that code not shown decides. Only for a condition about the direct callers, and only if the agent answered it. A yes counts only with no."
     }
   },
   "$defs": {
@@ -283,6 +283,7 @@
           "enum": [
             "may_change",
             "can_call",
+            "caller_without_source",
             "is_called",
             "calls_caller",
             "other_writes",
