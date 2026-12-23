@@ -1282,7 +1282,7 @@ class _Translator:
             out.append(self.argument(v, ins.info["attrs"][i], ins.dbg))
             if code == "d":
                 limits.append(onat(self.member_limit(v)))
-        if c.ret not in ("u", "never") and scalar(ins.ty) != c.ret:
+        if c.ret not in ("u", "never") and self.result_type(ins.ty) != c.ret:
             raise Refuse("declaration that disagrees with its contract", detail=name)
         return self.result(ins, S(c.op, None, c.ret, (*out, *limits), ins.dbg))
 

@@ -103,7 +103,7 @@ HARMLESS = {"lifetime", "dbg", "objectsize", "assume", "is", "ubsantrap", "trap"
 UNREAD = {"Libc.free", "Libc.opDelete", "Libc.opDeleteSized", "Libc.realloc", "Libc.cxaFree"}
 FRESH = {"Libc.malloc": 0, "Libc.opNew": 0, "Libc.cxaAllocate": 0, "Libc.calloc": None, "Libc.realloc": None, "StdString.createAt": None}
 #: Rules that return a pointer into the text of a string, and how far from its start.
-TEXT = {"data": 0, "begin_": 0, "localData": 0, "index": 15, "end_": 15, "back": 15}
+TEXT = {"data": 0, "view": 0, "begin_": 0, "localData": 0, "index": 15, "end_": 15, "back": 15}
 
 Path = tuple[tuple[str, float, float], ...]
 #: A register, or an address that is known without running the code.

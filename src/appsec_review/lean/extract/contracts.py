@@ -11,23 +11,25 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from appsec_review.lean.extract.mir import Ty
+
 
 @dataclass(frozen=True)
 class Contract:
     """``args`` has one code per C argument: ``p`` pointer, ``d`` pointer whose enclosing array
     member bounds the access, ``w`` integer, ``-`` ignored, ``f`` format string (which also
-    consumes the variadic arguments), ``v`` the function ``vsnprintf``. ``ret`` is a MIR type, or
-    ``never``. It is ``u`` for a function whose result the model does not cover, and a use of that
+    consumes the variadic arguments), ``v`` the function ``vsnprintf``. ``ret`` is a MIR type, a
+    tuple of them for a struct in registers, or ``never``. It is ``u`` for a function whose result the model does not cover, and a use of that
     result is refused."""
 
     op: str
     args: str
-    ret: str
+    ret: Ty
     about: str
     pre: tuple[str, ...] = ()
 
 
-def _c(op: str, args: str, ret: str, about: str, *pre: str) -> Contract:
+def _c(op: str, args: str, ret: Ty, about: str, *pre: str) -> Contract:
     return Contract(op, args, ret, about, pre)
 
 
@@ -138,7 +140,7 @@ _STRING_NOTES = {
 }
 
 
-def _string(name: str, op: str, args: str, ret: str, const: bool = False) -> None:
+def _string(name: str, op: str, args: str, ret: Ty, const: bool = False) -> None:
     about = "; ".join(filter(None, (_LAYOUT, _STRING_NOTES.get(op))))
     LIBC[f"_ZN{'K' if const else ''}{_S}{name}"] = _c(f"StdString.{op}", args, ret, about)
 
@@ -163,6 +165,7 @@ for _n, _op, _a, _r in (
     ("7_M_dataEv", "data", "p", "p"),
     ("13_M_local_dataEv", "localData", "p", "p"),
     ("13get_allocatorEv", "getAllocator", "-p", "u"),
+    ("cvSt17basic_string_viewIcS2_EEv", "view", "p", ("i64", "p")),
 ):
     _string(_n, _op, _a, _r, True)
 for _n, _op, _a, _r in (

@@ -30,6 +30,7 @@ SOURCE = """#include <algorithm>
 #include <map>
 #include <new>
 #include <string>
+#include <string_view>
 extern "C" char *by_malloc(unsigned char n) { return static_cast<char *>(malloc(n % 4)); }
 extern "C" char *by_new(unsigned char n) { return static_cast<char *>(::operator new(n % 4)); }
 extern "C" char *too_much(unsigned char n) { return static_cast<char *>(::operator new((1ul << 40) + n)); }
@@ -55,6 +56,10 @@ extern "C" int order_string(const char *p, const char *q) {
   return s.compare(q);
 }
 extern "C" unsigned long length(const std::string &s) { return s.size(); }
+extern "C" unsigned long ends_with(const std::string &s) {
+  std::string_view v = s;
+  return v.size() * 256 + (v.empty() ? 0 : (unsigned char)v[v.size() - 1]);
+}
 unsigned long smaller(unsigned long a, unsigned long b) { return std::min(a, b); }
 extern "C" bool freed_block(unsigned char n) {
   char *p = static_cast<char *>(malloc(16 + n % 4));
@@ -231,7 +236,7 @@ SMALL = ("leading", "trailing", "distance", "digest", "spot", "place", "ask_last
 #: A call through a pointer to a member function, once with an object that starts inside the given one.
 MEMBERS = ("step_once",)
 #: Functions for characters and texts.
-TEXTS = ("lower", "copy_text", "extend", "parsed")
+TEXTS = ("lower", "copy_text", "extend", "parsed", "ends_with")
 #: The functions of the shared library that walk and change the tree under std::map.
 TREE = ("grow_tree", "key_after", "key_before", "leads_on")
 NAMES = ("by_malloc", "by_new", "too_much", "first_of_new", "far_read", "far_write", *SIGNS, *OPEN, "refuse", MIN,

@@ -104,6 +104,7 @@ CONTROLS = (
     Control("the previous node of a tree is at most one step up", "ops", "StdTree.decrement", W + "decrementOnce"),
     Control("a new node leaves the root of its tree red", "ops", "StdTree.insertAndRebalance", W + "insertRed"),
     Control("a removed node leaves its tree with a wrong last node", "ops", "StdTree.rebalanceForErase", W + "eraseLast"),
+    Control("a view of a text is one character longer", "ops", "StdString.view", W + "viewMore"),
     Control("a string keeps its storage", "ops", "StdString.dtor", W + "kept"),
     Control("storage is not freed", "ops", "Libc.free", W + "kept"),
     Control("storage is not deleted", "ops", "Libc.opDelete", W + "deleteKept"),

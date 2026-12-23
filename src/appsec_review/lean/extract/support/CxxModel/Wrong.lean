@@ -109,6 +109,10 @@ def printLess (d : Ptr) (n : BitVec 64) (fs : List Libc.Fmt) (dlim : Option Nat)
 def printMore (d : Ptr) (fs : List Libc.Fmt) (dlim : Option Nat) (s : Site) : M (BitVec 32) :=
   Libc.sprintf d (fs ++ [.lit [32#8]]) dlim s
 
+def viewMore (t : Ptr) (s : Site) : M (BitVec 64 × Ptr) := do
+  let (n, p) ← StdString.view t s
+  pure (n + 1#64, p)
+
 def toTextSpaced (t : Ptr) (n : BitVec 64) (fs : List Libc.Fmt) (s : Site) : M Unit :=
   StdString.toText t n (.lit [32#8] :: fs) s
 
