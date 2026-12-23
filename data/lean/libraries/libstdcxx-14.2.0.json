@@ -481,6 +481,60 @@
       "documentation": "https://timsong-cpp.github.io/cppwp/n4868/iostate.flags, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/include/bits/basic_ios.h, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/include/bits/ios_base.h"
     },
     {
+      "entry_id": "string-from-view",
+      "symbols": [
+        {
+          "symbol": "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEC2ENS4_12__sv_wrapperERKS3_",
+          "compiled": "void (ptr, i64, ptr, ptr)"
+        }
+      ],
+      "statement": "This constructor builds a std::string at arg1 from a std::string_view: a copy of the arg2 characters at arg3. All of them have to be set, and none may lie in the 32 bytes of the new string. If arg2 is 0, arg3 can be any pointer. arg4 is the address of the allocator, which has to be there but holds no data. The string then has exactly these characters. It can throw if there are too many characters for a string or if memory has run out. Two calls with the same arguments and the same memory behind them can have different results.",
+      "lean_expr": "returns or throws; makes string(arg1); requires readable(arg4, 1) ∧ (arg2.toNat = 0 ∨ (plain(arg3, arg2.toNat) ∧ separate(arg3, arg2.toNat, arg1, 32))); ensures u64(arg1 + 8) = arg2.toNat ∧ (arg2.toNat = 0 ∨ same(ptr(arg1), arg3, arg2.toNat))",
+      "documentation": "https://timsong-cpp.github.io/cppwp/n4868/string.cons, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/include/bits/basic_string.h, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/include/bits/basic_string.tcc",
+      "limits": [
+        "no-new-handler",
+        "no-own-operator-new",
+        "no-own-operator-delete",
+        "no-own-malloc"
+      ]
+    },
+    {
+      "entry_id": "string-swap",
+      "symbols": [
+        {
+          "symbol": "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE4swapERS4_",
+          "compiled": "void (ptr, ptr)"
+        }
+      ],
+      "statement": "swap() exchanges the texts of the two strings at arg1 and arg2. They have to be two different strings, so a call that swaps a string with itself is not covered. A text of more than 15 characters can go over with the block of memory it is in, and nothing is said about which string owns which block afterwards. It changes no other memory that the program can already reach, and it never throws. Two calls with the same arguments and the same memory behind them can have different results.",
+      "lean_expr": "returns; alters string(arg1); alters string(arg2); ensures text(arg1) = old(text(arg2)) ∧ text(arg2) = old(text(arg1))",
+      "documentation": "https://timsong-cpp.github.io/cppwp/n4868/string.swap, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/include/bits/basic_string.h, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/include/bits/basic_string.tcc"
+    },
+    {
+      "entry_id": "string-view-of",
+      "symbols": [
+        {
+          "symbol": "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE17_S_to_string_viewESt17basic_string_viewIcS2_E",
+          "compiled": "{ i64, ptr } (i64, ptr)"
+        }
+      ],
+      "statement": "This helper of std::string returns the std::string_view that it is given: arg1 is the number of characters, and arg2 says where they are. They have to be there, as for every std::string_view, but it reads none of them. If arg1 is 0, arg2 can be any pointer. It changes nothing and never throws. Calls with the same arguments and the same memory behind them always have the same result.",
+      "lean_expr": "returns; requires arg1.toNat = 0 ∨ readable(arg2, arg1.toNat); ensures result.1.toNat = arg1.toNat ∧ result.2 = arg2",
+      "documentation": "https://timsong-cpp.github.io/cppwp/n4868/string.view.cons, https://timsong-cpp.github.io/cppwp/n4868/string.cons, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/include/bits/basic_string.h"
+    },
+    {
+      "entry_id": "string-view-wrapper",
+      "symbols": [
+        {
+          "symbol": "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE12__sv_wrapperC1ESt17basic_string_viewIcS2_E",
+          "compiled": "void (ptr, i64, ptr)"
+        }
+      ],
+      "statement": "This constructor of a helper of std::string stores a std::string_view in the 16 bytes at arg1: first arg2, the number of characters, and then arg3, which says where they are. They have to be there, as for every std::string_view, but it reads none of them. If arg2 is 0, arg3 can be any pointer. It changes no other memory and never throws. Two calls with the same arguments and the same memory behind them can have different results.",
+      "lean_expr": "returns; requires aligned(arg1, 8) ∧ (arg2.toNat = 0 ∨ readable(arg3, arg2.toNat)); changes arg1, 16; ensures u64(arg1) = arg2.toNat ∧ ptr(arg1 + 8) = arg3",
+      "documentation": "https://timsong-cpp.github.io/cppwp/n4868/string.view.cons, https://timsong-cpp.github.io/cppwp/n4868/string.cons, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/include/bits/basic_string.h"
+    },
+    {
       "entry_id": "system-clock-now",
       "symbols": [
         {
