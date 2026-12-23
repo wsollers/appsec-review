@@ -28,13 +28,14 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 import re
 
-from .expressions import BEFORE, FACTS, ExpressionError, Fact, Parser, Scope, Sort, Term, implies, lean, negated, say, show, value_types
+from .expressions import BEFORE, FACTS, KEYWORDS, ExpressionError, Fact, Parser, Scope, Sort, Term, implies, lean, negated, say, show, value_types
 from .libraries import LibraryQuestion, LibraryTerms, LibraryType, LibraryUse, TypeSize
 from .vocabulary import AnswerKind, TypeForm
 
 C, N, P = Sort.CONDITION, Sort.NUMBER, Sort.POINTER
 _OBJECTS = "CxxObjects"
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_TAKEN = frozenset({*FACTS, *KEYWORDS, "every", "total", "if", "format"})
 _OWN = ("at", "inside", "apart", "distinct", "text", "c_text", "has_text", "has_c_text", "size", "each")
 # The bytes a value has when the compiled code passes it in registers.
 _REGISTER = {"Ptr": (8, "CxxModel.ptrBytes {0}"),
@@ -91,7 +92,7 @@ class LibraryWords:
         for name in (*names, *(value for row in use.terms.questions for value in row.values or ())):
             if _NAME.fullmatch(name) is None:
                 raise ExpressionError(f"library {use.library_id}: {name} cannot be written in an expression")
-        if taken := sorted({*FACTS, *_OWN, "every", "old", "result", "null"} & set(names)):
+        if taken := sorted({*_TAKEN, *_OWN} & set(names)):
             raise ExpressionError(f"library {use.library_id}: {', '.join(taken)} already has a meaning")
         sizes = {row.type: row for row in use.sizes}
         if missing := sorted({row.name for row in use.terms.types} - sizes.keys()):
@@ -381,6 +382,12 @@ class LibraryWords:
                 yield from self.uses(row, given)
             yield from self.uses(term.args[-1], (*given, replace(term, args=term.args[:-1])))
             return
+        if term.op == "total":
+            given = (*given, replace(term, op="every", sort=C, args=()))
+            for row in reversed(term.args):
+                yield from self.uses(row, given)
+                given = (*given, row)
+            return
         for row in term.args:
             yield from self.uses(row, given)
         if term.op != "fact":
@@ -496,8 +503,8 @@ def _each(parser: Parser) -> Term:
     """``i, n, C)``, where n is a number that is known only when the call happens."""
     kind, name = parser.rows[parser.at]
     parser.at += 1
-    if kind != "name" or not name[0].isalpha() or name in parser.types or name in parser.indices or name in FACTS or (
-            name in ("result", "null", "old", "every", *parser.scope.words)):
+    if kind != "name" or not name[0].isalpha() or name in parser.types or name in parser.indices or name in _TAKEN or (
+            name in parser.scope.words):
         raise ExpressionError(f"each(i, n, C) starts with a new name for the index, not {name!r}")
     parser.need(",")
     count = parser.want(parser.implication(), N)

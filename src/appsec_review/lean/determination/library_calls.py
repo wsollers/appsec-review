@@ -58,7 +58,7 @@ from .expressions import (
     writable,
 )
 from .library_words import LibraryWords, Thing, number, under
-from .outside import BROKEN, EXT, READS_SET, Signature, clause, decidable, encoded, lean_type
+from .outside import BROKEN, EXT, READS_SET, Outside, Signature, clause, decidable, encoded, lean_type, only_written
 from .vocabulary import ModelErrorKind
 
 _FIRST = ("returns", "returns or throws", "returns or ends")
@@ -89,6 +89,7 @@ class LibraryCall:
     thrown: Term | None
 
     releases = None
+    unstated = Outside.unstated
 
     @classmethod
     def read(cls, assumption_id: str, signature: Signature, callers: tuple[str, ...], text: str,
@@ -311,12 +312,15 @@ class LibraryCall:
                "room. A call that is not covered, or that is compiled with types not listed here, may do anything at all, so "
                "the statement is false if one can be reached.")
 
-    def warnings(self) -> Iterator[str]:
+    def warnings(self, unset: bool = False) -> Iterator[str]:
+        """What a reader has to check. ``unset``: whether the claim is about data that was never set."""
         name, named = self.symbol, parameters_of(self.covered) if self.covered is not None else frozenset()
         loose = [row for row, kind in self.signature.parameters if kind == "Ptr" and row not in named]
         if loose:
             yield (f"Nothing is required of {' and '.join(loose)} of {name}. A call that passes a null, released or "
                    "wrong pointer, or too little memory, there is assumed to be harmless.")
+        if unset and self.unstated:
+            yield only_written(name, self.unstated)
         if self.ensures is not None and self.signature.result != "Unit" and (
                 row := pins_output(both(*required(self.ensures)))) is not None and row.op != "→":
             yield (f"The description of {name} ties its answer to exact values: {show(row, False)}. Where that leaves one value, "

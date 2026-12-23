@@ -223,6 +223,9 @@ def fact_statement(fact: ExternalAssumption, function_id: str, contract: Compone
         f"returns normally{' or throws an exception' if question.may_throw else ''}, without undefined behaviour "
         "before that, and then this is true of "
         f"the memory it leaves: {say(claimed, False)}. In the exact notation: {show(claimed, False)}",
+        *((f"{function.qualified_name} does not receive the object. {question.named} stands for every address there may "
+           "be, and the statement is about each one for which everything below is true before the call.",)
+          if question.named is not None else ()),
         *(f"Allowed means: {row.statement} In the exact notation: "
           f"{show(term) if term is not None else ALLOCATIONS_SUCCEED}" for row, term in question.preconditions),
     ]

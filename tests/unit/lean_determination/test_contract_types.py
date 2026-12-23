@@ -197,7 +197,8 @@ def test_a_manifest_without_unchecked_limits_differs_from_one_that_found_none() 
 
     def read(found: tuple[UncheckedLimit, ...] | None) -> tuple[UncheckedLimit, ...] | None:
         given = replace(manifest, functions=tuple({**rows, "parse": replace(rows["parse"], unchecked_limits=found)}.values()))
-        assert ("unchecked_limits" in str(given.to_dict())) is (found is not None)
+        (written,) = (row for row in given.to_dict()["functions"] if row["function_id"] == "parse")
+        assert ("unchecked_limits" in written) is (found is not None)
         row = closed(given).function("parse")
         assert row is not None
         return row.unchecked_limits
