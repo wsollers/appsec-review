@@ -157,13 +157,13 @@ class FactProof(Document):
     def ref(self) -> DocumentRef:
         return DocumentRef.of(self.statement.id, self)
 
-    def problem(self, checker: Tool) -> str | None:
-        """Why this does not prove the statement, or None when it does."""
+    def problem(self, checker: Tool, library_sha256: str | None = None) -> str | None:
+        """Why this does not prove the statement, or None when it does. See ``ProofEvidence.problems``."""
         if self.proof is None:
             return f"{'the attempt broke off' if self.unfinished else 'no proof was found'}: {self.detail}"
         if self.satisfiability is None or not self.satisfiability.satisfiable:
             return "it was not shown that any input is allowed, so the proof may say nothing"
-        return "; ".join(self.proof.problems(self.statement.sha256, checker)) or None
+        return "; ".join(self.proof.problems(self.statement.sha256, checker, library_sha256)) or None
 
 
 @dataclass(frozen=True, slots=True)
@@ -370,12 +370,12 @@ def _needs_itself(fact: ExternalAssumption, component: Modeled, components: Mapp
     return False
 
 
-def index_facts(rows: Iterable[FactProof], checker: Tool) -> dict[str, FactProof]:
+def index_facts(rows: Iterable[FactProof], checker: Tool, library_sha256: str | None = None) -> dict[str, FactProof]:
     """The record that stands for each statement. One that proves it wins, because the kernel checked it."""
     standing: dict[str, FactProof] = {}
     for row in rows:
         known = standing.get(row.statement.sha256)
-        if known is None or known.problem(checker) is not None:
+        if known is None or known.problem(checker, library_sha256) is not None:
             standing[row.statement.sha256] = row
     return standing
 

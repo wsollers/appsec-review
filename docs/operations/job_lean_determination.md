@@ -120,7 +120,7 @@ Earlier rounds, the Lean image and its limits come from the settings of
 | --- | --- |
 | `lean_determination_result` | One file for each claim |
 | `lean_fact_statement`, `lean_fact_proof` | Each needed fact about an object, and the record of its proof or of why there is none |
-| `lean_proof_source` | The Lean text of every proof that a result or a fact names |
+| `lean_proof_source` | The Lean text of every proof that a result or a fact names, one file for each module |
 | `lean_determination_round_items` | One file for the run: every claim and fact with its steps, time and model use |
 | `lean_determination_tool_io` | Model requests and answers, refused proofs, checker and native output, container receipts. Protected |
 
@@ -173,8 +173,9 @@ An `undecided` result alone is not a gap. The result names its reasons.
 1. **A. Inputs:** Each result names the claim, statement, model, contract and checker by hash. Compare
    them with the accepted outputs of the five jobs above.
 2. **B. Independent comparison:** Count the claims in the claim set and the results: every claim has
-   exactly one. For each `refuted` result, find its proof in `lean_proof_source` and check it again
-   with the Lean image. For each `confirmed` result, run its input in the native build again.
+   exactly one. For each `refuted` result, find the modules of its proof in `lean_proof_source`
+   and check them again, in the listed order, with the Lean image. For each `confirmed` result, run its
+   input in the native build again.
 3. **C. Gaps:** Compare the gaps with the claims that ended with `tool_failure` or `resource_limit`,
    and with the facts whose record says `unfinished`.
 4. **D. Baseline:** Keep the results and `lean-determination-round-items.json` of the accepted run.
@@ -202,7 +203,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `publish` | `publish.decisions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/job.py#L181) |
+| `publish` | `publish.decisions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/job.py#L180) |
 
 ### Accepted input declarations
 
