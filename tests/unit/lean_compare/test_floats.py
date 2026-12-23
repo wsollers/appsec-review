@@ -163,12 +163,13 @@ def test_only_the_atomic_update_is_unwatched() -> None:
     assert all(why == (ATOMIC if dbg == 9 else "") for dbg, why, _ in spots)
 
 
-def test_a_call_that_prints_is_unwatched() -> None:
+@pytest.mark.parametrize("form", ["@t", "%p"], ids=["constant", "run-time"])
+def test_a_call_that_prints_is_unwatched(form: str) -> None:
     spots = blind_spots(
-        "  %a = call i32 (ptr, i64, ptr, ...) @snprintf(ptr %p, i64 8, ptr @t, ptr %p), !dbg !9\n  ret i32 %a, !dbg !9\n",
+        f"  %a = call i32 (ptr, i64, ptr, ...) @snprintf(ptr %p, i64 8, ptr {form}, ptr %p), !dbg !9\n  ret i32 %a, !dbg !9\n",
         '@t = private constant [3 x i8] c"%s\\00"\ndeclare i32 @snprintf(ptr, i64, ptr, ...)\n',
     )
-    assert (9, PRINTING, True) in spots
+    assert {(why, prints) for dbg, why, prints in spots if dbg == 9} == {(PRINTING, True)}
 
 
 @pytest.mark.parametrize(("why", "result"), [("", "mismatch"), (ATOMIC, "inconclusive")], ids=["watched", "unwatched"])

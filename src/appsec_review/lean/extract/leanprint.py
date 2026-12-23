@@ -325,7 +325,7 @@ class _FunctionPrinter:
             self.sites.append(s.dbg)
             if s.op.startswith("StdString."):
                 self.inside_library.add(k)
-            if s.op in ("Libc.sprintf", "Libc.snprintf"):
+            if s.op in ("Libc.sprintf", "Libc.snprintf", "Libc.formatAt"):
                 self.prints.add(k)
         return f"(site {k})"
 
