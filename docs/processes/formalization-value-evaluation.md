@@ -802,10 +802,10 @@ Yes in the "can confirm" column means under [the standard above](#what-a-confirm
   - image `sha256:1a271c287379e94443679011dd3df15476bc39ec424361c44b2b91830b653c47`
   - header `sha256:9eb069c6c7b2de316c68c9af758538de0a8c358c2d7ec980ec79c9756f937ede`, from commit `09e32352e`
 
-  The image lacks the headers of OpenSSL, SQLite, libpng and OpenGL. If a DDNet file fails because a header is
-  missing, the session tries it once more with the build image's `usr/include/<platform>` and `usr/include`, each
-  given with `--idirafter` after all other include paths. The parallel job does the same since `db189ba01`. With them
-  it reads 113 of the 140 files of DDNet 20.2.1, and 103 without. The code in the table below needs none of them.
+  The image lacks the headers of OpenSSL, SQLite, libpng and OpenGL. For every DDNet file, the session therefore also
+  gives it the build image's `usr/include/<platform>` and `usr/include`, each with `--idirafter` after all other
+  include paths. The parallel job does the same for every file it reads. With them it reads 113 of the 140 files of
+  DDNet 20.2.1, and 103 without. The code in the table below needs none of them.
 - **What the two tools can read.** Before any search, a check that only parsed files was run on Smoke
   C++, the four DDNet snapshots and DDNet 20.2.1. It tested no property and looked at no finding.
 
@@ -1175,19 +1175,22 @@ for each finding.
   | `b263a9e40aa47d0d52bd58a636078ca2c7bb7f4a` | A statement could be fixed for a finding without a usable rule, although nobody had said what kind of failure it reports |
   | `fa792e492555428aa9729f520152a3ed7b1b2b67` | If a model's answer was cut off, only its end could be used |
   | `832f97e927671a0e703b27576f439b24ed819c14`, `f150c89013de944fe64c551aa83af8afb135864a` | No report was written if a run could not save a round. A result kept after a limit had ended the work on it gave the wrong reason |
+  | `e9603a29429d54e7cfabae68ddbdccc86992c0bc`, `ffca3c179d365a30989bcb6977739c20b05b4d61` | A model copied characters of a `std::string` that were never set without reporting it. The second commit contains the first and documents it |
+  | `ac7c25c6cf3db58adaf520598e41d9d9af892f24` | The configured limits on the length of a prompt and of an answer never reached the model, and nothing recorded that |
+  | `fd89b5e7387bb9f1f19a900f71da7ea06f22deb6`, `6b2312ad014a0ab107da12355f0e32572e4797a2`, `d31c2bb7a3e1e4e1d4fae4186377d580d3cf912d`, `4ee1b70cf7fa6146514384fcd56b789f9259dd3b` | Only for DDNet: its C++ build was refused, or most of its files had no syntax tree or no compiler output, so no model could be made |
 
   More fixes are still to come. Their commits are added here before the first run that needs them. Until then the
   script refuses every such run.
-  - **Every run:** the model generator's fix for characters of a `std::string` that were never set, the fix for the
-    limit on the length of an output, the record of the kind of failure given to a finding without a rule, and the
-    fix so that a wrong result confirms only a finding that reports one. Without the last one, a finding that reports
-    only a memory error could be confirmed by a run that returned a wrong result without any memory error. The same
-    check decides whether a broken variant fails as claimed, so refutations depend on it too.
-  - **DDNet:** the job that builds the target can't handle DDNet's build files yet.
+  - **Every run:** the record of the kind of failure given to a finding without a rule, and the fix so that a wrong
+    result confirms only a finding that reports one. Without the second one, a finding that reports only a memory
+    error could be confirmed by a run that returned a wrong result without any memory error. The same check decides
+    whether a broken variant fails as claimed, so refutations depend on it too.
   - **Smoke C++:** the root project compiles the files of `app` and `gameserver` too, so the build plan leaves out
     their own projects. The Dockerfiles build exactly those two, with other macros and headers. With the fix, a
     refutation stays undecided, with a reason of its own, if the function's code differs between the builds or can't
     be compared.
+  - **Smoke C++:** the contract `smoke-udp-program` is refused as a whole, because it needs 1,085 assumptions and the
+    format holds 1,024. The limit is being raised. The contract and its functions stay as registered.
 - **The run must have reviewed the source the list is about.** The scorer refuses a run if none of the list's findings
   belongs to the source it reviewed. Such a run is no result, for the same reason as a run without contracts (below).
   Before a run counts, the evaluator also checks that it linked its source to the commit as `exact`. That covers the
@@ -1416,3 +1419,5 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | The pipeline now tells apart findings that it never tried because a job's time was over, and findings that used up a limit. The first kind is treated like a tool failure: it stays undecided, and counts towards the 10% that allow the failed jobs to run once more. The second kind had its attempt and does not count, as for CBMC and ESBMC. The report gives both numbers. Outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | At the coordinator's request: five more commits are required, and three more fixes that are still to come. Saving a round decides nothing, so it may be repeated if nothing was saved, as long as no job before it runs again. Before, the first attempt that ended counted even if it had saved nothing. Outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | At the coordinator's request: every run needs one more fix that is still to come, so that a wrong result confirms only a finding that reports one. The plan now says the same for the native tests of every baseline. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | At the coordinator's request: the fix for characters of a `std::string` that were never set, and the four that DDNet's build needs, are published and are now required by commit. DDNet's full build with them is still to come and may need another one. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | At the coordinator's request: the fix that makes the limits on prompt and answer length reach the model is published and now required by commit. Every Smoke C++ run needs one more fix that is still to come, a higher limit on the number of assumptions in a contract. For DDNet, ESBMC now gets the build image's headers for every file, not only after a file failed, because the parallel job always did so. No DDNet session has started. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |

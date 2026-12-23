@@ -17,6 +17,7 @@
     "forward": "sock:32 src:Ptr"
   },
   "outside": {
-    "send": "i64 (i32, ptr, i64, i32)"
+    "send": "i64 (i32, ptr, i64, i32)",
+    "getenv": "ptr (ptr)"
   }
 }
