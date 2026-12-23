@@ -25,7 +25,7 @@ from .blind_spots import NAMES_NO_FAILURE, failure_of, hint_of, rule_of, words_o
 from .claims import Claim
 from .expressions import Scope, Sort, Term, alternatives, condition, required, show
 from .model import ModelFunction, UncheckedLimit
-from .stored_ties import harmless_ties, leaves_object, plain
+from .stored_ties import counted, harmless_ties, leaves_object, plain
 from .vocabulary import ModelErrorKind, PropertyTemplate
 
 if TYPE_CHECKING:
@@ -217,6 +217,9 @@ def _said(term: Term, holds: bool = True, without: Term | None = None) -> Iterat
             yield from _said(row, holds, without)
     else:
         yield term, holds
+        for row in counted(term):
+            yield from _said(row, True, without)
+            yield from _said(row, False, without)
 
 
 def _root(term: Term) -> tuple[Term, int | None]:

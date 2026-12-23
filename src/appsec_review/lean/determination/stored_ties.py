@@ -132,6 +132,15 @@ def _rows(term: Term, holds: bool, at: tuple[int, ...], when: Cases, read: Cases
                 yield _Row(item, holds, inside, needed or _ALWAYS)
     else:
         yield _Row(term, holds, when, read or _ALWAYS)
+        for number, item in enumerate(counted(term)):
+            for so in (True, False):
+                place = (*at, number, int(so))
+                yield from _rows(item, so, place, when | {(place, 0)}, None)
+
+
+def counted(term: Term) -> Iterator[Term]:
+    """The conditions in the sums of a comparison. What it says about a sum can need them, or their opposite, for an index."""
+    return (item.args[1] for item in term.walk() if item.op == "total" and len(item.args) > 1)
 
 
 class _Contract:

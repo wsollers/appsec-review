@@ -88,6 +88,13 @@ def test_entries_tie_the_pointers_that_their_condition_and_their_size_compare() 
         assert reasons(need)
 
 
+@pytest.mark.parametrize("count", ["1 if ptr(p + 8 * i) = ptr(out)) = 1", "1 if ptr(p + 8 * i) ≠ ptr(out)) = 0"])
+def test_a_count_of_equal_pointers_ties_them(count: str) -> None:
+    both = "readable(p, 32)", "writable(ptr(out), {})", "every(i, 4, writable(ptr(p + 8 * i), 24))", f"total(i, 4, {count}"
+    assert not reasons(*(row.format(24) for row in both))
+    assert reasons(*(row.format(8) for row in both))
+
+
 @pytest.mark.parametrize(("rule", "statement"), [
     ("CWE-787", "The name is copied."),
     ("CWE-119", "The name is copied."),
