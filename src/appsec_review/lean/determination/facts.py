@@ -40,6 +40,8 @@ from .vocabulary import AssumptionKind, DependencyKind, FactPart, PropertyTempla
 FACT_STATEMENT_SCHEMA = "appsec-review/lean-fact-statement/1"
 FACT_PROOF_SCHEMA = "appsec-review/lean-fact-proof/1"
 
+NOT_ATTEMPTED = "no attempt to prove it is recorded"
+
 # Facts of the expression language that say what memory contains, and not only that it is there.
 _CONTENT = frozenset({"u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "ptr", "initialized", "plain",
                       "terminated", "strlen", "same"})
@@ -98,6 +100,8 @@ class FactProof(Document):
 
     ``satisfiability`` shows that some input is allowed, or the proof would say nothing. A situation
     that has to happen is not asked for, because the statement says the same of every end.
+    ``unfinished`` means that the attempt broke off, so the next round makes it again. Any other
+    failed attempt is repeated only when the statement or the search settings are different.
     """
 
     SCHEMA: ClassVar[str] = FACT_PROOF_SCHEMA
@@ -108,6 +112,8 @@ class FactProof(Document):
     satisfiability: SatisfiabilityCheck | None
     proof: ProofEvidence | None
     detail: str
+    unfinished: bool
+    settings_sha256: str
     cost: Cost
 
     @classmethod
@@ -119,8 +125,10 @@ class FactProof(Document):
             read.optional("satisfiability", lambda name: SatisfiabilityCheck.from_mapping(
                 read.take(name), f"fact_proof.{name}")),
             read.optional("proof", lambda name: ProofEvidence.from_mapping(read.take(name), f"fact_proof.{name}")),
-            read.text("detail", 20_000), read_cost(read))
+            read.text("detail", 20_000), read.boolean("unfinished"), read.sha256("settings_sha256"), read_cost(read))
         read.done()
+        if result.unfinished and result.proof is not None:
+            raise ValueError("fact_proof has a proof, so its attempt was finished")
         for row in (result.satisfiability, result.proof):
             if row is not None and row.proposition_sha256 != result.statement.sha256:
                 raise ValueError("fact_proof holds evidence about another statement")
@@ -133,7 +141,7 @@ class FactProof(Document):
     def problem(self, checker: Tool) -> str | None:
         """Why this does not prove the statement, or None when it does."""
         if self.proof is None:
-            return f"no proof was found: {self.detail}"
+            return f"{'the attempt broke off' if self.unfinished else 'no proof was found'}: {self.detail}"
         if self.satisfiability is None or not self.satisfiability.satisfiable:
             return "it was not shown that any input is allowed, so the proof may say nothing"
         return "; ".join(self.proof.problems(self.statement.sha256, checker)) or None

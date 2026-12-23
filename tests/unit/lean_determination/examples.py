@@ -44,7 +44,7 @@ from appsec_review.lean.determination.dependencies import (
     model_dependencies,
     proposition_dependencies,
 )
-from appsec_review.lean.determination.facts import FactProof, fact_needs, index_facts
+from appsec_review.lean.determination.facts import FactProof, FactStatement, fact_needs, index_facts
 from appsec_review.lean.determination.identity import (
     Agent,
     Cost,
@@ -93,6 +93,7 @@ from appsec_review.lean.determination.result import (
 from appsec_review.lean.determination.reuse import follow_on
 from appsec_review.lean.determination.rounds import (
     MaintenanceRound,
+    RefutationCount,
     RoundItem,
     count_items,
     total_cost,
@@ -267,15 +268,18 @@ class Target:
         return replace(bare, correspondences=records, facts=index_facts(self.fact_proofs, self.checker))
 
     @property
+    def fact_statements(self) -> tuple[FactStatement, ...]:
+        return tuple(closed(row.statement) for row in fact_needs(
+            (row.assumption_id for row in self.facts), self.contract, self.manifest, self.graph) if row.statement)
+
+    @property
     def fact_proofs(self) -> tuple[FactProof, ...]:
         """A proof of everything the contract's facts need, unless the target is not ``proved``."""
-        stated = [row.statement for row in fact_needs(
-            (row.assumption_id for row in self.facts), self.contract, self.manifest, self.graph) if row.statement]
         return tuple(closed(FactProof(
             row.ref, row.fact, row.function_id,
             SatisfiabilityCheck(row.ref.sha256, True, False, (NamedValue("n", "4"),), sha("satisfiable")),
             ProofEvidence(row.ref.sha256, "Proof.fact", sha("fact source"), True, True, (), self.checker, sha("fact log")),
-            "Proved.", Cost(wall_ms=30))) for row in stated) if self.proved else ()
+            "Proved.", False, sha("settings"), Cost(wall_ms=30))) for row in self.fact_statements) if self.proved else ()
 
     def checks(self, row: Claim, proposition: FrozenProposition, statement: V.CheckAnswer = YES,
                assumption: V.CheckAnswer = YES, limits: V.CheckAnswer = YES, *,
@@ -425,13 +429,16 @@ def finished(target: Target, claims: tuple[Claim, ...], propositions: tuple[Froz
         f"round-{target.name}", "demo", before.snapshot if before else None, target.snapshot,
         state.contract.ref,
         before.ref if before else None, target.graph.inventory.ref, previous.claims.ref if previous else None,
-        listed.ref, 0, (), items, count_items(items), total_cost(items)))
+        listed.ref, 0, (), items, count_items(items), total_cost(items), RefutationCount.of(results)))
     checks = {item.check_id: item for row in propositions if row.claim.id in known
               for item in target.checks(known[row.claim.id], row)}
-    sources = {sha("proof source"): b"proof source"} if any(row.proof for row in results) else {}
+    proofs = target.fact_proofs
+    sources = {sha(name): name.encode() for name, used in (
+        ("proof source", any(row.proof for row in results)), ("fact source", proofs)) if used}
     return complete_bundle(RoundBundle(
         record, state.contract, target.graph.inventory, state.manifest, listed, tuple(state.correspondences.values()),
-        propositions, results, statement_checks=tuple(checks.values()), sources=sources), previous)
+        propositions, results, statement_checks=tuple(checks.values()),
+        fact_statements=target.fact_statements if proofs else (), fact_proofs=proofs, sources=sources), previous)
 
 
 def dependency(rows: tuple[Dependency, ...], kind: V.DependencyKind) -> Dependency:

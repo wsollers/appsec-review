@@ -16,6 +16,7 @@ from .dependencies import (
     compare_dependencies,
     decision_dependencies,
 )
+from .facts import NOT_ATTEMPTED
 from .identity import Cost
 from .inventory import CallGraph
 from .proposition import FrozenProposition
@@ -131,6 +132,9 @@ def carry_forward(previous: DeterminationResult, claim: Claim, proposition: Froz
         return CarryDecision(None, "the earlier attempt failed")
     if previous.undecided_reason is UndecidedReason.WAITING_FOR_RECHECK:
         return CarryDecision(None, "the claim is still waiting to be checked again")
+    if previous.undecided_reason is UndecidedReason.INTERNAL_FACT_NOT_PROVED and any(
+            row.problem == NOT_ATTEMPTED for row in previous.facts):
+        return CarryDecision(None, "nobody tried to prove a fact that it needs")
     if claim.content_sha256 in repeated:
         return CarryDecision(None, "several claims are identical, so the earlier one cannot be identified")
     current = decision_dependencies(claim, proposition, state, previous.run_use)

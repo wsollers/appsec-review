@@ -11,6 +11,8 @@
     "fact",
     "function_id",
     "detail",
+    "unfinished",
+    "settings_sha256",
     "cost"
   ],
   "properties": {
@@ -53,6 +55,13 @@
       "minLength": 1,
       "maxLength": 20000,
       "pattern": "\\S"
+    },
+    "unfinished": {
+      "type": "boolean"
+    },
+    "settings_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
     },
     "cost": {
       "$ref": "#/$defs/cost"

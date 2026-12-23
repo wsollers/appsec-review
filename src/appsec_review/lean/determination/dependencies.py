@@ -9,7 +9,7 @@ from appsec_review.storage.atomic import canonical_json_sha256
 from ._fields import Fields
 from .claims import Claim
 from .component import ComponentContract
-from .facts import FactNeed, FactProof, fact_needs, relied_assumptions, relied_functions
+from .facts import NOT_ATTEMPTED, FactNeed, FactProof, fact_needs, relied_assumptions, relied_functions
 from .identity import Dependency, Tool
 from .inventory import CallGraph
 from .model import FunctionCorrespondence, ModelManifest, assumption_index
@@ -96,12 +96,13 @@ class DecisionState:
         found = self.checks.get(sha256) if sha256 is not None else None
         return found if found and (found.subject, found.subject_sha256) == (subject, sha256) else None
 
-
     def fact_needs(self, assumption_ids: tuple[str, ...]) -> tuple[FactNeed, ...]:
         """What has to be proved for these assumptions. Kept, because it renders every statement."""
-        if assumption_ids not in self._needs:
-            self._needs[assumption_ids] = fact_needs(assumption_ids, self.contract, self.manifest, self.graph)
-        return self._needs[assumption_ids]
+        facts = tuple(sorted({item for item in assumption_ids
+                              if (row := self.contract.assumption(item)) is not None and row.internal}))
+        if facts not in self._needs:
+            self._needs[facts] = fact_needs(facts, self.contract, self.manifest, self.graph)
+        return self._needs[facts]
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,7 +141,7 @@ def _fact_use(need: FactNeed, state: DecisionState) -> FactUse:
         return FactUse(need.fact, need.function_id, None, need.problem)
     found = state.facts.get(need.statement.ref.sha256)
     if found is None or found.statement != need.statement.ref:
-        return FactUse(need.fact, need.function_id, None, "no attempt to prove it is recorded")
+        return FactUse(need.fact, need.function_id, None, NOT_ATTEMPTED)
     return FactUse(need.fact, need.function_id, found.ref, found.problem(state.checker))
 
 
