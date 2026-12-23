@@ -226,6 +226,15 @@ def constructFill (t : Ptr) (n : BitVec 64) (c : BitVec 8) (s : Site) : M Unit :
 
 def construct (t : Ptr) (bs : List Byte) (s : Site) : M Unit := constructWith t bs.length (pure bs) s
 
+/-- `__gnu_cxx::__to_xstring`, behind `std::to_string` of a number with a fraction: the text goes
+through a buffer of `n` bytes on the stack. The library passes a size that is always enough. -/
+def toText (t : Ptr) (n : BitVec 64) (fs : List Fmt) (s : Site) : M Unit := do
+  let (out, _) ← renderAll s fs
+  if n.toNat ≤ out.length then M.stuck "text longer than the buffer of __to_xstring" s
+  else
+    bindInline t s
+    construct t (out.map .val) s
+
 def ctorCopy (t o : Ptr) (s : Site) : M Unit := do
   bindInline t s
   construct t (← contents o s) s
@@ -276,30 +285,29 @@ def assign (t o : Ptr) (s : Site) : M Ptr := do
 def assignCstr (t src : Ptr) (lim : Option Nat) (s : Site) : M Ptr := do
   assignBytes t ((← cstring src lim s).map .val) s; pure t
 
-/-- Move assignment. The source is assumed to be left empty. -/
+/-- Move assignment, step by step as in the library. A short text always fits, so it is copied without
+a look at the capacity of `t`. Otherwise the two objects exchange their storage. Either way the source
+ends up empty, also when it is `t` itself. -/
 def assignMove (t o : Ptr) (s : Site) : M Ptr := do
-  if t == o then pure t
+  let p ← data t s
+  let wasLocal ← isLocal t p s
+  let q ← data o s
+  if ← isLocal o q s then
+    if t != o then
+      let bs ← contents o s
+      if !bs.isEmpty then writeBytes p 1 bs s
+      setSize t bs.length s
   else
-    let q ← data o s
-    if ← isLocal o q s then
-      assignBytes t (← contents o s) s
-      setSize o 0 s
-      pure t
+    let cap ← if wasLocal then pure 0#64 else loadInt 8 (← ptrAdd t 16 s) 8 s
+    storePtr t q 8 s
+    storeInt 8 (← ptrAdd t 8 s) (← size o s) 8 s
+    storeInt 8 (← ptrAdd t 16 s) (← loadInt 8 (← ptrAdd o 16 s) 8 s) 8 s
+    if wasLocal || p.isNull then storePtr o (← ptrAdd o 16 s) 8 s
     else
-      let n ← size o s
-      let oc ← loadInt 8 (← ptrAdd o 16 s) 8 s
-      let p ← data t s
-      let tc ← capacity t s
-      let wasLocal ← isLocal t p s
-      storePtr t q 8 s
-      storeInt 8 (← ptrAdd t 8 s) n 8 s
-      storeInt 8 (← ptrAdd t 16 s) oc 8 s
-      if wasLocal then init o s
-      else
-        storePtr o p 8 s
-        storeInt 8 (← ptrAdd o 16 s) (BitVec.ofNat 64 tc) 8 s
-        setSize o 0 s
-      pure t
+      storePtr o p 8 s
+      storeInt 8 (← ptrAdd o 16 s) cap 8 s
+  setSize o 0 s
+  pure t
 
 /-- `substr(pos, n)` into the return slot `r`, which a wrong position leaves alone. -/
 def substr (r t : Ptr) (pos n : BitVec 64) (s : Site) : M Unit := do
@@ -318,6 +326,7 @@ def searched : List Byte → Except Mem.Fault (List (BitVec 8))
     | .error e => .error e
   | .undef :: _ => .error (.ub .uninitRead)
   | .frag _ _ :: _ => .error (.stuck "pointer representation read as text")
+  | .nan _ _ :: _ => .error (.stuck "bits of a NaN read as text")
 
 /-- The first and the last of the positions 0 to `k` at which `x` continues with `y`. -/
 def firstAt (x y : List (BitVec 8)) (k : Nat) : Option Nat :=

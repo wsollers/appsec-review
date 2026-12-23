@@ -56,6 +56,7 @@ def buffer : P Block := do
 def argument : P Val := do
   match ← tok with
   | "i" => pure (.int 64 (BitVec.ofNat 64 (hexNat (← tok))))
+  | "f" => let w ← nat; pure (.fp w (.bits (BitVec.ofNat w (hexNat (← tok)))))
   | "p" => let b ← nat; pure (.ptr (.loc (.dyn b) (← int)))
   | "n" => pure (.ptr .null)
   | t => throw s!"unknown argument kind {t}"
@@ -116,7 +117,10 @@ def showPtr : Ptr → String
 def showVal : Val → String
   | .unit => "u"
   | .int _ v => "i " ++ String.ofList (Nat.toDigits 16 v.toNat)
+  | .fp w (.bits b) => s!"f {w} " ++ String.ofList (Nat.toDigits 16 b.toNat)
+  | .fp w .nan => s!"f {w} nan"
   | .ptr p => showPtr p
+  | .pair a b => showVal a ++ " " ++ showVal b
 
 def showBlock (name kind : String) (b : Block) : String := Id.run do
   let mut out := s!" R {name} {kind} {b.data.size} {if b.live then 1 else 0} "
@@ -126,6 +130,7 @@ def showBlock (name kind : String) (b : Block) : String := Id.run do
       | .undef => out ++ "??"
       | .val v => hex2 v.toNat out
       | .frag _ _ => out ++ "pp"
+      | .nan n i => out ++ (if i == 0 then s!"n{n}" else "nn")
   for k in [0:b.data.size] do
     if let .frag p 0 := b.data[k]! then
       out := out ++ s!" {k} {(showPtr p).drop 2}"
