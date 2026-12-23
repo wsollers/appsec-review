@@ -340,8 +340,8 @@ system = ["socket", "bind"]
 guarantor = "operating_system"
 repeated = "differs"
 statement = "`net_tcp_create` returns a new socket object, or null if the operating system refuses. It may log an error."
-why = "src/base/net.cpp:1284-1322 allocates the object with malloc. If it cannot open a socket, it frees the object again."
-refs = ["src/base/net.cpp:1284-1322"]
+why = "src/base/net.cpp:1284-1321 allocates the object with malloc. If it cannot open a socket, it frees the object again."
+refs = ["src/base/net.cpp:1284-1321"]
 
 [[outside]]
 symbol = "_Z14net_tcp_listenP18NETSOCKET_INTERNALi"
@@ -349,8 +349,8 @@ system = ["listen"]
 guarantor = "operating_system"
 repeated = "differs"
 statement = "`net_tcp_listen` changes only the operating system's socket and returns 0 or -1. The socket has to be a live object."
-why = "src/base/net.cpp:1324-1336."
-refs = ["src/base/net.cpp:1324-1336"]
+why = "src/base/net.cpp:1323-1335."
+refs = ["src/base/net.cpp:1323-1335"]
 lean = "returns; requires readable(arg1, {NETSOCKET_INTERNAL}); ensures -1 ≤ result.toInt ∧ result.toInt ≤ 0"
 
 [[outside]]
@@ -361,8 +361,8 @@ repeated = "differs"
 statement = """`net_tcp_accept` returns -1 and stores null in `*new_sock` if no connection is waiting. Otherwise it returns a number that
 is not negative and stores a new socket object in `*new_sock` and the peer's IPv4 or IPv6 address in `*a`. The socket has to
 be a live object."""
-why = "src/base/net.cpp:1338-1382. It allocates the new object with malloc."
-refs = ["src/base/net.cpp:1338-1382"]
+why = "src/base/net.cpp:1337-1377. It allocates the new object with malloc."
+refs = ["src/base/net.cpp:1337-1377"]
 lean = """returns; requires readable(arg1, {NETSOCKET_INTERNAL}); changes arg2, 8; changes arg3, {NETADDR}; creates;
 ensures -1 ≤ result.toInt ∧ (result.toInt = -1 → ptr(arg2) = null)
 ∧ (0 ≤ result.toInt → created(ptr(arg2)) ∧ from_heap(ptr(arg2)) ∧ writable(ptr(arg2), {NETSOCKET_INTERNAL})
@@ -376,8 +376,8 @@ repeated = "differs"
 statement = """`net_tcp_recv` returns -1 on an error, 0 when the peer closed the connection, and otherwise the number of bytes, at most
 `maxsize`, that it stored at `data`. The bytes are whatever the peer chose. It changes nothing but the first `maxsize` bytes
 there. The socket has to be a live object."""
-why = "src/base/net.cpp:1427-1441 passes everything to recv."
-refs = ["src/base/net.cpp:1427-1441"]
+why = "src/base/net.cpp:1426-1440 passes everything to recv."
+refs = ["src/base/net.cpp:1426-1440"]
 lean = """returns; requires readable(arg1, {NETSOCKET_INTERNAL}); changes arg2, arg3.toInt;
 ensures -1 ≤ result.toInt ∧ result.toInt ≤ arg3.toInt ∧ (0 < result.toInt → plain(arg2, result.toInt))"""
 
@@ -388,10 +388,10 @@ guarantor = "operating_system"
 repeated = "differs"
 statement = """`net_tcp_send` reads `size` bytes from `data`, changes no memory, and returns -1 or the number of bytes that the operating
 system took, at most `size`. The socket has to be a live object."""
-why = """src/base/net.cpp:1411-1425 passes everything to send. A connection that the peer has closed gives -1 and no signal,
+why = """src/base/net.cpp:1410-1424 passes everything to send. A connection that the peer has closed gives -1 and no signal,
 because CHttpCurl::Init ignores SIGPIPE (http_curl.cpp:293-300). The server calls it before it opens the remote console
 (server.cpp:3435, 3448)."""
-refs = ["src/base/net.cpp:1411-1425", "src/engine/shared/http_curl.cpp:293-300", "src/engine/server/server.cpp:3430-3450"]
+refs = ["src/base/net.cpp:1410-1424", "src/engine/shared/http_curl.cpp:293-300", "src/engine/server/server.cpp:3430-3450"]
 lean = """returns; requires readable(arg1, {NETSOCKET_INTERNAL}) ∧ plain(arg2, arg3.toInt);
 ensures -1 ≤ result.toInt ∧ result.toInt ≤ arg3.toInt"""
 
@@ -402,9 +402,9 @@ guarantor = "operating_system"
 statement = """`net_tcp_close` closes the socket, releases its object and changes nothing else. It has to get the start of a live object
 that `net_tcp_create` or `net_tcp_accept` allocated. This covers calls for which the operating system closes the socket. If
 it reports an error, DDNet stops the process."""
-why = """src/base/net.cpp:1443-1446 calls priv_net_close_all_sockets (814-849), which closes each open socket, marks it closed in
+why = """src/base/net.cpp:1442-1445 calls priv_net_close_all_sockets (814-849), which closes each open socket, marks it closed in
 the object and then frees the object. Both functions that make one allocate it with malloc (1286, 1351, 1367)."""
-refs = ["src/base/net.cpp:805-849", "src/base/net.cpp:1284-1288", "src/base/net.cpp:1338-1382", "src/base/net.cpp:1443-1446"]
+refs = ["src/base/net.cpp:805-849", "src/base/net.cpp:1284-1288", "src/base/net.cpp:1337-1377", "src/base/net.cpp:1442-1445"]
 lean = """returns; requires writable(arg1, {NETSOCKET_INTERNAL}); changes arg1, {NETSOCKET_INTERNAL};
 releases arg1"""
 

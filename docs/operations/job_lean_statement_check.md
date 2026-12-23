@@ -44,7 +44,46 @@ When a needed answer is missing or is not `yes`, the finding stays undecided.
 The job is off by default. It publishes `NOT_APPLICABLE` when `job_lean_model_generation` published no
 component contract.
 
-## What the model sees
+## Process
+
+### `check`
+
+One unit, `check.statements`, does all of the work:
+
+1. Read the contracts, inventories, model manifests, statements and claims of this run, and the saved rounds
+   that the settings of [`job_lean_model_generation`](job_lean_model_generation.md#settings) name. Without a
+   claim set nothing can be asked, and one gap says so.
+2. Make the questions of each component and collect the source that each one needs. A question that can't be
+   asked is listed with the reason.
+3. Keep every earlier answer whose content and checker are unchanged.
+4. Ask the other questions in random order, `parallel_questions` at a time, each in its own model session.
+   The request is written before the call, and the response and the answer as soon as they arrive.
+5. Write the round items of each component. A question that several components need is asked once, and its
+   cost counts once.
+6. The output check refuses a question without its answer, request or response, and an answer from any other
+   checker than the configured one.
+
+## Dataflow
+
+```mermaid
+flowchart LR
+  freeze["job_lean_proposition_freeze: statements"] --> job["job_lean_statement_check"]
+  models["job_lean_model_generation: contracts, inventories, manifests"] --> job
+  claims["job_lean_claim_intake: claims"] --> job
+  source["Target source"] --> job
+  saved["Saved earlier rounds: answers"] --> job
+  job <--> model["One model session per question"]
+  job --> answers["Answers, requests and responses"]
+  job --> items["Round items"]
+  answers --> decide["job_lean_determination"]
+```
+
+## Model usage
+
+The model is `models.default`. Each question is one call with a fresh session, and `retry` sets how often a
+failed call is repeated. A call sees its instructions and its own request, and nothing else.
+
+### What the model sees
 
 - the finding's own text and location;
 - the statement in Lean, and a plain-language reading that code generates from its fields;
@@ -63,6 +102,11 @@ The request never contains the finding's ID or where it came from, an earlier de
 output, or the reasoning of the model that wrote the statement. The job does not read
 `lean_freeze_round_items` or `lean_proposition_freeze_tool_io`, which hold that reasoning.
 
+### Which model to choose
+
+Choose a different model from the one in `job_lean_proposition_freeze`. The same model is allowed, and
+each record names both.
+
 ## Settings
 
 | Setting | Meaning |
@@ -73,14 +117,6 @@ output, or the reasoning of the model that wrote the statement. The job does not
 | `models.default` | The checker's model, with its limits. |
 | `retry` | Attempts when a model call fails or its answer cannot be read. |
 
-Choose a different model from the one in `job_lean_proposition_freeze`. The same model is allowed, and
-each record names both.
-
-Earlier rounds come from `previous_rounds` and `previous_run` of
-[`job_lean_model_generation`](job_lean_model_generation.md). An earlier answer is kept while the
-checked content and the checker are both unchanged. The checker changes when its model, reasoning
-setting, role, skill or answer format changes. If one checker answered twice, the worse answer counts.
-
 ## Published files
 
 | Artifact | Files |
@@ -90,15 +126,43 @@ setting, role, skill or answer format changes. If one checker answered twice, th
 | `lean_statement_check_response` | The model's reply to each question, with its cost |
 | `lean_statement_check_round_items` | One file for each component: every question, how it ended, and whether its answer was kept |
 
-## When a question has no answer
+## Gaps
 
-The job finishes with gaps. Each gap names the statement, assumption or entry function, and only the
-findings that need that answer stay undecided. `assumption_kind:<name>` is the question about the kind
-of that assumption.
+A question without an answer is a gap. An answer is never one, whatever it says. Each gap names the
+statement, assumption or entry function, and only the findings that need that answer stay undecided.
+`assumption_kind:<name>` is the question about the kind of that assumption.
+
+| Gap code | Cause | What to do |
+| --- | --- | --- |
+| `producer_reported_gap` with `no answer about` | The call failed, timed out or gave a reply that can't be read, on every attempt. | Read the response file of the question. |
+| `producer_reported_gap` with `could not ask about` | The question can't be put, for example because its finding is not in the claim set. | Read the reason in the round items. |
+| `input_unavailable` | The run has no claim set. | Turn on `job_lean_claim_intake`. |
+
+## Acceptance
+
+Apply the [four walk checks](../processes/walk-charter.md#5-accepting-a-job-the-four-checks):
+
+- **A. Inputs:** the round items name the claim set, contracts and manifests they are about. They have to be those of
+  this run.
+- **B. Independent comparison:** answer some of the questions yourself from the request alone, before you open the
+  model's answers. Include some that it answered with `yes`, because only those can let a wrong decision
+  through.
+- **C. Gaps:** each gap has to match a question that ended as `failed` or `not_asked` in the round items, and each
+  such question a gap.
+- **D. Baseline:** compare the shares of `yes`, `no` and `cannot_tell`, the number of kept answers and the cost with the
+  previous round. A kept answer must have the same hash as before.
+
+## Resume and invalidation
 
 Resuming the run reuses the finished job and doesn't ask failed questions again. The exception is a job
 that got no answer at all because every call failed or timed out, for example without access to the
 model. Its gaps are retryable, so a resume runs it again once the model can be reached.
+
+An interrupted job starts over and asks its questions again.
+
+From one run to the next, answers are kept through the saved rounds. An earlier answer is kept while the
+checked content and the checker are both unchanged. The checker changes when its model, reasoning
+setting, role, skill or answer format changes. If one checker answered twice, the worse answer counts.
 
 ## Checking outside a run
 
@@ -154,7 +218,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `check` | `check.statement_questions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_statement_check/job.py#L245) |
+| `check` | `check.statement_questions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_statement_check/job.py#L235) |
 
 ### Accepted input declarations
 

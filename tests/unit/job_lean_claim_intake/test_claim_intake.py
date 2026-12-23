@@ -206,6 +206,15 @@ def test_claims_without_a_contract_reach_the_next_run(review: Review, covered: t
     assert found.claim("V-3").locations == before.saved.claims.claims[2].locations
 
 
+def test_a_setting_may_name_the_saved_file_instead_of_its_folder(review: Review) -> None:
+    before, settings = first_run(review, "V-1")
+    found = review.run(
+        review.checkout(), rounds=[{**row, "path": f"{row['path']}/bundle.json"} for row in settings["rounds"]],
+        previous_run={**settings["previous_run"], "path": f"{settings['previous_run']['path']}/run.json"})
+    assert found.origins == dict.fromkeys(("V-1", "V-2", "V-3"), "carried")
+    assert found.document["previous_run"]["sha256"] == before.saved.ref.sha256
+
+
 def test_a_round_without_the_rest_of_its_run_is_refused(review: Review) -> None:
     _, settings = first_run(review, "V-1")
     target = review.checkout()
