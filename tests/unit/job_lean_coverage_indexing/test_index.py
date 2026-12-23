@@ -14,7 +14,7 @@ from appsec_review.jobs import artifacts as A
 from appsec_review.jobs.job_lean_coverage_indexing import JOB_ID, job as job_module
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.acceptance import undecided
-from appsec_review.lean.determination.model import BoundaryFunction, CompiledBody
+from appsec_review.lean.determination.model import BoundaryBody, BoundaryFunction, ReturnReason
 from appsec_review.runtime.artifacts import current_link_path
 from tests.unit.lean_determination.examples import FUNCTIONS, PATH, Target, claim, freeze, function
 
@@ -32,8 +32,10 @@ def shipped_lean(start: int, end: int) -> list[File]:
 
 
 def left_to_an_assumption(target: Target, name: str) -> list[File]:
-    manifest = replace(target.manifest, boundary_functions=(BoundaryFunction(
-        name, V.BoundarySource.CONTRACT, ("caller-length",), (CompiledBody(name, PATH, None),)),))
+    returns = ReturnReason(V.ReturnKind.RETURNS, "the last block returns", PATH, 30)
+    manifest = replace(target.manifest, boundary_functions=(BoundaryFunction.of(
+        name, V.BoundarySource.CONTRACT, ("caller-length",), (BoundaryBody(name, PATH, None, False, (returns,), ()),),
+        ("caller-length",)),))
     rows = lean(target, compared=False)
     return [document(row[0], row[1], manifest) if row[0] is A.LEAN_MODEL_MANIFEST else row for row in rows]
 
@@ -50,7 +52,8 @@ def test_every_function_has_a_kind_and_a_reason(tmp_path: Path) -> None:
         "release|read_u16": [], "release|parse": ["inline_assembly"], "release|serve": ["left_to_an_assumption", "no_contract"],
         "release|check": ["no_contract"], "release|main": ["no_contract"],
         "(build)|extra@src/packet.cpp": ["no_contract"]}
-    assert "caller-length" in rows["release|serve"]["why_no_model"][0]["detail"]
+    assert "can return, which contradicts caller-length" in rows["release|serve"]["why_no_model"][0]["detail"]
+    assert "assumption_contradicted_by_compiled_code" in outcome.codes
     assert {row["function_key"] for row in outcome.rows("functions", path=PATH, start_line=20, end_line=32)} == {
         "release|parse", "release|serve", "release|check"}
     [checked] = outcome.one("function", function="check")["target_lean_records"]

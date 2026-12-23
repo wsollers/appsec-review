@@ -10,7 +10,7 @@ from appsec_review.jobs.artifacts import LEAN_COMPONENT_CONTRACT, LEAN_MODEL_GEN
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.component import ContractFunction, FormalRole
 from appsec_review.lean.determination.inventory import FunctionFingerprint
-from appsec_review.lean.determination.model import ModelFunction, assumption_index
+from appsec_review.lean.determination.model import BoundaryFunction, ModelFunction, assumption_index
 from appsec_review.lean.determination.proposition import used_assumptions
 
 from . import builder
@@ -195,6 +195,10 @@ def _component_rows(components: Iterable[Component], models: Sequence[Row], subj
             "left_to_an_assumption": plain(manifest.boundary_functions) if manifest else [],
             "sources": component.sources,
         })
+        for row in manifest.boundary_functions if manifest else ():
+            if row.contradicted:
+                inputs.gap("assumption_contradicted_by_compiled_code", f"{component.key}/{row.symbol}",
+                           f"{', '.join(row.said_to_end)} says that the function never returns, but its compiled code can")
     return rows
 
 
@@ -291,11 +295,11 @@ class _Reasons:
     def __init__(self, records: LeanRecords, unread: bool) -> None:
         self.unread = unread
         self.failed = [row.key for row in records.components if row.contract is None]
-        self.replaced: dict[str, list[tuple[str, tuple[str, ...]]]] = defaultdict(list)
+        self.replaced: dict[str, list[tuple[str, BoundaryFunction]]] = defaultdict(list)
         for component in records.components:
             for row in (component.manifest.value.boundary_functions if component.manifest else ()):
                 for body in row.bodies:
-                    self.replaced[_body(component.profile, body.key)].append((component.key, row.assumption_ids))
+                    self.replaced[_body(component.profile, body.key)].append((component.key, row))
         self.excluded: dict[str, list[tuple[str, str]]] = defaultdict(list)
         for component in records.components:
             for row in (component.contract.value.exclusions if component.contract else ()):
@@ -306,9 +310,12 @@ class _Reasons:
                 for row in subject.models if row["status"] != "modeled"]
         wanted = subject.wanted
         rows += [{"code": "left_to_an_assumption", "component": key,
-                  "detail": "the models of this component replace this function's code with: " + ", ".join(names)
-                  if names else "a setting names this function, and no model of this component calls it"}
-                 for key, names in self.replaced.get(subject.key, ())]
+                  "detail": ("the models of this component replace this function's code with: " + ", ".join(row.assumption_ids)
+                             if row.assumption_ids else
+                             "a setting names this function, and no model of this component calls it")
+                  + (". The compiled code can return, which contradicts " + ", ".join(row.said_to_end)
+                     if row.contradicted else "")}
+                 for key, row in self.replaced.get(subject.key, ())]
         for name in dict.fromkeys((wanted.name, wanted.qualified_name, wanted.path or "")):
             rows += [{"code": "excluded_by_contract", "component": key, "detail": reason}
                      for key, reason in self.excluded.get(name, ())]
