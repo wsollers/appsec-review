@@ -225,6 +225,7 @@ class IndexScope:
     compile_commands: tuple[Mapping[str, Any], ...]
     compile_database: Mapping[str, Any]
     _by_relative: Mapping[str, Mapping[str, Any]] = field(default_factory=dict, repr=False, compare=False)
+    build_receipt: Mapping[str, Any] | None = field(default=None, repr=False, compare=False)
 
     def container_compile_database(self) -> list[dict[str, Any]]:
         """Container compile database of the Clang-supported compile units only."""
@@ -284,7 +285,8 @@ def _scope(run_root: Path, case_id: str, catalog: Mapping[str, Any]) -> IndexSco
         "compile_database": compile_database["sha256"]})).hexdigest()[:24]
     return IndexScope(scope_id, case_id, str(mapping["project_id"]), str(mapping["root"]),
                       str(mapping["case_snapshot"]), case_root, tuple(mapping["files"]),
-                      tuple(catalog["compile_commands"]), dict(compile_database), by_relative)
+                      tuple(catalog["compile_commands"]), dict(compile_database), by_relative,
+                      catalog.get("build_receipt"))
 
 
 def accepted_cpp_scopes(run_root: Path) -> tuple[Mapping[str, Any], list[IndexScope], dict[str, str]]:
