@@ -18,6 +18,7 @@ from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.result import DeterminationResult
 from appsec_review.lean.determination.statement_check import StatementCheck
 from appsec_review.lean.determination.tracing import functions_at
+from appsec_review.lean.determination.vocabulary import ClaimGap
 from appsec_review.retrieval.model import sanitize_producer_data
 
 from . import builder
@@ -46,7 +47,12 @@ class _Functions:
         return self._keys.get((str(component), function_id))
 
     def at(self, claim: Claim) -> tuple[list[str], bool]:
-        """Functions at the places of the claim, and whether the claim is about the inventory's source."""
+        """Functions at the places of the claim, and whether the claim is about the inventory's source.
+
+        A claim whose code is not in that source has none, whatever is at its line numbers now.
+        """
+        if ClaimGap.LOCATION_NOT_IN_SNAPSHOT in claim.gaps:
+            return [], False
         found, same = set(), True
         for graph in self._graphs:
             inventory = graph.inventory
@@ -217,7 +223,7 @@ def build_findings(inputs: Inputs, part: FunctionPart | None, *, required: bool 
     if other:
         inputs.gap("findings_of_other_source", "job_lean_claim_intake",
                    f"{other} findings are about another source state than the inventory, or name none, so the "
-                   "functions at their places may be wrong")
+                   "functions at their places may be missing or wrong")
     shared = [_check(item, ()) for item in checks if item.value.claim is None]
     facts = this_round.facts(functions.component, functions.key)
     return {

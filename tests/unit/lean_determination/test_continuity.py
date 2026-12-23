@@ -66,6 +66,20 @@ def test_a_finding_reported_again_continues_its_claim() -> None:
     assert row.claim.snapshot is not None and row.claim.snapshot.same_source(two.snapshot)
 
 
+@pytest.mark.parametrize(("same_file", "expected"), [
+    (True, [("V-1", CONTINUED)]), (False, [("V-1.again-2", NEW), ("V-1", CARRIED)])], ids=["same-scan", "other-scan"])
+def test_a_scan_of_other_text_continues_only_the_claim_made_from_it(
+        same_file: bool, expected: list[tuple[str, ClaimOrigin]]) -> None:
+    """The code moved since the scan. Its line number has other code now, and the claim has the new one."""
+    first = claim(ONE)
+    two = ONE.changed("two", function("parse", 111, "parse", ("read_u16",)))
+    again = claim(two, locations=(replace(at(14), line_sha256=None),)).with_gaps(V.ClaimGap.LOCATION_NOT_IN_SNAPSHOT)
+    rows = join(two, [reported(again, digest=first.source_id if same_file else "other")], decided(ONE, first))
+    assert [(row.claim.claim_id, row.origin) for row in rows] == expected
+    kept = rows[-1].claim
+    assert [row.start_line for row in kept.locations] == [114] and kept.gaps == first.gaps
+
+
 def test_a_claim_keeps_its_id_when_its_source_names_it_differently() -> None:
     row, = join(ONE, [reported(claim(ONE, claim_id="renamed", source_finding_id="renamed"))], decided(ONE, claim(ONE)))
     assert row.origin is CONTINUED and row.claim.claim_id == claim(ONE).claim_id

@@ -37,6 +37,7 @@ from appsec_review.lean.determination.inventory import CallGraph, SnapshotInvent
 from appsec_review.lean.determination.model import DescriptionTests, FunctionCorrespondence, ModelManifest
 from appsec_review.lean.determination.vocabulary import CorrespondenceLevel
 from appsec_review.lean.extract.inventory import printable
+from appsec_review.lean.images import LeanVersions
 from appsec_review.runtime import Job, JobContext, TargetAccess, Unit, UnitContext, UnitExecutor
 from appsec_review.storage.atomic import canonical_json_sha256
 
@@ -100,6 +101,7 @@ class _Round:
             {row.relative_path: row.path for row in context.inputs(LEAN_MODEL_GENERATION_TOOL_IO)},
             Path(context.run_root))
         self.comparisons = SharedComparisons()
+        self.versions = LeanVersions()
         self.receipts = 0
 
     def component(self, folder: str, contract: ComponentContract) -> Component:
@@ -157,7 +159,7 @@ def _open(work: _Round, folder: str, contract: ComponentContract) -> _Part:
             state, harness, saved, work.saved.program(item.manifest),
             work.saved.compiled(folder, Path(work.unit.unit_root) / "no-compiled-models"), scratch,
             work.shared, Path(context.repository_root), Path(context.run_root), work.resolved,
-            lambda receipt: work.keep_receipt(folder, receipt))
+            lambda receipt: work.keep_receipt(folder, receipt), work.versions)
 
     shared = work.comparisons.for_contract(
         Origin(contract.contract_id, folder), state, harness,

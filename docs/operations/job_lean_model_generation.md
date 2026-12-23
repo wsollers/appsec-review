@@ -163,6 +163,16 @@ of the build has an option that loads code into the compiler or takes more optio
 that `job_cpp_compiled_analysis` left out of the command. A response file (`@file`) is not expanded, even
 if the build capture saved its contents, so a build that uses response files gets no models for those files.
 
+A header that CMake precompiled is included as text, with the file's own options. The precompiled file itself
+fits only the build's options: Clang refuses one made with `-O2` in a compile without optimization. The text
+is known if the command also includes the header that the precompiled file is named after, as CMake writes it
+(`cmake_pch.hxx` for `cmake_pch.hxx.pch`). A file counts as not compiled, with the reason in the gap, if
+
+- its command names a precompiled header without including that header,
+- the text of the header is missing, or
+- its command includes other headers as well. Clang loads the precompiled file before all of them, so their
+  order would not be the same.
+
 ### Whether the build has the same code
 
 An option can change the source text and not only how it is optimized. `-O2` defines `__OPTIMIZE__`, and the
