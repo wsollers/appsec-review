@@ -271,6 +271,12 @@ directories are bind-mounted read-only into `/scratch/...` alongside a lightweig
 across parallel profiles. SARIF and profile-specific query artifacts are retained per scope under
 `queries/<profile-id>/`.
 
+Creating a database clears that scope's folder first, so when a database is created again within an
+attempt, the scope's earlier query and export results are redone. The query and export steps accept
+only what our own steps wrote: anything the database step leaves at a name they use fails that scope
+with a named gap. A reused database clears nothing. If the published database is missing, the scope's
+checkpoints are discarded and the database is created again.
+
 A different query release requires a new frozen run, not an edit to an existing configuration.
 The explicitly authorized [predecessor DB path](performance-assurance.md#explicit-predecessor-database-reuse)
 re-admits only selected compatible databases into new-run custody. Current queries then run under

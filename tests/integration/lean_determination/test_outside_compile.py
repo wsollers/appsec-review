@@ -39,6 +39,21 @@ def Model.t.mixed.run (ext : Ext) (loud : Bool) : M Bool := do
     storeInt 1 made 1#8 1 (site 2)
     ext.bool "ask" [] (site 3)
 """, "[]"),
+    # Opens something, writes to it and closes it. The mode says what goes wrong after that.
+    "shut": ("""
+def Model.t.shut.run (ext : Ext) (mode : BitVec 32) : M (BitVec 32) := do
+  let made ← ext.ptr "make" [] (site 0)
+  if made.isNull then pure 0#32 else do
+    storeInt 1 made 1#8 1 (site 1)
+    ext.unit "drop" [.ptr (if mode == 1#32 then .null else made)] (site 2)
+    if mode == 2#32 then storeInt 1 made 1#8 1 (site 3)
+    if mode == 3#32 then ext.unit "drop" [.ptr made] (site 4)
+    if mode == 4#32 then Libc.free made (site 5)
+    pure 1#32
+""", "[]"),
+    "passes": ("""
+def Model.t.passes.run (ext : Ext) (p : Ptr) : M Unit := ext.unit "drop" [.ptr p] (site 0)
+""", "[]"),
 }
 BUFFER = (("out", "uint8_t *", "Ptr"), ("cap", "size_t", "BitVec 64"))
 CLOCK = "i64 ()"
@@ -53,6 +68,12 @@ def waiting(text: str) -> Scene:
     return Scene.of(parameters=(), result="BitVec 64", model="Model.t.wait", outside={"clock": (CLOCK, text)})
 
 
+def shutting(*needs: str) -> Scene:
+    return Scene.of(*needs, parameters=(("mode", "int", "BitVec 32"),), result="BitVec 32", model="Model.t.shut", outside={
+        "make": ("ptr ()", "returns; creates; ensures result = null ∨ from_heap(result) ∧ created(result) ∧ writable(result, 4)"),
+        "drop": ("void (ptr)", "returns; releases arg1")})
+
+
 STATEMENTS = {
     "TAKEN": taking("writable(out, cap.toNat)").statement(NO_UB),
     "WILD": taking().statement(NO_UB),
@@ -64,6 +85,10 @@ STATEMENTS = {
     "TWICE": Scene.of(parameters=(("p", "char *", "Ptr"), ("n", "int", "BitVec 32")), result="BitVec 32",
                       model="Model.t.say", outside={
         "log": ("void (ptr)", "returns"), "log/2": ("void (ptr, i32)", "returns")}).statement(NO_UB),
+    "SHUT": shutting("mode.toInt = 0").statement(NO_UB),
+    "REUSED": shutting().statement(NO_UB),
+    "PASSED": Scene.of("from_heap(p)", parameters=(("p", "void *", "Ptr"),), result="Unit", model="Model.t.passes",
+                       outside={"drop": ("void (ptr)", "returns; releases arg1")}).statement(NO_UB),
     "MIXED": Scene.of(parameters=(("loud", "bool", "Bool"),), result="Bool", model="Model.t.mixed", outside={
         "make": ("ptr (i64)", "returns; creates; ensures result = null ∨ writable(result, arg1.toNat)"),
         "note": ("void (ptr, i1)", "returns or throws; requires arg2 → writable(arg1, 4)"),
@@ -343,6 +368,70 @@ theorem silent_outside : MIXED.Outside silent :=
 example : MIXED.exercised := by
   intro which hw
   exact ⟨silent, 0, room, true, silent_outside, by decide, Nat.lt_one_iff.mp hw, trivial⟩
+
+-- What a function releases cannot be used or released again.
+def opening (closes : Mem → Ptr → Mem) (k : Kind) : Ext := fun f args m =>
+  if f = "make" then let (p, m) := m.push (block k (List.replicate 4 .undef)); .ok (.ptr p) m
+  else match args with
+  | [.ptr p] => if SHUT.Covered0 m p then .ok .unit (closes m p) else .ub .libPrecondition ⟨f, 0⟩
+  | _ => .outOfFuel
+def opens : Kind → Ext := opening SHUT.released'
+
+theorem pushed (m : Mem) (b : Block) :
+    (m.push b).2 = { SHUT.grown' m (m.push b).2 with calls := (m.push b).2.calls } := by
+  have h (a : Array Block) : a ++ (a.push b).extract a.size (a.size + 1) = a.push b := by grind
+  simp [SHUT.grown', Mem.push, h]
+
+theorem opens_outside {k : Kind} (hk : k = .malloc ∨ k = .new ∨ k = .newArray) : SHUT.Outside (opens k) := by
+  constructor
+  · intro m p hc
+    simp only [opens, opening, ite_eq_right (show ¬ ("drop" = "make") by decide), ite_eq_left hc]
+    exact ⟨rfl, trivial⟩
+  · intro m _ _
+    refine ⟨pushed m _, _, rfl, .inr ?_⟩
+    rcases hk with rfl | rfl | rfl <;>
+      exact ⟨⟨by simp [SHUT.heap', SHUT.owned', SHUT.object', Mem.block?, block],
+        by simp [SHUT.created', SHUT.object', Mem.block?, block]⟩,
+        by simp [SHUT.writable', SHUT.readable', SHUT.object', Mem.block?, block, Kind.writable]⟩
+
+example : SHUT.Holds (opens .malloc) 0 {} 0#32 := by decide
+example : SHUT.Holds (opens .new) 0 {} 0#32 := by decide
+example : ¬ REUSED.Holds (opens .malloc) 0 {} 1#32 := by decide
+example : ¬ REUSED.Holds (opens .malloc) 0 {} 2#32 := by decide
+example : ¬ REUSED.Holds (opens .malloc) 0 {} 3#32 := by decide
+example : ¬ REUSED.Holds (opens .malloc) 0 {} 4#32 := by decide
+example : ¬ REUSED.statement := by
+  intro h
+  obtain ⟨f, h⟩ := h (opens .new) (opens_outside (.inr (.inl rfl))) {} 3#32 (by decide)
+  exact absurd h (by simp only [REUSED.Holds, REUSED.outcome]; decide)
+
+-- An interpretation that hands out an object the caller already has does not meet the assumption.
+def again : Ext := fun f args m => if f = "make" then .ok (.ptr P) m else opens .malloc f args m
+example : ¬ SHUT.Outside again := by
+  intro h
+  obtain ⟨_, r, hr, h⟩ := h.2 room trivial ⟨_, _, pushed room (block .malloc []), .null, rfl, .inl rfl⟩
+  injection hr with hr
+  subst hr
+  exact absurd h (by decide)
+
+-- An interpretation that keeps the object does not meet the assumption.
+example : ¬ SHUT.Outside (opening (fun m _ => m) .malloc) := by
+  intro h
+  have h := (h.1 (Mem.push {} (block .malloc [.undef])).2 P (by decide)).1
+  exact absurd (congrArg (fun m => (m.dyn[0]?).map (·.live)) h) (by decide)
+
+-- A pointer that was released before, or that points inside an object, is not covered.
+example : PASSED.statement := by
+  intro e he m p ha
+  refine ⟨0, ?_⟩
+  have h := he m p ha.2.2
+  simp only [PASSED.Holds, PASSED.outcome, Model.t.passes.run, Ext.unit, M.bind_apply, Ext.call]
+  revert h
+  cases e "drop" [.ptr p] m <;> intro h <;> first | exact h.elim | trivial
+def gone : Mem := { dyn := #[{ block .malloc [.undef, .undef] with live := false }] }
+example : PASSED.Covered0 room P := by decide
+example : ¬ PASSED.Covered0 gone P := by decide
+example : ¬ PASSED.Covered0 room (.loc (.dyn 0) 1) := by decide
 """
 
 

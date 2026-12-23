@@ -1,0 +1,1 @@
+code = '/(network_conn|ringbuffer)\.|/network\.h (CNetConnection|CStaticRingBuffer|CDynamicRingBuffer|CNetConn)'
