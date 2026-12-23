@@ -688,15 +688,15 @@ example : ¬ MARRED.statement := by
   intro h
   obtain ⟨f, h⟩ := h (leaves fun m p => filled m p 1 .undef)
     (fun m p hc => by
-      show filled m p 1 .undef = { MARRED.taken' m (filled m p 1 .undef) p 1 with
+      show filled m p 1 .undef = { taken' m (filled m p 1 .undef) p 1 with
         calls := (filled m p 1 .undef).calls }
-      rw [show MARRED.taken' = TAKEN.taken' from rfl, taken_filled _ hc] <;> rfl) owned P (by decide)
+      rw [taken_filled _ hc] <;> rfl) owned P (by decide)
   revert h
   simp only [MARRED.Holds, MARRED.outcome]
   decide
 example : ¬ DROPPED.statement := by
   intro h
-  obtain ⟨f, h⟩ := h (leaves DROPPED.released') (fun _ _ _ => rfl) owned P (by decide)
+  obtain ⟨f, h⟩ := h (leaves released') (fun _ _ _ => rfl) owned P (by decide)
   revert h
   simp only [DROPPED.Holds, DROPPED.outcome]
   decide
