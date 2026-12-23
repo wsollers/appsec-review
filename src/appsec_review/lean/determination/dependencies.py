@@ -21,6 +21,7 @@ from .facts import (
 from .identity import Dependency, Tool
 from .inventory import CallGraph
 from .model import FunctionCorrespondence, ModelManifest, UncaughtException, assumption_index
+from .other_builds import OtherBuild, other_builds_at
 from .proposition import FrozenProposition, used_assumptions
 from .result import BuildDifference, FactUse, RunUse
 from .searching import search_sha256
@@ -35,7 +36,7 @@ from .statement_check import (
     reported_inputs,
 )
 from .tracing import functions_at, may_be_generated
-from .vocabulary import CheckSubject, DependencyChangeKind, DependencyKind
+from .vocabulary import BuildComparisonResult, CheckSubject, DependencyChangeKind, DependencyKind
 
 K = DependencyKind
 NO_KNOWN_CALLER = canonical_json_sha256("no known caller")
@@ -303,9 +304,12 @@ def rests_on_callers(proposition: FrozenProposition, ground: Grounds, state: Dec
 
     One could also pass the reported input that the callers looked at do not.
     """
+    return bool(reported_inputs(proposition, state.contract)) or relies_on_callers(ground, state)
+
+
+def relies_on_callers(ground: Grounds, state: DecisionState) -> bool:
     known = assumption_index(state.contract, state.manifest)
-    return bool(reported_inputs(proposition, state.contract)) or any(
-        known[item].differs_by_program for item in ground.assumption_ids if item in known)
+    return any(known[item].differs_by_program for item in ground.assumption_ids if item in known)
 
 
 def _caller_coverage(claim: Claim, proposition: FrozenProposition, ground: Grounds,
@@ -321,6 +325,39 @@ def differences_touching(ground: Grounds, state: DecisionState) -> tuple[BuildDi
     """The stated differences to the deployed program that touch code or assumptions of these grounds."""
     paths = {row.source_path for item in ground.functions if (row := state.manifest.function(item))}
     return tuple(row for row in state.contract.differences if row.affects(ground.assumption_ids, paths))
+
+
+def other_builds_touching(claim: Claim | None, ground: Grounds, state: DecisionState) -> tuple[OtherBuild, ...] | None:
+    """What other projects compile at the claimed places or from the functions of these grounds.
+
+    A claimed place can have code of another project where ours has none. None if nothing looked for others.
+    """
+    rows, functions = state.manifest.other_builds, set(ground.functions)
+    if rows is None:
+        return None
+    here = {id(row) for place in (claim.locations if claim else ()) for row in other_builds_at(place, rows)}
+    return tuple(row for row in rows if id(row) in here or not functions.isdisjoint(row.function_ids))
+
+
+def uncalled_mains(rows: tuple[OtherBuild, ...], state: DecisionState) -> tuple[tuple[str, str | None], ...]:
+    """Each project with the same code and a program whose callers nobody looked at, with the file of its ``main``.
+
+    The file is None if the project has no program, so that others may link its code.
+    """
+    known = {row.main_path for row in state.contract.programs}
+    found: dict[tuple[str, str | None], None] = {}
+    for row in rows:
+        if row.result is BuildComparisonResult.SAME:
+            found.update(((row.project, path), None) for path in row.main_paths or (None,) if path not in known)
+    return tuple(found)
+
+
+def _other_build_dependency(claim: Claim | None, ground: Grounds, state: DecisionState) -> Dependency:
+    """Without line numbers and reasons, which can change while the code stays the same."""
+    rows = other_builds_touching(claim, ground, state)
+    return Dependency(K.OTHER_BUILDS, "projects", None if rows is None else canonical_json_sha256(sorted(
+        [row.project, row.source_path, row.qualified_name or "", row.result.value, sorted(row.function_ids),
+         sorted(row.main_paths)] for row in rows)))
 
 
 Question = tuple[CheckSubject, str, str | None]
@@ -439,7 +476,8 @@ def _exception_dependencies(ground: Grounds, state: DecisionState) -> list[Depen
 
 def _shared_dependency(part: Part) -> Dependency:
     """One row for everything a decision rests on in another contract. Unknown when any of it is."""
-    rows = _sorted(_ground_dependencies(part.ground, part.state, ground_questions(part.ground, part.state)))
+    rows = _sorted([*_ground_dependencies(part.ground, part.state, ground_questions(part.ground, part.state)),
+                    _other_build_dependency(None, part.ground, part.state)])
     return Dependency(K.SHARED_FACTS, part.state.contract.contract_id, None if any(
         row.sha256 is None for row in rows) else canonical_json_sha256(
             [plain(rows), plain(differences_touching(part.ground, part.state))]))
@@ -462,6 +500,7 @@ def decision_dependencies(claim: Claim, proposition: FrozenProposition, state: D
     extra.extend(_caller_coverage(claim, proposition, ground, state))
     extra.extend((
         _claimed_code(claim, state.manifest, state.graph),
+        _other_build_dependency(claim, ground, state),
         _tool(K.SUPPORT_LIBRARY, state.manifest.support_library),
         Dependency(K.SETTINGS, "search", state.settings_sha256),
         *(_code(item, state.manifest, state.graph) for item in stated),

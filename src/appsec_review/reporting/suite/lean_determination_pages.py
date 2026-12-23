@@ -570,7 +570,9 @@ def _evidence(row: FindingDecision, places: Places) -> Iterator[Block]:
         lines.append(("Also covers these compiled versions: ",
                       *codes(row.function_name(item.function_id) for item in result.other_versions), "."))
     if result.build:
-        lines.append(("Build ", Code(result.build.build_profile), "."))
+        project = result.build.project
+        lines.append(("Build ", Code(result.build.build_profile), *(
+            (" of the project in ", Code(project) if project != "." else "the top folder") if project else ()), "."))
         lines.extend(("The deployed program differs", " in a way that matters here" if item.difference_id in
                       result.build.rests_on else "", f": {item.deployed} (analysed: {item.analysed})")
                      for item in result.build.differences)

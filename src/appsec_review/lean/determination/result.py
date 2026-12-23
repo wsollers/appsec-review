@@ -376,20 +376,23 @@ class BuildUse:
 
     ``rests_on`` names the differences that touch code or assumptions this decision uses. A
     refutation that has any does not carry over to the deployed program. ``programs`` names the
-    listed programs of the target that contain the claimed code.
+    listed programs of the target that contain the claimed code. ``project`` is the folder of the analysed
+    project, and ``.`` stands for the top folder.
     """
 
     build_profile: str
     differences: tuple[BuildDifference, ...]
     rests_on: tuple[str, ...]
     programs: tuple[str, ...]
+    project: str | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> BuildUse:
         read = Fields(raw, where)
         result = cls(read.identifier("build_profile"),
                      read.items("differences", BuildDifference.from_mapping, limit=64),
-                     read.scalars("rests_on", "identifier"), read.scalars("programs", "identifier"))
+                     read.scalars("rests_on", "identifier"), read.scalars("programs", "identifier"),
+                     read.optional("project", lambda name: read.text(name, 512)))
         read.done()
         if not set(result.rests_on) <= {row.difference_id for row in result.differences}:
             raise ValueError(f"{where} rests on a difference it does not list")

@@ -29,10 +29,13 @@ from .dependencies import (
     exception_answers,
     ground_questions,
     leaves_out_exceptions,
+    other_builds_touching,
     proposition_dependencies,
     questions,
+    relies_on_callers,
     rests_on_callers,
     searched_for,
+    uncalled_mains,
 )
 from .facts import entry_problems, misfiled_state, relying_on_facts
 from .identity import Cost, Dependency, DocumentRef, SourceLocation
@@ -62,6 +65,7 @@ from .unmodeled import NOT_NAMED, may_wait, names_fault, never_ends, not_modeled
 from .vocabulary import (
     AssumptionKind,
     AssumptionSupport,
+    BuildComparisonResult,
     CheckAnswer,
     CheckSubject,
     CorrespondenceLevel,
@@ -221,7 +225,7 @@ def build_use(claim: Claim, proposition: FrozenProposition, state: DecisionState
     return BuildUse(
         state.manifest.build.profile, state.contract.differences,
         tuple(row.difference_id for row in differences_touching(Grounds.of(proposition, state), state)),
-        tuple(row.program_id for row in containing_programs(claim, proposition, state)))
+        tuple(row.program_id for row in containing_programs(claim, proposition, state)), state.manifest.build.project)
 
 
 def remaining_effects(proposition: FrozenProposition) -> tuple[RemainingEffect, ...]:
@@ -348,6 +352,7 @@ def refutation_obstacles(claim: Claim, proposition: FrozenProposition, state: De
         found.extend(_shared_obstacles(part))
     found.extend(_left_out_stops(claim, proposition, ground, state))
     found.extend(_unseen_callers(claim, proposition, ground, state))
+    found.extend(Obstacle(R.OTHER_BUILD_NOT_COVERED, name, text) for name, text in _other_code(claim, ground, state))
     found.extend(_blind_spots(claim, proposition, state))
     found.extend(Obstacle(R.ASSUMPTION_UNCONFIRMED, name, text)
                  for name, text in _not_shown_possible(proposition, ground, state))
@@ -484,7 +489,10 @@ def _shared_obstacles(part: Part) -> Iterable[Obstacle]:
               for name, text in misfiled_state(ground.stated, state.contract, state.manifest)]
     texts += [f"function {item} has no correspondence evidence" for item in ground.functions
               if correspondence_use(item, state).level is CorrespondenceLevel.NONE]
-    texts += [text for _, text in (*_limits_not_met(ground, state), *_may_be_caught(ground, state))]
+    texts += [text for _, text in (*_limits_not_met(ground, state), *_may_be_caught(ground, state),
+                                   *_other_code(None, ground, state))]
+    if relies_on_callers(ground, state):
+        texts += [text for _, text in _uncalled(None, ground, state)]
     for text in texts:
         yield Obstacle(reason, part.facts[0], f"{where}, whose functions keep {', '.join(part.facts)}: {text}")
 
@@ -501,6 +509,27 @@ def _unseen_callers(claim: Claim, proposition: FrozenProposition, ground: Ground
     for row in programs:
         if problem := callers_unseen(row, state.graph):
             yield Obstacle(reason, row.program_id, f"program {row.program_id} contains this code, but {problem}")
+    yield from (Obstacle(reason, name, text) for name, text in _uncalled(claim, ground, state))
+
+
+def _other_code(claim: Claim | None, ground: Grounds, state: DecisionState) -> Iterable[tuple[str | None, str]]:
+    """Projects that make other code from the same files, or may do so. The proof is not about their code."""
+    rows = other_builds_touching(claim, ground, state)
+    if rows is None:
+        yield None, "nothing shows whether another project of the target compiles this code in another way"
+    for row in rows or ():
+        if row.result is BuildComparisonResult.DIFFERENT:
+            yield row.project, f"project {row.project} compiles other code for {row.place}: {row.reason}"
+        elif row.result is BuildComparisonResult.NOT_COMPARED:
+            yield row.project, f"the code of project {row.project} for {row.place} was not compared: {row.reason}"
+
+
+def _uncalled(claim: Claim | None, ground: Grounds, state: DecisionState) -> Iterable[tuple[str, str]]:
+    """Projects with the same code, whose programs may call it in ways that nobody looked at."""
+    for project, path in uncalled_mains(other_builds_touching(claim, ground, state) or (), state):
+        yield project, f"project {project} has the same code, and " + (
+            f"its main function in {path} belongs to no program of the contract" if path else
+            "no program of it is known, so nothing shows what calls that code")
 
 
 def _why_uncovered(place: SourceLocation, proposition: FrozenProposition,
@@ -588,7 +617,8 @@ def _undecided_problems(result: DeterminationResult, claim: Claim, proposition: 
     """A reason that names evidence has to be true of that evidence."""
     reason, example = result.undecided_reason, result.counterexample
     if reason in (UndecidedReason.OBJECT_STATE_ASSUMED, UndecidedReason.INTERNAL_FACT_NOT_PROVED,
-                  UndecidedReason.CALLERS_NOT_COVERED, UndecidedReason.STACK_USE_NOT_MODELED,
+                  UndecidedReason.CALLERS_NOT_COVERED, UndecidedReason.OTHER_BUILD_NOT_COVERED,
+                  UndecidedReason.STACK_USE_NOT_MODELED,
                   UndecidedReason.DISPUTED_ASSUMPTION, UndecidedReason.MEMBER_BOUNDS_NOT_CHECKED,
                   UndecidedReason.RELEASE_NOT_MODELED, UndecidedReason.CONCURRENCY_NOT_MODELED,
                   UndecidedReason.COST_NOT_MODELED, UndecidedReason.ASSUMPTION_UNCONFIRMED,

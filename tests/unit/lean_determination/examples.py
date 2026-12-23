@@ -83,6 +83,7 @@ from appsec_review.lean.determination.model import (
     UncheckedLimit,
     assumption_index,
 )
+from appsec_review.lean.determination.other_builds import OtherBuild
 from appsec_review.lean.determination.proposition import (
     ClaimMapping,
     FrozenProposition,
@@ -219,6 +220,10 @@ class Target:
     limits: tuple[UncheckedLimit, ...] | None = ()
     uncaught: tuple[ProgramExceptions, ...] = ()
     searches: tuple[ProgramSearch, ...] = ()
+    #: What other projects compile. None means that nothing looked.
+    builds: tuple[OtherBuild, ...] | None = ()
+    #: The folder of the analysed project.
+    project: str | None = None
     #: The lemma library that is current, and that every proof used.
     library: str | None = None
 
@@ -292,12 +297,12 @@ class Target:
             f"model-{self.name}", self.snapshot, contract.ref, graph.inventory.ref, V.ModelGeneration.MECHANICAL,
             V.RepresentationKind.LLVM_IR,
             ModelBuild("release", tool("clang"), "x86_64-linux-gnu",
-                       (TranslationUnit(PATH, ("-O0", ""), sha("unit")),)),
+                       (TranslationUnit(PATH, ("-O0", ""), sha("unit")),), self.project),
             self.translator, self.support, tool("lean"),
             tuple(LeanModule(f"Model.t.{row.function_id}", f"Model/t/{row.function_id}.lean",
                              str(row.model_sha256)) for row in rows if row.modeled),
             tuple(rows), tuple(item for _, item in self.generated), Cost(wall_ms=5),
-            uncaught_exceptions=self.uncaught, searches=self.searches))
+            uncaught_exceptions=self.uncaught, searches=self.searches, other_builds=self.builds))
 
     @cached_property
     def state(self) -> DecisionState:
