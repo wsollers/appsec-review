@@ -110,11 +110,14 @@ def build(request: dict, name: str, sanitize: list[str]) -> dict | None:
         if code:
             return {"error": "objcopy failed", "detail": text}
         objects.append(out)
+    wrapped = [f"-Wl,--wrap={function}" for function in request.get("wrapped", {}).get(name, ())]
+    # The target's objects come first, so its own copy of a function wins over any other.
+    harness = {source: f"{name}-{Path(source).stem}.o" for source in request["runtime"]}
     for argv in (
-        ["clang++-18", "-std=gnu++17", "-O1", "-g", "-fno-omit-frame-pointer", sanitize[0],
-         "-I.", "-c", request["runtime"], "-o", f"{name}-runtime.o"],
-        ["clang++-18", "-no-pie", *sanitize[:2], "-Wl,--unresolved-symbols=ignore-all", "-o", name, *objects,
-         f"{name}-runtime.o", *filter(installed, request["libraries"])],
+        *(["clang++-18", "-std=gnu++17", "-O1", "-g", "-fno-omit-frame-pointer", sanitize[0],
+           "-I.", "-c", source, "-o", out] for source, out in harness.items()),
+        ["clang++-18", "-no-pie", *sanitize[:2], *wrapped, "-Wl,--unresolved-symbols=ignore-all", "-o", name, *objects,
+         *harness.values(), *filter(installed, request["libraries"])],
     ):
         code, text = run(argv, ".")
         if code:
