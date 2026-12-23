@@ -1,0 +1,165 @@
+"""Which functions can change an object, in a small program with one class for each way to reach it."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Collection, Iterable
+from pathlib import Path
+
+import pytest
+
+from appsec_review.lean.extract import objects as solver
+from appsec_review.lean.extract.capture import Capture, CapturedUnit
+from appsec_review.lean.extract.inventory import Program
+from appsec_review.lean.extract.object_facts import Changes, Found, Listed, parameters
+from appsec_review.lean.extract.objects import Objects
+from appsec_review.lean.extract.translate import Project, Translated
+
+from .programs import TARGET
+
+COMPILED = Path(__file__).resolve().parents[2] / "fixtures/lean_extract/objects/objects.ll"
+APART = COMPILED.with_name("apart.ll")
+#: What a fact can say about a Counter: a number in it, memory it owns, and a string in it.
+HITS, CELLS, OWNED, NAME = (
+    "initialized(this_, 4)", "initialized(ptr(this_ + 8), 16)", "from_malloc(ptr(this_ + 8))",
+    "terminated(ptr(this_ + 16))",
+)
+MADE = [f"_ZN7CounterILi{case}EEC2Ev" for case in range(10)]
+#: The functions of apart.cpp that the facts are stated for.
+ADD_SCORE, ADD_LIMIT, COUNT, RELEASE, NEVER_SET = (
+    "_Z9add_scoreR6ServerP5Score", "_Z9add_limitR6ServerP5Score", "_Z9may_countP5Named",
+    "_Z11may_releasePNSt3pmr15memory_resourceEP5Score", "_Z19other_calls_nothingPi",
+)
+
+
+def objects(folder: Path, text: str, asked: Collection[str]) -> Objects:
+    ir = folder / "0.ll"
+    ir.write_text(text, "utf-8")
+    unit = CapturedUnit("0.cpp", ("clang++", "-c", "0.cpp"), "/target", None, ir)
+    program = Program(Capture(folder, {"clang++": "clang 18"}, {"0.cpp": unit}))
+    found = Objects(program, asked)
+    found.solve()
+    return found
+
+
+@pytest.fixture(scope="module")
+def changes(tmp_path_factory: pytest.TempPathFactory) -> Changes:
+    return Changes(objects(tmp_path_factory.mktemp("ir"), COMPILED.read_text("utf-8"), MADE))
+
+
+def about(changes: Changes, case: int, text: str) -> Found:
+    """A fact about ``Counter<case>``, stated for its constructor."""
+    return changes.about([Listed(MADE[case], text)])
+
+
+def plain(keys: Iterable[str]) -> set[str]:
+    """The names, without parameters, of the functions written for these tests."""
+    found = (re.match(r"_Z(\d+)(.*)", key) for key in keys)
+    names = {m[2][: int(m[1])] for m in found if m}
+    return {name for name in names if name.startswith(("may_", "other_", "never_"))}
+
+
+@pytest.mark.parametrize("case,expected", [
+    (0, {"may_write_directly", "may_overflow_into"}),
+    (1, {"may_write_through_field"}),
+    (2, {"may_write_through_variable"}),
+    (3, {"may_write_through_vector"}),
+    (4, {"may_write_through_void", "may_write_through_number", "may_clear"}),
+    (5, {"may_write_through_base", "may_write_through_first"}),
+    (6, {"may_write_when_called"}),
+    (7, {"may_write_what_outside_returns"}),
+    (8, set()),
+    (9, set()),
+], ids=["directly", "field", "variable", "container", "void-or-number", "offset-0", "callback", "outside", "owned", "unused"])
+def test_every_way_to_write_a_member_is_found(changes: Changes, case: int, expected: set[str]) -> None:
+    assert plain(about(changes, case, HITS).changes) == expected
+
+
+def test_methods_and_lambdas_that_get_the_object_from_what_they_hold_are_named(changes: Changes) -> None:
+    names = set(about(changes, 6, HITS).changes)
+    assert "_ZN5Holds5touchEv" in names
+    assert any(name.startswith("_ZZ4mainENK3$_0") for name in names)
+    assert not any(name.startswith("_ZZ4mainENK3$_1") for name in names)
+
+
+@pytest.mark.parametrize("text,expected", [
+    (CELLS, {"may_write_cells", "may_release_cells"}),
+    (OWNED, {"may_release_cells"}),
+    (NAME, {"may_change_name"}),
+], ids=["written-or-released", "released", "string"])
+def test_memory_that_the_object_owns_counts(changes: Changes, text: str, expected: set[str]) -> None:
+    assert plain(about(changes, 8, text).changes) == expected
+
+
+def test_code_outside_the_build_is_named_only_for_objects_it_was_given(changes: Changes) -> None:
+    unclear = about(changes, 7, HITS).unclear
+    assert plain(unclear) == {"may_write_what_outside_returns"}
+    assert "main" in unclear and "given_away" in " ".join(unclear["main"])
+    assert not about(changes, 1, HITS).unclear
+
+
+def test_everything_that_can_get_the_object_is_listed(changes: Changes) -> None:
+    assert plain(about(changes, 0, HITS).holders) == {
+        "may_write_directly", "other_only_reads", "other_field", "may_overflow_into"}
+
+
+def test_a_fact_about_an_object_that_never_exists_is_not_answered(changes: Changes) -> None:
+    key = next(k for k in changes.objects.program.by_key if k.startswith("_Z10never_runs"))
+    found = changes.about([Listed(key, "initialized(c, 4)")])
+    assert found.unreached == [key] and not found.regions
+
+
+@pytest.fixture(scope="module")
+def apart(tmp_path_factory: pytest.TempPathFactory) -> Changes:
+    asked = [ADD_SCORE, ADD_LIMIT, COUNT, RELEASE, NEVER_SET]
+    return Changes(objects(tmp_path_factory.mktemp("ir"), APART.read_text("utf-8"), asked))
+
+
+@pytest.mark.parametrize("key,text,expected", [
+    (ADD_SCORE, "initialized(score, 4)", {"may_write_score"}),
+    (ADD_LIMIT, "initialized(limit, 4)", {"other_write_limit"}),
+    (COUNT, "initialized(n + 32, 4)", {"may_count", "may_leave_text"}),
+], ids=["one-map", "the-other-map", "beside-a-text"])
+def test_objects_of_the_same_kind_stay_apart(apart: Changes, key: str, text: str, expected: set[str]) -> None:
+    found = apart.about([Listed(key, text)])
+    assert plain(found.changes) == expected and found.regions
+
+
+def test_a_library_function_only_known_at_run_time_may_release_what_it_is_given(apart: Changes) -> None:
+    assert "may_release" in plain(apart.about([Listed(RELEASE, "initialized(s, 4)")]).unclear)
+    assert "may_release" not in plain(apart.about([Listed(COUNT, "initialized(n, 4)")]).unclear)
+
+
+def test_a_call_through_a_pointer_that_leads_to_no_function_is_named(apart: Changes) -> None:
+    assert plain(apart.about([Listed(COUNT, "initialized(n, 4)")]).unclear) == {"other_calls_nothing"}
+
+
+@pytest.mark.parametrize("many,groups,few", [(0, 1, 9), (1, 1, 1), (2, 2, 2)], ids=["one-group", "one-each", "two"])
+def test_describing_objects_together_loses_no_change(
+    changes: Changes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, many: int, groups: int, few: int,
+) -> None:
+    for name, value in (("MANY", many), ("GROUPS", groups), ("FEW", few)):
+        monkeypatch.setattr(solver, name, value)
+    together = Changes(objects(tmp_path, COMPILED.read_text("utf-8"), MADE))
+    assert any(isinstance(t, solver.Group) for t, _ in together.objects.places)
+    for case, text in [(k, HITS) for k in range(9)] + [(8, CELLS), (8, OWNED), (8, NAME)]:
+        exact, got = about(changes, case, text), about(together, case, text)
+        assert set(exact.changes) <= set(got.changes) and exact.holders <= got.holders
+        assert set(exact.unclear) <= set(got.unclear)
+
+
+PARAMETERS = """define void @f(ptr %this, i32 %s.coerce, i64 %s.coerce1, i32 %0, ptr %fuel, i1 %a.b, double %x) {
+entry:
+  ret void
+}
+"""
+
+
+def test_parameters_have_the_names_and_types_of_the_model() -> None:
+    p = Project()
+    p.add_unit("0.cpp", TARGET + PARAMETERS)
+    fn = p.units["0.cpp"].module.function("f")
+    result = p.translate("0.cpp", "f")
+    assert isinstance(result, Translated)
+    names = [name for name, _ in result.program.params if name not in ("ext", "fuel")]
+    assert [name for name, _ in parameters(fn)] == names
