@@ -83,6 +83,8 @@
         "statement_not_bound",
         "statement_not_accepted",
         "assumption_not_supported",
+        "object_state_assumed",
+        "internal_fact_not_proved",
         "waiting_for_recheck",
         "axiom_not_allowed",
         "sensitivity_not_shown",
@@ -405,6 +407,7 @@
             "correspondence",
             "statement",
             "statement_check",
+            "fact_proof",
             "checker",
             "settings"
           ]
@@ -585,6 +588,7 @@
           "enum": [
             "lean_statement",
             "assumption",
+            "assumption_kind",
             "harness",
             "harness_condition",
             "input_limits",

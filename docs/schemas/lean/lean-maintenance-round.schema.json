@@ -241,6 +241,7 @@
             "correspondence",
             "statement",
             "statement_check",
+            "fact_proof",
             "checker",
             "settings"
           ]
@@ -344,6 +345,7 @@
             "assumption",
             "proposition",
             "statement_check",
+            "fact",
             "evidence",
             "decision"
           ]
@@ -446,6 +448,7 @@
             "assumption",
             "proposition",
             "statement_check",
+            "fact",
             "evidence",
             "decision"
           ]

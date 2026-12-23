@@ -37,7 +37,7 @@ import ddnet  # noqa: E402
 
 from appsec_review.lean.determination import expressions, outside  # noqa: E402
 from appsec_review.lean.determination._fields import plain  # noqa: E402
-from appsec_review.lean.determination.component import ComponentContract  # noqa: E402
+from appsec_review.lean.determination.component import ComponentContract, constructed_class, split_name  # noqa: E402
 from appsec_review.lean.determination.identity import Dependency, OutsideSource, SnapshotRef  # noqa: E402
 from appsec_review.lean.determination.inventory import CallGraph, FunctionFingerprint  # noqa: E402
 from appsec_review.lean.determination.vocabulary import DependencyKind, FunctionRole  # noqa: E402
@@ -801,8 +801,27 @@ class ContractWriter:
                                            *self.writers(item).split())),
                     "guarantor": item["guarantor"], "guarantor_detail": self.fill(item["why"]),
                     "formal_role": "hypothesis" if formal else "ambient", "lean_expr": formal, "origin": "model",
-                    "source_refs": item.get("refs", []), "describes": self.describes(item)})
+                    "source_refs": item.get("refs", []), "describes": self.describes(item),
+                    "keepers": self.keepers(item)})
         return out
+
+    def keepers(self, item: Mapping[str, Any]) -> dict[str, list[str]] | None:
+        """For a fact that a class keeps itself: which of its functions make it true, keep it and end it.
+
+        `established` names the functions that make it true. Every other constructor or destructor ends
+        it, and every other member keeps it. `classes` adds subclasses to the classes named in `state`.
+        """
+        if "state" not in item:
+            return None
+        classes = sorted({name.rpartition(".")[0] for name in item["state"]} | {*item.get("classes", ())})
+        rows: dict[str, list[str]] = {"classes": classes, "established_by": [], "kept_by": [], "ended_by": []}
+        for f in self.functions:
+            name = str(f.row.qualified_name)
+            if split_name(name)[0] in classes:
+                part = ("established_by" if name in item["established"]
+                        else "ended_by" if constructed_class(name) else "kept_by")
+                rows[part].append(contract_function(f.row, f.role).function_id)
+        return rows
 
     def outside(self) -> Iterator[dict[str, Any]]:
         """The assumptions about the outside functions that the component reaches.
@@ -869,7 +888,8 @@ class ContractWriter:
             "build_profile": self.d.config["profile"], "functions": functions,
             "assumptions": self.assumptions(),
             "exclusions": [{"subject": row["subject"], "reason": " ".join(row["reason"].split())}
-                           for row in (*self.d.config["exclusion"], *self.component.get("exclusion", ()), *self.unstated())]}
+                           for row in (*self.d.config["exclusion"], *self.component.get("exclusion", ()), *self.unstated())],
+            "differences": [*self.d.config.get("difference", ()), *self.component.get("difference", ())]}
         interfaces = self.interfaces()
         if any(field.name == "interfaces" for field in dataclasses.fields(ComponentContract)):
             document["interfaces"] = interfaces

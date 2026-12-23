@@ -31,6 +31,7 @@ from appsec_review.lean.determination.claims import (
     PropertyHint,
 )
 from appsec_review.lean.determination.component import (
+    BuildDifference,
     ComponentContract,
     ContractFunction,
     ExternalAssumption,
@@ -170,6 +171,7 @@ class Target:
     support: Tool = field(default_factory=lambda: tool("support"))
     rewritten: tuple[str, ...] = ()
     generated: tuple[tuple[str, ExternalAssumption], ...] = ()
+    differences: tuple[BuildDifference, ...] = ()
 
     def changed(self, name: str, *changed: FunctionFingerprint, removed: tuple[str, ...] = (),
                 **settings: Any) -> Target:
@@ -208,7 +210,7 @@ class Target:
                   for index, name in enumerate(self.scope) if name in rows),
             (OutsideInterface("network", "A packet from any host on the network.",
                               tuple(name for name in self.called if name in rows and name in self.scope)),),
-            (self.assumption,), ()))
+            (self.assumption,), (), self.differences))
 
     @property
     def manifest(self) -> ModelManifest:

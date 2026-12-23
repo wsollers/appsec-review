@@ -501,7 +501,7 @@
     },
     {
       "assumption_id": "assembler-constructed",
-      "kind": "caller_obligation",
+      "kind": "data_invariant",
       "statement": "After the constructor and after every member function, all 32 bytes of the object are set. The constructor sets the four 8-byte fields, which leave no gaps, and later writes replace whole fields. The fields are private, so no code outside the class writes them.",
       "guarantor": "component_owner",
       "guarantor_detail": "The StreamAssembler constructor and member functions; the fields are private",
@@ -514,60 +514,31 @@
       ],
       "describes": [
         {
-          "kind": "direct_callers",
-          "subject": "_ZN15StreamAssembler11begin_frameEj",
-          "sha256": "8a53edf033001395d5192f698286b42f010de6a0830604b58ef95fe5318c6987"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN15StreamAssembler14append_segmentEPKhm",
-          "sha256": "f7672b70b830b17338dc61a92cc6cbca5a3171dab7dc0a36099b24e5d3709c4c"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN15StreamAssembler14finalize_frameEv",
-          "sha256": "3c275775c357c12d4aa8fda8d71571df545b25da682351403d7889f421c2b5c1"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN15StreamAssemblerC2Ev",
-          "sha256": "b67ce7e99d3d914c566c99b2b2d33aa1cf4fe1d9a33c0202a7079db386b7b792"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN15StreamAssemblerD2Ev",
-          "sha256": "ff55aaaea7b5b177b3999e62626932d18f27e8239df03bc0cff1083a848b56b1"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN15StreamAssembler11begin_frameEj",
-          "sha256": "7af282e7a4e1fe03ad08bb6da3c589abea0edc7882db71943e3c0fabc924e5bd"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN15StreamAssembler14append_segmentEPKhm",
-          "sha256": "6e5d07fa9c2a243d286f45de1ddb8210ba63d08cd61c5badd3edd22f9f7c6cd5"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN15StreamAssembler14finalize_frameEv",
-          "sha256": "7027d5d1800476980a9aa756435332a4d7e278fb273eaee65faa2dfbaee688b7"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN15StreamAssemblerC2Ev",
-          "sha256": "38cd0f57a0191ad7fbb68cda752f39288553291d9b660eca3cf0216a7e81edc6"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN15StreamAssemblerD2Ev",
-          "sha256": "c82873cfe613a80e1252e3711b91d892e092a52920c799d5ed2edb446432173c"
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "StreamAssembler"
+        ],
+        "established_by": [
+          "StreamAssembler.StreamAssembler:8c9246583f"
+        ],
+        "kept_by": [
+          "StreamAssembler.begin_frame:26c1b04f4c",
+          "StreamAssembler.append_segment:55aeb3fb24",
+          "StreamAssembler.finalize_frame:dc96b7cf7c"
+        ],
+        "ended_by": [
+          "StreamAssembler.-StreamAssembler:5350dfaae9"
+        ]
+      }
     },
     {
       "assumption_id": "assembler-buffer",
-      "kind": "caller_obligation",
+      "kind": "data_invariant",
       "statement": "After the constructor and after every member function, buf_ is null, or it is the start of a live malloc block of at least cap_ bytes that is separate from the object. The constructor sets buf_ to null. begin_frame stores a new malloc block with its size in cap_, or null with cap_ 0. append_segment replaces buf_ and cap_ together after a successful realloc and changes neither when realloc fails. No other code releases or replaces the buffer before the destructor: the fields are private, data() is read-only, and the class cannot be copied.",
       "guarantor": "component_owner",
       "guarantor_detail": "The StreamAssembler constructor and member functions; the fields are private",
@@ -581,60 +552,31 @@
       ],
       "describes": [
         {
-          "kind": "direct_callers",
-          "subject": "_ZN15StreamAssembler11begin_frameEj",
-          "sha256": "8a53edf033001395d5192f698286b42f010de6a0830604b58ef95fe5318c6987"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN15StreamAssembler14append_segmentEPKhm",
-          "sha256": "f7672b70b830b17338dc61a92cc6cbca5a3171dab7dc0a36099b24e5d3709c4c"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN15StreamAssembler14finalize_frameEv",
-          "sha256": "3c275775c357c12d4aa8fda8d71571df545b25da682351403d7889f421c2b5c1"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN15StreamAssemblerC2Ev",
-          "sha256": "b67ce7e99d3d914c566c99b2b2d33aa1cf4fe1d9a33c0202a7079db386b7b792"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN15StreamAssemblerD2Ev",
-          "sha256": "ff55aaaea7b5b177b3999e62626932d18f27e8239df03bc0cff1083a848b56b1"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN15StreamAssembler11begin_frameEj",
-          "sha256": "7af282e7a4e1fe03ad08bb6da3c589abea0edc7882db71943e3c0fabc924e5bd"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN15StreamAssembler14append_segmentEPKhm",
-          "sha256": "6e5d07fa9c2a243d286f45de1ddb8210ba63d08cd61c5badd3edd22f9f7c6cd5"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN15StreamAssembler14finalize_frameEv",
-          "sha256": "7027d5d1800476980a9aa756435332a4d7e278fb273eaee65faa2dfbaee688b7"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN15StreamAssemblerC2Ev",
-          "sha256": "38cd0f57a0191ad7fbb68cda752f39288553291d9b660eca3cf0216a7e81edc6"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN15StreamAssemblerD2Ev",
-          "sha256": "c82873cfe613a80e1252e3711b91d892e092a52920c799d5ed2edb446432173c"
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "StreamAssembler"
+        ],
+        "established_by": [
+          "StreamAssembler.StreamAssembler:8c9246583f"
+        ],
+        "kept_by": [
+          "StreamAssembler.begin_frame:26c1b04f4c",
+          "StreamAssembler.append_segment:55aeb3fb24",
+          "StreamAssembler.finalize_frame:dc96b7cf7c"
+        ],
+        "ended_by": [
+          "StreamAssembler.-StreamAssembler:5350dfaae9"
+        ]
+      }
     },
     {
       "assumption_id": "assembler-content",
-      "kind": "caller_obligation",
+      "kind": "data_invariant",
       "statement": "After the constructor and after every member function, buf_ is null, or len_ is at least 8 and at most cap_ and the first len_ bytes of the buffer have been written with ordinary data. begin_frame writes the 8 header bytes and sets len_ to 8. append_segment grows the buffer first when it is too small, then writes the segment and adds its length. finalize_frame changes neither len_ nor cap_.",
       "guarantor": "component_owner",
       "guarantor_detail": "The StreamAssembler constructor and member functions; the fields are private",
@@ -648,56 +590,27 @@
       ],
       "describes": [
         {
-          "kind": "direct_callers",
-          "subject": "_ZN15StreamAssembler11begin_frameEj",
-          "sha256": "8a53edf033001395d5192f698286b42f010de6a0830604b58ef95fe5318c6987"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN15StreamAssembler14append_segmentEPKhm",
-          "sha256": "f7672b70b830b17338dc61a92cc6cbca5a3171dab7dc0a36099b24e5d3709c4c"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN15StreamAssembler14finalize_frameEv",
-          "sha256": "3c275775c357c12d4aa8fda8d71571df545b25da682351403d7889f421c2b5c1"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN15StreamAssemblerC2Ev",
-          "sha256": "b67ce7e99d3d914c566c99b2b2d33aa1cf4fe1d9a33c0202a7079db386b7b792"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN15StreamAssemblerD2Ev",
-          "sha256": "ff55aaaea7b5b177b3999e62626932d18f27e8239df03bc0cff1083a848b56b1"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN15StreamAssembler11begin_frameEj",
-          "sha256": "7af282e7a4e1fe03ad08bb6da3c589abea0edc7882db71943e3c0fabc924e5bd"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN15StreamAssembler14append_segmentEPKhm",
-          "sha256": "6e5d07fa9c2a243d286f45de1ddb8210ba63d08cd61c5badd3edd22f9f7c6cd5"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN15StreamAssembler14finalize_frameEv",
-          "sha256": "7027d5d1800476980a9aa756435332a4d7e278fb273eaee65faa2dfbaee688b7"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN15StreamAssemblerC2Ev",
-          "sha256": "38cd0f57a0191ad7fbb68cda752f39288553291d9b660eca3cf0216a7e81edc6"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN15StreamAssemblerD2Ev",
-          "sha256": "c82873cfe613a80e1252e3711b91d892e092a52920c799d5ed2edb446432173c"
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "StreamAssembler"
+        ],
+        "established_by": [
+          "StreamAssembler.StreamAssembler:8c9246583f"
+        ],
+        "kept_by": [
+          "StreamAssembler.begin_frame:26c1b04f4c",
+          "StreamAssembler.append_segment:55aeb3fb24",
+          "StreamAssembler.finalize_frame:dc96b7cf7c"
+        ],
+        "ended_by": [
+          "StreamAssembler.-StreamAssembler:5350dfaae9"
+        ]
+      }
     },
     {
       "assumption_id": "assembler-size-limit",
@@ -1073,5 +986,6 @@
       "subject": "the system() call in maintenance_sync (src/util.c)",
       "reason": "The function runs the constant command /bin/true through the host shell and ignores the result. It relies on /bin/sh and /bin/true of the host being the real ones. No input reaches the command text. Two identical calls can end differently, and the model leaves system() open, so nothing can be stated about this function."
     }
-  ]
+  ],
+  "differences": []
 }

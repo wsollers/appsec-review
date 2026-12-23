@@ -7,6 +7,9 @@ nothing about the code, and writes the whole Lean file itself.
 A rendered file defines, in its own namespace and in this order:
 
 ``Allowed mem' args``         the inputs the contract allows
+``Limits mem' args``          what else the contract says about calls that can happen, only if it has
+                              preconditions with ``confirms_only``. No other definition uses it: a proof
+                              does not assume it, and an input that is to confirm a finding has to meet it
 ``outcome fuel' mem' args``   what the model does on an input
 ``Claimed mem' args result' after'``   the property of a normal return
 ``Thrown mem' args after'``   the property of an exception, only if the property has ``may_throw``
@@ -20,7 +23,7 @@ A rendered file defines, in its own namespace and in this order:
 ``exercised``                 every situation happens for some allowed input
 ``statement``                 every allowed input holds. This is the one to prove or refute
 
-``Allowed``, ``Claimed``, ``Holds`` and ``Occurs`` are decidable, so each can be run on an input. A
+``Allowed``, ``Limits``, ``Claimed``, ``Holds`` and ``Occurs`` are decidable, so each can be run on an input. A
 proof of ``statement`` says something only when ``satisfiable`` and ``exercised`` are true too.
 
 With ``may_throw`` or ``may_abort`` the last situation is a normal return, so code that always throws
@@ -180,6 +183,10 @@ class Question:
     stops: tuple[tuple[str, tuple[str, ...]], ...]
     """The names of the places where the program may end, each with the functions that call it. Empty without
     ``may_abort``."""
+    limits: tuple[tuple[Precondition, Term], ...] = ()
+    """The preconditions with ``confirms_only``. The statement does not assume them."""
+    keeps: bool = False
+    """Whether the postcondition is a fact about an object, which has to hold after an exception too."""
 
     def term(self, name: str) -> Term:
         return dict(self.terms)[name]
@@ -213,6 +220,8 @@ class Question:
         """What has to hold after an accepted exception, as far as that can be told without a result."""
         if not self.may_throw:
             return None
+        if self.keeps:
+            return self.term("ensures")
         if self.template is PropertyTemplate.GUARDED_EFFECT:
             effect = without_result(self.term("effect"))
             return None if effect is None else implies(effect, self.term("guard"))
@@ -255,16 +264,37 @@ class Question:
                         **{name: show(term, name not in after) for name, term in self.terms})
 
 
-def read_question(chosen: Property, function: ModelFunction, contract: ComponentContract,
-                  manifest: ModelManifest) -> Question:
+def fact_question(fact: ExternalAssumption, function: ModelFunction, contract: ComponentContract,
+                  manifest: ModelManifest, given: tuple[Precondition, ...] = ()) -> Question:
+    """Whether the fact holds of memory after this function, however it ends. Raises ``NotRendered``.
+
+    ``given`` is assumed besides what the function's own preconditions say. When the program stops
+    no object is left, so a stop is accepted wherever the analysed build has one.
+    """
+    if [name for name, _ in _signature(function, manifest)[1]][:1] != ["this_"]:
+        raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+                          f"{function.qualified_name} is not called on an object, so {fact.assumption_id} cannot be "
+                          "stated about it", function.function_id)
+    stops = bool(_places_to_stop(function, manifest))
+    return read_question(Property(PropertyTemplate.POSTCONDITION, ensures=fact.lean_expr, may_throw=True,
+                                  may_abort=stops), function, contract, manifest, given=given, keeps=True)
+
+
+def read_question(chosen: Property, function: ModelFunction, contract: ComponentContract, manifest: ModelManifest,
+                  *, given: tuple[Precondition, ...] = (), keeps: bool = False) -> Question:
     """Parse and check everything a statement is made of. Raises ``NotRendered``."""
+    more = given
     module, parameters, takes_ext, takes_fuel, result = _signature(function, manifest)
     before, after = Scope(parameters), Scope(parameters, result)
     scoped = contract.function(function.function_id)
     if scoped is None:
         raise NotRendered(UndecidedReason.FUNCTION_NOT_IN_SCOPE,
                           f"{function.qualified_name} is not in the component contract")
-    preconditions = tuple((row, _precondition(row, before)) for row in scoped.preconditions)
+    preconditions = tuple((row, _precondition(row, before)) for row in (*scoped.required, *more))
+    limits = tuple((row, term) for row in scoped.limits if (term := _precondition(row, before)) is not None)
+    if len(limits) != len(scoped.limits):
+        raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+                          f"{ALLOCATIONS_SUCCEED} is not about a call, so a precondition with it cannot be confirms_only")
     given = tuple(term for _, term in preconditions if term is not None)
     if given and not truth(given[0], given):
         raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
@@ -286,14 +316,14 @@ def read_question(chosen: Property, function: ModelFunction, contract: Component
         terms.append((name, term))
     question = Question(function, module, parameters, takes_fuel, result, preconditions, chosen.template,
                         chosen.may_throw, tuple(terms), _outside(function, contract, manifest) if takes_ext else (),
-                        _stops(function, manifest) if chosen.may_abort else ())
+                        _stops(function, manifest) if chosen.may_abort else (), limits, keeps)
     try:
         question.thrown
     except ExpressionError as error:
         raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
                           f"may_throw: {error}, and an exception returns no result. Ask about them as separate "
                           "alternatives, ask only about memory, or leave may_throw out") from error
-    if question.stops:
+    if question.stops and not keeps:
         _check_stopped(question)
     if question.claimed is not None:
         can_be = truth(question.claimed, given)
@@ -391,8 +421,7 @@ def describe_outside(assumption: ExternalAssumption, manifest: ModelManifest) ->
     return (*found.reading(), *found.warnings())
 
 
-def _stops(function: ModelFunction, manifest: ModelManifest) -> tuple[tuple[str, tuple[str, ...]], ...]:
-    """Every place where the program can end while this function runs, by the name the model gives it."""
+def _places_to_stop(function: ModelFunction, manifest: ModelManifest) -> dict[str, set[str]]:
     written = {row.assumption_id: row.statement for row in manifest.generated_assumptions}
     found: dict[str, set[str]] = {}
     for row in manifest.closure(function.function_id):
@@ -400,6 +429,12 @@ def _stops(function: ModelFunction, manifest: ModelManifest) -> tuple[tuple[str,
             name = stop_name(item, written.get(item, ""))
             if name is not None:
                 found.setdefault(name, set()).add(row.qualified_name)
+    return found
+
+
+def _stops(function: ModelFunction, manifest: ModelManifest) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """Every place where the program can end while this function runs, by the name the model gives it."""
+    found = _places_to_stop(function, manifest)
     if not found:
         raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
                           f"may_abort: nothing that {function.qualified_name} can reach ends the program in the "
@@ -492,7 +527,8 @@ def _source(question: Question, name: str) -> str:
     stopped_situation = f"({use('StoppedSituation')}{which} {BEFORE}{args})"
     counts = f"(which' : Nat){given_ext} ({_FUEL} : Nat){inputs}" if ext else f"(which' {_FUEL} : Nat){inputs}"
     allowed = [_STRICT, f"constants' {BEFORE} = true", *map(lean_condition, question.allowed)]
-    terms = [*question.allowed, *([claimed] if claimed is not None else []), *cases,
+    limits = [term for _, term in question.limits]
+    terms = [*question.allowed, *limits, *([claimed] if claimed is not None else []), *cases,
              *(term for row in question.outside for term in row.terms)]
     assumed = " ∧ ".join(f"Outside{number}{ext}" for number, _ in enumerate(question.outside))
     blocks = [
@@ -507,6 +543,9 @@ def _source(question: Question, name: str) -> str:
         *(_stoppable(throws) if stops else _ENDED if throws else _RETURNED),
         f"/-- The inputs the contract allows. -/\ndef Allowed{inputs} : Prop :=\n  " + " ∧\n  ".join(allowed),
         decidable("Allowed", inputs, f" {BEFORE}{args}"),
+        *((f"/-- What else the contract says about calls that can happen. The statement does not assume it. -/\n"
+           f"def Limits{inputs} : Prop :=\n  " + " ?\n  ".join(map(lean_condition, limits)),
+           decidable("Limits", inputs, f" {BEFORE}{args}")) if limits else ()),
         *(block for number, row in enumerate(question.outside) for block in row.definitions(number)),
         *((f"/-- Everything assumed about functions outside the model. -/\ndef Outside{given_ext} : Prop :=\n"
            f"  {assumed}",) if question.outside else ()),
@@ -617,10 +656,12 @@ def describe(proposition: FrozenProposition, claim: Claim, contract: ComponentCo
     function = manifest.function(proposition.function_id)
     if function is None:
         raise ValueError("the proposition is about a function that is not in the model")
+    if proposition.other_versions:
+        raise ValueError("a statement about several compiled versions of a function cannot be written yet")
     question = read_question(proposition.property, function, contract, manifest)
     if (question.property, render_statement(question)) != (proposition.property, proposition.statement):
         raise ValueError("the frozen Lean text is not what its property and contract render to")
-    terms = [*question.allowed, *(term for _, term in question.terms),
+    terms = [*question.allowed, *(term for _, term in question.limits), *(term for _, term in question.terms),
              *(term for row in question.outside for term in row.terms)]
     return Reading(
         proposition.statement_sha256, tuple(_claimed(question, proposition, claim, manifest)),
@@ -748,6 +789,10 @@ def _assumed(question: Question, proposition: FrozenProposition, contract: Compo
             term is not None and defined(term) is not None) else ""
         yield (f"Precondition {number}, which its author describes as \"{row.statement}\", is used as: "
                f"{exact}.{extra} It rests on {', '.join(sorted(names[item] for item in row.assumption_ids))}.")
+    for row, limit in question.limits:
+        yield (f"NOT ASSUMED: the contract also says \"{row.statement}\" about the calls that can happen. In the exact "
+               f"notation: {show(limit)}. The statement covers calls that break this too. An input has to meet it only "
+               "to confirm the finding.")
     failing = "" if question.allocations_succeed else " Any request for memory may fail."
     yield ("Nothing else about memory: pointers may be null, invalid, released, or overlap, and memory may be "
            f"uninitialized, wherever no precondition rules it out.{failing}")

@@ -1259,5 +1259,23 @@
       "subject": "the JSON library (nlohmann::json)",
       "reason": "pack_datagram relies on dump() to return complete, correctly escaped text. unpack_datagram relies on parse(text, nullptr, false) to return a discarded value for malformed text instead of throwing. Clients choose the text. Identical calls give identical results. The analysed build uses the stand-in in third_party/studio_compat, while gameserver/Dockerfile builds the server with the real nlohmann-json package, GCC and -O2. A statement about these two functions holds only for the analysed build."
     }
+  ],
+  "differences": [
+    {
+      "difference_id": "json-library",
+      "analysed": "A small replacement for nlohmann-json from third_party/studio_compat.",
+      "deployed": "gameserver/Dockerfile builds the server with the real nlohmann-json package.",
+      "source_paths": [
+        "third_party/studio_compat"
+      ],
+      "assumptions": []
+    },
+    {
+      "difference_id": "compiler",
+      "analysed": "Clang without optimization.",
+      "deployed": "gameserver/Dockerfile builds the server with GCC and -O2.",
+      "assumptions": [],
+      "source_paths": []
+    }
   ]
 }

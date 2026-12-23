@@ -1,7 +1,9 @@
 """External assumptions and the reviewable component contract."""
 from __future__ import annotations
 
-from collections.abc import Mapping
+import re
+from collections import Counter
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
@@ -29,10 +31,86 @@ _PINS = {
     AssumptionKind.LIBRARY_BEHAVIOR: frozenset({DependencyKind.LIBRARY}),
 }
 
+# Who can answer for each kind. The kind decides what a refutation needs, so it has to fit.
+_GUARANTORS = {
+    AssumptionKind.CALLER_OBLIGATION: frozenset({Guarantor.CALLER, Guarantor.TOOLCHAIN, Guarantor.DEPLOYMENT}),
+    AssumptionKind.CONCURRENCY: frozenset({Guarantor.CALLER, Guarantor.DEPLOYMENT}),
+    AssumptionKind.DATA_INVARIANT: frozenset({Guarantor.COMPONENT_OWNER}),
+    AssumptionKind.LIBRARY_BEHAVIOR: frozenset({
+        Guarantor.LIBRARY, Guarantor.TOOLCHAIN, Guarantor.OPERATING_SYSTEM}),
+    AssumptionKind.TOOLCHAIN_BEHAVIOR: frozenset({Guarantor.TOOLCHAIN}),
+    AssumptionKind.ENVIRONMENT: frozenset({
+        Guarantor.OPERATING_SYSTEM, Guarantor.DEPLOYMENT, Guarantor.TOOLCHAIN, Guarantor.LIBRARY}),
+    AssumptionKind.MODEL_ABSTRACTION: frozenset({
+        Guarantor.TRANSLATOR, Guarantor.TOOLCHAIN, Guarantor.DEPLOYMENT}),
+}
+
+# Assumptions the generator or the statement renderer adds. A contract may name them before they exist.
+_GENERATED = ("model", "library", "external", "arguments")
+_OPERATOR = re.compile(r"(?<![A-Za-z0-9_])operator(?![A-Za-z0-9_])")
+
+
+def split_name(qualified_name: str) -> tuple[str, str]:
+    """The scope and the last part of a C++ name, such as ``("net::Ring<a::B>", "~Ring")``."""
+    depth, cut = 0, None
+    for index, letter in enumerate(qualified_name):
+        if depth == 0 and _OPERATOR.match(qualified_name, index):
+            break
+        if letter in "<(":
+            depth += 1
+        elif letter in ">)":
+            depth -= 1
+        elif depth == 0 and qualified_name.startswith("::", index):
+            cut = index
+    return ("", qualified_name) if cut is None else (qualified_name[:cut], qualified_name[cut + 2:])
+
+
+def constructed_class(qualified_name: str) -> str | None:
+    """The class a constructor or destructor belongs to, or null for any other function."""
+    scope, name = split_name(qualified_name)
+    plain_name = split_name(scope)[1].split("<", 1)[0]
+    return scope if scope and name.split("<", 1)[0].removeprefix("~") == plain_name else None
+
+
+@dataclass(frozen=True, slots=True)
+class FactKeepers:
+    """The functions that decide whether a fact about an object holds between calls.
+
+    ``established_by`` make it true whatever the object held before. ``kept_by`` need it on entry
+    and leave it true, and functions that only read the object belong here too. After a function in
+    ``ended_by`` it is no longer claimed: destructors, and a constructor that leaves the object
+    unusable until an establishing function has run. ``classes`` are the qualified names of the
+    classes whose members can reach the object, so that a member missing from the lists is noticed.
+    """
+
+    classes: tuple[str, ...]
+    established_by: tuple[str, ...]
+    kept_by: tuple[str, ...]
+    ended_by: tuple[str, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> FactKeepers:
+        read = Fields(raw, where)
+        result = cls(read.scalars("classes", "text", limit=64),
+                     read.scalars("established_by", "identifier", minimum=1),
+                     read.scalars("kept_by", "identifier"), read.scalars("ended_by", "identifier"))
+        read.done()
+        if len(set(result.listed)) != len(result.listed):
+            raise ValueError(f"{where} lists a function twice")
+        return result
+
+    @property
+    def listed(self) -> tuple[str, ...]:
+        return (*self.established_by, *self.kept_by, *self.ended_by)
+
 
 @dataclass(frozen=True, slots=True)
 class ExternalAssumption:
-    """Something the model or proof relies on that this component does not establish.
+    """Something the model or proof relies on that its statement does not establish.
+
+    A ``data_invariant`` is a fact that the component's own functions keep true of an object. Those
+    functions are named in ``keepers``, so that it can be proved instead of believed. Every other
+    kind is about something outside the component, or about how it is called.
 
     ``describes`` pins the code the statement is about. It is part of what the independent
     check answers for, so a change to that code, or to the callers of a caller obligation, needs a
@@ -49,6 +127,7 @@ class ExternalAssumption:
     origin: AuthorKind
     source_refs: tuple[str, ...]
     describes: tuple[Dependency, ...]
+    keepers: FactKeepers | None = None
 
     @classmethod
     def from_mapping(cls, raw: object, where: str = "assumption") -> ExternalAssumption:
@@ -59,11 +138,24 @@ class ExternalAssumption:
             read.text("guarantor_detail", 500), read.enum("formal_role", FormalRole),
             read.optional("lean_expr", read.text), read.enum("origin", AuthorKind),
             read.scalars("source_refs", "text", limit=64), read_dependencies(read, "describes"),
+            read.optional("keepers", lambda name: FactKeepers.from_mapping(read.take(name), f"{where}.{name}")),
         )
         read.done()
+        if result.guarantor not in _GUARANTORS[result.kind]:
+            raise ValueError(f"{where} {result.assumption_id} is a {result.kind.value}, which "
+                             f"{result.guarantor.value} cannot guarantee")
+        if result.internal != (result.keepers is not None):
+            raise ValueError(f"{where} {result.assumption_id} requires keepers exactly when it is a data_invariant")
+        if result.internal and result.formal_role is not FormalRole.HYPOTHESIS:
+            raise ValueError(f"{where} {result.assumption_id} is a data_invariant, so it needs a formal expression")
         if (result.formal_role is FormalRole.HYPOTHESIS) != (result.lean_expr is not None):
             raise ValueError(f"{where} requires lean_expr exactly when formal_role is hypothesis")
         return result
+
+    @property
+    def internal(self) -> bool:
+        """Whether the component's own code has to keep this true, so that it can be proved."""
+        return self.kind is AssumptionKind.DATA_INVARIANT
 
     @property
     def pinned(self) -> bool:
@@ -81,7 +173,7 @@ class ExternalAssumption:
         return canonical_json_sha256({
             "assumption_id": self.assumption_id, "kind": self.kind.value, "statement": self.statement,
             "guarantor": self.guarantor.value, "guarantor_detail": self.guarantor_detail,
-            "formal_role": self.formal_role.value, "lean_expr": self.lean_expr,
+            "formal_role": self.formal_role.value, "lean_expr": self.lean_expr, "keepers": plain(self.keepers),
         })
 
     @property
@@ -92,26 +184,39 @@ class ExternalAssumption:
 
 @dataclass(frozen=True, slots=True)
 class Precondition:
-    """An entry condition. ``assumption_ids`` names who is accountable for it."""
+    """An entry condition. ``assumption_ids`` names who is accountable for it.
+
+    ``confirms_only`` is a limit that only the order of calls keeps, such as "``begin`` succeeded
+    first". Nothing can prove it, so a proof covers the inputs that break it as well. It still limits
+    the inputs a counterexample may use.
+    """
 
     precondition_id: str
     statement: str
     lean_expr: str | None
     assumption_ids: tuple[str, ...]
+    confirms_only: bool = False
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> Precondition:
         read = Fields(raw, where)
         result = cls(read.identifier("precondition_id"), read.text("statement"),
                      read.optional("lean_expr", read.text),
-                     read.scalars("assumption_ids", "identifier", limit=64, minimum=1))
+                     read.scalars("assumption_ids", "identifier", limit=64, minimum=1),
+                     read.optional("confirms_only", read.boolean) or False)
         read.done()
+        if result.confirms_only and result.lean_expr is None:
+            raise ValueError(f"{where} {result.precondition_id} is confirms_only, so it needs a formal expression")
         return result
 
 
 @dataclass(frozen=True, slots=True)
 class ContractFunction:
-    """A function in scope. ``unit`` picks one compiled version of a function that has several."""
+    """A function in scope. ``unit`` picks one compiled version of a function that has several.
+
+    A function in a header is compiled once for each source file that uses it. Each version has its
+    own row, with the same linkage name and place, its own ID and its own preconditions.
+    """
 
     function_id: str
     role: FunctionRole
@@ -138,6 +243,16 @@ class ContractFunction:
             raise ValueError(f"{where}.unit requires linkage_name")
         unique_by(result.preconditions, lambda row: row.precondition_id, f"{where}.preconditions")
         return result
+
+    @property
+    def required(self) -> tuple[Precondition, ...]:
+        """What a proof may assume."""
+        return tuple(row for row in self.preconditions if not row.confirms_only)
+
+    @property
+    def limits(self) -> tuple[Precondition, ...]:
+        """What only a counterexample has to meet as well."""
+        return tuple(row for row in self.preconditions if row.confirms_only)
 
     @property
     def content_sha256(self) -> str:
@@ -179,8 +294,84 @@ class ScopeExclusion:
 
 
 @dataclass(frozen=True, slots=True)
+class BuildDifference:
+    """One way the program that is deployed differs from the build that was analysed.
+
+    ``assumptions`` are those that hold for the analysed build only. ``model:one-thread`` stands for
+    every generated assumption whose ID starts with ``model:one-thread:``. ``source_paths`` are files
+    or folders whose code the deployed program replaces. When both are empty, the difference applies
+    to every decision.
+    """
+
+    difference_id: str
+    analysed: str
+    deployed: str
+    assumptions: tuple[str, ...]
+    source_paths: tuple[str, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> BuildDifference:
+        read = Fields(raw, where)
+        result = cls(read.identifier("difference_id"), read.text("analysed"), read.text("deployed"),
+                     read.scalars("assumptions", "identifier"), read.scalars("source_paths", "path"))
+        read.done()
+        return result
+
+    def affects(self, assumption_ids: Collection[str], source_paths: Collection[str]) -> bool:
+        """Whether a decision that rests on these assumptions and files may not hold for the deployed program."""
+        return not (self.assumptions or self.source_paths) or any(
+            item == name or item.startswith(f"{name}:") for name in self.assumptions for item in assumption_ids
+        ) or any(item == name or item.startswith(f"{name}/") for name in self.source_paths for item in source_paths)
+
+
+def _check_facts(functions: Mapping[str, ContractFunction], assumptions: Mapping[str, ExternalAssumption]) -> None:
+    """Facts about objects name functions of the contract and do not depend on each other in a circle."""
+    needs: dict[str, set[str]] = {}
+    for name, fact in assumptions.items():
+        if fact.keepers is None:
+            continue
+        unknown = sorted(set(fact.keepers.listed) - functions.keys())
+        if unknown:
+            raise ValueError(f"contract assumption {name} names unknown functions {unknown}")
+        for item in (*fact.keepers.established_by, *fact.keepers.ended_by):
+            owner = constructed_class(functions[item].qualified_name)
+            if owner is not None and owner not in fact.keepers.classes:
+                raise ValueError(f"contract assumption {name} must list class {owner}, because {item} is its member")
+        needs[name] = {item for function_id in fact.keepers.established_by
+                       for row in functions[function_id].required for item in row.assumption_ids
+                       if assumptions[item].internal}
+    while needs:
+        ready = {name for name, others in needs.items() if not others & needs.keys()}
+        if not ready:
+            raise ValueError(f"contract assumptions {sorted(needs)} are each needed to establish the other")
+        needs = {name: others for name, others in needs.items() if name not in ready}
+
+
+def _check_precondition(function: ContractFunction, row: Precondition,
+                        assumptions: Mapping[str, ExternalAssumption]) -> None:
+    where = f"contract precondition {row.precondition_id} of {function.function_id}"
+    named = [assumptions[item] for item in row.assumption_ids]
+    if row.confirms_only:
+        if row.lean_expr is None:
+            raise ValueError(f"{where} is confirms_only, so it needs a formal expression to test inputs with")
+        if any(item.kind is not AssumptionKind.CALLER_OBLIGATION or item.guarantor is not Guarantor.CALLER
+               or item.formal_role is not FormalRole.HYPOTHESIS for item in named):
+            raise ValueError(f"{where} is confirms_only, so only the caller can be accountable for it")
+        return
+    facts = [item for item in named if item.internal]
+    if facts and (len(facts) > 1 or facts[0].lean_expr != row.lean_expr or any(
+            item.formal_role is not FormalRole.AMBIENT for item in named if item is not facts[0])):
+        raise ValueError(f"{where} must have exactly the expression of the one data_invariant it names, and "
+                         "every other assumption it names must be ambient")
+
+
+@dataclass(frozen=True, slots=True)
 class ComponentContract(Document):
-    """The version-controlled scope and assumptions one generated model is built for."""
+    """The version-controlled scope and assumptions one generated model is built for.
+
+    Everything decided with it is about the build that ``build_profile`` names. ``differences`` says
+    where the deployed program is not that build.
+    """
 
     SCHEMA: ClassVar[str] = COMPONENT_CONTRACT_SCHEMA
 
@@ -192,6 +383,7 @@ class ComponentContract(Document):
     interfaces: tuple[OutsideInterface, ...]
     assumptions: tuple[ExternalAssumption, ...]
     exclusions: tuple[ScopeExclusion, ...]
+    differences: tuple[BuildDifference, ...]
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> ComponentContract:
@@ -205,6 +397,7 @@ class ComponentContract(Document):
             read.items("interfaces", OutsideInterface.from_mapping),
             read.items("assumptions", ExternalAssumption.from_mapping),
             read.items("exclusions", ScopeExclusion.from_mapping),
+            read.items("differences", BuildDifference.from_mapping, limit=64),
         )
         read.done()
         functions = unique_by(result.functions, lambda row: row.function_id, "contract.functions")
@@ -222,7 +415,27 @@ class ComponentContract(Document):
                 if unknown:
                     raise ValueError(
                         f"contract precondition {condition.precondition_id} names unknown assumptions {unknown}")
+                _check_precondition(function, condition, assumptions)
+        _check_facts(functions, assumptions)
+        result._check_uses(assumptions)
         return result
+
+    def _check_uses(self, assumptions: Mapping[str, ExternalAssumption]) -> None:
+        """Limits for counterexamples stay apart from what a proof assumes, and versions can be told apart."""
+        both = sorted({item for row in self.functions for limit in row.limits for item in limit.assumption_ids}
+                      & {item for row in self.functions for need in row.required for item in need.assumption_ids})
+        if both:
+            raise ValueError(f"contract assumptions {both} are used by a confirms_only precondition and by another")
+        for name, row in unique_by(self.differences, lambda row: row.difference_id, "contract.differences").items():
+            unknown = sorted(item for item in row.assumptions
+                             if item not in assumptions and item.split(":", 1)[0] not in _GENERATED)
+            if unknown:
+                raise ValueError(f"contract difference {name} names unknown assumptions {unknown}")
+        names = Counter(row.linkage_name for row in self.functions if row.linkage_name is not None)
+        unclear = sorted(row.function_id for row in self.functions
+                         if row.linkage_name is not None and names[row.linkage_name] > 1 and row.unit is None)
+        if unclear:
+            raise ValueError(f"contract functions {unclear} have several compiled versions, so each needs its unit")
 
     @property
     def ref(self) -> DocumentRef:

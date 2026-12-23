@@ -1524,7 +1524,29 @@
           "subject": "program",
           "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "CUuidManager"
+        ],
+        "established_by": [
+          "CUuidManager.CUuidManager:43051adb7b"
+        ],
+        "kept_by": [
+          "CUuidManager.RegisterName:65f8a9311c",
+          "CUuidManager.GetUuid:3590e621cb",
+          "CUuidManager.GetName:847f3cb2a4",
+          "CUuidManager.LookupUuid:0a23ef2f81",
+          "CUuidManager.NumUuids:ec4691c4b2",
+          "CUuidManager.UnpackUuid:2f26967b67",
+          "CUuidManager.UnpackUuid:ebf3bb8e2b",
+          "CUuidManager.PackUuid:5acfa45d23",
+          "CUuidManager.DebugDump:83ebd3f58a"
+        ],
+        "ended_by": [
+          "CUuidManager.-CUuidManager:fe1f182c5a"
+        ]
+      }
     },
     {
       "assumption_id": "INDEX-STATE",
@@ -1545,7 +1567,29 @@
           "subject": "program",
           "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "CUuidManager"
+        ],
+        "established_by": [
+          "CUuidManager.CUuidManager:43051adb7b"
+        ],
+        "kept_by": [
+          "CUuidManager.RegisterName:65f8a9311c",
+          "CUuidManager.GetUuid:3590e621cb",
+          "CUuidManager.GetName:847f3cb2a4",
+          "CUuidManager.LookupUuid:0a23ef2f81",
+          "CUuidManager.NumUuids:ec4691c4b2",
+          "CUuidManager.UnpackUuid:2f26967b67",
+          "CUuidManager.UnpackUuid:ebf3bb8e2b",
+          "CUuidManager.PackUuid:5acfa45d23",
+          "CUuidManager.DebugDump:83ebd3f58a"
+        ],
+        "ended_by": [
+          "CUuidManager.-CUuidManager:fe1f182c5a"
+        ]
+      }
     },
     {
       "assumption_id": "EQUAL-LENGTHS",
@@ -1566,7 +1610,29 @@
           "subject": "program",
           "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "CUuidManager"
+        ],
+        "established_by": [
+          "CUuidManager.CUuidManager:43051adb7b"
+        ],
+        "kept_by": [
+          "CUuidManager.RegisterName:65f8a9311c",
+          "CUuidManager.GetUuid:3590e621cb",
+          "CUuidManager.GetName:847f3cb2a4",
+          "CUuidManager.LookupUuid:0a23ef2f81",
+          "CUuidManager.NumUuids:ec4691c4b2",
+          "CUuidManager.UnpackUuid:2f26967b67",
+          "CUuidManager.UnpackUuid:ebf3bb8e2b",
+          "CUuidManager.PackUuid:5acfa45d23",
+          "CUuidManager.DebugDump:83ebd3f58a"
+        ],
+        "ended_by": [
+          "CUuidManager.-CUuidManager:fe1f182c5a"
+        ]
+      }
     },
     {
       "assumption_id": "MANAGER-MEMORY",
@@ -1587,7 +1653,29 @@
           "subject": "program",
           "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "CUuidManager"
+        ],
+        "established_by": [
+          "CUuidManager.CUuidManager:43051adb7b"
+        ],
+        "kept_by": [
+          "CUuidManager.RegisterName:65f8a9311c",
+          "CUuidManager.GetUuid:3590e621cb",
+          "CUuidManager.GetName:847f3cb2a4",
+          "CUuidManager.LookupUuid:0a23ef2f81",
+          "CUuidManager.NumUuids:ec4691c4b2",
+          "CUuidManager.UnpackUuid:2f26967b67",
+          "CUuidManager.UnpackUuid:ebf3bb8e2b",
+          "CUuidManager.PackUuid:5acfa45d23",
+          "CUuidManager.DebugDump:83ebd3f58a"
+        ],
+        "ended_by": [
+          "CUuidManager.-CUuidManager:fe1f182c5a"
+        ]
+      }
     },
     {
       "assumption_id": "REFERENCE-Uuid-16",
@@ -1963,5 +2051,6 @@
       "subject": "Calls of UnpackUuid without a result argument",
       "reason": "Nothing in this build calls this overload, so no caller supports the conditions on it."
     }
-  ]
+  ],
+  "differences": []
 }

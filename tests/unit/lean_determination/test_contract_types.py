@@ -24,7 +24,8 @@ def test_a_statement_relies_only_on_what_its_function_can_run() -> None:
     threads = V.AssumptionKind.CONCURRENCY
     target = Target(scope=("parse", "read_u16", "serve"), generated=(
         ("serve", generated("library:unused")), ("read_u16", generated("library:called")),
-        ("parse", generated("thread:parse", threads)), ("read_u16", generated("thread:read_u16", threads))))
+        *((name, replace(generated(f"thread:{name}", threads), guarantor=V.Guarantor.CALLER))
+          for name in ("parse", "read_u16"))))
     everywhere = replace(generated("settings"), kind=V.AssumptionKind.ENVIRONMENT,
                          describes=(Dependency(K.ENVIRONMENT, "settings", sha("settings")),))
     contract = replace(target.contract, assumptions=(target.assumption, everywhere))
