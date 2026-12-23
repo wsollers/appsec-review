@@ -445,6 +445,7 @@ class DependencyKind(StrEnum):
     CALLER_COVERAGE = "caller_coverage"
     UNCAUGHT_EXCEPTIONS = "uncaught_exceptions"
     OTHER_BUILDS = "other_builds"
+    CALLBACKS = "callbacks"
     DESCRIPTION_TESTS = "description_tests"
     SHARED_FACTS = "shared_facts"
     CHECKER = "checker"
