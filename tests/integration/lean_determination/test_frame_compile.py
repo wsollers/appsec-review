@@ -38,10 +38,13 @@ ALWAYS = ensures("result")
 PLACE = "returns; ensures result = errno ∧ unchanged(errno, 4)"
 
 
+def watched(text: str, compiled: str = "void ()") -> Scene:
+    return Scene.of("plain(variable(retries), 4)", parameters=(), result="Bool", model="Model.t.watch",
+                    outside={"log": (compiled, text)}, variables=(ModelVariable("retries", "retries", "int", 4, False),))
+
+
 def watching(text: str) -> Scene:
-    return in_project(Scene.of("plain(variable(retries), 4)", parameters=(), result="Bool", model="Model.t.watch",
-                               outside={"log": ("void ()", text)},
-                               variables=(ModelVariable("retries", "retries", "int", 4, False),)), "log", "retries")
+    return in_project(watched(text), "log", "retries")
 
 
 def failing(text: str) -> Scene:
@@ -52,6 +55,7 @@ def failing(text: str) -> Scene:
 STATEMENTS = {
     "MOVED": watching("returns").statement(ALWAYS),
     "KEPT": watching("returns; ensures unchanged(variable(retries), 4)").statement(ALWAYS),
+    "HANDED": watched("returns", "void (ptr)").statement(ALWAYS),
     "ERRED": failing("returns").statement(ALWAYS),
     "QUIET": failing("returns; ensures unchanged(errno, 4)").statement(ALWAYS),
 }

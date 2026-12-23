@@ -8,6 +8,7 @@ from pathlib import Path
 from appsec_review.lean.determination.expressions import BLOCK
 from appsec_review.lean.determination.helper_module import every_module, used_definitions
 from appsec_review.lean.determination.proposition import LeanStatement
+from tests.integration.lean_determination import test_frame_compile as frame
 from tests.integration.lean_determination import test_outside_compile as outside
 from tests.integration.lean_determination.test_statements_compile import MODELS, STATEMENTS, compiled
 from tests.unit.lean_determination.scenes import T
@@ -37,7 +38,8 @@ def written_out(statement: LeanStatement) -> LeanStatement:
 
 
 def test_shared_and_written_out_definitions_give_the_same_statement(tmp_path: Path) -> None:
-    chosen = {**{name: STATEMENTS[name] for name in (*TEMPLATES, *MORE)}, **{name: outside.STATEMENTS[name] for name in OUTSIDE}}
+    chosen = {**{name: STATEMENTS[name] for name in (*TEMPLATES, *MORE)}, **{name: outside.STATEMENTS[name] for name in OUTSIDE},
+              **frame.STATEMENTS}
     assert set(TEMPLATES.values()) == set(T)
     assert {text for row in chosen.values() for text in used_definitions(row)} == {
         block for _, text in every_module() for block in text.split("\n\n") if re.search("^def ", block, re.MULTILINE)}
@@ -50,5 +52,5 @@ def test_shared_and_written_out_definitions_give_the_same_statement(tmp_path: Pa
             elif found := re.match(r"def (Allowed|Holds|statement|satisfiable|exercised)\b", line):
                 equal.append(f"example : @{name}OUT{space}.{found[1]} = @{name}{space}.{found[1]} := by with_unfolding_all rfl")
     assert len(equal) >= 4 * len(chosen)
-    assert compiled(tmp_path, {**MODELS, **outside.MODELS}, {
+    assert compiled(tmp_path, {**MODELS, **outside.MODELS, **frame.MODELS}, {
         **chosen, **{f"{name}OUT": written_out(row) for name, row in chosen.items()}}, UNFOLD + "\n".join(equal) + "\n") == {}
