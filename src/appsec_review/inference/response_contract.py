@@ -1146,27 +1146,41 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
         )
         return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()
 
-    # 15. A proof of one fixed Lean statement; the proof checkers decide whether it holds
-    if schema == "appsec-review/lean-proof-answer/1":
+    # 15. Part of a proof of one fixed Lean statement; the proof checkers decide whether the whole holds
+    if schema == "appsec-review/lean-proof-answer/2":
         enums = _load_schema_enums("lean/lean-proof-answer.schema.json")
+        blank = {"schema": schema, "definitions": None, "lemmas": [], "more": False, "needs": [], "missing": None}
         expected_format = {
-            "required": ["schema", "answer", "proof", "missing", "rationale"],
+            "required": ["schema", "answer", "definitions", "lemmas", "more", "needs", "missing", "rationale"],
             "additionalProperties": False,
             "variants": {
-                "proof": {
+                "lemmas": {
                     "skeleton": {
-                        "schema": schema,
-                        "answer": "proof",
-                        "proof": "<Lean text that follows the supplied header>",
-                        "missing": None,
+                        **blank,
+                        "answer": "lemmas",
+                        "definitions": "<Lean commands that come before the lemmas, or null>",
+                        "lemmas": [{
+                            "name": "<a new name>",
+                            "statement": "<binders, colon and type, or null for the supplied theorem>",
+                            "proof": "<the proof, usually starting with by>",
+                            "offered": True,
+                        }],
                         "rationale": "<how the proof works>",
+                    },
+                },
+                "needs": {
+                    "skeleton": {
+                        **blank,
+                        "answer": "needs",
+                        "needs": [{"function": "<a module listed in called>",
+                                   "lemma": "<what has to hold for every call, in Lean or in words>"}],
+                        "rationale": "<what these lemmas are needed for>",
                     },
                 },
                 "gave_up": {
                     "skeleton": {
-                        "schema": schema,
+                        **blank,
                         "answer": "gave_up",
-                        "proof": None,
                         "missing": "<the input that breaks the statement, or the fact that is not stated>",
                         "rationale": "<why no proof can work without it>",
                     },
@@ -1174,9 +1188,12 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
             },
         }
         invariants = (
-            "Return exactly one of the two variants with all five keys.",
-            "`proof` MUST contain the supplied `theorem` at the start of a line with exactly the type `statement.constant`, and no `import`.",
-            "`proof` has at most 60000 characters and MUST NOT contain `sorry`, `axiom`, `native_decide` or `bv_decide`.",
+            "Return exactly one of the three variants with all eight keys.",
+            "`lemmas` have different names. A proof may only use lemmas that stand before it.",
+            "The lemma with the supplied `theorem` as its name MUST have a null `statement` and be the last one. Every other `statement` MUST be text. Without a supplied `theorem`, no lemma has that name.",
+            "No text contains `import`, `sorry`, `axiom`, `native_decide` or `bv_decide`.",
+            "`more` is only true when the wanted lemmas are not yet proved by this answer, and never together with the supplied `theorem`.",
+            "`needs` only names modules listed in `called`.",
             "`missing` MUST name a concrete input or fact when `answer` is `\"gave_up\"`.",
         )
         return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()
