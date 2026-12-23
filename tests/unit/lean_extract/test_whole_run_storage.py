@@ -162,7 +162,8 @@ def test_contents_without_an_exact_form_are_refused(contents: str, construct: st
 
 def test_a_stored_nan_keeps_its_exact_bits() -> None:
     text = "@k = dso_local constant double 0x7FF8000000000001, align 8\n" + read("k")
-    assert block_text(translated(project(text)).globals["k"]) == "Block.ofNats 8 [1, 0, 0, 0, 0, 0, 248, 127]"
+    assert block_text(translated(project(text)).globals["k"]) == (
+        "{ Block.ofNats 8 [1, 0, 0, 0, 0, 0, 248, 127] with named := true }")
 
 
 def test_a_format_with_a_byte_that_is_not_text_is_read_when_it_is_used() -> None:
