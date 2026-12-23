@@ -8,15 +8,16 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from . import contracts
-from .llir import Function, Instr, IRSyntaxError, Layout, Module, Type, Value, type_text, unquote
+from .llir import BasicBlock, Function, Instr, IRSyntaxError, Layout, Module, Type, Value, type_text, unquote
 from .mir import E, Joint, Program, S, T, const, mk, simplify, var, width
 from .ssa import Graph, Refuse, callee_name, promote
 from .statics import GlobalData, Statics, Storage, Unit, is_internal
 
+SEVERAL_DEFINITIONS = "call to a function with several different definitions"
 IDENT = re.compile(r"[^A-Za-z0-9_]+")
 RESERVED = {
     *"abbrev and at attribute axiom by calc case class def deriving do else end example exists extends".split(),
@@ -60,10 +61,11 @@ class Translated:
     program: Program
     callees: list[tuple[str, str]] = field(default_factory=list)
     contracts: list[str] = field(default_factory=list)
-    externals: dict[str, str] = field(default_factory=dict)
+    #: Functions that only an assumption describes, with every type they are called with.
+    externals: dict[str, tuple[str, ...]] = field(default_factory=dict)
     #: Functions without a model that end the program, and those of them that receive a pointer
     #: which is not the address of constant data.
-    endings: dict[str, str] = field(default_factory=dict)
+    endings: dict[str, tuple[str, ...]] = field(default_factory=dict)
     unread: set[str] = field(default_factory=set)
     #: Constants that the function can reach, also through addresses in other constants.
     globals: dict[str, GlobalData] = field(default_factory=dict)
@@ -73,16 +75,24 @@ class _Tainted(Exception):
     """An operand comes from an instruction that was already refused."""
 
 
+def exported(module: Module, name: str) -> bool:
+    """Whether other units can call ``name``, a function or an alias that ``module`` defines."""
+    if name in module.aliases:
+        return name not in module.internal_aliases
+    return not is_internal(module.defines[name][0])
+
+
 class Project:
     """Compiled translation units and the functions translated from them so far.
 
     ``boundary`` holds linker names of functions that callers must treat as outside the model even
-    though the build compiles a body for them. A named assumption then describes each of them.
+    though the build compiles a body for them. A named assumption then describes each of them. A
+    function that only its own unit can call is never one of them, whatever it is named.
     """
 
-    def __init__(self, boundary: Iterable[str] = ()) -> None:
+    def __init__(self, boundary: Iterable[str] = (), units: dict[str, Unit] | None = None) -> None:
         self.boundary = frozenset(boundary)
-        self.units: dict[str, Unit] = {}
+        self.units: dict[str, Unit] = {} if units is None else units
         self.statics = Statics(self.units)
         self.done: dict[tuple[str, str], Translated | Refused] = {}
         self._active: list[tuple[str, str]] = []
@@ -98,7 +108,10 @@ class Project:
     def find(self, unit: str, symbol: str) -> tuple[str, str] | None:
         """The body that a call to ``symbol`` in ``unit`` is modeled with, or None if it is outside the model."""
         found = self.body(unit, symbol)
-        return None if found is None or self.boundary.intersection((symbol, found[1])) else found
+        if found is None:
+            return None
+        module = self.units[found[0]].module
+        return None if any(exported(module, name) for name in self.boundary.intersection((symbol, found[1]))) else found
 
     def body(self, unit: str, symbol: str) -> tuple[str, str] | None:
         """The definition ``symbol`` refers to inside ``unit``: its own, else another unit's."""
@@ -214,8 +227,43 @@ JUMPS = {
     *"longjmp _longjmp siglongjmp __longjmp_chk ____longjmp_chk pthread_exit thrd_exit thr_exit".split(),
     *"_Unwind_Resume _Unwind_ForcedUnwind _Unwind_RaiseException __pthread_unwind_next".split(),
 }
+#: POSIX and C functions that end the program at once. They cannot throw, but glibc does not say so.
+EXITS = {"_exit", "_Exit", "quick_exit"}
 STD_TYPEINFO = re.compile(r"_ZTISt(\d+)(\w+)$")
 DIRECTIVE = re.compile(rb"%([-+ #0]*)(\d+|\*)?(?:\.(\d+|\*)?)?(hh|h|ll|l|z|j|t)?([a-zA-Z%])")
+
+
+def is_reference(attrs: dict[str, Any]) -> bool:
+    return "nonnull" in attrs or "dereferenceable" in attrs
+
+
+def called(table: dict[str, tuple[str, ...]], name: str, ins: Instr) -> None:
+    """Record a call of ``name`` with the types of this instruction."""
+    assert ins.args is not None and ins.ty is not None
+    text = f"{type_text(ins.ty)} ({', '.join(type_text(v.ty) for v in ins.args)})"
+    table[name] = tuple(dict.fromkeys((*table.get(name, ()), text)))
+
+
+def check_results(fn: Function) -> Function:
+    """Mark where a function that returns a reference picks its result.
+
+    With several ``return`` statements the compiler stores each result in a variable and returns that
+    at the closing brace. A null reference is wrong at the statement, so the check belongs there."""
+    if not is_reference(fn.ret_attrs):
+        return fn
+    loads = {i.name: i.args[0].data for b in fn.blocks for i in b.instrs if i.op == "load" and i.args}
+    slots = {i.name for b in fn.blocks for i in b.instrs if i.op == "alloca" and i.name == "retval"}
+    blocks = []
+    for b in fn.blocks:
+        out = []
+        for i in b.instrs:
+            if i.op == "store" and i.args and i.args[1].kind == "local" and i.args[1].data in slots:
+                out.append(Instr("checkref", i.text, args=[i.args[0]], dbg=i.dbg))
+            elif i.op == "ret" and i.args and i.args[0].kind == "local" and loads.get(i.args[0].data) in slots:
+                i = replace(i, info={**i.info, "checked": True})
+            out.append(i)
+        blocks.append(BasicBlock(b.name, out))
+    return replace(fn, blocks=blocks)
 
 
 class _Translator:
@@ -273,7 +321,7 @@ class _Translator:
                 if ty == "p" and ("nonnull" in q.attrs or "sret" in q.attrs or "byval" in q.attrs):
                     self.nonnull.add(name)
             self.out.program.ret = self.result_type(fn.ret)
-            graph = promote(fn)
+            graph = promote(check_results(fn))
         except Refuse as r:
             self.record(r, fn.dbg)
             return Refused(self.u.name, fn.name, self.reasons)
@@ -763,7 +811,11 @@ class _Translator:
             e = self.val(a[0])
             return ("switch", e, [(x % (1 << width(e.ty)), b) for x, b in ins.info["cases"]], ins.info["default"])
         elif op == "ret":
+            if "checked" not in ins.info and a and is_reference(self.fn.ret_attrs):
+                self.reference(self.val(a[0]), ins.dbg)
             return ("ret", self.val(a[0]) if a else None)
+        elif op == "checkref":
+            self.reference(self.val(a[0]), ins.dbg)
         elif op == "unreachable":
             return ("tail", S("ub", None, "never", (raw(".unreachable"),), ins.dbg))
         else:
@@ -868,7 +920,7 @@ class _Translator:
         ret = self.result_type(ins.ty)
         if target is not None:
             if target[0] != self.u.name and self.p.ambiguous(self.u.name, name):
-                raise Refuse("call to a function with several different definitions", detail=name)
+                raise Refuse(SEVERAL_DEFINITIONS, detail=name)
             sub = self.p.translate(*target)
             if isinstance(sub, Refused):
                 r = sub.reasons[0]
@@ -891,7 +943,7 @@ class _Translator:
             if "byval" in at:
                 raise Refuse("aggregate passed to an external function", detail=name)
             args.append(self.argument(v, at, ins.dbg))
-        self.out.externals[name] = f"{type_text(ins.ty)} ({', '.join(type_text(v.ty) for v in ins.args)})"
+        called(self.out.externals, name, ins)
         op = {"p": "ext.ptr", "u": "ext.unit", "b": "ext.bool"}.get(ret, "ext.int")
         return self.result(ins, S(op, None, ret, (raw(name), *args), ins.dbg))
 
@@ -913,7 +965,9 @@ class _Translator:
             raise Refuse("jump out of the function", detail=f"{name} calls {min(jumps)}")
         # A plain call in a function that cannot unwind is only emitted when exceptions are disabled
         # or the callee cannot throw. Otherwise the compiler ends the program with a handler here.
-        return "nounwind" in words or (ins.op == "call" and "nounwind" in self.m.function_attributes(self.fn.name))
+        if name in EXITS or "nounwind" in words:
+            return True
+        return ins.op == "call" and "nounwind" in self.m.function_attributes(self.fn.name)
 
     def ending(self, name: str, ins: Instr) -> S:
         assert ins.args is not None and ins.ty is not None
@@ -921,7 +975,7 @@ class _Translator:
             e = self.argument(v, at, ins.dbg)
             if e.ty == "p" and 0 not in self.constant_data(e):
                 self.out.unread.add(name)
-        self.out.endings[name] = f"{type_text(ins.ty)} ({', '.join(type_text(v.ty) for v in ins.args)})"
+        called(self.out.endings, name, ins)
         return S("Libc.noreturn", None, "never", (E("str", "str", (), name),), ins.dbg)
 
     def uses_contract(self, name: str) -> None:
@@ -937,10 +991,14 @@ class _Translator:
 
     def argument(self, v: Value, attrs: dict[str, Any], dbg: int | None) -> E:
         e = self.val(v)
-        if e.ty == "p" and ("nonnull" in attrs or "dereferenceable" in attrs):
-            if not (e.op in ("glob", "code") or (e.op == "var" and e.data in self.nonnull)):
-                self.emit("checkRef", "u", e, dbg=dbg)
+        if is_reference(attrs):
+            self.reference(e, dbg)
         return e
+
+    def reference(self, e: E, dbg: int | None) -> None:
+        """A reference may not be null."""
+        if e.ty == "p" and not (e.op in ("glob", "code") or (e.op == "var" and e.data in self.nonnull)):
+            self.emit("checkRef", "u", e, dbg=dbg)
 
     def contract(self, name: str, c: contracts.Contract, ins: Instr) -> S:
         assert ins.args is not None and ins.ty is not None

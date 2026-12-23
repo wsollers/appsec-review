@@ -603,6 +603,7 @@
     },
     "job_lean_model_generation": {
       "unit": [
+        "tests/unit/job_lean_model_generation/test_boundary.py",
         "tests/unit/job_lean_model_generation/test_contract.py",
         "tests/unit/job_lean_model_generation/test_job.py",
         "tests/unit/job_lean_model_generation/test_project.py"
@@ -629,7 +630,8 @@
         "tests/unit/job_lean_statement_check/test_contract.py",
         "tests/unit/job_lean_statement_check/test_job.py",
         "tests/unit/job_lean_statement_check/test_job_gaps.py",
-        "tests/unit/job_lean_statement_check/test_questions.py"
+        "tests/unit/job_lean_statement_check/test_questions.py",
+        "tests/unit/job_lean_statement_check/test_thread_sources.py"
       ],
       "integration": [],
       "acceptance": [],

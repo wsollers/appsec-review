@@ -607,5 +607,13 @@
       "assumptions": [],
       "source_paths": []
     }
+  ],
+  "programs": [
+    {
+      "program_id": "smoke_synthetic",
+      "main_path": "src/synthetic.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
   ]
 }

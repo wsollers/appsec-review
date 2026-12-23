@@ -13,6 +13,7 @@ from appsec_review.lean.determination.component import (
     ExternalAssumption,
     FactWording,
     Precondition,
+    Program,
     constructed_class,
     split_name,
 )
@@ -20,7 +21,7 @@ from appsec_review.lean.determination.identity import Dependency
 from appsec_review.lean.determination.model import FunctionCorrespondence, check_manifest
 from appsec_review.lean.determination.proposition import used_assumptions
 from appsec_review.lean.determination.vocabulary import DependencyKind as K
-from tests.unit.lean_determination.examples import FACT, HOLDS, Target, buffered, closed, sha
+from tests.unit.lean_determination.examples import FACT, HOLDS, PATH, Target, buffered, closed, sha
 
 
 def generated(name: str, kind: V.AssumptionKind = V.AssumptionKind.LIBRARY_BEHAVIOR) -> ExternalAssumption:
@@ -111,9 +112,11 @@ def keepers(**changes: Any) -> dict[str, Any]:
      "caller-length.*used by a confirms_only precondition and by another"),
     ({"differences": (BuildDifference("threads", "One.", "Two.", ("no-such-assumption",), ()),)},
      "difference threads names unknown assumptions .*no-such-assumption"),
+    ({"programs": (Program("client", PATH, True, ("parse", "render")),)},
+     "program client contains unknown functions .*render"),
 ], ids=["wrong-guarantor", "wrong-kind", "no-keepers", "keepers-on-a-duty", "no-expression", "other-contract",
         "class-missing", "listed-twice", "wording-not-listed", "user-not-listed", "other-expression", "two-reasons",
-        "limit-on-a-fact", "limit-and-condition", "difference"])
+        "limit-on-a-fact", "limit-and-condition", "difference", "program-function"])
 def test_a_contract_that_contradicts_itself_is_refused(change: dict[str, Any], message: str) -> None:
     made: dict[str, Any] = {"facts": (FACT,), "on_entry": (HOLDS,), **change}
     target = replace(buffered(), **made)

@@ -3,7 +3,7 @@ title: "Evaluation plan: does formalization have value?"
 kind: "process"
 subsystem: "testing and operations"
 status: "current"
-jobs: ["job_cbmc_analysis", "job_inference_security_review"]
+jobs: ["job_cbmc_analysis", "job_esbmc_analysis", "job_inference_security_review"]
 last reconciled: "5c9ed7fb2b00d37d161e309252a99b0868c28035"
 ---
 # Evaluation plan: does formalization have value?
@@ -38,7 +38,7 @@ evidence failure. A proof about a hand-written model is such a case, and so is a
 | Target | Role | Findings |
 |---|---|---|
 | Smoke C++ at `60a3030` | Supporting evidence | Every finding in run `2026-12-22-0001`, after merging duplicates |
-| Smoke C++, [harder cases](#harder-smoke-c-cases) | Reported separately | 36, not written yet |
+| Smoke C++, [harder cases](#harder-smoke-c-cases) | Reported separately | 36, listed after the pipeline has run on them |
 | DDNet UDP stack, from its fix history | Deciding evidence | 37, of which at least 30 must have certain labels |
 | DDNet UDP stack, from GitHub's scan | Decides the GitHub question | Every default-suite alert in UDP code |
 | DDNet UDP stack, from commit history | Reported separately | Not available yet |
@@ -81,6 +81,27 @@ SHA-256 of the rules and of that private part.
 
 These cases are left out of every count behind the two verdicts. If the pipeline wrongly refutes a real one,
 the text of the first verdict must say so.
+
+All 36 cases were delivered, checked and labelled before the list was registered. None was sent back or
+replaced, and the author, the evaluator and the second agent did not disagree on any of them. The list
+describes `944563fb01bcb4861e6f8dd0e39fb18a4af96bb6` of the Smoke C++ repository. The second agent and the
+model that reads the source get that source without its git history, `openapi.yaml` and `design.md`, because
+those show which code is new.
+
+A case whose function has no contract or no model counts as undecided. It is not dropped.
+
+**The list itself is private until the pipeline has run on it.** `registry.json` holds its SHA-256, so that
+anyone can check it afterwards. It was public for a while by mistake:
+
+- Commit `c69b41317` put the list on the shared branch on 2026-12-23 at 01:08:27 (UTC-5). The commit that adds
+  this paragraph deletes the file, but it stays readable in the history.
+- The list has the place, type, title and claimed failure of each case. It has no labels, no kinds of case and
+  no count of real ones.
+- A session that worked on the pipeline after that could have seen it, so these results are not blind for the
+  builders. When they are scored, the report names each session whose branch contains `c69b41317`.
+
+The registered rules say that the list is published before the source-reading model answers it. That step now
+comes last. Everything else in the rules stays as it was.
 
 ### DDNet list
 
@@ -203,7 +224,8 @@ The evaluator is an agent, and no person reviews its labels before scoring. Thes
 judgement:
 
 - **Running the code comes first.** Each label records whether it rests on a native run or only on
-  reading the source. Results are reported for the two groups separately.
+  reading the source. Results are reported for the two groups separately. The harder cases have no such
+  breakdown, because their rules already fix which labels need a run.
 - **A second agent labels what was only read.** It sees the published list and the source, and nothing
   the evaluator wrote. A label based on reading is certain only if both agree. If they disagree and a
   run cannot settle it, the label is a judgment call. The number of disagreements is reported.
@@ -483,9 +505,11 @@ that is correct counts as a false positive removed. One that dismisses a real is
 refutation. They are also reported apart:
 
 - their number and how many were wrong, with the exact 95% range, beside the same figures for all other
-  refutations
-- next to each verdict, what the result would be if every labelled refutation were left undecided. This
-  never replaces the verdict. It shows how far the result depends on judged callers instead of proof.
+  refutations. Callers and other threads are shown apart, so a refutation has either label, both or neither.
+- next to each verdict, what the result would be if every refutation that rests on judged callers were left
+  undecided. This never replaces the verdict. It shows how far the result depends on judged callers instead
+  of proof. Threads are left out of this comparison, because every generated model assumes that no other
+  thread interferes.
 
 **CBMC and ESBMC follow the same rule.**
 
@@ -493,7 +517,8 @@ refutation. They are also reported apart:
   either shows it holds when the object is created and after every function that can change it, or covers
   every way the program can reach the call. Otherwise the finding is undecided, with that reason, and
   the report says how often this happened to each tool.
-- A refutation that relies on callers stands and is labelled.
+- A refutation that relies on callers stands and is labelled. So does one that relies on no other thread
+  interfering, which every harness with a single thread does.
 - A harness does not say which kind each of its conditions is. An agent that has not seen the labels
   sorts them before the tool runs. If it is unclear, the condition counts as being about callers, so
   that doubt cannot help the pipeline.
@@ -539,6 +564,18 @@ Yes in the "can confirm" column means under [the standard above](#what-a-confirm
   In ESBMC, every game server and app file fails on the JSON or HTTP library it includes. The ESBMC session
   does not plan to change this, so both folders are recorded as gaps, like `store.cpp`. CBMC reads almost
   none of this code, so its own row says little about bounded checking in general. Read the combined row.
+
+  The same check on the code of the harder cases (`944563f`), without test programs. Here each game server
+  header was also tried by itself, because a harness can include one header without the rest:
+
+  | Code | ESBMC | CBMC |
+  |---|---|---|
+  | `src/` | 16 of 18 files, all but `store.cpp` and `script.cpp` | 1 of 18, the C file |
+  | `gameserver/src/` | 8 of 13 | 0 of 13 |
+  | `app/src/` | 0 of 12 | 0 of 12 |
+
+  `script.cpp` holds small parsing helpers that other files call. ESBMC treats them as functions without a
+  body, so the rule for those functions applies.
 - **When a tool cannot read the code**, a lead for the pipeline may only mean that the tool could not open
   the file. The report gives the number of findings each method could read. Beside each result against
   the best non-Lean check, it also gives the lead for only the findings that CBMC or ESBMC could read.
@@ -812,7 +849,7 @@ The manifest (`appsec-review/formalization-scoring/1`) names the files. Paths ar
 
 | Field | Content |
 |---|---|
-| `sets` | One entry per list: `list_id`, its `labels` file, an optional `second_labels` file, `answers` files, and pipeline `bundles` with their hashes |
+| `sets` | One entry per list: `list_id`, its `labels` file, an optional `second_labels` file, the `list` file if it is not published yet, `answers` files, and pipeline `bundles` with their hashes |
 | `planted` | Results of the test of the checking agent, if it has run |
 | `causes` | The cause given to each wrong refutation |
 | `corrections` | Labels corrected after results existed. They produce a second result beside the original |
@@ -832,8 +869,8 @@ The bundles hold the answers about input limits and test setup described in
 [What a confirmation needs](#what-a-confirmation-needs), and the scorer reads them from there. A run that
 put nothing in place itself counts as having passed the setup check.
 
-The bundles do not yet say which refutations rest on judged callers. Until they do, the scorer labels
-every refutation that uses an assumption about callers or threads.
+The bundles say which assumptions were judged and not proved. The scorer takes the labels for callers and
+other threads from there.
 
 A refutation that leaves out one of the DDNet programs is recorded as an evidence problem of that answer.
 The scorer then counts it as undecided, and as a wrong refutation if the issue is real.
@@ -855,9 +892,9 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
   outside input, but no whole-program run confirmed it.
 - The confirmation standard depends on the entry lists. An entry missing from a list leaves some real
   findings undecided, for the pipeline and the baselines alike.
-- Neither CBMC nor ESBMC can read the Smoke C++ game server or app, which hold 24 of the 36 harder cases.
-  There the best non-Lean check is sanitizers alone, and they cannot refute. A lead for the pipeline on those
-  cases does not show that Lean beats bounded checking.
+- Neither CBMC nor ESBMC can read the Smoke C++ app, which holds 12 of the 36 harder cases, or 5 of the 13 game
+  server files. There the best non-Lean check is sanitizers alone, and they cannot refute. A lead for the
+  pipeline on those cases does not show that Lean beats bounded checking.
 - GitHub's results are a local reproduction and may differ from what DDNet's developers see.
 - The CBMC and ESBMC results depend on the skill of the session writing their harnesses, as the pipeline does on
   its own authors. The budgets are not equal: the pipeline also had build time.
@@ -888,3 +925,10 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-22 | Recorded the Smoke C++ game server and app as gaps for ESBMC, because its header will not be extended to their JSON and HTTP libraries. Added the known ESBMC misses, and that harnesses allocate objects where the type is visible. Thresholds and the pinned versions are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
 | 2026-12-22 | The line that states a result now also says how much of the code neither CBMC nor ESBMC could read, and that a lead there counts only against sanitizers. Before, only the notes and limits did. The results themselves are decided as before | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
 | 2026-12-23 | Stated which programs a DDNet label covers: the server, the game client and the tools. A refutation that leaves one out is undecided, and is a wrong refutation if the issue is real. No label had to change, because none was made for one program only. Recorded the entry lists of the four DDNet snapshots by hash. Thresholds are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
+| 2026-12-23 | Published the list of 36 harder Smoke C++ cases, with the SHA-256 of its labels and of the second agent's labels. No case was sent back or replaced, and there was no disagreement about a label. Said that a case without a contract or a model counts as undecided. Rules and thresholds are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
+| 2026-12-23 | **Deviation, harder cases.** The list had been pushed to the shared branch at 01:08:27. Deleted it there, kept its hash, and said who could have seen it. The cases stay the same | As above |
+| 2026-12-23 | **Deviation, registered Smoke C++ list.** The session that writes the recursion model searched `data/lean` for "674" at 01:04:58 and saw one line of the list: that it has an entry with CWE-674. By its own account it saw no function, place or description and did not open the file. Its recursion model had been committed at 00:37:43 (`07b5f44b4`). CWE-674 has no statement template, so such findings are undecided either way. The list stays as registered | As above |
+| 2026-12-23 | Labelled refutations that rest on judged callers apart from those that rest on no other thread interfering. Every generated model assumes the second, so one shared label would have marked every refutation. Outcomes and thresholds are unchanged | As above |
+| 2026-12-23 | Checked which files at `944563f` CBMC and ESBMC can read. ESBMC reads 8 of the 13 game server files by themselves, so corrected the limit that said it could read none of the game server. Rules and thresholds are unchanged | As above. The source-reading model was answering the harder cases |
+| 2026-12-23 | Registered the hash of the source-reading model's answers on the 36 harder cases, before comparing them with the labels. Two model sessions read 18 cases each, in list order, from source without history, `openapi.yaml` or `design.md`. Their tool calls were checked afterwards: each read only its own folder and ran no command | As above |
+| 2026-12-23 | The report no longer splits the harder cases by whether a label rests on a run. Their second-label file says how the second agent decided, and the scorer had shown that as what the label rests on. No verdict or count uses the split | The source-reading model's answers had been scored on all three lists, in private. Nothing else |

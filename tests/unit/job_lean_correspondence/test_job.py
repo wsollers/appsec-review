@@ -99,7 +99,8 @@ def execute(job: JobContext) -> dict[str, Any]:
 
 
 def install(monkeypatch: pytest.MonkeyPatch, fake: Fake) -> None:
-    monkeypatch.setattr(correspondence_job, "Program", lambda capture, project: None)
+    monkeypatch.setattr(correspondence_job, "Program", lambda capture: None)
+    monkeypatch.setattr(correspondence_job, "with_boundary", lambda _program, symbols: list(symbols))
     monkeypatch.setattr(correspondence_job, "start_comparisons", lambda *_: fake)
     fake.comparer = type("Notes", (), {"notes": []})()  # type: ignore[attr-defined]
 
@@ -171,18 +172,19 @@ def test_each_component_is_compared_with_the_boundary_its_models_were_made_with(
     fake, boundaries = Fake(), []
     install(monkeypatch, fake)
 
-    def start(state: Any, _harness: Any, _saved: Any, project: Any, *_: Any) -> Fake:
-        boundaries.append((state.contract.contract_id, sorted(project.boundary)))
+    def start(state: Any, _harness: Any, _saved: Any, program: Any, *_: Any) -> Fake:
+        boundaries.append((state.contract.contract_id, program))
         return fake
 
-    monkeypatch.setattr(correspondence_job, "Program", lambda _capture, project: project)
     monkeypatch.setattr(correspondence_job, "start_comparisons", start)
     outputs = {**published(target, "a", "another"), **published(target, "p")}
+    outputs[LEAN_MODEL_MANIFEST, "p/model-manifest.json"]["boundary_functions"] = [
+        {"symbol": "_Z4dumpv", "source": "contract"}]
 
     execute(context(tmp_path / "run", outputs, target.graph.inventory,
-                    {"boundary_functions": [{"contract_id": "packet", "functions": ["_Z4dumpv"]}]}))
+                    {"boundary_functions": [{"contract_id": "another", "functions": ["_Z4lateri"]}]}))
 
-    assert boundaries == [("another", []), ("packet", ["_Z4dumpv"])]
+    assert boundaries == [("another", []), ("packet", ["_Z4dumpv"])], "the manifest decides, not the setting"
 
 
 def test_the_job_fails_when_no_component_can_be_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

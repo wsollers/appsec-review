@@ -29,6 +29,21 @@ def storeIntDropped (n : Nat) (p : Ptr) (_ : BitVec (8 * n)) (al : Nat) (s : Sit
   let _ ← readBytes p n al s
   pure ()
 
+def storePtrDropped (p _v : Ptr) (al : Nat) (s : Site) : M Unit := do
+  let _ ← readBytes p 8 al s
+  pure ()
+
+/-- Loads of a pointer that return the next address. -/
+def loadPtrPlusOne (p : Ptr) (al : Nat) (s : Site) : M Ptr := do
+  match ← loadPtr p al s with
+  | .loc b i => pure (.loc b (i + 1))
+  | .null => pure .null
+
+/-- Releases that do nothing. -/
+def kept (_ : Ptr) (_ : Site) : M Unit := pure ()
+def deleteKept (_ : Kind) (_ : Ptr) (_ : Site) : M Unit := pure ()
+def deleteSizedKept (_ : Kind) (_ : Ptr) (_ : BitVec 64) (_ : Site) : M Unit := pure ()
+
 /-- Pointer steps that move one byte too far. -/
 def ptrIndexPlusOne (p : Ptr) (d : Int) (s : Site) : M Ptr := ptrIndex p (d + 1) s
 def ptrAddPlusOne (p : Ptr) (d : Int) (s : Site) : M Ptr := ptrAdd p (d + 1) s
