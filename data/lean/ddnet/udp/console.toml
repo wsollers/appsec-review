@@ -1,2 +1,536 @@
+title = "DDNet 20.2.1 UDP stack: the external console over TCP"
 deferred = true
+every_program = true
 code = '/network_console(_conn)?\.|/network\.h (CNetConsole|CConsoleNetConnection)'
+entry = ["CNetConsole::Update", "CNetConsole::Recv", "CNetConsole::Send"]
+
+[macros]
+# $1 is the pointer to a connection. Its state is 0 (offline), 1 (online) or 2 (error).
+connection_state = "u32($1 + {CConsoleNetConnection.m_State})"
+connection_socket = "ptr($1 + {CConsoleNetConnection.m_Socket})"
+connection_offset = "i32($1 + {CConsoleNetConnection.m_BufferOffset})"
+error_text = "$1 + {CConsoleNetConnection.m_aErrorString}"
+line_ending = "$1 + {CConsoleNetConnection.m_aLineEnding}"
+live_socket = "from_malloc($1) ∧ writable($1, {NETSOCKET_INTERNAL})"
+# An offline connection has no socket. Any other has one.
+valid_socket = """
+(({connection_state:$1} = 0 ∧ {connection_socket:$1} = null) ∨ ({connection_state:$1} ≠ 0 ∧ {live_socket:{connection_socket:$1}}))"""
+valid_buffer = """
+0 ≤ {connection_offset:$1} ∧ {connection_offset:$1} ≤ 1400
+∧ initialized($1 + {CConsoleNetConnection.m_aBuffer}, {connection_offset:$1})"""
+valid_ending = """
+u8($1 + {CConsoleNetConnection.m_LineEndingDetected}) ≤ 1 ∧ initialized({line_ending:$1}, 2) ∧ u8({line_ending:$1} + 2) = 0"""
+# One of the four connections of the console at `this`, and the console's own socket. $1 is the number of the connection.
+slot = "this_ + {CNetConsole.m_aSlots} + {CNetConsole::CSlot} * $1"
+listener = "ptr(this_ + {CNetConsole.m_Socket})"
+
+[[interface]]
+id = "console-clients"
+description = """TCP connections to the external console's port. Whoever connects can send any bytes before giving the password. The
+console is off unless a port and a password are configured."""
+
+[[interface]]
+id = "log-lines"
+description = """The server's log lines, which the console sends to every client that gave the password. They can contain text that
+players chose."""
+
+# ------------------------------------------------------------------------ one connection
+
+[[assumption]]
+id = "CONNECTION-STATE"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """A connection keeps this fact: its state is offline, online or error. Reset and Init establish it whatever the object held
+before. The other methods keep it."""
+why = """The state is private and only ever set to one of the three names (network_console_conn.cpp:23, 54, 77, 93, 99, 190). CNetConsole::Open
+sets the whole console to zero, which is offline, and then calls Reset for every slot (network_console.cpp:8-33)."""
+refs = ["src/engine/shared/network.h:358-399", "src/engine/shared/network_console_conn.cpp:21-203", "src/engine/shared/network_console.cpp:8-33"]
+state = ["CConsoleNetConnection.m_State"]
+established = ["CConsoleNetConnection::Reset", "CConsoleNetConnection::Init"]
+pins = ["program"]
+
+[[assumption]]
+id = "CONNECTION-SOCKET"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """A connection keeps this fact: when it is offline, it has no socket. Otherwise it has a live socket object from malloc that is
+not part of the connection. Reset establishes it with no socket, and Init with the socket that it gets. The other methods keep it.
+Disconnect releases the socket and then calls Reset."""
+why = """Both members are private. Only Reset and Init write the socket (network_console_conn.cpp:26, 52), and Init sets the state to online
+right after it. An error changes only the state (77, 93, 99, 190). Only Disconnect releases the socket (66)."""
+refs = ["src/engine/shared/network.h:358-399", "src/engine/shared/network_console_conn.cpp:21-203"]
+state = ["CConsoleNetConnection.m_State", "CConsoleNetConnection.m_Socket"]
+established = ["CConsoleNetConnection::Reset", "CConsoleNetConnection::Init"]
+pins = ["program"]
+
+[[assumption]]
+id = "CONNECTION-BUFFER"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """A connection keeps this fact: the number of buffered bytes is 0 to 1400, and that many bytes at the start of the buffer are
+initialized. Their values are not limited in any way. Reset and Init establish it with an empty buffer. The other methods keep it: Update
+adds what it received, and Recv removes the lines that it returns."""
+why = """Update receives at most as many bytes as still fit and adds the number received (network_console_conn.cpp:75-88). Recv
+moves the rest to the front and subtracts what it removed (108-169). All members are private."""
+refs = ["src/engine/shared/network.h:358-399", "src/engine/shared/network_console_conn.cpp:21-169"]
+state = ["CConsoleNetConnection.m_aBuffer", "CConsoleNetConnection.m_BufferOffset"]
+established = ["CConsoleNetConnection::Reset", "CConsoleNetConnection::Init"]
+pins = ["program"]
+
+[[assumption]]
+id = "CONNECTION-LINE-ENDING"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """A connection keeps this fact: the first two bytes of its line ending are initialized, the third is zero, and the flag that says
+whether the client's line ending is known is true or false. Reset and Init establish it with a line feed. The other methods keep it: Recv
+stores only bytes that it compared with a line feed and a carriage return."""
+why = """In this build Reset stores a line feed and two zeros (network_console_conn.cpp:30-40). Recv changes the first two bytes once, before
+it sets the flag (118-126). All members are private."""
+refs = ["src/engine/shared/network.h:358-399", "src/engine/shared/network_console_conn.cpp:21-41", "src/engine/shared/network_console_conn.cpp:108-135"]
+state = ["CConsoleNetConnection.m_LineEndingDetected", "CConsoleNetConnection.m_aLineEnding"]
+established = ["CConsoleNetConnection::Reset", "CConsoleNetConnection::Init"]
+pins = ["program"]
+
+[[assumption]]
+id = "CONNECTION-ERROR-TEXT"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """A connection keeps this fact: its error text is a zero-terminated string of fewer than 256 bytes. Reset and Init establish it with
+an empty text. The other methods keep it: Update and Send copy fixed texts there."""
+why = """Reset stores a zero in the first byte (network_console_conn.cpp:25). Every other write is a str_copy with the size of the array (78, 94,
+100, 191). The member is private, and ErrorString returns a pointer to constant bytes."""
+refs = ["src/engine/shared/network.h:358-399", "src/engine/shared/network_console_conn.cpp:21-106", "src/engine/shared/network_console_conn.cpp:171-203"]
+state = ["CConsoleNetConnection.m_aErrorString"]
+established = ["CConsoleNetConnection::Reset", "CConsoleNetConnection::Init"]
+pins = ["program"]
+
+[[assumption]]
+id = "ACCEPTED-SOCKET"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "Init gets a live socket object from malloc that is not part of the connection."
+why = """CNetConsole::AcceptClient passes on its argument (network_console.cpp:103). It gets that from CNetConsole::Update, where
+net_tcp_accept has just allocated it (network_console.cpp:116-123, net.cpp:1337-1377)."""
+refs = ["src/engine/shared/network_console.cpp:64-123", "src/base/net.cpp:1337-1377"]
+pins = ["direct_callers", "direct_callers:_ZN11CNetConsole12AcceptClientEP18NETSOCKET_INTERNALPK7NETADDR"]
+
+[[assumption]]
+id = "PEER-ADDRESS"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """Init and SetPeerAddr get a readable, aligned address whose type is IPv4 or IPv6. Type, IP address and port are set. It is not part of
+the connection."""
+why = """The address is a local variable of CNetConsole::Update that net_tcp_accept filled in (network_console.cpp:116-123, net.cpp:144-167,
+1337-1377). AcceptClient passes it to Init, and Init to SetPeerAddr (network_console.cpp:103, network_console_conn.cpp:53)."""
+refs = ["src/engine/shared/network_console.cpp:64-123", "src/engine/shared/network_console_conn.cpp:9-56", "src/base/net.cpp:144-167", "src/base/net.cpp:1337-1377"]
+pins = ["direct_callers", "direct_callers:_ZN11CNetConsole12AcceptClientEP18NETSOCKET_INTERNALPK7NETADDR"]
+
+[[assumption]]
+id = "DISCONNECT-REASON"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """The reason given to Disconnect is the connection's own error text or another zero-terminated string of fewer than 256 bytes. It is
+not null."""
+why = """CNetConsole::Close passes a fixed text (network_console.cpp:50). CNetConsole::Drop passes on its argument (61), which is the
+connection's error text in CNetConsole::Update (130) and a fixed text in CEcon::ConLogout and CEcon::Update (econ.cpp:47, 129, 149)."""
+refs = ["src/engine/shared/network_console.cpp:42-62", "src/engine/shared/network_console.cpp:116-132", "src/engine/shared/econ.cpp:42-48", "src/engine/shared/econ.cpp:92-152"]
+pins = ["direct_callers", "direct_callers:_ZN11CNetConsole4DropEiPKc"]
+
+[[assumption]]
+id = "CONNECTION-LINE"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """The text given to CConsoleNetConnection::Send is the connection's own error text or another zero-terminated string of fewer than
+4096 bytes. Its bytes are not limited in any other way."""
+why = """CNetConsole::Send passes on its argument (network_console.cpp:151), for which SENT-LINE states the same limit. Disconnect passes the
+reason that it gets (network_console_conn.cpp:64)."""
+refs = ["src/engine/shared/network_console.cpp:148-154", "src/engine/shared/network_console_conn.cpp:58-69"]
+pins = ["direct_callers", "transitive_callers"]
+
+[[assumption]]
+id = "CONNECTION-LINE-APART"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "The buffer that CConsoleNetConnection::Recv fills in is not part of the connection."
+why = """CNetConsole::Recv passes on its argument (network_console.cpp:138), a local array of CEcon::Update (econ.cpp:99-103). The connection is
+part of the console, which is a member of CEcon."""
+refs = ["src/engine/shared/network_console.cpp:134-146", "src/engine/shared/econ.cpp:92-105"]
+pins = ["direct_callers", "direct_callers:_ZN11CNetConsole4RecvEPciPi"]
+
+# ------------------------------------------------------------------------ the console
+
+[[assumption]]
+id = "CONSOLE-STATES"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The console keeps this fact: each of its four connections is offline, online or in the error state. Open establishes it: it sets the
+whole console to zero and then resets every connection. The other methods keep it. Before the first call of Open it does not hold."""
+why = """The slots are private, and only the methods of the connections change them after Open (network_console.cpp:8-154). CEcon calls no
+other method of the console unless Open succeeded (econ.cpp:86-90, 94, 156, 176)."""
+refs = ["src/engine/shared/network.h:538-575", "src/engine/shared/network_console.cpp:8-154", "src/engine/shared/econ.cpp:50-181"]
+state = ["CConsoleNetConnection.m_State"]
+classes = ["CNetConsole"]
+established = ["CNetConsole::Open"]
+pins = ["program"]
+
+[[assumption]]
+id = "CONSOLE-SOCKETS"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The console keeps this fact for each of its four connections: an offline connection has no socket, and any other has a live socket
+object from malloc. Open establishes it: it sets the whole console to zero and then resets every connection. The other methods keep it.
+Before the first call of Open it does not hold."""
+why = """AcceptClient gives a connection the socket that net_tcp_accept allocated for it (network_console.cpp:116-123, net.cpp:1337-1377). Only
+Disconnect releases it, and then resets the connection (network_console_conn.cpp:58-69)."""
+refs = ["src/engine/shared/network.h:538-575", "src/engine/shared/network_console.cpp:8-154", "src/engine/shared/network_console_conn.cpp:21-69", "src/base/net.cpp:1337-1377"]
+state = ["CConsoleNetConnection.m_State", "CConsoleNetConnection.m_Socket"]
+classes = ["CNetConsole"]
+established = ["CNetConsole::Open"]
+pins = ["program"]
+
+[[assumption]]
+id = "CONSOLE-SOCKETS-APART"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The console keeps this fact: no two of its four connections have the same socket object, and none of these objects is part of the
+console. Open establishes it: afterwards no connection has a socket. The other methods keep it. Before the first call of Open it does not hold."""
+why = """Each socket comes from its own call of net_tcp_accept and goes to one connection (network_console.cpp:116-123, 77-107,
+net.cpp:1337-1377)."""
+refs = ["src/engine/shared/network_console.cpp:8-132", "src/base/net.cpp:1337-1377"]
+state = ["CConsoleNetConnection.m_Socket"]
+classes = ["CNetConsole"]
+established = ["CNetConsole::Open"]
+pins = ["program"]
+
+[[assumption]]
+id = "CONSOLE-BUFFERS"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The console keeps this fact for each of its four connections: the number of buffered bytes is 0 to 1400, and that many bytes at the
+start of the connection's buffer are initialized. Their values are not limited in any way. Open establishes it with empty buffers. The other
+methods keep it. Before the first call of Open it does not hold."""
+why = """The slots are private, and only the methods of the connections change the buffers after Open. Those keep CONNECTION-BUFFER
+(network_console_conn.cpp:71-169)."""
+refs = ["src/engine/shared/network.h:538-575", "src/engine/shared/network_console.cpp:8-154", "src/engine/shared/network_console_conn.cpp:21-169"]
+state = ["CConsoleNetConnection.m_aBuffer", "CConsoleNetConnection.m_BufferOffset"]
+classes = ["CNetConsole"]
+established = ["CNetConsole::Open"]
+pins = ["program"]
+
+[[assumption]]
+id = "CONSOLE-LINE-ENDINGS"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The console keeps this fact for each of its four connections: the first two bytes of the line ending are initialized, the third is
+zero, and the flag that says whether the client's line ending is known is true or false. Open establishes it. The other methods keep it.
+Before the first call of Open it does not hold."""
+why = """Open sets everything to zero and then resets every connection, which stores a line feed (network_console.cpp:11, 27-30). After that only
+CConsoleNetConnection::Recv and Reset change these bytes (network_console_conn.cpp:30-40, 118-126)."""
+refs = ["src/engine/shared/network.h:538-575", "src/engine/shared/network_console.cpp:8-154", "src/engine/shared/network_console_conn.cpp:21-135"]
+state = ["CConsoleNetConnection.m_LineEndingDetected", "CConsoleNetConnection.m_aLineEnding"]
+classes = ["CNetConsole"]
+established = ["CNetConsole::Open"]
+pins = ["program"]
+
+[[assumption]]
+id = "CONSOLE-LISTENER"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The console keeps this fact: it has no socket of its own, or a live socket object from malloc that is not part of the console and is not
+the socket of any connection. Open establishes it. The other methods keep it: Close releases the socket and then stores null. Before the first
+call of Open it does not hold."""
+why = """Open stores what net_tcp_create allocated, or null when it fails (network_console.cpp:14-25, net.cpp:1284-1321). Only Open and Close
+write or release it (14-25, 52-53). The connections get objects from other allocations (net.cpp:1337-1377)."""
+refs = ["src/engine/shared/network_console.cpp:8-54", "src/engine/shared/network_console.cpp:116-123", "src/base/net.cpp:1284-1377"]
+state = ["CNetConsole.m_Socket"]
+established = ["CNetConsole::Open"]
+pins = ["program"]
+
+[[assumption]]
+id = "CONSOLE-BAN-LIST"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The console keeps this fact: its pointer to the server's ban list is initialized. Open establishes it. No other method changes it.
+Before the first call of Open it does not hold."""
+why = "Open stores its argument (network_console.cpp:12). The member is private, and nothing else writes it."
+refs = ["src/engine/shared/network.h:538-575", "src/engine/shared/network_console.cpp:8-33"]
+state = ["CNetConsole.m_pNetBan"]
+established = ["CNetConsole::Open"]
+pins = ["program"]
+
+[[assumption]]
+id = "CLIENT-NUMBER"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "The client number given to Send, Drop, ClientAddr and ClientAddrString is from 0 to 3."
+why = """CEcon::Update passes the number that Recv stored or a loop counter below 4 (econ.cpp:100-150), and CEcon::Send a loop counter or a number
+that it checked (159-171). ConLogout checks it (46). The two callbacks get it from AcceptClient and Drop (econ.cpp:18-40,
+network_console.cpp:59, 111). CNetConsole::Update passes a loop counter (130)."""
+refs = ["src/engine/shared/econ.cpp:18-172", "src/engine/shared/network_console.cpp:56-146"]
+pins = ["direct_callers", "function_closure:_ZN11CNetConsole4RecvEPciPi"]
+
+[[assumption]]
+id = "SENT-LINE"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """The text given to CNetConsole::Send is a zero-terminated string of fewer than 4096 bytes. Its bytes are not limited in any other way."""
+why = """CEcon::NewClientCallback and CEcon::Update pass fixed texts and a local array of 64 bytes (econ.cpp:28, 111-122). CEcon::Send passes on a
+log line from CServer::SendLogLine (server.cpp:660-670). It is an array of 4096 bytes that str_format terminated (logger.h:37, log.cpp:95-115)."""
+refs = ["src/engine/shared/econ.cpp:18-30", "src/engine/shared/econ.cpp:92-172", "src/engine/server/server.cpp:660-670", "src/base/logger.h:20-60", "src/base/log.cpp:76-115"]
+pins = ["direct_callers", "direct_callers:_ZN5CEcon4SendEiPKc", "direct_callers:_ZN7CServer11SendLogLineEPK11CLogMessage"]
+
+[[assumption]]
+id = "LINE-BUFFER"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "Both Recv functions get a buffer of 1400 writable bytes and are told that it has 1399. What it held before is not limited in any way."
+why = """CEcon::Update passes a local array of 1400 bytes and its size minus one (econ.cpp:99-103). CNetConsole::Recv passes both on
+(network_console.cpp:138)."""
+refs = ["src/engine/shared/econ.cpp:92-105", "src/engine/shared/network_console.cpp:134-146"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "LINE-BUFFER-APART"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "The buffer that CNetConsole::Recv fills in is not part of the console."
+why = "CEcon::Update passes a local array (econ.cpp:99-103). The console is a member of CEcon."
+refs = ["src/engine/shared/econ.cpp:92-105"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "LINE-CLIENT"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "The result pointer given to CNetConsole::Recv points to a writable, aligned integer. It is not part of the console or of the line buffer."
+why = "CEcon::Update passes the address of a local variable (econ.cpp:100-103)."
+refs = ["src/engine/shared/econ.cpp:92-105"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "REFUSED-SOCKET"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """The function inside AcceptClient that refuses a client holds the address of AcceptClient's argument `Socket`. That is a live socket object
+from malloc."""
+why = """The function captures `Socket` by reference (network_console.cpp:66). CNetConsole::Update passes what net_tcp_accept has just allocated
+(116-123, net.cpp:1337-1377). AcceptClient returns after every call (73-74, 89-90, 96-97, 105-106), so the socket is released once."""
+refs = ["src/engine/shared/network_console.cpp:64-123", "src/base/net.cpp:1337-1377"]
+pins = ["direct_callers", "direct_callers:_ZN11CNetConsole12AcceptClientEP18NETSOCKET_INTERNALPK7NETADDR"]
+
+[[assumption]]
+id = "REFUSAL-TEXT"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "The text given to the function inside AcceptClient that refuses a client is a zero-terminated string of fewer than 256 bytes."
+why = """AcceptClient passes three fixed texts, or a local array of 256 bytes that CNetBan::IsBanned filled in and terminated
+(network_console.cpp:71-107)."""
+refs = ["src/engine/shared/network_console.cpp:64-107", "src/engine/shared/netban.h:201-249", "src/engine/shared/netban.cpp:374-417"]
+pins = ["direct_callers"]
+
+# ------------------------------------------------------------------------ conditions
+
+[[require]]
+id = "state"
+of = "CConsoleNetConnection::(State|Disconnect|Update|Recv|Send)"
+text = "the connection is offline, online or in the error state"
+lean = "{connection_state:this_} ≤ 2"
+assumption = "CONNECTION-STATE"
+
+[[require]]
+id = "socket"
+of = "CConsoleNetConnection::(Disconnect|Update|Send)"
+text = "the connection is offline and has no socket, or it has a live socket object that is not part of the connection"
+lean = """
+{valid_socket:this_} ∧ separate(this_, {CConsoleNetConnection}, {connection_socket:this_}, {NETSOCKET_INTERNAL})"""
+assumption = "CONNECTION-SOCKET"
+
+[[require]]
+id = "buffered"
+of = "CConsoleNetConnection::(Update|Recv)"
+text = "the number of buffered bytes is 0 to 1400, and that many bytes are initialized"
+lean = "{valid_buffer:this_}"
+assumption = "CONNECTION-BUFFER"
+
+[[require]]
+id = "line-ending"
+of = "CConsoleNetConnection::(Disconnect|Recv|Send)"
+text = "the first two bytes of the line ending are initialized, and the third is zero"
+lean = "{valid_ending:this_}"
+assumption = "CONNECTION-LINE-ENDING"
+
+[[require]]
+id = "error-text"
+of = "CConsoleNetConnection::(Disconnect|Send)"
+text = "the connection's error text is a zero-terminated string of fewer than 256 bytes"
+lean = "terminated({error_text:this_}) ∧ strlen({error_text:this_}) < 256"
+assumption = "CONNECTION-ERROR-TEXT"
+
+[[require]]
+id = "accepted"
+of = "CConsoleNetConnection::Init"
+text = "Socket is a live socket object that is not part of the connection"
+lean = "{live_socket:Socket} ∧ separate(this_, {CConsoleNetConnection}, Socket, {NETSOCKET_INTERNAL})"
+assumption = "ACCEPTED-SOCKET"
+
+[[require]]
+id = "address"
+of = "CConsoleNetConnection::(Init|SetPeerAddr)"
+text = "pAddr points to an IPv4 or IPv6 address that is not part of the connection"
+lean = """
+readable(pAddr, {NETADDR}) ∧ aligned(pAddr, 4) ∧ plain(pAddr, {NETADDR.port} + 2) ∧ (u32(pAddr) = 1 ∨ u32(pAddr) = 2)
+∧ separate(this_, {CConsoleNetConnection}, pAddr, {NETADDR})"""
+assumption = "PEER-ADDRESS"
+
+[[require]]
+id = "reason"
+of = "CConsoleNetConnection::Disconnect"
+text = "pReason is the connection's own error text or another zero-terminated string of fewer than 256 bytes"
+lean = "pReason = {error_text:this_} ∨ (terminated(pReason) ∧ strlen(pReason) < 256)"
+assumption = "DISCONNECT-REASON"
+
+[[require]]
+id = "text"
+of = "CConsoleNetConnection::Send"
+text = "pLine is the connection's own error text or another zero-terminated string of fewer than 4096 bytes"
+lean = "pLine = {error_text:this_} ∨ (terminated(pLine) ∧ strlen(pLine) < 4096)"
+assumption = "CONNECTION-LINE"
+
+[[require]]
+id = "line"
+of = "(CNetConsole|CConsoleNetConnection)::Recv"
+text = "pLine points to 1400 writable bytes, and MaxLength is 1399"
+lean = "MaxLength.toInt = 1399 ∧ writable(pLine, 1400)"
+assumption = "LINE-BUFFER"
+
+[[require]]
+id = "line-apart"
+of = "CConsoleNetConnection::Recv"
+text = "the bytes at pLine are not part of the connection"
+lean = "separate(this_, {CConsoleNetConnection}, pLine, 1400)"
+assumption = "CONNECTION-LINE-APART"
+
+[[require]]
+id = "line-apart"
+of = "CNetConsole::Recv"
+text = "the bytes at pLine are not part of the console"
+lean = "separate(this_, {CNetConsole}, pLine, 1400)"
+assumption = "LINE-BUFFER-APART"
+
+[[require]]
+id = "line-client"
+of = "CNetConsole::Recv"
+text = "pClientId points to a writable integer that is not part of the console or of the line buffer"
+lean = """
+writable(pClientId, 4) ∧ aligned(pClientId, 4) ∧ separate(this_, {CNetConsole}, pClientId, 4) ∧ separate(pLine, 1400, pClientId, 4)"""
+assumption = "LINE-CLIENT"
+
+[[require]]
+id = "client"
+of = "CNetConsole::(Send|Drop|ClientAddr|ClientAddrString)"
+text = "ClientId is from 0 to 3"
+lean = "0 ≤ ClientId.toInt ∧ ClientId.toInt ≤ 3"
+assumption = "CLIENT-NUMBER"
+
+[[require]]
+id = "text"
+of = "CNetConsole::Send"
+text = "pLine is a zero-terminated string of fewer than 4096 bytes"
+lean = "terminated(pLine) ∧ strlen(pLine) < 4096"
+assumption = "SENT-LINE"
+
+[[require]]
+id = "states"
+of = "CNetConsole::(Close|Drop|AcceptClient|Update|Recv|Send)"
+text = "each of the four connections is offline, online or in the error state"
+lean = "every(i, 4, {connection_state:{slot:i}} ≤ 2)"
+assumption = "CONSOLE-STATES"
+
+[[require]]
+id = "sockets"
+of = "CNetConsole::(Close|Drop|Update|Send)"
+text = "each of the four connections is offline and has no socket, or it has a live socket object"
+lean = "every(i, 4, {valid_socket:{slot:i}})"
+assumption = "CONSOLE-SOCKETS"
+
+[[require]]
+id = "sockets-apart"
+of = "CNetConsole::(Close|Drop|Update)"
+text = "no two connections have the same socket object, and none of these objects is part of the console"
+lean = """
+every(i, 4, separate(this_, {CNetConsole}, {connection_socket:{slot:i}}, {NETSOCKET_INTERNAL})
+  ∧ every(j, 4, j < i → separate({connection_socket:{slot:i}}, {NETSOCKET_INTERNAL}, {connection_socket:{slot:j}}, {NETSOCKET_INTERNAL})))"""
+assumption = "CONSOLE-SOCKETS-APART"
+
+[[require]]
+id = "buffers"
+of = "CNetConsole::(Update|Recv)"
+text = "in each of the four connections, the number of buffered bytes is 0 to 1400, and that many bytes are initialized"
+lean = "every(i, 4, {valid_buffer:{slot:i}})"
+assumption = "CONSOLE-BUFFERS"
+
+[[require]]
+id = "line-endings"
+of = "CNetConsole::(Close|Drop|Recv|Send)"
+text = "in each of the four connections, the first two bytes of the line ending are initialized, and the third is zero"
+lean = "every(i, 4, {valid_ending:{slot:i}})"
+assumption = "CONSOLE-LINE-ENDINGS"
+
+[[require]]
+id = "listener"
+of = "CNetConsole::(Close|Update)"
+text = "the console has no socket of its own, or a live socket object that is not part of the console and is not the socket of any connection"
+lean = """
+{listener:} = null ∨ ({live_socket:{listener:}} ∧ separate(this_, {CNetConsole}, {listener:}, {NETSOCKET_INTERNAL})
+  ∧ every(i, 4, separate({listener:}, {NETSOCKET_INTERNAL}, {connection_socket:{slot:i}}, {NETSOCKET_INTERNAL})))"""
+assumption = "CONSOLE-LISTENER"
+
+[[require]]
+id = "ban-list"
+of = "CNetConsole::NetBan"
+text = "the pointer to the ban list is initialized"
+lean = "initialized(this_ + {CNetConsole.m_pNetBan}, 8)"
+assumption = "CONSOLE-BAN-LIST"
+
+[[require]]
+id = "refused"
+of = 'CNetConsole::AcceptClient::.*operator\(\)'
+text = "the function holds the address of a pointer to a live socket object"
+lean = """
+plain(this_, 8) ∧ plain(ptr(this_), 8) ∧ aligned(ptr(this_), 8)
+∧ from_malloc(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), {NETSOCKET_INTERNAL})"""
+assumption = "REFUSED-SOCKET"
+
+[[require]]
+id = "refusal"
+of = 'CNetConsole::AcceptClient::.*operator\(\)'
+text = "pError is a zero-terminated string of fewer than 256 bytes"
+lean = "terminated(pError) ∧ strlen(pError) < 256"
+assumption = "REFUSAL-TEXT"
+
+# ------------------------------------------------------------------------ functions outside the console
+
+[[outside]]
+symbol = "_Z20net_set_non_blockingP18NETSOCKET_INTERNAL"
+system = ["ioctl"]
+guarantor = "operating_system"
+statement = """`net_set_non_blocking` changes a setting of the operating system's socket, and returns any number. The socket has to be a
+live object. If the setting cannot be changed, the call logs that, and the server's logger can send the line on during the call.
+The connection that `CConsoleNetConnection::Init` sets up is offline then, and so are all connections in `CNetConsole::Open`, so
+the line is not sent to them and does not change them. Other online connections may change, which the model does not show."""
+why = """src/base/net.cpp:688-719 calls ioctl and logs its errors. The logger calls CServer::SendLogLine, which sends to online clients.
+Init calls Reset first, and Open starts with a new console. CNetConsole::Send returns at once for a connection that is not online."""
+refs = ["src/base/net.cpp:688-719", "src/engine/server/server_logger.cpp:12-41", "src/engine/server/server.cpp:660-670", "src/engine/shared/econ.cpp:152-169", "src/engine/shared/network_console.cpp:8-33", "src/engine/shared/network_console.cpp:148-154", "src/engine/shared/network_console_conn.cpp:21-56"]
+lean = "returns; requires readable(arg1, {NETSOCKET_INTERNAL})"
+
+# ------------------------------------------------------------------------ what this contract leaves out
+
+[[exclusion]]
+subject = "The callbacks of the console"
+reason = """CNetConsole::AcceptClient and CNetConsole::Drop call functions through pointers that SetCallbacks stored. A model does not cover such calls yet,
+so these two functions and CNetConsole::Update, which calls both, have no model. What they do to the console is assumed and not proved."""
+
+[[exclusion]]
+subject = "Log lines during a call"
+reason = """net_set_non_blocking can log, and the server's logger sends a log line to the online console clients at once, through CNetConsole::Send.
+The connections of other clients can therefore change while CConsoleNetConnection::Init runs. Its model does not show that."""

@@ -68,7 +68,7 @@ SPECIALIZED_WORKERS = {
         "choose_lean_statement", "appsec-review/lean-statement-choice/1", "modeled_function",
         skill="lean-statement-choice"),
     "lean_proof_writer": Worker("job_lean_determination", "lean_proof_writer",
-        "write_lean_proof", "appsec-review/lean-proof-answer/1", "modeled_function",
+        "write_lean_proof", "appsec-review/lean-proof-answer/2", "modeled_function",
         skill="lean-proof-search"),
 }
 BUILD_FAMILIES = ("native", "rust", "go", "java", "node", "dotnet", "python", "php", "wasm")

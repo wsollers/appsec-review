@@ -12,8 +12,10 @@ from tests.unit.job_lean_determination.run import (
     Given,
     Ran,
     Writer,
+    answered,
     finding,
     gives_up,
+    lemma,
     proves,
     run,
     target,
@@ -27,20 +29,31 @@ def one(root: Path, writer: Writer | None = None, numbers: tuple[int, ...] = (1,
     return run(root, Given.of(place, *(finding(place, number) for number in numbers)), writer, **settings)
 
 
-@pytest.mark.parametrize("change, problem", [
-    ({"proof": f"import Lean\n{PROOF}"}, "import"),
-    ({"proof": f"public meta import Lean\n{PROOF}"}, "import"),
-    ({"proof": PROOF.replace(THEOREM, "another")}, THEOREM),
-    ({"proof": f"-- theorem {THEOREM}\nexample : True := trivial"}, THEOREM),
-    ({"proof": None}, ""),
-    ({"answer": "gave_up"}, ""),
-    ({"decision": "refuted"}, ""),
-])
-def test_an_answer_in_the_wrong_form_never_reaches_lean(change: dict[str, object], problem: str) -> None:
-    raw = {"schema": "appsec-review/lean-proof-answer/1", "answer": "proof", "proof": PROOF, "missing": None,
-           "rationale": "The bounds follow."}
-    assert read_answer(raw, ROOT)[0].proof == PROOF
-    answer, problems = read_answer({**raw, **change}, ROOT)
+STATEMENT, WANTED = {"theorem": THEOREM, "called": [{"module": "Model.t.read_u16"}]}, {"wanted": ["It returns."], "called": []}
+LAST = lemma(THEOREM, statement=None)
+
+
+@pytest.mark.parametrize("asked, change, problem", [
+    (STATEMENT, {"lemmas": [lemma("a", f"import Lean\n{PROOF}")]}, "import"),
+    (STATEMENT, {"definitions": "public meta import Lean"}, "import"),
+    (STATEMENT, {"lemmas": [lemma("a"), lemma("a")]}, "same name"),
+    (STATEMENT, {"lemmas": [lemma("a", statement=None)]}, "statement must be null"),
+    (STATEMENT, {"lemmas": [lemma(THEOREM)]}, "statement must be null"),
+    (STATEMENT, {"lemmas": [LAST, lemma("a")]}, "last"),
+    (STATEMENT, {"lemmas": [LAST], "more": True}, "more"),
+    (WANTED, {"lemmas": [LAST]}, "not asked for"),
+    (STATEMENT, {"lemmas": []}, ""),
+    (STATEMENT, {"answer": "gave_up"}, ""),
+    (STATEMENT, {"decision": "refuted"}, ""),
+    (STATEMENT, {"answer": "needs", "lemmas": [], "needs": [{"function": "Model.t.serve", "lemma": "It returns."}]},
+     "Model.t.serve"),
+], ids=["import", "import-in-definitions", "same-name", "no-type", "own-type", "not-last", "more", "not-asked", "empty",
+        "mixed", "unknown-key", "not-called"])
+def test_an_answer_in_the_wrong_form_never_reaches_lean(asked: dict[str, object], change: dict[str, object],
+                                                        problem: str) -> None:
+    raw = answered("lemmas", lemmas=[lemma("a")])
+    assert read_answer(raw, asked, ROOT)[1] == ()
+    answer, problems = read_answer({**raw, **change}, asked, ROOT)
     assert answer is None and problem in " ".join(problems) and problems
 
 
@@ -58,7 +71,7 @@ def test_the_writer_sees_its_refused_attempts(tmp_path: Path) -> None:
     assert done.decided == {"V-1": ("refuted", None)}
     shown = [request.summary["attempts"] for request in done.writer.requests]
     assert [len(rows) for rows in shown] == [0, 1, 2]
-    assert "omega could not prove the goal" in shown[1][0]["message"] and PROOF.strip() in shown[1][0]["lean"]
+    assert "omega could not prove the goal" in shown[1][0]["message"] and shown[1][0]["lemmas"][0]["proof"] == PROOF
 
 
 def test_the_writer_gets_advice_only_after_a_proof_reached_a_limit(tmp_path: Path) -> None:
@@ -85,5 +98,5 @@ def test_giving_up_ends_the_search_without_a_check(tmp_path: Path) -> None:
 def test_every_try_can_be_read_afterwards(tmp_path: Path) -> None:
     refused = iter(("unsolved goals", None))
     done = one(tmp_path, refuses=lambda _: next(refused))
-    for name in ("asked.json", "answered.json", "proof.lean", "check.json"):
+    for name in ("asked.json", "answered.json", "proof.lean", "proof.json"):
         assert len(done.saved(f"**/proof/tries/*/{name}")) == 2
