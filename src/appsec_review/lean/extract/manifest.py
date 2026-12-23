@@ -28,6 +28,7 @@ from appsec_review.lean.determination.model import (
     ModelFunction,
     ModelManifest,
     ModelParameter,
+    ModelVariable,
     TranslationUnit,
 )
 from appsec_review.lean.determination.vocabulary import (
@@ -45,7 +46,7 @@ from appsec_review.lean.determination.vocabulary import (
 
 from . import contracts
 from .capture import CAPTURE_FLAGS
-from .debuginfo import parameter_types
+from .debuginfo import parameter_types, variable_text
 from .inventory import Origins, Places, Program, digest, printable, tool
 from .leanprint import lean_type
 from .library import Key, Library, support_digest
@@ -454,6 +455,14 @@ class _Builder:
             rows.append(ModelParameter(name, printable(text, 5000), lean_type(ty)))
         return tuple(rows)
 
+    def variables(self, t: Translated) -> tuple[ModelVariable, ...]:
+        rows = []
+        for _, s in sorted(t.state.items()):
+            unit = s.unit or t.unit
+            name, text = variable_text(self.program.project.units[unit].module, s.symbol, self.program.places[unit].scope)
+            rows.append(ModelVariable(s.name, printable(name, 5000), printable(text, 5000), s.size, s.constant))
+        return tuple(rows)
+
     def row(self, key: str, ids: Mapping[str, str]) -> ModelFunction:
         place = self.graph.rows[key]
         definition = self.program.by_key[key]
@@ -468,8 +477,8 @@ class _Builder:
             callees = tuple(sorted(ids[c] for c in place.callees if c in ids))
             reason, detail = failed
             return ModelFunction(
-                *common, FunctionModelStatus.NOT_MODELED, None, None, (), None, callees[:LIMIT], (), (), reason, detail,
-                self.depends(key, ()),
+                *common, FunctionModelStatus.NOT_MODELED, None, None, (), None, (), callees[:LIMIT], (), (), reason,
+                detail, self.depends(key, ()),
             )  # fmt: skip
         module = self.library.module(definition)
         closure = [self.library.module(k) for k in self.library.closure(definition)]
@@ -481,8 +490,8 @@ class _Builder:
         return ModelFunction(
             *common, FunctionModelStatus.MODELED, f"{module.name}.run",
             model_digest(self.library, definition, self.support.sha256),
-            self.parameters(t, module.needs_ext, module.needs_fuel), lean_type(t.program.ret), callees, names,
-            error_kinds(errors), None, None, self.depends(key, names),
+            self.parameters(t, module.needs_ext, module.needs_fuel), lean_type(t.program.ret),
+            self.variables(t), callees, names, error_kinds(errors), None, None, self.depends(key, names),
         )  # fmt: skip
 
     def not_modeled(self, t: Translated | Refused, key: Key) -> tuple[NotModeledReason, str] | None:
@@ -524,7 +533,7 @@ class _Builder:
         return ModelFunction(
             item.function_id, re.sub(r"[^A-Za-z0-9_$.@?]", "_", name), None, item.qualified_name, item.source_path,
             item.start_line, item.end_line, False, None, FunctionModelStatus.NOT_MODELED, None, None, (), None, (), (),
-            (), NotModeledReason.SOURCE_UNAVAILABLE, printable(why), self.depends(name, ()),
+            (), (), NotModeledReason.SOURCE_UNAVAILABLE, printable(why), self.depends(name, ()),
         )  # fmt: skip
 
     def sites(self, key: str) -> tuple[tuple[str, int, int] | None, ...]:

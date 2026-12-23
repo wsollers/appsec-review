@@ -100,12 +100,35 @@ class ModelParameter:
 
 
 @dataclass(frozen=True, slots=True)
+class ModelVariable:
+    """Storage that exists for the whole run and that a model uses without knowing what it holds.
+
+    ``name`` is the model's own name for it. ``constant`` storage is never written, but another file
+    says what is in it.
+    """
+
+    name: str
+    qualified_name: str
+    source_type: str
+    size: int
+    constant: bool
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> ModelVariable:
+        read = Fields(raw, where)
+        result = cls(read.text("name", 5000), read.text("qualified_name", 5000), read.text("source_type", 5000),
+                     read.integer("size", 1), read.boolean("constant"))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class ModelFunction:
     """One compiled function and either its Lean definition or the reason there is none.
 
     ``model_sha256`` covers the generated text of the function, everything it calls and the
     support library, so equal digests mean the same executable semantics. The place fields mean what
-    they do in ``FunctionFingerprint``.
+    they do in ``FunctionFingerprint``. ``variables`` includes those of everything it calls.
     """
 
     function_id: str
@@ -122,6 +145,7 @@ class ModelFunction:
     model_sha256: str | None
     parameters: tuple[ModelParameter, ...]
     result_type: str | None
+    variables: tuple[ModelVariable, ...]
     callees: tuple[str, ...]
     assumption_ids: tuple[str, ...]
     possible_errors: tuple[ModelErrorKind, ...]
@@ -138,12 +162,14 @@ class ModelFunction:
             read.enum("status", FunctionModelStatus),
             read.optional("model_symbol", read.lean_name), read.optional("model_sha256", read.sha256),
             read.items("parameters", ModelParameter.from_mapping, limit=256),
-            read.optional("result_type", read.text), read.scalars("callees", "identifier"),
+            read.optional("result_type", read.text), read.items("variables", ModelVariable.from_mapping),
+            read.scalars("callees", "identifier"),
             read.scalars("assumption_ids", "identifier"), read.enums("possible_errors", ModelErrorKind),
             read.optional("not_modeled_reason", lambda name: read.enum(name, NotModeledReason)),
             read.optional("not_modeled_detail", read.text), read_dependencies(read, "depends_on", 1),
         )
         read.done()
+        unique_by(result.variables, lambda row: row.name, f"{where}.variables")
         model = (result.model_symbol, result.model_sha256, result.result_type)
         reason = (result.not_modeled_reason, result.not_modeled_detail)
         if result.modeled and (None in model or any(item is not None for item in reason)):

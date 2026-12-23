@@ -225,7 +225,7 @@ class Target:
                 sha(f"model {graph.digest(V.DependencyKind.FUNCTION_CLOSURE, row.key)}"
                     + " rewritten" * (key in self.rewritten)) if modeled else None,
                 (ModelParameter("p", "const uint8_t *", "Ptr"), ModelParameter("n", "size_t", "BitVec 64")),
-                "BitVec 32" if modeled else None,
+                "BitVec 32" if modeled else None, (),
                 row.callees, tuple(item.assumption_id for name, item in self.generated if name == key),
                 (V.ModelErrorKind.OUT_OF_BOUNDS_READ,),
                 None if modeled else V.NotModeledReason.INLINE_ASSEMBLY, None if modeled else "asm at line 3",

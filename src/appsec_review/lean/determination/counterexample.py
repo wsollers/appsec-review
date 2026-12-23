@@ -294,8 +294,11 @@ class Answer:
         return not self.holds and self.run.status in ANSWERED
 
 
-def driver(statement: LeanStatement, translated: Translated, imports: Iterable[str]) -> str:
-    """A Lean program that evaluates the parts of a statement on the cases of a file."""
+def driver(statement: LeanStatement, translated: Translated, imports: Mapping[str, str]) -> str:
+    """A Lean program that evaluates the parts of a statement on the cases of a file.
+
+    ``imports`` are the model's modules by name. Every variable they use starts as zeros.
+    """
     names, args = [], []
     for i, (_, ty) in enumerate(translated.program.params):
         names.append(f".ptr x{i}" if ty == "p" else f".int _ x{i}")
@@ -308,6 +311,7 @@ def driver(statement: LeanStatement, translated: Translated, imports: Iterable[s
         v = "r" if len(parts) == 1 else f"r.{k + 1}"
         shown.append(f".ptr {v}" if ty == "p" else f".int 1 (b2i 1 {v})" if ty == "b" else f".int {ty[1:]} {v}")
     modules = sorted(set(imports))
+    zeroed = [f"{m}.state.map Storage.zeroed" for m in modules if "\ndef state : " in imports[m]]
     on = " ".join(["mem", *args])
     space = statement.constant.rpartition(".")[0]
     return "\n".join([
@@ -322,7 +326,7 @@ def driver(statement: LeanStatement, translated: Translated, imports: Iterable[s
         f"        ({space}.outcome {FUEL} {on}) }}",
         "  | _ => none", "",
         "def constants : List (String × Block) :=",
-        "  " + (" ++ ".join(f"{m}.globals" for m in modules) or "[]"), "",
+        "  " + (" ++ ".join([*(f"{m}.globals" for m in modules), *zeroed]) or "[]"), "",
         "def main (args : List String) : IO UInt32 :=",
         f"  Counterexample.main ask constants {ALLOCATION_LIMIT_MB << 20} args", "",
     ])

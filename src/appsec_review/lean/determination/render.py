@@ -105,6 +105,9 @@ _CONSTANTS = f"""\
 /-- Every constant the code uses is in memory with its compiled value. -/
 def constants' (m : {MEM}) : Bool :=
   {{module}}.globals.all fun (name, block) => m.glob.lookup name == some block"""
+_VARIABLES = f"""\
+/-- Every variable the code uses is in memory with its size and alignment, whatever it holds. -/
+def variables' (m : {MEM}) : Bool := m.hasState {{module}}.state"""
 
 _RETURNED = (f"""\
 /-- The model returned normally and `q` holds of the result and the memory it left. -/
@@ -492,7 +495,9 @@ def _source(question: Question, name: str) -> str:
         return " ∨\n  ".join(f"(which' = {number} ∧ {text})" for number, text in rows) or "False"
 
     counts = f"(which' : Nat){given_ext} ({_FUEL} : Nat){inputs}" if ext else f"(which' {_FUEL} : Nat){inputs}"
-    allowed = [_STRICT, f"constants' {BEFORE} = true", *map(lean_condition, question.allowed)]
+    variables = question.function.variables
+    allowed = [_STRICT, f"constants' {BEFORE} = true", *([f"variables' {BEFORE} = true"] if variables else []),
+               *map(lean_condition, question.allowed)]
     terms = [*question.allowed, *([claimed] if claimed is not None else []), *cases,
              *(term for row in question.outside for term in row.terms)]
     assumed = " ∧ ".join(f"Outside{number}{ext}" for number, _ in enumerate(question.outside))
@@ -504,6 +509,7 @@ def _source(question: Question, name: str) -> str:
         f"namespace {name}",
         f"deriving instance DecidableEq for {BLOCK}",
         _CONSTANTS.format(module=question.module),
+        *([_VARIABLES.format(module=question.module)] if variables else []),
         *helpers(terms, (name for row in question.outside for name in row.helpers)),
         *(_stoppable(throws) if stops else _ENDED if throws else _RETURNED),
         f"/-- The inputs the contract allows. -/\ndef Allowed{inputs} : Prop :=\n  " + " ∧\n  ".join(allowed),
@@ -760,6 +766,11 @@ def _assumed(question: Question, proposition: FrozenProposition, contract: Compo
     yield ("Nothing else about memory: pointers may be null, invalid, released, or overlap, and memory may be "
            f"uninitialized, wherever no precondition rules it out.{failing}")
     yield "Constants the code uses have their compiled values, and the model applies all of its checks."
+    if question.function.variables:
+        shown = ", ".join(f"{row.qualified_name} ({row.source_type}{', constant' if row.constant else ''})"
+                          for row in question.function.variables)
+        yield ("The code uses storage that exists for the whole run. It may hold anything, also undefined bytes, "
+               f"wherever no precondition rules it out: {shown}.")
     for outside in question.outside:
         yield from outside.reading()
     known, disputed = assumption_index(contract, manifest), proposition.disputed_assumption_ids

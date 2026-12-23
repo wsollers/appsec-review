@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from appsec_review.lean.determination import vocabulary as V
+from appsec_review.lean.determination.model import ModelVariable
 from appsec_review.lean.determination.proposition import Property
 from appsec_review.lean.determination.render import NotRendered
 from tests.unit.lean_determination.examples import ROOT, Target, claim, lead
@@ -85,6 +86,19 @@ def test_model_that_cannot_be_called_is_refused(changes: dict[str, Any]) -> None
     with pytest.raises(NotRendered) as refused:
         Scene.of(**changes).statement(NO_UB)
     assert refused.value.reason is V.UndecidedReason.TOOL_FAILURE
+
+
+def test_variables_are_there_with_unknown_contents() -> None:
+    """Without them the model would be stuck, so a false statement would say nothing about the code."""
+    rows = (ModelVariable("g_seq@a.cpp", "ns::g_seq", "unsigned int", 4, False),)
+    scene = Scene.of(*NEEDS, variables=rows)
+    source = scene.statement(NO_UB).source
+    assert "m.hasState Model." in definition(source, "variables'")
+    assert "variables' mem' = true" in definition(source, "Allowed")
+    row = claim(Target())
+    (line,) = [text for text in scene.reading(row, scene.frozen(row)).lines if "ns::g_seq (unsigned int)" in text]
+    assert "may hold anything" in line
+    assert "variables'" not in Scene.of(*NEEDS).statement(NO_UB).source
 
 
 @pytest.mark.parametrize("asked", [

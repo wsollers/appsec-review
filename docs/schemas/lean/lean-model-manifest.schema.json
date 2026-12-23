@@ -508,6 +508,44 @@
         }
       }
     },
+    "variable": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "qualified_name",
+        "source_type",
+        "size",
+        "constant"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S"
+        },
+        "qualified_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S"
+        },
+        "source_type": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "constant": {
+          "type": "boolean"
+        }
+      }
+    },
     "model_function": {
       "type": "object",
       "description": "A modeled function has a symbol, digest and result type. A function that is not modeled has a reason and detail instead. A modeled function may call only modeled functions.",
@@ -519,6 +557,7 @@
         "compiler_generated",
         "status",
         "parameters",
+        "variables",
         "callees",
         "assumption_ids",
         "possible_errors",
@@ -624,6 +663,13 @@
           "minLength": 1,
           "maxLength": 2000,
           "pattern": "\\S"
+        },
+        "variables": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/variable"
+          }
         },
         "callees": {
           "type": "array",
