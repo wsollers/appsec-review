@@ -130,6 +130,9 @@ CONTROLS = (
     Control("a function address is one byte off", "pure", "function", "(Ptr.loc (.code {0}) 1)"),
 )
 
+#: The ones about functions outside the model.
+OUTSIDE = frozenset(c.name for c in CONTROLS if c.rule == "ext")
+
 
 class _Table(Mapping[str, str]):
     """A rule table that counts lookups and can answer one of them with a wrong rule."""
@@ -173,7 +176,8 @@ def printer_for(control: Control, at: int | None) -> Printer:
 def choose(counted: Printer, count: int) -> list[tuple[str, Printer]]:
     """Wrong models for a function: each comparison on its own, then other rules everywhere.
 
-    Boundary comparisons are what findings are about, so they get at least half of ``count``.
+    Boundary comparisons are what findings are about, so they get at least half of ``count``. The wrong
+    ways to treat code outside the model come next, because no other wrong model shows that it is compared.
     """
     ops, pure = counted.ops, counted.pure
     assert isinstance(ops, _Table) and isinstance(pure, _Table)
@@ -187,6 +191,7 @@ def choose(counted: Printer, count: int) -> list[tuple[str, Printer]]:
             single += [(f"{c.name}, use {k + 1} of {uses}", printer_for(c, k)) for k in range(uses)]
         elif uses:
             every.append((c.name, printer_for(c, None)))
+    every.sort(key=lambda row: row[0] not in OUTSIDE)
     room = max(count - len(every), math.ceil(count / 2))
     step = max(1, math.ceil(len(single) / room))
     chosen = single[::step][:room]

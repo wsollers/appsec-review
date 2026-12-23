@@ -72,7 +72,10 @@ UNSEEN = ["strcpy", "strncat", "atoi"]
 ENDS = ["_exit", "_Exit", "quick_exit"]
 #: Functions that each build calls through the runtime, which corrects what the sanitizer does with them.
 WRAPPED = {
-    "address": ["malloc", "calloc", *SIGNS, *TREES, *ENDS, "__asan_memcpy", "__asan_memmove", "__asan_memset"],
+    "address": [
+        *("malloc", "calloc", *SIGNS, *TREES, *ENDS, "__asan_memcpy", "__asan_memmove", "__asan_memset"),
+        *("__asan_set_shadow_f8", "__asan_alloca_poison", *(f"__asan_stack_malloc_{size}" for size in range(11))),
+    ],
     "memory": ["_Znwm", "_Znam", *SIGNS, *TREES, *ENDS, *UNSEEN, "__msan_memcpy", "__msan_memmove", "__msan_memset"],
 }
 #: The standard library asks for some functions to be compiled into their callers only. Without that
@@ -91,8 +94,9 @@ SANITIZE = {
     "address": [
         *("-fsanitize=address,undefined,float-cast-overflow", "-fsanitize-coverage=trace-pc-guard,pc-table"),
         *("-fno-sanitize-recover=all", "-fsanitize-address-use-after-scope", "-fno-omit-frame-pointer"),
-        # Gives most local variables a known content until they are set, which calls can then show.
-        *("-isystem/scratch/strings", "-ftrivial-auto-var-init=pattern", "-g", "-w", OWN_CODE),
+        # The runtime then learns of each local variable whose lifetime ends, and fills it.
+        *("-mllvm", "-asan-max-inline-poisoning-size=0"),
+        *("-isystem/scratch/strings", "-g", "-w", OWN_CODE),
     ],
     "memory": [
         *("-fsanitize=memory", "-fsanitize-coverage=trace-pc-guard,trace-loads"),
@@ -155,9 +159,10 @@ def read_runs(file: Path) -> dict[str, Run]:
         else:
             calls.setdefault(case, []).append(run)
     for case, found in calls.items():
+        # The model lists the calls of the run without the checks that sanitizers cannot make, ``<case>~``.
         for name in (case, case + "~"):
             if name in runs:
-                runs[name].calls = found
+                runs[name].calls = found[: runs[name].made]
     return runs
 
 

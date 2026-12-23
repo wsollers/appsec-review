@@ -87,8 +87,10 @@ contradicted. The claim is then undecided with `description_contradicted`.
 - **It counts against the description** and not only against the function that made the call. It therefore applies
   in every contract that describes the same function with the same Lean text. The English words don't matter. A
   description with another Lean text starts without contradictions.
-- **How long it counts:** Over all later rounds, until the same function with the same code has passed the same
-  number of checks or more in a repaired comparison. Until then `kept_description_tests` of the round keeps it.
+- **How long it counts:** In all later rounds that continue this one, until the Lean text changes.
+  `kept_description_tests` of the round keeps it. A later comparison that passes doesn't end it, because the
+  records don't show whether the same call was checked again ([T-5294](../TODO.md)). If the comparison itself was
+  at fault, start a run that continues no earlier round.
 - **A missing record** can hide a contradiction. If a function was compared but has no readable record for a
   description, the claim is undecided with `description_tests_missing`, and a gap gives the number for each
   contract.
@@ -97,6 +99,49 @@ contradicted. The claim is then undecided with `description_contradicted`.
 
 Each result lists the calls for each description it uses, under `calls`. A contradiction found in a later round
 reopens an earlier refutation even if none of its own code changed.
+
+### Models that the compiled code contradicted
+
+The search for a failing input runs the compiled function on the same inputs as its model. If they differ, the model
+is wrong, and a proof about it shows nothing about the program. The search publishes this as
+`lean_model_disagreement`, and no refutation may rest on that model.
+
+| What the search found | The claim it searched for | Every other claim that rests on the model |
+| --- | --- | --- |
+| The compiled function did something else than the model | `correspondence_disagrees` | `model_contradicted` |
+| The language leaves the result open, and the compiled function matched none of the runs that were tried | `native_result_not_modeled` | `native_result_not_modeled` |
+
+- **What counts as resting on it:** The claimed function itself, a function it calls, or a function that a proved
+  fact is about. A wrong model of a caller says nothing about the functions it calls. The search can't tell whether
+  the function itself or one that it calls is wrong, so it names the function it ran.
+- **The order of the claims doesn't matter.** When all claims are decided, the job checks each refutation again,
+  also those it kept from an earlier round. A withdrawn one keeps its proof in the result.
+- **In which contracts:** In every contract that models the same function with the same code.
+- **How long a difference counts:** Over all later rounds, until the function's code changes or the
+  [model comparison](job_lean_correspondence.md) runs the same input again and both agree. A new model alone doesn't
+  end it, because random inputs may not hit the same place twice. `kept_disagreements` of each round keeps the
+  record. It counts again if a later round has the old code again.
+- **How long an unmatched result counts:** The same, but a new model ends it too. The compiled code may have been
+  right all along, with a value that wasn't tried.
+- **Inputs that couldn't be compared**, for example because the native build lacks a function, are counted in the
+  search step with their causes. If that was every input, the claim is undecided with `inputs_not_compared`.
+- **A confirmation** never depends on these records, because the native code failed as well.
+
+### Functions that are said never to return
+
+A model stops at the call of such a function, so everything after the call counts as never reached. If the
+function does return, the proof has missed that code. The
+[model generation job](job_lean_model_generation.md) therefore reads its compiled code, and a refutation may
+only rest on the assumption if that code confirms it. Otherwise the claim is undecided:
+
+| Reason | Compiled code |
+| --- | --- |
+| `description_contradicted` | It can return. |
+| `assumption_unconfirmed` | Nothing shows that it can return, but nothing shows either that it ends the program: a loop with no way out, an exception, a jump, or a call that nothing is known about. |
+
+This also applies to functions that the claimed function calls and to facts about an object, including those
+of another contract. A function without compiled code in the build, such as `abort` from the C library, has no
+such check. The independent check judges its assumption.
 
 ### How a proof is made
 
@@ -320,6 +365,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `lean_determination_result` | `publish` | `appsec-review/lean-determination-result/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_determination_round_items` | `publish` | `appsec-review/lean-determination-round-items/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_determination_tool_io` | `state` | `appsec-review/container-execution/1` | protected | Not indexed | `coverage`, `query_dataset_inventory` |
+| `lean_model_disagreement` | `publish` | `appsec-review/lean-model-disagreement/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_proof_source` | `publish` | `appsec-review/lean-proof-source/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 
 Protected and artifact-only routes expose sanitized metadata, not payload access.
@@ -463,10 +509,14 @@ flowchart LR
   output_schema2["appsec-review/container-execution/1"]
   job --> output2
   output2 -. schema .-> output_schema2
-  output3["lean_proof_source"]
-  output_schema3["appsec-review/lean-proof-source/1"]
+  output3["lean_model_disagreement"]
+  output_schema3["appsec-review/lean-model-disagreement/1"]
   job --> output3
   output3 -. schema .-> output_schema3
+  output4["lean_proof_source"]
+  output_schema4["appsec-review/lean-proof-source/1"]
+  job --> output4
+  output4 -. schema .-> output_schema4
 ```
 
 <!-- generated:end -->

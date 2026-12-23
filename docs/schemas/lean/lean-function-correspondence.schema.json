@@ -210,6 +210,7 @@
             "uncaught_exceptions",
             "other_builds",
             "description_tests",
+            "model_disagreement",
             "shared_facts",
             "checker",
             "settings"
@@ -556,6 +557,16 @@
           "items": {
             "$ref": "#/$defs/replaced_calls"
           }
+        },
+        "rechecked": {
+          "type": "array",
+          "maxItems": 4096,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "description": "Digests of the records of wrong models whose input was run again here, and the model did the same as the compiled code. Without the key there are none."
         }
       }
     },

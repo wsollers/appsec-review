@@ -332,8 +332,8 @@ def test_what_a_wrong_model_shows_includes_its_calls(tmp_path: Path) -> None:
     """One model stops at a pointer that no native run reports, and the other doesn't form it."""
     call = f"0@0 {CALL.format('00')}"
     here = write(tmp_path, call, f"0 {END}")["0"]
-    other = write(tmp_path, call, "0 ub ptrArith m 4")["0"]
-    assert same_outcome(visible(here, None), visible(other, parse(f"0~ {END}")[1]), CASE.locate)
+    other = write(tmp_path, call, "0 ub ptrArith m 4 1", f"0~ {END}")
+    assert same_outcome(visible(here, None), visible(other["0"], other["0~"]), CASE.locate)
 
 
 @pytest.mark.parametrize(("argument", "result"), [("2", "inconclusive"), ("1", "mismatch"), ("3", "mismatch")])
