@@ -36,14 +36,27 @@ from .judge import Case, Run, Verdict, judge, native_kind, parse, same_outcome
 NAMED = re.compile(r'\.(glob|code) "([\w.$@%/+-]+)"')
 RUNTIME = ("native_runtime.cpp", "native_case.h")
 CALLS = "native_calls.cpp"
+#: Functions of which C++ only fixes the sign of the result, or only whether it is zero.
+SIGNS = [
+    *("memcmp", "bcmp", "strcmp", "isdigit"),
+    *(f"_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7compareE{p}" for p in ("RKS4_", "PKc", "mmRKS4_", "mmPKc")),
+]
 #: Functions that each build calls through the runtime, which corrects what the sanitizer does with them.
 WRAPPED = {
-    "address": ["malloc", "calloc", "memcmp", "bcmp", "__asan_memcpy", "__asan_memmove", "__asan_memset"],
-    "memory": ["_Znwm", "_Znam", "memcmp", "bcmp", "__msan_memcpy", "__msan_memmove", "__msan_memset"],
+    "address": ["malloc", "calloc", *SIGNS, "__asan_memcpy", "__asan_memmove", "__asan_memset"],
+    "memory": ["_Znwm", "_Znam", *SIGNS, "__msan_memcpy", "__msan_memmove", "__msan_memset"],
 }
 #: The standard library asks for some functions to be compiled into their callers only. Without that
-#: request they get code of their own, from the same source, and can be called.
+#: request they get code of their own, from the same source, and can be called. ``native_runtime.cpp``
+#: supplies the two that belong to precompiled classes, which get none.
 OWN_CODE = "-D__always_inline__=__unused__"
+#: A header of the standard library, replaced for the memory build. The result compiles std::string into
+#: the unit, where its stores are tracked. The library defines this macro itself, so a flag cannot set it.
+STRINGS = "strings/bits/c++config.h"
+STRINGS_TEXT = """#include_next <bits/c++config.h>
+#undef _GLIBCXX_EXTERN_TEMPLATE
+#define _GLIBCXX_EXTERN_TEMPLATE -1
+"""
 #: Flags of the two native builds. The first two of each are also used to link.
 SANITIZE = {
     "address": [
@@ -51,10 +64,9 @@ SANITIZE = {
         *("-fno-sanitize-recover=all", "-fsanitize-address-use-after-scope", "-fno-omit-frame-pointer"),
         *("-g", "-w", OWN_CODE),
     ],
-    # The macro compiles the standard string templates into the unit, where their stores are tracked.
     "memory": [
         *("-fsanitize=memory", "-fsanitize-coverage=trace-pc-guard,trace-loads"),
-        *("-D_GLIBCXX_EXTERN_TEMPLATE=0", "-fno-omit-frame-pointer", "-g", "-w", OWN_CODE),
+        *("-isystem/scratch/strings", "-fno-omit-frame-pointer", "-g", "-w", OWN_CODE),
     ],
 }
 LIBRARIES = ("-lz", "-lcrypto", "-lpthread", "-ldl")
@@ -235,8 +247,12 @@ class Comparer:
     # -- the two runs
 
     def native(
-        self, unit: str, plans: Sequence[_Plan], folder: Path, lines: Iterable[str]
+        self, unit: str, plans: Sequence[_Plan], folder: Path, lines: Iterable[str], *, signs: bool = False
     ) -> tuple[dict[str, Run], Coverage]:
+        """Run the cases in both native builds.
+
+        ``signs`` makes functions such as ``memcmp``, whose result C++ leaves open, return what the
+        model picks. Only a comparison may ask for that."""
         project = self.library.project
         captured = self.capture.units[unit]
         extra = self.linked_units(unit, plans)
@@ -260,9 +276,12 @@ class Comparer:
             )
         assert captured.ir_path is not None
         shims = native_shims([(p.translated.function, project.units[unit].layout) for p in plans])
-        (folder / CALLS).write_text(shims + native_symbols(symbols))
+        (folder / CALLS).write_text(
+            f"{shims}{native_symbols(symbols)}const bool lx_signs = {'true' if signs else 'false'};\n")
         for file in RUNTIME:
             shutil.copyfile(Path(__file__).resolve().parent / file, folder / file)
+        (folder / STRINGS).parent.mkdir(parents=True, exist_ok=True)
+        (folder / STRINGS).write_text(STRINGS_TEXT)
         (folder / "cases.txt").write_text("\n".join(lines) + "\n")
         result = native_request(
             self.executor,
@@ -395,11 +414,6 @@ class Comparer:
                 table[m.name.removeprefix("Model.")] = (p.translated.unit, m)
         return table
 
-    def unwatched(self, plans: Sequence[_Plan]):
-        """Tells whether a site is a call into the C++ library, which no build instruments."""
-        table = self.printed(plans)
-        return lambda site: site[0] in table and site[1] in table[site[0]][1].inside_library
-
     def locate(self, plans: Sequence[_Plan]):
         project = self.library.project
         table = self.printed(plans)
@@ -426,17 +440,17 @@ class Comparer:
         start = time.monotonic()
         model, rejected = self.model(plans, folder)
         lines = [c.line(f"{n}.{i}", n) for n, p in enumerate(plans) for i, c in enumerate(p.cases)]
-        native, coverage = self.native(unit, plans, folder, lines)
+        native, coverage = self.native(unit, plans, folder, lines, signs=True)
         seconds = (time.monotonic() - start) / len(plans)
         binaries = binary_digests(folder)
-        locate, unwatched = self.locate(plans), self.unwatched(plans)
+        locate = self.locate(plans)
         for n, p in enumerate(plans):
             p.result.seconds, p.result.binaries = seconds, binaries
             p.result.arguments = (*self.capture.units[unit].argv, *SANITIZE["address"])
             if p.module.name in rejected:
                 p.result.reason = f"Lean rejected the model: {rejected[p.module.name][:600]}"
             else:
-                self.score(n, p, native, model, locate, unwatched, rejected, coverage)
+                self.score(n, p, native, model, locate, rejected, coverage)
             out.append(p.result)
         return out
 
@@ -447,7 +461,6 @@ class Comparer:
         native: Mapping[str, Run],
         model: Mapping[str, Run],
         locate,
-        unwatched,
         rejected: Mapping[str, str],
         coverage: Coverage,
     ) -> None:
@@ -462,7 +475,7 @@ class Comparer:
         for i, case in enumerate(p.cases):
             there = native.get(f"{n}.{i}", missing)
             private = frozenset(b for b, x in enumerate(case.buffers) if x.private)
-            context = Case(len(case.buffers), private, contracts, locate, unwatched)
+            context = Case(len(case.buffers), private, contracts, locate)
 
             def verdict(k: int, there: Run = there, i: int = i, context: Case = context) -> Verdict:
                 mine = model.get(f"{n}.{i}.{k}", missing)

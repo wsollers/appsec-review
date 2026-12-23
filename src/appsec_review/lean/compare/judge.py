@@ -61,8 +61,6 @@ UNOBSERVED = {
 }
 
 
-UNWATCHED = "reads an indeterminate value inside the installed C++ library, which is built without that check"
-
 ELSEWHERE = "the check for indeterminate values reports code that is not part of the program"
 
 UNFINISHED = "the run that looks for indeterminate values ended before the function did"
@@ -113,15 +111,12 @@ class Run:
 
 @dataclass(frozen=True)
 class Case:
-    """What is needed to judge one case besides the two runs. ``private`` buffers are not compared.
-
-    ``unwatched`` tells whether a site lies in code that the memory build does not check."""
+    """What is needed to judge one case besides the two runs. ``private`` buffers are not compared."""
 
     buffers: int
     private: frozenset[int]
     contracts: Set[str]
     locate: Callable[[tuple[str, int]], tuple[str, int] | None]
-    unwatched: Callable[[tuple[str, int]], bool] = lambda site: False
 
 
 @dataclass(frozen=True)
@@ -408,12 +403,10 @@ def judge_load(model: Run, memory: Run | None, case: Case) -> Verdict:
         there = report_location(memory.report, case.contracts)
         if there == here:
             return Verdict("error", model.kind)
-        if there is None or case.unwatched(model.site):
-            return Verdict("inconclusive", UNWATCHED if there else ELSEWHERE)
+        if there is None:
+            return Verdict("inconclusive", ELSEWHERE)
         return Verdict("mismatch", f"indeterminate value read at {here} in the model, at {there} in native")
     if memory is not None and memory.status in ("ok", "threw"):
-        if case.unwatched(model.site):
-            return Verdict("inconclusive", UNWATCHED)
         return Verdict("mismatch", f"model reads an indeterminate value at {here}, native does not")
     return Verdict("inconclusive", UNOBSERVED[model.kind])
 

@@ -23,9 +23,11 @@ from appsec_review.lean.runner import LeanContainerRunner
 ROOT = Path(__file__).resolve().parents[3]
 UNIT = "a.cpp"
 SOURCE = """#include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <string>
 extern "C" char *by_malloc(unsigned char n) { return static_cast<char *>(malloc(n % 4)); }
 extern "C" char *by_new(unsigned char n) { return static_cast<char *>(::operator new(n % 4)); }
 extern "C" char *too_much(unsigned char n) { return static_cast<char *>(::operator new((1ul << 40) + n)); }
@@ -41,11 +43,21 @@ struct Box {
   __attribute__((__always_inline__)) static unsigned long next(unsigned long x) { return x + 1; }
 };
 unsigned long after_next(unsigned long x) { return Box::next(x) + 1; }
+extern "C" int order(const char *p, const char *q, unsigned char n) { return memcmp(p, q, n % 4); }
+extern "C" int order_text(const char *p, const char *q) { return strcmp(p, q); }
+extern "C" int digit(unsigned char c) { return isdigit(c); }
+extern "C" int order_string(const char *p, const char *q) {
+  std::string s(p);
+  return s.compare(q);
+}
+extern "C" unsigned long length(const std::string &s) { return s.size(); }
 unsigned long smaller(unsigned long a, unsigned long b) { return std::min(a, b); }
 """
 MIN = "_ZSt3minImERKT_S2_S2_"
 NEXT = "_ZN3Box4nextEm"
-NAMES = ("by_malloc", "by_new", "too_much", "first_of_new", "far_read", "far_write", MIN, NEXT)
+SIGNS = ("order", "order_text", "digit", "order_string")
+NAMES = ("by_malloc", "by_new", "too_much", "first_of_new", "far_read", "far_write", *SIGNS, MIN, NEXT)
+IDS = ("malloc", "new", "refused", "access", "read", "write", *SIGNS, "min", "inline")
 
 
 @pytest.fixture(scope="module")
@@ -69,11 +81,11 @@ def results(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Comparison]:
     project.add_unit(UNIT, captured.units[UNIT].text())
     build = LeanBuild(LeanContainerRunner(repository_root=ROOT, run_root=folder), folder / "lean")
     comparer = Comparer(Library(project), captured, executor, build, folder / "work")
-    found = comparer.compare(UNIT, list(NAMES), count=60, seed=1, controls=4)
+    found = comparer.compare(UNIT, [*NAMES, "length"], count=60, seed=1, controls=4)
     return {r.key[1]: r for r in found}
 
 
-@pytest.mark.parametrize("name", NAMES, ids=["malloc", "new", "refused", "access", "read", "write", "min", "inline"])
+@pytest.mark.parametrize("name", NAMES, ids=IDS)
 def test_both_sides_agree(results: dict[str, Comparison], name: str) -> None:
     r = results[name]
     assert (r.reason, r.mismatches, dict(r.failed)) == ("", [], {})
@@ -95,3 +107,16 @@ def test_a_function_compiled_into_its_callers_only_is_compared(results: dict[str
 
 def test_a_library_template_is_compared_in_the_copy_of_the_target(results: dict[str, Comparison]) -> None:
     assert results[MIN].covered > 0
+
+
+@pytest.mark.parametrize("name", SIGNS)
+def test_a_result_that_cpp_leaves_open_is_the_one_the_model_picks(results: dict[str, Comparison], name: str) -> None:
+    """Without that, 39 from memcmp and 1 from the model count as different."""
+    r = results[name]
+    assert r.agreed > sum(r.errors.values())
+
+
+def test_an_undefined_length_of_a_string_is_seen(results: dict[str, Comparison]) -> None:
+    """The memory build cannot see it when std::string comes from the shared library."""
+    r = results["length"]
+    assert r.mismatches == [] and r.errors["uninitRead"] > 0
