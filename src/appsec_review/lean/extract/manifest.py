@@ -274,7 +274,7 @@ def _float_environment() -> ExternalAssumption:
         AssumptionKind.ENVIRONMENT,
         "The thread keeps the processor's default floating-point settings: results are rounded to the nearest value, "
         "ties go to the even one, and very small (subnormal) numbers are not replaced by zero.",
-        Guarantor.COMPONENT_OWNER,
+        Guarantor.DEPLOYMENT,
         "The compiled code uses whatever is set. fesetround, or a library built with -ffast-math, can change it.",
         [Dependency(DependencyKind.SUPPORT_LIBRARY, support.name, support.sha256)],
     )
