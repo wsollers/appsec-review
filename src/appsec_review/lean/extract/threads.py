@@ -159,7 +159,7 @@ class Threads:
                 continue
             i = o.calling[site]
             node = i.owner, i.key
-            if "library" in o.targets.get(site, ()) or not to and (n < 0 or o.leads(n) != o.leads(o.nothing)):
+            if "library" in o.targets.get(site, ()) or not to and o.leads(n) != o.leads(o.nothing):
                 self.unfound.add((i.owner, e.what))
             for root in sorted(to):
                 if root[1].startswith("__cxa_pure_virtual@"):  # it ends the program

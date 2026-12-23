@@ -239,7 +239,7 @@ def test_padding_that_nobody_writes_is_no_failure(tmp_path: Path) -> None:
 @pytest.mark.parametrize("given", ("made.at = 0;", ""), ids=("set", "never set"))
 def test_a_returned_member_that_was_never_set_is_confirmed(given: str, tmp_path: Path) -> None:
     """Both structures are in a register. Only a search that aims at ``mark.at`` finds an allowed input."""
-    text = f"""struct mark {{ _Bool on; int at; }};
+    text = f"""struct mark {{ char on; int at; }};
 struct mark item(struct mark mark, unsigned int n) {{
   struct mark made;
   {given}
@@ -250,7 +250,7 @@ struct mark item(struct mark mark, unsigned int n) {{
 """
     asked = replace(question(tmp_path / "records", kind=ModelErrorKind.UNINITIALIZED_READ),
                     comparer=compile_and_model(tmp_path, {UNIT: text}, (UNIT, ())))
-    members = RegisterMember("on", "bool", 0, 1, False), RegisterMember("at", "int", 4, 4, False)
+    members = RegisterMember("on", "char", 0, 1, False), RegisterMember("at", "int", 4, 4, False)
     said = ensures("is_set(result)")
     asked = replace(asked, proposition=replace(asked.proposition, property=said))
     result = search(about(

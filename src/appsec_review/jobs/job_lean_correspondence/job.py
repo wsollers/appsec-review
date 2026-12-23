@@ -4,7 +4,8 @@ This job reads no claim, proposition or result, and decides nothing about a find
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
 import json
@@ -31,7 +32,7 @@ from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.bundle import CorrespondencePart, load_correspondence_part
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.dependencies import DecisionState
-from appsec_review.lean.determination.identity import Tool
+from appsec_review.lean.determination.identity import DocumentRef, Tool
 from appsec_review.lean.determination.inventory import CallGraph, SnapshotInventory
 from appsec_review.lean.determination.model import DescriptionTests, FunctionCorrespondence, ModelManifest
 from appsec_review.lean.determination.vocabulary import CorrespondenceLevel
@@ -39,10 +40,11 @@ from appsec_review.lean.extract.inventory import printable
 from appsec_review.runtime import Job, JobContext, TargetAccess, Unit, UnitContext, UnitExecutor
 from appsec_review.storage.atomic import canonical_json_sha256
 
-from .comparing import start_comparisons
-from .correspond import Budget, ComponentRound, Comparisons, round_gaps, update_component
+from .comparing import names_for_callbacks, start_comparisons
+from .correspond import Budget, ComponentRound, ComponentUpdate, Comparisons, round_gaps
 from .saved import SavedModels
 from .settings import JOB_ID, CorrespondenceSettings
+from .shared import Origin, SharedComparisons
 
 # The Lean text of ``lean_model_package`` is not read. It is generated again from the saved capture and
 # must have the digest the manifest gives, so the published text would add nothing.
@@ -63,7 +65,7 @@ class Component:
     folder: str
     contract: ComponentContract
     manifest: ModelManifest
-    inventory: SnapshotInventory
+    graph: CallGraph
 
 
 def record_name(folder: str, name: str) -> str:
@@ -93,21 +95,24 @@ class _Round:
             ((PurePosixPath(row.relative_path).parent.as_posix(), ComponentContract.from_mapping(row.read_json()))
              for row in context.inputs(LEAN_COMPONENT_CONTRACT)),
             key=lambda row: (modeled.get(row[1].ref, 0), row[1].contract_id))
-        self.inventories = context.inputs(LEAN_SNAPSHOT_INVENTORY)
+        self.graphs: dict[DocumentRef, CallGraph] = {}
         self.saved = SavedModels(
             {row.relative_path: row.path for row in context.inputs(LEAN_MODEL_GENERATION_TOOL_IO)},
             Path(context.run_root))
+        self.comparisons = SharedComparisons()
         self.receipts = 0
 
     def component(self, folder: str, contract: ComponentContract) -> Component:
         manifest = next((row for row in self.manifests if row.contract == contract.ref), None)
         if manifest is None:
             raise LookupError("no model was generated for this contract")
-        for row in self.inventories:
-            inventory = SnapshotInventory.from_mapping(row.read_json())
-            if inventory.ref == manifest.inventory:
-                return Component(folder, contract, manifest, inventory)
-        raise LookupError(f"inventory {manifest.inventory.id}, which the model was made from, is not published")
+        if not self.graphs:
+            for row in self.context.inputs(LEAN_SNAPSHOT_INVENTORY):
+                inventory = SnapshotInventory.from_mapping(row.read_json())
+                self.graphs[inventory.ref] = CallGraph(inventory)
+        if (graph := self.graphs.get(manifest.inventory)) is None:
+            raise LookupError(f"inventory {manifest.inventory.id}, which the model was made from, is not published")
+        return Component(folder, contract, manifest, graph)
 
     def previous(self, contract_id: str) -> CorrespondencePart | None:
         row = next((row for row in self.shared.previous_rounds if row.contract_id == contract_id), None)
@@ -122,8 +127,49 @@ class _Round:
                                      receipt.read_bytes())
 
 
-def _publish(context: JobContext, item: Component, out: ComponentRound, previous: CorrespondencePart | None,
-             harness: Harness, notes: list[str]) -> None:
+@dataclass(frozen=True)
+class _Part:
+    """One component while its functions are compared, which can take more than one pass."""
+
+    item: Component
+    update: ComponentUpdate
+    previous: CorrespondencePart | None
+    harness: Harness
+    scratch: Path
+
+    def compare(self, budget: Budget) -> None:
+        try:
+            self.update.compare(budget)
+        finally:
+            shutil.rmtree(self.scratch, ignore_errors=True)
+
+
+def _open(work: _Round, folder: str, contract: ComponentContract) -> _Part:
+    context, settings, item = work.context, work.settings, work.component(folder, contract)
+    saved = work.saved.capture(item.manifest.inventory)
+    harness = Harness(saved.compiler, saved.image, settings.cases, settings.seed, settings.controls)
+    state = DecisionState(item.contract, item.manifest, item.graph, {}, _NO_CHECKER, "0" * 64, harness.sha256)
+    previous = work.previous(contract.contract_id)
+    scratch = Path(work.unit.unit_root) / "work" / hashlib.sha256(folder.encode()).hexdigest()[:12]
+
+    def start() -> Comparisons:
+        return start_comparisons(
+            state, harness, saved, work.saved.program(item.manifest),
+            work.saved.compiled(folder, Path(work.unit.unit_root) / "no-compiled-models"), scratch,
+            work.shared, Path(context.repository_root), Path(context.run_root), work.resolved,
+            lambda receipt: work.keep_receipt(folder, receipt))
+
+    shared = work.comparisons.for_contract(
+        Origin(contract.contract_id, folder), state, harness,
+        lambda: names_for_callbacks(state, work.saved.program(item.manifest)))
+    update = ComponentUpdate(state, harness, start, previous, shared, lambda sha256, text: context.write_text(
+        LEAN_CORRESPONDENCE_TOOL_IO, f"{folder}/transcripts/{sha256}.jsonl", text))
+    return _Part(item, update, previous, harness, scratch)
+
+
+def _publish(work: _Round, part: _Part, out: ComponentRound) -> list[dict[str, Any]]:
+    """Write everything but the transcripts, which are there already. Returns the gaps."""
+    context, item = work.context, part.item
     for name, record in sorted(out.records.items()):
         context.write_json(LEAN_FUNCTION_CORRESPONDENCE, record_name(item.folder, name), record.to_dict())
     for name, tests in sorted(out.described.items()):
@@ -133,49 +179,22 @@ def _publish(context: JobContext, item: Component, out: ComponentRound, previous
         "run_id": context.run_id,
         "contract": plain(item.contract.ref),
         "manifest": plain(item.manifest.ref),
-        "previous_round": previous.round_id if previous else None,
-        "native_environment_sha256": harness.sha256,
+        "previous_round": part.previous.round_id if part.previous else None,
+        "native_environment_sha256": part.harness.sha256,
         "items": [plain(row) for row in out.items],
     })
-    for sha256, text in sorted(out.transcripts.items()):
-        context.write_text(LEAN_CORRESPONDENCE_TOOL_IO, f"{item.folder}/transcripts/{sha256}.jsonl", text)
-    if notes:
-        context.write_json(LEAN_CORRESPONDENCE_TOOL_IO, f"{item.folder}/notes.json", {"notes": notes})
-
-
-def _component(work: _Round, item: Component, budget: Budget) -> tuple[ComponentRound, list[dict[str, Any]]]:
-    context, settings = work.context, work.settings
-    saved = work.saved.capture(item.manifest.inventory)
-    harness = Harness(saved.compiler, saved.image, settings.cases, settings.seed, settings.controls)
-    state = DecisionState(item.contract, item.manifest, CallGraph(item.inventory), {}, _NO_CHECKER, "0" * 64,
-                          harness.sha256)
-    previous = work.previous(item.contract.contract_id)
-    scratch = Path(work.unit.unit_root) / "work" / hashlib.sha256(item.folder.encode()).hexdigest()[:12]
-    notes: list[str] = []
-
-    def start() -> Comparisons:
-        comparisons = start_comparisons(
-            state, harness, saved, work.saved.program(item.manifest),
-            work.saved.compiled(item.folder, Path(work.unit.unit_root) / "no-compiled-models"), scratch,
-            work.shared, Path(context.repository_root), Path(context.run_root), work.resolved,
-            lambda receipt: work.keep_receipt(item.folder, receipt))
-        comparisons.comparer.notes = notes
-        return comparisons
-
-    try:
-        out = update_component(state, harness, start, budget, previous)
-    finally:
-        shutil.rmtree(scratch, ignore_errors=True)
-    _publish(context, item, out, previous, harness, notes)
-    gaps = round_gaps(item.contract.contract_id, out, work.unit.unit_id)
-    gaps += [producer_gap(GapCode.PRODUCER_REPORTED_GAP, printable(f"the evidence is weaker: {note}"),
-                          unit_id=work.unit.unit_id, scope_id=item.contract.contract_id) for note in notes]
-    return out, gaps
+    if out.notes:
+        context.write_json(LEAN_CORRESPONDENCE_TOOL_IO, f"{item.folder}/notes.json", {"notes": list(out.notes)})
+    contract_id = item.contract.contract_id
+    return [*round_gaps(contract_id, out, work.unit.unit_id), *(
+        producer_gap(GapCode.PRODUCER_REPORTED_GAP, printable(f"the evidence is weaker: {note}"),
+                     unit_id=work.unit.unit_id, scope_id=contract_id) for note in out.notes)]
 
 
 def _summary(contract_id: str, out: ComponentRound) -> dict[str, Any]:
     tested = sum(row.level is CorrespondenceLevel.TESTED for row in out.records.values())
     return {"contract_id": contract_id, "functions": len(out.records), "kept": len(out.kept), "tested": tested,
+            "taken_over": len(out.taken),
             "disagreed": sum(row.tested is not None and row.tested.disagreed > 0 for row in out.records.values()),
             "unfinished": len(out.unfinished),
             "descriptions": len({row.assumption.id for row in out.described.values()}),
@@ -191,22 +210,54 @@ def _compare(unit: UnitContext) -> Mapping[str, Any]:
     work = _Round(unit)
     total, gaps, rows = work.settings.total_seconds, [], []
     end = started + total
+    parts: dict[str, _Part] = {}
+
+    def budget(deadline: float) -> Budget:
+        return Budget(deadline, total, work.settings.group_size)
+
+    @contextmanager
+    def alone(contract: ComponentContract) -> Iterator[None]:
+        try:
+            yield
+        except Exception as error:  # noqa: BLE001 - the other components are still wanted
+            parts.pop(contract.contract_id, None)
+            gaps.append(producer_gap(
+                GapCode.INPUT_UNAVAILABLE, printable(f"no correspondence records: {type(error).__name__}: {error}"),
+                unit_id=unit.unit_id, scope_id=contract.contract_id))
+
+    def take_over() -> None:
+        for part in list(parts.values()):
+            with alone(part.item.contract):
+                part.update.take_over()
+
+    def finish(part: _Part) -> None:
+        out = part.update.finish(budget(end))
+        gaps.extend(_publish(work, part, out))
+        rows.append(_summary(part.item.contract.contract_id, out))
+
     for index, (folder, contract) in enumerate(work.contracts):
         # Time a component leaves unused passes on to the ones after it.
         now = time.monotonic()
         deadline = now + max(0.0, end - now) / (len(work.contracts) - index)
-        try:
-            item = work.component(folder, contract)
-            out, found = _component(work, item, Budget(deadline, total, work.settings.group_size))
-        except Exception as error:  # noqa: BLE001 - the other components are still wanted
-            gaps.append(producer_gap(
-                GapCode.INPUT_UNAVAILABLE, printable(f"no correspondence records: {type(error).__name__}: {error}"),
-                unit_id=unit.unit_id, scope_id=contract.contract_id))
-            continue
-        gaps += found
-        rows.append(_summary(contract.contract_id, out))
+        with alone(contract):
+            part = _open(work, folder, contract)
+            part.compare(budget(deadline))
+            if part.update.left:
+                parts[contract.contract_id] = part
+            else:
+                finish(part)
+    # The components after one can have compared what it still needs, and can have left time.
+    take_over()
+    for part in sorted(parts.values(), key=lambda part: len(part.update.waiting)):
+        with alone(part.item.contract):
+            part.compare(budget(end))
+    take_over()
+    for part in list(parts.values()):
+        with alone(part.item.contract):
+            finish(part)
     if not rows:
         raise RuntimeError(f"no component could be compared: {gaps[0]['reason']}")
+    rows.sort(key=lambda row: row["contract_id"])
     if all(row["unfinished"] == row["functions"] for row in rows):
         # There is no result to keep, and what stops every comparison, such as a missing image, can be fixed.
         gaps = [{**gap, "retryable": gap["code"] == GapCode.PRODUCER_BLOCKED.value} for gap in gaps]
