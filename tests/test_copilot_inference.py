@@ -2032,9 +2032,10 @@ def test_genuine_prompt_budget_or_compaction_overflow_raises_model_token_cap(sdk
     assert sdk.sends == 1
 
 
-def reply(text, reason="stop", *, tools=None, model="claude-haiku-5.5", raw=True, billed=True, agent_id=None):
+def reply(text, reason="stop", *, tools=None, model="claude-haiku-5.5", raw=True, billed=True, agent_id=None,
+          reasoning=None):
     return SimpleNamespace(text=text, reason=reason, tools=tools, model=model, raw=raw, billed=billed,
-                           agent_id=agent_id)
+                           agent_id=agent_id, reasoning=reasoning)
 
 
 def queue_replies(sdk, *replies):
@@ -2053,7 +2054,7 @@ def queue_replies(sdk, *replies):
         if item.billed:
             events.append(AssistantUsageData(
                 model=item.model, api_call_id=call, finish_reason=item.reason, input_tokens=10, output_tokens=20,
-                cache_read_tokens=3))
+                cache_read_tokens=3, reasoning_tokens=item.reasoning))
         if item.raw:
             message = {"role": "assistant", "content": item.text, "refusal": None, "apiCallId": call}
             events.append(RawSessionEventData(raw={"kind": "message", "turn": turn, "message": (
@@ -2152,3 +2153,47 @@ def test_sdk_checks_cover_every_part_of_a_joined_answer(sdk):
     with pytest.raises(ProviderError) as caught:
         copilot_sdk.send(request(), timeout_seconds=5)
     assert caught.value.code == "content_filter"
+
+
+@pytest.mark.parametrize("replies,ended,reasoning,parts", [
+    ([reply(LONG_TEXT, reasoning=15)], "stop", 15, 1),
+    ([reply(LONG_TEXT, reasoning=0)], "stop", 0, 1),
+    ([reply(LONG_TEXT, None)], None, None, 1),
+    ([reply(LONG_TEXT, reasoning=-1)], "stop", None, 1),
+    ([reply(pieces("}, ")[0], "length", reasoning=5), reply(pieces("}, ")[1], reasoning=1)], "stop", 6, 2),
+    ([reply(None, "length", reasoning=20), reply(LONG_TEXT, reasoning=0)], "stop", 20, 2),
+    ([reply(pieces("}, ")[0], "length", reasoning=5), reply(pieces("}, ")[1])], "stop", None, 2),
+    ([reply("Let me look.", "tool_calls", tools=[{"name": "view"}], reasoning=5), reply(LONG_TEXT, reasoning=1)],
+     "stop", 6, 1),
+    ([reply(LONG_TEXT, "length", reasoning=5)], "length", 5, 1),
+    ([reply(pieces("}, ")[0], "length", raw=False), reply(LONG_TEXT)], "stop", None, 2),
+], ids=["one-reply", "no-reasoning", "nothing-reported", "invalid-count", "continued", "only-reasoning-first",
+        "reported-for-one-part", "after-tool-call", "cut-off", "part-lost"])
+def test_call_record_says_how_the_answer_ended(sdk, tmp_path, replies, ended, reasoning, parts):
+    from appsec_review.inference import infer
+    from appsec_review.inference.execution import CallContext, Execution
+    from appsec_review.observability.events import PipelineLog
+
+    queue_replies(sdk, *replies)
+    execution = Execution(timeout_seconds=30, max_calls=1, context=CallContext(
+        tmp_path, "run", "job_inference_security_review", "attempt_0001", "step", "task"))
+    try:
+        execution.call(infer, request(), timeout_seconds=30)
+    except ModelOutputError as error:
+        assert error.failure_class == "truncated_output"
+    want = {"finish_reason": ended, "reasoning_tokens": reasoning, "parts": parts, "calls": [
+        {"finish_reason": item.reason, "output_tokens": 20,
+         "reasoning_tokens": None if item.reasoning == -1 else item.reasoning} for item in replies]}
+    path, = (tmp_path / "data/inference-executions").rglob("*.json")
+    assert json.loads(path.read_bytes())["model_answer"] == want
+    done, = [event for event in PipelineLog(tmp_path).read()[0] if event["event_type"] == "MODEL_CALL_COMPLETED"]
+    assert done["details"]["model_answer"] == want
+
+
+def test_call_that_fails_before_its_answer_still_says_what_was_reported(sdk):
+    queue_replies(sdk, reply("{", "length", reasoning=20))
+    sdk.failure = RuntimeError("connection lost")
+    with pytest.raises(RuntimeError, match="connection lost") as failed:
+        copilot_sdk.send(request(), timeout_seconds=5)
+    assert failed.value.model_answer == {"finish_reason": "length", "reasoning_tokens": 20, "parts": None, "calls": [
+        {"finish_reason": "length", "output_tokens": 20, "reasoning_tokens": 20}]}
