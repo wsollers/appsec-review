@@ -341,6 +341,14 @@ example : ASIDE.Allowed constant (at' "k") ∧ ASIDE.Allowed constant (.loc (.dy
 example (m : Mem) : notInVariable' m .null = true ∧ notInVariable' m (.loc (.code "f") 0) = true := ⟨rfl, rfl⟩
 
 -- If it does not, what it leads to stays.
+theorem access_one {x : Mem} {b : BlockId} {i : Int} {o : Block} (hx : x.block? b = some o) (hl : o.live = true)
+    (h0 : 0 ≤ i) (h1 : i + 1 ≤ o.data.size) : x.access (.loc b i) 1 1 false = .ok (b, i.toNat) := by
+  have h : (decide (i < 0) || decide (i + ((1 : Nat) : Int) > (o.data.size : Int))) = false := by
+    rw [Bool.or_eq_false_iff, decide_eq_false_iff_not, decide_eq_false_iff_not]; omega
+  unfold Mem.access
+  simp only [hx]
+  rw [hl, h]; rfl
+
 theorem byte {m : Mem} {p : Ptr} (h : plain' m p 1 = true) : ∃ b i o v, p = .loc b i ∧ m.block? b = some o ∧
     ∀ x : Mem, x.block? b = some o → ∀ s, loadInt 1 p 1 s x = .ok v x := by
   cases p with
@@ -360,13 +368,8 @@ theorem byte {m : Mem} {p : Ptr} (h : plain' m p 1 = true) : ∃ b i o v, p = .l
         | frag => rw [hv] at h2; cases h2
         | nan => rw [hv] at h2; cases h2
         | val v =>
-          refine ⟨b, i, o, BitVec.ofNat 8 (v.toNat + 256 * 0), rfl, rfl, fun x hx s => ?_⟩
-          have ha : x.access (.loc b i) 1 1 false = .ok (b, i.toNat) := by
-            simp only [Mem.access, hx, hl]
-            have h0 : ¬ i < 0 := by omega
-            have h1 : ¬ i + ((1 : Nat) : Int) > o.data.size := by omega
-            simp only [h0, h1, decide_false, Bool.or_false, Bool.not_true, Bool.false_and, Bool.false_eq_true, ite_false,
-              gt_iff_lt, Nat.lt_irrefl]
+          refine ⟨b, i, o, BitVec.ofNat 8 (v.toNat + 256 * 0), rfl, hb, fun x hx s => ?_⟩
+          have ha := access_one hx hl h0 h1
           have hr : x.bytes b i.toNat 1 = [.val v] := by
             simp only [Mem.bytes, hx]
             show [o.data.getD (i.toNat + 0) .undef] = _
