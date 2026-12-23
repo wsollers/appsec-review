@@ -9,7 +9,6 @@
     "(anonymous namespace)::json_vec3": "agg_result:Ptr obj:Ptr key:Ptr fallback:Ptr"
   },
   "outside": {
-    "_ZNSt12out_of_rangeC1EPKc": "void (ptr, ptr)",
-    "_ZNSt13runtime_errorC1EPKc": "void (ptr, ptr)"
+    "_ZNSt12out_of_rangeC1EPKc": "void (ptr, ptr)"
   }
 }

@@ -340,9 +340,9 @@ TEXTS = ("lower", "copy_text", "extend", "parsed", "ends_with")
 #: The functions of the shared library that walk and change the tree under std::map.
 TREE = ("grow_tree", "key_after", "key_before", "leads_on")
 NAMES = ("by_malloc", "by_new", "too_much", "first_of_new", "far_read", "far_write", *SIGNS, *OPEN, "traps", "refuse", MIN, NEXT,
-         *HELD, *SMALL, *TEXTS, *TREE, *MEMBERS, *CAUGHT)
-IDS = ("malloc", "new", "refused", "access", "read", "write", *SIGNS, *OPEN, "traps", "refuse", "min", "inline", *HELD,
-       *SMALL, *TEXTS, *TREE, *MEMBERS, *CAUGHT)
+         "append_one", *HELD, *SMALL, *TEXTS, *TREE, *MEMBERS, *CAUGHT)
+IDS = ("malloc", "new", "refused", "access", "read", "write", *SIGNS, *OPEN, "traps", "refuse", "min", "inline", "append",
+       *HELD, *SMALL, *TEXTS, *TREE, *MEMBERS, *CAUGHT)
 
 
 @pytest.fixture(scope="module")
@@ -382,15 +382,14 @@ def results(comparer: Comparer) -> dict[str, Comparison]:
 @pytest.fixture(scope="module")
 def native(comparer: Comparer) -> dict[str, list[Run]]:
     """The native half on its own. It does not wait for Lean."""
-    names = (*NAMES, "append_one")
-    plans = [comparer.plan((UNIT, name), 60, 1, 1) for name in names]
+    plans = [comparer.plan((UNIT, name), 60, 1, 1) for name in NAMES]
     kept = [p for p in plans if not isinstance(p, Comparison)]
-    assert len(kept) == len(names)
+    assert len(kept) == len(NAMES)
     lines = [c.line(f"{n}.{i}", n) for n, p in enumerate(kept) for i, c in enumerate(p.cases)]
     folder = comparer.work / "alone"
     folder.mkdir(parents=True)
     runs, _ = comparer.native(UNIT, kept, folder, lines, signs=True)
-    return {name: [runs[f"{n}.{i}"] for i in range(60)] for n, name in enumerate(names)}
+    return {name: [runs[f"{n}.{i}"] for i in range(60)] for n, name in enumerate(NAMES)}
 
 
 @pytest.mark.parametrize("name", [n for n in NAMES if n not in PLACES], ids=[i for i in IDS if i not in PLACES])
@@ -412,6 +411,11 @@ def test_the_one_character_that_std_string_copies_past_the_end_is_seen(native: d
     """The library copies one character without memcpy, and its precompiled code has no checks."""
     found = [r.report for r in native["append_one"] if r.status == "report"]
     assert [r for r in found if r["access"] == "read" and any("_S_copy" in f[0] for f in r["frames"])]
+
+
+def test_the_model_reports_one_copied_character_that_is_missing_or_unset(results: dict[str, Comparison]) -> None:
+    errors = results["append_one"].errors
+    assert errors["oobRead"] > 0 and errors["uninitRead"] > 0
 
 
 def test_an_access_to_an_empty_block_is_caught(results: dict[str, Comparison]) -> None:

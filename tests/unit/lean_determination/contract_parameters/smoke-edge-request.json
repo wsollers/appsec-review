@@ -15,7 +15,6 @@
     "printf": "i32 (ptr)",
     "putchar": "i32 (i32)",
     "realpath": "ptr (ptr, ptr)",
-    "strncmp": "i32 (ptr, ptr, i64)",
     "fopen": "ptr (ptr, ptr)",
     "fread": "i64 (ptr, i64, i64, ptr)",
     "fclose": "i32 (ptr)",

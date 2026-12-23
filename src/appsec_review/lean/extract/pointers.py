@@ -584,7 +584,9 @@ RULES = {
     " _ZNSt18condition_variableD1Ev": "w0=48",
     "_ZNSt6thread4joinEv _ZNSt6thread6detachEv": "w0=8",
     "_ZNSt6thread20hardware_concurrencyEv": "",
-    "_ZNSt6thread6_StateD2Ev": "",
+    "_ZNSt6thread6_StateD1Ev _ZNSt6thread6_StateD2Ev": "",
+    "_ZNSt6thread6_StateD0Ev": "f0",
+    "_ZNSt11regex_errorD0Ev": "w0=16 f0",
     "_ZNSt10_Sp_lockerC1EPKv _ZNSt10_Sp_lockerC1EPKvS1_": "w0=2",
     "_ZNSt10_Sp_lockerD1Ev": "",
     # the C++ runtime
@@ -861,6 +863,13 @@ def _lines() -> dict[str, str]:
                 raise ValueError(f"{name} is described twice")
             out[name] = text
     return out
+
+
+#: The virtual functions of library classes that a program derives from or makes objects of, in order.
+TABLES = {
+    "_ZTVNSt6thread6_StateE": "_ZNSt6thread6_StateD1Ev _ZNSt6thread6_StateD0Ev __cxa_pure_virtual",
+    "_ZTVSt11regex_error": "_ZNSt11regex_errorD1Ev _ZNSt11regex_errorD0Ev _ZNKSt13runtime_error4whatEv",
+}
 
 
 def by_rule(name: str) -> bool:

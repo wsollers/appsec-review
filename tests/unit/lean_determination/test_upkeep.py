@@ -144,7 +144,7 @@ def test_a_use_added_outside_the_contract_reopens_what_took_for_granted_that_the
     main = replace(MAIN, representation_sha256=sha("main that sets a hook"))
     rows = [planned(first, one.changed("two", main, **searching(("server", (found,))))).claims[0]
             for found in (use(0, sha("libtls")), use(205))]
-    assert [(K.ASSUMPTION, "no-hook") in {(item.kind, item.subject) for item in row.decision.changes}
+    assert [(K.ASSUMPTION, "limit:libc/no-hook") in {(item.kind, item.subject) for item in row.decision.changes}
             for row in rows] == [False, True]
     assert rows[1].outcome is V.Outcome.UNDECIDED
 

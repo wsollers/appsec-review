@@ -36,7 +36,7 @@ from appsec_review.lean.determination.model import (
     Package,
     ReplacedCalls,
 )
-from tests.unit.lean_determination.examples import PATH, Target, closed, sha, tool
+from tests.unit.lean_determination.examples import PATH, Target, closed, searching, sha, tool
 
 KIND = LibraryQuestion("kind", (QuestionParameter("o", "json"),), None, ("null", "text", "other"), "What o holds.")
 HAS = LibraryQuestion("has", (QuestionParameter("o", "json"), QuestionParameter("key", "text")), V.AnswerKind.TRUTH, None,
@@ -167,6 +167,15 @@ def test_a_limit_of_a_library_becomes_an_assumption_that_its_descriptions_name()
     assert [(rows[name].kind, rows[name].not_used) for name in (HOOK_ID, PLAIN_ID)] == [
         (V.AssumptionKind.PROGRAM_CODE, HOOK.not_used), (V.AssumptionKind.ENVIRONMENT, ())]
     assert limited().always_used == described().always_used
+
+
+def test_an_assumption_of_the_contract_counts_everywhere_although_a_description_names_it():
+    own = ExternalAssumption("own-machine", V.AssumptionKind.ENVIRONMENT, "The machine has one socket.",
+                             V.Guarantor.DEPLOYMENT, "The operator.", V.FormalRole.AMBIENT, None, V.AuthorKind.HUMAN, (), ())
+    contract = Target(**searching(("server", ()))).contract
+    for limits in ((), ("own-machine",)):
+        rows = tuple(replace(row, limits=(*row.limits, *limits)) if row.limits else row for row in contract.assumptions)
+        assert "own-machine" in closed(replace(contract, assumptions=(*rows, own))).always_used
 
 
 def test_a_limit_stays_only_while_a_description_that_names_it_is_used():
