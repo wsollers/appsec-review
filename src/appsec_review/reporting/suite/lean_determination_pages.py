@@ -495,8 +495,10 @@ _LEVELS = {
 def _evidence(row: FindingDecision, places: Places) -> Iterator[Block]:
     result, lines = row.result, list[Line]()
     if result.proof:
-        lines.append(("Theorem ", Code(result.proof.theorem), ", ",
-                      places.source(row.contract_id, result.proof.proof_source_sha256, "proof source"),
+        parts = result.proof.modules
+        sources = (places.source(row.contract_id, part.sha256, "proof source" if len(parts) == 1
+                                 else f"proof module {part.module}") for part in parts)
+        lines.append(("Theorem ", Code(result.proof.theorem), *(span for source in sources for span in (", ", source)),
                       ", axioms: ", *codes(result.proof.axioms), "."))
     if result.correspondence:
         weakest = min(result.correspondence, key=lambda item: item.level.rank)
