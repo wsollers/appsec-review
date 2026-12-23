@@ -136,7 +136,8 @@ STATEMENTS = {
 FORMATS = (
     ("%.*s", "2#32 AB", True), ("%.*s", "3#32 AB", False), ("%.*s", "(-1#32) AB", False), ("%.*s", "(-1#32) ABZ", True),
     ("%.*s", "9#32 ABZ", True), ("%.*s", "0#32 AB .null", False), ("%*.1s%%", "9#32 AB", True), ("%*.3s", "9#32 AB", False),
-    ("%-05.2x|% p", "7#32 [.undef]", False), ("%-5.2x|%-9p", "7#32 [.undef]", True),
+    ("%-05.2x|% p", "7#32 [.undef]", True), ("%0p", "1#32 ABZ", False), ("%#p", "1#32 ABZ", False),
+    ("%-5.2x|%-9p", "7#32 [.undef]", True),
     ("%c %.1s", "7#32 [.val 65#8, .undef]", True), ("%c %.2s", "7#32 [.val 65#8, .undef]", False), ("", "0#32 []", True),
     *((text, "1#32 ABZ", False) for text in ("%ld", "%s", "%d %d", "%d %s %d", "%d %n", "%d %ls", "%f", "%", "%d %", "%1$d",
                                               "%#d", "%5%", "%lc")),
@@ -201,7 +202,7 @@ example : NOTED.statement := by
   obtain rfl : mode = 0#32 := BitVec.eq_of_toInt_eq ha.2.2.1
   have h := he m _ 7#32 name (fits m name ha.2.1 ha.2.2.2)
   simp only [NOTED.Holds, NOTED.outcome, Model.t.note.run, Ext.unit, M.bind_apply, Ext.call,
-    show (0#32 == 1#32) = false from rfl, show (0#32 == 2#32) = false from rfl, Bool.false_eq_true, if_false]
+    show (0#32 == 1#32) = false from rfl, show (0#32 == 2#32) = false from rfl, Bool.false_eq_true, ite_false]
   revert h
   cases e "_Z3logPKcz" [.ptr (.loc (.glob "right") 0), .int 32 7#32, .ptr name] m <;> intro h <;>
     first | exact False.elim h | exact True.intro
@@ -212,7 +213,7 @@ def prints (covered : Mem → Ptr → BitVec 32 → Ptr → Prop) [∀ m p n q, 
   | _ => .outOfFuel
 theorem printing {covered : Mem → Ptr → BitVec 32 → Ptr → Prop} [∀ m p n q, Decidable (covered m p n q)] (f : String)
     {m : Mem} {p : Ptr} {n : BitVec 32} {q : Ptr} (h : covered m p n q) :
-    prints covered f [.ptr p, .int 32 n, .ptr q] m = .ok .unit m := if_pos h
+    prints covered f [.ptr p, .int 32 n, .ptr q] m = .ok .unit m := ite_eq_left h
 example : NOTED.Holds (prints NOTED.Covered0) 0 (texts [[65, 0]]) 0#32 .null P := by decide
 -- A text from outside with `%n` in it, two conversions the wrong way round, and a name without an end.
 theorem given : ¬ GIVEN.Holds (prints GIVEN.Covered0) 0 (texts [[65, 0], [37, 110, 0]]) 1#32 second P := by decide
