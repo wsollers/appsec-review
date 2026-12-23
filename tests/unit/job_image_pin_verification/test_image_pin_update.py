@@ -53,6 +53,7 @@ def active_bindings():
         "appsec-review/tool-lean:4.37.1",
         "appsec-review/tool-esbmc:8.9",
         "appsec-review/tool-klee:3.3",
+        "appsec-review/tool-native-cpp-packages:1.0.0",
     ):
         del images[tag]
     return images

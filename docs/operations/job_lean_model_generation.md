@@ -35,6 +35,8 @@ One unit, `generate.component_models`, does all of the work:
    Nobody writes a model by hand. The published contract gets the line numbers and digests of this code.
    Then [compare each modeled function with the build's code](#whether-the-build-has-the-same-code).
 5. Compile every module in the Lean image. A function whose module Lean rejects is listed as not modeled.
+   Components often call the same library functions. The job compiles a module once if its text, its imports,
+   the options and the Lean version are the same, and links the result into the folder of each component.
 6. If the settings name an earlier round of the component, [compare with it](#what-is-kept-from-an-earlier-round).
 7. Write the documents and `summary.json`, and a gap for everything that has no model or is in doubt.
 
@@ -68,6 +70,75 @@ later commit. If none of its files exist, the contract is not applicable. It is 
 report the contract. It does not hide a build that failed: the job says that a file does not exist only if a
 project that was built has its folder and does not list the file. Otherwise the component has no model, and that
 is a gap.
+
+### Other projects that compile the same files
+
+The models describe the code of one project. Another project of the target can compile the same file with other
+macros, options or headers. In Smoke C++, the review builds the top folder, while the Dockerfiles build `app` and
+`gameserver` on their own. A proof about one version says nothing about the other, so the job compares them.
+
+**Which projects.** Every C++ project that the build plan has or left out:
+
+- One that the review built is compiled again with the commands of its build.
+- Another CMake project inside the main one is configured but not built. That gives its compiler commands.
+- A project that the main build adds with `add_subdirectory` is already part of that build. It is compared only if
+  the contract's functions run its code and it can also be configured alone. Otherwise `summary.json` has a note.
+- Test programs do not count. A program is one if CTest runs it, it is not installed and one of its source files
+  has `test` in its name. If that is unclear, the program counts.
+
+**What is compared.** The files that contain or may include code of the contract's functions are compiled to LLVM IR.
+A function is the same if its own code, everything it runs and the layout of the types in it are the same.
+Functions that the contract describes instead of modeling have to be the same too, down to the last one they call.
+So have the library files behind outside functions. The optimization level alone is no difference, but the other
+code that it selects in headers is.
+
+**The result.** `other_builds` in the manifest has one row for each function that another project compiles in a
+file of the manifest:
+
+| Field | Meaning |
+| --- | --- |
+| `project`, `build_unit_id` | the other project |
+| `source_path`, `start_line`, `end_line`, `qualified_name` | the function there. Without lines and name, the row is about the whole file |
+| `code_elsewhere` | more lines that the function runs, such as the default value of a member |
+| `function_ids` | the functions of the manifest it was compared with. Empty if only the other project has code there |
+| `result` | `same`, `different` or `not_compared` |
+| `reason` | the nearest difference, or why there was no comparison. Null for `same` |
+| `main_paths` | the project's files with a `main`. Empty if they are not known |
+
+- **`different` or `not_compared`:** a finding at this place, or one whose proof uses one of these functions, cannot
+  be refuted. It stays undecided with `other_build_not_covered`. It can still be confirmed, and the decision then names
+  the project whose code failed.
+- **`same`:** the refutation holds for both. If it rests on the callers, every file in `main_paths` also has to be a
+  program of the contract. Otherwise the finding is undecided with `callers_not_covered`.
+- **An empty list** means that no other project compiles these files. A manifest without the list, such as one from an
+  earlier version of this job, supports no refutation.
+
+**If a project can't be configured,** for example because a package is missing, every manifest file that it may
+compile gets a row for the whole file with the error. To find these files, the job follows `#include` lines and
+compares only the last part of the path. It finds too many files rather than too few. A single file that does not
+compile, or was built with another compiler than Clang, is treated the same way.
+
+**The image.** Projects are configured in the compiler image, or in the image that the setting
+`other_projects_tool_id` names. Nothing is installed during a run. For Smoke C++, use the image with the packages that
+its two projects need, [`tool-native-cpp-packages`](../../containers/tools/native-cpp-packages/README.md):
+
+```toml
+[jobs.job_lean_model_generation.settings]
+other_projects_tool_id = "tool-native-cpp-packages"
+```
+
+`other_projects` in `summary.json` names the image and its digest, and for each project what was compiled, what was
+not, and which test programs were left out.
+
+**What this does not show:**
+
+- The image has its own package versions and Clang. The Dockerfiles of Smoke C++ use Debian and older Ubuntu packages
+  and `g++`. A difference that only those bring is not found.
+- Clang sometimes writes the same constructor call in two ways. Such a function counts as different.
+- In Smoke C++, most functions of `app` are different, because its own build uses the real `cpp-httplib`, `OpenSSL` and
+  JSON headers and the top folder uses replacements. Findings there can be confirmed but mostly not refuted. The
+  known way out is to make `app` the main build of the `smoke-app-*` contracts, so that the models describe
+  the code that its Dockerfile builds. That is not done yet.
 
 ## What a model covers
 
@@ -749,6 +820,7 @@ changed in the source:
 | `target` | Target name the contracts use, when it differs from the run's own target name. See the example below. |
 | `previous_rounds` | One entry for each contract with an earlier round: `contract_id`, `path` and the SHA-256 of its `bundle.json`. `path` is the round's folder or that file. |
 | `previous_run` | The record of the run those rounds are from: `path` and the SHA-256 of its `run.json`. `path` is the record's folder or that file. Not set by default. It has the claims that no contract covers. |
+| `other_projects_tool_id` | Image for configuring and compiling the [other projects of the target](#other-projects-that-compile-the-same-files). It has to be built on `tool-native-cpp`. Empty by default, which means `tool-native-cpp` itself. |
 | `boundary_functions` | For experiments: more compiled functions to leave out of the model, without changing the contract. One entry for each contract: `contract_id` and `functions`, a list of linker names. |
 | `tool_id`, `memory`, `memory_swap`, `lean_*` | Lean container and its limits, the same as `job_lean_formalization`. |
 
@@ -809,6 +881,7 @@ full error.
 | `producer_reported_gap` with `leaves out exceptions` | The contract says that exceptions of a function end the program, but in one program something may handle them first. | Read the reason. Describe the function with `returns or throws` instead, or list only programs where it is true. |
 | `producer_reported_gap` with `no contract answers for` | Several contracts list a function, and not exactly one of them was written for the commit of this run. Claims about the function stay undecided. | See [Functions that several contracts list](#functions-that-several-contracts-list). Write one contract for this commit, or take the function out of the other contracts. |
 | `producer_reported_gap` with `are not on the list` | A `caller_obligation` names the functions that a pointer can hold. The program uses the address of other functions of the same type. A function without debug information is not noticed. | Look at the callers. Add the functions that they can pass, or leave the list if they pass only the listed ones. |
+| `producer_reported_gap` with `of the target also compiles its code` | Another project compiles the same files, and its code is different or could not be compared. No finding there can be refuted. | Read `other_builds` in the manifest. If a package is missing, set [`other_projects_tool_id`](#other-projects-that-compile-the-same-files) to an image that has it. A real difference stays. |
 | `producer_reported_gap` with `through a pointer stay undecided` | The contract names a function that the model cannot run. | Read the reason. Add the function to the contract, or describe it with the `external:` assumption in the gap. |
 | `producer_reported_gap` with `have the same ID` | Several files in `contracts` have the same contract ID. | If the gap says that none is used, set the commit of one file to that of this run after checking its text, or give the files different IDs. |
 | `producer_failed` | A file did not compile, the build compiles it several times with different results, or its command has an option that can change the program. | Fix the build, or build that file without the option. Until then nothing that rests on code can be kept. |
@@ -862,13 +935,16 @@ folder name.
 | `lean_model_round_items` | `<component>/model-round-items.json`: [what is kept from the previous round](#what-is-kept-from-an-earlier-round), and what happened to each function |
 | `lean_model_generation_tool_io` | `summary.json`, `<build profile>/capture/`, `<component>/lean/`, `failures/` and receipts |
 
-`capture/` has the IR and the exact command of every file. `lean/` has the compiled modules.
+`capture/` has the IR and the exact command of every file. `lean/` has the compiled modules. It is complete for
+its component, but components can share files as hard links, so never change a file in place. The output of Lean is
+in the folder of the first component that used the module.
 `job_lean_correspondence` uses both, so that it tests the published model and not a new one.
 `summary.json` has one row for each component whose files the source has. Its `lines_not_updated` names contract functions that
 are gone, or that have no lines in the target any more. Its `several_versions` names those that the
 build contains more than once. The contract then has to say which `unit` it means. Its `not_modeled`
 lists the contract functions without a model, with the reason and `blocked_by`. Its `since_previous_round`
-counts the functions by what happened to them, and is null without a previous round.
+counts the functions by what happened to them, and is null without a previous round. `other_projects` says for each
+build profile what happened with the [other projects of the target](#other-projects-that-compile-the-same-files).
 
 <!-- generated:begin job=job_lean_model_generation -->
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
@@ -883,7 +959,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L590) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L629) |
 
 ### Accepted input declarations
 
@@ -891,6 +967,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | --- | --- | --- | --- | --- | --- |
 | `job_review_intake` | `review_intake` | `appsec-review/review-intake/1` | current_out | required | reject |
 | `job_source_history_analysis` | `history_documents` | `appsec-review/source-history-analysis/2` | current_out | required | reject |
+| `job_target_analysis_plan` | `analysis_plan_documents` | `appsec-review/target-analysis-plan/1` | current_out | required | reject |
 | `job_cpp_compiled_analysis` | `cpp_plan_and_summary` | `appsec-review/cpp-compiled-analysis/2` | current_out | required | reject |
 | `job_cpp_compiled_analysis` | `cpp_case_material` | `application/octet-stream` | current_out | optional | gap |
 
@@ -921,7 +998,7 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 | acceptance | None declared |
 | integration | None declared |
 | live | None declared |
-| unit | `tests/unit/job_lean_model_generation/test_boundary.py`<br>`tests/unit/job_lean_model_generation/test_contract.py`<br>`tests/unit/job_lean_model_generation/test_job.py`<br>`tests/unit/job_lean_model_generation/test_project.py` |
+| unit | `tests/unit/job_lean_model_generation/test_boundary.py`<br>`tests/unit/job_lean_model_generation/test_contract.py`<br>`tests/unit/job_lean_model_generation/test_job.py`<br>`tests/unit/job_lean_model_generation/test_other_projects.py`<br>`tests/unit/job_lean_model_generation/test_project.py` |
 
 ### Dagster placement
 
@@ -944,16 +1021,21 @@ flowchart LR
   input_schema1["appsec-review/source-history-analysis/2"]
   producer1 --> input1 --> job
   input1 -. schema .-> input_schema1
-  producer2["job_cpp_compiled_analysis"]
-  input2["cpp_plan_and_summary"]
-  input_schema2["appsec-review/cpp-compiled-analysis/2"]
+  producer2["job_target_analysis_plan"]
+  input2["analysis_plan_documents"]
+  input_schema2["appsec-review/target-analysis-plan/1"]
   producer2 --> input2 --> job
   input2 -. schema .-> input_schema2
   producer3["job_cpp_compiled_analysis"]
-  input3["cpp_case_material"]
-  input_schema3["application/octet-stream"]
+  input3["cpp_plan_and_summary"]
+  input_schema3["appsec-review/cpp-compiled-analysis/2"]
   producer3 --> input3 --> job
   input3 -. schema .-> input_schema3
+  producer4["job_cpp_compiled_analysis"]
+  input4["cpp_case_material"]
+  input_schema4["application/octet-stream"]
+  producer4 --> input4 --> job
+  input4 -. schema .-> input_schema4
   output0["lean_component_contract"]
   output_schema0["appsec-review/lean-component-contract/1"]
   job --> output0
