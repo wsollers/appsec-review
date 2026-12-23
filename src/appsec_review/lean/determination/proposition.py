@@ -114,6 +114,10 @@ class FrozenProposition(Document):
 
     ``reading`` is the statement in words, worked out by code from its parts. The checking agent is
     shown exactly this text.
+
+    A function in a header is compiled once for each file that uses it. ``other_versions`` names the
+    compiled versions besides ``function_id`` that the statement also covers. It says the same of each
+    and is true only when it holds for all of them.
     """
 
     SCHEMA: ClassVar[str] = FROZEN_PROPOSITION_SCHEMA
@@ -134,6 +138,7 @@ class FrozenProposition(Document):
     reading: tuple[str, ...]
     mapping: ClaimMapping
     depends_on: tuple[Dependency, ...]
+    other_versions: tuple[str, ...] = ()
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> FrozenProposition:
@@ -150,17 +155,22 @@ class FrozenProposition(Document):
             LeanStatement.from_mapping(read.take("statement"), "proposition.statement"),
             read_lines(read, "reading", 1),
             ClaimMapping.from_mapping(read.take("mapping"), "proposition.mapping"),
-            read_dependencies(read, "depends_on", 1),
+            read_dependencies(read, "depends_on", 1), read.scalars("other_versions", "identifier"),
         )
         read.done()
-        if result.function_id not in result.model_functions:
-            raise ValueError("proposition.model_functions must include its own function")
+        if result.function_id in result.other_versions or not set(result.stated_functions) <= set(result.model_functions):
+            raise ValueError("proposition.model_functions must include its own function, and each version of it once")
         if not set(result.disputed_assumption_ids) <= set(result.assumption_ids):
             raise ValueError("proposition disputes an assumption it does not use")
-        if [row.sha256 is None for row in result.depends_on
-                if row.kind is DependencyKind.FUNCTION_CLOSURE] != [False]:
-            raise ValueError("proposition.depends_on must record the code of its function once")
+        code = [row.sha256 for row in result.depends_on if row.kind is DependencyKind.FUNCTION_CLOSURE]
+        if None in code or len(code) != len(result.stated_functions):
+            raise ValueError("proposition.depends_on must record the code of each version of its function once")
         return result
+
+    @property
+    def stated_functions(self) -> tuple[str, ...]:
+        """Every compiled version of the function that the statement covers."""
+        return (self.function_id, *self.other_versions)
 
     @property
     def statement_sha256(self) -> str:
@@ -171,7 +181,7 @@ class FrozenProposition(Document):
     def mapping_sha256(self) -> str:
         """This question, for this claim, about this function."""
         return canonical_json_sha256({
-            "claim_sha256": self.claim.sha256, "function_id": self.function_id,
+            "claim_sha256": self.claim.sha256, "functions": list(self.stated_functions),
             "statement_sha256": self.statement_sha256, "derived_failure": self.mapping.derived_failure,
             "claimed_error_kinds": sorted(self.claimed_error_kinds),
             "disputed_assumption_ids": sorted(self.disputed_assumption_ids),
@@ -196,20 +206,22 @@ class FrozenProposition(Document):
         return DocumentRef.of(self.proposition_id, self)
 
 
-def used_assumptions(function_id: str, contract: ComponentContract, manifest: ModelManifest) -> tuple[str, ...]:
-    """Every assumption a statement about this function relies on.
+def used_assumptions(function_id: str, contract: ComponentContract, manifest: ModelManifest,
+                     other_versions: tuple[str, ...] = ()) -> tuple[str, ...]:
+    """Every assumption a statement about this function, and these versions of it, relies on.
 
-    That is what its preconditions name, what the functions it can run name, and every ambient
-    assumption of the contract, because those have no formal use to look for. A generated
+    That is what the preconditions it may assume name, what the functions it can run name, and every
+    ambient assumption of the contract, because those have no formal use to look for. A generated
     assumption counts only for the functions that name it. One about other threads already covers
     everything its function calls, so those of the callees are left out.
     """
-    scoped = contract.function(function_id)
-    used = {item for row in (scoped.preconditions if scoped else ()) for item in row.assumption_ids}
+    used = {row.assumption_id for row in contract.assumptions if row.formal_role is FormalRole.AMBIENT}
     threads = {row.assumption_id for row in manifest.generated_assumptions if row.kind is AssumptionKind.CONCURRENCY}
-    used |= {item for row in manifest.closure(function_id) for item in row.assumption_ids
-             if row.function_id == function_id or item not in threads}
-    used |= {row.assumption_id for row in contract.assumptions if row.formal_role is FormalRole.AMBIENT}
+    for stated in (function_id, *other_versions):
+        scoped = contract.function(stated)
+        used |= {item for row in (scoped.required if scoped else ()) for item in row.assumption_ids}
+        used |= {item for row in manifest.closure(stated) for item in row.assumption_ids
+                 if row.function_id == stated or item not in threads}
     return tuple(sorted(used))
 
 
@@ -234,16 +246,24 @@ def check_coverage(proposition: FrozenProposition, contract: ComponentContract,
                    manifest: ModelManifest) -> tuple[str, ...]:
     """Problems with what a proposition assumes and covers, whichever snapshot it was frozen in."""
     problems = []
-    scoped, modeled = contract.function(proposition.function_id), manifest.function(proposition.function_id)
-    if scoped is None or modeled is None or not modeled.modeled:
-        return (*problems, "proposition function is not in scope and modeled")
-    if set(proposition.precondition_ids) != {row.precondition_id for row in scoped.preconditions}:
-        problems.append("proposition must use exactly the contract's preconditions")
-    if any(row.lean_expr is None for row in scoped.preconditions):
-        problems.append("a precondition has no formal expression")
-    if set(proposition.model_functions) != {row.function_id for row in manifest.closure(modeled.function_id)}:
+    needs, called, places = set(), set(), set()
+    for stated in proposition.stated_functions:
+        scoped, modeled = contract.function(stated), manifest.function(stated)
+        if scoped is None or modeled is None or not modeled.modeled:
+            return (*problems, "proposition function is not in scope and modeled")
+        needs |= {row.precondition_id for row in scoped.required}
+        called |= {row.function_id for row in manifest.closure(stated)}
+        places.add((modeled.source_path, modeled.start_line, modeled.end_line))
+        if any(row.lean_expr is None for row in scoped.required):
+            problems.append("a precondition has no formal expression")
+    if len(places) != 1:
+        problems.append("proposition covers functions that are not versions of one source function")
+    if set(proposition.precondition_ids) != needs:
+        problems.append("proposition must use exactly the preconditions that the contract lets a proof assume")
+    if set(proposition.model_functions) != called:
         problems.append("proposition must list exactly the function's modeled call tree")
-    missing = set(used_assumptions(modeled.function_id, contract, manifest)) - set(proposition.assumption_ids)
+    missing = {*used_assumptions(proposition.function_id, contract, manifest, proposition.other_versions)} - {
+        *proposition.assumption_ids}
     problems.extend(f"proposition omits assumption {item}" for item in sorted(missing))
     known = assumption_index(contract, manifest)
     problems.extend(f"proposition names unknown assumption {item}"

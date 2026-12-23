@@ -8,10 +8,10 @@ import pytest
 
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.proposition import FrozenProposition
-from appsec_review.lean.determination.render import NotRendered
+from appsec_review.lean.determination.render import NotRendered, fact_question
 from appsec_review.lean.determination.result import DeterminationResult
 from appsec_review.lean.determination.statement_check import assumption_task
-from tests.unit.lean_determination.examples import FUNCTIONS, Target, claim
+from tests.unit.lean_determination.examples import FACT, FUNCTIONS, Target, claim
 from tests.unit.lean_determination.scenes import NO_UB, Scene, ensures, left_open
 
 R = V.UndecidedReason
@@ -209,6 +209,13 @@ def test_program_may_only_end_in_a_call_that_is_said_to_end_it() -> None:
     assert "by' = \"assert_failed\"" in both and "by' = \"execv\"" in both
     with pytest.raises(NotRendered, match="may_abort: nothing that .* can reach ends the program"):
         calling("returns or throws").statement(MAY_STOP)
+
+
+def test_fact_about_an_object_need_not_hold_after_a_call_that_ended_the_program() -> None:
+    scene = starting()
+    function, fact = scene.manifest.function("parse"), replace(FACT, lean_expr="u32(p) ≤ 4")
+    assert function is not None
+    assert fact_question(fact, function, scene.contract, scene.manifest).stops == (("execv", ("parse",)),)
 
 
 @pytest.mark.parametrize("forks", [False, True], ids=["alone", "forks"])
