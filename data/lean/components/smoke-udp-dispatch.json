@@ -3125,7 +3125,7 @@
     },
     {
       "subject": "the other handlers of the server",
-      "reason": "This contract covers the constructor, the destructor and handle_datagram, the three functions of StudioUdpServer whose compiled code changed with this commit. smoke-udp-server covers the seven other member functions, for the commit before. What the server holds between datagrams also depends on them, so these facts stay unproved until one contract covers all of them for the same commit."
+      "reason": "This contract covers the constructor, the destructor and handle_datagram, the three functions of StudioUdpServer whose compiled code changed with this commit. smoke-udp-server covers the six others. What the server holds between datagrams also depends on these six, and this contract does not check them. No formal condition says anything about every session in the std::map either, only about the one at its root."
     },
     {
       "subject": "the JSON library (nlohmann::json)",
