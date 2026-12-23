@@ -130,7 +130,7 @@ struct Above {
 };
 static bool ask(int, int, int, int, int, int x, Above above) { return above(x); }
 extern "C" bool ask_last(const int *limit, int x) { return ask(1, 2, 3, 4, 5, x, Above{limit}); }
-extern "C" int lower(signed char c) { return tolower(c); }
+extern "C" int lower(signed char c) { return tolower(c > 0 && c < 32 ? c + 64 : c); }
 extern "C" char *copy_text(char *to, const char *from) { return strcpy(to, from); }
 extern "C" char *extend(char *to, const char *from, unsigned char n) { return strncat(to, from, n % 8); }
 struct Digits { unsigned char at[14]; };
@@ -230,6 +230,9 @@ NULL_TEXT = ("order_string", "refuse")
 UNDECIDED = {
     **dict.fromkeys(PLACES, OTHER_PATH),
     **dict.fromkeys((*NULL_TEXT, "lower", "parsed"), UNOBSERVED["libPrecondition"]),
+    "extend": "the model does not describe this step: strncat from the text that it extends",
+    # A step from the end of an empty map never finishes.
+    "key_after": "neither side finished within its limit",
 }
 #: Structures in a register, with three bytes that belong to no member.
 HELD = ("answer", "half_answer", "use_half", "relay", "take_answer")
@@ -377,9 +380,9 @@ def test_the_copy_of_a_structure_is_the_callees_own(comparer: Comparer) -> None:
     assert "a structure passed by value is not copied" in {c.name for c in r.controls if c.detected}
 
 
-@pytest.mark.parametrize("name", ["copy_text", "extend"])
-def test_a_character_without_a_value_ends_a_copy(results: dict[str, Comparison], name: str) -> None:
-    assert results[name].tested and results[name].errors["uninitRead"] > 0
+def test_a_character_without_a_value_ends_a_copy(comparer: Comparer) -> None:
+    for r in comparer.compare(UNIT, ["copy_text", "extend"], count=300, seed=1, controls=0):
+        assert r.mismatches == [] and r.errors["uninitRead"] > 0
 
 
 def test_a_wrong_text_function_is_caught(comparer: Comparer) -> None:

@@ -42,11 +42,9 @@ from .pointees import Pointees
 NAMED = re.compile(r'\.(glob|code) "([\w.$@%/+-]+)"')
 RUNTIME = ("native_runtime.cpp", "native_case.h", "native_tree.h")
 CALLS = "native_calls.cpp"
-#: Functions of which C++ only fixes the sign of the result, or only whether it is zero.
-SIGNS = [
-    *("memcmp", "bcmp", "strcmp", "strncmp", "isdigit", "isalnum"),
-    *(f"_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7compareE{p}" for p in ("RKS4_", "PKc", "mmRKS4_", "mmPKc")),
-]
+#: Functions of which C++ only fixes the sign of the result, or only whether it is zero. ``native_runtime.cpp``
+#: replaces ``std::string::compare`` in another way.
+SIGNS = ["memcmp", "bcmp", "strcmp", "strncmp", "isdigit", "isalnum"]
 #: Functions that walk and change the tree under ``std::map``. The library has no instrumented code of them.
 TREES = [
     *(f"_ZSt18_Rb_tree_{step}rementP{const}St18_Rb_tree_node_base" for step in ("inc", "dec") for const in ("", "K")),

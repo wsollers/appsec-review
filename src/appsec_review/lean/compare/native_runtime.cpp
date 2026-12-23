@@ -19,6 +19,7 @@
 #endif
 
 #include <cerrno>
+#include <climits>
 #include <csignal>
 #include <cstdarg>
 #include <cstdint>
@@ -122,9 +123,6 @@ LX_RANGE(void *, __asan_memset, int, out)
 // Only the sign of these results is specified, or only whether they are zero. The model allows every
 // such value and runs with the smallest, so a comparison makes the native functions return it too. A
 // replay of a finding does not: the finding must not depend on a value that was put there.
-//
-// The memory build compiles the functions of std::string into the unit, where --wrap has no effect.
-// There a comparison of strings can still return the difference of their lengths.
 static int sign(int r) { return lx_signs ? (r > 0) - (r < 0) : r; }
 LX_RANGE(int, memcmp, const void *, sign(out))
 LX_RANGE(int, bcmp, const void *, lx_signs ? out != 0 : out)
@@ -141,12 +139,38 @@ LX_SIGN(isdigit, lx_signs ? out != 0 : out, (int c), c)
 LX_SIGN(isalnum, lx_signs ? out != 0 : out, (int c), c)
 
 // std::string::compare(string), (const char *), (at, n, string) and (at, n, const char *)
-#define LX_COMPARE(tail, parameters, ...) \
-  LX_SIGN(_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7compare##tail, sign(out), parameters, __VA_ARGS__)
-LX_COMPARE(ERKS4_, (const void *s, const void *t), s, t)
-LX_COMPARE(EPKc, (const void *s, const char *t), s, t)
-LX_COMPARE(EmmRKS4_, (const void *s, size_t at, size_t n, const void *t), s, at, n, t)
-LX_COMPARE(EmmPKc, (const void *s, size_t at, size_t n, const char *t), s, at, n, t)
+//
+// A build can compile these into the unit, where --wrap has no effect. The linker takes a definition from here
+// before that one and before the library's. <string> would bring in the templates that LX_LOCAL below defines.
+struct Text {
+  const char *at;
+  size_t size;
+};
+namespace std {
+[[noreturn]] void __throw_out_of_range_fmt(const char *, ...);
+}
+#define LX_PLAIN [[clang::no_sanitize("undefined")]]
+LX_PLAIN static void has(const Text &s, size_t at) {
+  if (at > s.size)
+    std::__throw_out_of_range_fmt("%s: __pos (which is %zu) > this->size() (which is %zu)", "basic_string::compare", at, s.size);
+}
+LX_PLAIN static int order(const Text &s, size_t at, size_t n, const char *q, size_t m) {
+  n = n < s.size - at ? n : s.size - at;
+  size_t both = n < m ? n : m;
+  int r = both ? memcmp(s.at + at, q, both) : 0;
+  ptrdiff_t more = n - m;
+  return sign(r ? r : more > INT_MAX ? INT_MAX : more < INT_MIN ? INT_MIN : int(more));
+}
+#define LX_COMPARE(tail, parameters, at, ...)                                                        \
+  extern "C" LX_PLAIN int _ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7compare##tail      \
+      parameters {                                                                                  \
+    has(s, at);                                                                                     \
+    return order(s, at, __VA_ARGS__);                                                               \
+  }
+LX_COMPARE(ERKS4_, (const Text &s, const Text &t), 0, SIZE_MAX, t.at, t.size)
+LX_COMPARE(EPKc, (const Text &s, const char *t), 0, SIZE_MAX, t, strlen(t))
+LX_COMPARE(EmmRKS4_, (const Text &s, size_t from, size_t n, const Text &t), from, n, t.at, t.size)
+LX_COMPARE(EmmPKc, (const Text &s, size_t from, size_t n, const char *t), from, n, t, strlen(t))
 
 // ---- texts that MemorySanitizer does not check
 //
