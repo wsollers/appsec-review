@@ -16,15 +16,19 @@ from appsec_review.lean.compare.record import Harness
 from appsec_review.lean.compare.run import Comparer, Comparison
 from appsec_review.lean.determination.dependencies import DecisionState
 from appsec_review.lean.determination.model import ModelFunction
+from appsec_review.lean.extract import callbacks
 from appsec_review.lean.extract.inventory import Program
 from appsec_review.lean.extract.library import Key, LeanBuild, LeanBuildError
-from appsec_review.lean.extract.manifest import component_library, model_digest, support_tool, translator_tool
+from appsec_review.lean.extract.manifest import (
+    component_library, model_digest, scoped_functions, support_tool, translator_tool,
+)
 from appsec_review.lean.images import NATIVE_TOOL_ID, lean_toolchain, native_catalog
 from appsec_review.lean.runner import LeanContainerRunner
 from appsec_review.lean.saved_capture import SavedCapture
 
 from .correspond import ImageNotUsable, ModelMismatch
 from .described import descriptions, readable
+from .shared import Names
 
 KeepReceipt = Callable[[Path], None]
 
@@ -101,6 +105,17 @@ class LibraryComparisons:
         harness = self.harness
         with self.images.watched():
             return self.comparer.compare(unit, symbols, harness.cases, harness.seed, harness.controls)
+
+    @property
+    def notes(self) -> Sequence[str]:
+        return self.comparer.notes
+
+
+def names_for_callbacks(state: DecisionState, program: Program) -> Names:
+    """What the contract names for each function, as ``Comparer`` reads it from its library."""
+    scoped, _ = scoped_functions(state.contract, state.graph)
+    given = callbacks.given(state.contract, program, scoped)
+    return lambda row: given(program.canonical(program.by_key[row.key])) if row.key in program.by_key else None
 
 
 def start_comparisons(state: DecisionState, harness: Harness, saved: SavedCapture, program: Program, compiled: Path,

@@ -101,6 +101,18 @@ declare i64 @_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE4findEcm(ptr,
 FIND = "call i64 @_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE4findEcm(ptr getelementptr (i8, ptr @named, i64 8), i8 1, i64 0)"
 
 
+@pytest.mark.parametrize("handler", ["null", "inttoptr (i64 1 to ptr)"], ids=["default", "ignore"])
+def test_a_signal_that_is_ignored_or_ends_the_program_starts_no_code(tmp_path: Path, handler: str) -> None:
+    threads = followed(tmp_path, of_the_target(TARGET + f"""
+declare ptr @signal(i32, ptr)
+define i32 @main() {{
+  %1 = call ptr @signal(i32 2, ptr {handler})
+  ret i32 0
+}}
+"""))
+    assert [start.kind for start in threads.starts] == ["main"] and not (threads.unfound or threads.blind)
+
+
 def one(folder: Path, body: str, thread: str) -> Found:
     """What meets ``look`` when this thread runs next to ``main``."""
     threads = followed(folder, of_the_target(TARGET + STARTS + f"""

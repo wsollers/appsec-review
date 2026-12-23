@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Iterator
 from copy import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from itertools import islice
 from typing import Any
@@ -48,10 +48,14 @@ class Handler:
 
 
 class Pointees:
-    """Looks up functions and classes of one build for the unit whose functions run."""
+    """Looks up functions and classes of one build for the unit whose functions run.
+
+    The answers don't depend on what the contract of ``library`` names, except through ``naming``.
+    """
 
     def __init__(self, library: Library) -> None:
-        self.library, self.project = library, library.project
+        self.library = replace(library, given=lambda _: (), tables={}, closed={})
+        self.project = library.project
         self._places: dict[str, Places] = {}
         self._types: dict[str, dict[str, list[str]]] = {}
         self._functions: dict[tuple[str, str], tuple[str, ...]] = {}
@@ -59,12 +63,14 @@ class Pointees:
         self._named: frozenset[str] = frozenset()
         self._derived: dict[int, dict[int, list[int]]] = {}
         self._usable: dict[str, bool] = {}
+        #: Whether anyone asked for a function, a callable or a class.
+        self.asked = False
 
     def naming(self, names: Iterable[str]) -> Pointees:
         """The same, for a function whose contract names what its callbacks can be. Where a named
         function fits, every one that fits is used and no other."""
         out = copy(self)
-        out._named = frozenset(names)
+        out._named, out.asked = frozenset(names), False
         return out
 
     # -- functions
@@ -75,6 +81,7 @@ class Pointees:
 
     def functions(self, unit: str, home: str, ref: int | None) -> tuple[str, ...]:
         """Functions that a pointer to the function type ``ref`` of unit ``home`` can hold in ``unit``."""
+        self.asked = True
         key = (unit, self.type_text(home, ref))
         if named := tuple(n for n in sorted(self._named) if self._has_type(n, key[1]) and self.usable(unit, n)):
             return named
@@ -154,6 +161,7 @@ class Pointees:
 
     def stored(self, unit: str, home: str, signature: int | None) -> tuple[Handler, ...]:
         """Callables for a ``std::function`` with a call type of unit ``home``. Without one, any fits."""
+        self.asked = True
         key = (unit, "" if signature is None else self.type_text(home, signature))
         if key not in self._stored:
             found = []
@@ -200,6 +208,7 @@ class Pointees:
 
     def vtable(self, d: dict[str, Any]) -> str | None:
         """The virtual table of a class, if the build defines it and every function in it has a body."""
+        self.asked = True
         tag = str(d.get("identifier", ""))
         if not tag.startswith("_ZTS"):
             return None  # A class without a name outside its unit.
@@ -220,6 +229,7 @@ class Pointees:
     def concrete(self, module: Module, ref: int | None) -> tuple[int, ...]:
         """The classes that an object can have where the code expects the class ``ref``: that class if it
         can be created, or else classes that start with it."""
+        self.asked = True
         ref, d = strip(module, ref)
         if ref is None or d is None:
             return ()
