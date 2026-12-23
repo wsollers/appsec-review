@@ -370,7 +370,7 @@ def _module(place: Target, name: str) -> str:
     """The text whose digest the example manifest gives for a module."""
     key = name.removeprefix("Model.t.")
     if isinstance(place, CompiledTwice):
-        return key if key == "parse_b" else _module(place.once, name)
+        return name if key == "parse_b" else _module(place.once, name)
     return f"model {place.graph.digest(V.DependencyKind.FUNCTION_CLOSURE, place.graph.rows[key].key)}" + (
         " rewritten" * (key in place.rewritten))
 
