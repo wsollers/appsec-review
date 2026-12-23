@@ -5574,6 +5574,10 @@
     {
       "subject": "objects that are set up on first use",
       "reason": "compute_checkout_order keeps its catalog in a static local, and mint_session_ticket, verify_store_receipt and the checkout handler keep regular expressions there. Each relies on C++ to set the object up once and completely. No expression can state what such an object holds before a call."
+    },
+    {
+      "subject": "functions that the compiler writes",
+      "reason": "The source declares no destructor for CheckoutOrder and VerifiedStoreReceipt, so the compiler writes them. They have no entry here, so no question about them alone can be asked. If a function of this contract calls one, the model of that function contains its code. The functions that the compiler writes for the handlers of the routes do have entries."
     }
   ],
   "differences": [
