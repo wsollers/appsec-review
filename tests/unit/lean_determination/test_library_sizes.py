@@ -53,11 +53,21 @@ def test_type_that_the_build_does_not_know_is_refused() -> None:
 def test_files_that_disagree_are_refused() -> None:
     use = box()[1]
     other = Module(BUILD.replace("size: 128", "size: 192"))
-    assert "16 bytes, aligned to 8 and 24 bytes" in wrong_sizes(use, [Module(BUILD), other])[0]
+    assert "16 bytes, aligned to 8 and 24 bytes" in " ".join(wrong_sizes(use, [Module(BUILD), other]))
+
+
+DECLARED = BUILD.replace("!3 = !DIDerivedType(tag: DW_TAG_member, name: \"data\", scope: !1, baseType: !5",
+                         "!3 = !DIDerivedType(tag: DW_TAG_member, name: \"data\", scope: !1, baseType: !12") + \
+    '!12 = !DICompositeType(tag: DW_TAG_structure_type, name: "Part", size: 64, flags: DIFlagFwdDecl)\n'
 
 
 def test_member_that_is_only_declared_does_not_hide_an_alignment() -> None:
-    hidden = BUILD.replace("!3 = !DIDerivedType(tag: DW_TAG_member, name: \"data\", scope: !1, baseType: !5",
-                           "!3 = !DIDerivedType(tag: DW_TAG_member, name: \"data\", scope: !1, baseType: !12") + \
-        '!12 = !DICompositeType(tag: DW_TAG_structure_type, name: "Part", size: 64, flags: DIFlagFwdDecl)\n'
-    assert "does not say what the 8 bytes at 0 are" in wrong(hidden)[0]
+    assert "does not say what the 8 bytes at 0 are" in wrong(DECLARED)[0]
+
+
+def test_file_that_only_declares_a_member_leaves_the_measuring_to_the_others() -> None:
+    use = box()[1]
+    assert wrong_sizes(use, [Module(DECLARED), Module(BUILD)]) == ()
+    larger = Module(DECLARED.replace("size: 128", "size: 192"))
+    assert wrong_sizes(use, [larger, Module(BUILD)]) == (
+        "box: the files of the build disagree about it. It has 16 and 24 bytes in them.",)
