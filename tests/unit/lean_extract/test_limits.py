@@ -18,14 +18,15 @@ from .test_exceptions import CLASSES, RUNTIME, SWALLOW, catching, thrower
 FOLDER = Path(__file__).resolve().parents[3] / "tests/fixtures/lean_extract/limits"
 SOURCE = (FOLDER / "limits.cpp").read_text("utf-8").splitlines()
 UNIT = "limits.cpp"
+OBJECTS = "objects.cpp"
 
 
 @cache
-def compiled() -> tuple[Limits, dict[str, str]]:
-    """The analysis of the compiled fixture, and the linker name of each function in it."""
+def compiled(unit: str = UNIT) -> tuple[Limits, dict[str, str]]:
+    """The analysis of a compiled fixture, and the linker name of each function in it."""
     p = Project()
-    p.add_unit(UNIT, (FOLDER / "limits.ll").read_text("utf-8"))
-    m = p.units[UNIT].module
+    p.add_unit(unit, (FOLDER / unit).with_suffix(".ll").read_text("utf-8"))
+    m = p.units[unit].module
     names = {}
     for symbol in m.defines:
         fn = m.function(symbol)
@@ -90,6 +91,41 @@ def test_the_list_names_the_access_and_the_call_that_leads_there() -> None:
     assert (SOURCE[line(found.dbg) - 1].strip(), found.access) == ("memset(p, 0, n); // unchecked", "library_call")
     assert [line(call) for call in found.called_from] == list(body("wrong_struct_two_calls"))
     assert [p.access for p in places("wrong_outside_result")] == ["outside_call", "write"]
+
+
+#: The parameters that have to point to one whole object so that nothing stays unchecked, with the size.
+OWN = {
+    "own_last": {0: 12}, "own_reference": {0: 12}, "own_two_calls": {0: 12}, "own_both_ends": {0: 8},
+    "own_before_the_first": {0: 12}, "own_largest_of_a_union": {0: 8}, "own_later_element": {0: 12}, "own_again": {0: 12},
+    "own_either": {0: 12, 1: 12}, "own_second": {1: 12},
+}  # fmt: skip
+NOT_OWN = [name for name in compiled(OBJECTS)[1] if name.startswith("not_")]
+
+
+def objects(name: str) -> tuple[list[str], list[str], dict[int, int]]:
+    """Where accesses are unchecked in general, where they still are for whole objects, and which parameters count."""
+    limits, names = compiled(OBJECTS)
+    key = (OBJECTS, names[name])
+    assert isinstance(limits.library.project.translate(*key), Translated)
+    known = {symbol: called for called, symbol in names.items()}
+    found, own = limits.checked(key)
+    return [known[p.function[1]] for p in limits.places(key)], [known[p.function[1]] for p in found], own
+
+
+@pytest.mark.parametrize("name", [name for name in compiled(OBJECTS)[1] if name.startswith("own_")])
+def test_the_model_checks_the_last_part_of_an_object_that_ends_the_memory(name: str) -> None:
+    before, after, own = objects(name)
+    assert before and (after, own) == ([], OWN[name])
+
+
+@pytest.mark.parametrize("name", NOT_OWN)
+def test_a_part_with_more_behind_it_or_a_pointer_of_unknown_origin_stays_listed(name: str) -> None:
+    before, after, own = objects(name)
+    assert before and (after, own) == (before, {})
+
+
+def test_only_the_parameter_that_shortens_the_list_is_named() -> None:
+    assert objects("part_one_of_two") == (["part_one_of_two", "put"], ["put"], {1: 12})
 
 
 DECLARED = """
@@ -296,6 +332,22 @@ define dso_local void @make(ptr noundef %e) {
 """
     assert accesses(text, "make") == []
     assert accesses(text.replace("[16 x i8], i32", "[8 x i8], i32"), "make") == [("make", "library_call")]
+
+
+def test_the_rule_for_an_exception_made_from_a_string_uses_both_objects() -> None:
+    text = RUNTIME + """
+%struct.Error = type { [16 x i8], i32 }
+%struct.Named = type { [32 x i8], i32 }
+define dso_local void @make(ptr noundef %e, ptr noundef %s) {
+  %base = getelementptr inbounds %struct.Error, ptr %e, i32 0, i32 0
+  %name = getelementptr inbounds %struct.Named, ptr %s, i32 0, i32 0
+  call void @_ZNSt12out_of_rangeC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE(ptr %base, ptr %name)
+  ret void
+}
+"""
+    assert accesses(text, "make") == []
+    for whole, part in ("[16 x i8]", "[8 x i8]"), ("[32 x i8]", "[24 x i8]"):
+        assert accesses(text.replace(whole, part), "make") == [("make", "library_call")]
 
 
 HANDLER = """

@@ -383,17 +383,27 @@ class UndecidedReason(StrEnum):
     OBJECT_STATE_ASSUMED = "object_state_assumed"
     INTERNAL_FACT_NOT_PROVED = "internal_fact_not_proved"
     CALLERS_NOT_COVERED = "callers_not_covered"
+    OTHER_BUILD_NOT_COVERED = "other_build_not_covered"
     OUTSIDE_ANSWER_NOT_SUPPORTED = "outside_answer_not_supported"
     WAITING_FOR_RECHECK = "waiting_for_recheck"
     AXIOM_NOT_ALLOWED = "axiom_not_allowed"
     SENSITIVITY_NOT_SHOWN = "sensitivity_not_shown"
     COUNTEREXAMPLE_NOT_REPRODUCED = "counterexample_not_reproduced"
     COUNTEREXAMPLE_NOT_FROM_ENTRY = "counterexample_not_from_entry"
+    MAP_ORDER_NOT_CHECKED = "map_order_not_checked"
     EXCEPTION_MAY_BE_CAUGHT = "exception_may_be_caught"
     INPUT_LIMITS_NOT_ACCEPTED = "input_limits_not_accepted"
     COUNTEREXAMPLE_OUTSIDE_CLAIM = "counterexample_outside_claim"
     CONFLICTING_EVIDENCE = "conflicting_evidence"
     TOOL_FAILURE = "tool_failure"
+
+
+class BuildComparisonResult(StrEnum):
+    """Whether another project of the target makes the same code from a file as the analysed build."""
+
+    SAME = "same"
+    DIFFERENT = "different"
+    NOT_COMPARED = "not_compared"
 
 
 class DependencyKind(StrEnum):
@@ -420,6 +430,7 @@ class DependencyKind(StrEnum):
     FACT_PROOF = "fact_proof"
     CALLER_COVERAGE = "caller_coverage"
     UNCAUGHT_EXCEPTIONS = "uncaught_exceptions"
+    OTHER_BUILDS = "other_builds"
     SHARED_FACTS = "shared_facts"
     CHECKER = "checker"
     SETTINGS = "settings"

@@ -15,6 +15,7 @@ import pytest
 from appsec_review.inference import ModelOutputError
 from appsec_review.jobs import artifacts as A
 from appsec_review.jobs.job_lean_determination import decide
+from appsec_review.jobs.job_lean_determination.tools import ComponentTools
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.component import Precondition, Program
@@ -22,6 +23,7 @@ from appsec_review.lean.determination.counterexample import Assumptions, SearchR
 from appsec_review.lean.determination.identity import SourceLocation
 from appsec_review.lean.determination.model import ProgramExceptions, UncaughtException, UncaughtReason
 from appsec_review.lean.determination.proposition import FrozenProposition
+from appsec_review.lean.determination.statement_check import index_failures
 from appsec_review.observability.events import PipelineLog
 from tests.unit.job_lean_determination.run import (
     PROOF,
@@ -95,8 +97,11 @@ def test_without_a_yes_there_is_no_proof_search(tmp_path: Path, answers: dict[st
 @pytest.mark.parametrize("classes, decided", [
     (None, ("undecided", "failure_class_not_confirmed")),
     ((), ("undecided", "failure_class_not_confirmed")),
+    ((V.FailureClass.WRONG_VALUE,), ("undecided", "failure_class_not_confirmed")),
+    ((V.FailureClass.OUT_OF_BOUNDS, V.FailureClass.WRONG_VALUE), ("undecided", "failure_not_covered")),
+    ((V.FailureClass.OUT_OF_BOUNDS, V.FailureClass.RESOURCE_NOT_RELEASED), ("undecided", "release_not_modeled")),
     ((V.FailureClass.OUT_OF_BOUNDS,), ("confirmed", None)),
-], ids=["nobody-asked", "names-nothing", "named"])
+], ids=["nobody-asked", "names-nothing", "another", "one-more", "no-statement-for-it", "named"])
 def test_a_failing_input_counts_only_once_a_second_agent_has_read_the_finding(
         tmp_path: Path, classes: tuple[V.FailureClass, ...] | None, decided: tuple[str, str | None]) -> None:
     given = Given.unnamed(target())
@@ -104,6 +109,17 @@ def test_a_failing_input_counts_only_once_a_second_agent_has_read_the_finding(
                searched=lambda _, statement: fails(statement))
     assert done.decided == {"V-1": decided}
     assert bool(done.used("search")) is (decided[0] == "confirmed") and not done.writer.requests
+
+
+def test_the_search_is_told_which_kinds_both_agents_read() -> None:
+    given = Given.unnamed(target()).read_as(V.FailureClass.OUT_OF_BOUNDS, V.FailureClass.WRONG_VALUE)
+    (row,), place = given.claims, given.target
+    comparisons = SimpleNamespace(comparer=None, key=lambda _: ("src/parse.c", "parse"))
+    tools: Any = SimpleNamespace(_comparisons=SimpleNamespace(get=lambda: comparisons), ground=SimpleNamespace(
+        component=SimpleNamespace(manifest=place.manifest, contract=place.contract),
+        state=replace(place.state, failures=index_failures(given.checks))))
+    asked = ComponentTools._question(tools, row, given.statements[0])
+    assert asked.shared == {V.FailureClass.OUT_OF_BOUNDS}
 
 
 def test_a_failure_on_inputs_that_may_be_impossible_confirms_nothing(tmp_path: Path) -> None:
@@ -121,6 +137,18 @@ def test_a_failure_has_to_keep_to_the_limits_of_its_entry_function(tmp_path: Pat
     done = run(tmp_path, one(target(facts=(order,), on_entry=(limit,))),
                searched=lambda _, statement: fails(statement, satisfies_limits=within))
     assert done.decided == {"V-1": decided} and not done.writer.requests
+
+
+@pytest.mark.parametrize("said, decided", [("p \u2260 null", ("confirmed", None)),
+                                           ("map(p, 64)", ("undecided", "map_order_not_checked"))], ids=["none", "map"])
+def test_a_failure_on_a_map_whose_keys_nobody_checked_confirms_nothing(tmp_path: Path, said: str,
+                                                                       decided: tuple[str, str | None]) -> None:
+    order = replace(FACT, assumption_id="call-order", kind=V.AssumptionKind.CALLER_OBLIGATION,
+                    guarantor=V.Guarantor.CALLER, keepers=None)
+    table = Precondition("table", "p is the table of sessions.", said, ("call-order",))
+    done = run(tmp_path, one(target(facts=(order,), on_entry=(table,))), searched=lambda _, statement: fails(statement))
+    assert done.decided == {"V-1": decided} and not done.writer.requests
+    assert ("table of parse" in done.results["V-1"].explanation) is (decided[0] == "undecided")
 
 
 @pytest.mark.parametrize("start, decided", [("parse", ("confirmed", None)),

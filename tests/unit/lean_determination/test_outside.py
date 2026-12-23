@@ -10,6 +10,7 @@ from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.expressions import ExpressionError, say
 from appsec_review.lean.determination.helper_module import with_definitions
 from appsec_review.lean.determination.libraries import UnusedName
+from appsec_review.lean.determination.model import BoundaryBody, BoundaryFunction, ReturnReason
 from appsec_review.lean.determination.outside import Outside, Signature
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.render import NotRendered, fact_question
@@ -85,6 +86,46 @@ def test_call_may_only_end_in_the_ways_that_are_named(text: str, other: str | No
     ways = [line for line in answer.splitlines() if line.startswith("  | ")]
     assert ways[0].startswith("  | .ok ") and ways[-1] == "  | _ => False"
     assert len(ways) == (2 if other is None else 3) and (other is None or ways[1].startswith(f"  | {other}"))
+
+
+@pytest.mark.parametrize("compiled", [RECV_TYPE, "void (i32, ptr, i64, i32)"], ids=["result", "no-result"])
+def test_call_that_always_throws_has_no_way_back(compiled: str) -> None:
+    source = calling("throws; requires arg3.toNat > 0; releases arg2; creates", compiled).statement(NO_UB).source
+    assert [line for line in definition(source, "Answer0").splitlines() if line.startswith("  | ")] == [
+        "  | .threw _ after' => after' = { (grown' (released' mem' arg2) after') with calls := after'.calls }",
+        "  | _ => False"]
+    assert "Returned0" not in source and "∃" not in definition(source, "Outside0")
+    assert "heap' mem' arg2 = true" in definition(source, "Covered0")
+
+
+def test_reading_says_that_a_call_never_returns() -> None:
+    row, scene = claim(Target()), calling("throws; changes arg2, 8; releases arg2")
+    reading = scene.reading(row, scene.frozen(row))
+    text = "\n".join(reading.lines)
+    assert "A covered call to recv never returns: it always throws an exception, without undefined behaviour. It may" in text
+    assert "It creates no new objects and always releases the heap object that starts at arg2, and no other." in text
+    assert "No code after a covered call to recv runs, except what handles the exception." in text
+    assert "Nothing is assumed about which exception it is, or about what recv writes." in text
+    assert "Once recv has returned" not in text and "what recv returns" not in text
+    [warning] = [line for line in reading.warnings if "never returns" in line]
+    assert "every call the assumption covers throws." in warning and "compiled code" not in warning
+
+
+def test_compiled_code_that_can_return_contradicts_a_call_that_always_throws() -> None:
+    def built(text: str, kind: V.ReturnKind = V.ReturnKind.RETURNS) -> Scene:
+        body = BoundaryBody("recv", "src/net.cpp", None, False, (
+            ReturnReason(V.ReturnKind.THROWS, "It throws an exception.", None, None), ReturnReason(kind, "It returns.", None, 7)), ())
+        row = BoundaryFunction.of("recv", V.BoundarySource.CONTRACT, ("external:recv",), (body,), changed=())
+        scene = calling(text)
+        return replace(scene, manifest=replace(scene.manifest, boundary_functions=(row,)))
+
+    refusal = why(built("throws"))
+    assert refusal.explanation == ("assumption external:recv: throws: the compiled code of recv can return. "
+                                   "It returns. (src/net.cpp:7)")
+    row, limited = claim(Target()), built("throws; requires arg3.toNat > 0")
+    assert any("Its compiled code can return: It returns. (src/net.cpp:7)" in line
+               for line in limited.reading(row, limited.frozen(row)).warnings)
+    assert built("throws", V.ReturnKind.ENDLESS_LOOP).statement(NO_UB) and built("returns or throws").statement(NO_UB)
 
 
 def test_range_that_may_change_has_to_be_writable() -> None:
@@ -167,6 +208,57 @@ def test_reading_says_what_a_format_requires() -> None:
         assert part in text
 
 
+SCAN, SCAN_TYPE = "returns; scan arg2, arg1", "i32 (ptr, ptr, ptr, ptr)"
+
+
+def test_scan_changes_only_the_places_that_its_result_counts() -> None:
+    source = calling(f"{SCAN}; ensures result.toInt ≥ 0 ∨ arg3 = null", SCAN_TYPE, "__isoc99_sscanf").statement(NO_UB).source
+    places = "((places' mem' arg2 [.ptr arg3, .ptr arg4]).getD [])"
+    assert "(scan' mem' arg2 arg1 [.ptr arg3, .ptr arg4] = true)" in definition(source, "Covered0")
+    assert (f"∃ result' : BitVec 32, value' = .int 32 result' ∧ after' = {{ (takenFirst' mem' after' (BitVec.toInt result') "
+            f"{places}) with calls := after'.calls }} ∧ Returned0") in definition(source, "Answer0")
+    returned = definition(source, "Returned0")
+    assert f"(assigned' after' (BitVec.toInt result') {places} = true) ∧ (" in returned and "≥ (0 : Int)" in returned
+
+
+@pytest.mark.parametrize(("symbol", "text", "refusal"), [
+    ("sscanf", SCAN, None),
+    ("sscanf", f"{SCAN}; requires arg3 ≠ null; ensures result.toInt ≤ 1", None),
+    ("sscanf", "returns; requires terminated(arg1)", "Add the clause 'scan arg2, arg1'"),
+    ("sscanf", "returns; format arg2", "Add the clause 'scan arg2, arg1'"),
+    ("sscanf", "returns; scan arg1, arg2", "so the clause has to be 'scan arg2, arg1'"),
+    ("sscanf", "returns; scan arg2 + 1, arg1", "so the clause has to be 'scan arg2, arg1'"),
+    ("sscanf", "returns; scan arg2", "scan: "),
+    ("sscanf", f"{SCAN}; scan arg2, arg1", "scan is given twice"),
+    ("sscanf", f"{SCAN}; changes arg3, 8", "besides it the text can only have"),
+    ("sscanf", f"{SCAN}; format arg2", "besides it the text can only have"),
+    ("sscanf", "returns or ends; scan arg2, arg1", "besides it the text can only have"),
+    ("fscanf", SCAN, "only sscanf and __isoc99_sscanf can be described with it, not fscanf"),
+    ("__isoc23_sscanf", SCAN, "only sscanf and __isoc99_sscanf can be described with it"),
+    ("read_all", SCAN, "only sscanf and __isoc99_sscanf can be described with it"),
+], ids=["plain", "with-conditions", "missing", "printf", "swapped", "elsewhere", "one-place", "twice", "changes", "both-formats",
+        "ends", "file", "c23", "other"])
+def test_scan_is_only_for_sscanf_and_says_all_that_changes(symbol: str, text: str, refusal: str | None) -> None:
+    if refusal is None:
+        assert described(symbol, text, SCAN_TYPE).scan is not None
+    else:
+        with pytest.raises(ExpressionError, match=re.escape(refusal)):
+            described(symbol, text, SCAN_TYPE)
+
+
+def test_reading_says_which_places_a_scan_changes() -> None:
+    row, scene = claim(Target()), calling(SCAN, SCAN_TYPE, "sscanf")
+    text = "\n".join(scene.reading(row, scene.frozen(row)).lines)
+    for part in ("the text at arg2 is a constant and a scanf format that fits arg3 and arg4, and the text at arg1 ends in a zero",
+                 "In the exact notation: scan(arg2, arg1)",
+                 "It may change the first n places that the conversions of the text at arg2 store to (n is the returned value; "
+                 "with -1 it can be any number of them from the first on), to anything",
+                 "Every later place keeps what it held before the call",
+                 "scan(p, q): the bytes from p up to the first zero byte are a format for scanf",
+                 "The manual of glibc does not say what happens then"):
+        assert part in text
+
+
 def test_long_conditions_about_a_call_are_decided_part_by_part() -> None:
     needs = " ∧ ".join(f"i32(arg2 + {4 * number}) ≤ 0" for number in range(25))
     clauses = "returns; requires {0}; ensures {0}".format
@@ -219,7 +311,8 @@ def test_nothing_is_assumed_where_no_return_could_be_as_described() -> None:
     ("returns; ensures result.toInt = 0 → created(arg2)", "created(...) needs the clause 'creates'"),
     ("returns; requires created(arg2)", "requires: created(...) describes the call"),
     ("returns; releases arg2; releases arg2", "releases is given twice; two pointers could name the same object"),
-    ("returns or throws or ends", "has to start with 'returns' or 'returns or throws' or 'returns or ends'"),
+    ("returns or throws or ends", "has to start with 'returns' or 'returns or throws' or 'returns or ends' or 'throws'"),
+    ("throws; ensures result.toInt = 0", "ensures: it says what is true once the call has returned, and with 'throws'"),
     ("ends", "has to start with 'returns'"),
     ("returns; format", "'format' is not a clause"),
     ("returns; format arg3.toNat", "format: 'arg3.toNat' is a number, not a pointer"),

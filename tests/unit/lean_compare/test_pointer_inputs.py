@@ -9,7 +9,7 @@ import pytest
 from appsec_review.lean.compare import variables
 from appsec_review.lean.compare.controls import CONTROLS
 from appsec_review.lean.compare.inputs import Case, Generator, NoGenerator
-from appsec_review.lean.compare.pointees import Pointees
+from appsec_review.lean.compare.pointees import Handler, Pointees
 from appsec_review.lean.compare.run import Comparer, _Plan, swapped
 from appsec_review.lean.extract.library import Library
 
@@ -147,6 +147,44 @@ def test_a_function_pointer_only_gets_functions_of_its_own_type_that_the_model_c
     assert re.search(r" 2 p @f:\w+ 0 i [0-9a-f]+$", next(c for c in found if c.names).line("0", 0))
 
 
+def test_the_functions_that_a_contract_names_are_the_ones_tried(library: Library) -> None:
+    found = Pointees(library)
+    assert found.naming(["thrice", "quiet"]).functions("0.cpp", "0.cpp", 6) == ("quiet", "thrice")
+    # Neither fits: one has another type and the model cannot run the other. Then the usual ones are used.
+    assert found.naming(["wide", "loud"]).functions("0.cpp", "0.cpp", 6) == found.functions("0.cpp", "0.cpp", 6)
+
+
+def test_every_named_callable_of_a_std_function_is_tried(library: Library) -> None:
+    found = Pointees(library)
+    known = [Handler(f"manager{i}", f"invoker{i}", "0.cpp", None, on_heap=i % 2 == 1) for i in range(8)]
+    found._stored[("0.cpp", "")] = tuple(known)
+    assert found.stored("0.cpp", "0.cpp", None) == (known[0], known[2], known[1], known[3])
+    named = found.naming(["invoker4", "manager5", "invoker6"])
+    assert named.stored("0.cpp", "0.cpp", None) == (known[4], known[5], known[6])
+
+
+def test_which_callables_there_are_does_not_depend_on_what_a_contract_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    release = """
+declare void @_ZdlPv(ptr noundef)
+define dso_local i32 @release(i32 noundef %n) {
+  call void @_ZdlPv(ptr noundef null)
+  ret i32 0
+}
+"""
+    monkeypatch.setattr(Pointees, "_handlers", lambda *_: iter([("apply", "twice", "0.cpp", "", None)]))
+    monkeypatch.setattr(Pointees, "usable", lambda *_: True)
+    plain, naming = (Library(project(release + PROGRAM), given=lambda _, names=names: names) for names in ((), ("release",)))
+    assert "_ZdlPv" in naming.contracts(("0.cpp", "apply")) - plain.contracts(("0.cpp", "apply"))
+    assert Pointees(naming).stored("0.cpp", "0.cpp", None) == Pointees(plain).stored("0.cpp", "0.cpp", None)
+
+
+def test_inputs_with_the_named_functions_need_no_wider_model() -> None:
+    library = Library(project(PROGRAM), given=lambda key: ("twice", "quiet"))
+    p = plan(library, "apply")
+    assert {x for c in p.cases for x in c.names} == {"f:quiet", "f:twice"}
+    assert p.result.given == () and p.module is library.entry(("0.cpp", "apply"))
+
+
 def test_an_object_gets_the_virtual_table_of_a_class_that_can_exist(library: Library) -> None:
     # ``Base`` has a virtual function without a body, so only ``Leaf`` can be created.
     found = [c for c in cases(library, "poke") if c.args[0][0] == "p"]
@@ -185,6 +223,12 @@ def test_the_compared_model_lists_what_the_inputs_name_and_the_published_one_sta
 def test_nothing_changes_for_inputs_that_name_no_function(library: Library) -> None:
     p = plan(library, "twice")
     assert p.library is library and p.module is library.entry(("0.cpp", "twice")) and p.result.given == ()
+
+
+@pytest.mark.parametrize("symbol, looked_up", [("twice", False), ("apply", True), ("keep", True), ("poke", True)])
+def test_a_plan_says_whether_it_looked_for_functions_behind_a_pointer(
+        library: Library, symbol: str, looked_up: bool) -> None:
+    assert plan(library, symbol).result.looked_up is looked_up
 
 
 def test_a_wrong_model_leads_to_another_function_of_the_same_type(library: Library) -> None:

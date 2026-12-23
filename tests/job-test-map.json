@@ -614,6 +614,7 @@
         "tests/unit/job_lean_model_generation/test_boundary.py",
         "tests/unit/job_lean_model_generation/test_contract.py",
         "tests/unit/job_lean_model_generation/test_job.py",
+        "tests/unit/job_lean_model_generation/test_other_projects.py",
         "tests/unit/job_lean_model_generation/test_project.py"
       ],
       "integration": [],
@@ -625,7 +626,9 @@
         "tests/unit/job_lean_correspondence/test_comparing.py",
         "tests/unit/job_lean_correspondence/test_contract.py",
         "tests/unit/job_lean_correspondence/test_correspond.py",
-        "tests/unit/job_lean_correspondence/test_job.py"
+        "tests/unit/job_lean_correspondence/test_described.py",
+        "tests/unit/job_lean_correspondence/test_job.py",
+        "tests/unit/job_lean_correspondence/test_shared.py"
       ],
       "integration": [],
       "acceptance": [],

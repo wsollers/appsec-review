@@ -324,6 +324,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "operations",
+      "path": "containers/tools/native-cpp-packages/README.md",
+      "reason": "Image with library packages for configuring C++ projects the review did not build: packages, setting, build and limits.",
+      "subsystem": "images and deployment"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
       "path": "containers/tools/native-cpp/README.md",
       "reason": "Retain the source-reconciled current documentation at the docs/docs-sync.json boundary; historical decisions and validation limits remain unchanged.",
       "subsystem": "images and deployment"
@@ -4692,6 +4700,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "schema",
+      "path": "docs/schemas/lean/lean-object-access.schema.json",
+      "reason": "Closed JSON Schema contract (lean-object-access.schema.json) for the functions that can change what a fact says about an object.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
       "path": "docs/schemas/lean/lean-obligation-proposal.schema.json",
       "reason": "Closed JSON Schema contract (lean-obligation-proposal.schema.json) for Lean formalization and finding verification.",
       "subsystem": "scanners and evidence collection"
@@ -4735,6 +4751,14 @@
       "path": "docs/schemas/lean/lean-statement-choice.schema.json",
       "reason": "Closed JSON Schema contract (lean-statement-choice.schema.json) for choosing the Lean statement of a claim.",
       "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/lean/lean-thread-access.schema.json",
+      "reason": "Closed JSON Schema contract (lean-thread-access.schema.json) for what other threads can write of the memory a function uses.",
+      "subsystem": "scanners and evidence collection"
     },
     {
       "decision_record": false,

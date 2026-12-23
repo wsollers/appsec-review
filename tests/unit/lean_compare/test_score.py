@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from appsec_review.lean.compare import record
+from appsec_review.lean.compare.descriptions import CallChecks
 from appsec_review.lean.compare.judge import parse
 from appsec_review.lean.compare.run import Comparer, Comparison, Coverage, _Plan
 
@@ -28,7 +29,7 @@ def score(native: list[str], model: list[str], *wrong: list[str], ran: list[int]
     module = SimpleNamespace(name="M")
     result = Comparison(("a.c", "f"))
     project = SimpleNamespace(registers=lambda unit, symbol: SimpleNamespace(result=None))
-    library = SimpleNamespace(replaced=lambda key: frozenset(), project=project)
+    library = SimpleNamespace(replaced=lambda key: frozenset(), contracts=lambda key: set(), project=project)
     plan = _Plan(result, SimpleNamespace(unit="a.c", symbol="f"), module, cases, [(f"wrong {k}", module) for k in range(len(wrong))], library)
     comparer = Comparer(library, None, None, None, Path())  # type: ignore[arg-type]
     here = {f"0.{i}.{k}": parse(line)[1] for k, runs in enumerate((model, *wrong)) for i, line in enumerate(runs)}
@@ -43,6 +44,24 @@ def test_agreement_and_a_caught_wrong_model_are_evidence() -> None:
     assert result.tested
     assert record.tested_evidence(result).passed
     assert (result.covered, result.regions, result.lines_missed) == (1, 2, [11])
+
+
+def test_the_evidence_names_the_functions_whose_answers_were_recorded() -> None:
+    result = score([RETURNS_1], [RETURNS_1], [RETURNS_2])
+    result.recorded.update({"send": 3, "print": 2, "clock": 1})
+    result.described = {"external:send": CallChecks("send"), "external:print": CallChecks("print"),
+                        "external:print/ab": CallChecks("print")}
+    rows = record.tested_evidence(result).replaced
+    assert [(row.symbol, row.assumption_id, row.recorded, row.chosen) for row in rows] == [
+        ("clock", None, 1, 0), ("print", None, 2, 0), ("send", "external:send", 3, 0)]
+
+
+def test_the_evidence_tells_chosen_answers_from_recorded_ones() -> None:
+    result = score([RETURNS_1], [RETURNS_1], [RETURNS_2])
+    result.chosen.update({"send": 3})
+    result.described = {"external:send": CallChecks("send", not_run="calls send, which no run may call")}
+    rows = record.tested_evidence(result).replaced
+    assert [(row.symbol, row.assumption_id, row.recorded, row.chosen) for row in rows] == [("send", "external:send", 0, 3)]
 
 
 def test_one_mismatch_blocks_the_function() -> None:

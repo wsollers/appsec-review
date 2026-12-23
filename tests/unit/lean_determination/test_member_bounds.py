@@ -15,7 +15,7 @@ from appsec_review.lean.determination.member_bounds import (
     unseen,
     why_out_of_bounds,
 )
-from appsec_review.lean.determination.model import CallPlace, UncheckedLimit
+from appsec_review.lean.determination.model import CallPlace, OwnObject, UncheckedLimit
 from appsec_review.lean.determination.render import describe
 from tests.unit.lean_determination.examples import Target, claim, confirmed, freeze, refuted
 from tests.unit.lean_determination.scenes import COPY, NO_UB, Scene
@@ -41,6 +41,20 @@ def scene(*needs: str, **changes: Any) -> Scene:
 
 def reasons(*needs: str, only_past_end: bool = False, **changes: Any) -> tuple[str, ...]:
     return unseen(scene(*needs, **changes).question(NO_UB), only_past_end=only_past_end)
+
+
+@pytest.mark.parametrize("only_past_end", [True, False])
+@pytest.mark.parametrize("follows", [True, False, None])
+def test_a_parameter_that_leads_to_one_object(only_past_end: bool, follows: bool | None) -> None:
+    def about_r(*needs: str, own: tuple[OwnObject, ...] = (OwnObject("r", 12),)) -> tuple[str, ...]:
+        return reasons(*needs, only_past_end=only_past_end, parameters=READER, own_objects=own, uses_stored_pointers=follows)
+
+    # `r[n].name` with a large `i`: the bytes behind the first object are there, so the model reports nothing.
+    (reason,) = about_r("writable(r, 24)")
+    assert reason.startswith("The parameter r leads to one object of 12 bytes, but the contract describes other bytes there too")
+    assert not about_r("writable(r, 12)") and not about_r("writable(r, 24)", own=())
+    (first, second) = about_r("terminated(r)", own=(OwnObject("r", 12), OwnObject("r", 8)))
+    assert "of 12 bytes" in first and "of 8 bytes" in second
 
 
 def test_entries_tie_the_pointers_that_their_condition_and_their_size_compare() -> None:

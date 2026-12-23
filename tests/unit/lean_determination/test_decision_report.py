@@ -140,6 +140,15 @@ def with_second(run: Run, **changes: Any) -> Run:
     return replace(run, bundles=(replace(packet, results=results), *others))
 
 
+@pytest.mark.parametrize(("project", "expected"), [
+    ("game", "Build `release` of the project in `game`."), (".", "Build `release` of the project in the top folder."),
+    (None, "Build `release`."),
+], ids=["inner", "top", "unknown"])
+def test_a_confirmed_finding_names_the_project_it_is_about(project: str | None, expected: str) -> None:
+    run = with_second(full_run(), build=lambda build: replace(build, build_profile="release", project=project))
+    assert expected in section(page(decisions(run)), "Confirmed")
+
+
 def test_a_refutation_with_a_proof_about_an_object_says_what_that_takes_for_granted() -> None:
     text = page(decisions(full_run()))
     basis = section(text, "Refuted").split("**What it rests on**")[1].split("<details>")[0]

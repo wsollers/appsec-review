@@ -200,7 +200,7 @@
         {
           "precondition_id": "tools-table-invites",
           "statement": "The list of invitations is empty or a block of its own.",
-          "lean_expr": "initialized(this_ + 384, 24) ∧ (ptr(this_ + 384) = null ∧ ptr(this_ + 392) = null ∧ ptr(this_ + 400) = null ∨ aligned(ptr(this_ + 384), 8) ∧ 0 ≤ distance(ptr(this_ + 392), ptr(this_ + 400)) ∧ (distance(ptr(this_ + 384), ptr(this_ + 392)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 384), ptr(this_ + 392)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 384)) ∧ writable(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400))) ∧ ¬ writable(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400)) + 1) ∧ separate(this_ + 184, 1392, ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400))))",
+          "lean_expr": "initialized(this_ + 384, 24) ∧ (ptr(this_ + 384) = null ∧ ptr(this_ + 392) = null ∧ ptr(this_ + 400) = null ∨ aligned(ptr(this_ + 384), 8) ∧ 0 ≤ distance(ptr(this_ + 392), ptr(this_ + 400)) ∧ (distance(ptr(this_ + 384), ptr(this_ + 392)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 384), ptr(this_ + 392)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 384)) ∧ writable(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400))) ∧ ¬ writable(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400)) + 1) ∧ separate(this_ + 184, 1392, ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400))) ∧ different_objects(this_ + 336, ptr(this_ + 384)))",
           "assumption_ids": [
             "tools-table-invites"
           ]
@@ -216,7 +216,7 @@
         {
           "precondition_id": "tools-table-invite-owners",
           "statement": "Every player text is stored as std::string stores it.",
-          "lean_expr": "(ptr(this_ + 384) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 384), ptr(this_ + 392)) → ((ptr(ptr(this_ + 384) + 40 * i) = ptr(this_ + 384) + 40 * i + 16 ∧ u64(ptr(this_ + 384) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 384) + 40 * i)) ∧ writable(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 2) ∧ separate(this_ + 184, 1392, ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400)), ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1)))))",
+          "lean_expr": "(ptr(this_ + 384) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 384), ptr(this_ + 392)) → ((ptr(ptr(this_ + 384) + 40 * i) = ptr(this_ + 384) + 40 * i + 16 ∧ u64(ptr(this_ + 384) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 384) + 40 * i)) ∧ writable(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 2) ∧ separate(this_ + 184, 1392, ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1) ∧ different_objects(this_ + 336, ptr(ptr(this_ + 384) + 40 * i)) ∧ different_objects(ptr(this_ + 384), ptr(ptr(this_ + 384) + 40 * i))))))",
           "assumption_ids": [
             "tools-table-invite-owners"
           ]
@@ -240,7 +240,7 @@
         {
           "precondition_id": "tools-board-owners",
           "statement": "Every slot holds a live owner text of its own.",
-          "lean_expr": "every(i, 8, u64(this_ + 416 + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 8) + 1) ∧ ((ptr(this_ + 416 + 48 * i) = this_ + 416 + 48 * i + 16 ∧ u64(this_ + 416 + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 416 + 48 * i)) ∧ writable(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 2) ∧ separate(this_ + 184, 1392, ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 1))) ∧ initialized(this_ + 416 + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 416 + 48 * i) ≠ ptr(this_ + 416 + 48 * j)))",
+          "lean_expr": "every(i, 8, u64(this_ + 416 + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 8) + 1) ∧ ((ptr(this_ + 416 + 48 * i) = this_ + 416 + 48 * i + 16 ∧ u64(this_ + 416 + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 416 + 48 * i)) ∧ writable(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 2) ∧ separate(this_ + 184, 1392, ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 1) ∧ different_objects(this_ + 416, ptr(this_ + 416 + 48 * i)))) ∧ initialized(this_ + 416 + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 416 + 48 * i) ≠ ptr(this_ + 416 + 48 * j)))",
           "assumption_ids": [
             "tools-board-owners"
           ]
@@ -278,11 +278,11 @@
           ]
         },
         {
-          "precondition_id": "tools-log-oldest",
-          "statement": "The log is empty, or its first byte is from 4 to 244.",
-          "lean_expr": "u64(this_ + 1472) = 0 ∨ (4 ≤ u8(this_ + 960) ∧ u8(this_ + 960) ≤ 244)",
+          "precondition_id": "tools-log-history",
+          "statement": "The bytes of the log in use are whole entries without gaps, each of which starts with its own length from 4 to 244.",
+          "lean_expr": "chained(i, u64(this_ + 1472), 4, u8(this_ + 960 + i), u8(this_ + 960 + i) ≤ 244)",
           "assumption_ids": [
-            "tools-log-oldest"
+            "tools-log-history"
           ]
         },
         {
@@ -304,7 +304,7 @@
         {
           "precondition_id": "tools-ballot-topic",
           "statement": "The topic is a live text of its own.",
-          "lean_expr": "u64(this_ + 1496) < 65535 ∧ plain(ptr(this_ + 1488), u64(this_ + 1496) + 1) ∧ ((ptr(this_ + 1488) = this_ + 1504 ∧ u64(this_ + 1496) ≤ 15) ∨ (from_new(ptr(this_ + 1488)) ∧ writable(ptr(this_ + 1488), u64(this_ + 1504) + 1) ∧ ¬ writable(ptr(this_ + 1488), u64(this_ + 1504) + 2) ∧ separate(this_ + 184, 1392, ptr(this_ + 1488), u64(this_ + 1504) + 1)))",
+          "lean_expr": "u64(this_ + 1496) < 65535 ∧ plain(ptr(this_ + 1488), u64(this_ + 1496) + 1) ∧ ((ptr(this_ + 1488) = this_ + 1504 ∧ u64(this_ + 1496) ≤ 15) ∨ (from_new(ptr(this_ + 1488)) ∧ writable(ptr(this_ + 1488), u64(this_ + 1504) + 1) ∧ ¬ writable(ptr(this_ + 1488), u64(this_ + 1504) + 2) ∧ separate(this_ + 184, 1392, ptr(this_ + 1488), u64(this_ + 1504) + 1) ∧ different_objects(this_ + 1480, ptr(this_ + 1488))))",
           "assumption_ids": [
             "tools-ballot-topic"
           ]
@@ -315,14 +315,6 @@
           "lean_expr": "i32(this_ + 1568) = u64(this_ + 1560)",
           "assumption_ids": [
             "tools-voters-counted"
-          ]
-        },
-        {
-          "precondition_id": "whole-entries",
-          "statement": "The bytes of the event log in use are whole entries without gaps, each of which starts with its own length from 4 to 244. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "log-history"
           ]
         },
         {
@@ -668,7 +660,7 @@
         {
           "precondition_id": "tools-table-invites",
           "statement": "The list of invitations is empty or a block of its own.",
-          "lean_expr": "initialized(this_ + 384, 24) ∧ (ptr(this_ + 384) = null ∧ ptr(this_ + 392) = null ∧ ptr(this_ + 400) = null ∨ aligned(ptr(this_ + 384), 8) ∧ 0 ≤ distance(ptr(this_ + 392), ptr(this_ + 400)) ∧ (distance(ptr(this_ + 384), ptr(this_ + 392)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 384), ptr(this_ + 392)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 384)) ∧ writable(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400))) ∧ ¬ writable(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400)) + 1) ∧ separate(this_ + 184, 1392, ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400))))",
+          "lean_expr": "initialized(this_ + 384, 24) ∧ (ptr(this_ + 384) = null ∧ ptr(this_ + 392) = null ∧ ptr(this_ + 400) = null ∨ aligned(ptr(this_ + 384), 8) ∧ 0 ≤ distance(ptr(this_ + 392), ptr(this_ + 400)) ∧ (distance(ptr(this_ + 384), ptr(this_ + 392)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 384), ptr(this_ + 392)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 384)) ∧ writable(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400))) ∧ ¬ writable(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400)) + 1) ∧ separate(this_ + 184, 1392, ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400))) ∧ different_objects(this_ + 336, ptr(this_ + 384)))",
           "assumption_ids": [
             "tools-table-invites"
           ]
@@ -684,7 +676,7 @@
         {
           "precondition_id": "tools-table-invite-owners",
           "statement": "Every player text is stored as std::string stores it.",
-          "lean_expr": "(ptr(this_ + 384) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 384), ptr(this_ + 392)) → ((ptr(ptr(this_ + 384) + 40 * i) = ptr(this_ + 384) + 40 * i + 16 ∧ u64(ptr(this_ + 384) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 384) + 40 * i)) ∧ writable(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 2) ∧ separate(this_ + 184, 1392, ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400)), ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1)))))",
+          "lean_expr": "(ptr(this_ + 384) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 384), ptr(this_ + 392)) → ((ptr(ptr(this_ + 384) + 40 * i) = ptr(this_ + 384) + 40 * i + 16 ∧ u64(ptr(this_ + 384) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 384) + 40 * i)) ∧ writable(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 2) ∧ separate(this_ + 184, 1392, ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1) ∧ different_objects(this_ + 336, ptr(ptr(this_ + 384) + 40 * i)) ∧ different_objects(ptr(this_ + 384), ptr(ptr(this_ + 384) + 40 * i))))))",
           "assumption_ids": [
             "tools-table-invite-owners"
           ]
@@ -708,7 +700,7 @@
         {
           "precondition_id": "tools-board-owners",
           "statement": "Every slot holds a live owner text of its own.",
-          "lean_expr": "every(i, 8, u64(this_ + 416 + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 8) + 1) ∧ ((ptr(this_ + 416 + 48 * i) = this_ + 416 + 48 * i + 16 ∧ u64(this_ + 416 + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 416 + 48 * i)) ∧ writable(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 2) ∧ separate(this_ + 184, 1392, ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 1))) ∧ initialized(this_ + 416 + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 416 + 48 * i) ≠ ptr(this_ + 416 + 48 * j)))",
+          "lean_expr": "every(i, 8, u64(this_ + 416 + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 8) + 1) ∧ ((ptr(this_ + 416 + 48 * i) = this_ + 416 + 48 * i + 16 ∧ u64(this_ + 416 + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 416 + 48 * i)) ∧ writable(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 2) ∧ separate(this_ + 184, 1392, ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 1) ∧ different_objects(this_ + 416, ptr(this_ + 416 + 48 * i)))) ∧ initialized(this_ + 416 + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 416 + 48 * i) ≠ ptr(this_ + 416 + 48 * j)))",
           "assumption_ids": [
             "tools-board-owners"
           ]
@@ -746,11 +738,11 @@
           ]
         },
         {
-          "precondition_id": "tools-log-oldest",
-          "statement": "The log is empty, or its first byte is from 4 to 244.",
-          "lean_expr": "u64(this_ + 1472) = 0 ∨ (4 ≤ u8(this_ + 960) ∧ u8(this_ + 960) ≤ 244)",
+          "precondition_id": "tools-log-history",
+          "statement": "The bytes of the log in use are whole entries without gaps, each of which starts with its own length from 4 to 244.",
+          "lean_expr": "chained(i, u64(this_ + 1472), 4, u8(this_ + 960 + i), u8(this_ + 960 + i) ≤ 244)",
           "assumption_ids": [
-            "tools-log-oldest"
+            "tools-log-history"
           ]
         },
         {
@@ -772,7 +764,7 @@
         {
           "precondition_id": "tools-ballot-topic",
           "statement": "The topic is a live text of its own.",
-          "lean_expr": "u64(this_ + 1496) < 65535 ∧ plain(ptr(this_ + 1488), u64(this_ + 1496) + 1) ∧ ((ptr(this_ + 1488) = this_ + 1504 ∧ u64(this_ + 1496) ≤ 15) ∨ (from_new(ptr(this_ + 1488)) ∧ writable(ptr(this_ + 1488), u64(this_ + 1504) + 1) ∧ ¬ writable(ptr(this_ + 1488), u64(this_ + 1504) + 2) ∧ separate(this_ + 184, 1392, ptr(this_ + 1488), u64(this_ + 1504) + 1)))",
+          "lean_expr": "u64(this_ + 1496) < 65535 ∧ plain(ptr(this_ + 1488), u64(this_ + 1496) + 1) ∧ ((ptr(this_ + 1488) = this_ + 1504 ∧ u64(this_ + 1496) ≤ 15) ∨ (from_new(ptr(this_ + 1488)) ∧ writable(ptr(this_ + 1488), u64(this_ + 1504) + 1) ∧ ¬ writable(ptr(this_ + 1488), u64(this_ + 1504) + 2) ∧ separate(this_ + 184, 1392, ptr(this_ + 1488), u64(this_ + 1504) + 1) ∧ different_objects(this_ + 1480, ptr(this_ + 1488))))",
           "assumption_ids": [
             "tools-ballot-topic"
           ]
@@ -1976,7 +1968,7 @@
       "guarantor": "component_owner",
       "guarantor_detail": "SquadTable: its functions are the only ones that change the list",
       "formal_role": "hypothesis",
-      "lean_expr": "initialized(this_ + 200, 24) ∧ (ptr(this_ + 200) = null ∧ ptr(this_ + 208) = null ∧ ptr(this_ + 216) = null ∨ aligned(ptr(this_ + 200), 8) ∧ 0 ≤ distance(ptr(this_ + 208), ptr(this_ + 216)) ∧ (distance(ptr(this_ + 200), ptr(this_ + 208)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 200), ptr(this_ + 208)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 200)) ∧ writable(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216))) ∧ ¬ writable(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216)) + 1) ∧ separate(this_, 1392, ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216))))",
+      "lean_expr": "initialized(this_ + 200, 24) ∧ (ptr(this_ + 200) = null ∧ ptr(this_ + 208) = null ∧ ptr(this_ + 216) = null ∨ aligned(ptr(this_ + 200), 8) ∧ 0 ≤ distance(ptr(this_ + 208), ptr(this_ + 216)) ∧ (distance(ptr(this_ + 200), ptr(this_ + 208)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 200), ptr(this_ + 208)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 200)) ∧ writable(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216))) ∧ ¬ writable(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216)) + 1) ∧ separate(this_, 1392, ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216))) ∧ different_objects(this_ + 152, ptr(this_ + 200)))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/session_tools.hpp: SessionTools::squads_",
@@ -2007,15 +1999,15 @@
         "wordings": [
           {
             "function_id": "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0",
-            "lean_expr": "initialized(this_ + 384, 24) ∧ (ptr(this_ + 384) = null ∧ ptr(this_ + 392) = null ∧ ptr(this_ + 400) = null ∨ aligned(ptr(this_ + 384), 8) ∧ 0 ≤ distance(ptr(this_ + 392), ptr(this_ + 400)) ∧ (distance(ptr(this_ + 384), ptr(this_ + 392)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 384), ptr(this_ + 392)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 384)) ∧ writable(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400))) ∧ ¬ writable(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400)) + 1) ∧ separate(this_ + 184, 1392, ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400))))"
+            "lean_expr": "initialized(this_ + 384, 24) ∧ (ptr(this_ + 384) = null ∧ ptr(this_ + 392) = null ∧ ptr(this_ + 400) = null ∨ aligned(ptr(this_ + 384), 8) ∧ 0 ≤ distance(ptr(this_ + 392), ptr(this_ + 400)) ∧ (distance(ptr(this_ + 384), ptr(this_ + 392)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 384), ptr(this_ + 392)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 384)) ∧ writable(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400))) ∧ ¬ writable(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400)) + 1) ∧ separate(this_ + 184, 1392, ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400))) ∧ different_objects(this_ + 336, ptr(this_ + 384)))"
           },
           {
             "function_id": "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
-            "lean_expr": "initialized(this_ + 384, 24) ∧ (ptr(this_ + 384) = null ∧ ptr(this_ + 392) = null ∧ ptr(this_ + 400) = null ∨ aligned(ptr(this_ + 384), 8) ∧ 0 ≤ distance(ptr(this_ + 392), ptr(this_ + 400)) ∧ (distance(ptr(this_ + 384), ptr(this_ + 392)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 384), ptr(this_ + 392)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 384)) ∧ writable(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400))) ∧ ¬ writable(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400)) + 1) ∧ separate(this_ + 184, 1392, ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400))))"
+            "lean_expr": "initialized(this_ + 384, 24) ∧ (ptr(this_ + 384) = null ∧ ptr(this_ + 392) = null ∧ ptr(this_ + 400) = null ∨ aligned(ptr(this_ + 384), 8) ∧ 0 ≤ distance(ptr(this_ + 392), ptr(this_ + 400)) ∧ (distance(ptr(this_ + 384), ptr(this_ + 392)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 384), ptr(this_ + 392)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 384)) ∧ writable(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400))) ∧ ¬ writable(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400)) + 1) ∧ separate(this_ + 184, 1392, ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400))) ∧ different_objects(this_ + 336, ptr(this_ + 384)))"
           },
           {
             "function_id": "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26",
-            "lean_expr": "initialized(this_ + 384, 24) ∧ (ptr(this_ + 384) = null ∧ ptr(this_ + 392) = null ∧ ptr(this_ + 400) = null ∨ aligned(ptr(this_ + 384), 8) ∧ 0 ≤ distance(ptr(this_ + 392), ptr(this_ + 400)) ∧ (distance(ptr(this_ + 384), ptr(this_ + 392)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 384), ptr(this_ + 392)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 384)) ∧ writable(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400))) ∧ ¬ writable(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400)) + 1) ∧ separate(this_ + 184, 1392, ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400))))"
+            "lean_expr": "initialized(this_ + 384, 24) ∧ (ptr(this_ + 384) = null ∧ ptr(this_ + 392) = null ∧ ptr(this_ + 400) = null ∨ aligned(ptr(this_ + 384), 8) ∧ 0 ≤ distance(ptr(this_ + 392), ptr(this_ + 400)) ∧ (distance(ptr(this_ + 384), ptr(this_ + 392)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 384), ptr(this_ + 392)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 384)) ∧ writable(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400))) ∧ ¬ writable(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400)) + 1) ∧ separate(this_ + 184, 1392, ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400))) ∧ different_objects(this_ + 336, ptr(this_ + 384)))"
           }
         ],
         "contracts": [
@@ -2089,7 +2081,7 @@
       "guarantor": "component_owner",
       "guarantor_detail": "SquadTable and the std::string code of the C++ library",
       "formal_role": "hypothesis",
-      "lean_expr": "(ptr(this_ + 200) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 200), ptr(this_ + 208)) → ((ptr(ptr(this_ + 200) + 40 * i) = ptr(this_ + 200) + 40 * i + 16 ∧ u64(ptr(this_ + 200) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 200) + 40 * i)) ∧ writable(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 2) ∧ separate(this_, 1392, ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216)), ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1)))))",
+      "lean_expr": "(ptr(this_ + 200) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 200), ptr(this_ + 208)) → ((ptr(ptr(this_ + 200) + 40 * i) = ptr(this_ + 200) + 40 * i + 16 ∧ u64(ptr(this_ + 200) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 200) + 40 * i)) ∧ writable(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 2) ∧ separate(this_, 1392, ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1) ∧ different_objects(this_ + 152, ptr(ptr(this_ + 200) + 40 * i)) ∧ different_objects(ptr(this_ + 200), ptr(ptr(this_ + 200) + 40 * i))))))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/session_tools.hpp: SessionTools::squads_",
@@ -2121,15 +2113,15 @@
         "wordings": [
           {
             "function_id": "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0",
-            "lean_expr": "(ptr(this_ + 384) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 384), ptr(this_ + 392)) → ((ptr(ptr(this_ + 384) + 40 * i) = ptr(this_ + 384) + 40 * i + 16 ∧ u64(ptr(this_ + 384) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 384) + 40 * i)) ∧ writable(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 2) ∧ separate(this_ + 184, 1392, ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400)), ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1)))))"
+            "lean_expr": "(ptr(this_ + 384) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 384), ptr(this_ + 392)) → ((ptr(ptr(this_ + 384) + 40 * i) = ptr(this_ + 384) + 40 * i + 16 ∧ u64(ptr(this_ + 384) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 384) + 40 * i)) ∧ writable(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 2) ∧ separate(this_ + 184, 1392, ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1) ∧ different_objects(this_ + 336, ptr(ptr(this_ + 384) + 40 * i)) ∧ different_objects(ptr(this_ + 384), ptr(ptr(this_ + 384) + 40 * i))))))"
           },
           {
             "function_id": "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
-            "lean_expr": "(ptr(this_ + 384) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 384), ptr(this_ + 392)) → ((ptr(ptr(this_ + 384) + 40 * i) = ptr(this_ + 384) + 40 * i + 16 ∧ u64(ptr(this_ + 384) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 384) + 40 * i)) ∧ writable(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 2) ∧ separate(this_ + 184, 1392, ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400)), ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1)))))"
+            "lean_expr": "(ptr(this_ + 384) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 384), ptr(this_ + 392)) → ((ptr(ptr(this_ + 384) + 40 * i) = ptr(this_ + 384) + 40 * i + 16 ∧ u64(ptr(this_ + 384) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 384) + 40 * i)) ∧ writable(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 2) ∧ separate(this_ + 184, 1392, ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1) ∧ different_objects(this_ + 336, ptr(ptr(this_ + 384) + 40 * i)) ∧ different_objects(ptr(this_ + 384), ptr(ptr(this_ + 384) + 40 * i))))))"
           },
           {
             "function_id": "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26",
-            "lean_expr": "(ptr(this_ + 384) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 384), ptr(this_ + 392)) → ((ptr(ptr(this_ + 384) + 40 * i) = ptr(this_ + 384) + 40 * i + 16 ∧ u64(ptr(this_ + 384) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 384) + 40 * i)) ∧ writable(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 2) ∧ separate(this_ + 184, 1392, ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400)), ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1)))))"
+            "lean_expr": "(ptr(this_ + 384) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 384), ptr(this_ + 392)) → ((ptr(ptr(this_ + 384) + 40 * i) = ptr(this_ + 384) + 40 * i + 16 ∧ u64(ptr(this_ + 384) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 384) + 40 * i)) ∧ writable(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 2) ∧ separate(this_ + 184, 1392, ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1) ∧ different_objects(this_ + 336, ptr(ptr(this_ + 384) + 40 * i)) ∧ different_objects(ptr(this_ + 384), ptr(ptr(this_ + 384) + 40 * i))))))"
           }
         ],
         "contracts": [
@@ -2252,7 +2244,7 @@
       "guarantor": "component_owner",
       "guarantor_detail": "PinBoard: store and release, through the assignments of MapPin and the allocator of the C++ library",
       "formal_role": "hypothesis",
-      "lean_expr": "every(i, 8, u64(this_ + 232 + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 8) + 1) ∧ ((ptr(this_ + 232 + 48 * i) = this_ + 232 + 48 * i + 16 ∧ u64(this_ + 232 + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 232 + 48 * i)) ∧ writable(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 2) ∧ separate(this_, 1392, ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 1))) ∧ initialized(this_ + 232 + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 232 + 48 * i) ≠ ptr(this_ + 232 + 48 * j)))",
+      "lean_expr": "every(i, 8, u64(this_ + 232 + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 8) + 1) ∧ ((ptr(this_ + 232 + 48 * i) = this_ + 232 + 48 * i + 16 ∧ u64(this_ + 232 + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 232 + 48 * i)) ∧ writable(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 2) ∧ separate(this_, 1392, ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 1) ∧ different_objects(this_ + 232, ptr(this_ + 232 + 48 * i)))) ∧ initialized(this_ + 232 + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 232 + 48 * i) ≠ ptr(this_ + 232 + 48 * j)))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/session_tools.hpp: SessionTools::pins_",
@@ -2285,15 +2277,15 @@
         "wordings": [
           {
             "function_id": "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0",
-            "lean_expr": "every(i, 8, u64(this_ + 416 + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 8) + 1) ∧ ((ptr(this_ + 416 + 48 * i) = this_ + 416 + 48 * i + 16 ∧ u64(this_ + 416 + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 416 + 48 * i)) ∧ writable(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 2) ∧ separate(this_ + 184, 1392, ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 1))) ∧ initialized(this_ + 416 + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 416 + 48 * i) ≠ ptr(this_ + 416 + 48 * j)))"
+            "lean_expr": "every(i, 8, u64(this_ + 416 + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 8) + 1) ∧ ((ptr(this_ + 416 + 48 * i) = this_ + 416 + 48 * i + 16 ∧ u64(this_ + 416 + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 416 + 48 * i)) ∧ writable(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 2) ∧ separate(this_ + 184, 1392, ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 1) ∧ different_objects(this_ + 416, ptr(this_ + 416 + 48 * i)))) ∧ initialized(this_ + 416 + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 416 + 48 * i) ≠ ptr(this_ + 416 + 48 * j)))"
           },
           {
             "function_id": "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
-            "lean_expr": "every(i, 8, u64(this_ + 416 + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 8) + 1) ∧ ((ptr(this_ + 416 + 48 * i) = this_ + 416 + 48 * i + 16 ∧ u64(this_ + 416 + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 416 + 48 * i)) ∧ writable(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 2) ∧ separate(this_ + 184, 1392, ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 1))) ∧ initialized(this_ + 416 + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 416 + 48 * i) ≠ ptr(this_ + 416 + 48 * j)))"
+            "lean_expr": "every(i, 8, u64(this_ + 416 + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 8) + 1) ∧ ((ptr(this_ + 416 + 48 * i) = this_ + 416 + 48 * i + 16 ∧ u64(this_ + 416 + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 416 + 48 * i)) ∧ writable(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 2) ∧ separate(this_ + 184, 1392, ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 1) ∧ different_objects(this_ + 416, ptr(this_ + 416 + 48 * i)))) ∧ initialized(this_ + 416 + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 416 + 48 * i) ≠ ptr(this_ + 416 + 48 * j)))"
           },
           {
             "function_id": "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26",
-            "lean_expr": "every(i, 8, u64(this_ + 416 + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 8) + 1) ∧ ((ptr(this_ + 416 + 48 * i) = this_ + 416 + 48 * i + 16 ∧ u64(this_ + 416 + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 416 + 48 * i)) ∧ writable(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 2) ∧ separate(this_ + 184, 1392, ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 1))) ∧ initialized(this_ + 416 + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 416 + 48 * i) ≠ ptr(this_ + 416 + 48 * j)))"
+            "lean_expr": "every(i, 8, u64(this_ + 416 + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 8) + 1) ∧ ((ptr(this_ + 416 + 48 * i) = this_ + 416 + 48 * i + 16 ∧ u64(this_ + 416 + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 416 + 48 * i)) ∧ writable(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 2) ∧ separate(this_ + 184, 1392, ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 1) ∧ different_objects(this_ + 416, ptr(this_ + 416 + 48 * i)))) ∧ initialized(this_ + 416 + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 416 + 48 * i) ≠ ptr(this_ + 416 + 48 * j)))"
           }
         ],
         "contracts": [
@@ -2517,13 +2509,13 @@
       }
     },
     {
-      "assumption_id": "tools-log-oldest",
+      "assumption_id": "tools-log-history",
       "kind": "data_invariant",
-      "statement": "The member events_ is an EventLog at offset 776 of SessionTools in the analysed build, and the offsets below count from its start. Between calls, the log is empty or its first byte is from 4 to 244. The first byte is the length of the oldest entry, which append wrote as 4 plus a text length of at most 240. After drop_oldest it is the length of the next entry. The number of bytes in use is at offset 512 in the analysed build.",
+      "statement": "The member events_ is an EventLog at offset 776 of SessionTools in the analysed build, and the offsets below count from its start. Between calls, the bytes of the log in use are whole entries, one after the other without a gap. Each entry starts with its own length in bytes, which is from 4 to 244, because append writes 4 plus a text length of at most 240. A new log has no entries, and drop_oldest takes the first one away. put adds a single byte, does not need the fact and is called only by append. From the first put until append returns, nothing runs that needs the fact: append calls drop_oldest only before the first put, and it does not call used or records. When append returns, it has added a whole entry, and the fact is claimed again. The number of bytes in use is at offset 512 in the analysed build.",
       "guarantor": "component_owner",
       "guarantor_detail": "EventLog: append, put and drop_oldest are its only functions that change it",
       "formal_role": "hypothesis",
-      "lean_expr": "u64(this_ + 1288) = 0 ∨ (4 ≤ u8(this_ + 776) ∧ u8(this_ + 776) ≤ 244)",
+      "lean_expr": "chained(i, u64(this_ + 1288), 4, u8(this_ + 776 + i), u8(this_ + 776 + i) ≤ 244)",
       "origin": "model",
       "source_refs": [
         "gameserver/src/session_tools.hpp: SessionTools::events_",
@@ -2553,15 +2545,15 @@
         "wordings": [
           {
             "function_id": "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0",
-            "lean_expr": "u64(this_ + 1472) = 0 ∨ (4 ≤ u8(this_ + 960) ∧ u8(this_ + 960) ≤ 244)"
+            "lean_expr": "chained(i, u64(this_ + 1472), 4, u8(this_ + 960 + i), u8(this_ + 960 + i) ≤ 244)"
           },
           {
             "function_id": "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
-            "lean_expr": "u64(this_ + 1472) = 0 ∨ (4 ≤ u8(this_ + 960) ∧ u8(this_ + 960) ≤ 244)"
+            "lean_expr": "chained(i, u64(this_ + 1472), 4, u8(this_ + 960 + i), u8(this_ + 960 + i) ≤ 244)"
           },
           {
             "function_id": "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26",
-            "lean_expr": "u64(this_ + 1472) = 0 ∨ (4 ≤ u8(this_ + 960) ∧ u8(this_ + 960) ≤ 244)"
+            "lean_expr": "chained(i, u64(this_ + 1472), 4, u8(this_ + 960 + i), u8(this_ + 960 + i) ≤ 244)"
           }
         ],
         "contracts": [
@@ -2683,7 +2675,7 @@
       "guarantor": "component_owner",
       "guarantor_detail": "Ballot: open is its only function that changes the topic",
       "formal_role": "hypothesis",
-      "lean_expr": "u64(this_ + 1312) < 65535 ∧ plain(ptr(this_ + 1304), u64(this_ + 1312) + 1) ∧ ((ptr(this_ + 1304) = this_ + 1320 ∧ u64(this_ + 1312) ≤ 15) ∨ (from_new(ptr(this_ + 1304)) ∧ writable(ptr(this_ + 1304), u64(this_ + 1320) + 1) ∧ ¬ writable(ptr(this_ + 1304), u64(this_ + 1320) + 2) ∧ separate(this_, 1392, ptr(this_ + 1304), u64(this_ + 1320) + 1)))",
+      "lean_expr": "u64(this_ + 1312) < 65535 ∧ plain(ptr(this_ + 1304), u64(this_ + 1312) + 1) ∧ ((ptr(this_ + 1304) = this_ + 1320 ∧ u64(this_ + 1312) ≤ 15) ∨ (from_new(ptr(this_ + 1304)) ∧ writable(ptr(this_ + 1304), u64(this_ + 1320) + 1) ∧ ¬ writable(ptr(this_ + 1304), u64(this_ + 1320) + 2) ∧ separate(this_, 1392, ptr(this_ + 1304), u64(this_ + 1320) + 1) ∧ different_objects(this_ + 1296, ptr(this_ + 1304))))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/session_tools.hpp: SessionTools::ballot_",
@@ -2717,15 +2709,15 @@
         "wordings": [
           {
             "function_id": "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0",
-            "lean_expr": "u64(this_ + 1496) < 65535 ∧ plain(ptr(this_ + 1488), u64(this_ + 1496) + 1) ∧ ((ptr(this_ + 1488) = this_ + 1504 ∧ u64(this_ + 1496) ≤ 15) ∨ (from_new(ptr(this_ + 1488)) ∧ writable(ptr(this_ + 1488), u64(this_ + 1504) + 1) ∧ ¬ writable(ptr(this_ + 1488), u64(this_ + 1504) + 2) ∧ separate(this_ + 184, 1392, ptr(this_ + 1488), u64(this_ + 1504) + 1)))"
+            "lean_expr": "u64(this_ + 1496) < 65535 ∧ plain(ptr(this_ + 1488), u64(this_ + 1496) + 1) ∧ ((ptr(this_ + 1488) = this_ + 1504 ∧ u64(this_ + 1496) ≤ 15) ∨ (from_new(ptr(this_ + 1488)) ∧ writable(ptr(this_ + 1488), u64(this_ + 1504) + 1) ∧ ¬ writable(ptr(this_ + 1488), u64(this_ + 1504) + 2) ∧ separate(this_ + 184, 1392, ptr(this_ + 1488), u64(this_ + 1504) + 1) ∧ different_objects(this_ + 1480, ptr(this_ + 1488))))"
           },
           {
             "function_id": "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
-            "lean_expr": "u64(this_ + 1496) < 65535 ∧ plain(ptr(this_ + 1488), u64(this_ + 1496) + 1) ∧ ((ptr(this_ + 1488) = this_ + 1504 ∧ u64(this_ + 1496) ≤ 15) ∨ (from_new(ptr(this_ + 1488)) ∧ writable(ptr(this_ + 1488), u64(this_ + 1504) + 1) ∧ ¬ writable(ptr(this_ + 1488), u64(this_ + 1504) + 2) ∧ separate(this_ + 184, 1392, ptr(this_ + 1488), u64(this_ + 1504) + 1)))"
+            "lean_expr": "u64(this_ + 1496) < 65535 ∧ plain(ptr(this_ + 1488), u64(this_ + 1496) + 1) ∧ ((ptr(this_ + 1488) = this_ + 1504 ∧ u64(this_ + 1496) ≤ 15) ∨ (from_new(ptr(this_ + 1488)) ∧ writable(ptr(this_ + 1488), u64(this_ + 1504) + 1) ∧ ¬ writable(ptr(this_ + 1488), u64(this_ + 1504) + 2) ∧ separate(this_ + 184, 1392, ptr(this_ + 1488), u64(this_ + 1504) + 1) ∧ different_objects(this_ + 1480, ptr(this_ + 1488))))"
           },
           {
             "function_id": "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26",
-            "lean_expr": "u64(this_ + 1496) < 65535 ∧ plain(ptr(this_ + 1488), u64(this_ + 1496) + 1) ∧ ((ptr(this_ + 1488) = this_ + 1504 ∧ u64(this_ + 1496) ≤ 15) ∨ (from_new(ptr(this_ + 1488)) ∧ writable(ptr(this_ + 1488), u64(this_ + 1504) + 1) ∧ ¬ writable(ptr(this_ + 1488), u64(this_ + 1504) + 2) ∧ separate(this_ + 184, 1392, ptr(this_ + 1488), u64(this_ + 1504) + 1)))"
+            "lean_expr": "u64(this_ + 1496) < 65535 ∧ plain(ptr(this_ + 1488), u64(this_ + 1496) + 1) ∧ ((ptr(this_ + 1488) = this_ + 1504 ∧ u64(this_ + 1496) ≤ 15) ∨ (from_new(ptr(this_ + 1488)) ∧ writable(ptr(this_ + 1488), u64(this_ + 1504) + 1) ∧ ¬ writable(ptr(this_ + 1488), u64(this_ + 1504) + 2) ∧ separate(this_ + 184, 1392, ptr(this_ + 1488), u64(this_ + 1504) + 1) ∧ different_objects(this_ + 1480, ptr(this_ + 1488))))"
           }
         ],
         "contracts": [
@@ -2785,28 +2777,6 @@
           "smoke-udp-tools"
         ]
       }
-    },
-    {
-      "assumption_id": "log-history",
-      "kind": "caller_obligation",
-      "statement": "Between calls, the bytes of the log in use are whole entries, one after the other without a gap. Each entry starts with its own length in bytes, which is from 4 to 244. This is what the log itself holds, not something that a caller passes: the log starts empty, and only its own functions append, put and drop_oldest change it. No expression can say this, because the place of an entry depends on the lengths of all entries before it.",
-      "guarantor": "caller",
-      "guarantor_detail": "SessionTools, which uses its log only through append, records and used",
-      "formal_role": "ambient",
-      "lean_expr": null,
-      "origin": "model",
-      "source_refs": [
-        "gameserver/src/session_tools.hpp: SessionTools::events_",
-        "gameserver/src/event_log.hpp: EventLog::append, EventLog::put, EventLog::drop_oldest",
-        "gameserver/src/session_tools.hpp: class SessionTools, events_"
-      ],
-      "describes": [
-        {
-          "kind": "transitive_callers",
-          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
-          "sha256": "41862b8d5ab42d768663c67e310a350bae4911737e9eb108bc610a655154ce3c"
-        }
-      ]
     },
     {
       "assumption_id": "datagram-reply",
@@ -3179,6 +3149,18 @@
       "main_path": "gameserver/src/udp_server.cpp",
       "callers_checked": true,
       "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "glibc-2.39",
+      "sha256": "ba0aeb343a84ffece6a6dfb4c1b655bb0e4f6ebbc9f1968ba7db0256f352e3a3",
+      "sizes": []
+    },
+    {
+      "library_id": "libstdcxx-14.2.0",
+      "sha256": "101f0175e24a0785beb045f2ba7fdc33bc592ea46db585ff77e84a3b102de9ab",
+      "sizes": []
     }
   ]
 }

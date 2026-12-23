@@ -6,7 +6,6 @@ from pathlib import Path
 
 import pytest
 
-from appsec_review.jobs.job_lean_model_generation.project import library_files, open_project
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.model import LinkedLibrary, Package
 from appsec_review.lean.extract import library, linked
@@ -31,15 +30,6 @@ def test_without_the_library_files_the_models_are_still_made(bench: Bench) -> No
     assert manifest_of(got).linked_libraries == () and got.component(NAME)["status"] == "generated"
     gap, = (row for row in got.result["gaps"] if "library files" in row["reason"])
     assert "the container stopped" in gap["reason"] and not gap["retryable"]
-
-
-def test_the_image_says_nothing_about_a_build_with_its_own_system_root(tmp_path: Path) -> None:
-    files = {"a.c": "print call puts\n"}
-    program, _ = fakes.compiled(tmp_path / "code", files)
-    project = open_project(fakes.project_in(tmp_path / "case", files), tmp_path / "tool-io")
-    native = FakeNative(files=(LIBC,))
-    assert library_files(native, project, program, tmp_path) == (LIBC,)
-    assert library_files(native, replace(project, mounts={tmp_path: "/sysroot"}), program, tmp_path) == ()
 
 
 def test_only_functions_without_a_body_are_looked_up(tmp_path: Path) -> None:

@@ -717,7 +717,7 @@
   "exclusions": [
     {
       "subject": "the JSON library (cJSON in third_party/cjson)",
-      "reason": "Four functions use cJSON, and none of them has a model yet: cJSON calls itself, gets its memory through function pointers in a global variable and computes with floating-point numbers. A cJSON document is a tree of memory blocks. The conditions here describe only its first item, and nothing says which text leads to which tree."
+      "reason": "Four functions use cJSON, and their models contain its code. cJSON gets and releases memory through the function pointers in its global variable global_hooks, and nothing here says what that variable holds before a call. A cJSON document is a tree of memory blocks. The conditions on a guard describe only the first item of that tree."
     },
     {
       "subject": "the zlib library (third_party/zlib)",
@@ -747,6 +747,13 @@
       "main_path": "src/main.cpp",
       "callers_checked": true,
       "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "glibc-2.39",
+      "sha256": "ba0aeb343a84ffece6a6dfb4c1b655bb0e4f6ebbc9f1968ba7db0256f352e3a3",
+      "sizes": []
     }
   ]
 }

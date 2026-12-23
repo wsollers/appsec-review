@@ -7,7 +7,7 @@ endless loop can be answered, unless the call could wait forever in a function t
 
 Whether a claim is about one of these is decided by its rule and by its words. Unclear words count, except where
 a rule names another failure that they can also describe. No list of words is complete, though. So if no rule says
-what a claim is about, ``names_fault`` also asks that its words name a fault that the model reports.
+what a claim is about, two agents also have to name the kind of failure (``failures``).
 """
 from __future__ import annotations
 
@@ -218,34 +218,6 @@ _ALMOST = re.compile(
     r"\b(?:almost|nearly|near|practically|effectively|virtually|essentially|seemingly|quasi|not|no|never|isn't)[- ]"
     r"(?:(?:an?|in|into|be) )*$", re.I)
 
-# How a claim can name each fault that the model reports. A leak gets here only if it gives something away.
-_LEAVES = (r"\b(?:past|beyond|outside|adjacent|neighbou?ring|surrounding|nearby|bounds?|off[- ]by[- ](?:one|\w+)|indexe[sd]|index|"
-           r"indices|over-?(?:read|writ|r[ua]n|flow|copi|copy)\w*|under-?(?:read|writ|r[ua]n|flow)\w*|too (?:small|short|far)"
-           r"|(?:larger|longer|bigger|more|smaller|shorter) (?:\w+ ){0,3}than|before the (?:start|beginning|first)"
-           r"|too (?:many|much|long|large|big)|disclos\w*|information leak\w*|smash\w*|unchecked|trust(?:s|ed|ing)?"
-           r"|(?:memory|heap|stack) corruption|corrupts? (?:the )?(?:memory|heap|stack)|one element|fixed[- ]size|fixed buffer)\b")
-_DEAD = (r"\b(?:use[ds]?[- ]after|dangling|stale|expired|invalidated|double[- ]free\w*|(?:freed|released|deleted|destroyed|closed)"
-         r"|frees|deletes)\b|\b(?:free|delete|release)\b[^.;]{0,40}\b(?:twice|again|too early|while|still)\b")
-_UNCHECKED = _any(  # a missing length check
-    r"\b(?:length|size|count|number|bound|index|offset|limit)s?\b[^.;]{0,60}\b(?:check|validat|verif|compar)\w*",
-    r"\b(?:check|validat|verif|compar)\w*[^.;]{0,40}\b(?:length|size|count|number|bound|index|offset|limit)s?\b")
-_UNSET = r"\b(?:un(?:initiali[sz]ed|set|defined value)|garbage|indeterminate|(?:never|not|without) (?:\w+ )?(?:initiali[sz]\w*|set|setting|written|filled))\b"
-_FAULT_WORDS = {
-    ModelErrorKind.CALLEE_PRECONDITION: _any(r"\bformat\w*", r"printf\b", r"\bconversion specif\w*"),
-    ModelErrorKind.OUT_OF_BOUNDS_READ: _any(_LEAVES, _UNCHECKED.pattern, _LEAK.pattern),
-    ModelErrorKind.OUT_OF_BOUNDS_WRITE: _any(_LEAVES, _UNCHECKED.pattern),
-    ModelErrorKind.INVALID_POINTER_ARITHMETIC: _any(_LEAVES, r"\bpointer arithmetic\b"),
-    ModelErrorKind.NULL_DEREFERENCE: _any(r"\bnull\w*\b", r"\bnil\b"),
-    ModelErrorKind.DANGLING_POINTER: _any(_DEAD, _LEAK.pattern), ModelErrorKind.INVALID_FREE: _any(_DEAD),
-    ModelErrorKind.UNINITIALIZED_READ: _any(_UNSET, _LEAK.pattern),
-    ModelErrorKind.MISALIGNED_ACCESS: _any(r"\b(?:mis|un)?align\w*"),
-    ModelErrorKind.SIGNED_OVERFLOW: _any(r"\boverflow\w*", r"\bwrap\w*", r"\btoo (?:large|big)\b", r"\bnegative\b"),
-    ModelErrorKind.DIVISION_BY_ZERO: _any(r"\bdivi[ds]\w*", r"\bmodulo\b", r"\bremainder\b"),
-    ModelErrorKind.INVALID_SHIFT: _any(r"\bshift\w*"),
-    ModelErrorKind.INVALID_CONVERSION: _any(r"\bconver[ts]\w*", r"\bcasts?\b", r"\btruncat\w*", r"\benum\w*", r"\bbool\w*"),
-    ModelErrorKind.UNREACHABLE_EXECUTED: _any(
-        r"\bunreachable\b", r"\b(?:missing|no|without (?:an?)?) ?return\b", r"\bfalls? (?:off|through)\b", r"\bnot return\b")}
-
 # Functions that only compute, so a call comes back. Reading, writing, logging, locks and other programs can wait.
 _RETURNS_SOON = re.compile(
     r"(?:__isoc23_)?(?:ato[ifl]|atoll|strto(?:l|ul|ll|ull|d|f))|str(?:n?len|n?cmp|n?cpy|n?cat|r?chr|c?spn|pbrk|str|n?casecmp)"
@@ -255,10 +227,6 @@ _RETURNS_SOON = re.compile(
     r"|(?:MD5|SHA1|SHA256|SHA512)(?:_(?:Init|Update|Final))?|__errno_location|malloc|calloc|realloc|free"
     r"|_ZSt\d+__throw_\w+|_ZNSt\d+\w*_error[CD]\d\w*|_ZNK?St7__cxx1112basic_stringIc\w+|_ZNK?St6vectorI[a-z]Sa\w+"
     r"|_ZSt11_Hash_bytes\w*|_ZNSt6chrono3_V212system_clock3nowEv|_Zn[wa]m\w*|_Zd[la]Pv\w*")
-
-NOT_NAMED = ("no rule says what goes wrong, and the words of the claim name none of the chosen faults, so a proof that "
-             "nothing goes wrong could leave out what the claim means")
-
 
 @dataclass(frozen=True, slots=True)
 class Unmodeled:
@@ -295,20 +263,6 @@ def never_ends(claim: Claim, derived_failure: str | None = None) -> bool:
     """Whether the claim says or could say that a call never ends, which a proof of any statement here rules out."""
     text = words_of(claim, derived_failure)
     return _says_endless(claim, text) or _is_said(_MAY_NEVER_END, text)
-
-
-def names_fault(claim: Claim, kinds: Iterable[ModelErrorKind], derived_failure: str | None = None) -> bool:
-    """Whether a rule or the words of the claim say that one of these faults happens.
-
-    Without it, a proof that nothing goes wrong could stand for a claim about something else. ``CALLEE_PRECONDITION``
-    is a fault in how another function is called, so it goes with the words for any of them.
-    """
-    if (hint_of(claim) is not None or rule_of(claim) is not None) and rule_of(claim) not in NAMES_NO_FAILURE:
-        return True
-    text, asked = words_of(claim, derived_failure), {*kinds}
-    if ModelErrorKind.CALLEE_PRECONDITION in asked:
-        asked |= {*_FAULT_WORDS}
-    return any(find.search(text) for kind, find in _FAULT_WORDS.items() if kind in asked)
 
 
 def may_wait(symbol: str) -> bool:

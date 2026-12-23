@@ -242,6 +242,7 @@
             "fact_proof",
             "caller_coverage",
             "uncaught_exceptions",
+            "other_builds",
             "shared_facts",
             "checker",
             "settings"

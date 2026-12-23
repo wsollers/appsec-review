@@ -32,7 +32,7 @@
         {
           "precondition_id": "stager-block",
           "statement": "The stager is sealed and has no block and no room, or it is open and its cursor and room_ describe a block from new[] that it owns.",
-          "lean_expr": "(u8(this_ + 24) = 1 ∧ ptr(this_) = null ∧ u64(this_ + 16) = 0) ∨ (u8(this_ + 24) = 0 ∧ from_new_array(ptr(this_)) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16) ≤ 512 ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16), this_, 32))",
+          "lean_expr": "(u8(this_ + 24) = 1 ∧ ptr(this_) = null ∧ u64(this_ + 16) = 0) ∨ (u8(this_ + 24) = 0 ∧ from_new_array(ptr(this_)) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16) ≤ 512 ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16), this_, 32) ∧ different_objects(ptr(this_), this_))",
           "assumption_ids": [
             "stager-block"
           ]
@@ -80,7 +80,7 @@
         {
           "precondition_id": "stager-block",
           "statement": "The stager is sealed and has no block and no room, or it is open and its cursor and room_ describe a block from new[] that it owns.",
-          "lean_expr": "(u8(this_ + 24) = 1 ∧ ptr(this_) = null ∧ u64(this_ + 16) = 0) ∨ (u8(this_ + 24) = 0 ∧ from_new_array(ptr(this_)) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16) ≤ 512 ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16), this_, 32))",
+          "lean_expr": "(u8(this_ + 24) = 1 ∧ ptr(this_) = null ∧ u64(this_ + 16) = 0) ∨ (u8(this_ + 24) = 0 ∧ from_new_array(ptr(this_)) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16) ≤ 512 ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16), this_, 32) ∧ different_objects(ptr(this_), this_))",
           "assumption_ids": [
             "stager-block"
           ]
@@ -124,7 +124,7 @@
         {
           "precondition_id": "stager-block",
           "statement": "The stager is sealed and has no block and no room, or it is open and its cursor and room_ describe a block from new[] that it owns.",
-          "lean_expr": "(u8(this_ + 24) = 1 ∧ ptr(this_) = null ∧ u64(this_ + 16) = 0) ∨ (u8(this_ + 24) = 0 ∧ from_new_array(ptr(this_)) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16) ≤ 512 ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16), this_, 32))",
+          "lean_expr": "(u8(this_ + 24) = 1 ∧ ptr(this_) = null ∧ u64(this_ + 16) = 0) ∨ (u8(this_ + 24) = 0 ∧ from_new_array(ptr(this_)) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16) ≤ 512 ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16), this_, 32) ∧ different_objects(ptr(this_), this_))",
           "assumption_ids": [
             "stager-block"
           ]
@@ -152,7 +152,7 @@
         {
           "precondition_id": "stager-block",
           "statement": "The stager is sealed and has no block and no room, or it is open and its cursor and room_ describe a block from new[] that it owns.",
-          "lean_expr": "(u8(this_ + 24) = 1 ∧ ptr(this_) = null ∧ u64(this_ + 16) = 0) ∨ (u8(this_ + 24) = 0 ∧ from_new_array(ptr(this_)) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16) ≤ 512 ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16), this_, 32))",
+          "lean_expr": "(u8(this_ + 24) = 1 ∧ ptr(this_) = null ∧ u64(this_ + 16) = 0) ∨ (u8(this_ + 24) = 0 ∧ from_new_array(ptr(this_)) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16) ≤ 512 ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16), this_, 32) ∧ different_objects(ptr(this_), this_))",
           "assumption_ids": [
             "stager-block"
           ]
@@ -180,7 +180,7 @@
         {
           "precondition_id": "stager-block",
           "statement": "The stager is sealed and has no block and no room, or it is open and its cursor and room_ describe a block from new[] that it owns.",
-          "lean_expr": "(u8(this_ + 24) = 1 ∧ ptr(this_) = null ∧ u64(this_ + 16) = 0) ∨ (u8(this_ + 24) = 0 ∧ from_new_array(ptr(this_)) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16) ≤ 512 ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16), this_, 32))",
+          "lean_expr": "(u8(this_ + 24) = 1 ∧ ptr(this_) = null ∧ u64(this_ + 16) = 0) ∨ (u8(this_ + 24) = 0 ∧ from_new_array(ptr(this_)) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16) ≤ 512 ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16), this_, 32) ∧ different_objects(ptr(this_), this_))",
           "assumption_ids": [
             "stager-block"
           ]
@@ -208,7 +208,7 @@
         {
           "precondition_id": "stager-block",
           "statement": "The stager is sealed and has no block and no room, or it is open and its cursor and room_ describe a block from new[] that it owns.",
-          "lean_expr": "(u8(this_ + 24) = 1 ∧ ptr(this_) = null ∧ u64(this_ + 16) = 0) ∨ (u8(this_ + 24) = 0 ∧ from_new_array(ptr(this_)) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16) ≤ 512 ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16), this_, 32))",
+          "lean_expr": "(u8(this_ + 24) = 1 ∧ ptr(this_) = null ∧ u64(this_ + 16) = 0) ∨ (u8(this_ + 24) = 0 ∧ from_new_array(ptr(this_)) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16) ≤ 512 ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16), this_, 32) ∧ different_objects(ptr(this_), this_))",
           "assumption_ids": [
             "stager-block"
           ]
@@ -216,7 +216,7 @@
         {
           "precondition_id": "sealed-text",
           "statement": "out is a live std::string that does not overlap the stager.",
-          "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ separate(out, 32, this_, 32) ∧ plain(ptr(out), u64(out + 8) + 1) ∧ ((ptr(out) = out + 16 ∧ u64(out + 8) ≤ 15) ∨ (from_new(ptr(out)) ∧ u64(out + 8) ≤ u64(out + 16) ∧ writable(ptr(out), u64(out + 16) + 1) ∧ separate(ptr(out), u64(out + 16) + 1, out, 32) ∧ separate(ptr(out), u64(out + 16) + 1, this_, 32)))",
+          "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ separate(out, 32, this_, 32) ∧ plain(ptr(out), u64(out + 8) + 1) ∧ ((ptr(out) = out + 16 ∧ u64(out + 8) ≤ 15) ∨ (from_new(ptr(out)) ∧ u64(out + 8) ≤ u64(out + 16) ∧ writable(ptr(out), u64(out + 16) + 1) ∧ separate(ptr(out), u64(out + 16) + 1, out, 32) ∧ separate(ptr(out), u64(out + 16) + 1, this_, 32) ∧ different_objects(ptr(out), out) ∧ different_objects(ptr(out), this_)))",
           "assumption_ids": [
             "sealed-text"
           ]
@@ -224,7 +224,7 @@
         {
           "precondition_id": "sealed-text-apart",
           "statement": "Neither out nor its text overlaps the block of the stager.",
-          "lean_expr": "ptr(this_) = null ∨ (separate(out, 32, ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16)) ∧ (ptr(out) = out + 16 ∨ separate(ptr(out), u64(out + 16) + 1, ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16))))",
+          "lean_expr": "ptr(this_) = null ∨ (different_objects(out, ptr(this_)) ∧ different_objects(ptr(out), ptr(this_)) ∧ separate(out, 32, ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16)) ∧ (ptr(out) = out + 16 ∨ separate(ptr(out), u64(out + 16) + 1, ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16))))",
           "assumption_ids": [
             "sealed-text-apart"
           ]
@@ -329,11 +329,11 @@
     {
       "assumption_id": "stager-block",
       "kind": "data_invariant",
-      "statement": "A BlockStager is sealed or open. Sealed, it has no block and no room. Open, it owns a block from new[] of at most 512 bytes apart from itself, its cursor points into the block, the bytes before the cursor are set, and at least as many bytes as room_ says follow the cursor. The constructor makes a sealed one. open, append, rewind and seal have to keep this. open and seal change the fields one after the other, so it does not hold in the middle of them, and no other function runs then. The destructor gives the block back and ends it.",
+      "statement": "A BlockStager is sealed or open. Sealed, it has no block and no room. Open, it owns a block of its own from new[], of at most 512 bytes and apart from itself, its cursor points into the block, the bytes before the cursor are set, and at least as many bytes as room_ says follow the cursor. The constructor makes a sealed one. open, append, rewind and seal have to keep this. open and seal change the fields one after the other, so it does not hold in the middle of them, and no other function runs then. The destructor gives the block back and ends it.",
       "guarantor": "component_owner",
       "guarantor_detail": "The member functions of BlockStager, whose fields are private",
       "formal_role": "hypothesis",
-      "lean_expr": "(u8(this_ + 24) = 1 ∧ ptr(this_) = null ∧ u64(this_ + 16) = 0) ∨ (u8(this_ + 24) = 0 ∧ from_new_array(ptr(this_)) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16) ≤ 512 ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16), this_, 32))",
+      "lean_expr": "(u8(this_ + 24) = 1 ∧ ptr(this_) = null ∧ u64(this_ + 16) = 0) ∨ (u8(this_ + 24) = 0 ∧ from_new_array(ptr(this_)) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16) ≤ 512 ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16), this_, 32) ∧ different_objects(ptr(this_), this_))",
       "origin": "model",
       "source_refs": [
         "src/staging.cpp class BlockStager"
@@ -450,11 +450,11 @@
     {
       "assumption_id": "sealed-text",
       "kind": "caller_obligation",
-      "statement": "out is a live std::string that does not overlap the stager. run_stage_script passes its local variable sealed. A live std::string has its text and a zero after it either inside itself, with at most 15 bytes, or in a block from new with at least that much room.",
+      "statement": "out is a live std::string that does not overlap the stager. run_stage_script passes its local variable sealed. A live std::string has its text and a zero after it either inside itself, with at most 15 bytes, or in a block of its own from new with at least that much room.",
       "guarantor": "caller",
       "guarantor_detail": "run_stage_script, which passes its local variable sealed, and the C++ library, which keeps the string valid",
       "formal_role": "hypothesis",
-      "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ separate(out, 32, this_, 32) ∧ plain(ptr(out), u64(out + 8) + 1) ∧ ((ptr(out) = out + 16 ∧ u64(out + 8) ≤ 15) ∨ (from_new(ptr(out)) ∧ u64(out + 8) ≤ u64(out + 16) ∧ writable(ptr(out), u64(out + 16) + 1) ∧ separate(ptr(out), u64(out + 16) + 1, out, 32) ∧ separate(ptr(out), u64(out + 16) + 1, this_, 32)))",
+      "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ separate(out, 32, this_, 32) ∧ plain(ptr(out), u64(out + 8) + 1) ∧ ((ptr(out) = out + 16 ∧ u64(out + 8) ≤ 15) ∨ (from_new(ptr(out)) ∧ u64(out + 8) ≤ u64(out + 16) ∧ writable(ptr(out), u64(out + 16) + 1) ∧ separate(ptr(out), u64(out + 16) + 1, out, 32) ∧ separate(ptr(out), u64(out + 16) + 1, this_, 32) ∧ different_objects(ptr(out), out) ∧ different_objects(ptr(out), this_)))",
       "origin": "model",
       "source_refs": [
         "src/staging.cpp run_stage_script: stager.seal(&sealed)"
@@ -474,7 +474,7 @@
       "guarantor": "caller",
       "guarantor_detail": "run_stage_script, which passes its local variable sealed",
       "formal_role": "hypothesis",
-      "lean_expr": "ptr(this_) = null ∨ (separate(out, 32, ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16)) ∧ (ptr(out) = out + 16 ∨ separate(ptr(out), u64(out + 16) + 1, ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16))))",
+      "lean_expr": "ptr(this_) = null ∨ (different_objects(out, ptr(this_)) ∧ different_objects(ptr(out), ptr(this_)) ∧ separate(out, 32, ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16)) ∧ (ptr(out) = out + 16 ∨ separate(ptr(out), u64(out + 16) + 1, ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16))))",
       "origin": "model",
       "source_refs": [
         "src/staging.cpp run_stage_script: stager.seal(&sealed)"
@@ -598,12 +598,12 @@
   "libraries": [
     {
       "library_id": "glibc-2.39",
-      "sha256": "f1113f469a43ce43adeaf5ada115c967eacc46c07a29dbcde8d8aa7c6ad4f0e8",
+      "sha256": "ba0aeb343a84ffece6a6dfb4c1b655bb0e4f6ebbc9f1968ba7db0256f352e3a3",
       "sizes": []
     },
     {
       "library_id": "libstdcxx-14.2.0",
-      "sha256": "0791344c76422cbda29c41970578c75d6efacb92e52a22dd92ea00e1a3ad3293",
+      "sha256": "101f0175e24a0785beb045f2ba7fdc33bc592ea46db585ff77e84a3b102de9ab",
       "sizes": []
     }
   ]

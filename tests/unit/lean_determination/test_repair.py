@@ -18,9 +18,9 @@ from appsec_review.lean.determination import counterexample as C
 from appsec_review.lean.determination import stated
 from appsec_review.lean.determination.component import Precondition
 from appsec_review.lean.determination.counterexample import Entry
-from appsec_review.lean.determination.model import ModelVariable
+from appsec_review.lean.determination.model import ModelVariable, RegisterLayout, RegisterMember
 from tests.unit.lean_determination.scenes import NO_UB, Scene
-from tests.unit.lean_determination.test_counterexample import UNIT, comparer
+from tests.unit.lean_determination.test_counterexample import CARRIES, UNIT, comparer
 
 #: ``void item(frame *f, const char *text, size_t n, const std::string &s, const std::vector<int> &v)``, where a
 #: frame is ``char name[64]; char tag[8]; size_t used; mode kind; bool on; frame *next;``.
@@ -110,9 +110,10 @@ Check = Callable[[Case], bool]
 
 
 def cases(tmp: Path, *needs: str, limit: str = "", count: int = 200, ir: str = IR,
-          variables: Mapping[str, int] | None = None) -> tuple[list[Case], list[Case]]:
+          variables: Mapping[str, int] | None = None, parameters: tuple[tuple[str, str, str], ...] = PARAMETERS,
+          registers: tuple[RegisterLayout, ...] = ()) -> tuple[list[Case], list[Case]]:
     """The cases that are changed for a statement with these conditions, and those that are not."""
-    scene = Scene.of(*needs, parameters=PARAMETERS, result="Unit", variables=tuple(
+    scene = Scene.of(*needs, parameters=parameters, result="Unit", registers=registers, variables=tuple(
         ModelVariable(name, name, "", size, False) for name, size in (variables or {}).items()))
     if limit:
         row = scene.contract.functions[0]
@@ -240,8 +241,11 @@ def test_entries_follow_each_other_up_to_the_end(condition: str, count: Callable
     assert sum(n > 0 for n in found) >= 50 and max(found) > 1 and not any(map(count, generated))
 
 
+OBJECTS = ("ptr(f + 88) != null /\\ different_objects(f, ptr(f + 88))", "!(dangling(text))")
+
+
 def test_two_pointers_lead_into_different_objects(tmp_path: Path) -> None:
-    changed, _ = cases(tmp_path, "ptr(f + 88) != null /\\ different_objects(f, ptr(f + 88))", "!(dangling(text))")
+    changed, _ = cases(tmp_path, *OBJECTS)
     assert sum((to := link(case, F, 88)) is not None and to[0] != case.args[F][1] for case in changed) >= 60
 
 
@@ -321,6 +325,56 @@ def test_variables_meet_conditions_and_keep_their_size_and_kind(tmp_path: Path) 
                for case in changed for name, size in VARIABLES.items())
     # Without its type it is not known which numbers it can hold.
     assert sum(held(case, "hidden") == (7).to_bytes(4, "little") for case in changed) < 10
+
+
+#: The ``mark`` is ``long id; bool on; unsigned at;`` instead, whose second half has a register of its own.
+HALVES = CARRIES
+for old, new in (
+        ("i64 %mark.coerce)", "i64 %mark.coerce0, i64 %mark.coerce1)"), ("alloca { i8, i32 }", "alloca { i64, i8, i32 }"),
+        ("  store i64 %mark.coerce, ptr %mark, align 4, !dbg !20\n",
+         "  store i64 %mark.coerce0, ptr %mark, align 8, !dbg !20\n  store i64 %mark.coerce1, ptr %half, align 8, !dbg !20\n"
+         + "".join(f"  %{name}.addr = alloca {kind}, align 8\n  call void @llvm.dbg.declare(metadata ptr %{name}.addr, "
+                   f"metadata !{60 + n}, metadata !DIExpression()), !dbg !20\n"
+                   for n, (name, kind) in enumerate((("row", "ptr"), ("n", "i32"), ("then", "ptr"), ("scale", "double"))))),
+        ('name: "mark", file: !1, line: 1, size: 64', 'name: "mark", file: !1, line: 1, size: 128'),
+        ("baseType: !40, size: 8)", "baseType: !40, size: 8, offset: 64)"), ("size: 32, offset: 32)", "size: 32, offset: 96)"),
+        ("  store i64 %mark.coerce1", "  %half = getelementptr inbounds i8, ptr %mark, i64 8, !dbg !20\n  store i64 %mark.coerce1")):
+    assert HALVES.count(old) == 1
+    HALVES = HALVES.replace(old, new)
+HALVES += "".join(f'!{60 + n} = !DILocalVariable(name: "{name}", arg: {n + 1}, scope: !10, file: !1, line: 1, type: !{kind})\n'
+                  for n, (name, kind) in enumerate((("row", 15), ("n", 17), ("then", 32), ("scale", 39))))
+MARK = RegisterLayout("mark", 8, (RegisterMember("on", "bool", 0, 1, False), RegisterMember("at", "unsigned", 4, 4, False)))
+
+
+@pytest.mark.parametrize("ir, before", ((CARRIES, ()), (HALVES, (("id", "long", "BitVec 64"),))), ids=("whole", "half"))
+@pytest.mark.parametrize("condition, met", (
+    ("mark.at.toNat = 4242 /\\ mark.on.toNat = 1", lambda on, at, n: (on, at) == (1, 4242)),
+    ("mark.at.toInt < -7 /\\ -10 < mark.at.toInt", lambda on, at, n: at in (2**32 - 8, 2**32 - 9)),
+    ("mark.on.toNat = 0 /\\ mark.at.toNat = n.toNat + 5", lambda on, at, n: on == 0 and at == n + 5),
+    ("is_set(mark)", lambda on, at, n: None not in (on, at)),
+    ("is_set(mark.at) /\\ n.toNat = 6", lambda on, at, n: at is not None and n == 6)),
+    ids=("numbers", "signed", "other argument", "all set", "one set"))
+def test_a_structure_in_a_register_meets_conditions_member_by_member(
+        condition: str, met: Callable[[int | None, int | None, int], bool], ir: str, before: tuple[tuple[str, str, str], ...],
+        tmp_path: Path) -> None:
+    parameters = (("row", "const char *", "Ptr"), ("n", "unsigned", "BitVec 32"), ("then", "void (*)()", "Ptr"),
+                  ("scale", "double", "BitVec 64"), *before, ("mark", "Mark", "Held 8"))
+
+    def holds(case: Case) -> bool:
+        kind, held, _ = case.args[-1]
+        assert kind == "h" and len(str(held)) == 16 and str(held)[2:8] == "??????"  # these bytes belong to no member
+        on, at = (None if "??" in part else int.from_bytes(bytes.fromhex(part), "little") for part in (str(held)[:2], str(held)[8:]))
+        return met(on, at, int(case.args[1][1]))
+
+    changed, generated = cases(tmp_path, condition, ir=ir, parameters=parameters, registers=(MARK,))
+    assert sum(map(holds, changed)) >= 95 > sum(map(holds, generated))
+
+
+def test_a_member_only_gets_numbers_that_its_type_has(tmp_path: Path) -> None:
+    parameters = (("row", "const char *", "Ptr"), ("n", "unsigned", "BitVec 32"), ("then", "void (*)()", "Ptr"),
+                  ("scale", "double", "BitVec 64"), ("mark", "Mark", "Held 8"))
+    changed, _ = cases(tmp_path, "mark.on.toNat = 7", ir=CARRIES, parameters=parameters, registers=(MARK,))
+    assert "07" not in {str(case.args[-1][1])[:2] for case in changed}
 
 
 def test_changes_are_repeatable_and_leave_a_statement_without_conditions_alone(tmp_path: Path) -> None:

@@ -17,6 +17,7 @@ from appsec_review.jobs.job_lean_statement_check import CONSUMES, JOB_ID, PRODUC
 from appsec_review.jobs.job_lean_statement_check.job import UNIT_ID
 from appsec_review.jobs.job_lean_statement_check.records import QuestionResult, StatementCheckRoundItems
 from appsec_review.lean.determination.bundle import RoundBundle, save_bundle
+from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.proposition import FrozenProposition, Property
 from appsec_review.lean.determination.statement_check import StatementCheck
 from appsec_review.lean.determination.vocabulary import CheckAnswer, CheckSubject, Disposition, PropertyTemplate
@@ -24,7 +25,7 @@ from appsec_review.lean.statement_check_cli import add_parser, check_statements
 from appsec_review.observability import EventLog, PipelineLog
 from appsec_review.runtime import JobContext
 from appsec_review.runtime.artifacts import Artifact, artifact_output_dir, flip_current_symlink, write_instance_status
-from tests.unit.job_lean_statement_check.scene import Model, configuration, finding, says, target, write_source
+from tests.unit.job_lean_statement_check.scene import SOURCE, Model, configuration, finding, says, target, write_source
 from tests.unit.lean_determination.examples import ROOT, claim_set, finished, freeze, refuted
 
 FINDINGS = (finding(1), finding(2, statement="parse reads two bytes from a one byte packet."))
@@ -47,11 +48,12 @@ def publish(run_root: Path, files: Published) -> None:
         flip_current_symlink(attempt.parent, "attempt_0001")
 
 
-def inputs(statements: Iterable[FrozenProposition] | None = None) -> dict[Artifact, dict[str, Any]]:
+def inputs(statements: Iterable[FrozenProposition] | None = None,
+           claims: tuple[Claim, ...] = FINDINGS) -> dict[Artifact, dict[str, Any]]:
     scene = target()
-    frozen = [freeze(scene, row) for row in FINDINGS] if statements is None else list(statements)
+    frozen = [freeze(scene, row) for row in claims] if statements is None else list(statements)
     return {
-        A.LEAN_CLAIM_SET: {"lean-claim-set.json": claim_set(scene, *FINDINGS).to_dict()},
+        A.LEAN_CLAIM_SET: {"lean-claim-set.json": claim_set(scene, *claims).to_dict()},
         A.LEAN_COMPONENT_CONTRACT: {"packet/component-contract.json": scene.contract.to_dict()},
         A.LEAN_MODEL_MANIFEST: {"packet/model-manifest.json": scene.manifest.to_dict()},
         A.LEAN_SNAPSHOT_INVENTORY: {"release/snapshot-inventory.json": scene.graph.inventory.to_dict()},
@@ -88,7 +90,7 @@ class Ran:
 
 
 def run(root: Path, files: Published, model: Model | None = None, *, name: str = "run-1",
-        previous: tuple[RoundBundle, ...] = (), named: str = "", **settings: Any) -> Ran:
+        previous: tuple[RoundBundle, ...] = (), named: str = "", source: str = SOURCE, **settings: Any) -> Ran:
     """Run the job with its validators. Each saved round of ``previous`` is configured, oldest first.
 
     ``named`` is the file in its folder that the configured path names, if any.
@@ -111,7 +113,7 @@ def run(root: Path, files: Published, model: Model | None = None, *, name: str =
         name, "attempt_0001", "unit", ROOT, run_root, attempt, root / "metadata", {},
         JobConfig(JOB_ID, "lean_statement_check", 1, None, {"enabled": True, **settings},
                   {"check": StepConfig("check", 1, {}, {"statement_questions": TaskConfig("statement_questions", 1, {})})}),
-        EventLog(attempt / "events.jsonl"), target_root=write_source(root / "source"),
+        EventLog(attempt / "events.jsonl"), target_root=write_source(root / "source", source),
         produces=PRODUCES, consumes=CONSUMES)
     for validate in job.input_validators:
         validate(context, None)
@@ -231,17 +233,22 @@ def test_a_question_that_two_components_need_is_asked_and_paid_for_once(tmp_path
     assert sum(row.cost.model_calls for record in done.items for row in record.questions) == 4
 
 
-def test_the_command_asks_the_same_about_the_files_the_job_read(tmp_path: Path) -> None:
-    done = run(tmp_path, inputs())
-    options = ["--source", str(tmp_path / "source"), "--output", str(tmp_path / "command"), "--requests-only"]
+def command(done: Ran, root: Path, *options: str, model: Model | None = None) -> dict[str, Any]:
+    """What the command reports about the files that the job read. It writes to ``root / "command"``."""
+    options = (*options, "--source", str(root / "source"), "--output", str(root / "command"))
     for name, artifact in (("claims", A.LEAN_CLAIM_SET), ("contract", A.LEAN_COMPONENT_CONTRACT),
                            ("manifest", A.LEAN_MODEL_MANIFEST), ("inventory", A.LEAN_SNAPSHOT_INVENTORY),
                            ("statement", A.LEAN_FROZEN_PROPOSITION)):
         for row in done.context.inputs(artifact):
-            options += [f"--{name}", str(row.path)]
+            options += (f"--{name}", str(row.path))
     parser = argparse.ArgumentParser()
     add_parser(parser.add_subparsers())
-    check_statements(parser.parse_args(["lean", "check-statement", *options]), configuration)
+    return check_statements(parser.parse_args(["lean", "check-statement", *options]), configuration, infer=model)
+
+
+def test_the_command_asks_the_same_about_the_files_the_job_read(tmp_path: Path) -> None:
+    done = run(tmp_path, inputs())
+    command(done, tmp_path, "--requests-only")
     requests = sorted((tmp_path / "command" / A.LEAN_STATEMENT_CHECK_REQUEST.name).glob("*.json"))
     assert len(requests) == 4
     assert done.documents(A.LEAN_STATEMENT_CHECK_REQUEST) == {row.name: json.loads(row.read_bytes()) for row in requests}

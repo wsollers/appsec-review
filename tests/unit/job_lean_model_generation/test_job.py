@@ -12,7 +12,6 @@ import pytest
 
 from appsec_review.config import load_config
 from appsec_review.jobs.job_lean_model_generation import job as job_module
-from appsec_review.jobs.job_lean_model_generation.rounds import outside_digests
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.answering import ContractChoice
 from appsec_review.lean.determination.component import ComponentContract
@@ -25,7 +24,9 @@ from appsec_review.lean.determination.libraries import (
     LibraryTerms,
     LibraryType,
 )
-from appsec_review.lean.determination.model import ModelManifest
+from appsec_review.lean.determination.model import LinkedLibrary, ModelManifest
+from appsec_review.lean.determination.object_access import AccessWay, ObjectAccess
+from appsec_review.lean.determination.thread_access import ThreadAccess
 from appsec_review.lean.determination.vocabulary import AuthorKind, NotModeledReason, TypeForm
 from appsec_review.lean.extract import library, returning
 from appsec_review.lean.saved_capture import load_capture
@@ -33,6 +34,7 @@ from appsec_review.runtime.resume import ResumePlanner
 from tests.unit.job_lean_model_generation import fakes
 from tests.unit.job_lean_model_generation.fakes import FakeLean, FakeNative
 from tests.unit.job_lean_model_generation.harness import Outcome, identity_of, run_job, save_round, scope_of
+from tests.unit.lean_determination import examples
 
 NAME = "packets"
 A = "low and 1\nnext call low\nprint call puts\n"
@@ -55,11 +57,11 @@ class Bench:
 
     def run(self, contracts: Mapping[str, Any], files: Mapping[str, str] = FILES, settings: str = "", *,
             native: FakeNative | None = None, lean: Any = None, commit: str | None = fakes.COMMIT,
-            scopes: Callable[[Path], Any] | None = None) -> Outcome:
+            scopes: Callable[[Path], Any] | None = None, topology: Mapping[str, Any] | None = None) -> Outcome:
         identity = identity_of(fakes.TARGET, commit, None if commit else "0" * 64)
         return run_job(self.folder, self.monkeypatch, identity, contracts,
-                       scopes or fakes.scopes(files), lambda *_: native or FakeNative(), lean or fakes.lean(), settings)
-
+                       scopes or fakes.scopes(files), lambda *_: native or FakeNative(), lean or fakes.lean(), settings,
+                       topology)
 
     def resumed(self, outcome: Outcome) -> Any:
         """What a resume of the run decides about the job."""
@@ -81,6 +83,10 @@ def functions_of(outcome: Outcome, name: str = NAME) -> dict[str, Any]:
     return {row.function_id.split(":")[0]: row for row in manifest_of(outcome, name).functions}
 
 
+def files_of(folder: Path) -> dict[str, bytes]:
+    return {str(path.relative_to(folder)): path.read_bytes() for path in sorted(folder.rglob("*")) if path.is_file()}
+
+
 def by_name(dispositions: Mapping[str, str]) -> dict[str, str]:
     return {key.split(":")[0]: value for key, value in dispositions.items()}
 
@@ -92,6 +98,8 @@ def test_first_round_publishes_every_document_and_the_build_the_models_came_from
     assert all(row.modeled for row in functions_of(got).values())
     assert set(got.dispositions(NAME).values()) == {"generated"}
     assert got.has("lean_model_package") and got.has("lean_model_source_map") and got.has("lean_source_regions")
+    assert not got.has("lean_object_access"), "no contract has a fact about an object"
+    assert not got.has("lean_thread_access"), "no contract names a program"
     tool_io = got.out / "lean_model_generation_tool_io"
     assert list((tool_io / NAME / "lean" / "out").rglob("*.olean"))
     saved = load_capture(tool_io / fakes.PROFILE / "capture", got.out.parents[4])
@@ -176,7 +184,8 @@ def test_an_added_function_is_new_and_a_deleted_one_is_retired(bench: Bench) -> 
 
 def test_a_contract_assumption_about_a_library_is_unchanged_while_the_library_is(bench: Bench) -> None:
     contract = bench.contract()
-    digests = outside_digests(manifest_of(bench.run({NAME: contract})))
+    digests = {item.key: item.sha256 for row in manifest_of(bench.run({NAME: contract})).generated_assumptions
+               for item in row.describes}
     contract["assumptions"] = [{
         "assumption_id": "puts-returns", "kind": "library_behavior", "statement": "puts returns.",
         "guarantor": "library", "guarantor_detail": "the C library", "formal_role": "hypothesis", "lean_expr": "True",
@@ -189,6 +198,56 @@ def test_a_contract_assumption_about_a_library_is_unchanged_while_the_library_is
     assert moved.component(NAME)["changed_assumptions"] == ["puts-returns"]
     published = moved.read("lean_component_contract", f"{NAME}/component-contract.json")["assumptions"]
     assert published[0]["describes"][0]["sha256"] == CHANGED_IMAGE.sha256
+
+
+SENDS = {"a.c": "send call pass\npass call sendto\nnext call send\n", "b.c": "other call recv\n"}
+
+
+def sending(bench: Bench, *names: str, files: Mapping[str, str] = SENDS) -> dict[str, Any]:
+    """A contract that describes ``send`` and names library functions behind it."""
+    contract = fakes.describing(bench.contract(files, ("next",)), "send")
+    contract["assumptions"][-1]["describes"] = [
+        {"kind": "function_closure", "subject": "send", "sha256": None},
+        *({"kind": "library", "subject": name, "sha256": None} for name in names)]
+    return contract
+
+
+def pins_of(got: Outcome) -> dict[str, str | None]:
+    rows = got.read("lean_component_contract", f"{NAME}/component-contract.json")["assumptions"]
+    return {item["subject"]: item["sha256"] for item in rows[-1]["describes"]}
+
+
+def test_a_library_function_behind_a_described_one_is_pinned_to_the_image(bench: Bench) -> None:
+    libc = LinkedLibrary("lib/libc.so.6", "c" * 64, None, ("recv", "sendto"))
+    got = bench.run({NAME: sending(bench, "sendto")}, SENDS, native=FakeNative(files=(libc,)))
+    published = ComponentContract.from_mapping(got.read("lean_component_contract", f"{NAME}/component-contract.json"))
+
+    assert got.messages == "" and published.assumptions[-1].pinned and pins_of(got)["sendto"] == fakes.IMAGE.sha256
+    assert "library:sendto" not in {row.assumption_id for row in manifest_of(got).generated_assumptions}
+    assert [row.symbols for row in manifest_of(got).linked_libraries] == [("sendto",)]
+
+    settings = save_round(got, NAME, bench.folder)
+    for image, disposition in ((fakes.IMAGE, "reused"), (CHANGED_IMAGE, "invalidated")):
+        later = bench.run({NAME: published.to_dict()}, SENDS, settings, native=FakeNative(image))
+        assert later.dispositions(NAME, "assumption")["external:send"] == disposition
+        assert pins_of(later)["sendto"] == image.sha256
+
+
+def test_a_library_function_that_the_described_code_never_calls_is_named_in_a_gap(bench: Bench) -> None:
+    got = bench.run({NAME: sending(bench, "sendto", "recv")}, SENDS)
+
+    assert got.messages == (
+        f"Component {NAME}: external:send names recv, but no call by that name is in the code that it describes. "
+        "So nobody can check the description, and nothing that rests on it is decided.")
+    assert pins_of(got)["sendto"] == fakes.IMAGE.sha256 and pins_of(got)["recv"] is None
+    [row] = [row for row in manifest_of(got).boundary_functions if row.symbol == "send"]
+    assert row.assumption_ids == ("external:send",)
+
+
+def test_nothing_pins_a_library_function_that_an_unread_file_may_define(bench: Bench) -> None:
+    got = bench.run({NAME: sending(bench, "sendto")}, {**SENDS, "b.c": "error: no such header\n"})
+
+    assert pins_of(got)["sendto"] is None and "no such header" in got.messages and "by that name" not in got.messages
 
 
 def test_a_contract_gets_the_descriptions_that_its_models_use_from_a_library_file(bench: Bench) -> None:
@@ -259,6 +318,22 @@ def test_a_broken_support_library_fails_the_component(bench: Bench) -> None:
 
     assert got.component(NAME)["status"] == "failed" and "support library" in got.messages
     assert not got.has("lean_model_manifest") and got.has("lean_snapshot_inventory")
+
+
+def test_contracts_with_the_same_functions_compile_each_model_once(bench: Bench) -> None:
+    contracts = {name: bench.contract(CALLS, entries, name)
+                 for name, entries in ((NAME, ("low", "next")), ("second", ("next", "last", "other")))}
+    alone = bench.run({"second": contracts["second"]}, CALLS)
+    lean = FakeLean()
+    got = bench.run(contracts, CALLS, lean=fakes.lean(lean))
+
+    shared = {path.name for path in (got.out / "lean_model_package" / NAME).rglob("*.lean")} & {
+        path.name for path in (got.out / "lean_model_package" / "second").rglob("*.lean")}
+    assert any("low" in name for name in shared) and len(lean.compiled) == len(set(lean.compiled))
+    for artifact in ("lean_model_package", "lean_model_manifest", "lean_model_source_map"):
+        assert files_of(got.out / artifact / "second") == files_of(alone.out / artifact / "second")
+    built, before = (files_of(row.out / "lean_model_generation_tool_io" / "second" / "lean" / "out") for row in (got, alone))
+    assert built == before and built
 
 
 def test_the_contract_and_the_setting_name_the_functions_left_to_an_assumption(bench: Bench) -> None:
@@ -417,6 +492,72 @@ def test_a_build_without_any_compiled_unit_still_leaves_its_evidence(bench: Benc
     assert got.has("lean_snapshot_inventory") and got.has("lean_source_regions")
     saved = load_capture(got.out / "lean_model_generation_tool_io" / fakes.PROFILE / "capture", got.out.parents[4])
     assert all(unit.error for unit in saved.capture.units.values())
+
+
+COUNTS = {"a.c": "count top global i32 0\nset ir store i32 1, ptr @count ; ret i32 0\nbump ir store i32 9, ptr @count ; ret i32 0\n"
+                 "main ir %a = call i32 @set(i32 %0) ; %b = call i32 @bump(i32 %a) ; ret i32 %b\n",
+          "b.c": "other and 7\n"}
+
+
+def keeping(contract: Mapping[str, Any], function: str) -> dict[str, Any]:
+    """The contract with the fact that a variable stays small, which only this function has to keep."""
+    kept_by = [row["function_id"] for row in contract["functions"] if row["function_id"].startswith(f"{function}:")]
+    fact = {"assumption_id": "count-small", "kind": "data_invariant", "statement": "count is at most 4.",
+            "guarantor": "component_owner", "guarantor_detail": "a.c", "formal_role": "hypothesis",
+            "lean_expr": "u32(variable(count)) \u2264 4", "origin": "model", "source_refs": ["a.c: count"],
+            "describes": [{"kind": "function_closure", "subject": function, "sha256": "0" * 64}],
+            "keepers": {"classes": [], "established_by": [], "kept_by": kept_by, "ended_by": [], "wordings": []}}
+    program = {"program_id": "a", "main_path": "a.c", "callers_checked": True, "function_ids": None}
+    return {**contract, "assumptions": [*contract["assumptions"], fact], "programs": [program]}
+
+
+def test_who_can_change_what_a_fact_speaks_of_is_worked_out_once_for_all_contracts(bench: Bench) -> None:
+    contracts = {name: keeping(bench.contract(COUNTS, (name,), name), name) for name in ("set", "bump")}
+    got = bench.run({**contracts, "plain": bench.contract(COUNTS, ("other",), "plain")}, COUNTS)
+
+    found = examples.closed(ObjectAccess.from_mapping(got.read("lean_object_access", f"{fakes.PROFILE}/object-access.json")))
+    assert found.inventory == manifest_of(got, "set").inventory
+    assert sorted(row.contract_id for row in found.facts) == ["bump", "set"]
+    for row in found.facts:
+        published = ComponentContract.from_mapping(
+            got.read("lean_component_contract", f"{row.contract_id}/component-contract.json"))
+        fact = next(item for item in published.assumptions if item.assumption_id == row.assumption_id)
+        assert row.answers(fact.content_sha256, row.listed) and row.listed == (row.contract_id,), "it is about the fact as the later jobs read it"
+        assert {item.key: item.ways for item in row.functions} == {"set": (AccessWay.WRITE,), "bump": (AccessWay.WRITE,)}
+    assert got.result["object_facts"] == {fakes.PROFILE: {"facts": 2, "answered": 2, "obstacles": {}}}
+
+
+def test_what_other_threads_can_write_is_published_for_every_named_program(bench: Bench) -> None:
+    files = {"a.c": "count top global i32 0\nlook ir %1 = load i32, ptr @count ; ret i32 %1\n"
+                    "work ir store i32 %x, ptr @count ; ret i32 0\n"
+                    "main ir %1 = call i32 @pthread_create(ptr null, ptr null, ptr @work, ptr null) ; "
+                    "%r = call i32 @look(i32 %x) ; ret i32 %r\n", "b.c": "other and 7\n"}
+    programs = [{"program_id": path, "main_path": path, "callers_checked": True, "function_ids": None}
+                for path in ("a.c", "gone.c")]
+    got = bench.run({"look": {**bench.contract(files, ("look",), "look"), "programs": programs}}, files)
+
+    found = examples.closed(ThreadAccess.from_mapping(got.read("lean_thread_access", f"{fakes.PROFILE}/thread-access.json")))
+    assert found.inventory == manifest_of(got, "look").inventory and not got.has("lean_object_access")
+    program = found.program("a.c")
+    assert program is not None and (row := program.function("look")) is not None
+    assert [[line.key for line in item.written_in] for item in row.contested] == [["work"]]
+    counts = got.result["thread_facts"][fakes.PROFILE]
+    assert {name: value for name, value in counts.items() if name != "obstacles"} == {
+        "programs": 2, "followed": 1, "functions": 1, "without_writes_by_others": 0}
+    assert sum(counts["obstacles"].values()) == 1
+
+
+def test_objects_that_cannot_be_followed_cost_no_component_its_models(bench: Bench) -> None:
+    def broken(*_: Any) -> Any:
+        raise MemoryError("too many objects")
+
+    bench.monkeypatch.setattr(job_module, "program_access", broken)
+    got = bench.run({"set": keeping(bench.contract(COUNTS, ("set",), "set"), "set")}, COUNTS)
+
+    assert got.component("set")["status"] == "generated"
+    assert not got.has("lean_object_access") and not got.has("lean_thread_access")
+    assert [gap["reason"] for gap in got.result["gaps"]] == [
+        f"following the objects of build profile {fakes.PROFILE} failed: MemoryError: too many objects"]
 
 
 @pytest.mark.parametrize("contracts, status, message", [

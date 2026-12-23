@@ -102,11 +102,13 @@
         "object_state_assumed",
         "internal_fact_not_proved",
         "callers_not_covered",
+        "other_build_not_covered",
         "waiting_for_recheck",
         "axiom_not_allowed",
         "sensitivity_not_shown",
         "counterexample_not_reproduced",
         "counterexample_not_from_entry",
+        "map_order_not_checked",
         "exception_may_be_caught",
         "input_limits_not_accepted",
         "outside_answer_not_supported",
@@ -494,6 +496,7 @@
             "fact_proof",
             "caller_coverage",
             "uncaught_exceptions",
+            "other_builds",
             "shared_facts",
             "checker",
             "settings"
@@ -1418,6 +1421,13 @@
           },
           "uniqueItems": true,
           "description": "The programs listed in the contract that contain the claimed code."
+        },
+        "project": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "\\S",
+          "description": "The folder of the analysed project. A point stands for the top folder. Code that another project compiles from the same files is not what was looked at."
         }
       }
     },

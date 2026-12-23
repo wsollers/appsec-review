@@ -3490,6 +3490,38 @@ LEAN_SNAPSHOT_INVENTORY = Artifact(
     query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
     description='Every function compiled in this run and each unit that did not compile, one folder for each build profile.',
 )
+LEAN_OBJECT_ACCESS = Artifact(
+    job='job_lean_model_generation',
+    name='lean_object_access',
+    pattern='*/object-access.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/lean-object-access/1',
+    step='publish',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Which compiled functions can change what a fact of a contract says about an object, one folder for each build profile.',
+)
+LEAN_THREAD_ACCESS = Artifact(
+    job='job_lean_model_generation',
+    name='lean_thread_access',
+    pattern='*/thread-access.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/lean-thread-access/1',
+    step='publish',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='What other threads and signal handlers can write of the memory a modeled function uses, one folder for each build profile.',
+)
 LEAN_SOURCE_REGIONS = Artifact(
     job='job_lean_model_generation',
     name='lean_source_regions',
@@ -3603,6 +3635,22 @@ LEAN_FUNCTION_CORRESPONDENCE = Artifact(
     store='retrieval',
     query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
     description='How well each model matches its native code: one record for each modeled function, one folder for each component.',
+)
+LEAN_DESCRIPTION_TESTS = Artifact(
+    job='job_lean_correspondence',
+    name='lean_description_tests',
+    pattern='*/*.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/lean-description-tests/1',
+    step='publish',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='How recorded calls of functions outside the model fit what is assumed about them: one record for each description and calling function, one folder for each component.',
 )
 LEAN_CORRESPONDENCE_ROUND_ITEMS = Artifact(
     job='job_lean_correspondence',
@@ -4691,6 +4739,8 @@ ARTIFACTS_BY_JOB: Mapping[str, tuple[Artifact, ...]] = MappingProxyType({
         LEAN_COMPONENT_CONTRACT,
         LEAN_CONTRACT_CHOICE,
         LEAN_SNAPSHOT_INVENTORY,
+        LEAN_OBJECT_ACCESS,
+        LEAN_THREAD_ACCESS,
         LEAN_SOURCE_REGIONS,
         LEAN_MODEL_MANIFEST,
         LEAN_MODEL_PACKAGE,
@@ -4700,6 +4750,7 @@ ARTIFACTS_BY_JOB: Mapping[str, tuple[Artifact, ...]] = MappingProxyType({
     ),
     "job_lean_correspondence": (
         LEAN_FUNCTION_CORRESPONDENCE,
+        LEAN_DESCRIPTION_TESTS,
         LEAN_CORRESPONDENCE_ROUND_ITEMS,
         LEAN_CORRESPONDENCE_TOOL_IO,
     ),

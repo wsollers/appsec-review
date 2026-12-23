@@ -71,6 +71,23 @@ def Model.t.note.run (ext : Ext) (mode : BitVec 32) (text name : Ptr) : M Unit :
     "passes": ("""
 def Model.t.passes.run (ext : Ext) (p : Ptr) : M Unit := ext.unit "drop" [.ptr p] (site 0)
 """, "[]"),
+    # Rejects a number with a function that never returns. The compiler puts `unreachable` after that call.
+    "limit": ("""
+def Model.t.limit.run (ext : Ext) (n : BitVec 32) : M (BitVec 32) := do
+  if BitVec.ult n 4#32 then pure n else do
+    ext.unit "_ZSt20__throw_system_errori" [.int 32 22#32] (site 0)
+    M.ub .unreachable (site 1)
+""", "[]"),
+    # The same with a destructor in the way, which frees an object if a flag in it says that this is its task.
+    "undo": ("""
+def Model.t.undo.run (ext : Ext) (p : Ptr) : M Unit :=
+  M.invoke (ext.unit "_Z4failPh" [.ptr p] (site 0) : M Unit)
+    (fun _ => M.ub .unreachable (site 1))
+    (fun exn => do
+      let own ← loadInt 1 p 1 (site 2)
+      if own == 1#8 then Libc.free p (site 3)
+      M.throwPtr exn)
+""", "[]"),
 }
 BUFFER = (("out", "uint8_t *", "Ptr"), ("cap", "size_t", "BitVec 64"))
 CLOCK = "i64 ()"
@@ -95,6 +112,16 @@ def noting(*needs: str, **outside: tuple[str, str]) -> Scene:
     return Scene.of(*needs, parameters=(("mode", "int", "BitVec 32"), ("text", "char *", "Ptr"), ("name", "char *", "Ptr")),
                     result="Unit", model="Model.t.note",
                     outside=outside or {"_Z3logPKcz": ("void (ptr, i32, ptr)", "returns; format arg1")})
+
+
+def limiting(text: str) -> Scene:
+    return Scene.of(parameters=(("n", "int", "BitVec 32"),), result="BitVec 32", model="Model.t.limit",
+                    outside={"_ZSt20__throw_system_errori": ("void (i32)", text)})
+
+
+def undoing(text: str) -> Scene:
+    return Scene.of("from_malloc(p)", "initialized(p, 1)", parameters=(("p", "uint8_t *", "Ptr"),), result="Unit",
+                    model="Model.t.undo", outside={"_Z4failPh": ("void (ptr)", text)})
 
 
 LAUNCHING = Scene.of(parameters=(("p", "char *", "Ptr"),), result="BitVec 32", model="Model.t.launch", outside={
@@ -133,6 +160,11 @@ STATEMENTS = {
         "note": ("void (ptr, i1)", "returns or throws; requires arg2 → writable(arg1, 4)"),
         "ask": ("i1 ()", "returns"),
     }).statement(THROWS),
+    "LIMITED": limiting("throws").statement(replace(ensures("result.toNat < 4"), may_throw=True)),
+    "DOUBTED": limiting("returns or throws").statement(replace(ensures("result.toNat < 4"), may_throw=True)),
+    "UNDONE": undoing("throws").statement(THROWS),
+    "MARRED": undoing("throws; changes arg1, 1").statement(THROWS),
+    "DROPPED": undoing("throws; releases arg1").statement(THROWS),
 }
 # A format, the number and the bytes it is given, and whether it fits. The last four write into the object `P`.
 FORMATS = (
@@ -146,6 +178,29 @@ FORMATS = (
     *((text, "1#32 ABZ", True) for text in ("%d", "%u", "%hhx", "%#o", "%+i", "% d", "%c %s", "%i%%%p")),
     ("%c%s", "1#32 [] P 1#64", False), ("%c%s", "1#32 [] (.loc (.dyn 0) 1) 1#64", True),
     ("%c%s", "1#32 [] (.loc (.dyn 0) 1) 2#64", False), ("%c", "1#32 [] P 1#64", True))
+
+# A byte that holds plain data can be read.
+FIRST_BYTE = """
+theorem first_byte {m : Mem} {p : Ptr} {n : Int} (s : Site) (h : plain' m p n = true) (hn : 0 < n) :
+    ∃ v, loadInt 1 p 1 s m = .ok v m := by
+  cases p with
+  | null => simp [plain', readable', object'] at h
+  | loc b i =>
+    simp only [plain', readable', bytes', object', Bool.and_eq_true] at h
+    cases hb : m.block? b with
+    | none => simp [hb] at h
+    | some o =>
+      by_cases hl : o.live = true
+      · simp only [hb, hl, ite_true, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true, List.mem_map,
+          List.mem_range] at h
+        have first := h.2 _ ⟨0, by omega, rfl⟩
+        have fits : ¬ (i < 0 ∨ i + 1 > o.data.size) := by omega
+        revert first
+        cases hx : o.data.getD (i.toNat + 0) .undef <;> intro first <;> simp at first
+        simp only [Nat.add_zero, Array.getD_eq_getD_getElem?] at hx
+        simp [loadInt, readBytes, Mem.access, Mem.bytes, M.bind_apply, hb, hl, fits, hx, leNat, liftFault]
+      · simp [hb, hl] at h
+"""
 
 VERDICTS = """
 open CxxModel Determination
@@ -372,25 +427,7 @@ theorem answered (m : Mem) (a b : BitVec 32) (p : Ptr) (n : BitVec 64) (h : TAKE
   · rw [taken_filled _ h]
   · show (0 : Int) ≤ n.toNat; omega
 
-theorem first_byte {m : Mem} {p : Ptr} {n : Int} (s : Site) (h : plain' m p n = true) (hn : 0 < n) :
-    ∃ v, loadInt 1 p 1 s m = .ok v m := by
-  cases p with
-  | null => simp [plain', readable', object'] at h
-  | loc b i =>
-    simp only [plain', readable', bytes', object', Bool.and_eq_true] at h
-    cases hb : m.block? b with
-    | none => simp [hb] at h
-    | some o =>
-      by_cases hl : o.live = true
-      · simp only [hb, hl, ite_true, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true, List.mem_map,
-          List.mem_range] at h
-        have first := h.2 _ ⟨0, by omega, rfl⟩
-        have fits : ¬ (i < 0 ∨ i + 1 > o.data.size) := by omega
-        revert first
-        cases hx : o.data.getD (i.toNat + 0) .undef <;> intro first <;> simp at first
-        simp only [Nat.add_zero, Array.getD_eq_getD_getElem?] at hx
-        simp [loadInt, readBytes, Mem.access, Mem.bytes, M.bind_apply, hb, hl, fits, hx, leNat, liftFault]
-      · simp [hb, hl] at h
+FIRST_BYTE
 
 -- The statement about receiving is true for everything that `recv` may do.
 theorem taken : TAKEN.statement := by
@@ -619,7 +656,56 @@ example : ¬ CLOSED.Answer0 room P (ending "drop" (released' · P) "drop" [.ptr 
   absurd (congrArg (fun m => m.dyn[0]!.live) h.2) (by decide)
 example : ¬ CLOSED.Outside fun _ _ m => .ok .unit m := fun h =>
   absurd (congrArg (fun m => m.dyn[0]!.live) (h room P closing).1) (by decide)
-""".replace("FORMATS", "\n".join(
+
+-- What follows a call that always throws is never reached. If the call may also return, it is.
+def leaves (a : Mem → Ptr → Mem) : Ext := fun _ args m => match args with
+  | [.ptr p] => .threw .null (a m p)
+  | _ => .threw .null m
+def comes_back : Ext := fun _ _ m => .ok .unit m
+example : LIMITED.statement := by
+  intro e he m n _
+  refine ⟨0, ?_⟩
+  have h := he m 22#32 trivial
+  simp only [LIMITED.Holds, LIMITED.outcome, Model.t.limit.run]
+  split
+  · rename_i hn
+    show (n.toNat : Int) < 4
+    have : n.toNat < 4 := by simpa [BitVec.ult] using hn
+    omega
+  · simp only [Ext.unit, M.bind_apply, Ext.call]
+    revert h
+    cases e "_ZSt20__throw_system_errori" [.int 32 22#32] m <;> intro h <;> first | exact h.elim | trivial
+example : LIMITED.exercised := by
+  intro which hw
+  exact ⟨leaves fun m _ => m, 0, {}, 1#32, fun _ _ _ => rfl, by decide, Nat.lt_one_iff.mp hw, by decide⟩
+example : ¬ LIMITED.Outside comes_back := fun h => h {} 22#32 trivial
+example : ¬ LIMITED.Outside halt := fun h => h {} 22#32 trivial
+example : ¬ DOUBTED.statement := by
+  intro h
+  obtain ⟨f, h⟩ := h comes_back (fun _ _ _ => ⟨rfl, trivial⟩) {} 9#32 (by decide)
+  exact h
+
+-- The exception leaves the object as the assumption says, and the destructor on the way out can break on that.
+def owned : Mem := { dyn := #[block .malloc [.val 1#8]] }
+example : UNDONE.Outside (leaves fun m _ => m) := fun _ _ _ => rfl
+example : UNDONE.Holds (leaves fun m _ => m) 0 owned P := by decide
+example : ¬ MARRED.statement := by
+  intro h
+  obtain ⟨f, h⟩ := h (leaves fun m p => filled m p 1 .undef)
+    (fun m p hc => by
+      show filled m p 1 .undef = { taken' m (filled m p 1 .undef) p 1 with
+        calls := (filled m p 1 .undef).calls }
+      rw [taken_filled _ hc] <;> rfl) owned P (by decide)
+  revert h
+  simp only [MARRED.Holds, MARRED.outcome]
+  decide
+example : ¬ DROPPED.statement := by
+  intro h
+  obtain ⟨f, h⟩ := h (leaves released') (fun _ _ _ => rfl) owned P (by decide)
+  revert h
+  simp only [DROPPED.Holds, DROPPED.outcome]
+  decide
+""".replace("FIRST_BYTE", FIRST_BYTE.strip()).replace("FORMATS", "\n".join(
     f"example : printed {list(text.encode())} {given} = {str(fits).lower()} := by decide" for text, given, fits in FORMATS))
 
 
