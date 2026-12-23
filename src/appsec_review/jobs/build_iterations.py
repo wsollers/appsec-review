@@ -734,7 +734,10 @@ class BuildIterations:
                 receipts[uid] = self._gap(uid, node["disposition"])
         gaps = [gap if isinstance(gap, Mapping) else f"{uid}: {gap}"
                 for uid, receipt in receipts.items() for gap in receipt.get("gaps", ())]
-        gaps.extend(f"topology:{item['code']}: {item['reason']}" for item in self.graph["coverage_gaps"])
+        gaps.extend(
+            f"topology:{item['code']}: {item['reason']}"
+            + "".join(f" ({ref['path']}:{ref['line']})" for ref in item["evidence"] if ref.get("line"))
+            for item in self.graph["coverage_gaps"])
         return {"schema": SCHEMA, "graph": self.graph_ref, "states": states,
                 "receipts": [receipts[key] for key in sorted(receipts)], "gaps": gaps,
                 "terminal_status": "COMPLETED_WITH_GAPS" if gaps else "SUCCEEDED"}

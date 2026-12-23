@@ -315,6 +315,16 @@ macros or loops leave ownership unresolved. The reader accepts quoted and bracke
 nested condition parentheses; text that is not a complete CMake command ends the reading of that
 file and stays a blocking `unresolved_declaration` gap.
 
+A declaration the reader cannot resolve (`unresolved_declaration`, `unresolved_consumer`) blocks a
+CMake unit while the accepted inventory holds another CMake unit that it might depend on or supply.
+When every `CMakeLists.txt` in that inventory belongs to one build, through its own unit or literal
+`add_subdirectory` calls, these gaps stay recorded with `blocking: false` and the build proceeds.
+A `CMakeLists.txt` that nobody includes counts as another unit, also when it was removed before
+planning; discovery records the number of files as `descriptor_facts.repository_cmake_lists`, and a
+unit without that number keeps its gaps blocking. The build result lists each gap with file and line,
+because targets behind an unread condition may be missing from it. Text the reader could not parse,
+ambiguous targets and unresolved owners always block.
+
 Cross-owner edges are `requires_product` or `order_only`, not shortest-root component
 projection. CMake target interfaces use `cmake-target:<name>` and product IDs `cmake:<name>`.
 Built-in CMake `FindThreads` (`find_package(Threads ...)` supplying `Threads::Threads` in directory
