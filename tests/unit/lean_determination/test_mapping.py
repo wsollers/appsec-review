@@ -55,11 +55,22 @@ def test_an_alert_is_judged_by_its_own_rule() -> None:
 def test_claim_without_a_failure_needs_a_chosen_one() -> None:
     scene, kinds = Scene.of(*NEEDS), (K.OUT_OF_BOUNDS_READ,)
     refused(scene.freeze(lead(Target()), claimed_error_kinds=kinds), R.NO_CLAIMED_FAILURE)
-    refused(scene.freeze(lead(Target()), derived_failure="reads past p"), R.PROPERTY_NOT_EXPRESSIBLE,
-            "claimed_error_kinds")
+    refused(scene.freeze(lead(Target()), derived_failure="reads past p", failure_classes=(V.FailureClass.OUT_OF_BOUNDS,)),
+            R.PROPERTY_NOT_EXPRESSIBLE, "claimed_error_kinds")
     frozen = scene.frozen(lead(Target()), claimed_error_kinds=kinds, derived_failure="reads past p")
     assert frozen.mapping.derived_failure == "reads past p"
     refused(scene.freeze(about(), derived_failure="something else"), R.PROPERTY_NOT_EXPRESSIBLE, "derived_failure")
+
+
+@pytest.mark.parametrize(("row", "asked", "choice"), [
+    (about(None), NO_UB, {"claimed_error_kinds": (K.OUT_OF_BOUNDS_READ,)}),
+    (about("CWE-20"), ensures("result.toNat = 0"), {}),
+    (lead(Target()), NO_UB, {"claimed_error_kinds": (K.OUT_OF_BOUNDS_READ,), "derived_failure": "reads past p"}),
+], ids=["words", "rule-without-failure", "lead"])
+def test_without_a_rule_the_author_has_to_name_the_kind_of_failure(row: Claim, asked: Property, choice: dict) -> None:
+    scene = Scene.of(*NEEDS)
+    scene.frozen(row, asked, **choice)
+    refused(scene.freeze(row, asked, failure_classes=(), **choice), R.NO_CLAIMED_FAILURE, "the author finds no failure")
 
 
 def test_choice_cannot_change_which_fault_is_claimed() -> None:

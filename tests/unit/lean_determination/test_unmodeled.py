@@ -345,14 +345,24 @@ def test_an_endless_loop_can_be_dismissed_but_not_confirmed(row: Claim) -> None:
     assert frozen.claimed_error_kinds == () and "fuel'" in frozen.statement.source
     assert "- The finding is taken to report: a call that never ends." in frozen.reading
     assert any("dismiss the finding, but not confirm it" in line for line in frozen.reading)
-    refused(scene.freeze(about("parse has a problem."), NO_UB, claimed_error_kinds=()), R.PROPERTY_NOT_EXPRESSIBLE,
-            "claimed_error_kinds")
+    refused(scene.freeze(about("parse has a problem."), NO_UB, failure_classes=(V.FailureClass.NULL_POINTER,)),
+            R.PROPERTY_NOT_EXPRESSIBLE, "claimed_error_kinds")
 
     target, given, proposition, _ = case()
     example = confirmed(target, given, proposition).counterexample
     assert example is not None and example.model_error is K.OUT_OF_BOUNDS_READ
     assert counterexample_matches(row, proposition, example)
     assert not counterexample_matches(row, replace(proposition, claimed_error_kinds=()), example)
+
+
+def test_a_statement_without_a_fault_answers_only_a_claim_about_an_endless_loop() -> None:
+    _, _, proposition, state = case()
+    without = replace(proposition, claimed_error_kinds=())
+
+    def reasons(row: Claim) -> set[V.UndecidedReason | None]:
+        return {item.reason for item in refutation_obstacles(row, without, state) if item.subject is None}
+
+    assert (reasons(about(ENDLESS)), reasons(about("parse has a problem."))) == (set(), {R.PROPERTY_NOT_EXPRESSIBLE})
 
 
 def test_only_a_variant_that_was_still_running_shows_that_an_endless_loop_would_be_noticed() -> None:
