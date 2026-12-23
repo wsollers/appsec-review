@@ -206,9 +206,11 @@ def _misfit(claim: Claim, chosen: Property, faults: Collection[E], named: Collec
                 + ("an exception" if chosen.may_throw else "that the program stops"))
     if other := sorted({*faults} - faults_of(shared) - {*(() if hint is None else hint.error_kinds)}):
         return f"{', '.join(other)} is not what {_listed(shared)} means"
-    if not faults and faults_of(shared) and (
-            chosen.template is T.NO_UNDEFINED_BEHAVIOR or not confirmed_by_result(claim, shared)):
-        return f"claimed_error_kinds has to name the fault that {_listed(shared)} means here"
+    # Unset data can also show as a value that the call hands out. Every other kind with faults shows only as one.
+    by_result = chosen.template is not T.NO_UNDEFINED_BEHAVIOR and confirmed_by_result(claim, shared)
+    if not faults and (silent := [kind for kind in shared if faults_of((kind,)) and not (
+            by_result and kind is F.UNSET_DATA)]):
+        return f"claimed_error_kinds has to name the fault that {_listed(silent)} means here"
     return None
 
 

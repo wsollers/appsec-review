@@ -151,6 +151,8 @@ def test_a_finding_is_answered_only_if_all_it_reports_is_covered(
     ((F.WRONG_VALUE,), AT_MOST, (), "use postcondition"),
     ((F.OUT_OF_BOUNDS,), NO_UB, (K.NULL_DEREFERENCE, K.OUT_OF_BOUNDS_READ), "null_dereference is not"),
     ((F.OUT_OF_BOUNDS,), NO_UB, (), "claimed_error_kinds has to name the fault"),
+    ((F.OUT_OF_BOUNDS, F.CHECK_BYPASSED), GRANTS, (), "claimed_error_kinds has to name the fault that out_of_bounds means"),
+    ((F.UNSET_DATA, F.NULL_POINTER), RIGHT, (), "claimed_error_kinds has to name the fault that null_pointer means"),
     ((F.PROGRAM_STOPS,), replace(NO_UB, may_abort=True), (), "accepts that the program stops"),
     ((F.PROGRAM_STOPS,), replace(NO_UB, may_throw=True), (), "accepts an exception")])
 def test_a_statement_that_does_not_fit_can_be_chosen_again(
