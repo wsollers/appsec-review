@@ -7,7 +7,7 @@ time is used up, the functions not reached get a record that says so.
 
 A comparison also shows whether the descriptions of functions outside the model fit what those functions
 did. When that is not known for a kept record, its function is compared again. The record stays, unless
-the model and the code now disagree.
+the model and the code now disagree, or the function could not be compared before.
 """
 from __future__ import annotations
 
@@ -95,13 +95,14 @@ class ComponentRound:
     described: dict[str, DescriptionTests] = field(default_factory=dict)
     #: Functions with a kept record whose calls could not be checked against the descriptions.
     unchecked: tuple[str, ...] = ()
-    #: Functions whose kept record gave way to a new one, because comparing them again showed a disagreement.
+    #: Functions whose kept record gave way to a new one, because comparing them again showed a disagreement or was
+    #: possible for the first time.
     overturned: tuple[str, ...] = ()
 
 
 @dataclass
 class _Results:
-    """Where the outcome of a comparison goes. A kept record gives way only to a disagreement."""
+    """Where the outcome of a comparison goes. A kept record with a result gives way only to a disagreement."""
 
     state: DecisionState
     harness: Harness
@@ -111,9 +112,12 @@ class _Results:
     def done(self, name: str, result: Comparison, extra_ms: int = 0) -> None:
         """``extra_ms`` is the time of failed attempts, which the comparison library does not know about."""
         out = self.out
-        if name in out.kept and result.mismatch_count and self._agreed(name):
+        if name in out.kept and self._gives_way(name, result):
             out.kept = tuple(row for row in out.kept if row != name)
             out.overturned = (*out.overturned, name)
+            # The new record has the ID of the old one. What its calls showed takes the place of reasons for not knowing.
+            old = {tests_id(item, out.records[name]) for item in needed(self.state, name, self.rows)}
+            out.described = {k: row for k, row in out.described.items() if k not in old or row.not_run is None}
         if name in out.kept:
             record, spent = out.records[name], round(result.seconds * 1000) + extra_ms
         else:
@@ -125,9 +129,9 @@ class _Results:
         if result.transcript:
             out.transcripts[result.transcript_sha256] = result.transcript
 
-    def _agreed(self, name: str) -> bool:
+    def _gives_way(self, name: str, result: Comparison) -> bool:
         tested = self.out.records[name].tested
-        return tested is None or not tested.disagreed
+        return not result.reason if tested is None else bool(result.mismatch_count and not tested.disagreed)
 
     def open(self, name: str, why: str, spent_ms: int = 0) -> bool:
         """The comparison did not end. Returns whether the function has no usable record because of that."""
@@ -263,7 +267,8 @@ def _items(out: ComponentRound, planned: dict[str, UpkeepItem]) -> tuple[RoundIt
             how = Disposition.REGENERATED if item else Disposition.GENERATED
             reason = item.reason if item else "the function had no record"
             if name in out.overturned:
-                reason = "comparing it again showed a disagreement between the model and the code"
+                reason = ("comparing it again showed a disagreement between the model and the code"
+                          if record.tested and record.tested.disagreed else "the function could not be compared before")
             changes, previous, cost = (item.changes, item.previous, record.cost) if item else ((), None, record.cost)
         else:
             assert item is not None
