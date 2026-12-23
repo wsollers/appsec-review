@@ -1,9 +1,10 @@
 """The small typed language between LLVM IR and the printers.
 
 Expressions are pure. Everything that can be undefined, touch memory or leave the model is a
-statement with a source site. Types are strings: ``i8``..``i64``, ``b`` (Bool), ``p`` (pointer),
-``u`` (unit), ``Z`` (mathematical integer), ``h1``..``h8`` (a structure in a register of that many
-bytes, see ``held``), or a tuple of those for small returned aggregates.
+statement with a source site. Types are strings: ``i8``..``i64``, ``f32``, ``f64``, ``b`` (Bool),
+``p`` (pointer), ``u`` (unit), ``Z`` (mathematical integer), ``h1``..``h8`` (a structure in a register
+of that many bytes, see ``held``), or a tuple of those for small returned aggregates. A constant of
+type ``f32`` or ``f64`` holds its bit pattern.
 """
 
 from __future__ import annotations

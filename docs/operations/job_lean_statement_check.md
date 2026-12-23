@@ -18,7 +18,8 @@ looks for a proof or a counterexample:
   every input the finding covers?
 - **Each assumption the statements rely on:** Does the source support it? An assumption that several
   findings share is asked about once. This includes assumptions that only the proof of a fact about an
-  object relies on.
+  object relies on. If functions of several components keep such a fact, each of those components gets
+  its own questions, even when no statement is about it.
 - **The kind of each assumption:** Is this really something the caller or another named party sees to?
   If it is true only because of what the program stored earlier, it has to be proved as a fact about an
   object, and the answer is `no`. This is not asked about facts that are already filed that way, about
@@ -52,9 +53,11 @@ component contract.
   callers or input limits also shows every known caller and what those call. A question about other
   threads and signal handlers also shows every function that starts a thread or installs a handler, and
   what those threads and handlers run. Calls into libraries are recognized by name. A question about a
-  fact shows the functions that the contract lists for it, the other members of those classes, and
-  their callers;
-- a list of what was left out because it did not fit.
+  fact shows the functions that the contracts list for it, the other members of those classes, and
+  their callers with what those call. If the build has several compiled versions of the checked function, the request lists
+  each one with its callers and says whether the statement covers it;
+- a list of what was left out because it did not fit. Calls further down are shown a whole step at a
+  time, and the list says how many functions below the last shown step are missing.
 
 The request never contains the finding's ID or where it came from, an earlier decision, another tool's
 output, or the reasoning of the model that wrote the statement. The job does not read
@@ -91,7 +94,11 @@ setting, role, skill or answer format changes. If one checker answered twice, th
 
 The job finishes with gaps. Each gap names the statement, assumption or entry function, and only the
 findings that need that answer stay undecided. `assumption_kind:<name>` is the question about the kind
-of that assumption. Failed model calls and timeouts can be retried by running the job again.
+of that assumption.
+
+Resuming the run reuses the finished job and doesn't ask failed questions again. The exception is a job
+that got no answer at all because every call failed or timed out, for example without access to the
+model. Its gaps are retryable, so a resume runs it again once the model can be reached.
 
 ## Checking outside a run
 
@@ -115,7 +122,10 @@ appsec-review --profile copilot-prod-neon lean check-statement \
   --output new-directory
 ```
 
-- `--claims`, `--statement`, `--harness` and `--earlier` can be repeated.
+- `--claims`, `--statement`, `--harness`, `--also` and `--earlier` can be repeated.
+- `--also CONTRACT MANIFEST` adds another component of the same inventory. It is needed when functions of
+  that component keep a fact that a statement relies on. Without it the question about that fact cannot
+  be asked. Statements are checked against the component they name, harnesses against the first one.
 - `--earlier` takes the output of an earlier run and keeps the answers that still hold. An interrupted
   run can be continued this way.
 - `--requests-only` writes the requests without calling a model.
@@ -144,7 +154,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `check` | `check.statement_questions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_statement_check/job.py#L240) |
+| `check` | `check.statement_questions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_statement_check/job.py#L250) |
 
 ### Accepted input declarations
 
@@ -205,7 +215,7 @@ These are job-level declarations; exact per-task selection is not declared ([T-1
 | acceptance | None declared |
 | integration | None declared |
 | live | None declared |
-| unit | `tests/unit/job_lean_statement_check/test_answers.py`<br>`tests/unit/job_lean_statement_check/test_command.py`<br>`tests/unit/job_lean_statement_check/test_contract.py`<br>`tests/unit/job_lean_statement_check/test_job.py`<br>`tests/unit/job_lean_statement_check/test_job_gaps.py`<br>`tests/unit/job_lean_statement_check/test_questions.py`<br>`tests/unit/job_lean_statement_check/test_thread_sources.py` |
+| unit | `tests/unit/job_lean_statement_check/test_answers.py`<br>`tests/unit/job_lean_statement_check/test_command.py`<br>`tests/unit/job_lean_statement_check/test_compiled_versions.py`<br>`tests/unit/job_lean_statement_check/test_contract.py`<br>`tests/unit/job_lean_statement_check/test_job.py`<br>`tests/unit/job_lean_statement_check/test_job_gaps.py`<br>`tests/unit/job_lean_statement_check/test_questions.py`<br>`tests/unit/job_lean_statement_check/test_shared_facts.py`<br>`tests/unit/job_lean_statement_check/test_thread_sources.py` |
 
 ### Dagster placement
 

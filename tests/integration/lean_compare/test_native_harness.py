@@ -13,7 +13,7 @@ import pytest
 
 from appsec_review.container_runtime.catalog import load_catalog
 from appsec_review.container_runtime.executor import ContainerExecutor
-from appsec_review.lean.compare.judge import OTHER_PATH, Run, same_path
+from appsec_review.lean.compare.judge import OTHER_PATH, UNOBSERVED, Run, same_path
 from appsec_review.lean.compare.run import Comparer, Comparison
 from appsec_review.lean.contracts import LEAN_IMAGE_TAG_DEFAULT
 from appsec_review.lean.extract.capture import CompileUnit, capture
@@ -86,6 +86,14 @@ extern "C" bool two_tables(unsigned char n) {
 extern "C" int is_known(int x) { return __builtin_constant_p(x) ? 1 : 2; }
 extern "C" void refuse(const char *message) { std::__throw_length_error(message); }
 """
+#: Since C++20 the code of std::string is part of the unit, and a part of std::allocator is missing.
+NEWER = "b.cpp"
+NEWER_SOURCE = """#include <string>
+#include <utility>
+extern "C" void take_text(std::string &s, double d) { s = std::to_string(d); }
+extern "C" void take(std::string &s, std::string &t) { s = std::move(t); }
+extern "C" void take_itself(std::string &s) { std::string &t = s; s = std::move(t); }
+"""
 MIN = "_ZSt3minImERKT_S2_S2_"
 NEXT = "_ZN3Box4nextEm"
 SIGNS = ("order", "order_text", "digit", "order_string")
@@ -94,6 +102,10 @@ OPEN = ("freed_block", "block_end", "array_end", "two_texts", "two_tables", "is_
 #: Those that the memory build can answer with "yes", because it places blocks closer together and gives
 #: freed storage out again. It then ran other code than the rest, and the case proves nothing.
 PLACES = ("freed_block", "block_end", "array_end", "two_texts")
+#: C++ forbids a null text here. The library throws instead, so no build can confirm the error.
+NULL_TEXT = ("order_string", "refuse")
+#: The one reason for which a case of these functions may prove nothing.
+UNDECIDED = {**dict.fromkeys(PLACES, OTHER_PATH), **dict.fromkeys(NULL_TEXT, UNOBSERVED["libPrecondition"])}
 NAMES = ("by_malloc", "by_new", "too_much", "first_of_new", "far_read", "far_write", *SIGNS, *OPEN, "refuse", MIN,
          NEXT)
 IDS = ("malloc", "new", "refused", "access", "read", "write", *SIGNS, *OPEN, "refuse", "min", "inline")
@@ -113,11 +125,14 @@ def comparer(tmp_path_factory: pytest.TempPathFactory) -> Comparer:
     source = folder / "target"
     source.mkdir()
     (source / UNIT).write_text(SOURCE)
+    (source / NEWER).write_text(NEWER_SOURCE)
     executor = ContainerExecutor(load_catalog(ROOT), folder)
-    command = ("clang-18", "-c", str(source / UNIT))
-    captured = capture(executor, source, [CompileUnit(UNIT, str(source), command)], folder / "ir")
+    units = [CompileUnit(UNIT, str(source), ("clang-18", "-c", str(source / UNIT))),
+             CompileUnit(NEWER, str(source), ("clang-18", "-std=c++20", "-c", str(source / NEWER)))]
+    captured = capture(executor, source, units, folder / "ir")
     project = Project()
-    project.add_unit(UNIT, captured.units[UNIT].text())
+    for unit in (UNIT, NEWER):
+        project.add_unit(unit, captured.units[unit].text())
     build = LeanBuild(LeanContainerRunner(repository_root=ROOT, run_root=folder), folder / "lean")
     return Comparer(Library(project), captured, executor, build, folder / "work")
 
@@ -152,7 +167,8 @@ def test_both_native_builds_answer_alike(native: dict[str, list[Run]], name: str
 def test_both_sides_agree(results: dict[str, Comparison], name: str) -> None:
     r = results[name]
     assert (r.reason, r.mismatches, dict(r.failed)) == ("", [], {})
-    assert r.agreed + (r.inconclusive[OTHER_PATH] if name in PLACES else 0) == 60
+    assert set(r.inconclusive) <= {UNDECIDED.get(name)}
+    assert r.agreed + sum(r.inconclusive.values()) == 60
 
 
 def test_an_access_to_an_empty_block_is_caught(results: dict[str, Comparison]) -> None:
@@ -187,3 +203,9 @@ def test_an_undefined_length_of_a_string_is_seen(results: dict[str, Comparison])
     """The memory build cannot see it when std::string comes from the shared library."""
     r = results["length"]
     assert r.mismatches == [] and r.errors["uninitRead"] > 0
+
+
+def test_strings_get_storage_and_move_as_in_a_cpp20_unit(comparer: Comparer) -> None:
+    for r in comparer.compare(NEWER, ["take_text", "take", "take_itself"], count=60, seed=1, controls=0):
+        assert (r.key[1], r.reason, r.mismatches, dict(r.failed)) == (r.key[1], "", [], {})
+        assert r.agreed > sum(r.errors.values())

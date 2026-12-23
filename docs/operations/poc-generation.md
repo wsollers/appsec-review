@@ -253,12 +253,18 @@ In a hash-verified scratch copy of the accepted build workspace (`steps/compile/
 candidate), through the same `BuildContainerExecutor` the sanitizer job uses, with `--network none`:
 
 1. `-fsyntax-only` with the project's own flags (the exact captured compiler argv of the sink's translation unit from the
-   protected compile database, `-MD -MT -MF -o -c`, plugins and `-Werror` removed, the PoC file substituted);
+   protected compile database, `-MD -MT -MF -o -c` and `-Werror` removed, the PoC file substituted);
 2. `-c` with the project's flags plus `build.debug_flags` (`-g -O0`; the project's `-O` and `-g` are replaced);
 3. `-c` again with `build.sanitizer_flags` (`-fsanitize=address,undefined -fno-omit-frame-pointer`);
 4. `nm -P -u` of the plain object; `nm -P -g --defined-only` of the project's accepted objects and static libraries (and
    `-D` of its shared libraries); `nm -P -D --defined-only` of `build.runtime_libraries`. A required undefined symbol must be
    defined by the project, by a runtime library or begin with `build.runtime_symbol_prefixes` (`__asan_`, `__ubsan_`, ...).
+
+None of these commands, nor the parse before them or the sandbox compiles, repeats an option that makes the
+compiler load or run something the build supplied: plugins, configuration, specs and response files, `-mllvm`,
+`-B` and `-wrapper`. `jobs/compiler_options.py` holds the list, which `job_cpp_compiled_analysis` also uses. The
+compile record names each one under `dropped_compiler_options`, with macro values redacted. If a dropped option can
+carry macros or include paths, the candidate also gets a gap saying that its code was checked without them.
 
 The two objects are hashed and discarded. No derived command names a produced file, writes anything but an object file or
 links; the tests assert this on every recorded argv.

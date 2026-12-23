@@ -7,7 +7,9 @@ from typing import Any
 
 import pytest
 
+from appsec_review.config import load_config
 from appsec_review.jobs import artifacts as A
+from appsec_review.jobs.job_lean_round_record.job import build_job
 from appsec_review.jobs.job_lean_statement_check.records import QuestionResult, QuestionRow
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.acceptance import undecided
@@ -17,6 +19,7 @@ from appsec_review.lean.determination.identity import Cost, SourceLocation
 from appsec_review.lean.determination.result import DeterminationResult
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.tracing import follow_claim
+from appsec_review.runtime.resume import ResumePlanner
 from tests.unit.lean_determination.examples import (
     PATH,
     Target,
@@ -84,6 +87,13 @@ def refused(root: Path, up: Upstream, message: str, previous: Outcome | None = N
         record(root, up, previous, **settings)
 
 
+def resumed(root: Path) -> tuple[tuple[str, ...], str | None]:
+    """Why a resume of the only run repeats this job, and the finished attempt it found."""
+    config = load_config(root / "appsec-review.toml")
+    run_root, = (row for row in config.runtime.runs_dir.iterdir() if (row / "jobs").is_dir())
+    return ResumePlanner(config, run_root, (build_job(),), "").accepted(build_job())
+
+
 def test_every_claim_of_a_finished_run_is_in_one_part(tmp_path: Path) -> None:
     made = saved(tmp_path, first_run())
     assert made.where == {"V-1": "packet", "V-2": "serving", "V-3": None}
@@ -101,7 +111,7 @@ def test_each_cost_is_counted_once(tmp_path: Path) -> None:
         confirmed(ONE, FIRST, STATEMENT), still_open(ONE, SECOND, wall_ms=300), loose(SCRIPT))))
     # The model, the statement, the decision, the claim the freeze job settled, two preparations and the question.
     assert made.run.record.cost.wall_ms == 5 + 40 + 90 + 300 + 2 * 1000 + 7
-    assert made.run.record.cost.model_calls == 1
+    assert made.run.record.cost.model_calls == 1 + 1
 
 
 def test_the_written_settings_start_the_next_run(tmp_path: Path) -> None:
@@ -135,6 +145,26 @@ def test_a_moved_claim_keeps_its_history(tmp_path: Path, contracts: tuple[Target
     earlier = now.result("V-1").previous
     assert earlier is not None and earlier.outcome is V.Outcome.CONFIRMED
     assert now.result("V-1").outcome is V.Outcome.UNDECIDED
+
+
+def test_a_kept_statement_still_names_the_earlier_contract(tmp_path: Path) -> None:
+    before = saved(tmp_path, first_run())
+    first, second, script = later(*ALL)
+    settled = (before.after(still_open(serving(TWO), second)), before.after(loose(script)))
+    now = saved(tmp_path, Upstream(TWO, (first, second, script), (TWO, serving(TWO)), propositions=(STATEMENT,),
+                                   unfrozen=settled, results=(before.after(confirmed(TWO, first, STATEMENT)), *settled)), before)
+    packet, = (row for row in now.rounds if row.contract_id == "packet")
+    assert packet.propositions == (STATEMENT,) and STATEMENT.contract != packet.contract.ref
+    assert now.where == before.where and now.result("V-1").outcome is V.Outcome.CONFIRMED
+    assert [row.disposition for row in packet.record.items if row.kind is V.ItemKind.PROPOSITION] == [V.Disposition.REUSED]
+
+
+def test_an_undecided_result_need_not_name_its_contract(tmp_path: Path) -> None:
+    bare = undecided(FIRST, V.UndecidedReason.TOOL_FAILURE, "The evidence could not be recorded.", cost=FREE)
+    unfrozen = first_run().unfrozen
+    made = saved(tmp_path, first_run(results=(bare, *unfrozen), homes={"V-1": "packet"}))
+    assert made.where["V-1"] == "packet" and made.result("V-1") == bare
+    assert not made.run.record.complete and set(made.gaps) == {"claims"}
 
 
 def test_a_dropped_claim_is_refused(tmp_path: Path) -> None:
@@ -196,10 +226,22 @@ def test_a_contract_without_a_model_is_named_and_its_claims_are_kept(tmp_path: P
     assert "Clang ran out of memory" in now.gaps["packet"]
 
 
-def test_a_run_without_any_model_saves_all_claims(tmp_path: Path) -> None:
+def test_a_resume_does_not_repeat_a_saved_round(tmp_path: Path) -> None:
+    made = saved(tmp_path, Upstream(ONE, ALL, (serving(ONE),), failed=(ONE,), unfinished=frozenset({DECIDE})))
+    assert set(made.gaps) == {"packet", DECIDE, "claims"} and not made.run.record.complete
+    assert resumed(tmp_path) == ((), made.folder.parent.resolve().name)
+
+
+def test_a_run_without_any_model_fails_and_starts_again(tmp_path: Path) -> None:
+    refused(tmp_path, Upstream(ONE, ALL, failed=(ONE, serving(ONE))),
+            "no contract got a model, so there is no round to save: packet: Clang ran out of memory")
+    assert resumed(tmp_path) == (("no completed current attempt",), None)
+
+
+def test_an_unanswered_claim_names_its_contract_without_a_model(tmp_path: Path) -> None:
     before = saved(tmp_path, first_run())
-    now = saved(tmp_path, Upstream(TWO, later(*ALL), failed=(TWO, serving(TWO))), before)
-    assert now.rounds == () and set(now.where.values()) == {None}
+    now = saved(tmp_path, Upstream(TWO, later(*ALL), (serving(TWO),), failed=(TWO,)), before)
+    assert now.where["V-1"] is None
     first = now.result("V-1")
     assert first.contract == TWO.contract.ref and first.model is None
     assert first.previous is not None and first.previous.outcome is V.Outcome.CONFIRMED

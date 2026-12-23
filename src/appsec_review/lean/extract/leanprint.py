@@ -47,11 +47,30 @@ PURE: dict[str, str] = {
     "mulOver": "(BitVec.umulOverflow {0} {1})",
     "addOver": "(BitVec.uaddOverflow {0} {1})",
     "subOver": "(BitVec.usubOverflow {0} {1})",
+    "smulOver": "(BitVec.smulOverflow {0} {1})",
+    "saddOver": "(BitVec.saddOverflow {0} {1})",
+    "ssubOver": "(BitVec.ssubOverflow {0} {1})",
     "zext": "(BitVec.setWidth {w} {0})",
     "sext": "(BitVec.signExtend {w} {0})",
     "trunc": "(BitVec.setWidth {w} {0})",
     "truncb": "(BitVec.getLsbD {0} 0)",
     "b2i": "(b2i {w} {0})",
+    "fadd": "(Fp.add {0} {1})",
+    "fsub": "(Fp.sub {0} {1})",
+    "fmul": "(Fp.mul {0} {1})",
+    "fdiv": "(Fp.div {0} {1})",
+    "fma": "(Fp.fma {0} {1} {2})",
+    "fneg": "(Fp.neg {0})",
+    "fabs": "(Fp.abs {0})",
+    "feq": "(Fp.eq {0} {1})",
+    "flt": "(Fp.lt {0} {1})",
+    "fle": "(Fp.le {0} {1})",
+    "ford": "(Fp.ord {0} {1})",
+    "fclass": "(Fp.isClass {0} {1})",
+    "fcast": "(Fp.cast {w} {0})",
+    "fofS": "(Fp.ofSigned {w} {0})",
+    "fofU": "(Fp.ofUnsigned {w} {0})",
+    "fbits": "(Fp.bits {0})",
     "address": "(Ptr.loc (.glob {0}) {1})",
     "function": "(Ptr.loc (.code {0}) 0)",
 }
@@ -75,13 +94,15 @@ class Printer:
 
 @dataclass
 class LeanModule:
-    """``sites`` maps each site number to the debug location the statement came from."""
+    """``sites`` maps each site number to the debug location the statement came from, and ``prints``
+    holds the sites of calls of the ``printf`` family."""
 
     name: str
     text: str
     sites: list[int | None]
     needs_fuel: bool
     needs_ext: bool
+    prints: frozenset[int] = frozenset()
 
 
 #: Name and Lean type of a parameter.
@@ -102,14 +123,22 @@ class Definitions:
 def lean_type(ty: Ty) -> str:
     if isinstance(ty, tuple):
         return "(" + " × ".join(lean_type(t) for t in ty) + ")" if ty else "Unit"
-    if ty in ("b", "p", "u", "Z"):
-        return {"b": "Bool", "p": "Ptr", "u": "Unit", "Z": "Int"}[ty]
-    return f"{'Held' if ty[0] == 'h' else 'BitVec'} {ty[1:]}"
+    if ty in ("b", "p", "u", "Z", "F"):
+        return {"b": "Bool", "p": "Ptr", "u": "Unit", "Z": "Int", "F": "List Libc.Fmt"}[ty]
+    kind = {"f": "Fp", "h": "Held"}.get(ty[0], "BitVec")
+    return f"{kind} {ty[1:]}"
 
 
 def argument_type(ty: Ty) -> str:
     text = lean_type(ty)
     return f"({text})" if " " in text and not text.startswith("(") else text
+
+
+def part_of(ty: str) -> str:
+    """The reading of one part of a structure that a function outside the model returned."""
+    if ty in ("p", "b"):
+        return {"p": "Val.ptr?", "b": "Val.bool?"}[ty]
+    return f"({'Val.fp?' if ty[0] == 'f' else 'Val.int?'} {ty[1:]})"
 
 
 def lean_string(text: str) -> str:
@@ -171,6 +200,7 @@ class FunctionPrinter:
         self.peer = peer
         self.sites: list[int | None] = []
         self.site_of: dict[int, int] = {}
+        self.prints: set[int] = set()
         self.joints = f.program.joints
         self.names: dict[str, str] = {}
         self.live: dict[str, list[tuple[str, Ty]]] = {}
@@ -260,6 +290,8 @@ class FunctionPrinter:
                 return "true" if e.data else "false"
             if e.ty == "Z":
                 return lean_int(e.data)
+            if e.ty[0] == "f":
+                return f"(.bits {e.data:#0{int(e.ty[1:]) // 4 + 2}x}#{e.ty[1:]} : Fp {e.ty[1:]})"
             return f"{e.data if e.data < 65536 else hex(e.data)}#{e.ty[1:]}"
         if op == "null":
             return "Ptr.null"
@@ -282,12 +314,20 @@ class FunctionPrinter:
             return self.expr(e.args[0]) + ".2" * e.data + (".1" if e.data < n - 1 else "")
         if op == "fmts":
             return "[" + ", ".join(self.fmt(a) for a in e.args) + "]"
+        if op == "passed":
+            return "[" + ", ".join(self.format_argument(a) for a in e.args) + "]"
         if op in ("and", "or", "xor") and e.ty == "b":
             op = "b" + op
         if op == "trunc" and e.ty == "b":
             op = "truncb"
-        w = e.ty[1:] if isinstance(e.ty, str) and e.ty[:1] == "i" else ""
+        w = e.ty[1:] if isinstance(e.ty, str) and e.ty[:1] in ("i", "f") else ""
         return self.pr.pure[op].format(*(self.expr(a) for a in e.args), w=w)
+
+    def format_argument(self, a: E) -> str:
+        """An argument behind a format that is only known when the program runs."""
+        if a.op == "pass.ptr":
+            return ".ptr " + " ".join(self.expr(x) for x in a.args)
+        return f".num {self.expr(a)}" if a.ty[0] == "f" else f".int {a.ty[1:]} {self.expr(a)}"
 
     def fmt(self, e: E) -> str:
         k = e.op.removeprefix("fmt.")
@@ -296,6 +336,9 @@ class FunctionPrinter:
         args = " ".join(self.expr(a) for a in e.args)
         if k in ("str", "strPrec", "chr"):
             return f".{k} {args}"
+        if k == "num":
+            conv, prec, wide, zero = e.data
+            return f".num {args} .{conv} {prec} {wide} {'true' if zero else 'false'}"
         wide, zero = e.data
         z = "true" if zero else "false"
         if k in ("d", "u"):
@@ -308,6 +351,8 @@ class FunctionPrinter:
         if k is None:
             k = self.site_of[id(s)] = len(self.sites)
             self.sites.append(s.dbg)
+            if s.op in ("Libc.sprintf", "Libc.snprintf", "Libc.formatAt"):
+                self.prints.add(k)
         return f"(site {k})"
 
     def action(self, s: S) -> str:
@@ -322,16 +367,13 @@ class FunctionPrinter:
             extra = ["ext"] * m.needs_ext + ["fuel"] * m.needs_fuel
             return " ".join([f"{m.name}.run", *extra, *args])
         if s.op.startswith("ext."):
-            vals = ", ".join(
-                f".ptr {self.expr(a)}" if a.ty == "p" else f".int {1 if a.ty == 'b' else a.ty[1:]} {self.as_bits(a)}"
-                for a in s.args[1:]
-            )
+            vals = ", ".join(self.passed(a) for a in s.args[1:])
             if s.op == "ext.through":
                 call = f"{self.pr.ops[s.op]} ext {argument_type(s.ty)} {self.expr(s.args[0])}"
                 return f"{call} [{vals}] {self.site(s)}"
-            w = f" {s.ty[1:]}" if s.op == "ext.int" else ""
+            w = f" {s.ty[1:]}" if s.op in ("ext.int", "ext.fp") else ""
             if s.op == "ext.pair":
-                w = "".join(" " + {"p": "Val.ptr?", "b": "Val.bool?"}.get(t, f"(Val.int? {t[1:]})") for t in s.ty)
+                w = "".join(f" {part_of(t)}" for t in s.ty)
             return f"{s.op}{w} {lean_string(s.args[0].data)} [{vals}] {self.site(s)}"
         if s.op == "ptrRel":
             rel, x, y = s.args
@@ -339,6 +381,12 @@ class FunctionPrinter:
         op = self.pr.ops.get(s.op, s.op)
         tail = [] if s.op in NO_SITE else [self.site(s)]
         return " ".join([op, *(self.expr(a) for a in s.args), *tail])
+
+    def passed(self, e: E) -> str:
+        """An argument of a function outside the model."""
+        if e.ty == "p":
+            return f".ptr {self.expr(e)}"
+        return f".{'fp' if e.ty[0] == 'f' else 'int'} {1 if e.ty == 'b' else e.ty[1:]} {self.as_bits(e)}"
 
     def as_bits(self, e: E) -> str:
         return f"(b2i 1 {self.expr(e)})" if e.ty == "b" else self.expr(e)
@@ -460,7 +508,7 @@ class FunctionPrinter:
         return self.result("\n".join(lines), own.fuel, own.ext)
 
     def result(self, text: str, fuel: bool, ext: bool) -> LeanModule:
-        return LeanModule(self.module, text, self.sites, fuel, ext)
+        return LeanModule(self.module, text, self.sites, fuel, ext, frozenset(self.prints))
 
     def packed(self, j: Joint) -> str:
         tys = [lean_type(t) for _, t in j.params]

@@ -123,11 +123,13 @@ last reconciled: "5c9ed7fb2b00d37d161e309252a99b0868c28035"
 | [language_build](job_language_build.md) | target acquisition and build | current |
 | [Collecting findings for Lean to decide](job_lean_claim_intake.md) | scanners and evidence collection | current |
 | [Comparing Lean models with their native code](job_lean_correspondence.md) | scanners and evidence collection | current |
+| [Deciding findings with Lean](job_lean_determination.md) | review inference and guidance | current |
 | [Forked Lean finding verification](job_lean_finding_verification.md) | review inference and guidance | current |
 | [Lean formalization baseline verification](job_lean_formalization.md) | scanners and evidence collection | current |
 | [Tracking external assumptions and Lean declaration history](job_lean_history.md) | scanners and evidence collection | current |
 | [Generating Lean models from compiled C and C++](job_lean_model_generation.md) | scanners and evidence collection | current |
 | [Freezing a Lean statement for each finding](job_lean_proposition_freeze.md) | review inference and guidance | current |
+| [Saving a finished round of Lean decisions](job_lean_round_record.md) | scanners and evidence collection | current |
 | [Checking what each Lean statement says](job_lean_statement_check.md) | review inference and guidance | current |
 | [model_connectivity](job_model_connectivity.md) | review inference and guidance | current |
 | [openvex_export](job_openvex_export.md) | reporting and metrics | current |

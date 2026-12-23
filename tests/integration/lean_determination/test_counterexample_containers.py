@@ -2,7 +2,7 @@
 
 The unit tests replace the containers. This checks the parts they cannot: the generated driver compiles
 next to a rendered statement, and the native build reports what the search looks for. ``LeanBuild`` takes
-the lock that keeps the machine to one Lean container.
+the lock that limits the Lean containers of the machine.
 """
 from __future__ import annotations
 
@@ -28,7 +28,6 @@ from appsec_review.lean.determination.counterexample import (
     version_evidence,
 )
 from appsec_review.lean.determination.facts import FactStatement
-from appsec_review.lean.determination.proposition import LeanStatement
 from appsec_review.lean.determination.vocabulary import FactPart, ModelErrorKind, ReproductionLevel
 from appsec_review.lean.extract.capture import CompileUnit, capture
 from appsec_review.lean.extract.library import LeanBuild, Library
@@ -106,15 +105,11 @@ def about(asked: Question, need: str, limit: str = "") -> Question:
 
 def about_both(asked: Question, need: str) -> Question:
     """The same for a statement that covers every compiled version."""
-    parts = [about(replace(one, version=None), need).proposition.statement for one in asked.versions]
-    base = "Determination.both"
-    imports, bodies = list(dict.fromkeys(name for part in parts for name in part.imports)), []
-    for n, part in enumerate(parts):
-        text = part.source.replace(part.constant.rpartition(".")[0], f"{base}.Version{n}")
-        bodies += [line for line in text.splitlines() if not line.startswith("import ")]
-    joined = " \u2227 ".join(f"{base}.Version{n}.statement" for n in range(len(parts)))
-    source = "\n".join([*(f"import {name}" for name in imports), *bodies, f"def {base}.statement : Prop := {joined}", ""])
-    statement = LeanStatement(base, f"{base}.statement", tuple(imports), source)
+    first, second = (one.comparer.library.module(one.key).name for one in asked.versions)
+    scene = Scene.of(need, parameters=ROW, result="BitVec 8", model=first).compiled_twice(model_symbol=f"{second}.run")
+    modules = tuple(replace(row, module=second) if row.module == "Model.t.parse_b" else row for row in scene.manifest.modules)
+    statement = replace(scene, manifest=replace(scene.manifest, modules=modules)).statement(NO_UB)
+    assert {first, second} <= set(statement.imports)
     return replace(asked, proposition=replace(asked.proposition, statement=statement))
 
 
@@ -134,6 +129,17 @@ def test_a_missing_bound_is_confirmed(item: Question) -> None:
     given = allowed_input(asked.comparer, asked.key, fact, FEW)
     assert given.reason is None and given.satisfiability is not None and given.satisfiability.satisfiable
     assert given.failing is not None and "Read) at src/row.c:2 on an allowed input" in given.failing
+
+
+def test_a_failure_that_needs_another_open_result_is_confirmed(tmp_path: Path) -> None:
+    """The code takes ``memcmp`` to give -1, 0 or 1. The model gives that first, the C library does not."""
+    text = SOURCE.replace("row[n]", "row[__builtin_memcmp(row, row + n, 2) + 1]")
+    assert text != SOURCE
+    comparer = compile_and_model(tmp_path, {UNIT: text}, (UNIT, ()))
+    result = search(about(replace(question(tmp_path / "records"), comparer=comparer), "plain(row, n.toNat + 3)"), FEW)
+    example = result.counterexample
+    assert not result.reason and not result.disagreements and result.as_claimed and example is not None
+    assert any(value.name == "open results" for value in example.inputs)
 
 
 def test_a_sufficient_bound_holds_and_fails_on_a_variant(item: Question) -> None:

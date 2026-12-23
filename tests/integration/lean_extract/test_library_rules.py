@@ -143,6 +143,7 @@ def found (v : Val) : Option (Ptr × BitVec 8) :=
 #guard found (.pair (.ptr (P 0 3)) (.int 32 7)) == none
 #guard found (.pair (.int 8 7) (.ptr (P 0 3))) == none
 #guard found (.ptr (P 0 3)) == none
+#guard ((.fp 64 .nan : Val).fp? 64).isSome && ((.fp 64 .nan : Val).fp? 32).isNone && ((.int 64 0 : Val).fp? 64).isNone
 """
 
 

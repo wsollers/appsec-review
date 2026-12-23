@@ -35,6 +35,12 @@ runs every such command. If they all give the same code, the file counts once, a
 same whichever command is kept. Otherwise the file counts as not compiled, and the gap names the options
 that differ.
 
+A model has to describe the program that was built. A file therefore counts as not compiled if a command
+of the build has an option that loads code into the compiler or takes more options from a file, such as
+`-fplugin=`, `-mllvm`, `-specs=`, `--config` or `@file`. The gap shows the option. This includes options
+that `job_cpp_compiled_analysis` left out of the command. A response file (`@file`) is not expanded, even
+if the build capture saved its contents, so a build that uses response files gets no models for those files.
+
 A function that cannot be translated stays in the manifest with its reason and does not fail the job.
 A model of a function that calls code outside the model takes `ext : Ext` as its first argument, then
 `fuel`. The manifest lists the parameters of each model.
@@ -48,6 +54,23 @@ If one of them cannot be translated, none of them has a model.
 The model has no stack, so it never says that nested calls fit in the stack of the shipped program.
 Every model that can reach such a function rests on the assumption `model:nested-calls:<function>`,
 which says exactly that. A finding about running out of stack cannot be refuted with a model.
+
+### Numbers with a fraction, atomic accesses and printed text
+
+These follow the compiled code exactly. A case without an exact rule leaves the function listed with
+its reason.
+
+| Feature | In the model | Not covered |
+| --- | --- | --- |
+| `float`, `double` | A bit pattern of type `CxxModel.Fp`, with IEEE 754 results rounded to nearest, ties to even. The proof checker can compute them, unlike Lean's `Float`. | `long double`, vectors and code compiled with `-ffast-math`. A function such as `sin` is outside the model |
+| NaN | One value `nan` without bits, because LLVM leaves its sign and payload open. A model stops where these bits would matter, such as in `memcmp`. | |
+| Number to integer | Undefined behavior `floatCast` when the result does not fit. | |
+| `a * b + c` | The compiler may round once or twice. The model stops when the two results differ. | |
+| Atomic accesses, fences and `volatile` | Ordinary accesses. This rests on `model:one-thread:<function>`, which every model has. | `compare_exchange_weak`, because it may fail for no reason |
+| `printf` formats | `%s` with an optional precision, `%c`, `%d %i %u %x %X` with a width and zero padding, and `%e %f %g` with all three. `std::to_string` of such a number uses the same rule. A format that is not a constant is read from memory when the model runs. | Other flags and letters, and the text of a NaN |
+
+A model that rounds or prints such a number also rests on `model:float-environment`: nothing has
+changed the processor's rounding mode or made it drop very small numbers.
 
 ## Compiled functions without a model
 
@@ -76,6 +99,9 @@ Every decision that rests on such an assumption has to carry a label that says s
   which is part of the target and so belongs in this contract or in another one. `blocked_by` in
   `summary.json` lists the same functions with their `bodies`.
 - A function without a compiled body never stops a model. The job writes an assumption about it.
+- An outside function can also return a structure in two registers, such as the iterator and the `bool` of
+  `std::map::insert`. Its assumption then reads `compiled as {ptr, i8} (...)`, and a description gives both
+  parts with `Val.pair`. If a structure has more or fewer than two parts, the call is refused.
 - A name that the build does not define has no body to leave out. It stays an ordinary outside function.
 
 Several files can each have their own function of one name if it is not exported, such as a `static`
@@ -134,6 +160,37 @@ published in both cases, but no decision may rest on a contradicted assumption.
 Not covered: a loop that has a way out counts as ending, even if the program never takes that way. The
 check also leaves out the traps that the job itself adds to find undefined behavior.
 
+### Functions whose exceptions end the program
+
+If nothing catches an exception, C++ ends the program where the exception is thrown. No other code of the
+program runs, not even destructors. The description of such a function can leave out the calls that throw:
+it says `returns or ends` and has `ends_by_exception`. Proofs about its callers are then much shorter.
+
+Whether this is true depends on the program and not only on the function. For each program that the
+contract lists, `uncaught_exceptions` in the manifest answers it for every function of the contract and for
+every function that an assumption describes. The job reads the compiled code of everything that can be on
+the call stack above the function, up to `main` or the start of the thread. `ends_at_once` is true if
+nothing there holds up an exception. Otherwise `reasons` has the closest reasons, at most five, with file
+and line:
+
+| `kind` | Meaning |
+| --- | --- |
+| `handler` | A function further up handles exceptions from this call. Library code in the build counts too: `std::map` catches an exception of a constructor, frees the node and throws it again. |
+| `ends_late` | The program ends, but destructors run first. This happens below a `noexcept` function, and most destructors are `noexcept`. |
+| `unknown_caller` | Its address is used, so something that the job cannot name may call it. Virtual functions and callbacks are examples. |
+| `not_called` | Nothing in this program calls it. |
+| `terminate_handler` | The program sets its own function with `std::set_terminate`. |
+| `unread` | A file, a function or assembly on the way cannot be read. |
+| `callers_not_checked` | The contract does not say that the callers of this program were checked, or the build has no such `main`. |
+
+Every reason counts as a no, including those that only say that something is unknown. A handler counts even
+if it handles only some types. If a contract uses `ends_by_exception` for a function that has another
+reason than `not_called`, the job reports a gap for it. The models are still published. A contract
+without programs gets no answers.
+
+Not covered: a library that is not part of the build and calls a function of the target by its name. The
+job knows this only for `malloc`, `operator new` and their relatives.
+
 ## Calls through pointers
 
 A function pointer, a virtual function and a `std::function` lead to a function that the calling code does
@@ -167,6 +224,7 @@ are the entries of the vtables that this code uses.
 - **Handlers from outside the function:** If a caller hands over a callback or an object, nothing in the
   function says what it can be. The table is then often empty, and every such call goes to `ext`. The library
   accepts names of possible functions (`Library.given`), but no contract field or setting supplies them yet.
+
 ## What is kept from an earlier round
 
 `previous_rounds` names the saved round of each contract. `model-round-items.json` then has one row
@@ -227,6 +285,12 @@ boundary_functions = [
 When a contract file changes, a resumed run makes the models again. Only models that the change affects are
 then `regenerated`.
 
+The environment variable `APPSEC_REVIEW_LEAN_CONTAINERS` limits how many Lean containers of these jobs
+and of the development sessions run at once on a host. The default is 2, and 1 allows one at a time. A
+second one starts only while at least 6 GB of memory is available. Each running container holds a lock on
+`/tmp/appsec-lean-container.lock` or `/tmp/appsec-lean-container-2.lock`, so a script can take part
+with `flock`. The Dagster containers have their own `/tmp`, so the stack counts separately from the host.
+
 ## Published files
 
 A build profile or component gets its own folder. Read the `id` inside a document, not the
@@ -255,12 +319,19 @@ lists the contract functions without a model, with the reason and `blocked_by`.
 Each failure loses only its component or build profile. The gap names it, and `failures/` keeps the
 full error.
 
+A resumed run repeats this job only if no component has a model and a tool or the host is the cause, for
+example a missing image. One extra gap with `retryable: true` says so. All other gaps are final for the run,
+because a repeat would make all models again and every later Lean job would run again too. To try again
+after a fix, start a new run or use a [targeted restart](recovery-repair.md#targeted-parent-re-execution)
+from this job.
+
 | Gap code | Cause | What to do |
 | --- | --- | --- |
 | `producer_reported_gap` | Functions have no model. | Read the reasons in the manifest. If a second gap names functions outside the contract, add those of the target to this contract or to another one. Describe only library code with an assumption. |
 | `producer_reported_gap` with `Contradiction:` | The contract relies on a function that never returns, but its compiled code can return. | Read `reasons` in the row of `boundary_functions`. Correct the declaration in the target, or take the assumption out so that the function is modeled. |
 | `producer_reported_gap` with `Nothing confirms` | The code of such a function has a loop, an exception, a jump or a call that nothing is known about. | Read `reasons`. Results about its callers rest on the assumption alone. |
-| `producer_failed` | A file did not compile, or the build compiles it several times with different results. | Fix the build. Until then nothing that rests on code can be kept. |
+| `producer_reported_gap` with `leaves out exceptions` | The contract says that exceptions of a function end the program, but in one program something may handle them first. | Read the reason. Describe the function with `returns or throws` instead, or list only programs where it is true. |
+| `producer_failed` | A file did not compile, the build compiles it several times with different results, or its command has an option that can change the program. | Fix the build, or build that file without the option. Until then nothing that rests on code can be kept. |
 | `input_unavailable` | A contract file, the C++ build output or the previous round cannot be used. Without the previous round the models are still published, but no round items. | Fix the named file or setting. |
 | `output_missing` | A component has no model, for example because Lean rejected the support library or two components of one build profile are in different C++ projects. | Read `failures/`. |
 
@@ -277,7 +348,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L415) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L438) |
 
 ### Accepted input declarations
 

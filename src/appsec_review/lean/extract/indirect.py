@@ -218,7 +218,7 @@ def contract_text(symbol: str, f: Function) -> str:
     """A library rule as a function of the arguments that a call through a pointer passes, or nothing."""
     c = contracts.lookup(symbol)
     assert c is not None
-    if "f" in c.args or len(c.args) > len(f.params) or not c.op.startswith(("Libc.", "Zlib.")):
+    if "f" in c.args or "v" in c.args or len(c.args) > len(f.params) or not c.op.startswith(("Libc.", "Zlib.")):
         return ""
     try:
         types = [scalar(p.ty) for p in f.params]

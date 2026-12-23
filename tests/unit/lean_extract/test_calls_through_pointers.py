@@ -69,6 +69,19 @@ attributes #0 = { noreturn }
 """
 
 
+REAL = """
+define dso_local double @half(double noundef %x) {
+  %r = fmul double %x, 5.0e-1
+  ret double %r
+}
+define dso_local double @scale(double noundef %x, i1 zeroext %b) {
+  %f = select i1 %b, ptr @half, ptr null
+  %r = call double %f(double noundef %x)
+  ret double %r
+}
+"""
+
+
 def library(*units: str, given: Iterable[str] = (), boundary: tuple[str, ...] = ()) -> Library:
     names = sorted(given)
     return Library(project(*(units or (PROGRAM,)), boundary=boundary), given=lambda _: names)
@@ -138,6 +151,14 @@ def test_a_function_that_never_returns_is_not_an_assumption() -> None:
     lib = library()
     assert listed(lib, "ends") == {"halt": "which does not return and is not modeled"}
     assert lib.externals(("0.cpp", "ends")) == {}
+
+
+def test_numbers_with_a_fraction_pass_through_a_pointer() -> None:
+    lib = library(REAL)
+    text = "\n".join(lib.texts(("0.cpp", "scale")).values())
+    assert "Ext.through ext (Fp 64)" in text
+    assert ".fp 64 x" in text
+    assert listed(lib, "scale") == {"half": "model"}
 
 
 def test_calling_an_empty_std_function_throws() -> None:
