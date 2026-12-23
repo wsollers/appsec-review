@@ -158,6 +158,7 @@ def test_continue_on_error_still_returns_failure(monkeypatch, tmp_path: Path) ->
                 "build_log": None, **({"error": "fixture"} if status == "failed" else {})}
 
     monkeypatch.setattr(container_build, "build_one", fake_build)
+    monkeypatch.setattr(container_build, "local_image_id", lambda tag: None)
     args = argparse.Namespace(ids=["tool-gitleaks", "base-python"], all=False,
                               jobs=2, continue_on_error=True)
     assert container_build.execute_build(args, catalog) == 1
@@ -264,6 +265,7 @@ def test_named_build_contexts_are_validated_and_passed_to_docker(monkeypatch, tm
 
     calls = []
     monkeypatch.setattr(container_build, "fetch_one", lambda item, log: None)
+    monkeypatch.setattr(container_build, "local_image_id", lambda tag: None)
     monkeypatch.setattr(container_build, "run_logged", lambda argv, log, timeout: calls.append(argv) or
                         subprocess.CompletedProcess(argv, 1))
     container_build.build_one(item, tmp_path)
@@ -278,7 +280,7 @@ def test_build_timeout_is_passed_to_each_image_and_bounded(monkeypatch, tmp_path
     monkeypatch.setattr(container_build, "RUN_ROOT", tmp_path)
     seen = []
 
-    def fake_build(item, run_dir, *, timeout_seconds):
+    def fake_build(item, run_dir, *, timeout_seconds, **_options):
         seen.append(timeout_seconds)
         return {"id": item["id"], "tag": item["tag"], "status": "passed", "duration_seconds": 0.01,
                 "digest": "sha256:fixture", "fetch_log": None, "build_log": None}
@@ -296,6 +298,7 @@ def test_build_timeout_is_passed_to_each_image_and_bounded(monkeypatch, tmp_path
 def test_a_docker_build_timeout_is_a_failed_image(monkeypatch, tmp_path: Path) -> None:
     item = container_build.load_catalog()["by_id"]["base-ubuntu"]
     monkeypatch.setattr(container_build, "fetch_one", lambda item, log: None)
+    monkeypatch.setattr(container_build, "local_image_id", lambda tag: None)
 
     def expire(argv, log, timeout):
         raise subprocess.TimeoutExpired(argv, timeout)
@@ -393,6 +396,7 @@ def test_build_one_records_fetch_and_build_timings_steps_and_image_size(monkeypa
         return subprocess.CompletedProcess(argv, 0, stdout="sha256:" + "ab" * 32 + " 123456789\n", stderr="")
 
     monkeypatch.setattr(container_build, "run_logged", build)
+    monkeypatch.setattr(container_build, "local_image_id", lambda tag: None)
     monkeypatch.setattr(container_build.subprocess, "run", inspect)
     result = container_build.build_one(item, tmp_path, timeout_seconds=60)
     assert result["status"] == "passed" and result["digest"] == "sha256:" + "ab" * 32
@@ -437,6 +441,7 @@ def test_execute_build_writes_schema_2_summary_with_metrics_and_prints_the_repor
         return _fake_results({item["id"]: 1.5})[0]
 
     monkeypatch.setattr(container_build, "build_one", fake_build)
+    monkeypatch.setattr(container_build, "local_image_id", lambda tag: None)
     args = argparse.Namespace(ids=["tool-gitleaks"], all=False, jobs=2, continue_on_error=False)
     assert container_build.execute_build(args, catalog) == 0
     summary = json.loads(next(tmp_path.glob("*/summary.json")).read_text())
@@ -612,3 +617,107 @@ def test_selected_ids_skips_manual_images_on_all_unless_include_manual() -> None
         container_build.parser().parse_args(["build", "tool-svf"]), catalog
     )
     assert explicit == ["tool-svf"]
+
+
+class FakeDocker:
+    """Tags and images as the containerd image store keeps them: an image that loses its last tag is gone."""
+
+    def __init__(self, monkeypatch, tmp_path: Path) -> None:
+        self.catalog = container_build.load_catalog()
+        self.tags: dict[str, str] = {}
+        self.built: list[str] = []
+        self.pins = tmp_path / "host-pins.toml"
+        self.monkeypatch, self.runs = monkeypatch, tmp_path / "runs"
+        monkeypatch.setenv("APPSEC_REVIEW_HOST_PINS", str(self.pins))
+        monkeypatch.setattr(container_build, "fetch_one", lambda item, log: {})
+        monkeypatch.setattr(container_build, "run_logged", self.build)
+        monkeypatch.setattr(container_build.subprocess, "run", self.run)
+
+    def tag(self, image_id: str) -> str:
+        return self.catalog["by_id"][image_id]["tag"]
+
+    def pin(self, *image_ids: str) -> None:
+        rows = [f"{json.dumps(self.tag(image_id))} = {json.dumps(self.tags[self.tag(image_id)])}" for image_id in image_ids]
+        self.pins.write_text("\n".join(['schema = "appsec-review/host-pins/1"', "[images]", *rows]), encoding="utf-8")
+
+    def build(self, argv, log, timeout):
+        tag = argv[argv.index("--tag") + 1]
+        image_id = next(item["id"] for item in self.catalog["images"]
+                        if item.get("tag") == tag.removesuffix("-candidate"))
+        self.built.append(image_id)
+        self.tags[tag] = self.recipe(image_id)
+        return subprocess.CompletedProcess(argv, 0)
+
+    @staticmethod
+    def recipe(image_id: str) -> str:
+        return "sha256:" + hashlib.sha256(image_id.encode()).hexdigest()
+
+    def run(self, argv, **_options):
+        match argv[1:]:
+            case ["image", "ls", *_, reference]:
+                out = self.tags.get(reference.removeprefix("reference="), "")
+            case ["image", "inspect", tag, *_]:
+                out = f"{self.tags[tag]} 1000"
+            case ["tag", image, tag]:
+                assert image in self.tags.values(), f"{image} is gone"
+                self.tags[tag], out = image, ""
+            case ["image", "rm", tag]:
+                out = self.tags.pop(tag)
+        return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="")
+
+    def execute(self, *argv: str) -> int:
+        self.monkeypatch.setattr(container_build, "RUN_ROOT", self.runs / str(len(list(self.runs.glob("*")))))
+        return container_build.execute_build(container_build.parser().parse_args(["build", *argv]), self.catalog)
+
+
+def test_a_build_uses_existing_dependencies_and_builds_missing_ones(monkeypatch, tmp_path: Path) -> None:
+    docker = FakeDocker(monkeypatch, tmp_path)
+    assert docker.execute("audit-buildenv-cpp") == 0
+    assert docker.built == ["base-ubuntu", "buildenv-native-toolchain", "audit-buildenv-cpp"]
+    docker.built.clear()
+    del docker.tags[docker.tag("base-ubuntu")]
+    assert docker.execute("audit-buildenv-cpp") == 0
+    assert docker.built == ["audit-buildenv-cpp"]
+    docker.built.clear()
+    assert docker.execute("audit-buildenv-cpp", "--rebuild-dependencies") == 0
+    assert docker.built == ["base-ubuntu", "buildenv-native-toolchain", "audit-buildenv-cpp"]
+
+
+@pytest.mark.parametrize(("pins", "options", "moves"), [
+    (["base-ubuntu"], [], False),
+    (["base-ubuntu"], ["--replace-pinned", "base-ubuntu"], True),
+    (["base-python"], [], True),
+    (None, [], False),
+    (None, ["--replace-pinned", "base-python,base-ubuntu"], True),
+], ids=["pinned", "pinned-allowed", "not-pinned", "no-pins", "no-pins-allowed"])
+def test_a_shared_tag_moves_only_when_it_may_and_the_old_image_stays(
+        monkeypatch, tmp_path: Path, capsys, pins, options, moves) -> None:
+    docker = FakeDocker(monkeypatch, tmp_path)
+    tag, old, new = docker.tag("base-ubuntu"), "sha256:" + "ab" * 32, docker.recipe("base-ubuntu")
+    docker.tags = {tag: old, docker.tag("base-python"): docker.recipe("base-python")}
+    if pins is not None:
+        docker.pin(*pins)
+    assert docker.execute("base-ubuntu", "base-python", *options) == (0 if moves else 1)
+    expected = {tag: new, f"{tag}-replaced-{'ab' * 6}": old} if moves else {tag: old, f"{tag}-candidate": new}
+    assert docker.tags == {**expected, docker.tag("base-python"): docker.recipe("base-python")}
+    report = capsys.readouterr().out
+    assert ("--replace-pinned base-ubuntu" in report) is not moves
+    assert (f"{tag}-replaced-" in report) is moves
+
+
+def test_an_image_that_only_the_failing_docker_hides_is_not_rebuilt(monkeypatch, tmp_path: Path) -> None:
+    docker = FakeDocker(monkeypatch, tmp_path)
+    monkeypatch.setattr(container_build.subprocess, "run", lambda argv, **_options: subprocess.CompletedProcess(
+        argv, 1, stdout="", stderr="Cannot connect to the Docker daemon"))
+    with pytest.raises(RuntimeError, match="Cannot connect"):
+        docker.execute("tool-gitleaks")
+    assert docker.execute("base-ubuntu") == 1
+    assert not docker.built
+
+
+def test_a_replacement_that_the_command_does_not_build_is_refused(monkeypatch, tmp_path: Path) -> None:
+    docker = FakeDocker(monkeypatch, tmp_path)
+    docker.tags[docker.tag("base-ubuntu")] = "sha256:" + "ab" * 32
+    with pytest.raises(ValueError, match="does not build: base-ubuntu"):
+        docker.execute("tool-gitleaks", "--replace-pinned", "base-ubuntu")
+    assert not docker.built

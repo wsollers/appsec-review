@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CONTAINERS = ROOT / "containers"
 CATALOG = CONTAINERS / "catalog.toml"
 RUN_ROOT = ROOT / "runs" / "container-builds"
+HOST_PINS = "deploy/dagster/host-pins.toml"
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 SAFE_ID = re.compile(r"^[a-z0-9][a-z0-9.-]*$")
 # Per-image ``docker build`` bound; ``build --timeout-seconds`` overrides it within the limits below.
@@ -413,6 +414,28 @@ def docker_binary() -> str:
     return os.environ.get("APPSEC_DOCKER_BIN", "docker")
 
 
+def docker_output(*args: str) -> str:
+    done = subprocess.run([docker_binary(), *args], cwd=ROOT, capture_output=True, text=True, timeout=30, check=False)
+    if done.returncode != 0:
+        raise RuntimeError(f"docker {' '.join(args[:2])} failed: {(done.stderr or done.stdout).strip()}")
+    return done.stdout
+
+
+def local_image_id(tag: str) -> str | None:
+    """The image that ``tag`` names here. Raises when Docker does not answer, which must not look like a free tag."""
+    found = docker_output("image", "ls", "--no-trunc", "--format", "{{.ID}}", "--filter", f"reference={tag}")
+    return next(iter(found.split()), None)
+
+
+def pinned_tags() -> set[str] | None:
+    """The image tags that this host pins, or ``None`` if it has no pins file, as in a second worktree."""
+    try:
+        with (ROOT / (os.environ.get("APPSEC_REVIEW_HOST_PINS") or HOST_PINS)).open("rb") as stream:
+            return set(tomllib.load(stream)["images"])
+    except FileNotFoundError:
+        return None
+
+
 def run_logged(argv: list[str], log_path: Path, timeout: int) -> subprocess.CompletedProcess[str]:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("w", encoding="utf-8", newline="\n") as stream:
@@ -422,8 +445,25 @@ def run_logged(argv: list[str], log_path: Path, timeout: int) -> subprocess.Comp
                               text=True, timeout=timeout, check=False)
 
 
+def move_tag(tag: str, candidate: str, old: str, new: str, protected: str | None) -> dict[str, Any]:
+    """Let ``tag`` name the image that was built as ``candidate``, or say why it may not.
+
+    The old image gets a second tag first, because Docker drops an image that loses its only tag.
+    """
+    moved = {}
+    if new != old:
+        if protected:
+            return {"error": f"{tag} still names {old}: {protected}. The new image is {candidate}"}
+        moved["replaced_tag"] = f"{tag}-replaced-{old.removeprefix('sha256:')[:12]}"
+        docker_output("tag", old, moved["replaced_tag"])
+        docker_output("tag", new, tag)
+    docker_output("image", "rm", candidate)
+    return {"status": "passed", **moved}
+
+
 def build_one(item: dict[str, Any], run_dir: Path, *,
-              timeout_seconds: int = BUILD_TIMEOUT_SECONDS) -> dict[str, Any]:
+              timeout_seconds: int = BUILD_TIMEOUT_SECONDS, protected: str | None = None) -> dict[str, Any]:
+    """Build one image. ``protected`` says why an existing tag must not move to another image."""
     started = time.monotonic()
     image_id = item["id"]
     fetch_log = run_dir / "logs" / f"{image_id}.fetch.log"
@@ -443,13 +483,15 @@ def build_one(item: dict[str, Any], run_dir: Path, *,
         with fetch_log.open("w", encoding="utf-8", newline="\n") as log:
             result["assets"] = fetch_one(item, log)
         result["fetch_seconds"] = round(time.monotonic() - started, 3)
+        old = local_image_id(item["tag"])
+        built_as = f"{item['tag']}-candidate" if old else item["tag"]
         build_started = time.monotonic()
         # --provenance=false / --sbom=false: BuildKit under the containerd image store (Docker 29) otherwise
         # wraps every export in an attestation carrying a timestamp, so an image whose layers were all cache
         # hits still gets a new ID — and everything FROM it rebuilds, and its pin moves, on every run.
         argv = [docker_binary(), "build", f"--network={item.get('build_network', 'none')}",
                 "--pull=false", "--progress=plain", "--provenance=false", "--sbom=false", "--file",
-                str(context / item["dockerfile"]), "--tag", item["tag"]]
+                str(context / item["dockerfile"]), "--tag", built_as]
         for key, value in sorted(item.get("build_args", {}).items()):
             argv += ["--build-arg", f"{key}={value}"]
         for name, extra in sorted(item.get("build_contexts", {}).items()):
@@ -467,15 +509,15 @@ def build_one(item: dict[str, Any], run_dir: Path, *,
         if completed.returncode != 0:
             result["error"] = f"docker build exited {completed.returncode}"
             return result
-        inspect = subprocess.run([docker_binary(), "image", "inspect", item["tag"],
+        inspect = subprocess.run([docker_binary(), "image", "inspect", built_as,
                                   "--format", "{{.Id}} {{.Size}}"], cwd=ROOT, capture_output=True,
                                  text=True, timeout=30, check=False)
         fields = inspect.stdout.split()
         if inspect.returncode != 0 or not fields or not fields[0].startswith("sha256:"):
             result["error"] = "built image digest could not be resolved"
             return result
-        result.update(status="passed", digest=fields[0],
-                      size_bytes=int(fields[1]) if len(fields) > 1 and fields[1].isdigit() else None)
+        result.update(digest=fields[0], size_bytes=int(fields[1]) if len(fields) > 1 and fields[1].isdigit() else None)
+        result.update(move_tag(item["tag"], built_as, old, fields[0], protected) if old else {"status": "passed"})
         return result
     except Exception as exc:  # explicit per-image failure in machine summary
         result["error"] = f"{type(exc).__name__}: {exc}"
@@ -484,9 +526,42 @@ def build_one(item: dict[str, Any], run_dir: Path, *,
         result["duration_seconds"] = round(time.monotonic() - started, 3)
 
 
+def existing_dependencies(requested: Sequence[str], catalog: dict[str, Any]) -> tuple[set[str], dict[str, str]]:
+    """What to build for ``requested``, and the dependencies that exist here and are used as they are."""
+    build, existing, pending = set(requested), {}, list(requested)
+    while pending:
+        for dependency in catalog["by_id"][pending.pop()].get("dependencies", []):
+            if dependency in build or dependency in existing:
+                continue
+            if image := local_image_id(catalog["by_id"][dependency]["tag"]):
+                existing[dependency] = image
+            else:
+                build.add(dependency)
+                pending.append(dependency)
+    return build, existing
+
+
 def execute_build(args: argparse.Namespace, catalog: dict[str, Any]) -> int:
     requested = selected_ids(args, catalog)
     ordered = dependency_order(requested, catalog)
+    if not getattr(args, "rebuild_dependencies", False):
+        build, existing = existing_dependencies(requested, catalog)
+        ordered = [image_id for image_id in ordered if image_id in build]
+        for dependency, image in sorted(existing.items()):
+            print(f"USING   {dependency} as it is ({image}); --rebuild-dependencies builds it too")
+    dependencies_of = {image_id: [dependency for dependency in catalog["by_id"][image_id].get("dependencies", [])
+                                  if dependency in ordered] for image_id in ordered}
+    replace = {name for value in getattr(args, "replace_pinned", []) for name in value.split(",") if name}
+    if unknown := sorted(replace - set(ordered)):
+        raise ValueError(f"--replace-pinned names images that this command does not build: {', '.join(unknown)}")
+    pinned = pinned_tags()
+
+    def protection(image_id: str) -> str | None:
+        if image_id in replace or (pinned is not None and catalog["by_id"][image_id]["tag"] not in pinned):
+            return None
+        reason = "this checkout has no host pins, so others may use the tag" if pinned is None else "this host pins the tag"
+        return f"{reason}, and --replace-pinned {image_id} was not given"
+
     timeout_seconds = int(getattr(args, "timeout_seconds", BUILD_TIMEOUT_SECONDS))
     if not BUILD_TIMEOUT_RANGE[0] <= timeout_seconds <= BUILD_TIMEOUT_RANGE[1]:
         raise ValueError(f"build timeout must be within {BUILD_TIMEOUT_RANGE}: {timeout_seconds}")
@@ -503,10 +578,9 @@ def execute_build(args: argparse.Namespace, catalog: dict[str, Any]) -> int:
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
         while pending or running:
             ready = [image_id for image_id in ordered if image_id in pending and
-                     all(dep in results for dep in catalog["by_id"][image_id].get("dependencies", []))]
+                     all(dep in results for dep in dependencies_of[image_id])]
             for image_id in ready:
-                dependencies = catalog["by_id"][image_id].get("dependencies", [])
-                if any(results[dep]["status"] != "passed" for dep in dependencies):
+                if any(results[dep]["status"] != "passed" for dep in dependencies_of[image_id]):
                     results[image_id] = {"id": image_id, "tag": catalog["by_id"][image_id].get("tag"),
                                          "status": "blocked", "duration_seconds": 0,
                                          "digest": None, "error": "dependency failed",
@@ -515,7 +589,8 @@ def execute_build(args: argparse.Namespace, catalog: dict[str, Any]) -> int:
                     failed = True
                 elif not failed or args.continue_on_error:
                     running[pool.submit(build_one, catalog["by_id"][image_id], run_dir,
-                                         timeout_seconds=timeout_seconds)] = image_id
+                                         timeout_seconds=timeout_seconds,
+                                         protected=protection(image_id))] = image_id
                     pending.remove(image_id)
                 if len(running) >= jobs:
                     break
@@ -604,7 +679,8 @@ def render_build_report(summary: dict[str, Any]) -> str:
         size_text = f"{size / 1_000_000:.0f}MB" if size else "-"
         lines.append(f"{item['status'].upper():7} {float(item.get('duration_seconds') or 0):8.1f} "
                      f"{float(item.get('fetch_seconds') or 0):6.1f} {step_text:>11} {size_text:>8}  {item['id']}"
-                     + (f"  -- {item['error']}" if item.get("error") else ""))
+                     + (f"  -- {item['error']}" if item.get("error") else "")
+                     + (f"  -- the image before is {item['replaced_tag']}" if item.get("replaced_tag") else ""))
     metrics = summary.get("metrics")
     if metrics:
         statuses = " ".join(f"{k}={v}" for k, v in metrics["by_status"].items())
@@ -1251,6 +1327,11 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument("--jobs", type=int, default=2)
             command.add_argument("--timeout-seconds", type=int, default=BUILD_TIMEOUT_SECONDS,
                                  help="per-image docker build timeout")
+            command.add_argument("--rebuild-dependencies", action="store_true",
+                                 help="also build dependencies that already exist here; otherwise they are used as they are")
+            command.add_argument("--replace-pinned", action="append", default=[], metavar="ID",
+                                 help="let the tag of this image move although the host pins it "
+                                      "(repeatable or comma-separated)")
         elif name == "smoke":
             command.add_argument("--functional", action="store_true")
     return root

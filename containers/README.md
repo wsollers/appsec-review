@@ -87,6 +87,23 @@ version check; `smoke --functional` adds the fixture-based functional checks. Se
 smoke, and security commands. Acquisition helpers may still call `docker` directly; the
 application runtime also invokes `docker`.
 
+`build <ids>` builds only the named images. A dependency that already exists on this host is used as
+it is, and the command prints its image ID; a missing one is built first. `--rebuild-dependencies`
+builds the existing ones too.
+
+All checkouts on a host share its Docker tags, so a build in one checkout can change the image that
+another one runs with. Therefore every image that has a tag already is built as `<tag>-candidate`:
+
+- If it is the same image as before, nothing changes.
+- If it is another image, the tag moves only if the [host pins](../docs/operations/image-pin-verification.md)
+  exist and don't pin that tag, or if `--replace-pinned <id>` names the image. The old image first gets
+  the tag `<tag>-replaced-<12 digits of its ID>`, because Docker drops an image that loses its last tag.
+- Otherwise the build of this image counts as failed. The tag stays where it was, and the new image
+  stays available as `<tag>-candidate`.
+
+A second worktree has no `deploy/dagster/host-pins.toml`, so no existing tag moves from there.
+`APPSEC_REVIEW_HOST_PINS` can point to the host's file instead.
+
 Before each build, external artifacts are downloaded over HTTPS into an ignored `downloads/`
 directory and verified against the declared byte size and SHA-256 in `assets.lock.json`. Tool and
 base image build steps run with networking disabled. Build environments use their catalog
