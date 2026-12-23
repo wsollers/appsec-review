@@ -220,3 +220,26 @@ declare void @h(ptr)
 def test_only_guards_are_read_as_guards() -> None:
     text = "@v = internal global i8 0, align 8\ndefine dso_local i8 @f() {\n  %r = load atomic i8, ptr @v acquire, align 8\n  ret i8 %r\n}\n"
     assert refusals(project(text), "f") == [("atomic access", "")]
+
+
+def test_functions_that_call_each_other_name_the_variables_of_all_of_them() -> None:
+    body = """
+define dso_local void @{me}() {{
+  store i32 1, ptr @{v}, align 4
+  call void @{other}()
+  ret void
+}}
+declare void @{other}()
+"""
+    units = [
+        "@v = dso_local global i32 0, align 4\n" + body.format(me="a", other="b", v="v"),
+        "@w = dso_local global i32 0, align 4\n" + body.format(me="b", other="a", v="w"),
+    ]
+    p = project(*units)
+    assert set(translated(p, "a").state) == set(translated(p, "b", "1.cpp").state) == {"v", "w"}
+    text = Library(p).module(("0.cpp", "a")).text
+    assert (
+        'def state : List Storage := [\n  { name := "v", align := 4, size := 4 },\n'
+        '  { name := "w", align := 4, size := 4 }]'
+    ) in text
+    assert "def state : List Storage := Model.x0_cpp.a.state" in text

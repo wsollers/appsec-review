@@ -23,7 +23,7 @@ import sys
 import tomllib
 
 from appsec_review.lean.extract.capture import Capture
-from appsec_review.lean.extract.translate import Project, Refuse, Refused, Translated
+from appsec_review.lean.extract.translate import Project, Refused
 from appsec_review.lean.saved_capture import load_capture
 
 Key = tuple[str, str]
@@ -32,7 +32,6 @@ Key = tuple[str, str]
 FEATURES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("calls through pointers", ("indirect call", "constant that contains an address")),
     ("exceptions", ("exception handler", "exception specification", "llvm.eh.")),
-    ("recursion", ("recursion",)),
     ("thread-local variables", ("thread-local", "llvm.threadlocal")),
     ("global variables", ("global variable",)),
     ("floating point", ("floating point", "llvm.fmuladd", "llvm.fabs", "llvm.floor", "llvm.ceil", "llvm.round")),
@@ -61,18 +60,11 @@ def feature(construct: str, detail: str) -> str:
     return next((name for name, parts in FEATURES if any(part in text for part in parts)), construct)
 
 
-def result(project: Project, key: Key) -> Translated | Refused:
-    try:
-        return project.translate(*key)
-    except Refuse:
-        return project.refuse_recursion(*key)
-
-
 def blockers(project: Project, key: Key) -> set[Blocker]:
     seen, todo, out = {key}, [(key, "")], set()
     while todo:
         current, through = todo.pop()
-        found = result(project, current)
+        found = project.translate(*current)
         if not isinstance(found, Refused):
             continue
         for reason in found.reasons:
@@ -136,7 +128,7 @@ def main() -> int:
             project.add_unit(unit.path, unit.text())
     keys = list(listed(project, options.list) if options.list
                 else located(project, options.under, options.not_under))
-    refused = {key: sorted(blockers(project, key)) for key in keys if isinstance(result(project, key), Refused)}
+    refused = {key: sorted(blockers(project, key)) for key in keys if isinstance(project.translate(*key), Refused)}
 
     print(f"{len(keys)} functions, {len(keys) - len(refused)} with a model, {len(refused)} without")
     kinds = {key: frozenset(item.feature for item in found) for key, found in refused.items()}

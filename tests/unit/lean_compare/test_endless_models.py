@@ -40,7 +40,9 @@ def plan() -> tuple[Comparer, _Plan]:
 def test_only_a_wrong_model_gets_the_short_limit_and_only_where_the_right_one_ends_in_time() -> None:
     _, p = plan()
     wrong = p.variants[0][1]
-    text = lean_driver([Entry(p.translated, p.module), Entry(p.translated, wrong, p.module)], [], FUEL, 1)
+    text = lean_driver(
+        [Entry(p.translated, p.module, FUEL), Entry(p.translated, wrong, FUEL, p.module)], [], 1
+    )
     right, other = text.split("  | 0, ")[1].split("  | 1, ")
     assert f"{p.module.name}.run {FUEL}" in right and "limit" not in right
     assert (

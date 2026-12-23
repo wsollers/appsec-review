@@ -24,6 +24,7 @@ class Entry:
 
     translated: Translated
     module: LeanModule
+    fuel: int
     #: The right model, when ``module`` is a deliberately wrong one.
     right: LeanModule | None = None
 
@@ -121,7 +122,7 @@ def native_symbols(names: Mapping[str, str]) -> str:
     return "\n".join([*lines, "const LxSymbol lx_symbols[] = {", ",\n".join([*rows, "{nullptr, nullptr}"]), "};", ""])
 
 
-def lean_driver(entries: Sequence[Entry], imports: Sequence[str], fuel: int, limit: int) -> str:
+def lean_driver(entries: Sequence[Entry], imports: Sequence[str], limit: int) -> str:
     """A Lean program that runs every entry on the cases of a file."""
     out = ["import CxxModel.Harness", *(f"import {m}" for m in sorted(set(imports))), "", "open CxxModel", ""]
     out.append("def table : Nat → List Val → M (List Val)")
@@ -136,7 +137,7 @@ def lean_driver(entries: Sequence[Entry], imports: Sequence[str], fuel: int, lim
                 args.append(f"(BitVec.getLsbD x{i} 0)" if ty == "b" else f"(BitVec.setWidth {ty[1:]} x{i})")
         right = e.right if e.right and e.right.needs_fuel and e.module.needs_fuel else None
         head = f"{e.module.name}.run" + " Ext.none" * e.module.needs_ext
-        head += f" {'limit' if right else fuel}" * e.module.needs_fuel
+        head += f" {'limit' if right else e.fuel}" * e.module.needs_fuel
         ret = e.translated.program.ret
         parts = ret if isinstance(ret, tuple) else () if ret == "u" else (ret,)
         shown = []
@@ -147,7 +148,7 @@ def lean_driver(entries: Sequence[Entry], imports: Sequence[str], fuel: int, lim
         if right:
             known = " ".join([f"{right.name}.run" + " Ext.none" * right.needs_ext, str(SHORT_FUEL), *args])
             out.append(f"  | {n}, [{', '.join(names)}] => fun m =>")
-            out.append(f"    let limit := (match {known} m with | .outOfFuel => {fuel} | _ => {SHORT_FUEL});")
+            out.append(f"    let limit := (match {known} m with | .outOfFuel => {e.fuel} | _ => {SHORT_FUEL});")
             out += ["    (do", *(f"  {x}" for x in body)]
             out[-1] += " : M (List Val)) m"
         else:
