@@ -17,6 +17,7 @@ from .mir import E, Joint, Program, S, T, const, mk, simplify, var, width
 from .ssa import Graph, Refuse, callee_name, promote
 from .statics import GlobalData, Statics, Storage, Unit, is_internal
 
+SEVERAL_DEFINITIONS = "call to a function with several different definitions"
 IDENT = re.compile(r"[^A-Za-z0-9_]+")
 RESERVED = {
     *"abbrev and at attribute axiom by calc case class def deriving do else end example exists extends".split(),
@@ -74,16 +75,24 @@ class _Tainted(Exception):
     """An operand comes from an instruction that was already refused."""
 
 
+def exported(module: Module, name: str) -> bool:
+    """Whether other units can call ``name``, a function or an alias that ``module`` defines."""
+    if name in module.aliases:
+        return name not in module.internal_aliases
+    return not is_internal(module.defines[name][0])
+
+
 class Project:
     """Compiled translation units and the functions translated from them so far.
 
     ``boundary`` holds linker names of functions that callers must treat as outside the model even
-    though the build compiles a body for them. A named assumption then describes each of them.
+    though the build compiles a body for them. A named assumption then describes each of them. A
+    function that only its own unit can call is never one of them, whatever it is named.
     """
 
-    def __init__(self, boundary: Iterable[str] = ()) -> None:
+    def __init__(self, boundary: Iterable[str] = (), units: dict[str, Unit] | None = None) -> None:
         self.boundary = frozenset(boundary)
-        self.units: dict[str, Unit] = {}
+        self.units: dict[str, Unit] = {} if units is None else units
         self.statics = Statics(self.units)
         self.done: dict[tuple[str, str], Translated | Refused] = {}
         self._active: list[tuple[str, str]] = []
@@ -99,7 +108,10 @@ class Project:
     def find(self, unit: str, symbol: str) -> tuple[str, str] | None:
         """The body that a call to ``symbol`` in ``unit`` is modeled with, or None if it is outside the model."""
         found = self.body(unit, symbol)
-        return None if found is None or self.boundary.intersection((symbol, found[1])) else found
+        if found is None:
+            return None
+        module = self.units[found[0]].module
+        return None if any(exported(module, name) for name in self.boundary.intersection((symbol, found[1]))) else found
 
     def body(self, unit: str, symbol: str) -> tuple[str, str] | None:
         """The definition ``symbol`` refers to inside ``unit``: its own, else another unit's."""
@@ -917,7 +929,7 @@ class _Translator:
         ret = self.result_type(ins.ty)
         if target is not None:
             if target[0] != self.u.name and self.p.ambiguous(self.u.name, name):
-                raise Refuse("call to a function with several different definitions", detail=name)
+                raise Refuse(SEVERAL_DEFINITIONS, detail=name)
             sub = self.p.translate(*target)
             if isinstance(sub, Refused):
                 r = sub.reasons[0]

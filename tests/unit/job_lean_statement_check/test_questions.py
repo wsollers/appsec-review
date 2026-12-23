@@ -1,14 +1,17 @@
 """What the checker is shown: enough source to decide, and nothing that hints at an answer."""
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from pathlib import Path
 
 from appsec_review.jobs.job_lean_statement_check.questions import questions_about
+from appsec_review.lean.determination import dependencies
 from appsec_review.lean.determination.proposition import Property
 from appsec_review.lean.determination.vocabulary import CheckSubject, HarnessEngine, PropertyTemplate
-from tests.unit.job_lean_statement_check.scene import SOURCE, code, finding, target
+from tests.unit.job_lean_statement_check.scene import SOURCE, buffer_target, code, code_of, finding, target
 from tests.unit.lean_determination.examples import freeze, harness
+from tests.unit.lean_determination.scenes import left_open
 
 
 def test_a_statement_is_shown_with_its_function_and_what_that_calls(tmp_path: Path) -> None:
@@ -40,10 +43,11 @@ def test_no_request_says_where_the_finding_came_from(tmp_path: Path) -> None:
     assert claim.title in said
 
 
-def test_findings_that_share_an_assumption_cause_one_question_about_it(tmp_path: Path) -> None:
+def test_an_assumption_that_two_findings_share_is_asked_about_once(tmp_path: Path) -> None:
     claims = {row.claim_id: row for row in (finding(1), finding(2, title="Another read past the end"))}
     found = questions_about(code(tmp_path), claims, [freeze(target(), row) for row in claims.values()])
-    assert sorted(row.subject.value for row in found.tasks) == ["assumption", "lean_statement", "lean_statement"]
+    assert sorted(row.subject.value for row in found.tasks) == [
+        "assumption", "assumption_kind", "lean_statement", "lean_statement"]
 
 
 def test_source_that_does_not_fit_is_named_as_left_out(tmp_path: Path) -> None:
@@ -107,4 +111,56 @@ def test_the_model_is_told_when_the_statement_accepts_an_exception(tmp_path: Pat
     (statement,) = (row for row in questions_about(code(tmp_path), {claim.claim_id: claim}, [frozen]).tasks
                     if row.subject is CheckSubject.LEAN_STATEMENT)
     assert any(row.startswith("- Any exception that leaves the function is accepted")
+               for row in statement.request.reading)
+
+
+def test_everything_a_decision_waits_for_is_asked(tmp_path: Path) -> None:
+    """What only a fact's proof rests on is part of it: here the function ``abort`` that ``add`` can reach."""
+    scene, claim = buffer_target(generated=(("buffer_add", left_open("abort", None, ends=True)),)), finding()
+    frozen = freeze(scene, claim)
+    found = questions_about(code_of(scene, tmp_path), {claim.claim_id: claim}, [frozen])
+    awaited = dependencies.questions(frozen, scene.state)
+    assert {(row.subject, row.subject_sha256) for row in found.tasks} == {(kind, digest) for kind, _, digest in awaited}
+    assert len(found.tasks) == len(awaited) and found.unasked == ()
+    assert "library:abort" not in frozen.assumption_ids
+    assert [(row.subject.value, row.subject_id) for row in found.tasks[1:]] == [
+        ("assumption", "buffer-count"), ("assumption", "caller-length"), ("assumption", "library:abort"),
+        ("assumption_kind", "caller-length")]
+
+
+def test_the_model_is_told_which_facts_to_take_as_given(tmp_path: Path) -> None:
+    scene, claim = buffer_target(), finding()
+    found = questions_about(code_of(scene, tmp_path), {claim.claim_id: claim}, [freeze(scene, claim)])
+    (kind,) = (row.request for row in found.tasks if row.subject is CheckSubject.ASSUMPTION_KIND)
+    said = json.dumps(kind.to_dict())
+    assert scene.assumption.statement in said and scene.facts[0].statement in said
+    assert kind.finding is None
+
+
+def test_a_fact_is_shown_with_the_functions_it_lists_and_others_that_could_break_it(tmp_path: Path) -> None:
+    scene, claim = buffer_target(), finding()
+    found = questions_about(code_of(scene, tmp_path), {claim.claim_id: claim}, [freeze(scene, claim)])
+    (fact,) = (row.request for row in found.tasks if row.subject_id == "buffer-count")
+    shown = "\n".join(row.text for row in fact.excerpts)
+    for part in ("Buffer::Buffer()", "Buffer::add()", "Buffer::~Buffer()", "int parse(", "Buffer::drop()", "void fill("):
+        assert part in shown
+    assert "int unrelated(" not in shown
+
+
+def test_an_assumption_that_names_no_code_is_asked_about_in_neither_way(tmp_path: Path) -> None:
+    scene, claim = replace(target(), describes=None), finding()
+    found = questions_about(code_of(scene, tmp_path, SOURCE), {claim.claim_id: claim}, [freeze(scene, claim)])
+    assert [row.subject for row in found.tasks] == [CheckSubject.LEAN_STATEMENT]
+    assert [(row.kind, row.subject) for row in found.unasked] == [
+        (CheckSubject.ASSUMPTION, "caller-length"), (CheckSubject.ASSUMPTION_KIND, "caller-length")]
+
+
+def test_the_model_is_told_when_the_statement_accepts_that_the_program_stops(tmp_path: Path) -> None:
+    """Whether the named function really ends the whole program is only judged here."""
+    scene = replace(target(), generated=(("read_u16", left_open("abort", None, ends=True)),))
+    claim = finding()
+    frozen = freeze(scene, claim, property=Property(PropertyTemplate.NO_UNDEFINED_BEHAVIOR, may_abort=True))
+    (statement,) = (row for row in questions_about(code_of(scene, tmp_path, SOURCE), {claim.claim_id: claim},
+                                                   [frozen]).tasks if row.subject is CheckSubject.LEAN_STATEMENT)
+    assert any("THE PROGRAM MAY STOP" in row and "abort (called by read_u16)" in row
                for row in statement.request.reading)

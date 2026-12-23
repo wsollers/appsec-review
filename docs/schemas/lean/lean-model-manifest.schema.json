@@ -90,6 +90,14 @@
     },
     "cost": {
       "$ref": "#/$defs/cost"
+    },
+    "boundary_functions": {
+      "type": "array",
+      "description": "Compiled functions that an assumption describes instead of a model. Absent when there are none.",
+      "maxItems": 1024,
+      "items": {
+        "$ref": "#/$defs/boundary_function"
+      }
     }
   },
   "$defs": {
@@ -516,6 +524,27 @@
           "minLength": 1,
           "maxLength": 2000,
           "pattern": "\\S"
+        }
+      }
+    },
+    "boundary_function": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "symbol",
+        "source"
+      ],
+      "properties": {
+        "symbol": {
+          "type": "string",
+          "maxLength": 4096,
+          "pattern": "^[A-Za-z_$.?][A-Za-z0-9_$.@?]*$"
+        },
+        "source": {
+          "enum": [
+            "contract",
+            "setting"
+          ]
         }
       }
     },
