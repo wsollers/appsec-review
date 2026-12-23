@@ -144,6 +144,29 @@ def found (v : Val) : Option (Ptr × BitVec 8) :=
 #guard found (.pair (.int 8 7) (.ptr (P 0 3))) == none
 #guard found (.ptr (P 0 3)) == none
 #guard ((.fp 64 .nan : Val).fp? 64).isSome && ((.fp 64 .nan : Val).fp? 32).isNone && ((.int 64 0 : Val).fp? 64).isNone
+
+-- `struct { bool ok; int n; }` in a register: bytes 1 to 3 belong to no member.
+def answerAt (p : Ptr) : M (Held 8) := loadHeld 8 [(0, 1), (4, 4)] p 4 at'
+def relayed (from' : List Byte) (k : M α) : Outcome α :=
+  (do let h ← answerAt (P 0); storeHeld 8 (P 1) h 4 at'; k) (mem [from', List.replicate 8 (.val 0)])
+def whole : List Byte := text [1, 9, 9, 9, 5, 0, 0, 0]
+def noNumber : List Byte := text [1, 9, 9, 9, 5] ++ List.replicate 3 .undef
+-- Members keep their values. Unused bytes lose theirs, even in storage that was cleared before.
+#guard answer (relayed whole (loadInt 4 (P 1 4) 4 at')) == some 5#32
+#guard answer (relayed whole (loadInt 1 (P 1) 1 at')) == some 1#8
+#guard says "uninitRead" (relayed whole (loadInt 1 (P 1 1) 1 at'))
+-- A member without a value is no error in the register, only where it is used.
+#guard ends (relayed noNumber (pure ())) == "ok"
+#guard answer (relayed noNumber (loadInt 1 (P 1) 1 at')) == some 1#8
+#guard says "uninitRead" (relayed noNumber (loadInt 4 (P 1 4) 4 at'))
+def held (bs : List Byte) : Option (Held 8) := answer (answerAt (P 0) (mem [bs]))
+#guard (held whole).map (·.isSet 4 4) == some true && (held whole).map (·.int 4 4) == some (some 5#32)
+#guard (held noNumber).map (·.isSet 4 4) == some false && (held noNumber).map (·.int 4 4) == some none
+#guard (held whole).map (·.isSet 0 2) == some false && (held whole).map (·.isSet 4 5) == some false
+#guard (held whole).map (·.isSet 4 0) == some false
+-- The structure itself must still be readable and aligned.
+#guard says "oobRead" (answerAt (P 0 4) (mem [whole]))
+#guard says "misaligned" (answerAt (P 0 2) (mem [whole ++ whole]))
 """
 
 

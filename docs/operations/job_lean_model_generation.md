@@ -188,8 +188,29 @@ if it handles only some types. If a contract uses `ends_by_exception` for a func
 reason than `not_called`, the job reports a gap for it. The models are still published. A contract
 without programs gets no answers.
 
+A contract can take descriptions of library functions from the shared files in `data/lean/libraries`,
+one per library version, by naming a file and its hash under `libraries`. The published contract has a
+copy of each description that a model uses. A component gets no model when its library file is missing,
+has changed, or gives another compiled type for a function than the build calls it with.
+
 Not covered: a library that is not part of the build and calls a function of the target by its name. The
 job knows this only for `malloc`, `operator new` and their relatives.
+
+### Library files of outside functions
+
+`linked_libraries` in the manifest names the library file in the compiler image that has each outside
+function the models use, with its SHA-256 and its Debian package. Nothing is linked, so this is what a
+build in that image would link, and no reading of the shipped program. The rule has three steps:
+
+1. A function that one of the libraries of every program exports, such as `libc.so.6` or `libstdc++.so.6`,
+   comes from there. Other files export some of the same names to stand in for them, for example the
+   runtimes of the sanitizers.
+2. Any other function comes from the one library that `-l` can name in the image and that exports it.
+3. If several do, or none does, the function is in no row. The same holds for functions that become part of
+   the program from a static library of the compiler.
+
+A project with its own system root gets no rows, because it was built in another image. If the
+libraries cannot be read, a gap says so and the models are published without this list.
 
 ## Calls through pointers
 
@@ -287,7 +308,9 @@ then `regenerated`.
 
 The environment variable `APPSEC_REVIEW_LEAN_CONTAINERS` limits how many Lean containers of these jobs
 and of the development sessions run at once on a host. The default is 2, and 1 allows one at a time. A
-second one starts only while at least 6 GB of memory is available. Each running container holds a lock on
+second one starts only while at least 6 GB of memory is available, both on the host and in the group
+`appsecreview-actions.slice` that the tool containers share, where file cache counts as free. If that group
+can't be read, only the host is checked. Each running container holds a lock on
 `/tmp/appsec-lean-container.lock` or `/tmp/appsec-lean-container-2.lock`, so a script can take part
 with `flock`. The Dagster containers have their own `/tmp`, so the stack counts separately from the host.
 
@@ -348,7 +371,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L438) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L448) |
 
 ### Accepted input declarations
 

@@ -524,8 +524,8 @@ static void run_case() {
         continue;
       }
       __msan_unpoison(&result[k], sizeof result[k]);
-      if (f.result[k] == 'i') put(" i %d", result[k].i != 0);
-      else put(result[k].p ? " x" : " n");
+      if (f.result[k] == 'p') put(result[k].p ? " x" : " n");
+      else put(" i %d", result[k].i != 0);
     }
     finish();
 #endif

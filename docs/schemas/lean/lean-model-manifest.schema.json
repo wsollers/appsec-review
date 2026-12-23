@@ -105,7 +105,7 @@
       "items": {
         "$ref": "#/$defs/linked_library"
       },
-      "description": "A function that is in none of them is one whose library is unknown."
+      "description": "Library files of the build image that have the outside functions. A function that is in none of them is one whose library is unknown."
     },
     "uncaught_exceptions": {
       "type": "array",
@@ -439,7 +439,8 @@
               "required": [
                 "library_id",
                 "entry_id",
-                "sha256"
+                "sha256",
+                "compiled"
               ],
               "properties": {
                 "library_id": {
@@ -453,6 +454,13 @@
                 "sha256": {
                   "type": "string",
                   "pattern": "^[0-9a-f]{64}$"
+                },
+                "compiled": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 500,
+                  "pattern": "^[^()\\s][^()]* \\([^()]*\\)$",
+                  "description": "The type a generated assumption gives after \"compiled as\", with ... for variable arguments."
                 }
               }
             },

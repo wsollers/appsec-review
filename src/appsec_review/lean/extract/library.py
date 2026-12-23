@@ -32,6 +32,8 @@ CONTAINERS_ENVIRONMENT = "APPSEC_REVIEW_LEAN_CONTAINERS"
 DEFAULT_CONTAINERS = 2
 #: The memory that must be available before a file other than ``LOCK`` is taken. A container may use 4 GB.
 SPARE_BYTES = 6 * 1024**3
+#: On a host set up by ``scripts/configure-wsl-slices.sh``, all tool containers share the memory of this group.
+CONTAINER_GROUP = Path("/sys/fs/cgroup/appsecreview.slice/appsecreview-actions.slice")
 POLL_SECONDS = 1.0
 COMMAND_SECONDS = 180
 IMPORT = re.compile(r"^import (\S+)$", re.M)
@@ -98,8 +100,25 @@ def _locked(file: IO[str]) -> bool:
 
 
 def _locked_with_spare_memory(files: Iterable[IO[str]]) -> bool:
+    return _has_spare_memory() and any(map(_locked, files))
+
+
+def _has_spare_memory() -> bool:
     available = sample_memory_telemetry().mem_available_bytes
-    return available is not None and available >= SPARE_BYTES and any(map(_locked, files))
+    if available is None or available < SPARE_BYTES:
+        return False
+    left = _left_in(CONTAINER_GROUP)
+    return left is None or left >= SPARE_BYTES
+
+
+def _left_in(group: Path) -> int | None:
+    """What the group may still use, where file cache counts as free. None if it has no limit or can't be read."""
+    try:
+        limit, used = (int((group / name).read_text()) for name in ("memory.max", "memory.current"))
+        parts = dict(line.split() for line in (group / "memory.stat").read_text().splitlines())
+        return limit - used + int(parts["inactive_file"]) + int(parts["active_file"])
+    except (OSError, ValueError, KeyError):
+        return None
 
 
 def short_name(translated: Translated, project: Project) -> str:

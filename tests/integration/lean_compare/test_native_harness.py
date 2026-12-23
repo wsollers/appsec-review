@@ -104,6 +104,7 @@ NEWER_SOURCE = """#include <string>
 extern "C" void take_text(std::string &s, double d) { s = std::to_string(d); }
 extern "C" void take(std::string &s, std::string &t) { s = std::move(t); }
 extern "C" void take_itself(std::string &s) { std::string &t = s; s = std::move(t); }
+extern "C" double step(double d) { return d > 0 ? 1.0 : 0.0; }
 """
 MIN = "_ZSt3minImERKT_S2_S2_"
 NEXT = "_ZN3Box4nextEm"
@@ -237,6 +238,7 @@ def test_returning_a_member_without_a_value_is_no_error_but_is_seen(results: dic
 
 
 def test_strings_get_storage_and_move_as_in_a_cpp20_unit(comparer: Comparer) -> None:
-    for r in comparer.compare(NEWER, ["take_text", "take", "take_itself"], count=60, seed=1, controls=0):
+    for r in comparer.compare(NEWER, ["take_text", "take", "take_itself", "step"], count=60, seed=1, controls=0):
         assert (r.key[1], r.reason, r.mismatches, dict(r.failed)) == (r.key[1], "", [], {})
+        assert OTHER_PATH not in r.inconclusive
         assert r.agreed > sum(r.errors.values())
