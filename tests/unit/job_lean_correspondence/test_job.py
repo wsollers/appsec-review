@@ -20,7 +20,7 @@ from appsec_review.jobs.artifacts import (
     LEAN_MODEL_MANIFEST,
     LEAN_SNAPSHOT_INVENTORY,
 )
-from appsec_review.jobs.job_lean_correspondence import job as correspondence_job
+from appsec_review.jobs.job_lean_correspondence import job as correspondence_job, saved
 from appsec_review.jobs.job_lean_correspondence.job import JOB_ID, UNIT_ID, ROUND_ITEMS_NAME, record_name
 from appsec_review.jobs.job_lean_model_generation import JOB_ID as MODEL_JOB_ID
 from appsec_review.lean.determination._fields import plain
@@ -101,8 +101,8 @@ def execute(job: JobContext) -> dict[str, Any]:
 
 
 def install(monkeypatch: pytest.MonkeyPatch, fake: Fake) -> None:
-    monkeypatch.setattr(correspondence_job, "Program", lambda capture: None)
-    monkeypatch.setattr(correspondence_job, "with_boundary", lambda _program, symbols: list(symbols))
+    monkeypatch.setattr(saved, "Program", lambda capture: None)
+    monkeypatch.setattr(saved, "with_boundary", lambda _program, symbols: list(symbols))
     monkeypatch.setattr(correspondence_job, "start_comparisons", lambda *_: fake)
     fake.comparer = type("Notes", (), {"notes": []})()  # type: ignore[attr-defined]
 

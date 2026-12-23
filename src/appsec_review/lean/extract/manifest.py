@@ -22,6 +22,7 @@ from appsec_review.lean.determination.component import ComponentContract, Contra
 from appsec_review.lean.determination.dependencies import model_dependencies
 from appsec_review.lean.determination.identity import Cost, Dependency, OutsideSource, SnapshotRef, Tool
 from appsec_review.lean.determination.inventory import CallGraph, FunctionFingerprint
+from appsec_review.lean.determination.libraries import outside_id, without_type
 from appsec_review.lean.determination.model import (
     BoundaryFunction,
     CompiledBody,
@@ -250,7 +251,7 @@ def _zero_length() -> ExternalAssumption:
 def one_thread(name: str, qualified_name: str, graph: CallGraph) -> ExternalAssumption:
     """Asked for each function, because one that shares memory between threads says nothing about the others."""
     return _assumption(
-        _external_id("model:one-thread", name),
+        outside_id("model:one-thread", name),
         AssumptionKind.CONCURRENCY,
         f"While {qualified_name[:1000]} runs, including everything it calls, no other thread or signal handler "
         "changes memory that it uses.",
@@ -266,7 +267,7 @@ def nested_calls(name: str, qualified_name: str, nested: list[str], code: Depend
     more = f" and {len(nested) - 5} more" if len(nested) > 5 else ""
     shown = ", ".join(n[:200] for n in nested[:5])
     return _assumption(
-        _external_id("model:nested-calls", name),
+        outside_id("model:nested-calls", name),
         AssumptionKind.MODEL_ABSTRACTION,
         f"While {qualified_name[:1000]} runs, the thread has enough stack for every nested call of functions that can "
         f"call themselves: {shown}{more}.",
@@ -279,13 +280,7 @@ def nested_calls(name: str, qualified_name: str, nested: list[str], code: Depend
 
 def assumption_name(symbol: str) -> str:
     """The ID of the assumption that describes a function outside the model. Long names are shortened."""
-    return _external_id("external", symbol)
-
-
-def _external_id(prefix: str, symbol: str) -> str:
-    if len(symbol) > 150 or re.search(r"[^A-Za-z0-9._:@/+-]", symbol):
-        symbol = f"{re.sub(r'[^A-Za-z0-9_]+', '-', symbol)[:120]}-{hashlib.sha256(symbol.encode()).hexdigest()[:10]}"
-    return f"{prefix}:{symbol}"
+    return outside_id("external", symbol)
 
 
 def compiled_bodies(program: Program, graph: CallGraph, bodies: Iterable[Key]) -> tuple[CompiledBody, ...]:
@@ -322,13 +317,8 @@ class BlockingFunction:
         return name + (f" ({', '.join([*places[:3], *more])})" if places else "")
 
 
-def _stem(assumption_id: str) -> str:
-    """The ID without the ending that tells two types of one symbol apart."""
-    return re.sub(r"/[0-9a-f]{10}$", "", assumption_id)
-
-
 def _described_ids(contract: ComponentContract) -> set[str]:
-    return {_stem(row.assumption_id) for row in contract.assumptions}
+    return {without_type(row.assumption_id) for row in contract.assumptions}
 
 
 def exports(program: Program) -> dict[str, list[tuple[str, str]]]:
@@ -421,7 +411,7 @@ class _Outside:
     def library(self, unit: str, symbol: str) -> ExternalAssumption:
         rows, detail = self.pins(unit, symbol)
         return _assumption(
-            _external_id("library", symbol),
+            outside_id("library", symbol),
             AssumptionKind.LIBRARY_BEHAVIOR,
             contracts.statement(symbol),
             Guarantor.LIBRARY,
@@ -432,7 +422,7 @@ class _Outside:
     def external(self, unit: str, symbol: str, signature: str) -> ExternalAssumption:
         rows, detail = self.pins(unit, symbol)
         return _assumption(
-            _external_id("external", symbol),
+            outside_id("external", symbol),
             AssumptionKind.LIBRARY_BEHAVIOR,
             f"{symbol}, compiled as {signature}, is not modeled. A result about its callers holds only for the "
             "behavior of this function that the statement spells out.",
@@ -444,7 +434,7 @@ class _Outside:
     def ending(self, unit: str, symbol: str, signature: str) -> ExternalAssumption:
         rows, detail = self.pins(unit, symbol)
         return _assumption(
-            _external_id("external", symbol),
+            outside_id("external", symbol),
             AssumptionKind.LIBRARY_BEHAVIOR,
             f"{symbol}, compiled as {signature}, ends the program. It never returns and never throws."
             + contracts.AT_EXIT.get(symbol, ""),
@@ -457,7 +447,7 @@ class _Outside:
         """The model stops at the call, so it cannot notice that an argument is bad."""
         rows, _ = self.pins(unit, symbol)
         return _assumption(
-            _external_id("arguments", symbol),
+            outside_id("arguments", symbol),
             AssumptionKind.MODEL_ABSTRACTION,
             f"Every pointer passed to {symbol} is valid for what that function reads, including the end of each text.",
             Guarantor.TRANSLATOR,
@@ -593,7 +583,7 @@ class _Builder:
         code = Returning(self.program, self.graph, self.origins)
         rows = []
         for name, source in sources.items():
-            ids = tuple(sorted(x for kind in ("external", "library") for x in about.get(_external_id(kind, name), ())))
+            ids = tuple(sorted(x for kind in ("external", "library") for x in about.get(outside_id(kind, name), ())))
             never, first = code.declared(bodies[name]), bodies[name][0]
             ending = (x for x in ids if never or x in self.assumptions and ends_program(self.assumptions[x].statement))
             symbol, unit = (first[1], self.program.canonical(first)[0]) if first in local else (name, None)
@@ -604,7 +594,7 @@ class _Builder:
         """All assumptions by the ID they have without the ending for the type. ``used`` as in ``boundary``."""
         out: dict[str, list[str]] = {}
         for name in sorted({*used, *(row.assumption_id for row in self.contract.assumptions)}):
-            out.setdefault(_stem(name), []).append(name)
+            out.setdefault(without_type(name), []).append(name)
         return {stem: tuple(names) for stem, names in out.items()}
 
     def uncaught(self, code: Exceptions, rows: Iterable[ModelFunction], used: Iterable[str]) -> tuple[ProgramExceptions, ...]:

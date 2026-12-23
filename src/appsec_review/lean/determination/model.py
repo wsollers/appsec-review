@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any, ClassVar
 
 from ..contracts import ALLOWED_STANDARD_AXIOMS
-from ._fields import Document, Fields, unique_by
+from ._fields import Document, Fields, optional_field, unique_by
 from .component import ComponentContract, ExternalAssumption
 from .identity import (
     Cost,
@@ -40,6 +40,7 @@ from .vocabulary import (
 
 MODEL_MANIFEST_SCHEMA = "appsec-review/lean-model-manifest/1"
 FUNCTION_CORRESPONDENCE_SCHEMA = "appsec-review/lean-function-correspondence/1"
+DESCRIPTION_TESTS_SCHEMA = "appsec-review/lean-description-tests/1"
 
 
 @dataclass(frozen=True, slots=True)
@@ -323,6 +324,44 @@ class BoundaryFunction:
 
 
 @dataclass(frozen=True, slots=True)
+class Package:
+    name: str
+    version: str
+    purl: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> Package:
+        read = Fields(raw, where)
+        result = cls(read.text("name", 200), read.text("version", 200), read.text("purl", 1000))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class LinkedLibrary:
+    """The one library file in the build image that exports these outside functions.
+
+    The code is compiled but not linked, so this is what a build in that image would link. A function that
+    several files export is in no row. ``package`` owns the file, or is null when no package does.
+    """
+
+    file: str
+    sha256: str
+    package: Package | None
+    symbols: tuple[str, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> LinkedLibrary:
+        read = Fields(raw, where)
+        result = cls(
+            read.text("file", 512), read.sha256("sha256"),
+            read.optional("package", lambda name: Package.from_mapping(read.take(name), f"{where}.{name}")),
+            read.scalars("symbols", "symbol", limit=65536, minimum=1))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class UncaughtReason:
     """One thing above a function that could keep an exception from ending the program at once."""
 
@@ -394,8 +433,8 @@ class ProgramExceptions:
 class ModelManifest(Document):
     """What one translator run produced for one contract, snapshot and build.
 
-    ``boundary_functions`` is left out of the document when there are none, and ``uncaught_exceptions``
-    when the contract lists no program.
+    ``linked_libraries`` were read from the build. The library of a function that is in none is unknown.
+    ``uncaught_exceptions`` has a row for each program of the contract.
     """
 
     SCHEMA: ClassVar[str] = MODEL_MANIFEST_SCHEMA
@@ -414,8 +453,9 @@ class ModelManifest(Document):
     functions: tuple[ModelFunction, ...]
     generated_assumptions: tuple[ExternalAssumption, ...]
     cost: Cost
-    boundary_functions: tuple[BoundaryFunction, ...] = ()
-    uncaught_exceptions: tuple[ProgramExceptions, ...] = ()
+    boundary_functions: tuple[BoundaryFunction, ...] = optional_field(())
+    linked_libraries: tuple[LinkedLibrary, ...] = optional_field(())
+    uncaught_exceptions: tuple[ProgramExceptions, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> ModelManifest:
@@ -431,6 +471,7 @@ class ModelManifest(Document):
             read.items("functions", ModelFunction.from_mapping, limit=100_000, minimum=1),
             read.items("generated_assumptions", ExternalAssumption.from_mapping), read_cost(read),
             read.optional("boundary_functions", lambda name: read.items(name, BoundaryFunction.from_mapping)) or (),
+            read.optional("linked_libraries", lambda name: read.items(name, LinkedLibrary.from_mapping)) or (),
             read.optional("uncaught_exceptions", lambda name: read.items(name, ProgramExceptions.from_mapping)) or (),
         )
         read.done()
@@ -440,6 +481,12 @@ class ModelManifest(Document):
         unique_by(result.generated_assumptions, lambda row: row.assumption_id, "manifest.generated_assumptions")
         unique_by(result.boundary_functions, lambda row: row.key, "manifest.boundary_functions")
         unique_by(result.uncaught_exceptions, lambda row: row.program_id, "manifest.uncaught_exceptions")
+        unique_by(result.linked_libraries, lambda row: row.file, "manifest.linked_libraries")
+        linked: set[str] = set()
+        for library in result.linked_libraries:
+            if twice := sorted(linked.intersection(library.symbols)):
+                raise ValueError(f"manifest.linked_libraries has {twice[:5]} in more than one file")
+            linked.update(library.symbols)
         for row in result.functions:
             for callee in row.callees:
                 if callee not in functions:
@@ -447,13 +494,6 @@ class ModelManifest(Document):
                 if row.modeled and not functions[callee].modeled:
                     raise ValueError(f"manifest function {row.function_id} is modeled but calls "
                                      f"{callee}, which is not")
-        return result
-
-    def to_dict(self) -> dict[str, Any]:
-        result = Document.to_dict(self)
-        for name in ("boundary_functions", "uncaught_exceptions"):
-            if not result[name]:
-                del result[name]
         return result
 
     @property
@@ -529,6 +569,8 @@ def check_manifest(manifest: ModelManifest, contract: ComponentContract) -> tupl
         problems.extend(f"uncaught exceptions in {program.program_id} name unknown {item}"
                         for row in program.functions for item in (row.function_id, *row.assumption_ids)
                         if item is not None and item not in listed and item not in known)
+    problems.extend(f"the contract names library {row.library_id} without its terms, so its descriptions are missing"
+                    for row in contract.libraries if row.terms is None)
     return tuple(problems)
 
 
@@ -591,6 +633,31 @@ class AgreedErrors:
 
 
 @dataclass(frozen=True, slots=True)
+class ReplacedCalls:
+    """Calls that a stand-in answered while a function was compared, so the called function did not run.
+
+    ``symbol`` is the name that the models use, with the file when the function is not exported.
+    ``recorded`` counts answers that the real function had given to the same call. ``chosen`` counts
+    answers that were picked because they satisfy the description.
+    """
+
+    symbol: str
+    assumption_id: str | None
+    recorded: int
+    chosen: int
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> ReplacedCalls:
+        read = Fields(raw, where)
+        result = cls(read.text("symbol", 5000), read.optional("assumption_id", read.identifier),
+                     read.integer("recorded"), read.integer("chosen"))
+        read.done()
+        if result.chosen and result.assumption_id is None:
+            raise ValueError(f"{where} has chosen answers for {result.symbol}, which no assumption describes")
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class TestedEvidence:
     """Native code and executable model run on the same generated inputs.
 
@@ -621,6 +688,7 @@ class TestedEvidence:
     undetected_controls: tuple[str, ...]
     unexercised_controls: tuple[str, ...]
     transcript_sha256: str
+    replaced: tuple[ReplacedCalls, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> TestedEvidence:
@@ -634,8 +702,10 @@ class TestedEvidence:
             read.integer("negative_controls"), read.integer("negative_controls_detected"),
             read.scalars("undetected_controls", "text"), read.scalars("unexercised_controls", "text"),
             read.sha256("transcript_sha256"),
+            read.optional("replaced", lambda name: read.items(name, ReplacedCalls.from_mapping)) or (),
         )
         read.done()
+        unique_by(result.replaced, lambda row: row.symbol, f"{where}.replaced")
         unique_by(result.agreed_errors, lambda row: row.error_kind.value, f"{where}.agreed_errors")
         unique_by(result.inconclusive, lambda row: f"{row.error_kind or 'none'}: {row.reason}",
                   f"{where}.inconclusive")
@@ -650,8 +720,84 @@ class TestedEvidence:
 
     @property
     def passed(self) -> bool:
-        return (self.compared > sum(row.cases for row in self.inconclusive) and self.disagreed == 0 and self.failed == 0 and self.coverage.covered > 0
+        return (self.compared > sum(row.cases for row in self.inconclusive) and self.disagreed == 0
+                and self.failed == 0 and self.coverage.covered > 0
                 and 0 < self.negative_controls == self.negative_controls_detected)
+
+
+@dataclass(frozen=True, slots=True)
+class Contradiction:
+    """A call of the real function that its description allows, with an answer that it rules out."""
+
+    function_id: str
+    case: str
+    call: int
+    clause: str
+    seen: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> Contradiction:
+        read = Fields(raw, where)
+        result = cls(read.identifier("function_id"), read.text("case", 10_000), read.integer("call"),
+                     read.text("clause"), read.text("seen"))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class DescriptionTests(Document):
+    """How the description of a function outside the model held up when the real function was called.
+
+    ``assumption`` is the assumption's ID and ``content_sha256``, so tests of an installed copy say
+    nothing about another copy. ``checked`` counts the calls that the description covers. They are
+    evidence from tests, never a proof. ``not_covered`` counts calls that it says nothing about.
+    ``case`` of a contradiction is its input, or where the transcript has it. ``not_run`` says why the
+    real function could not be called, and that never counts as passed.
+    """
+
+    SCHEMA: ClassVar[str] = DESCRIPTION_TESTS_SCHEMA
+
+    tests_id: str
+    snapshot: SnapshotRef
+    assumption: DocumentRef
+    native_build: NativeBuild | None
+    generator: str | None
+    seed: int | None
+    checked: int
+    not_covered: int
+    contradictions: tuple[Contradiction, ...]
+    not_run: str | None
+    transcript_sha256: str | None
+    cost: Cost
+
+    @classmethod
+    def from_mapping(cls, raw: Mapping[str, Any]) -> DescriptionTests:
+        read = Fields(raw, "tests")
+        read.schema(cls.SCHEMA)
+        result = cls(
+            read.identifier("tests_id"), read_snapshot(read), read_ref(read, "assumption"),
+            read.optional("native_build", lambda name: NativeBuild.from_mapping(read.take(name), f"tests.{name}")),
+            read.optional("generator", read.identifier), read.optional("seed", read.integer), read.integer("checked"),
+            read.integer("not_covered"), read.items("contradictions", Contradiction.from_mapping),
+            read.optional("not_run", read.text), read.optional("transcript_sha256", read.sha256), read_cost(read))
+        read.done()
+        run = (result.native_build, result.generator, result.seed, result.transcript_sha256)
+        if any((item is None) != (result.not_run is not None) for item in run):
+            raise ValueError("tests require native_build, generator, seed and transcript_sha256 exactly when "
+                             "not_run is null")
+        if result.not_run is not None and (result.checked or result.not_covered):
+            raise ValueError("tests that did not run have no calls")
+        if len(result.contradictions) > result.checked:
+            raise ValueError("tests have more contradictions than checked calls")
+        return result
+
+    @property
+    def passed(self) -> bool:
+        return self.checked > 0 and not self.contradictions
+
+    @property
+    def ref(self) -> DocumentRef:
+        return DocumentRef.of(self.tests_id, self)
 
 
 @dataclass(frozen=True, slots=True)
