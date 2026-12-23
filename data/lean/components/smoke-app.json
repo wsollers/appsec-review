@@ -5545,7 +5545,7 @@
     },
     {
       "subject": "the storage service (CAMERA_STORAGE_HOST and CAMERA_STORAGE_PORT)",
-      "reason": "The handlers send the user name in the header X-Subject and rely on the storage service to accept that header only from this server and to enforce balances, ownership and single use of receipts. Its status, headers and body are data from another program, can differ for identical requests and have no size limit. The host defaults to storage and the port to 8090. The description of atoi covers a port text of at most 9 characters, and no file of the project limits how long CAMERA_STORAGE_PORT may be."
+      "reason": "The handlers send the user name in the header X-Subject and rely on the storage service to accept that header only from this server and to enforce balances, ownership and single use of receipts. Its status, headers and body are data from another program, can differ for identical requests and have no size limit. The host defaults to storage and the port to 8090. C defines atoi only for a number that fits an int, and no file of the project limits what CAMERA_STORAGE_PORT may contain."
     },
     {
       "subject": "the keys (STUDIO_STORE_HMAC_KEY, STUDIO_TICKET_HMAC_KEY, STUDIO_WEBHOOK_SECRET)",
@@ -5574,6 +5574,10 @@
     {
       "subject": "objects that are set up on first use",
       "reason": "compute_checkout_order keeps its catalog in a static local, and mint_session_ticket, verify_store_receipt and the checkout handler keep regular expressions there. Each relies on C++ to set the object up once and completely. No expression can state what such an object holds before a call."
+    },
+    {
+      "subject": "functions that the compiler writes",
+      "reason": "The source declares no destructor for CheckoutOrder and VerifiedStoreReceipt, so the compiler writes them. They have no entry here, so no question about them alone can be asked. If a function of this contract calls one, the model of that function contains its code. The functions that the compiler writes for the handlers of the routes do have entries."
     }
   ],
   "differences": [
@@ -5651,6 +5655,11 @@
     {
       "library_id": "glibc-2.39",
       "sha256": "ba0aeb343a84ffece6a6dfb4c1b655bb0e4f6ebbc9f1968ba7db0256f352e3a3",
+      "sizes": []
+    },
+    {
+      "library_id": "libstdcxx-14.2.0",
+      "sha256": "101f0175e24a0785beb045f2ba7fdc33bc592ea46db585ff77e84a3b102de9ab",
       "sizes": []
     }
   ]

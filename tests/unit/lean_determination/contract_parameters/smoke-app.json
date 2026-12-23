@@ -77,6 +77,9 @@
     "camera.register_matchmaking_routes.-unnamed-.-lambda:a2a822eb9d": "this_:Ptr"
   },
   "outside": {
+    "_ZNKSt8__detail20_Prime_rehash_policy11_M_next_bktEm": "i64 (ptr, i64)",
+    "_ZNKSt8__detail20_Prime_rehash_policy14_M_need_rehashEmmm": "{i8, i64} (ptr, i64, i64, i64)",
+    "_ZSt11_Hash_bytesPKvmm": "i64 (ptr, i64, i64)",
     "getenv": "ptr (ptr)"
   }
 }
