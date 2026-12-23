@@ -18,7 +18,8 @@ looks for a proof or a counterexample:
   every input the finding covers?
 - **Each assumption the statements rely on:** Does the source support it? An assumption that several
   findings share is asked about once. This includes assumptions that only the proof of a fact about an
-  object relies on.
+  object relies on. If functions of several components keep such a fact, each of those components gets
+  its own questions, even when no statement is about it.
 - **The kind of each assumption:** Is this really something the caller or another named party sees to?
   If it is true only because of what the program stored earlier, it has to be proved as a fact about an
   object, and the answer is `no`. This is not asked about facts that are already filed that way, about
@@ -52,8 +53,9 @@ component contract.
   callers or input limits also shows every known caller and what those call. A question about other
   threads and signal handlers also shows every function that starts a thread or installs a handler, and
   what those threads and handlers run. Calls into libraries are recognized by name. A question about a
-  fact shows the functions that the contract lists for it, the other members of those classes, and
-  their callers;
+  fact shows the functions that the contracts list for it, the other members of those classes, and
+  their callers. If the build has several compiled versions of the checked function, the request lists
+  each one with its callers and says whether the statement covers it;
 - a list of what was left out because it did not fit.
 
 The request never contains the finding's ID or where it came from, an earlier decision, another tool's
@@ -115,7 +117,10 @@ appsec-review --profile copilot-prod-neon lean check-statement \
   --output new-directory
 ```
 
-- `--claims`, `--statement`, `--harness` and `--earlier` can be repeated.
+- `--claims`, `--statement`, `--harness`, `--also` and `--earlier` can be repeated.
+- `--also CONTRACT MANIFEST` adds another component of the same inventory. It is needed when functions of
+  that component keep a fact that a statement relies on. Without it the question about that fact cannot
+  be asked. Statements are checked against the component they name, harnesses against the first one.
 - `--earlier` takes the output of an earlier run and keeps the answers that still hold. An interrupted
   run can be continued this way.
 - `--requests-only` writes the requests without calling a model.
