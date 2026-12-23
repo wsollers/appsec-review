@@ -297,6 +297,7 @@ class DependencyKind(StrEnum):
     STATEMENT_CHECK = "statement_check"
     FACT_PROOF = "fact_proof"
     CALLER_COVERAGE = "caller_coverage"
+    SHARED_FACTS = "shared_facts"
     CHECKER = "checker"
     SETTINGS = "settings"
 

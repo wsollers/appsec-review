@@ -133,7 +133,7 @@ def carry_forward(previous: DeterminationResult, claim: Claim, proposition: Froz
     if previous.undecided_reason is UndecidedReason.WAITING_FOR_RECHECK:
         return CarryDecision(None, "the claim is still waiting to be checked again")
     if previous.undecided_reason is UndecidedReason.INTERNAL_FACT_NOT_PROVED and any(
-            row.problem == NOT_ATTEMPTED for row in previous.facts):
+            row.problem == NOT_ATTEMPTED for part in (previous, *previous.shared) for row in part.facts):
         return CarryDecision(None, "nobody tried to prove a fact that it needs")
     if claim.content_sha256 in repeated:
         return CarryDecision(None, "several claims are identical, so the earlier one cannot be identified")
