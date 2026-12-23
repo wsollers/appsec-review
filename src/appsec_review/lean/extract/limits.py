@@ -143,6 +143,10 @@ def carries(lay: Layout, ty: Type | None) -> bool:
     return ty[0] not in ("int", "float", "void", "opaque")
 
 
+#: Types that programs only use through the C library, which never gives out a pointer to a part of one.
+NO_NAMED_PARTS = {"_IO_FILE"}
+
+
 class _Reader:
     """Turns one function into its effects on pointers."""
 
@@ -191,16 +195,21 @@ class _Reader:
         """The size of the part that ``v`` stands for when it is used that way, or None if it isn't one.
 
         A conversion to a first member or base class leaves no instruction. Without a ``target``, an access
-        that fits into the whole object is fine. A longer one may mean any part that starts there."""
+        that fits into the whole object is fine. A longer one may mean any part that starts there. The parts
+        of a type without a definition are unknown, so there any access may mean one."""
         if v.kind not in ("local", "global", "gep"):
             return None
         source = self.types.full(self.declared.of(v))
         if target is not None and source is not None and target.identity == source.identity:
             return None
-        if source is None or (source.is_object and not source.complete):
-            if target is not None and target.is_object and (source is not None or self.types.can_be_part(target)):
+        if source is None:
+            if target is not None and target.is_object and self.types.can_be_part(target):
                 return self.types.size(target)
             return None
+        if source.is_object and not source.complete:
+            if target is not None and target.is_object:
+                return self.types.size(target)
+            return 0 if n > 0 and source.name not in NO_NAMED_PARTS else None
         parts = list(self.types.hidden(source, v.kind != "local"))
         if target is not None:
             for size, t in parts:
@@ -348,6 +357,8 @@ class _Reader:
                     slot = self.declared.of(a[1])
                     x = self.seen_as(a[0], x, slot.pointee if slot is not None else None, 0)
                 self.add("put", x, kind="text" if self.is_text_field(a[1]) else "memory")
+        elif op in ("atomicrmw", "cmpxchg") and a and not carries(self.lay, a[1].ty):
+            self.add("touch", self.operand(a[0]), size=self.lay.size(a[1].ty), kind="write", dbg=ins.dbg)
         elif op == HINT:
             assert a
             self.add("join", self.seen_as(a[0], self.operand(a[0]), ins.info["type"]), dst=ins.name)
@@ -382,7 +393,7 @@ class _Reader:
                 if a[0].ty == ("ptr",) and result is not None:
                     x = self.seen_as(a[0], x, result.pointee)
                 self.add("join", x, dst="ret ")
-        elif op not in ("checkref", "resume", "icmp", "ptrtoint", "br", "switch", "unreachable"):
+        elif op not in ("checkref", "resume", "icmp", "fcmp", "fence", "ptrtoint", "br", "switch", "unreachable"):
             # Anything new counts as an access of unknown length until it is described here.
             for x in [UNKNOWN] if a is None else [self.operand(v) for v in a if carries(self.lay, v.ty)]:
                 self.add("touch", x, size=inf, kind="write", dbg=ins.dbg)

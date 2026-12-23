@@ -3753,91 +3753,6 @@
       ]
     },
     {
-      "assumption_id": "external:getenv",
-      "kind": "library_behavior",
-      "statement": "getenv returns null, or a zero-terminated text that belongs to the environment. It changes no memory. The caller passes a zero-terminated name. The text is shorter than 2^47 bytes, because x86-64 Linux gives a process no more addresses than that. No code of the application changes its environment, so the text stays as it is. Nothing is said about its content or about whether the variable is set.",
-      "guarantor": "library",
-      "guarantor_detail": "The C library, as installed in image appsec-review/tool-native-cpp:1.0.0",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1); ensures result = null ∨ (terminated(result) ∧ strlen(result) < 0x800000000000)",
-      "origin": "model",
-      "source_refs": [
-        "app/src/save_crash.cpp: storage_host, storage_port",
-        "getenv(3), Linux manual, and C11 7.22.4.6: returns a pointer to the value, or null when the name is not found"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "getenv",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
-    },
-    {
-      "assumption_id": "external:atoi",
-      "kind": "library_behavior",
-      "statement": "For a zero-terminated text of at most 9 characters, atoi returns a number and changes no memory. Nine characters cannot hold a number outside the range of an int. For a longer text the C standard promises nothing when the number does not fit, so such a call is not covered. Nothing is said about which number comes back.",
-      "guarantor": "library",
-      "guarantor_detail": "The C library, as installed in image appsec-review/tool-native-cpp:1.0.0",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ strlen(arg1) ≤ 9",
-      "origin": "model",
-      "source_refs": [
-        "app/src/save_crash.cpp: storage_port",
-        "C11 7.22.1: the behaviour is undefined if the value cannot be represented",
-        "atoi(3), Linux manual"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "atoi",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
-    },
-    {
-      "assumption_id": "external:_ZNSt13runtime_errorC1EPKc",
-      "kind": "library_behavior",
-      "statement": "This constructor of std::runtime_error makes the exception object in the 16 bytes at arg1 and copies the zero-terminated text at arg2 into new memory. It changes no other memory. It can throw std::bad_alloc instead. The text must not overlap the object.",
-      "guarantor": "library",
-      "guarantor_detail": "The C++ library, as installed in image appsec-review/tool-native-cpp:1.0.0",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns or throws; requires writable(arg1, 16) ∧ aligned(arg1, 8) ∧ terminated(arg2) ∧ separate(arg1, 16, arg2, strlen(arg2) + 1); changes arg1, 16; creates",
-      "origin": "model",
-      "source_refs": [
-        "app/src/save_crash.cpp: sha256_hex, base64_encode",
-        "C++17 [runtime.error]: explicit runtime_error(const char* what_arg)"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "_ZNSt13runtime_errorC1EPKc",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
-    },
-    {
-      "assumption_id": "external:_ZNSt13runtime_errorC2EPKc",
-      "kind": "library_behavior",
-      "statement": "This constructor of std::runtime_error makes the exception object in the 16 bytes at arg1 and copies the zero-terminated text at arg2 into new memory. It changes no other memory. It can throw std::bad_alloc instead. The text must not overlap the object. The constructor of camera::Problem calls it for its base class.",
-      "guarantor": "library",
-      "guarantor_detail": "The C++ library, as installed in image appsec-review/tool-native-cpp:1.0.0",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns or throws; requires writable(arg1, 16) ∧ aligned(arg1, 8) ∧ terminated(arg2) ∧ separate(arg1, 16, arg2, strlen(arg2) + 1); changes arg1, 16; creates",
-      "origin": "model",
-      "source_refs": [
-        "app/src/media.hpp: Problem",
-        "C++17 [runtime.error]: explicit runtime_error(const char* what_arg)"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "_ZNSt13runtime_errorC2EPKc",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
-    },
-    {
       "assumption_id": "external:_Z10EVP_DigestPKvmPhPjPK9evp_md_stPv",
       "kind": "library_behavior",
       "statement": "EVP_Digest reads the arg2 bytes at arg1. It returns 0, or it writes 32 bytes to arg3 and the number 32 to the integer at arg4. It changes no other memory. It works on a copy in new memory, so it can throw std::bad_alloc. The four ranges must not overlap, and arg6 has to be null. Nothing is said about which 32 bytes it writes.",
@@ -3977,6 +3892,18 @@
       "main_path": "app/src/api.cpp",
       "callers_checked": true,
       "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "glibc-2.39",
+      "sha256": "6927e334fdca4de0f835968884f90f480134dfd8217876fb855ac3978ee9a995",
+      "sizes": []
+    },
+    {
+      "library_id": "libstdcxx-14.2.0",
+      "sha256": "267548ee919ecb2c2a90f349561bc0784c2b4b4f24e76cf9101ca12e7eb04f40",
+      "sizes": []
     }
   ]
 }

@@ -483,8 +483,8 @@
   ],
   "exclusions": [
     {
-      "subject": "the client's time (client_time_ms)",
-      "reason": "encode_snapshot receives any signed 64-bit number and refuses a negative one. No assumption limits it."
+      "subject": "what a client sends in a request",
+      "reason": "Any value that a request can carry is possible. The conditions state only the limits that the code applies before a call."
     },
     {
       "subject": "the build that was analysed",
