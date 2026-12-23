@@ -511,7 +511,8 @@ confirmed only if all of these hold:
 - The checking agent accepted the statement or harness as matching the finding. Yes on every assumption
   is not needed, because a failure seen in the native code stays real. A refutation still needs it.
 - The failure happened in native code. A sanitizer report, a crash, or a wrong result that the test
-  defined in advance all count.
+  defined in advance all count. It must be a kind of failure that the finding reports, so a wrong result alone
+  never confirms a finding that reports only a memory error.
 - The native run started at an entry function, or was the target's own program.
 - The entry where it started has passed the input-limit question below.
 - The test's own setup passed its separate condition check.
@@ -801,10 +802,10 @@ Yes in the "can confirm" column means under [the standard above](#what-a-confirm
   - image `sha256:1a271c287379e94443679011dd3df15476bc39ec424361c44b2b91830b653c47`
   - header `sha256:9eb069c6c7b2de316c68c9af758538de0a8c358c2d7ec980ec79c9756f937ede`, from commit `09e32352e`
 
-  The image lacks the headers of OpenSSL, SQLite, libpng and OpenGL. If a DDNet file fails because a header is
-  missing, the session tries it once more with the build image's `usr/include/<platform>` and `usr/include`, each
-  given with `--idirafter` after all other include paths. The parallel job does the same since `db189ba01`. With them
-  it reads 113 of the 140 files of DDNet 20.2.1, and 103 without. The code in the table below needs none of them.
+  The image lacks the headers of OpenSSL, SQLite, libpng and OpenGL. For every DDNet file, the session therefore also
+  gives it the build image's `usr/include/<platform>` and `usr/include`, each with `--idirafter` after all other
+  include paths. The parallel job does the same for every file it reads. With them it reads 113 of the 140 files of
+  DDNet 20.2.1, and 103 without. The code in the table below needs none of them.
 - **What the two tools can read.** Before any search, a check that only parsed files was run on Smoke
   C++, the four DDNet snapshots and DDNet 20.2.1. It tested no property and looked at no finding.
 
@@ -1170,10 +1171,23 @@ for each finding.
   | `4386ab2a3f635aa9951587b246f9e0ed9ef90f84` | A run on changed files could still name the commit as its source |
   | `384f27476aa62d543f54cf74daeceeb6e2a5d4db` | Contracts could lose conditions about library functions that are compiled into the target |
   | `3e7054630bd8519c8487fc946ad7babdaf3f2b2c` | A contract for files that the source doesn't have was reported as a gap. The contracts for both Smoke C++ commits are in one folder. A C++ project inside another could be used instead of the outer one |
+  | `8506d3fe918cb15f535c51a5d3db9f1529c76607` | A run could save a hash of its source where the commit belongs, so no contract answered for a function that several of them list |
+  | `b263a9e40aa47d0d52bd58a636078ca2c7bb7f4a` | A statement could be fixed for a finding without a usable rule, although nobody had said what kind of failure it reports |
+  | `fa792e492555428aa9729f520152a3ed7b1b2b67` | If a model's answer was cut off, only its end could be used |
+  | `832f97e927671a0e703b27576f439b24ed819c14`, `f150c89013de944fe64c551aa83af8afb135864a` | No report was written if a run could not save a round. A result kept after a limit had ended the work on it gave the wrong reason |
+  | `e9603a29429d54e7cfabae68ddbdccc86992c0bc`, `ffca3c179d365a30989bcb6977739c20b05b4d61` | A model copied characters of a `std::string` that were never set without reporting it. The second commit contains the first and documents it |
+  | `ac7c25c6cf3db58adaf520598e41d9d9af892f24` | The configured limits on the length of a prompt and of an answer never reached the model, and nothing recorded that |
+  | `fd89b5e7387bb9f1f19a900f71da7ea06f22deb6`, `6b2312ad014a0ab107da12355f0e32572e4797a2`, `d31c2bb7a3e1e4e1d4fae4186377d580d3cf912d`, `4ee1b70cf7fa6146514384fcd56b789f9259dd3b` | Only for DDNet: its C++ build was refused, or most of its files had no syntax tree or no compiler output, so no model could be made |
 
-  Two more fixes are still to come. Their commits are added here before the first run on that target. Until then the
-  script refuses every run on it.
-  - **DDNet:** the job that builds the target can't handle DDNet's build files yet.
+  More fixes are still to come. Their commits are added here before the first run that needs them. Until then the
+  script refuses every such run.
+  - **Every run:** the record of the kind of failure given to a finding without a rule, and the fix so that a wrong
+    result confirms only a finding that reports one. Without the second one, a finding that reports only a memory
+    error could be confirmed by a run that returned a wrong result without any memory error. The same check decides
+    whether a broken variant fails as claimed, so refutations depend on it too.
+  - **Every run:** a higher limit on the number of assumptions. The format holds 1,024, and a contract that needs more
+    is refused as a whole. That affects ten Smoke C++ contracts and possibly some for DDNet. The contracts and their
+    functions stay as registered.
   - **Smoke C++:** the root project compiles the files of `app` and `gameserver` too, so the build plan leaves out
     their own projects. The Dockerfiles build exactly those two, with other macros and headers. With the fix, a
     refutation stays undecided, with a reason of its own, if the function's code differs between the builds or can't
@@ -1202,6 +1216,11 @@ again, without seeing what the stopped attempt had decided.
   failed, crashed or was killed.
 - **A job starts again only if its attempt did not end.** What an attempt decided, or has decided so far, is never a
   reason to repeat or stop it. A gap that might close on a second try is no reason either.
+- **Saving the round may be repeated if nothing was saved.** `job_lean_round_record` decides nothing, and it can end
+  without a saved round. It may then be started again after a repair, which `repaired_commits` names. The jobs
+  before it must not run again if they had ended. If one does, the new round does not count and every finding stays
+  undecided, as after the first attempt. The only exception is the one below for findings that missed their attempt: if
+  no contract got a model because a tool or the host failed, all of them did.
 - **A repair that an unfinished job needs is allowed.** The run keeps its ID, and `repaired_commits` in the registry
   names the new commit. If the repair makes a job run again that had ended, the later attempt counts, because the jobs
   after it read that one. A note beside the verdict says so. Once there is a saved round, no repair changes it.
@@ -1259,13 +1278,13 @@ The manifest (`appsec-review/formalization-scoring/1`) names the files. Paths ar
 - **Pipeline answers** come straight from the saved runs. A run has one bundle for each contract, and a list of the
   claims that no contract covers. The scorer checks every hash and record again. It refuses a run that is not named
   in `registry.json`, did not use its registered contracts, lacks a bundle, loses a claim or read a different version
-  of the published list. It also refuses a saved round if an earlier attempt at it had ended. The cost covers the whole
-  run. The output must still lie in its run folder. Otherwise the scorer cannot tell which attempts there were or which
+  of the published list. It also refuses a saved round if there is an earlier one, or if jobs before it ran again without
+  being allowed to. The cost covers the whole run. The output must still lie in its run folder. Otherwise the scorer cannot tell which attempts there were or which
   contracts the run was told to use, and a note beside the verdict says so.
 - **A run without a saved round** leaves every claim it read undecided. It has none if no contract got a model or if
   it never got that far. In the first case the job that saves rounds still ends, so the run counts as finished, and
-  the report gives the job's reasons. The scorer refuses to treat a run this way if it finds a saved round in the
-  run's folder.
+  the report gives the job's reasons. The scorer refuses to treat a run this way if it finds a saved round that
+  counts in the run's folder.
 - **Baseline answers** use one file per method and list (`appsec-review/formalization-answers/1`), with
   the outcome, the check answers, where the native failure started, and the cost. The outcome `not_tested` needs the
   reason `blocked` or `not_started`. Only CBMC, ESBMC and sanitizers can have it.
@@ -1399,3 +1418,7 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | At the coordinator's request: contracts may still change, so a script compares them with the entry list when a run is named, and the scorer refuses a run that read other contracts. Added `3e7054630` to the required commits. Said that the new job for proving facts counts as deciding. The DDNet sessions may give ESBMC the build image's headers, as the parallel job does. Rules for findings, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed, and no DDNet baseline session had started |
 | 2026-12-23 | At the coordinator's request: a run on Smoke C++ also needs a fix that is still to come, so that the separate builds of `app` and `gameserver` are taken into account. Until then the script refuses these runs. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | The pipeline now tells apart findings that it never tried because a job's time was over, and findings that used up a limit. The first kind is treated like a tool failure: it stays undecided, and counts towards the 10% that allow the failed jobs to run once more. The second kind had its attempt and does not count, as for CBMC and ESBMC. The report gives both numbers. Outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | At the coordinator's request: five more commits are required, and three more fixes that are still to come. Saving a round decides nothing, so it may be repeated if nothing was saved, as long as no job before it runs again. Before, the first attempt that ended counted even if it had saved nothing. Outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | At the coordinator's request: every run needs one more fix that is still to come, so that a wrong result confirms only a finding that reports one. The plan now says the same for the native tests of every baseline. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | At the coordinator's request: the fix for characters of a `std::string` that were never set, and the four that DDNet's build needs, are published and are now required by commit. DDNet's full build with them is still to come and may need another one. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | At the coordinator's request: the fix that makes the limits on prompt and answer length reach the model is published and now required by commit. Every run needs one more fix that is still to come, a higher limit on the number of assumptions in a contract. For DDNet, ESBMC now gets the build image's headers for every file, not only after a file failed, because the parallel job always did so. No DDNet session has started. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |

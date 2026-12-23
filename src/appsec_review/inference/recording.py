@@ -39,7 +39,7 @@ from appsec_review.observability.events import redact_secret_text, redact_secret
 
 from .errors import (
     SCHEMA_FAILURE_CLASSES, CopilotRoutingError, ExecutionContractError, ExecutionLimit, FailureCategory, ModelCancelled,
-    ModelOutputError, ModelTimeout, ProviderError, failure_category,
+    ModelOutputError, ModelTimeout, PromptLimitExceeded, ProviderError, failure_category,
 )
 from .request import Infer, ModelRequest, ModelResult, ReviewModelRequest
 from .usage import Usage, token_count
@@ -330,6 +330,8 @@ def _error_envelope(error: BaseException, *, depth: int = 0) -> dict[str, Any]:
                      raw_response_truncated=bool(getattr(error, "raw_response_truncated", False)))
     elif category is FailureCategory.BUDGET:
         value["code"] = error.code
+        if isinstance(error, PromptLimitExceeded):
+            value.update(tokens=error.tokens, cap=error.cap)
     else:
         value.update(code="application_contract_failure", exception_type=type(error).__name__)
     raw_notes = getattr(error, "__notes__", [])
@@ -367,7 +369,7 @@ def _primary_error(error: Any) -> BaseException:
         "contract": {"code", "exception_type"},
     }
     # Schema envelopes written before T-5022 lack the diagnostic fields; they stay readable.
-    optional = {"schema": _SCHEMA_DIAGNOSTICS}
+    optional = {"schema": _SCHEMA_DIAGNOSTICS, "budget": {"tokens", "cap"}}
     if type(category) is not str or category not in fields:
         raise ExecutionContractError("unsupported model recording error semantics")
     present = set(error) - {"category", "message"}
@@ -396,6 +398,11 @@ def _primary_error(error: Any) -> BaseException:
     if category == "budget":
         if message != error["code"]:
             raise ExecutionContractError("inconsistent recorded execution limit")
+        if "tokens" in error or "cap" in error:
+            tokens, cap = token_count(error.get("tokens")), token_count(error.get("cap"))
+            if tokens is None or cap is None or error["code"] != "model_token_cap":
+                raise ExecutionContractError("invalid recorded prompt limit")
+            return PromptLimitExceeded(tokens=tokens, cap=cap)
         return ExecutionLimit(error["code"])
     _text(error["exception_type"], 128)
     if error["code"] != "application_contract_failure":
@@ -448,6 +455,7 @@ def _result(value: Any, *, legacy: bool = False) -> ModelResult:
         "client_cold_start_ms",
         "peak_input_tokens",
         "peak_output_tokens",
+        "model_limits",
     }
     if type(value) is not dict or not required <= set(value) or set(value) - required - metadata - optional:
         raise ExecutionContractError("invalid model recording result fields")
@@ -464,6 +472,8 @@ def _result(value: Any, *, legacy: bool = False) -> ModelResult:
             raise ExecutionContractError("invalid recorded usage or connection duration")
     if value.get("client_reused") is not None and type(value["client_reused"]) is not bool:
         raise ExecutionContractError("invalid recorded client reuse")
+    if value.get("model_limits") is not None and type(value["model_limits"]) is not dict:
+        raise ExecutionContractError("invalid recorded model limits")
     _text(value["raw_response"], _RESPONSE_BYTES, optional=True)
     for name in ("served_model", "served_provider"):
         _text(value[name], 256, optional=True)
@@ -565,6 +575,7 @@ def _replay(scope: _Scope, path: Path, key: str, sequence: int, origin: str | No
         usage_unavailable_reason="recorded_replay",
         client_reused=None,
         client_cold_start_ms=None,
+        model_limits=None,
     )
     return attach_peak_tokens(
         replayed,

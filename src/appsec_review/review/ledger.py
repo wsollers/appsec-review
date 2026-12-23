@@ -15,6 +15,7 @@ import json
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
+from appsec_review.review.claims import merge_preconditions
 from appsec_review.review.identity import make_id, sha256_hex
 from appsec_review.review.models import (
     Admissibility, CellRecord, CellStatus, Claim, ClaimState, EvidenceRelation, Gap, GapClass,
@@ -586,7 +587,7 @@ class Projection:
         return sha256_hex(self.to_json())
 
 
-_IDENTITY_FIELDS = ("affected_entities", "weakness_cwe", "security_predicate", "preconditions")
+_IDENTITY_FIELDS = ("affected_entities", "weakness_cwe", "security_predicate")
 _LANE_ORDER = {lane: index for index, lane in enumerate(Lane)}
 
 
@@ -680,10 +681,16 @@ def _merge_proposals(proposals: list[tuple[Claim, str]]) -> tuple[Claim, tuple[s
     for claim, _ in proposals[1:]:
         if any(getattr(claim, name) != getattr(first, name) for name in _IDENTITY_FIELDS):
             raise IntegrityError(f"claim identity collision with unequal content: {first.claim_id}")
-    canonical = min((claim for claim, _ in proposals),
-                    key=lambda claim: (_LANE_ORDER[claim.lane], claim.package_id, claim.statement))
+    canonical = min(
+        (claim for claim, _ in proposals),
+        key=lambda claim: (_LANE_ORDER[claim.lane], claim.package_id, claim.statement, claim.preconditions),
+    )
     cells = tuple(sorted({cell for claim, _ in proposals for cell in claim.origin_cell_ids}))
-    return replace(canonical, origin_cell_ids=cells), tuple(sorted(digest for _, digest in proposals))
+    merged_preconditions = merge_preconditions(*(claim for claim, _ in proposals))
+    return (
+        replace(canonical, origin_cell_ids=cells, preconditions=merged_preconditions),
+        tuple(sorted(digest for _, digest in proposals)),
+    )
 
 
 def _walk(claim_id: str, transitions: list[tuple[int, ClaimState, ClaimState, str | None, dict[str, Any]]]

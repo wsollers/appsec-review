@@ -5,6 +5,8 @@
     python tools/ddnet/ddnet.py config 20.2.1 [--codeql-source sha256:...]
     python tools/ddnet/ddnet.py facts 20.2.1 --check     # drop --check to start the run
     python tools/ddnet/ddnet.py history 2026-03-05 --check
+    python tools/ddnet/ddnet.py job 20.2.1 job_cpp_compiled_analysis --check
+    python tools/ddnet/ddnet.py lean 20.2.1 --check
     python tools/ddnet/ddnet.py github-scan 20.2.1 [--build-only]
 
 Snapshots and limits come from snapshots.toml. Run it with the repository's Python environment.
@@ -33,7 +35,15 @@ BASE = "audit-buildenv-cpp:local"
 CODEQL_SOURCE = "audit-codeql:custom-2.27.0"
 MODEL_JOBS = ("job_target_analysis_plan", "job_project_build", "job_dependency_intelligence",
               "job_owasp_control_assessment")
+# The review itself. No run here reaches these jobs, but the connectivity job of a run that is not
+# collection-only asks for the model of every job that is on.
+REVIEW_JOBS = ("job_independent_review_club", "job_poc_generation", "job_lean_finding_verification",
+               "job_remediation_planning", "job_remediation_validation")
+REVIEW_MODELS = r"(?m)^\[jobs\.job_inference_security_review\.settings\.models\.\w+\]$"
 HISTORY_JOB = "job_source_history_analysis"
+LEAN_JOB = "job_lean_model_generation"
+ESBMC_JOB = "job_esbmc_analysis"
+PUBLICATION_JOB = "job_review_data_indexing"
 
 
 def snapshots() -> dict[str, Any]:
@@ -86,13 +96,18 @@ def active_reviews() -> list[str]:
 
 
 def starts_work(argv: Sequence[str]) -> bool:
-    """Whether a command line is a review run outside Dagster, or this tool's own run or scan."""
+    """Whether a command line is a review run outside Dagster, or this tool's own run or scan.
+
+    A shell only names the command it will start, for example while it queues; the command has its own process.
+    """
+    if argv and Path(argv[0]).name in ("bash", "sh", "dash"):
+        return False
     for index, item in enumerate(argv):
         rest = argv[index + 1:]
         if Path(item).name == "appsec-review" or item in ("appsec_review", "appsec_review.cli"):
             return bool({"run", "start", "quick-review", "resume"} & set(rest))
         if Path(item).name == "ddnet.py":
-            return ("--check" not in rest and bool({"facts", "history"} & set(rest))) or (
+            return ("--check" not in rest and bool({"facts", "history", "job", "lean"} & set(rest))) or (
                 "github-scan" in rest and "--build-only" not in rest)
     return False
 
@@ -190,7 +205,10 @@ def pins_path(name: str) -> Path:
 def overrides(name: str, facts: Mapping[str, Any]) -> dict[tuple[str, str], Any]:
     codeql = "jobs.job_codeql_analysis.settings"
     values: dict[tuple[str, str], Any] = {(f"jobs.{job}.settings.model", "enabled"): False for job in MODEL_JOBS}
+    values.update({(f"jobs.{job}.settings", "enabled"): False for job in REVIEW_JOBS})
     values.update({
+        (f"jobs.{LEAN_JOB}.settings", "enabled"): True,
+        (f"jobs.{LEAN_JOB}.settings", "target"): "ddnet",
         ("jobs.job_owasp_control_assessment.settings", "enabled"): False,
         ("jobs.job_source_history_analysis.settings.github", "enabled"): False,
         ("jobs.job_project_build.settings.profiles.native", "tag"): image_tag(name),
@@ -221,6 +239,9 @@ def replace_values(text: str, values: Mapping[tuple[str, str], Any]) -> str:
 
 def config_text(name: str, document: Mapping[str, Any]) -> str:
     text = (ROOT / "appsec-review.toml").read_text(encoding="utf-8")
+    text, count = re.subn(REVIEW_MODELS, r"\g<0>\nenabled = false", text)
+    if not count:
+        raise SystemExit("appsec-review.toml has no models of job_inference_security_review")
     return replace_values(text, overrides(name, document["facts"]))
 
 
@@ -255,7 +276,7 @@ def present(image: str) -> bool:
                           stderr=subprocess.DEVNULL, check=False).returncode == 0
 
 
-def load(name: str) -> Any:
+def load(name: str, *, lean: bool = False) -> Any:
     """Load the snapshot's configuration with this checkout's code."""
     os.environ.update({"PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(ROOT / "src"),
                        "APPSEC_REVIEW_HOST_PINS": str(pins_path(name))})
@@ -267,7 +288,15 @@ def load(name: str) -> Any:
     imported = Path(appsec_review.__file__ or "").resolve()
     if not imported.is_relative_to(ROOT / "src"):
         raise SystemExit(f"appsec_review was imported from {imported}")
-    return load_config(config_path(name), profile="dev", collection_only=True)
+    if not lean:
+        return load_config(config_path(name), profile="dev", collection_only=True)
+    # A collection-only run admits neither Lean models nor ESBMC. This one starts its jobs one by one instead.
+    config = load_config(config_path(name), profile="dev", cbmc=False, esbmc=True)
+    from appsec_review.jobs.job_review_intake.job import required_models
+
+    if needed := required_models(json.loads(config.resolved_json))[0]:
+        raise SystemExit(f"these jobs would still use a model: {sorted({item['job_id'] for item in needed})}")
+    return config
 
 
 def unavailable_images(resolved: Mapping[str, Any]) -> list[str]:
@@ -282,18 +311,40 @@ def unavailable_images(resolved: Mapping[str, Any]) -> list[str]:
                    or pin["image_id"] not in (None, image_id(pin["tag"] or pin["image_id"]))})
 
 
-def run_history(config: Any, target: Path) -> int:
-    """Run the commit-history job after only the jobs it needs, under the facts run's configuration."""
+def job_graph(config: Any) -> Mapping[str, Sequence[str]]:
+    """The jobs of a facts run, or of a run that also generates Lean models and runs ESBMC."""
+    if config.collection_only:
+        return dict(config.collection_graph)
+    from appsec_review.orchestration.topology import upstream_closure, wave1_dependencies
+    from appsec_review.runtime import job_is_enabled
+
+    enabled = wave1_dependencies({job_id for job_id in config.jobs if job_is_enabled(config, job_id)}) or {}
+    wanted = {LEAN_JOB, PUBLICATION_JOB}
+    return {job_id: enabled[job_id]
+            for job_id in wanted.union(*(upstream_closure(job_id, enabled, set(enabled)) for job_id in wanted))}
+
+
+def job_order(config: Any, lasts: Sequence[str]) -> list[str]:
+    """These jobs, each after only the jobs it needs."""
     from appsec_review.orchestration.topology import upstream_closure
+
+    graph, order = job_graph(config), []
+    for last in lasts:
+        pending = {last, *upstream_closure(last, graph, set(graph))} - set(order)
+        while pending:
+            order.append(min(item for item in pending if not pending & set(graph[item])))
+            pending.remove(order[-1])
+    return order
+
+
+def run_jobs(config: Any, target: Path, lasts: Sequence[str]) -> int:
+    """Start these jobs and the jobs they need one by one, all in one run."""
     from appsec_review.runtime.launch import launch, launch_inputs
     from appsec_review.runtime.registry import builtin_registry
     from appsec_review.runtime.runner import JobRunner
 
-    graph, registry, run_id = config.collection_graph, builtin_registry(), None
-    pending = {HISTORY_JOB, *upstream_closure(HISTORY_JOB, graph, set(graph))}
-    while pending:
-        job_id = min(item for item in pending if not pending & set(graph[item]))
-        pending.remove(job_id)
+    registry, run_id = builtin_registry(), None
+    for job_id in job_order(config, lasts):
         job = registry.build(job_id)
         outcome = launch(JobRunner(config), job, launch_inputs(job, target=target), run_id=run_id)
         run_id = outcome["run_id"]
@@ -301,10 +352,14 @@ def run_history(config: Any, target: Path) -> int:
     return 0
 
 
-def facts(name: str, document: Mapping[str, Any], check: bool, history_only: bool = False) -> int:
+def facts(name: str, document: Mapping[str, Any], check: bool, only: str | None = None) -> int:
     if config_path(name).read_text(encoding="utf-8") != config_text(name, document):
         raise SystemExit(f"{config_path(name).name} is out of date; run `ddnet.py config {name}` again")
-    config = load(name)
+    config = load(name, lean=only == LEAN_JOB)
+    if only and only not in job_graph(config):
+        raise SystemExit(f"{only} is not a job of a facts run")
+    # The models come first, so a failure in a job they don't need can't cost them.
+    lasts = (LEAN_JOB, PUBLICATION_JOB) if only == LEAN_JOB else (only,)
     from appsec_review import cli
     from appsec_review.container_runtime.derived_images import cleanup_run_derived_images
     from appsec_review.storage.runs import RunStore
@@ -330,14 +385,14 @@ def facts(name: str, document: Mapping[str, Any], check: bool, history_only: boo
     argv = ["--config", str(config_path(name)), "--profile", "dev", "start", "--target",
             str(checkout_path(name)), "--collection-only"]
     print(json.dumps({"snapshot": name, **identity, "runs_dir": str(config.runtime.runs_dir), "first_run_serial": first,
-                      **({"job": HISTORY_JOB} if history_only else
-                         {"jobs": len(config.collection_graph), "command": ["appsec-review", *argv]}),
+                      **({"jobs_in_order": job_order(config, lasts)} if only else
+                         {"jobs": len(job_graph(config)), "command": ["appsec-review", *argv]}),
                       "unavailable_images": missing, "active_reviews": active}, indent=1))
     if check or missing or active:
         return 1 if missing or active else 0
     RunStore.create = create  # type: ignore[method-assign]
     try:
-        return run_history(config, checkout_path(name)) if history_only else int(cli.main(argv) or 0)
+        return run_jobs(config, checkout_path(name), lasts) if only else int(cli.main(argv) or 0)
     finally:
         RunStore.create = original  # type: ignore[method-assign]
         for path in created:
@@ -402,14 +457,16 @@ def main() -> int:
     document = snapshots()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
-    for command in ("checkout", "image", "config", "facts", "history", "github-scan"):
+    for command in ("checkout", "image", "config", "facts", "history", "job", "lean", "github-scan"):
         sub = commands.add_parser(command)
         sub.add_argument("snapshot", choices=sorted(document["snapshots"]))
         if command == "checkout":
             sub.add_argument("--from", dest="source", help="local clone to copy from instead of the URL")
         elif command == "config":
             sub.add_argument("--codeql-source", metavar="IMAGE_ID", help="ID of a rebuilt CodeQL source image")
-        elif command in ("facts", "history"):
+        elif command in ("facts", "history", "job", "lean"):
+            if command == "job":
+                sub.add_argument("job", help="the last job to run")
             sub.add_argument("--check", action="store_true", help="validate everything without starting the run")
         elif command == "github-scan":
             sub.add_argument("--build-only", action="store_true", help="test the build without CodeQL")
@@ -420,8 +477,9 @@ def main() -> int:
         image(args.snapshot)
     elif args.command == "config":
         write_config(args.snapshot, document, args.codeql_source)
-    elif args.command in ("facts", "history"):
-        return facts(args.snapshot, document, args.check, history_only=args.command == "history")
+    elif args.command in ("facts", "history", "job", "lean"):
+        only = {"history": HISTORY_JOB, "lean": LEAN_JOB}.get(args.command, getattr(args, "job", None))
+        return facts(args.snapshot, document, args.check, only)
     else:
         github_scan(args.snapshot, document, args.build_only)
     return 0

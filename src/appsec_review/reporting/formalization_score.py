@@ -731,7 +731,7 @@ def run_notes(sets: Iterable[FindingSet]) -> list[str]:
                      "undecided.")
     if repeated:
         notes.append(f"Jobs that had already ended ran again: {', '.join(repeated)}. The later attempt counts, so its "
-                     "decisions were made after earlier ones existed.")
+                     "decisions were made after the first attempt had ended.")
     if unknown:
         notes.append(f"It is not known which attempts of its jobs the pipeline's answers come from, or whether it used "
                      f"the registered contracts ({', '.join(unknown)}), because the saved round no longer lies in its "

@@ -77,8 +77,6 @@
     "camera.register_matchmaking_routes.-unnamed-.-lambda:a2a822eb9d": "this_:Ptr"
   },
   "outside": {
-    "getenv": "ptr (ptr)",
-    "atoi": "i32 (ptr)",
-    "_ZNSt13runtime_errorC2EPKc": "void (ptr, ptr)"
+    "getenv": "ptr (ptr)"
   }
 }

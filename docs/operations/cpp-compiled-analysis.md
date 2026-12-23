@@ -81,6 +81,19 @@ PHP and Python development packages at the versions those build environments pin
 resolve to the same headers in the replay; see `containers/tools/native-cpp/README.md`. Joined
 `-isystem`, `-iquote` and `-idirafter` forms are retained like `-I`.
 
+A target that uses CMake's `target_precompile_headers` is built with a generated wrapper
+(`cmake_pch.h` or `cmake_pch.hxx`) and a precompiled file next to it. Neither works in a replay: the
+wrapper names headers by their path in the build container, and the precompiled file only fits the
+options of the original build. Normalization therefore replaces the wrapper with one `-include` for
+each header it names. The source sees the same headers in the same order, but not as system headers,
+so their warnings are no longer hidden. The replacement happens only when the wrapper has exactly the
+form CMake writes and every absolute path in it lies in the accepted source or build tree; any other
+forced header stays as the build named it. Every job that replays the normalized commands gets the
+result: the AST, IR and Infer replays, the symbol index, the code property graph, Clang static
+analysis, alias analysis, CBMC, ESBMC and Lean model generation. PoC generation compiles in the build
+image from the captured command, where the wrapper's paths exist, so it keeps the wrapper and leaves
+out only Clang's precompiled file.
+
 The AST and IR replays write a per-unit receipt. When only some units fail, the job indexes the
 others and records one gap per failed unit: a missing header is named
 (`<path>: ast replay header not found in tool-native-cpp: php.h (...)`), and other failures carry

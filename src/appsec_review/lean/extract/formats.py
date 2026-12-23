@@ -28,7 +28,7 @@ def _constant_text(tr: _Translator, e: E) -> bytes | None:
 
 def _limit(tr: _Translator, v: Value) -> E:
     """What is left of the array member that ``v`` comes from."""
-    return E("onat", "N?", (), tr.member_limit(v))
+    return tr.limit(v)
 
 
 def pieces(tr: _Translator, v: Value, rest: list[Value], attrs: list[dict[str, Any]], dbg: int | None) -> E:
