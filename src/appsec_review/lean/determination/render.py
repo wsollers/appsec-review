@@ -56,6 +56,7 @@ from .expressions import (
     AFTER,
     BEFORE,
     BLOCK,
+    KEYWORDS,
     MEM,
     POINTER,
     RESULT,
@@ -210,6 +211,8 @@ class Question:
     """The preconditions with ``confirms_only``. The statement does not assume them."""
     keeps: bool = False
     """Whether the postcondition is a fact about an object, which has to hold after an exception too."""
+    named: str | None = None
+    """The object of that fact when the function does not receive it. The statement is about every pointer."""
 
     def term(self, name: str) -> Term:
         return dict(self.terms)[name]
@@ -218,6 +221,11 @@ class Question:
     def inputs(self) -> tuple[ModelParameter, ...]:
         """The parameters the source has. The model's own come before them."""
         return self.function.parameters[len(self.function.parameters) - len(self.parameters):]
+
+    @property
+    def variables(self) -> tuple[tuple[str, str], ...]:
+        """Everything the statement holds for all of, besides memory: the parameters, and ``named`` after them."""
+        return (*self.parameters, (self.named, "Ptr")) if self.named is not None else self.parameters
 
     @property
     def ways_out(self) -> tuple[tuple[str, str], ...]:
@@ -377,33 +385,52 @@ def fact_question(fact: ExternalAssumption, function: ModelFunction, contract: C
     no object is left, so a stop is accepted wherever the analysed build has one. The function has to
     name the object as the fact does, unless the fact has its own wording for it. A wording that uses
     the result says nothing about an exception, so the function then has to return normally.
+
+    A wording can also name an object that the function does not receive. The statement is then about
+    every pointer for which ``given`` holds. An address where there is no such object adds nothing to
+    prove, because no condition holds that reads memory which is not there.
     """
     assert fact.keepers is not None
     wording = fact.keepers.worded(function.function_id)
-    if wording is not None and wording.object is not None:
-        raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
-                          f"{function.qualified_name} does not receive the object, and a statement about an object that "
-                          "a function does not receive cannot be written yet")
+    named = wording.object if wording is not None else None
     claimed = wording.lean_expr if wording is not None else fact.lean_expr
     question = read_question(
         Property(PropertyTemplate.POSTCONDITION, ensures=claimed, may_throw=True), function, contract, manifest,
-        given=given, keeps=True)
+        given=given, keeps=True, named=named)
+    if named is not None:
+        rows = {row.precondition_id: term for row, term in question.preconditions if row in given}
+        for name, term in (("the fact", question.term("ensures")), *rows.items()):
+            if term is None or not any(row.op == "parameter" and row.name == named for row in term.walk()):
+                raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+                                  f"{name}: it says nothing about {named}, the object that {function.qualified_name} does "
+                                  "not receive")
     question = replace(question, stops=_places_to_stop(function, manifest, question.outside))
     returned = any(row.op == "result" for row in question.term("ensures").walk())
     return replace(question, may_throw=False) if returned else question
 
 
 def read_question(chosen: Property, function: ModelFunction, contract: ComponentContract, manifest: ModelManifest,
-                  *, given: tuple[Precondition, ...] = (), keeps: bool = False) -> Question:
-    """Parse and check everything a statement is made of. Raises ``NotRendered``."""
+                  *, given: tuple[Precondition, ...] = (), keeps: bool = False, named: str | None = None) -> Question:
+    """Parse and check everything a statement is made of. Raises ``NotRendered``.
+
+    ``named`` is a pointer that the function does not receive. Only the property and ``given`` can use it.
+    """
     module, parameters, takes_ext, takes_fuel, result = _signature(function, manifest)
-    before, after = Scope(parameters), Scope(parameters, result)
+    own = before = Scope(parameters)
+    if named is not None:
+        if named in dict(parameters) or named in KEYWORDS or _NAME.fullmatch(named) is None:
+            raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+                              f"the object that {function.qualified_name} does not receive cannot be called {named}, "
+                              "because that name already has a meaning there")
+        before = Scope((*parameters, (named, "Ptr")))
+    after = Scope(before.parameters, result)
     scoped = contract.function(function.function_id)
     if scoped is None:
         raise NotRendered(UndecidedReason.FUNCTION_NOT_IN_SCOPE,
                           f"{function.qualified_name} is not in the component contract")
-    preconditions = tuple((row, _precondition(row, before)) for row in (*scoped.required, *given))
-    limits = tuple((row, term) for row in scoped.limits if (term := _precondition(row, before)) is not None)
+    preconditions = (*((row, _precondition(row, own)) for row in scoped.required),
+                     *((row, _precondition(row, before)) for row in given))
+    limits = tuple((row, term) for row in scoped.limits if (term := _precondition(row, own)) is not None)
     if len(limits) != len(scoped.limits):
         raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
                           f"{ALLOCATIONS_SUCCEED} is not about a call, so a precondition with it cannot be confirms_only")
@@ -429,7 +456,7 @@ def read_question(chosen: Property, function: ModelFunction, contract: Component
     outside = _outside(function, contract, manifest) if takes_ext else ()
     question = Question(function, module, parameters, takes_fuel, result, preconditions, chosen.template,
                         chosen.may_throw, tuple(terms), outside,
-                        _stops(function, manifest, outside) if chosen.may_abort else (), limits, keeps)
+                        _stops(function, manifest, outside) if chosen.may_abort else (), limits, keeps, named)
     if not question.only_returns and not keeps:
         _check_unreturned(question)
     if question.claimed is not None:
@@ -666,14 +693,15 @@ def _constants(question: Question) -> str:
 
 def _definitions(question: Question, name: str) -> tuple[str, ...]:
     """Everything about one compiled version, for the namespace ``name``."""
-    names = [row for row, _ in question.parameters]
+    names = [row for row, _ in question.variables]
     args = "".join(f" {row}" for row in names)
-    values = "".join(f" ({row} : {_ptr(kind)})" for row, kind in question.parameters)
+    values = "".join(f" ({row} : {_ptr(kind)})" for row, kind in question.variables)
+    passed = "".join(f" {row}" for row, _ in question.parameters)
     inputs, result = f" ({BEFORE} : {MEM}){values}", _lean_type(question.result)
     returned = f" ({RESULT} : {_ptr(question.result)}) ({AFTER} : {MEM})"
     memory = f"({_NO_FAILED_ALLOCATION})" if question.allocations_succeed else BEFORE
     ext, given_ext = (f" {_EXT}", f" ({_EXT} : {EXT})") if question.outside else ("", "")
-    run = f"{question.function.model_symbol}{ext}{f' {_FUEL}' if question.takes_fuel else ''}{args} {memory}"
+    run = f"{question.function.model_symbol}{ext}{f' {_FUEL}' if question.takes_fuel else ''}{passed} {memory}"
     claimed, cases = question.claimed, question.situations
     after, by, which = f" ({AFTER} : {MEM})", f" ({_BY} : String)", " which'"
     throws, stops = question.may_throw, bool(question.stops)

@@ -14,10 +14,12 @@ import subprocess
 import pytest
 
 from appsec_review.lean.contracts import LEAN_IMAGE_TAG_DEFAULT
+from appsec_review.lean.determination.component import FactWording, Precondition
 from appsec_review.lean.determination.proposition import LeanStatement, Property
+from appsec_review.lean.determination.render import fact_question, render_statement
 from appsec_review.lean.extract.library import LeanBuild
 from appsec_review.lean.runner import LeanContainerRunner
-from tests.unit.lean_determination.examples import ROOT
+from tests.unit.lean_determination.examples import FACT, ROOT
 from tests.unit.lean_determination.scenes import COPY, NO_UB, SCALE, Scene, T, ensures
 
 NEEDS = ("plain(p, n.toNat)", "writable(out, cap.toNat)", "separate(p, n.toNat, out, cap.toNat)")
@@ -146,6 +148,19 @@ def reader(*needs: str) -> Scene:
     return Scene.of(*needs, parameters=(("r", "reader *", "Ptr"),), result="Unit", model="Model.t.next")
 
 
+def unseen(apart: str) -> LeanStatement:
+    """``asserts`` keeps a fact about an object that it does not receive."""
+    assert FACT.keepers is not None
+    keepers = replace(FACT.keepers, established_by=(), kept_by=("parse",),
+                      wordings=(FactWording("parse", "u32(object) ≤ 4", "object", "apart"),))
+    function = ASSERTS.manifest.function("parse")
+    assert function is not None
+    given = tuple(Precondition(name, name, text, (name,)) for name, text in (
+        ("fact", "u32(object) ≤ 4"), ("apart", apart)))
+    return render_statement(fact_question(
+        replace(FACT, keepers=keepers), function, ASSERTS.contract, ASSERTS.manifest, given))
+
+
 def long(start: int) -> str:
     """A condition about as long as one may be."""
     return " ∧ ".join(f"i32(p + {4 * number}) ≤ {number}" for number in range(start, start + 27))
@@ -213,6 +228,8 @@ STATEMENTS = {
     "PARTLY": HOLLOW.statement(ensures("result.toInt = 0 → initialized(out, 4)")),
     "BOTH": Scene.of(*NEEDS, model="Model.t.checked").compiled_twice(
         needs=(), model_symbol="Model.t.unchecked.run").statement(NO_UB),
+    "UNSEEN": unseen("separate(object, 4, out, 1)"),
+    "TOUCHED": unseen("object ≠ out"),
     "MIXED": ASSERTS.compiled_twice(needs=NEEDS, model_symbol="Model.t.checked.run", assumption_ids=()).statement(STOPS),
 }
 VERDICTS = """
@@ -443,6 +460,22 @@ example : ¬ BOTH.statement := by
 example : MIXED.Version0.Holds 0 (sent []) (P 0) 0#64 (P 1) 1#64 := by decide
 example : MIXED.Version0.situations = 1 ∧ MIXED.Version1.situations = 0 := ⟨rfl, rfl⟩
 example : MIXED.Version1.Holds 0 real (P 0) 4#64 (P 1) 3#64 := by decide
+
+-- A fact about an object that no argument leads to. It is asked about every pointer for which it held before.
+def beside : Mem := mem [bytes [7, 7, 7, 7, 7, 7, 7], bytes [1, 0, 0, 0, 0]]
+example : UNSEEN.Allowed beside (P 0) 1#64 (P 1 4) 1#64 (P 1) := by decide
+example : UNSEEN.Holds 0 beside (P 0) 1#64 (P 1 4) 1#64 (P 1) := by decide
+example : UNSEEN.Holds 0 beside (P 0) 0#64 (P 1 4) 1#64 (P 1) := by decide
+example : UNSEEN.Holds 0 beside (P 0) 7#64 (P 1 4) 1#64 (P 1) := by decide
+example : ¬ UNSEEN.Allowed beside (P 0) 1#64 (P 1 4) 1#64 (P 0) := by decide
+example : ¬ UNSEEN.Allowed beside (P 0) 1#64 (P 1 4) 1#64 (P 2) := by decide
+example : ¬ UNSEEN.Allowed beside (P 0) 1#64 (P 1 1) 1#64 (P 1) := by decide
+
+-- A condition that lets the function write into the object leaves the fact false.
+example : ¬ TOUCHED.statement := by
+  intro h
+  obtain ⟨f, h⟩ := h beside (P 0) 1#64 (P 1 1) 1#64 (P 1) (by decide)
+  exact absurd h (by simp only [TOUCHED.Holds, TOUCHED.outcome]; decide)
 """
 
 

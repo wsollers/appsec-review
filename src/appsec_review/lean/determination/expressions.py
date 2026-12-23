@@ -423,7 +423,7 @@ _TOKEN = re.compile(r"\s*(?:(0[xX][0-9a-fA-F]+|[0-9]+)(?![A-Za-z0-9_])|([A-Za-z_
 _SPELLING = MappingProxyType({"->": "→", "\\/": "∨", "/\\": "∧", "!": "¬", "!=": "≠", "<=": "≤", ">=": "≥"})
 _COMPARE = ("=", "≠", "<", "≤", ">", "≥")
 _OPPOSITE = MappingProxyType({"=": "≠", "≠": "=", "<": "≥", "≥": "<", ">": "≤", "≤": ">"})
-_KEYWORDS = ("result", "null", "old")
+KEYWORDS = ("result", "null", "old")
 
 
 def _tokens(text: str) -> list[tuple[str, str]]:
@@ -572,7 +572,7 @@ class _Parser:
         self.at += 1
         if kind != "name":
             raise ExpressionError(f"every(i, n, C) starts with a name for the index, not {name!r}")
-        if name in self.types or name in self.indices or name in FACTS or name in (*_KEYWORDS, "every"):
+        if name in self.types or name in self.indices or name in FACTS or name in (*KEYWORDS, "every"):
             raise ExpressionError(f"{name} already has a meaning here, so every(...) needs another name for its index")
         if not name[0].isalpha():
             raise ExpressionError(f"the index of every(...) has to start with a letter, not {name}")
@@ -628,7 +628,7 @@ class _Parser:
             raise ExpressionError(f"the call cannot change {shown}; write old(distance({show(p)}, {show(q)}))")
 
     def named(self, name: str) -> Term:
-        if name in _KEYWORDS and name in self.types:
+        if name in KEYWORDS and name in self.types:
             raise ExpressionError(f"{name} is also a parameter of this function, so its meaning is unclear")
         if name in self.indices:
             return self.read(self.make("index", N, name=name, low=0, high=self.indices[name].high), "")
