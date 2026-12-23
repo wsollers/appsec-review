@@ -250,6 +250,21 @@ def test_leaving_judged_refutations_undecided_adds_no_silent_carry_over() -> Non
     assert not is_silent_carry_over(changed)
 
 
+def test_lead_is_also_shown_where_a_tool_could_read_the_code() -> None:
+    rows = group(20, 20, 20, tool_right=4)
+    blind = [replace(row, answers={**row.answers, **{name: replace(row.answers[name], modelled=False)
+                                                    for name in ("cbmc", "esbmc")}}) for row in rows[:15]]
+    found = score([FindingSet("L", "ddnet", "fix_history", 0, tuple([*blind, *rows[15:]]), {})])
+    row = found["verdicts"]["value"]
+    assert row["figures"]["pipeline_only"] == 20
+    assert row["notes"][-1] == ("CBMC or ESBMC could read the code for 25 of 40 findings. On those, only the pipeline "
+                                "was right on 5 and only the best non-Lean check on 4.")
+    [shown] = [view["methods"] for view in found["lists"][0]["views"]
+               if (view["view"], view["labels"]) == ("in scope", "certain")]
+    assert {name: part["could_read"] for name, part in shown.items()} == {
+        "pipeline": 40, "best_non_lean": 25, "cbmc": 25, "esbmc": 25, "sanitizers": 40}
+
+
 def test_verdict_says_when_reading_or_a_cheaper_check_did_as_well() -> None:
     rows = tuple(replace(row, answers={**row.answers, "existing_review": Answer(
         row.label.finding_id, "says_real" if row.label.label == "real" else "says_not_real")})
