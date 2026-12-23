@@ -7,11 +7,11 @@ library. The comparison tests replace entries to check that a wrong mapping is c
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 
 from .mir import E, Joint, S, T, Ty, free_variables, walk
-from .translate import Translated, ident
+from .translate import GlobalData, Translated, ident
 
 PURE: dict[str, str] = {
     "add": "({0} + {1})",
@@ -82,6 +82,21 @@ class LeanModule:
     inside_library: frozenset[int] = frozenset()
 
 
+#: Name and Lean type of a parameter.
+Binder = tuple[str, str]
+
+
+@dataclass(frozen=True)
+class Definitions:
+    """Lean text of one function, and what its last definition takes before the function's own parameters."""
+
+    lines: list[str]
+    fuel: bool
+    ext: bool
+    #: Functions of the same call cycle.
+    peers: list[Binder]
+
+
 def lean_type(ty: Ty) -> str:
     if isinstance(ty, tuple):
         return "(" + " × ".join(lean_type(t) for t in ty) + ")" if ty else "Unit"
@@ -118,16 +133,19 @@ def function_name(short: str, symbol: str) -> str:
     return f"{ident(short)[:NAME_LIMIT]}_{hashlib.sha256(symbol.encode()).hexdigest()[:8]}"
 
 
-class _FunctionPrinter:
+class FunctionPrinter:
     def __init__(
         self,
         f: Translated,
         module: str,
         name_of: Callable[[tuple[str, str]], LeanModule],
         printer: Printer,
+        tag: str = "",
+        peer: Callable[[tuple[str, str]], Binder | None] = lambda key: None,
     ) -> None:
         self.f, self.module, self.name_of, self.pr = f, module, name_of, printer
-        self.tag = module.removeprefix("Model.")
+        self.tag = tag or module.removeprefix("Model.")
+        self.peer = peer
         self.sites: list[int | None] = []
         self.site_of: dict[int, int] = {}
         self.inside_library: set[int] = set()
@@ -136,6 +154,7 @@ class _FunctionPrinter:
         self.live: dict[str, list[tuple[str, Ty]]] = {}
         self.fuel: dict[str, bool] = {}
         self.ext: dict[str, bool] = {}
+        self.peers: dict[str, list[Binder]] = {}
         self.loops: dict[str, list[str]] = {}
 
     # -- dependencies between blocks
@@ -161,15 +180,18 @@ class _FunctionPrinter:
                 visit(t.term[1])
         return order
 
-    def tree_facts(self, t: T) -> tuple[bool, bool, list[str]]:
+    def tree_facts(self, t: T) -> tuple[bool, bool, list[Binder], list[str]]:
         fuel = ext = False
+        peers: set[Binder] = set()
         loops: list[str] = []
         for x in walk(t):
             stmts = list(x.stmts)
             if x.term[0] in ("tail", "invoke"):
                 stmts.append(x.term[1])
             for s in stmts:
-                if s.op == "call":
+                if s.op == "call" and (peer := self.peer(s.args[0].data)):
+                    peers.add(peer)
+                elif s.op == "call":
                     m = self.name_of(s.args[0].data)
                     fuel |= m.needs_fuel
                     ext |= m.needs_ext
@@ -180,8 +202,9 @@ class _FunctionPrinter:
                 k = x.term[1]
                 fuel |= self.fuel[k] or self.joints[k].loop
                 ext |= self.ext[k]
+                peers.update(self.peers[k])
                 loops += [b for b in self.loops[k] if b not in loops]
-        return fuel, ext, loops
+        return fuel, ext, sorted(peers), loops
 
     def facts(self, label: str, j: Joint) -> None:
         own = {n for n, _ in j.params}
@@ -193,7 +216,7 @@ class _FunctionPrinter:
                     if n not in bound:
                         live.setdefault(n, ty)
         self.live[label] = list(live.items())
-        self.fuel[label], self.ext[label], loops = self.tree_facts(j.body)
+        self.fuel[label], self.ext[label], self.peers[label], loops = self.tree_facts(j.body)
         self.loops[label] = [b for b in loops if b != label]
 
     def bound_in(self, t: T) -> set[str]:
@@ -268,8 +291,10 @@ class _FunctionPrinter:
     def action(self, s: S) -> str:
         """The monadic term of a statement."""
         if s.op == "call":
-            m = self.name_of(s.args[0].data)
             args = [self.expr(a) for a in s.args[1:]]
+            if peer := self.peer(s.args[0].data):
+                return " ".join([peer[0], *args])
+            m = self.name_of(s.args[0].data)
             extra = ["ext"] * m.needs_ext + ["fuel"] * m.needs_fuel
             return " ".join([f"{m.name}.run", *extra, *args])
         if s.op.startswith("ext."):
@@ -293,7 +318,7 @@ class _FunctionPrinter:
 
     def goto(self, label: str, args: list[E]) -> str:
         head = self.names[label]
-        extra = ["ext"] * self.ext[label] + ["fuel"] * self.fuel[label]
+        extra = ["ext"] * self.ext[label] + ["fuel"] * self.fuel[label] + [n for n, _ in self.peers[label]]
         extra += [self.names[b] + "_next" for b in self.loops[label]] + [n for n, _ in self.live[label]]
         if self.joints[label].loop:
             step = " ".join([head, *extra])
@@ -353,7 +378,8 @@ class _FunctionPrinter:
     def binders(self, params: list[tuple[str, Ty]]) -> str:
         return "".join(f" ({n} : {lean_type(t)})" for n, t in params)
 
-    def module_text(self) -> LeanModule:
+    def definitions(self, entry: str) -> Definitions:
+        """The function as the definition ``entry``, after the definitions for its blocks."""
         p = self.f.program
         order = self.analyse()
         used: set[str] = set()
@@ -365,13 +391,14 @@ class _FunctionPrinter:
                 name = f"{base}_{k}"
             used.add(name)
             self.names[label] = name
-        fuel, ext, _ = self.tree_facts(p.entry)
+        fuel, ext, peers, _ = self.tree_facts(p.entry)
         ret = argument_type(p.ret)
         body: list[str] = []
         for label in order:
             j = self.joints[label]
             head = f"def {self.names[label]}"
             head += " (ext : Ext)" * self.ext[label] + " (fuel : Nat)" * self.fuel[label]
+            head += binders(self.peers[label])
             for b in self.loops[label]:
                 head += f" ({self.names[b]}_next : {self.packed(self.joints[b])} → M {ret})"
             head += self.binders(self.live[label])
@@ -385,7 +412,7 @@ class _FunctionPrinter:
                 body.append(f"{head}{self.binders(j.params)} : M {ret} := do")
                 self.tree(j.body, "  ", body)
             body.append("")
-        head = "def run" + " (ext : Ext)" * ext + " (fuel : Nat)" * fuel + self.binders(p.params)
+        head = f"def {entry}" + " (ext : Ext)" * ext + " (fuel : Nat)" * fuel + binders(peers) + self.binders(p.params)
         if p.frame:
             body += [f"{head} : M {ret} :=", "  withFrame do"]
             self.tree(p.entry, "    ", body)
@@ -393,23 +420,39 @@ class _FunctionPrinter:
             body.append(f"{head} : M {ret} := do")
             self.tree(p.entry, "  ", body)
         body.append("")
-        imports = ["CxxModel", *sorted(self.name_of(c).name for c in self.f.callees)]
-        lines = [f"import {i}" for i in imports]
-        lines += [f"/-! Generated from `{self.f.symbol}`. Do not edit. -/", "", "set_option linter.unusedVariables false"]
-        lines += ["set_option maxRecDepth 4096", "", f"namespace {self.module}", "open CxxModel", ""]
+        lines = [f"namespace {self.module}", "open CxxModel", ""]
         lines += [f"@[reducible] def site (i : Nat) : Site := ⟨{lean_string(self.tag)}, i⟩", ""]
-        lines += body
-        lines.append("def globals : List (String × Block) := [")
-        rows = []
-        for g in sorted(self.f.globals.values(), key=lambda g: g.name):
-            data = ", ".join(str(b) for b in g.data)
-            rows.append(f"  ({lean_string(g.name)}, Block.ofNats {g.align} [{data}])")
-        lines += [",\n".join(rows) + "]" if rows else "]", "", f"end {self.module}", ""]
-        return LeanModule(self.module, "\n".join(lines), self.sites, fuel, ext, frozenset(self.inside_library))
+        return Definitions([*lines, *body], fuel, ext, peers)
+
+    def module_text(self) -> LeanModule:
+        own = self.definitions("run")
+        lines = [*header([self.f.symbol], {self.name_of(c).name for c in self.f.callees}), *own.lines]
+        lines += [*constants(self.f.globals.values()), "", f"end {self.module}", ""]
+        return self.result("\n".join(lines), own.fuel, own.ext)
+
+    def result(self, text: str, fuel: bool, ext: bool) -> LeanModule:
+        return LeanModule(self.module, text, self.sites, fuel, ext, frozenset(self.inside_library))
 
     def packed(self, j: Joint) -> str:
         tys = [lean_type(t) for _, t in j.params]
         return "Unit" if not tys else tys[0] if len(tys) == 1 else "(" + " × ".join(tys) + ")"
+
+
+def binders(params: Iterable[Binder]) -> str:
+    return "".join(f" ({n} : {t})" for n, t in params)
+
+
+def header(symbols: Iterable[str], imports: Iterable[str]) -> list[str]:
+    lines = [f"import {i}" for i in ("CxxModel", *sorted(imports))]
+    lines += [f"/-! Generated from {', '.join(f'`{s}`' for s in symbols)}. Do not edit. -/", ""]
+    return [*lines, "set_option linter.unusedVariables false", "set_option maxRecDepth 4096", ""]
+
+
+def constants(data: Iterable[GlobalData]) -> list[str]:
+    rows = []
+    for g in sorted(data, key=lambda g: g.name):
+        rows.append(f"  ({lean_string(g.name)}, Block.ofNats {g.align} [{', '.join(str(b) for b in g.data)}])")
+    return ["def globals : List (String × Block) := [", ",\n".join(rows) + "]"]
 
 
 def print_function(
@@ -418,4 +461,4 @@ def print_function(
     name_of: Callable[[tuple[str, str]], LeanModule],
     printer: Printer | None = None,
 ) -> LeanModule:
-    return _FunctionPrinter(f, module, name_of, printer or Printer()).module_text()
+    return FunctionPrinter(f, module, name_of, printer or Printer()).module_text()
