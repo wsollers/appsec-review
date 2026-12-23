@@ -546,6 +546,22 @@ def answers_from_parts(list_id: str, runs: Iterable[Sequence[SavedPart]], lists:
                    add_costs((*(row.cost for row in rows.values()), *unshared)), add_costs(build))
 
 
+def who_answered(checks: Iterable[StatementCheck]) -> dict[str, Any]:
+    """Who wrote the statements and who checked them.
+
+    The agent that names the failures in a finding has instructions of its own, so it is not the checking agent.
+    """
+    rows = tuple(checks)
+    readers = {row.checker for row in rows if row.subject is CheckSubject.FAILURE_CLASS}
+    return {
+        "written_by": sorted({row.author.model for row in rows
+                              if row.subject is CheckSubject.LEAN_STATEMENT and row.author.model}),
+        "checked_by": [dict(zip(CHECKER, row, strict=True)) for row in sorted({
+            (row.checker.provider or "", row.checker.model or "", row.checker.prompt_sha256 or "")
+            for row in rows if row.subject is not CheckSubject.FAILURE_CLASS})],
+        "failures_read_by": sorted({row.model or "" for row in readers})}
+
+
 @dataclass(frozen=True, slots=True)
 class _Saved:
     """One saved round of a run, with the attempt that wrote it if it still lies in its run folder."""
@@ -565,12 +581,8 @@ class _Saved:
     def state(self) -> dict[str, Any]:
         """How the run went. It finished if every job ended, also if a job reported gaps or claims were cut off."""
         unfinished = [row.job_id for row in self.record.jobs if row.status not in ENDED]
-        checks = [row for part in self.parts for row in part.statement_checks]
         return {
-            "written_by": sorted({row.author.model for row in checks
-                                  if row.subject is CheckSubject.LEAN_STATEMENT and row.author.model}),
-            "checked_by": [dict(zip(CHECKER, row, strict=True)) for row in sorted({
-                (row.checker.provider or "", row.checker.model or "", row.checker.prompt_sha256 or "") for row in checks})],
+            **who_answered(row for part in self.parts for row in part.statement_checks),
             "run_id": self.record.run_id, "attempt": self.attempt.name if self.attempt else None,
             "follows": self.record.previous_run.id if self.record.previous_run else None,
             "finished": not unfinished, "unfinished_jobs": unfinished,
