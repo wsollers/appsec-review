@@ -230,12 +230,14 @@ def Answer.apply (a : Answer) (objects : Objects) (buffer : Nat → BlockId) (ar
       if (after.block? b).any (·.live) then after := after.modifyBlock b fun bl => { bl with live := false }
       else .error (.stuck "an answer releases what is already gone")
     | _, _ => .error (.stuck "an answer releases part of an object")
+  let part (v : Value) (c : Char) : Except Mem.Fault Val := match v, c, width c with
+    | _, 'p', _ => do pure (.ptr (← v.pointer find))
+    | .int n, _, some w => pure (.int w (BitVec.ofNat w n))
+    | _, _, _ => .error (.stuck s!"an answer of an unknown type: {c}")
   let result ← match a.values, a.results.toList with
     | [], [] => pure Val.unit
-    | [v], ['p'] => pure (.ptr (← v.pointer find))
-    | [.int v], [c] => match width c with
-      | some w => pure (.int w (BitVec.ofNat w v))
-      | none => .error (.stuck s!"an answer of unknown width: {c}")
+    | [v], [c] => part v c
+    | [v, w], [c, d] => pure (.pair (← part v c) (← part w d))
     | [], _ => match a.ending with
       | .returns => .error (.stuck "an answer without its result")
       | _ => pure Val.unit
@@ -285,15 +287,18 @@ partial def reaches (m : Mem) (seen : List BlockId) : List BlockId → Bool
           | _ => none) ++ rest)
       | none => reaches m (b :: seen) rest
 
-def unknown (m : Mem) (vs : List Val) : Bool :=
-  reaches m [] (vs.filterMap fun
-    | .ptr (.loc b _) => some b
-    | _ => none)
+def blocks : Val → List BlockId
+  | .ptr (.loc b _) => [b]
+  | .pair a b => blocks a ++ blocks b
+  | _ => []
+
+def unknown (m : Mem) (vs : List Val) : Bool := reaches m [] (vs.flatMap blocks)
 
 def showByte (b : Byte) : String := match b with
   | .undef => "??"
   | .val v => hex2 v.toNat ""
   | .frag _ _ => if b == libraryByte then "**" else "a pointer"
+  | .nan _ _ => "a NaN"
 
 /-- Whether a call left the block as the description says it did. -/
 def checkBlock (name : String) (want real : Block) : Check := Id.run do
@@ -365,7 +370,7 @@ def answering (answers : Array Answer) (objects : Objects) (buffer : Nat → Blo
     if stop == some m.calls then
       let known := described.filter fun d => d.symbol == f && d.arguments == shape args
       let given := answers[m.calls]?.filter fun a => a.symbol == f && a.arguments == shape args
-      .aborted ("\n".intercalate (stopped ++ showCall f args m :: known.map (·.line given objects buffer args m))) m
+      .aborted ("\n".intercalate ((stopped ++ showCall f args m) :: known.map (·.line given objects buffer args m))) m
     else match answers[m.calls]? with
     | none => .aborted s!"call:{f}" m
     | some a =>
@@ -408,8 +413,8 @@ def calls (run : Ext → Outcome α) (answers : Array Answer) (buffer : Nat → 
 
 /-- Run every case of the file `args[0]` and write to `args[1]` one line per run, and one `<id>@<n>` for
 each call to a function outside the model. `<id>@<n>!` says how the call fits one of the descriptions
-in `described`. A case that ends in undefined behaviour is run
-again without the checks sanitizers cannot make, as `<id>~`. -/
+in `described`. A case that ends in undefined behaviour is run again without the checks sanitizers
+cannot make, as `<id>~`. -/
 def main (table : Ext → Nat → List Val → M (List Val)) (described : List Description)
     (globals : List (String × Block)) (limit : Nat) (args : List String) : IO UInt32 := do
   let globals := dedup globals

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from appsec_review.lean.compare.judge import Case, Run, judge, parse, same_outcome
+from appsec_review.lean.compare.judge import Case, Run, judge, parse, same_outcome, visible
 from appsec_review.lean.compare.outside_calls import (
     NotRecorded,
     Outside,
@@ -61,6 +61,7 @@ def test_a_function_of_the_target_runs_only_if_all_it_reaches_is_harmless(inner:
 def test_types_no_answer_can_hold_are_a_reason() -> None:
     assert letters("i64 (ptr, i8, i1)") == ("pcb", "l")
     assert letters("void ()") == ("", "")
+    assert letters("{ptr, i8} (ptr)") == ("p", "pc")
     with pytest.raises(NotRecorded, match="no answer can hold"):
         letters("double (ptr)")
 
@@ -135,8 +136,16 @@ def test_calls_are_compared_before_the_results(
 def test_a_wrong_model_can_differ_only_in_what_it_passes_on(tmp_path: Path) -> None:
     here = write(tmp_path, f"0@0 {CALL.format('00')}", f"0 {END}")["0"]
     other = write(tmp_path, f"0@0 {CALL.format('01')}", f"0 {END}")["0"]
-    assert same_outcome(here, here)
-    assert not same_outcome(here, other)
+    assert same_outcome(here, here, CASE.locate)
+    assert not same_outcome(here, other, CASE.locate)
+
+
+def test_what_a_wrong_model_shows_includes_its_calls(tmp_path: Path) -> None:
+    """One model stops at a pointer that no native run reports, and the other doesn't form it."""
+    call = f"0@0 {CALL.format('00')}"
+    here = write(tmp_path, call, f"0 {END}")["0"]
+    other = write(tmp_path, call, "0 ub ptrArith m 4")["0"]
+    assert same_outcome(visible(here, None), visible(other, parse(f"0~ {END}")[1]), CASE.locate)
 
 
 @pytest.mark.parametrize(("argument", "result"), [("2", "inconclusive"), ("1", "mismatch"), ("3", "mismatch")])

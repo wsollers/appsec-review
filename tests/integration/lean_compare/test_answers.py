@@ -43,15 +43,21 @@ def look (ext : Ext) : M Val := withFrame do
   let q ← ext.ptr "getenv" [.ptr name] s
   pure (.int _ (← loadInt 1 q 1 s))
 
+/-- auto [at, set] = find(p); return set ? *at : 0; -/
+def find (ext : Ext) (p : Ptr) : M Val := do
+  let (at', set) ← ext.pair Val.ptr? (Val.int? 8) "find" [.ptr p] s
+  if set == 1#8 then pure (.int _ (← loadInt 1 at' 1 s)) else pure (.int 8 0#8)
+
 def table (ext : Ext) : Nat → List Val → M (List Val)
   | 0, [.ptr p] => do pure [← fill ext p]
   | 1, [] => do pure [← make ext]
   | 2, [] => do pure [← look ext]
+  | 3, [.ptr p] => do pure [← find ext p]
   | _, _ => M.stuck "no such function" default
 
 def main (args : List String) : IO UInt32 := Answers.main table [] [] 1048576 args
 """
-FILL, MAKE, LOOK = range(3)
+FILL, MAKE, LOOK, FIND = range(4)
 UNSET = (None, None, None, None)
 
 
@@ -62,6 +68,10 @@ def filled(data, end="r", symbol="fill", arguments="pi", **more) -> Answer:
 def looked(value, *new) -> tuple[Answer, ...]:
     end = Answer("end", "p", writes=(Write(At("a", 0, 1), (0,)),))
     return end, Answer("getenv", "p", "p", values=(value,), new=new, reads=(Read(At("a", 0), 2),))
+
+
+def pair(*values) -> tuple[Answer]:
+    return (Answer("find", "p", "pc", values=values),)
 
 
 MADE = Answer("make", "", "p", values=(At("o", 0),), new=(New("m", (7, 0, 0, 0)),))
@@ -87,6 +97,9 @@ CASES = {
     "found": (LOOK, looked(At("o", 0), New("l", (66, 0), 1)), "ok"),
     "absent": (LOOK, looked(Null()), "ub nullDeref"),
     "number": (LOOK, looked(Int(1)), "stuck"),
+    "pair": (FIND, pair(At("a", 0, 2), Int(1)), "ok i 5 "),
+    "pairnull": (FIND, pair(Null(), Int(0)), "ok i 0 "),
+    "half": (FIND, pair(Null()), "stuck"),
 }
 
 
@@ -107,8 +120,8 @@ def lines(tmp_path_factory: pytest.TempPathFactory) -> dict[str, str]:
     assert build.compile(["Made"]) == {}
     rows = []
     for name, (fn, answers, _) in CASES.items():
-        before = (9, *UNSET[1:]) if name == "kept" else UNSET
-        case = Case([Buffer("malloc", 16, before)], [("p", 0, 0)]) if fn == FILL else Case([], [])
+        before = (9, *UNSET[1:]) if name == "kept" else (None, None, 5, None) if fn == FIND else UNSET
+        case = Case([Buffer("malloc", 16, before)], [("p", 0, 0)]) if fn in (FILL, FIND) else Case([], [])
         rows.append(" ".join([case.line(name, fn), *words(answers)]))
     (build.folder / "cases.txt").write_text("\n".join(rows) + "\n")
     done = build.run(["/bin/bash", "-c", "/opt/lean/bin/lean $LEAN_FLAGS --run Made.lean cases.txt out.txt"])

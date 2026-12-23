@@ -10,7 +10,7 @@ from appsec_review.lean.extract.library import Library
 from appsec_review.lean.extract.statics import Storage
 from appsec_review.lean.extract.translate import Project, Translated
 
-from .programs import project, refusals
+from .programs import model, project, refusals
 
 COUNT = """
 define LINKAGE i32 @NAME() {
@@ -218,8 +218,10 @@ declare void @h(ptr)
 
 
 def test_only_guards_are_read_as_guards() -> None:
-    text = "@v = internal global i8 0, align 8\ndefine dso_local i8 @f() {\n  %r = load atomic i8, ptr @v acquire, align 8\n  ret i8 %r\n}\n"
-    assert refusals(project(text), "f") == [("atomic access", "")]
+    for name, call in (("v", "loadInt 1"), ("_ZGVZ1fvE1x", "Libc.guardTest")):
+        text = f"@{name} = internal global i8 0, align 8\ndefine dso_local i8 @f() {{\n  %r = load atomic i8, ptr @{name} acquire, align 8\n  ret i8 %r\n}}\n"
+        used = {x for x in ("loadInt 1", "Libc.guardTest") if x in model(text)}
+        assert used == {call}
 
 
 def test_functions_that_call_each_other_name_the_variables_of_all_of_them() -> None:

@@ -1,4 +1,5 @@
 import CxxModel.Core
+import CxxModel.Decimal
 /-!
 # CxxModel.Libc
 
@@ -159,7 +160,7 @@ def cmpBytes : List Byte → List Byte → Except Mem.Fault Ordering
     | .ok r => .ok (if a == b then r else if a.ult b then .lt else .gt)
     | .error e => .error e
   | .undef :: _, _ | _, .undef :: _ => .error (.ub .uninitRead)
-  | _, _ => .error (.stuck "comparison of pointer representations")
+  | _, _ => .error (.stuck "comparison of pointer representations or of open NaN bits")
 
 /-- How the `n` bytes at `a` compare with those at `b`. -/
 def compareBlocks (a b : Ptr) (n : BitVec 64) (alim blim : Option Nat) (s : Site) : M Ordering := do
@@ -190,6 +191,7 @@ def untilNul : List Byte → Except Mem.Fault (List (BitVec 8))
       | .error e => .error e
   | .undef :: _ => .error (.ub .uninitRead)
   | .frag _ _ :: _ => .error (.stuck "pointer representation read as text")
+  | .nan _ _ :: _ => .error (.stuck "bits of a NaN read as text")
 
 /-- All bytes from `p` to the end of its allocation. -/
 def tail (p : Ptr) (s : Site) : M (List Byte) := fun m =>
@@ -390,7 +392,7 @@ def cxaThrow (p : Ptr) (ty : String) (s : Site) : M α := fun m =>
   | .loc b _ => .threw p (m.modifyBlock b fun bl => { bl with kind := .exn ty })
   | .null => .stuck "throwing a null exception" s
 
-/-! ## Formatted output with a constant format string -/
+/-! ## Formatted output -/
 
 inductive Fmt where
   | lit (bs : List (BitVec 8))
@@ -399,6 +401,9 @@ inductive Fmt where
   | dec (v : Int) (width : Nat) (zero : Bool)
   | hex (v : Nat) (width : Nat) (zero upper : Bool)
   | chr (v : BitVec 32)
+  | num (v : Fp 64) (style : Decimal.Style) (prec width : Nat) (zero : Bool)
+  /-- Storage that the call reads and does not print. -/
+  | source (p : Ptr) (n : Nat)
 
 def digit (upper : Bool) (d : Nat) : BitVec 8 :=
   if d < 10 then BitVec.ofNat 8 (48 + d) else BitVec.ofNat 8 ((if upper then 55 else 87) + d)
@@ -425,6 +430,7 @@ def upTo : Nat → List Byte → Except Mem.Fault (List (BitVec 8))
       | .error e => .error e
   | _ + 1, .undef :: _ => .error (.ub .uninitRead)
   | _ + 1, .frag _ _ :: _ => .error (.stuck "pointer representation read as text")
+  | _ + 1, .nan _ _ :: _ => .error (.stuck "bits of a NaN read as text")
 
 /-- `(null)`, which glibc prints for a null string. -/
 def nullText : List (BitVec 8) := [40#8, 110#8, 117#8, 108#8, 108#8, 41#8]
@@ -445,6 +451,11 @@ def Fmt.render (s : Site) : Fmt → M (List (BitVec 8) × List (Ptr × Nat))
   | .dec v w z => pure (pad w z (v < 0) (digits 10 false 40 v.natAbs []), [])
   | .hex v w z u => pure (pad w z false (digits 16 u 40 v []), [])
   | .chr v => pure ([v.setWidth 8], [])
+  | .num v st p w z =>
+    match Decimal.render st p v with
+    | none => M.stuck "text of a NaN" s
+    | some (neg, finite, ds) => pure (pad w (z && finite) neg ds, [])
+  | .source p n => pure ([], [(p, n)])
 where
   text (p : Ptr) (lim : Option Nat) : M (List (BitVec 8) × List (Ptr × Nat)) := do
     let r ← cstring p lim s
@@ -480,5 +491,107 @@ def snprintf (d : Ptr) (n : BitVec 64) (fs : List Fmt) (dlim : Option Nat) (s : 
     M (BitVec 32) := format d (some n.toNat) fs dlim s
 def sprintf (d : Ptr) (fs : List Fmt) (dlim : Option Nat) (s : Site) : M (BitVec 32) :=
   format d none fs dlim s
+
+/-! ### A format that is only known when the program runs -/
+
+/-- An argument behind the format, with the type the call passes. `lim` is the rest of the array
+member that a pointer comes from. -/
+inductive Arg where
+  | int (w : Nat) (v : BitVec w)
+  | ptr (p : Ptr) (lim : Option Nat)
+  | num (v : Fp 64)
+
+/-- A directive without its argument. `prec` is `some none` for `.*`. -/
+structure Directive where
+  zero : Bool
+  width : Option Nat
+  prec : Option (Option Nat)
+  long : Bool
+  conv : BitVec 8
+
+def uncovered : Except Mem.Fault α := .error (.stuck "a format directive the model does not cover")
+
+/-- A decimal number of at most `INT_MAX`, if one is there. -/
+def number (n : Option Nat) : List (BitVec 8) → Except Mem.Fault (Option Nat × List (BitVec 8))
+  | [] => .ok (n, [])
+  | c :: cs =>
+    if 48#8 ≤ c && c ≤ 57#8 then
+      let v := 10 * n.getD 0 + (c.toNat - 48)
+      if v > 2147483647 then uncovered else number (some v) cs
+    else .ok (n, c :: cs)
+
+def directive (cs : List (BitVec 8)) : Except Mem.Fault (Directive × List (BitVec 8)) := do
+  let (zero, cs) := match cs with
+    | 48#8 :: r => (true, r)
+    | r => (false, r)
+  let (width, cs) ← number none cs
+  let (prec, cs) ← match cs with
+    | 46#8 :: 42#8 :: r => .ok (some none, r)
+    | 46#8 :: r => do let (p, r) ← number none r; .ok (some (some (p.getD 0)), r)
+    | r => .ok (none, r)
+  let (long, cs) := match cs with
+    | 108#8 :: 108#8 :: r => (true, r)
+    | c :: r => if c ∈ [108#8, 122#8, 106#8, 116#8] then (true, r) else (false, c :: r)
+    | [] => (false, [])
+  match cs with
+  | [] => uncovered
+  | conv :: r => .ok ({ zero, width, prec, long, conv }, r)
+
+/-- An argument that is missing or has another type is undefined. -/
+def misfit : Except Mem.Fault α := .error (.ub .libPrecondition)
+
+/-- An integer argument of the width the directive names. -/
+def integer (long : Bool) (print : (w : Nat) → BitVec w → Fmt) : List Arg → Except Mem.Fault (Fmt × List Arg)
+  | .int w v :: r => if w = (if long then 64 else 32) then .ok (print w v, r) else misfit
+  | _ => misfit
+
+/-- The piece a directive prints, and the arguments behind the ones it takes. -/
+def Directive.piece (d : Directive) (args : List Arg) : Except Mem.Fault (Fmt × List Arg) :=
+  let plain := !d.zero && d.width.isNone && !d.long
+  let w := d.width.getD 0
+  if d.conv = 37#8 then
+    if plain && d.prec.isNone then .ok (.lit [37#8], args) else uncovered
+  else if d.conv = 115#8 then
+    if !plain then uncovered
+    else match d.prec, args with
+      | none, .ptr p lim :: r => .ok (.str p lim, r)
+      | some (some n), .ptr p lim :: r => .ok (.strPrec (BitVec.ofNat 32 n) p lim, r)
+      | some none, .int 32 n :: .ptr p lim :: r => .ok (.strPrec n p lim, r)
+      | _, _ => misfit
+  else if d.conv = 99#8 then
+    if !plain || d.prec.isSome then uncovered
+    else match args with
+      | .int 32 v :: r => .ok (.chr v, r)
+      | _ => misfit
+  else if d.conv ∈ [101#8, 102#8, 103#8] then
+    match d.prec with
+    | some none => uncovered
+    | p => match args with
+      | .num v :: r =>
+        let style := if d.conv = 101#8 then .e else if d.conv = 102#8 then .f else .g
+        .ok (.num v style ((p.bind id).getD 6) w d.zero, r)
+      | _ => misfit
+  else if d.prec.isSome then uncovered
+  else if d.conv ∈ [100#8, 105#8] then integer d.long (fun _ v => .dec v.toInt w d.zero) args
+  else if d.conv = 117#8 then integer d.long (fun _ v => .dec (Int.ofNat v.toNat) w d.zero) args
+  else if d.conv = 120#8 then integer d.long (fun _ v => .hex v.toNat w d.zero false) args
+  else if d.conv = 88#8 then integer d.long (fun _ v => .hex v.toNat w d.zero true) args
+  else uncovered
+
+/-- The pieces of a format. Arguments that no directive takes are ignored. -/
+def parse : Nat → List (BitVec 8) → List Arg → Except Mem.Fault (List Fmt)
+  | 0, _, _ | _, [], _ => .ok []
+  | fuel + 1, c :: cs, args =>
+    if c = 37#8 then do
+      let (d, cs) ← directive cs
+      let (piece, args) ← d.piece args
+      .ok (piece :: (← parse fuel cs args))
+    else do .ok (.lit [c] :: (← parse fuel cs args))
+
+/-- Read a format from memory. It is one more source the output must not overlap. -/
+def formatAt (p : Ptr) (args : List Arg) (lim : Option Nat) (s : Site) : M (List Fmt) := do
+  let t ← cstring p lim s
+  let fs ← liftFault (parse t.length t args) s
+  pure (.source p (t.length + 1) :: fs)
 
 end CxxModel.Libc

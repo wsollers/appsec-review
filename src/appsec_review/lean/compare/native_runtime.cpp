@@ -172,6 +172,13 @@ LX_COMPARE(EmmPKc, (const void *s, size_t at, size_t n, const char *t), s, at, n
 LX_LOCAL(c)
 LX_LOCAL(w)
 
+// The same holds for two members that std::allocator<char> has since C++20.
+extern "C" __attribute__((weak)) void *_ZNSaIcE8allocateEm(void *, size_t n) {
+  if (n > PTRDIFF_MAX) throw std::bad_alloc();
+  return ::operator new(n);
+}
+extern "C" __attribute__((weak)) void _ZNSaIcE10deallocateEPcm(void *, char *p, size_t) { ::operator delete(p); }
+
 // ---- heap layout
 //
 // A redzone catches small overruns only. Every block is followed by poisoned neighbours of the same
@@ -539,7 +546,8 @@ static void run_case() {
   g_cur = arg_text;
   for (int i = 0; i < nargs; i++) {
     char kind = *word();
-    if (kind == 'i') args[i].i = number(16);
+    if (kind == 'f') number();
+    if (kind == 'i' || kind == 'f') args[i].i = number(16);
     else if (kind == 'p') {
       uint64_t b = number();
       args[i].p = reference(b, integer());
@@ -566,8 +574,8 @@ static void run_case() {
     // Enough to see whether this build ran the same code: storage and other values may differ here.
     __msan_unpoison(result, sizeof result);
     for (int k = 0; f.result[k]; k++) {
-      if (f.result[k] == 'i') put(" i %d", result[k].i != 0);
-      else put(result[k].p ? " x" : " n");
+      if (f.result[k] == 'p') put(result[k].p ? " x" : " n");
+      else put(" i %d", result[k].i != 0);
     }
     finish();
 #endif
@@ -575,7 +583,8 @@ static void run_case() {
     for (int k = 0; f.result[k]; k++) {
       int64_t off = 0;
       if (f.result[k] == 'i') put(" i %llx", static_cast<unsigned long long>(result[k].i));
-      else put_pointer(result[k].i, &off);
+      else if (f.result[k] == 'p') put_pointer(result[k].i, &off);
+      else put(" f %d %llx", f.result[k] == 'd' ? 64 : 32, static_cast<unsigned long long>(result[k].i));
     }
   } catch (...) {
     g_active = false;

@@ -61,9 +61,11 @@ def letters(types: str) -> tuple[str, str]:
     """The letters for the text ``<result> (<arguments>)`` that the translator writes for a call."""
     result, _, arguments = types.removesuffix(")").partition(" (")
     names = arguments.split(", ") if arguments else []
-    if {result, *names} - {*LETTERS, "void"}:
+    # A small structure comes back in two registers.
+    parts = result[1:-1].split(", ") if result.startswith("{") else [] if result == "void" else [result]
+    if {*parts, *names} - {*LETTERS} or len(parts) > 2:
         raise NotRecorded(f"passes or returns a value that no answer can hold: {types}")
-    return "".join(LETTERS[t] for t in names), LETTERS.get(result, "")
+    return "".join(LETTERS[t] for t in names), "".join(LETTERS[t] for t in parts)
 
 
 def outside_calls(library: Library, key: Key) -> tuple[Outside, ...]:

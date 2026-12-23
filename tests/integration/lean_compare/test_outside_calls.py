@@ -40,6 +40,11 @@ Node *make(int value) { return new Node{value, nullptr}; }
 void drop(Node *p) { delete p; }
 void join(Node *a, Node *b) { a->next = b; }
 void half(int *p) { p[0] = 7; }
+struct Found {
+  Node *at;
+  bool set;
+};
+Found find(Node *p, int value) { return p->value == value ? Found{p, true} : Found{nullptr, false}; }
 unsigned refuse(unsigned n) {
   if (n & 1) throw std::runtime_error("odd");
   return n;
@@ -67,6 +72,10 @@ int use_half(bool unset) {
   half(a);
   return a[unset ? 2 : 0];
 }
+int use_find(Node *p, bool same) {
+  Found found = find(p, same ? p->value : 1);
+  return found.set ? found.at->value : -1;
+}
 unsigned use_refuse(unsigned n) { return refuse(n) + refuse(n * 2); }
 int use_atoi(const char *p) { return atoi(p); }
 bool use_getenv(unsigned char n) {
@@ -83,8 +92,11 @@ int use_note(short v) {
 int use_system(const char *p) { return system(p); }
 }
 """
-BOUNDARY = ("fill", "make", "drop", "join", "half", "refuse", "note")
-NAMES = ("use_fill", "use_node", "use_join", "use_half", "use_refuse", "use_atoi", "use_getenv", "use_note")
+BOUNDARY = ("fill", "make", "drop", "join", "half", "find", "refuse", "note")
+NAMES = (
+    *("use_fill", "use_node", "use_join", "use_half", "use_find"),
+    *("use_refuse", "use_atoi", "use_getenv", "use_note"),
+)
 
 #: Each function as it is compiled, what it really does, and a wrong description with the clause that shows it.
 DESCRIBED = {
