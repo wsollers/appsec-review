@@ -13,6 +13,7 @@ from appsec_review.lean.determination.environment_export import Environment, Ter
 
 STATEMENT = "Frozen.V1.statement"
 THEOREM = "Proof.holds"
+MODEL = "Model.t.parse.run"
 
 
 class Tiny:
@@ -42,12 +43,14 @@ class Tiny:
         return self.environment.write(map(name_of, roots))
 
 
-def world(instead: Mapping[str, str] | None = None) -> Tiny:
+def world(instead: Mapping[str, str] | None = None, first: tuple[str, ...] = (),
+          uses: tuple[str, ...] = ()) -> Tiny:
     """The frozen statement, a model function it calls, the standard axioms and the kernel's constants.
 
-    ``instead`` defines a constant as another one, as a dishonest proof might.
+    ``instead`` defines a constant as another one, as a dishonest proof might. ``first`` are more
+    constants, which these can then name, and ``uses`` are the ones the statement also mentions.
     """
-    instead = {"Model.check": "True", STATEMENT: "Model.check", **(instead or {})}
+    instead = {MODEL: "True", STATEMENT: MODEL, **(instead or {})}
     tiny = Tiny()
     tiny.add("def", "True", tiny.prop, tiny.term("forallE", tiny.prop, tiny.term("bvar", 0)))
     tiny.add("def", "False", tiny.prop, tiny.term("forallE", tiny.prop, tiny.prop))
@@ -55,8 +58,12 @@ def world(instead: Mapping[str, str] | None = None) -> Tiny:
         tiny.add("axiom", name, tiny.const(instead.get(name, "True")))
     for name in map(show, KERNEL_CONSTANTS):
         tiny.add("def", name, tiny.prop, tiny.const(instead.get(name, "True")))
-    for name in ("Model.check", STATEMENT):
-        tiny.add("def", name, tiny.prop, tiny.const(instead[name]))
+    for name in (*first, MODEL):
+        tiny.add("def", name, tiny.prop, tiny.const(instead.get(name, "True")))
+    value = tiny.const(instead[STATEMENT])
+    for name in uses:
+        value = tiny.term("app", value, tiny.const(name))
+    tiny.add("def", STATEMENT, tiny.prop, value)
     return tiny
 
 
