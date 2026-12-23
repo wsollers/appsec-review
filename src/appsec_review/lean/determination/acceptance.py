@@ -33,9 +33,10 @@ from .dependencies import (
 from .facts import entry_problems, misfiled_state
 from .identity import Cost, Dependency, DocumentRef, SourceLocation
 from .inventory import CallGraph
+from .member_bounds import MEMBER_ASSUMPTION, only_past_the_end, unseen, why_out_of_bounds
 from .model import FunctionCorrespondence, assumption_index
 from .proposition import FrozenProposition, check_coverage, check_proposition
-from .render import describe
+from .render import describe, stated_questions
 from .result import (
     AssumptionUse,
     BuildUse,
@@ -315,7 +316,7 @@ def refutation_obstacles(claim: Claim, proposition: FrozenProposition, state: De
     for part in ground.parts:
         found.extend(_shared_obstacles(part))
     found.extend(_unseen_callers(claim, proposition, ground, state))
-    found.extend(_blind_spots(claim, proposition))
+    found.extend(_blind_spots(claim, proposition, state))
     if not claim.locations:
         found.append(Obstacle(R.CODE_NOT_TRACEABLE, None,
                               "the claim names no location, so nothing shows the proof covers it"))
@@ -332,9 +333,19 @@ def refutation_obstacles(claim: Claim, proposition: FrozenProposition, state: De
     return tuple(found)
 
 
-def _blind_spots(claim: Claim, proposition: FrozenProposition) -> Iterable[Obstacle]:
-    if why := out_of_stack(claim, proposition.mapping.derived_failure):
+def _blind_spots(claim: Claim, proposition: FrozenProposition, state: DecisionState) -> Iterable[Obstacle]:
+    """Failures that the model does not show, or not in this function."""
+    failure = proposition.mapping.derived_failure
+    if why := out_of_stack(claim, failure):
         yield Obstacle(UndecidedReason.STACK_USE_NOT_MODELED, STACK_ASSUMPTION, why)
+    if why := why_out_of_bounds(claim, proposition.claimed_error_kinds, failure):
+        try:
+            texts = [text for row in stated_questions(proposition, state.contract, state.manifest)
+                     for text in unseen(row, only_past_end=only_past_the_end(claim, failure))]
+        except ValueError as error:
+            texts = [f"The statement does not follow from its parts: {error}"]
+        for text in dict.fromkeys(texts):
+            yield Obstacle(UndecidedReason.MEMBER_BOUNDS_NOT_CHECKED, MEMBER_ASSUMPTION, f"{why}. {text}")
 
 
 def _unproved(ground: Grounds) -> list[tuple[str, str]]:
@@ -460,7 +471,7 @@ def _undecided_problems(result: DeterminationResult, claim: Claim, proposition: 
     reason, example = result.undecided_reason, result.counterexample
     if reason in (UndecidedReason.OBJECT_STATE_ASSUMED, UndecidedReason.INTERNAL_FACT_NOT_PROVED,
                   UndecidedReason.CALLERS_NOT_COVERED, UndecidedReason.STACK_USE_NOT_MODELED,
-                  UndecidedReason.DISPUTED_ASSUMPTION) and not any(
+                  UndecidedReason.DISPUTED_ASSUMPTION, UndecidedReason.MEMBER_BOUNDS_NOT_CHECKED) and not any(
             (row.reason, row.subject) == (reason, result.undecided_subject)
             for row in refutation_obstacles(claim, proposition, state)):
         yield f"nothing shows that {result.undecided_subject} is {reason.value}"

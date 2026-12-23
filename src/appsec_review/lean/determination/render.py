@@ -90,6 +90,7 @@ from .expressions import (
 )
 from .identity import SourceLocation
 from .inventory import FunctionFingerprint
+from .member_bounds import TEXT_TYPE, only_past_the_end, promises_bytes, unseen, why_out_of_bounds
 from .model import ModelFunction, ModelManifest, ModelParameter, assumption_index
 from .outside import EXAMPLE, EXT, PREFIX, TERMINATE, Outside, Signature, ends_program, stop_name
 from .proposition import FrozenProposition, LeanStatement, Property, used_assumptions
@@ -178,11 +179,10 @@ class NotRendered(ValueError):
 
 _NUMBER = (r"(?:[\w:]+ \()?(?:u?int(?:8|16|32|64)_t|size_t|(?:(?:un)?signed |long |short )*(?:char|short|int|long|double)"
            r"|bool|float|wchar_t|char(?:8|16|32)_t|std::byte)\)?")
-_TEXT = r"std::(?:\w+::)*(?:basic_)?string"
 # The source types of pointers that a function takes as input only: to constant numbers and to text it cannot change.
 _INPUT_ONLY = re.compile(
-    rf"const {_NUMBER}(?:\[\d*\])* [*&](?: const)?|const {_TEXT}(?:_view)?(?:<[^*&]*>)? &"
-    rf"|(?:const )?{_TEXT}_view(?:<[^*&]*>)? \(bytes \d+ to \d+\)")
+    rf"const {_NUMBER}(?:\[\d*\])* [*&](?: const)?|const {TEXT_TYPE}(?:_view)?(?:<[^*&]*>)? &"
+    rf"|(?:const )?{TEXT_TYPE}_view(?:<[^*&]*>)? \(bytes \d+ to \d+\)")
 _NUMBERS = re.compile(r"Unit|Bool|BitVec \d+|\((?:Bool|BitVec \d+) × (?:Bool|BitVec \d+)\)")
 
 
@@ -849,15 +849,26 @@ class Reading:
         return tuple(line for title, rows in parts if rows for line in (f"{title}:", *(f"- {row}" for row in rows)))
 
 
-def describe(proposition: FrozenProposition, claim: Claim, contract: ComponentContract,
-             manifest: ModelManifest) -> Reading:
-    """Raises ``ValueError`` when the Lean text is not what these records render to."""
+def _stated(proposition: FrozenProposition, contract: ComponentContract, manifest: ModelManifest) -> Versions:
     function = manifest.function(proposition.function_id)
     if function is None:
         raise ValueError("the proposition is about a function that is not in the model")
     versions = read_versions(proposition.property, function, contract, manifest)
     if versions.function_ids != proposition.stated_functions:
         raise ValueError("the proposition does not cover exactly the compiled versions that a statement can be about")
+    return versions
+
+
+def stated_questions(proposition: FrozenProposition, contract: ComponentContract,
+                     manifest: ModelManifest) -> tuple[Question, ...]:
+    """What the proposition asks about each compiled version it covers. Raises ``ValueError``."""
+    return _stated(proposition, contract, manifest).questions
+
+
+def describe(proposition: FrozenProposition, claim: Claim, contract: ComponentContract,
+             manifest: ModelManifest) -> Reading:
+    """Raises ``ValueError`` when the Lean text is not what these records render to."""
+    versions = _stated(proposition, contract, manifest)
     questions = versions.questions
     if (versions.property, render_statement(*questions)) != (proposition.property, proposition.statement):
         raise ValueError("the frozen Lean text is not what its property and contract render to")
@@ -869,16 +880,19 @@ def describe(proposition: FrozenProposition, claim: Claim, contract: ComponentCo
         return tuple(_merged([(_unit(row.function), tuple(what(row))) for row in questions]))
 
     several = len(questions) > 1
-    unset = ModelErrorKind.UNINITIALIZED_READ in proposition.claimed_error_kinds or why_unset(
-        claim, proposition.mapping.derived_failure) is not None
+    failure = proposition.mapping.derived_failure
+    unset = ModelErrorKind.UNINITIALIZED_READ in proposition.claimed_error_kinds or why_unset(claim, failure) is not None
+    leaves_array = why_out_of_bounds(claim, proposition.claimed_error_kinds, failure) is not None
+    past_end = leaves_array and only_past_the_end(claim, failure)
     return Reading(
         proposition.statement_sha256,
         (*_covers(questions), *each(lambda row: _claimed(row, proposition, claim, manifest))),
         each(lambda row: _assumed(row, proposition, contract, manifest)),
         (*("Each of these for every version on its own.",) * several,
          "At least one input is allowed. In the Lean text: satisfiable.", *each(_must_occur)),
-        (*_not_covered(versions), *each(lambda row: _left_out(row, proposition, claim, contract, manifest))),
-        each(lambda row: _warnings(row, proposition, unset)),
+        (*_not_covered(versions), *each(lambda row: _unseen_accesses(row, leaves_array, past_end)),
+         *each(lambda row: _left_out(row, proposition, claim, contract, manifest))),
+        each(lambda row: _warnings(row, proposition, unset, leaves_array)),
         each(lambda row: _gaps(row, proposition, contract, manifest)), glossary(terms))
 
 
@@ -1137,6 +1151,16 @@ def _left_out(question: Question, proposition: FrozenProposition, claim: Claim, 
         yield f"The contract excludes {row.subject}: {row.reason}"
 
 
+def _unseen_accesses(question: Question, claimed: bool, past_end: bool) -> Iterator[str]:
+    if claimed:
+        for text in unseen(question, only_past_end=past_end):
+            yield (f"ACCESSES THAT LEAVE AN ARRAY OR A MEMBER BUT STAY INSIDE THE OBJECT AROUND IT. {text} The finding could "
+                   "be about such an access, so the statement cannot dismiss it.")
+    elif question.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
+        for text in unseen(question, only_past_end=False):
+            yield f"Accesses that leave an array or a member but stay inside the object around it. {text}"
+
+
 def _handed_on(question: Question) -> Iterator[str]:
     ways = [text for _, text in question.ways_out] + (["an exception"] if question.may_throw else [])
     if not ways:
@@ -1158,7 +1182,7 @@ _UNSIGNED = re.compile(r"\b(unsigned|size_t|uint\w*_t|uintptr_t|u?char8_t|u8|u16
 _SIGNED = re.compile(r"\b(signed|int|short|long|ssize_t|ptrdiff_t|int\w*_t|i8|i16|i32|i64)\b")
 
 
-def _warnings(question: Question, proposition: FrozenProposition, unset: bool) -> Iterator[str]:
+def _warnings(question: Question, proposition: FrozenProposition, unset: bool, leaves_array: bool) -> Iterator[str]:
     claimed = question.claimed
     sources = {row.name: row.source_type for row in question.inputs}
     terms = [*question.allowed, *(term for _, term in question.terms)]
@@ -1180,6 +1204,10 @@ def _warnings(question: Question, proposition: FrozenProposition, unset: bool) -
             if row.op == "=" and any(side.op == "number" for side in row.args) and any(
                     item.op == "parameter" for item in row.walk()):
                 yield f"A precondition allows only one value: {show(row)}.{_each(row)}"
+    if leaves_array and promises_bytes(question):
+        yield ("Where a condition says how many bytes a pointer leads to, they have to end where the array, member or object "
+               "ends that the pointer is for. If a condition also counts bytes behind that, the model does not report an "
+               "access there, and the statement could be true although the finding is.")
     for outside in question.outside:
         yield from outside.warnings(unset)
     if question.allocations_succeed:

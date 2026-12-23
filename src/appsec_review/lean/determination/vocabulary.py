@@ -300,6 +300,7 @@ class UndecidedReason(StrEnum):
     STOP_NOT_ACCEPTED = "stop_not_accepted"
     UNSET_DATA_NOT_COVERED = "unset_data_not_covered"
     STACK_USE_NOT_MODELED = "stack_use_not_modeled"
+    MEMBER_BOUNDS_NOT_CHECKED = "member_bounds_not_checked"
     DISPUTED_ASSUMPTION = "disputed_assumption"
     INPUT_NOT_RULED_OUT = "input_not_ruled_out"
     ASSUMPTIONS_NOT_SATISFIABLE = "assumptions_not_satisfiable"
