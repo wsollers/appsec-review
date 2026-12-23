@@ -552,9 +552,15 @@ members use every byte stays a number.
 - **`registers` in the manifest** has an entry for each parameter and result of this type, with the name, C++
   type, offset and size of each member. `parameter` is null for the result. `variant` marks a part of a union,
   which need not have a value. The hash of the model covers these entries.
-- **In a statement,** `h.int offset size` is the number in a member, or `none` if it was never set.
-  `h.isSet offset size` says whether every byte of it was set. Returning a structure with an unset member is
-  no error by itself, so a claim about it has to ask for `isSet`.
+- **In Lean,** `h.int offset size` is the number in a member, or `none` if a byte of it was never set or is part
+  of a pointer. `h.isSet offset size` says whether every byte of it was set.
+- **In a condition of a contract or a statement,** a member is read by its name in `registers`:
+  `x.size.toNat`, `result.at.y.toInt` or `result.steps[2].toNat`. A condition that reads a member without a
+  number is false. `is_set(x.size)` asks whether a member was set, and `is_set(x)` asks it of every member that
+  isn't part of a union. The code of a function can use a member as a number only if it is one, so a
+  precondition for that is `x.size.toNat ≥ 0`, not `is_set(x.size)`.
+- **Returning a structure with an unset member is no error by itself.** A finding about it needs a claim such as
+  `is_set(result) ∧ (result.ok.toNat = 1 → is_set(result.value))`.
 - **Refused:** any other use of such a register, such as arithmetic, a call to an outside function or a call
   through a pointer.
 - **Still read as numbers:** structures with bit-fields, and those returned in two registers. For them the
