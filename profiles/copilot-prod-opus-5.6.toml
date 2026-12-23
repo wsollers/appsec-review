@@ -9,6 +9,7 @@
 # models.fallback for intake preflight verification and automatic Attempt-2 cyber/policy refusal
 # failover, and require_distinct_model_for_ship_blocking = false for uniform-Opus comparison parity.
 # claude-sonnet-5.5@high checks the Lean statements that claude-opus-5.6 writes.
+# Claude Opus gets at most 32000 output tokens for one answer through this transport, also if more is set here.
 
 [jobs.job_target_analysis_plan.settings.model]
 provider = "copilot-sdk"
@@ -319,9 +320,11 @@ max_turns = 2
 timeout_seconds = 480
 
 [jobs.job_lean_fact_proof.settings]
+workers = 8
 total_seconds = 43200
 
 [jobs.job_lean_determination.settings]
+workers = 8
 total_seconds = 43200
 
 [jobs.job_lean_determination.settings.models.default]

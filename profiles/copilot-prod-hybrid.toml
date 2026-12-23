@@ -295,9 +295,11 @@ max_turns = 2
 timeout_seconds = 360
 
 [jobs.job_lean_fact_proof.settings]
+workers = 8
 total_seconds = 43200
 
 [jobs.job_lean_determination.settings]
+workers = 8
 total_seconds = 43200
 
 [jobs.job_lean_determination.settings.models.default]
