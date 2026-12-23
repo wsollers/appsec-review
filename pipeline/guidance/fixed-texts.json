@@ -1,0 +1,26 @@
+{
+  "schema": "appsec-review/fixed-texts/1",
+  "texts": {
+    "lean-proof-writer": {
+      "role": "lean_proof_writer",
+      "files": [
+        "pipeline/prompt-fragments/governing-rules.md",
+        "pipeline/prompt-fragments/roles/lean_proof_writer.md",
+        "pipeline/skills/lean-proof-search/SKILL.md",
+        "src/appsec_review/lean/extract/support/CxxModel.lean",
+        "src/appsec_review/lean/extract/support/CxxModel/Float.lean",
+        "src/appsec_review/lean/extract/support/CxxModel/Core.lean",
+        "src/appsec_review/lean/extract/support/CxxModel/Bits.lean",
+        "src/appsec_review/lean/extract/support/CxxModel/FloatOps.lean",
+        "src/appsec_review/lean/extract/support/CxxModel/Held.lean",
+        "src/appsec_review/lean/extract/support/CxxModel/Decimal.lean",
+        "src/appsec_review/lean/extract/support/CxxModel/Libc.lean",
+        "src/appsec_review/lean/extract/support/CxxModel/StdString.lean",
+        "src/appsec_review/lean/extract/support/CxxModel/Exceptions.lean",
+        "src/appsec_review/lean/extract/support/CxxModel/StdTree.lean",
+        "src/appsec_review/lean/extract/support/CxxModel/Zlib.lean",
+        "src/appsec_review/lean/extract/support/CxxModel/Calls.lean"
+      ]
+    }
+  }
+}
