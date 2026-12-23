@@ -364,6 +364,9 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
         "No statement form for this rule", "Nothing says which kind of statement would answer what the rule reports."),
     _R.NO_COMPONENT_CONTRACT: ReasonText(
         "No contract covers the code", "Nobody has written a component contract for this code yet."),
+    _R.NO_ANSWERING_CONTRACT: ReasonText(
+        "No single contract answers for this code",
+        "Several contracts list the claimed code, and this run has no single one that answers for all of it."),
     _R.UNSET_DATA_NOT_COVERED: ReasonText(
         "The statement does not cover unset data",
         "The finding is about data that was never set, and the statement would not notice such data being passed on."),
@@ -392,6 +395,12 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
     _R.COST_NOT_MODELED: ReasonText(
         "The models do not measure time or resources",
         "The finding is or may be about how long a call takes, whether it waits forever or how much it uses."),
+    _R.FAILURE_NOT_COVERED: ReasonText(
+        "No statement covers this kind of failure",
+        "The finding reports a kind of failure that no proof or failing input here could decide."),
+    _R.FAILURE_CLASS_NOT_CONFIRMED: ReasonText(
+        "It is not clear what the finding says goes wrong",
+        "The author of the statement and the checking agent did not find the same kind of failure in its text."),
     _R.MEMBER_BOUNDS_NOT_CHECKED: ReasonText(
         "The model may miss an access past a part of an object",
         "The finding is or may be about leaving an array or a member. The model does not report every access that ends "

@@ -83,7 +83,7 @@ def check_basis(result: DeterminationResult, previous: DeterminationResult | Non
                     before.other_versions) != (
             after.proof, after.satisfiability, after.sensitivity, after.counterexample, after.other_versions):
         problems.append("a carried result must keep the earlier evidence exactly")
-    if (before.proof and before.proof.proof_source_sha256) != (after.proof and after.proof.proof_source_sha256):
+    if (before.proof and before.proof.modules) != (after.proof and after.proof.modules):
         problems.append("a different proof was used, so the decision was redone")
     if (before.counterexample and before.counterexample.inputs) != (
             after.counterexample and after.counterexample.inputs):

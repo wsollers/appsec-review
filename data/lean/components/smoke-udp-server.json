@@ -119,7 +119,7 @@
       "preconditions": [
         {
           "precondition_id": "server",
-          "statement": "this_ is a live, aligned object of 184 bytes.",
+          "statement": "The first 184 bytes of this_ are live, and this_ is aligned.",
           "lean_expr": "writable(this_, 184) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "server-object"
@@ -415,7 +415,7 @@
       "preconditions": [
         {
           "precondition_id": "server",
-          "statement": "this_ is a live, aligned object of 184 bytes.",
+          "statement": "The first 184 bytes of this_ are live, and this_ is aligned.",
           "lean_expr": "writable(this_, 184) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "server-object"
@@ -663,7 +663,7 @@
       "preconditions": [
         {
           "precondition_id": "server",
-          "statement": "this_ is a live, aligned object of 184 bytes.",
+          "statement": "The first 184 bytes of this_ are live, and this_ is aligned.",
           "lean_expr": "writable(this_, 184) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "server-object"
@@ -1008,7 +1008,7 @@
       "preconditions": [
         {
           "precondition_id": "server",
-          "statement": "this_ is a live, aligned object of 184 bytes.",
+          "statement": "The first 184 bytes of this_ are live, and this_ is aligned.",
           "lean_expr": "writable(this_, 184) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "server-object"
@@ -1280,7 +1280,7 @@
       "preconditions": [
         {
           "precondition_id": "server",
-          "statement": "this_ is a live, aligned object of 184 bytes.",
+          "statement": "The first 184 bytes of this_ are live, and this_ is aligned.",
           "lean_expr": "writable(this_, 184) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "server-object"
@@ -1568,7 +1568,7 @@
       "preconditions": [
         {
           "precondition_id": "server",
-          "statement": "this_ is a live, aligned object of 184 bytes.",
+          "statement": "The first 184 bytes of this_ are live, and this_ is aligned.",
           "lean_expr": "writable(this_, 184) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "server-object"
@@ -1800,7 +1800,7 @@
       "preconditions": [
         {
           "precondition_id": "server",
-          "statement": "this_ is a live, aligned object of 184 bytes.",
+          "statement": "The first 184 bytes of this_ are live, and this_ is aligned.",
           "lean_expr": "writable(this_, 184) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "server-object"
@@ -2049,7 +2049,7 @@
       "preconditions": [
         {
           "precondition_id": "object",
-          "statement": "this_ is a live, aligned object of 184 bytes.",
+          "statement": "The first 184 bytes of this_ are live, and this_ is aligned.",
           "lean_expr": "writable(this_, 184) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "server-object"
@@ -2109,7 +2109,7 @@
       "preconditions": [
         {
           "precondition_id": "object",
-          "statement": "this_ is a live, aligned object of 184 bytes.",
+          "statement": "The first 184 bytes of this_ are live, and this_ is aligned.",
           "lean_expr": "writable(this_, 184) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "server-object"
@@ -2315,7 +2315,7 @@
     {
       "assumption_id": "server-object",
       "kind": "caller_obligation",
-      "statement": "this_ is live, aligned storage for the one StudioUdpServer object, 184 bytes in the analysed build. main keeps it in a local variable for as long as it handles datagrams. handle_datagram passes it on to the handlers, and these to ensure_session and on_ticket_join.",
+      "statement": "this_ is live, aligned storage for the one StudioUdpServer object. The condition covers its first 184 bytes, up to the end of cvars_. ensure_session and the handlers of the single requests use no others. main keeps the object in a local variable for as long as it handles datagrams. handle_datagram passes it on to the handlers, and these to ensure_session and on_ticket_join.",
       "guarantor": "caller",
       "guarantor_detail": "main, through its local variable server",
       "formal_role": "hypothesis",

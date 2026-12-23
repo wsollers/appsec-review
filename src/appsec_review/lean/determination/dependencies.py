@@ -90,6 +90,8 @@ class DecisionState:
     ``facts`` holds what ``index_facts`` found for each statement about a fact, by its digest.
     ``others`` holds the states of the run's other contracts in the same round, by contract ID. A fact
     that their functions keep as well is proved only with them.
+    ``proof_library_sha256`` is the current lemma library. While it is None, a proof that used the
+    library doesn't count.
     """
 
     contract: ComponentContract
@@ -102,6 +104,7 @@ class DecisionState:
     checks: Mapping[str, StatementCheck] = field(default_factory=dict)
     facts: Mapping[str, FactProof] = field(default_factory=dict)
     others: Mapping[str, DecisionState] = field(default_factory=dict, repr=False)
+    proof_library_sha256: str | None = None
     _needs: dict[tuple[str, str], tuple[FactNeed, ...]] = field(
         default_factory=dict, init=False, repr=False, compare=False)
 
@@ -198,7 +201,7 @@ def _fact_use(need: FactNeed, state: DecisionState) -> FactUse:
     found = state.facts.get(need.statement.ref.sha256)
     if found is None or found.statement != need.statement.ref:
         return FactUse(need.fact, need.function_id, None, NOT_ATTEMPTED)
-    return FactUse(need.fact, need.function_id, found.ref, found.problem(state.checker))
+    return FactUse(need.fact, need.function_id, found.ref, found.problem(state.checker, state.proof_library_sha256))
 
 
 def _tool(kind: DependencyKind, tool: Tool) -> Dependency:
