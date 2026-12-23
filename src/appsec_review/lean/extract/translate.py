@@ -21,6 +21,9 @@ from .statics import GlobalData, Statics, Storage, Unit, is_internal
 
 SEVERAL_DEFINITIONS = "call to a function with several different definitions"
 PADDED = "aggregate passed in registers with padding"
+MEMBER_POINTER = "pointer to a member function"
+#: A pointer to a member function: which function, and what to add to the address of the object.
+MEMBER_WORDS: Type = ("struct", False, (("int", 64), ("int", 64)))
 IDENT = re.compile(r"[^A-Za-z0-9_]+")
 RESERVED = {
     *"abbrev and at attribute axiom by calc case class def deriving do else end example exists extends".split(),
@@ -28,7 +31,7 @@ RESERVED = {
     *"namespace nomatch notation obtain of open opaque or partial postfix prefix private protected".split(),
     *"return section set_option show sorry structure suffices syntax termination_by then theorem this".split(),
     *"try unless unsafe universe using variable where while with catch finally true false not pure".split(),
-    *"run site fuel ext globals M Model CxxModel Ptr Site UB Mem Libc Exn StdString Zlib BitVec Int Nat".split(),
+    *"run site fuel ext globals M Model CxxModel Ptr Site UB Mem Libc Exn StdString StdTree Zlib BitVec Int Nat".split(),
     *"addS subS mulS addU subU mulU udivC uremC sdivC sremC sdivExact shlC lshrC ashrC b2i Val".split(),
     *"loadInt storeInt loadPtr storePtr ptrAdd ptrIndex ptrField ptrAddRaw checkIndex checkRef".split(),
     *"Type Sort Prop Unit Bool List String Option Except break continue repeat assert matches nofun local".split(),
@@ -36,7 +39,7 @@ RESERVED = {
     *"macro_rules elab_rules decreasing_by nat_lit dbg_trace coinductive hiding renaming constant".split(),
     *"ptrDiff ptrRel ptrEq alloca lifetimeStart lifetimeEnd withFrame copyParam some none Ext".split(),
     *"Fp loadFp storeFp fpBits fpToSigned fpToUnsigned fpMulAdd".split(),
-    *"checkBool throwPtr openAnswer decide loadHeld storeHeld Held".split(),
+    *"checkBool throwPtr openAnswer decide loadHeld storeHeld Held memberBit memberSlot".split(),
 }
 
 
@@ -314,6 +317,11 @@ def is_held(e: E) -> bool:
     return isinstance(e.ty, str) and e.ty.startswith("h")
 
 
+def is_member_pointer(e: E, ty: Type) -> bool:
+    """Whether a value of the compiled type ``ty`` is a pointer to a member function, or its first word."""
+    return ty == ("int", 64) and e.ty == "p" or ty == MEMBER_WORDS and e.ty == ("p", "i64")
+
+
 def called(table: dict[str, tuple[str, ...]], name: str, ins: Instr) -> str:
     """Record a call of ``name`` with the types of this instruction."""
     text = call_type(ins)
@@ -553,6 +561,8 @@ class _Translator:
                 raise Refuse("indeterminate aggregate member")
             if is_held(e) and allow != "held":
                 raise Refuse(PADDED, detail=type_text(v.ty))
+            if is_member_pointer(e, v.ty) and allow not in ("held", "hole", "member"):
+                raise Refuse(MEMBER_POINTER)
             return e
         if v.kind == "int":
             return const(v.data, scalar(v.ty))
@@ -578,7 +588,21 @@ class _Translator:
             if size is not None and not 0 <= base.data[1] + off <= size:
                 raise Refuse("constant address outside its object")
             return E("glob", "p", (), (base.data[0], base.data[1] + off))
+        if v.kind == "agg" and v.ty == MEMBER_WORDS and allow in ("held", "member"):
+            function, adjustment = v.data
+            if function.kind == "ptrtoint" and adjustment.kind == "int":
+                e = self.val(function.data)
+                if e.op == "code":
+                    return E("tuple", ("p", "i64"), (e, const(adjustment.data, "i64")))
         raise Refuse(f"{v.kind} operand of type {type_text(v.ty)}")
+
+    def calls_member(self, ins: Instr) -> bool:
+        """Whether a load reads a pointer to a member function that the code then calls."""
+        if ins.ty != MEMBER_WORDS:
+            return False
+        parts = [use for _, _, use, _ in self.uses.get(ins.name or "", []) if use.op == "extractvalue"]
+        words = [use.name or "" for use in parts if use.info["index"] == [0]]
+        return any(use.op == "inttoptr" for word in words for _, _, use, _ in self.uses.get(word, []))
 
     def global_ref(self, symbol: str) -> E:
         at = self.p.statics.place(self.u.name, symbol)
@@ -839,7 +863,9 @@ class _Translator:
             used = raw(f"[{', '.join(f'({off}, {size})' for off, size in spec.ranges)}]")
             self.out.copies.append((ins.dbg, spec.size, ()))
             return self.bind(ins.name or "x", "loadHeld", spec.ty, nat(spec.size), used, self.val(p), nat(al), dbg=ins.dbg)
-        self.check_coerced(p, ins.ty)
+        member = self.calls_member(ins)
+        if not member:
+            self.check_coerced(p, ins.ty)
         base = self.val(p)
         ty = self.m.expand(ins.ty)
         if ty[0] not in ("struct", "array"):
@@ -851,6 +877,7 @@ class _Translator:
         for off, t in self.lay.leaves(ty):
             q = self.bind("field", "ptrIndex", "p", base, const(off, "Z"), dbg=ins.dbg) if off else base
             a = min(al, off & -off) if off else al
+            t = ("ptr",) if member and not off else t
             out.append(self.load_scalar(ins.name or "x", q, t, a, ins.dbg))
         return E("tuple", tuple(e.ty for e in out), tuple(out))
 
@@ -870,6 +897,8 @@ class _Translator:
         assert ins.args
         v, p = ins.args
         e, base = self.val(v, "held"), self.val(p)
+        if v.ty == ("int", 64) and is_member_pointer(e, v.ty):
+            raise Refuse(MEMBER_POINTER)
         al = ins.info.get("align", 1)
         if is_held(e):
             self.emit("storeHeld", "u", nat(int(e.ty[1:])), base, e, nat(al), dbg=ins.dbg)
@@ -928,7 +957,8 @@ class _Translator:
             self.define(ins, E("ptrtoint", "i64", (self.val(a[0]),)))
         elif op == "inttoptr":
             x = self.env.get(a[0].data) if a[0].kind == "local" else None
-            if x is None or x.ty != "p":  # Only a parameter that ``Registers.pointers`` lists is a pointer already.
+            # A parameter that ``Registers.pointers`` lists, or the first word of a pointer to a member function.
+            if x is None or x.ty != "p":
                 raise Refuse("integer converted to a pointer")
             self.define(ins, x)
         elif op == "bitcast":
@@ -937,7 +967,9 @@ class _Translator:
             self.compare(ins)
         elif op == "select":
             assert ins.ty
-            self.define(ins, mk("ite", scalar(ins.ty), *(self.val(x) for x in a)))
+            member = ins.ty == MEMBER_WORDS
+            c, x, y = self.val(a[0]), *(self.val(v, "member" if member else "") for v in a[1:])
+            self.define(ins, mk("ite", x.ty if member and x.ty == y.ty else scalar(ins.ty), c, x, y))
         elif op == "alloca":
             if a and not (a[0].kind == "int" and a[0].data == 1):
                 raise Refuse("variable-length array")
@@ -972,6 +1004,8 @@ class _Translator:
                 parts = [E("hole", t) for t in tys]
             else:
                 x = self.val(a[0], "hole")
+                if is_member_pointer(x, ins.ty):
+                    raise Refuse(MEMBER_POINTER)
                 parts = list(x.args) if x.op == "tuple" else [mk("proj", t, x, data=i) for i, t in enumerate(tys)]
             parts[ins.info["index"][0]] = self.val(a[1])
             self.env[ins.name or ""] = E("tuple", tys, tuple(parts))
@@ -1012,8 +1046,15 @@ class _Translator:
     def arith(self, ins: Instr) -> None:
         assert ins.args and ins.ty
         op, t = ins.op, scalar(ins.ty)
-        x, y = self.val(ins.args[0], "ptrtoint"), self.val(ins.args[1], "ptrtoint")
         dst = ins.name or "x"
+        word = self.env.get(ins.args[0].data) if ins.args[0].kind == "local" else None
+        if word is not None and is_member_pointer(word, ins.args[0].ty):
+            rule = {"and": "memberBit", "sub": "memberSlot"}.get(op)
+            if rule is None or ins.flags or ins.args[1] != Value("int", ("int", 64), 1):
+                raise Refuse(MEMBER_POINTER)
+            self.env[dst] = self.bind(dst, rule, "i64", word, dbg=ins.dbg)
+            return
+        x, y = self.val(ins.args[0], "ptrtoint"), self.val(ins.args[1], "ptrtoint")
         if x.op == "ptrtoint" or y.op == "ptrtoint":
             if op != "sub" or x.op != y.op or ins.flags:
                 raise Refuse("pointer converted to an integer")
@@ -1260,7 +1301,7 @@ class _Translator:
             out.append(self.argument(v, ins.info["attrs"][i], ins.dbg))
             if code == "d":
                 limits.append(self.limit(v))
-        if c.ret not in ("u", "never") and scalar(ins.ty) != c.ret:
+        if c.ret not in ("u", "never") and self.result_type(ins.ty) != c.ret:
             raise Refuse("declaration that disagrees with its contract", detail=name)
         return self.result(ins, S(c.op, None, c.ret, (*out, *limits), ins.dbg))
 

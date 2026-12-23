@@ -8,7 +8,7 @@ from appsec_review.lean.compare.calls import NoGenerator, results
 from appsec_review.lean.extract.library import Library
 from appsec_review.lean.extract.translate import Project, Translated
 
-from .programs import project
+from .programs import project, refusals
 
 COMPARE = """
 define dso_local i32 @f(ptr noundef %p, ptr noundef %q) {
@@ -80,6 +80,30 @@ attributes #0 = { noreturn }
 )
 def test_the_message_of_an_exception_is_read_unless_it_is_a_constant_text(argument: str, tail: str, rule: str) -> None:
     assert rule in model(project(THROWS.replace("ARG", argument).replace("TAIL", tail)))[1]
+
+
+VIEW = "_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEcvSt17basic_string_viewIcS2_EEv"
+VIEWS = f"""
+define dso_local PART @f(ptr noundef %p) {{
+  %v = call PAIR @{VIEW}(ptr noundef nonnull align 8 dereferenceable(32) %p)
+  %r = extractvalue PAIR %v, AT
+  ret PART %r
+}}
+declare PAIR @{VIEW}(ptr noundef nonnull align 8 dereferenceable(32))
+"""
+
+
+@pytest.mark.parametrize("at", [0, 1])
+def test_a_rule_can_return_a_length_and_a_pointer(at: int) -> None:
+    views = VIEWS.replace("PAIR", "{ i64, ptr }").replace("PART", ("i64", "ptr")[at]).replace("AT", str(at))
+    text = model(project(views))[1]
+    assert "StdString.view p" in text and "(ext : Ext)" not in text
+    assert f"pure v.{at + 1}" in text
+
+
+def test_a_rule_is_not_used_for_a_declaration_with_other_registers() -> None:
+    swapped = VIEWS.replace("PAIR", "{ ptr, i64 }").replace("PART", "ptr").replace("AT", "0")
+    assert refusals(project(swapped), "f") == [("declaration that disagrees with its contract", VIEW)]
 
 
 def test_text_in_a_member_is_limited_to_the_member() -> None:
