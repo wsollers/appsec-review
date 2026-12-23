@@ -255,8 +255,8 @@ def test_a_finding_about_unset_data_is_asked_again_only_when_another_statement_c
     outcome = repository.freeze(target, [row], model)
     first = outcome.row().tries[0]
     assert ([item.result for item in outcome.row().tries], first.refusal) == (results, "unset_data_not_covered")
-    said = [fact["write"] for fact in model.asked[0].summary["memory_facts"]]
-    assert "every(i, n, C)" in said and "total(i, n, E) or total(i, n, E if C)" in said
+    offered = [fact["write"] for fact in model.asked[0].summary["memory_facts"]]
+    assert "every(i, n, C)" in offered and "total(i, n, E) or total(i, n, E if C)" in offered
 
 
 def test_a_wrong_accepted_exception_that_no_word_gives_away_is_left_to_the_statement_check(repository: Bench) -> None:
