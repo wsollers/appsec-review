@@ -86,6 +86,14 @@ extern "C" bool two_tables(unsigned char n) {
 extern "C" int is_known(int x) { return __builtin_constant_p(x) ? 1 : 2; }
 extern "C" void refuse(const char *message) { std::__throw_length_error(message); }
 """
+#: Since C++20 the code of std::string is part of the unit, and a part of std::allocator is missing.
+NEWER = "b.cpp"
+NEWER_SOURCE = """#include <string>
+#include <utility>
+extern "C" void take_text(std::string &s, double d) { s = std::to_string(d); }
+extern "C" void take(std::string &s, std::string &t) { s = std::move(t); }
+extern "C" void take_itself(std::string &s) { std::string &t = s; s = std::move(t); }
+"""
 MIN = "_ZSt3minImERKT_S2_S2_"
 NEXT = "_ZN3Box4nextEm"
 SIGNS = ("order", "order_text", "digit", "order_string")
@@ -113,11 +121,14 @@ def comparer(tmp_path_factory: pytest.TempPathFactory) -> Comparer:
     source = folder / "target"
     source.mkdir()
     (source / UNIT).write_text(SOURCE)
+    (source / NEWER).write_text(NEWER_SOURCE)
     executor = ContainerExecutor(load_catalog(ROOT), folder)
-    command = ("clang-18", "-c", str(source / UNIT))
-    captured = capture(executor, source, [CompileUnit(UNIT, str(source), command)], folder / "ir")
+    units = [CompileUnit(UNIT, str(source), ("clang-18", "-c", str(source / UNIT))),
+             CompileUnit(NEWER, str(source), ("clang-18", "-std=c++20", "-c", str(source / NEWER)))]
+    captured = capture(executor, source, units, folder / "ir")
     project = Project()
-    project.add_unit(UNIT, captured.units[UNIT].text())
+    for unit in (UNIT, NEWER):
+        project.add_unit(unit, captured.units[unit].text())
     build = LeanBuild(LeanContainerRunner(repository_root=ROOT, run_root=folder), folder / "lean")
     return Comparer(Library(project), captured, executor, build, folder / "work")
 
@@ -187,3 +198,9 @@ def test_an_undefined_length_of_a_string_is_seen(results: dict[str, Comparison])
     """The memory build cannot see it when std::string comes from the shared library."""
     r = results["length"]
     assert r.mismatches == [] and r.errors["uninitRead"] > 0
+
+
+def test_strings_get_storage_and_move_as_in_a_cpp20_unit(comparer: Comparer) -> None:
+    for r in comparer.compare(NEWER, ["take_text", "take", "take_itself"], count=60, seed=1, controls=0):
+        assert (r.key[1], r.reason, r.mismatches, dict(r.failed)) == (r.key[1], "", [], {})
+        assert r.agreed > sum(r.errors.values())

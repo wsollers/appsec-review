@@ -313,6 +313,7 @@ _ADDRESS = re.compile(r"0x[0-9a-f]+")
 _STOPPED = re.compile(r"(?:ABRT|ILL|TRAP) ")
 #: A jump to address 0. The comparison build links only the units it needs, and a missing one is 0.
 _UNLINKED = re.compile(r"^SEGV .*\(pc 0x0+ ")
+NOT_BUILT = "native called a function that is not part of the comparison build"
 _KIND_END = re.compile(r" on (?:unknown )?address\b|: | \(")
 
 
@@ -387,7 +388,7 @@ def _judge(native: Run, model: Run, relaxed: Run | None, case: Case) -> Verdict:
         if model.status == "aborted" and ended_itself(native.report):
             return judge_stop(native, model, case)
         if _UNLINKED.search(native.report.get("message", "")):
-            return Verdict("failed", "native called a function that is not part of the comparison build")
+            return Verdict("failed", NOT_BUILT)
         return Verdict("mismatch", f"native reports {_said(native.report)!r}, model does not")
     if model.status != native.status:
         return Verdict("mismatch", f"model {model.status}, native {native.status}")
@@ -480,6 +481,8 @@ def judge_error(native: Run, model: Run, relaxed: Run | None, case: Case) -> Ver
             there, here = report_location(native.report, case.contracts), case.locate(model.site)
             if there == here:
                 return Verdict("error", kind)
+            if there is None and _UNLINKED.search(text):
+                return Verdict("failed", NOT_BUILT)
             if kind not in UNOBSERVED:
                 return Verdict("mismatch", f"{kind} at {here} in the model, {there} in native")
     if kind in UNOBSERVED:

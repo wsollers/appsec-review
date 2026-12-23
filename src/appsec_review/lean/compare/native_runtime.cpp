@@ -160,6 +160,13 @@ LX_COMPARE(EmmPKc, (const void *s, size_t at, size_t n, const char *t), s, at, n
 LX_LOCAL(c)
 LX_LOCAL(w)
 
+// The same holds for two members that std::allocator<char> has since C++20.
+extern "C" __attribute__((weak)) void *_ZNSaIcE8allocateEm(void *, size_t n) {
+  if (n > PTRDIFF_MAX) throw std::bad_alloc();
+  return ::operator new(n);
+}
+extern "C" __attribute__((weak)) void _ZNSaIcE10deallocateEPcm(void *, char *p, size_t) { ::operator delete(p); }
+
 // ---- heap layout
 //
 // A redzone catches small overruns only. Every block is followed by poisoned neighbours of the same
