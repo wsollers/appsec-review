@@ -315,7 +315,7 @@ def test_a_boundary_function_of_one_file_keeps_its_name_behind_a_pointer() -> No
     mine = "define internal void @mine() {\n  ret void\n}\n"
     caller = "define dso_local void @f(i1 zeroext %b) {\n  %p = select i1 %b, ptr @mine, ptr null\n  call void %p()\n  ret void\n}\n"
     p = project(mine + caller, mine + caller.replace("@f", "@g"), boundary=("mine@0.cpp",))
-    p.know(lambda unit, symbol: False, {("0.cpp", "mine"): "mine@0.cpp", ("1.cpp", "mine"): "mine@0.cpp"})
+    p.know(lambda unit, symbol: False, {("0.cpp", "mine"): "mine@0.cpp", ("1.cpp", "mine"): "mine@0.cpp"}, {})
     lib = Library(p)
     assert listed(lib, "f") == {} and lib.externals(("0.cpp", "f")) == {"mine@0.cpp": ("void ()",)}
     # The second copy has another address, so a description under the first name would not be found.

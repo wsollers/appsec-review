@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
 from ._fields import Fields
-from .component import ComponentContract
+from .component import ComponentContract, ExternalAssumption
 from .dependencies import DependencyChange, compare_dependencies
 from .identity import Dependency
 from .inventory import CODE_DEPENDENCIES, CallGraph
@@ -134,27 +134,46 @@ class ReboundContract:
     several_versions: tuple[str, ...]
 
 
+def called_libraries(row: ExternalAssumption, graph: CallGraph) -> dict[str, bool]:
+    """The functions outside the program that a description of compiled code names, and whether that code calls each.
+
+    A call through a pointer can reach every function of the program whose address is taken, as in a digest.
+    """
+    pins = [item for item in row.describes if item.kind in (DependencyKind.FUNCTION_CLOSURE, DependencyKind.LIBRARY)]
+    code = [item.subject for item in pins if item.subject in graph.rows]
+    names = [item.subject for item in pins if item.kind is DependencyKind.LIBRARY and item.subject not in graph.rows]
+    if not names or not code:
+        return {}
+    reached = {key for start in code for key in graph.closure(start)}
+    called = {name for key in reached for name in graph.rows[key].external_callees}
+    return {name: name in called for name in names}
+
+
 def rebind_contract(contract: ComponentContract, graph: CallGraph,
                     measured: Mapping[tuple[str, str], str]) -> ReboundContract:
     """Move a contract to the inventory's snapshot, re-pinning every assumption to the current code.
 
     A library function that is compiled into the program is in the inventory, which gives its digest.
     ``measured`` gives current digests of other dependencies outside the code, such as a shared
-    library, keyed by ``Dependency.key``. Anything not measured is unknown, which counts as changed. A
+    library, keyed by ``Dependency.key``. Anything not measured is unknown, which counts as changed. So is
+    a library function that a description of compiled code names although that code never calls it. A
     function that is gone, no longer target code, or without lines is reported as missing.
     One that the program has in several compiled versions is reported apart when the contract does
     not say which unit it means. It keeps its old lines only if the versions are at different ones.
     """
-    def digest(item: Dependency) -> str | None:
+    def digest(item: Dependency, called: Mapping[str, bool]) -> str | None:
         if item.kind in CODE_DEPENDENCIES:
             return graph.digest(item.kind, item.subject)
         if item.kind is DependencyKind.LIBRARY and item.subject in graph.rows:
             return graph.digest(DependencyKind.FUNCTION_CLOSURE, item.subject)
+        if item.kind is DependencyKind.LIBRARY and not called.get(item.subject, True):
+            return None
         return measured.get(item.key)
 
     changed, assumptions = [], []
     for row in contract.assumptions:
-        current = tuple(Dependency(item.kind, item.subject, digest(item)) for item in row.describes)
+        called = called_libraries(row, graph)
+        current = tuple(Dependency(item.kind, item.subject, digest(item, called)) for item in row.describes)
         changes = compare_dependencies(row.describes, current)
         if changes:
             changed.append(ChangedAssumption(row.assumption_id, changes))

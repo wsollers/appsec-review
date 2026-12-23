@@ -181,7 +181,22 @@
         "result": "truth"
       }
     ],
-    "stand_in": null
+    "stand_in": {
+      "files": [
+        "data/lean/stand_ins/Objects/Steps.lean",
+        "data/lean/stand_ins/Objects/Store.lean",
+        "data/lean/stand_ins/Objects/Rules.lean",
+        "data/lean/stand_ins/Objects/Calls.lean",
+        "data/lean/stand_ins/Objects/Apart.lean",
+        "data/lean/stand_ins/Objects/Answers.lean",
+        "data/lean/stand_ins/StudioJson/Codes.lean",
+        "data/lean/stand_ins/StudioJson/Base.lean",
+        "data/lean/stand_ins/StudioJson/Entries.lean",
+        "data/lean/stand_ins/StudioJson/Text.lean",
+        "data/lean/stand_ins/StudioJson/StandIn.lean"
+      ],
+      "theorem": "JsonStandIn.possible"
+    }
   },
   "functions": [
     {

@@ -16,6 +16,9 @@ compiled C or C++ function on the same inputs and compares the results. It publi
 each modeled function. It reads no claims, propositions or results, and decides nothing about a
 finding.
 
+It also checks what the assumptions say about functions outside the model against the calls that the
+compiled code really made.
+
 It is off by default and needs `job_lean_model_generation` enabled. It publishes `NOT_APPLICABLE`
 when no component contract is about the target.
 
@@ -30,14 +33,19 @@ This job never reports `bounded` or `proven`. A `tested` record is evidence and 
 the inputs that were tried. Its lists of unnoticed and never exercised wrong models show how strong
 that evidence is.
 
+A wrong model usually replaces one rule of the function's model, such as an addition that subtracts. Where
+no rule fits, as in a function that returns its argument, the wrong models run the right one and then
+return something else or change a byte of an object that the function was given. A function with no
+result and no such object gets none and stays at `none`.
+
 `unfinished` is true when the comparison did not run to its end: it failed, the time ran out, or it
 could not start. Such a record says nothing about the function, and the next round compares it again.
 
 ### What is compared
 
 - **How the function ends:** a return with its value, an error, a stop of the program, or an exception
-  with its type. A class derived from `std::runtime_error` also has its message compared, if the model
-  describes that text.
+  with its type. A class derived from `std::runtime_error` or `std::logic_error` also has its message
+  compared, if the model describes that text.
 - **Memory** that the caller can still reach through the arguments, the result and global data.
 - **What the function leaves behind:** heap storage that it allocated and that nothing reaches any more,
   and how many exceptions are still being handled. A handler that never ends, or a model that forgets to
@@ -45,6 +53,39 @@ could not start. Such a record says nothing about the function, and the next rou
 
 The last part is left out when the model calls outside functions, when the function makes more than 4,096
 allocations, or when the function ends with an exception whose destructor is the project's own.
+
+### Functions that call code outside the model
+
+A model has no code for a function outside it. The compiled program runs the real function, and the
+comparison records what each call read, wrote, created, released and returned. The model gets these answers in
+the same order. A different call, or a different number of calls, is a disagreement. `replaced` in the
+record lists the functions that answered and how often.
+
+Some functions are never run, because they use the network, start programs or end the process. A function
+that calls one of them by name stays at `none` with that reason. If only a pointer can lead there, the function
+is compared, and an input that takes it there says nothing.
+
+If the function asks for `errno`, every input sets it first, and both sides must leave the same value. That
+last value is not compared if the function also calls a library function whose real code may set `errno`,
+because the model does not describe that.
+
+### Whether a description fits
+
+An assumption `external:...` can say in Lean what such a function does. Every recorded call is checked against it:
+the return value, the memory it may change, the objects it creates or releases, and whether it returns.
+`lean_description_tests` has one record for each assumption and each modeled function whose code can make the call.
+
+| Field | Meaning |
+| --- | --- |
+| `checked` | Calls the description covers. |
+| `not_covered` | Calls it says nothing about, because `requires` does not hold or it leaves out exceptions. |
+| `undecided` | Calls that reach bytes whose value the model does not know. They count neither for nor against it. |
+| `contradictions` | Up to 20 calls that broke a clause, with the function, the input, the clause and what was seen. |
+| `not_run` | Why no call was checked, for example because the description names a program variable that the function's model does not use. |
+
+One contradiction means that the assumption is wrong, and no decision may rest on it. Calls that all fit
+are evidence from tests and not a proof. A record with `not_run`, or with undecided calls only, says nothing.
+The function keeps its level in every case, because its model got the real answers and not those of the assumption.
 
 ### Which build is compared
 
@@ -115,11 +156,26 @@ same ones.
 
 ### Time and size to expect
 
-On Smoke C++, with the default settings and 2 CPUs, comparing took about 10 to 20 seconds for each
-function and wrote about 80 KiB of transcripts and receipts. The 103 modeled functions of `smoke-core`,
-`smoke-udp` and `smoke-app` took about 30 minutes, well within the default `total_seconds`. While other
-work kept the host busy, a function took 40 to 55 seconds, so allow for that when lowering the limit. A
-round in which nothing changed took 10 seconds for the first two, started no container and wrote no transcript.
+On Smoke C++, with the default settings and 2 CPUs, comparing takes about 20 seconds for each function and
+writes about 80 KiB of transcripts and receipts. On a busy host, waiting for other work comes on top and can take
+longer than the comparison. A round in which nothing changed took 10 seconds for two components, started
+no container and wrote no transcript.
+
+The default `total_seconds` is meant for a run on top of a saved round. It is far too short for a first run
+over all contracts: with 1,428 modeled functions on a busy host, 128 had a result after two hours, and one
+component got no time at all.
+
+| Run | `total_seconds` | What to expect |
+| --- | --- | --- |
+| On top of a complete saved round | 7200, the default | Enough for about 130 new or changed functions on a busy host, and about 350 on a quiet one. |
+| First run over all contracts of Smoke C++ | 86400, the maximum | About 8 hours on a quiet host, and 14 to 22 hours on a busy one. The job ends when it is done, so a high limit costs nothing. |
+
+**A function that was not compared cannot support a dismissal.** A claim about it stays undecided with
+`correspondence_missing`, and no proof is attempted. A failing input that the native code reproduces can still
+confirm the claim. So make one complete comparison first, let the run finish so that `job_lean_round_record`
+saves it, and name that round in `previous_rounds`. Later runs then only compare what changed. A new
+compiler, image or Lean version, or another value of `cases`, `seed` or `controls`, makes a new complete
+comparison necessary.
 
 ## Process
 
@@ -133,18 +189,20 @@ runs both sides and judges the results. No AI model is used.
 2. For each component, load the contract, the inventory, the manifest and the saved round, and share the
    remaining time between the components that are left.
 3. Keep every earlier record that still holds (see [Resume and invalidation](#resume-and-invalidation)).
-4. Give `none` with a reason to each function that cannot be compared, for example because it calls code
-   outside the model.
+4. Give `none` with a reason to each function that cannot be compared, for example because it takes a
+   value the input generator cannot make.
 5. Translate the saved compiler output again and check that the models are the ones the manifest names.
 6. Compare the other functions in groups of one source file, those of the contract first. For each group:
    1. Generate the inputs, and choose deliberately wrong models.
    2. Build the native code twice, once for each group of sanitizers, and run every input in both builds.
       The static initializers of the target do not run, because each case sets the variables that its model reads.
-   3. Run the model and the wrong models on the same inputs in the Lean container.
+      Record the answers of functions outside the model.
+   3. Run the model and the wrong models on the same inputs and answers in the Lean container.
    4. Compare returned values, exceptions, memory, and the kind and place of every reported error.
+   5. Check each recorded call against the assumptions about the called function.
 7. When a group fails, compare its functions one at a time, so that one failure does not lose the others.
-8. Write one record for each function, the transcripts and the receipts. Check that all of them are there
-   and unchanged.
+8. Write one record for each function, those about the assumptions, the transcripts and the receipts. Check
+   that all of them are there and unchanged.
 
 ## Dataflow
 
@@ -157,10 +215,12 @@ flowchart TD
   holds -- no --> inputs["Generated inputs and wrong models"]
   inputs --> native["Native code: address and memory sanitizer builds"]
   inputs --> lean["Lean container: model and wrong models"]
+  native -- answers of outside functions --> lean
   native --> judge["Compare results, memory and errors"]
   lean --> judge
   judge --> records["lean_function_correspondence: one record per function"]
   kept --> records
+  judge --> described["lean_description_tests: do the calls fit the assumptions?"]
   judge --> io["lean_correspondence_tool_io: transcripts and receipts"]
   holds --> items["lean_correspondence_round_items: what happened to each record"]
 ```
@@ -170,22 +230,25 @@ flowchart TD
 | Gap | Cause | What to do |
 | --- | --- | --- |
 | `PRODUCER_FAILED` | The comparison of one function failed, also when it was tried alone. | Read the reason and the receipts. The next round tries again. |
-| `TRUNCATED` | Functions were not reached in time. The functions the contract names go first. | Raise `total_seconds`, or run another round. |
-| `PRODUCER_BLOCKED` | No comparison could start for a component, for example because an image is missing or another Lean version made the models. | Fix the cause and rerun the job. |
+| `TRUNCATED` | Functions were not reached in time. The functions the contract names go first. Claims about the others cannot be dismissed. | Raise `total_seconds`, or name the saved round of this run in `previous_rounds` of the next one, which then continues with the functions that are left. |
+| `PRODUCER_BLOCKED` | No comparison could start for a component, or its functions could not be compared because an image is missing, is not the pinned one, or has another Lean version than the models were made with. | Restore the image, or rerun `job_lean_model_generation` when the new image is wanted. Then resume the run. |
 | `PROVENANCE_UNAVAILABLE` | The model that would be tested is not the one the manifest names. | Rerun `job_lean_model_generation`. |
-| `PRODUCER_REPORTED_GAP` | The library cannot compare some functions, or a part of the evidence is missing, such as the memory sanitizer build. | Each record says why. |
+| `PRODUCER_REPORTED_GAP` | The library cannot compare some functions, a part of the evidence is missing, such as the memory sanitizer build, or an assumption could not be checked against any call. | Each record says why. |
 | `INPUT_UNAVAILABLE` | The inputs or the earlier round of one component could not be read. | Fix the named input. The other components are not affected. |
 
-A disagreement is a result and not a gap. It can be a fault of the model or of the comparison, so the
-reason gives one example, and the transcript lists every input that disagreed. A `tested` record can
+A disagreement or a contradicted assumption is a result and not a gap. A disagreement can be a fault of the model or of the
+comparison, so the reason gives one example, and the transcript lists every input that disagreed. A `tested` record can
 also rest on few inputs when the rest could not be judged: compare `compared` with `inconclusive`.
 
 The job fails only when contracts exist and none of them could be handled.
 
-A resume repeats a finished job that has a retryable gap, and every job after it. So a gap is retryable
-only when no function of any component was compared or kept because no comparison could start, for example
-because an image is missing. When some functions have a result, the gaps of the others are not retryable:
-those functions are tried again in the next round, or when the job is rerun on purpose.
+A resume repeats a finished job that has a retryable gap, and every job after it. A gap is retryable in two cases:
+
+- An image was missing or not the one it should be. This has nothing to do with the functions, so the gap is
+  retryable even when other functions have a result. The gap says how many functions it affects and why.
+- No comparison could start for any component.
+
+All other gaps are not retryable. Those functions are tried again in the next round, or when the job is rerun on purpose.
 
 The native code is built in the image the models were made from. That image is named by the saved
 capture and checked by its ID. When image signing is `required`, that image needs a signature too.
@@ -213,19 +276,28 @@ depends on, the Lean toolchain, the compiler, the image and the three comparison
 Anything else is compared again, and the new record has a new identity. A later job then has to decide
 again everything that used the old one.
 
+A new or changed assumption does not change a record. For a kept record, the job also keeps what its calls said
+about the same assumption. If that is missing from the saved round, the function is compared again, because a
+missing result does not mean that the calls fit. The record stays as it was, unless this time the model and
+the code disagree.
+
 `correspondence-round-items.json` lists what happened to every record and why. The transcript behind a
 kept record stays with the run that made it.
 
 The saved round holds claim IDs and earlier outcomes for other jobs. This job loads only the contract,
-the inventory and the correspondence records, and does not check the rest of the round.
+the inventory, the correspondence records and the results about assumptions, and does not check the rest of the
+round.
 
-Within one run, the job is repeated as a whole. A repeated job still keeps the records of the earlier round.
+Within one run, the job is repeated as a whole. A repeated job still keeps the records of the earlier round,
+but not those of its own earlier attempt: these comparisons are made again. After a complete saved round
+that is little work. In a first run over all contracts it can be many hours, so check the images before it starts.
 
 ## Published files
 
 | Artifact | Files |
 | --- | --- |
 | `lean_function_correspondence` | `<component>/<hash of the function ID>.json` |
+| `lean_description_tests` | `<component>/<hash of tests_id>.json` |
 | `lean_correspondence_round_items` | `<component>/correspondence-round-items.json` |
 | `lean_correspondence_tool_io` | `<component>/transcripts/<transcript hash>.jsonl`, `<component>/receipts/`, and `<component>/notes.json` |
 
@@ -244,7 +316,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `compare` | `compare.function_correspondence` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_correspondence/job.py#L180) |
+| `compare` | `compare.function_correspondence` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_correspondence/job.py#L187) |
 
 ### Accepted input declarations
 
@@ -261,6 +333,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | --- | --- | --- | --- | --- | --- |
 | `lean_correspondence_round_items` | `publish` | `appsec-review/lean-correspondence-round-items/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_correspondence_tool_io` | `state` | `appsec-review/container-execution/1` | protected | Not indexed | `coverage`, `query_dataset_inventory` |
+| `lean_description_tests` | `publish` | `appsec-review/lean-description-tests/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_function_correspondence` | `publish` | `appsec-review/lean-function-correspondence/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 
 Protected and artifact-only routes expose sanitized metadata, not payload access.
@@ -276,7 +349,7 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 | acceptance | None declared |
 | integration | None declared |
 | live | None declared |
-| unit | `tests/unit/job_lean_correspondence/test_comparing.py`<br>`tests/unit/job_lean_correspondence/test_contract.py`<br>`tests/unit/job_lean_correspondence/test_correspond.py`<br>`tests/unit/job_lean_correspondence/test_job.py` |
+| unit | `tests/unit/job_lean_correspondence/test_comparing.py`<br>`tests/unit/job_lean_correspondence/test_contract.py`<br>`tests/unit/job_lean_correspondence/test_correspond.py`<br>`tests/unit/job_lean_correspondence/test_described.py`<br>`tests/unit/job_lean_correspondence/test_job.py` |
 
 ### Dagster placement
 
@@ -317,10 +390,14 @@ flowchart LR
   output_schema1["appsec-review/container-execution/1"]
   job --> output1
   output1 -. schema .-> output_schema1
-  output2["lean_function_correspondence"]
-  output_schema2["appsec-review/lean-function-correspondence/1"]
+  output2["lean_description_tests"]
+  output_schema2["appsec-review/lean-description-tests/1"]
   job --> output2
   output2 -. schema .-> output_schema2
+  output3["lean_function_correspondence"]
+  output_schema3["appsec-review/lean-function-correspondence/1"]
+  job --> output3
+  output3 -. schema .-> output_schema3
 ```
 
 <!-- generated:end -->

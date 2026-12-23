@@ -5,23 +5,15 @@ Only the sanitizer builds can show these: the unit tests cannot compile the harn
 
 from __future__ import annotations
 
-import shutil
-import subprocess
-from pathlib import Path
+from dataclasses import replace
 
 import pytest
 
-from appsec_review.container_runtime.catalog import load_catalog
-from appsec_review.container_runtime.executor import ContainerExecutor
+from appsec_review.lean.compare.inputs import Buffer, Case
 from appsec_review.lean.compare.judge import OTHER_PATH, UNOBSERVED, Run, same_path
 from appsec_review.lean.compare.run import Comparer, Comparison
-from appsec_review.lean.contracts import LEAN_IMAGE_TAG_DEFAULT
-from appsec_review.lean.extract.capture import CompileUnit, capture
-from appsec_review.lean.extract.library import LeanBuild, Library
-from appsec_review.lean.extract.translate import Project
-from appsec_review.lean.runner import LeanContainerRunner
+from tests.integration.lean_compare.containers import comparer_for
 
-ROOT = Path(__file__).resolve().parents[3]
 UNIT = "a.cpp"
 SOURCE = """#include <algorithm>
 #include <cctype>
@@ -59,6 +51,7 @@ extern "C" int order_string(const char *p, const char *q) {
   return s.compare(q);
 }
 extern "C" unsigned long length(const std::string &s) { return s.size(); }
+extern "C" void append_one(std::string &s, const char *p) { s.append(p, 1); }
 extern "C" unsigned long ends_with(const std::string &s) {
   std::string_view v = s;
   return v.size() * 256 + (v.empty() ? 0 : (unsigned char)v[v.size() - 1]);
@@ -95,6 +88,10 @@ extern "C" bool two_tables(unsigned char n) {
   return p + n % 2 == q + n % 2;
 }
 extern "C" int is_known(int x) { return __builtin_constant_p(x) ? 1 : 2; }
+extern "C" int traps(unsigned char n) {
+  if (n % 2) __builtin_trap();
+  return n;
+}
 extern "C" void refuse(const char *message) { std::__throw_length_error(message); }
 struct Low { int code; };
 struct High : Low { int more; };
@@ -165,6 +162,21 @@ extern "C" int inside(unsigned char n) {
   }
   return 0;
 }
+static void outside(unsigned char n) {
+  const std::string name(n / 4 % 32, 'x');
+  if (n % 4 == 0) throw std::out_of_range("far");
+  if (n % 4 == 1) throw std::out_of_range(name);
+  if (n % 4 == 2) throw std::out_of_range("");
+}
+extern "C" void range_error(unsigned char n) { outside(n); }
+extern "C" int range_caught(unsigned char n) {
+  try {
+    outside(n);
+  } catch (const std::logic_error &) {
+    return 1;
+  }
+  return 0;
+}
 static int chosen(unsigned n) {
   if (n % 4 == 0) throw Low{4};
   return static_cast<int>(n);
@@ -214,6 +226,10 @@ struct Above {
 };
 static bool ask(int, int, int, int, int, int x, Above above) { return above(x); }
 extern "C" bool ask_last(const int *limit, int x) { return ask(1, 2, 3, 4, 5, x, Above{limit}); }
+extern "C" const char *as_given(const char *p) { return p; }
+extern "C" void nothing(const char *) {}
+static unsigned next(unsigned *n) { return ++*n; }
+extern "C" void step_on(unsigned *n) { next(n); }
 extern "C" int lower(signed char c) { return tolower(c > 0 && c < 32 ? c + 64 : c); }
 extern "C" char *copy_text(char *to, const char *from) { return strcpy(to, from); }
 extern "C" char *extend(char *to, const char *from, unsigned char n) { return strncat(to, from, n % 8); }
@@ -306,7 +322,7 @@ SIGNS = ("order", "order_text", "order_start", "digit", "letter", "order_string"
 #: Answers that C++ leaves open. A run of the model picks "no" for each.
 OPEN = ("freed_block", "block_end", "array_end", "two_texts", "two_tables", "is_known")
 #: ``first_use`` sets a static variable up again after an exception kept it from being set up.
-CAUGHT = ("by_type", "again", "inside", "first_use")
+CAUGHT = ("by_type", "again", "inside", "first_use", "range_error", "range_caught")
 #: Those that the memory build can answer with "yes", because it places blocks closer together and gives
 #: freed storage out again. It then ran other code than the rest, and the case proves nothing.
 PLACES = ("freed_block", "block_end", "array_end", "two_texts")
@@ -316,6 +332,8 @@ NULL_TEXT = ("order_string", "refuse")
 UNDECIDED = {
     **dict.fromkeys(PLACES, OTHER_PATH),
     **dict.fromkeys((*NULL_TEXT, "lower", "parsed"), UNOBSERVED["libPrecondition"]),
+    # A null text of one character. A string that needs new storage for it copies nothing.
+    "append_one": UNOBSERVED["libPrecondition"],
     "extend": "the model does not describe this step: strncat from the text that it extends",
     # A step from the end of an empty map never finishes.
     "key_after": "neither side finished within its limit",
@@ -330,38 +348,16 @@ MEMBERS = ("step_once",)
 TEXTS = ("lower", "copy_text", "extend", "parsed", "ends_with")
 #: The functions of the shared library that walk and change the tree under std::map.
 TREE = ("grow_tree", "key_after", "key_before", "leads_on")
-NAMES = ("by_malloc", "by_new", "too_much", "first_of_new", "far_read", "far_write", *SIGNS, *OPEN, "refuse", MIN, NEXT,
-         *HELD, *SMALL, *TEXTS, *TREE, *MEMBERS, *CAUGHT)
-IDS = ("malloc", "new", "refused", "access", "read", "write", *SIGNS, *OPEN, "refuse", "min", "inline", *HELD, *SMALL,
-       *TEXTS, *TREE, *MEMBERS, *CAUGHT)
+NAMES = ("by_malloc", "by_new", "too_much", "first_of_new", "far_read", "far_write", *SIGNS, *OPEN, "traps", "refuse", MIN, NEXT,
+         "append_one", *HELD, *SMALL, *TEXTS, *TREE, *MEMBERS, *CAUGHT)
+IDS = ("malloc", "new", "refused", "access", "read", "write", *SIGNS, *OPEN, "traps", "refuse", "min", "inline", "append",
+       *HELD, *SMALL, *TEXTS, *TREE, *MEMBERS, *CAUGHT)
 
 
 @pytest.fixture(scope="module")
 def comparer(tmp_path_factory: pytest.TempPathFactory) -> Comparer:
-    docker = shutil.which("docker")
-    if docker is None:
-        pytest.skip("docker is not on this machine")
-    for image in (LEAN_IMAGE_TAG_DEFAULT, "appsec-review/tool-native-cpp"):
-        if not subprocess.run([docker, "image", "ls", "-q", image], capture_output=True, check=False).stdout:
-            pytest.skip(f"the image {image} is not on this machine")
-    if not (ROOT / "deploy/dagster/host-pins.toml").is_file():
-        pytest.skip("this checkout has no deploy/dagster/host-pins.toml, which pins the images")
-    folder = tmp_path_factory.mktemp("native")
-    source = folder / "target"
-    source.mkdir()
-    (source / UNIT).write_text(SOURCE)
-    (source / NEWER).write_text(NEWER_SOURCE)
-    (source / PLAIN).write_text(PLAIN_SOURCE)
-    executor = ContainerExecutor(load_catalog(ROOT), folder)
-    units = [CompileUnit(UNIT, str(source), ("clang-18", "-c", str(source / UNIT))),
-             CompileUnit(NEWER, str(source), ("clang-18", "-std=c++20", "-c", str(source / NEWER))),
-             CompileUnit(PLAIN, str(source), ("clang-18", "-c", str(source / PLAIN)))]
-    captured = capture(executor, source, units, folder / "ir")
-    project = Project()
-    for unit in (UNIT, NEWER, PLAIN):
-        project.add_unit(unit, captured.units[unit].text())
-    build = LeanBuild(LeanContainerRunner(repository_root=ROOT, run_root=folder), folder / "lean")
-    return Comparer(Library(project), captured, executor, build, folder / "work")
+    files = {UNIT: SOURCE, NEWER: NEWER_SOURCE, PLAIN: PLAIN_SOURCE}
+    return comparer_for(tmp_path_factory.mktemp("native"), files, {NEWER: "-std=c++20"})
 
 
 @pytest.fixture(scope="module")
@@ -383,6 +379,18 @@ def native(comparer: Comparer) -> dict[str, list[Run]]:
     return {name: [runs[f"{n}.{i}"] for i in range(60)] for n, name in enumerate(NAMES)}
 
 
+def test_a_number_is_not_taken_for_the_address_of_a_variable(comparer: Comparer) -> None:
+    """Variables of 64 KB and more anywhere in the first 48 MB would be found, such as those of the harness itself."""
+    plan = comparer.plan((UNIT, "copy_text"), 1, 1, 0)
+    assert not isinstance(plan, Comparison)
+    numbers = b"".join(n.to_bytes(8, "little") for n in range(0x10000, 0x3000000, 0x10000))
+    case = Case([Buffer("m", 8, list(bytes(8) + numbers)), Buffer("m", 8, list(b"a\0"))], [("p", 0, 0), ("p", 1, 0)])
+    folder = comparer.work / "numbers"
+    folder.mkdir(parents=True)
+    run = comparer.native(UNIT, [replace(plan, cases=[case])], folder, [case.line("0.0", 0)])[0]["0.0"]
+    assert (run.status, sorted(run.regions)) == ("ok", ["0", "1"])
+
+
 @pytest.mark.parametrize("name", [n for n in NAMES if n not in PLACES], ids=[i for i in IDS if i not in PLACES])
 def test_both_native_builds_answer_alike(native: dict[str, list[Run]], name: str) -> None:
     """A difference says that the second build ran other code, and makes the case prove nothing."""
@@ -398,6 +406,17 @@ def test_both_sides_agree(results: dict[str, Comparison], name: str) -> None:
     assert r.agreed + sum(r.inconclusive.values()) == 60
 
 
+def test_the_one_character_that_std_string_copies_past_the_end_is_seen(native: dict[str, list[Run]]) -> None:
+    """The library copies one character without memcpy, and its precompiled code has no checks."""
+    found = [r.report for r in native["append_one"] if r.status == "report"]
+    assert [r for r in found if r["access"] == "read" and any("_S_copy" in f[0] for f in r["frames"])]
+
+
+def test_the_model_reports_one_copied_character_that_is_missing_or_unset(results: dict[str, Comparison]) -> None:
+    errors = results["append_one"].errors
+    assert errors["oobRead"] > 0 and errors["uninitRead"] > 0
+
+
 def test_an_access_to_an_empty_block_is_caught(results: dict[str, Comparison]) -> None:
     assert results["first_of_new"].errors["oobWrite"] > 0
 
@@ -405,6 +424,10 @@ def test_an_access_to_an_empty_block_is_caught(results: dict[str, Comparison]) -
 def test_a_range_of_many_gigabytes_is_reported_in_time(results: dict[str, Comparison]) -> None:
     assert results["far_read"].errors["oobRead"] > 0
     assert results["far_write"].errors["oobWrite"] > 0
+
+
+def test_both_sides_stop_at_a_trap(results: dict[str, Comparison]) -> None:
+    assert results["traps"].errors["trap"] > 0
 
 
 def test_a_function_compiled_into_its_callers_only_is_compared(results: dict[str, Comparison]) -> None:
@@ -470,6 +493,14 @@ def test_the_copy_of_a_structure_is_the_callees_own(comparer: Comparer) -> None:
     [r] = comparer.compare(PLAIN, ["unchanged"], count=60, seed=1, controls=20)
     assert (r.reason, r.mismatches, dict(r.failed), r.tested) == ("", [], {}, True)
     assert "a structure passed by value is not copied" in {c.name for c in r.controls if c.detected}
+
+
+def test_a_function_without_a_rule_to_replace_still_gets_wrong_models(comparer: Comparer) -> None:
+    result, changed = "the result is another one", "an object changes as well"
+    wanted = {"as_given": {result, changed}, "nothing": {changed}, "step_on": {"a call that returns something is left out"}}
+    for r in comparer.compare(UNIT, [*wanted], count=60, seed=1, controls=4):
+        assert (r.reason, r.mismatches, dict(r.failed), r.tested) == ("", [], {}, True)
+        assert {c.name for c in r.controls if c.detected} == wanted[r.key[1]]
 
 
 def test_a_character_without_a_value_ends_a_copy(comparer: Comparer) -> None:

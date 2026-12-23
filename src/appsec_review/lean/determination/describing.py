@@ -71,12 +71,12 @@ def description(library: LibraryDescriptions, entry: LibraryFunction, item: Libr
 
 def limit_assumption(library: LibraryDescriptions, limit: LibraryLimit) -> ExternalAssumption:
     """The assumption about what some descriptions of the library take for granted."""
-    kind, guarantor = ((AssumptionKind.PROGRAM_CODE, Guarantor.COMPONENT_OWNER) if limit.not_used
+    kind, guarantor = ((AssumptionKind.PROGRAM_CODE, Guarantor.COMPONENT_OWNER) if limit.searched
                        else (AssumptionKind.ENVIRONMENT, Guarantor.DEPLOYMENT))
     return ExternalAssumption(
         limit_assumption_id(library.library_id, limit.limit_id), kind, limit.statement, guarantor,
         f"for {library.terms.title}", FormalRole.AMBIENT, None, library.origin, (limit.documentation,), (),
-        not_used=limit.not_used)
+        not_used=limit.not_used, not_defined=limit.not_defined)
 
 
 def expand(contract: ComponentContract, libraries: Mapping[str, LibraryDescriptions]) -> ComponentContract:

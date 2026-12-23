@@ -29,6 +29,15 @@ class Contract:
     pre: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class Limit:
+    """Something about the whole program that rules take for granted. It holds if no program uses ``names``."""
+
+    statement: str
+    documentation: str
+    names: tuple[str, ...]
+
+
 def _c(op: str, args: str, ret: Ty, about: str, *pre: str) -> Contract:
     return Contract(op, args, ret, about, pre)
 
@@ -42,7 +51,7 @@ _LOCALE = "the program keeps the C locale"
 _CHARACTER = f"argument must be EOF or an unsigned char; {_LOCALE}"
 _COMPARED = "reads all n bytes of both blocks, which must be initialized"
 _FRESH = "returns new storage, aligned to 16 bytes,"
-_NEW = f"{_FRESH} with indeterminate content, or throws std::bad_alloc; the program neither replaces it nor sets a new-handler"
+_NEW = f"{_FRESH} with indeterminate content, or throws std::bad_alloc; the program does not replace it"
 _PRINTS = f"prints as {GLIBC} in the C locale, never fails and changes nothing behind the terminator; output must not overlap its sources"
 _TERMINATES = "ends the process; a handler set with std::set_terminate is not modeled"
 
@@ -93,6 +102,13 @@ for _k in "12":
         "Exn.runtimeError", "pd", "u", "copies the message, which must be terminated text, to the heap"
     )
     LIBC[f"_ZNSt13runtime_errorD{_k}Ev"] = _c("Exn.dropRuntimeError", "p", "u", "releases the message")
+    LIBC[f"_ZNSt12out_of_rangeC{_k}EPKc"] = _c(
+        "Exn.outOfRange", "pd", "u", "copies the message, which must be terminated text, to the heap"
+    )
+    LIBC[f"_ZNSt12out_of_rangeC{_k}ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"] = _c(
+        "Exn.outOfRangeStr", "pp", "u", "copies all characters of the string to the heap"
+    )
+    LIBC[f"_ZNSt12out_of_rangeD{_k}Ev"] = _c("Exn.dropOutOfRange", "p", "u", "releases the message")
 #: Rules that stand for a function even if the program compiles its own copy of it. For any other
 #: name, a definition in the program is what a call reaches.
 OWN_COPY = frozenset({"crc32"})
@@ -260,6 +276,36 @@ AT_EXIT = {
     "exit": " Functions registered with atexit and destructors of static objects run then, and are not modeled.",
     "quick_exit": " Functions registered with at_quick_exit run then, and are not modeled.",
 }
+
+#: Conditions on the whole program that a search of its code decides.
+LIMITS = {
+    "no-new-handler": Limit(
+        "Nobody sets a new-handler, a function that operator new calls when memory has run out. "
+        "std::set_new_handler does that.",
+        "https://timsong-cpp.github.io/cppwp/n4868/set.new.handler",
+        ("_ZSt15set_new_handlerPFvvE",),
+    ),
+}
+#: Rules for functions that get memory from operator new, also for the text of an exception they throw.
+ALLOCATES = frozenset({
+    "Libc.opNew", "Libc.throwMsg",
+    *(f"Exn.{op}" for op in ("outOfRange", "outOfRangeStr", "runtimeError")),
+    *(f"StdString.{op}" for op in (
+        "appendChar", "appendCstr", "appendFill", "appendN", "appendStr", "assign", "assignCstr", "assignFill", "assignN",
+        "comparePartCstr", "comparePartStr", "constructFill", "createAt", "ctorCopy", "ctorCstr", "ctorCstrN", "ctorFill",
+        "insertCstr", "insertN", "insertStr", "pushBack", "reserve", "resize", "resizeFill", "substr", "toText")),
+})  # fmt: skip
+
+
+def limits(symbol: str) -> tuple[str, ...]:
+    """The entries of ``LIMITS`` that the rule for this function takes for granted."""
+    rule = LIBC.get(symbol)
+    return ("no-new-handler",) if rule and rule.op in ALLOCATES else ()
+
+
+def names_ruled_out() -> frozenset[str]:
+    """Every name that a rule may need the programs to be searched for."""
+    return frozenset(name for limit in LIMITS.values() for name in limit.names)
 
 
 def statement(symbol: str) -> str:

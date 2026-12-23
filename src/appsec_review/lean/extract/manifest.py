@@ -15,16 +15,24 @@ import posixpath
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from functools import cache
+from functools import cache, cached_property
 from pathlib import Path
 
 from appsec_review.lean.determination._fields import LIST_LIMIT, MODEL_LIST_LIMIT
 from appsec_review.lean.determination.component import ComponentContract, ContractFunction, ExternalAssumption
 from appsec_review.lean.determination.dependencies import model_dependencies
 from appsec_review.lean.determination.frame import in_library
-from appsec_review.lean.determination.identity import Cost, Dependency, OutsideSource, SnapshotRef, Tool, symbol_key
+from appsec_review.lean.determination.identity import (
+    Cost,
+    Dependency,
+    DocumentRef,
+    OutsideSource,
+    SnapshotRef,
+    Tool,
+    symbol_key,
+)
 from appsec_review.lean.determination.inventory import CallGraph, FunctionFingerprint
-from appsec_review.lean.determination.libraries import outside_id, without_type
+from appsec_review.lean.determination.libraries import UnusedName, limit_assumption_id, outside_id, without_type
 from appsec_review.lean.determination.model import (
     BoundaryFunction,
     CallPlace,
@@ -36,6 +44,7 @@ from appsec_review.lean.determination.model import (
     ModelManifest,
     ModelParameter,
     ModelVariable,
+    OwnObject,
     ProgramExceptions,
     RegisterLayout,
     RegisterMember,
@@ -44,7 +53,7 @@ from appsec_review.lean.determination.model import (
     VariableStart,
 )
 from appsec_review.lean.determination.outside import ends_program
-from appsec_review.lean.determination.searching import ProgramSearch, names_to_search
+from appsec_review.lean.determination.searching import ProgramSearch, WantedNames
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
     AuthorKind,
@@ -67,7 +76,7 @@ from .indirect import Table
 from .inventory import Origins, Places, Program, digest, printable, tool
 from .leanprint import lean_type
 from .library import Key, Library, support_digest
-from .limits import Limits
+from .limits import Limits, Place
 from .names_used import NamesUsed
 from .outcomes import error_kinds, model_errors, plain, refusal_reason, short_name
 from .returning import Returning
@@ -228,6 +237,15 @@ def _assumption(
     )  # fmt: skip
 
 
+def _limit(name: str) -> ExternalAssumption:
+    """What rules take for granted about the whole program. A search of every program decides whether it holds."""
+    limit = contracts.LIMITS[name]
+    return replace(
+        _assumption(limit_assumption_id("model", name), AssumptionKind.PROGRAM_CODE, limit.statement,
+                    Guarantor.COMPONENT_OWNER, "for the rules of the support library", ()),
+        source_refs=(limit.documentation,), not_used=tuple(UnusedName(item) for item in limit.names))
+
+
 def base_assumptions(chain: Toolchain) -> list[ExternalAssumption]:
     """What every generated model leaves out, whatever function it is about."""
     support = support_tool()
@@ -256,7 +274,8 @@ def base_assumptions(chain: Toolchain) -> list[ExternalAssumption]:
             "allocation is an error in the model only where the code names that part right at the access. All other "
             "accesses that may do so are listed with the function as unchecked limits. A pointer that the function "
             "receives, reads from memory it did not write or gets from a function outside the model is bounded only by "
-            "the memory that the contract describes.",
+            "the memory that the contract describes. A parameter named under own objects counts as pointing to one whole "
+            "object, so the list holds only if the contract describes nothing before or behind that object.",
             Guarantor.TRANSLATOR,
             "The list comes from the compiled code and its debug information, and covers everything the function calls.",
             [_member_rule()],
@@ -421,7 +440,7 @@ def boundary_sources(
     if unknown := sorted(chosen - {*bodies, *(s for unit in program.digests.values() for s in unit.m.declares)}):
         raise ManifestError(
             f"the build has no such functions: {', '.join(unknown[:10])}. The name of a function that only its own "
-            "file can call ends with @ and the file"
+            "file can call ends with @ and the file it is in"
         )
     described = {symbol for symbol in bodies if assumption_name(symbol) in ids}
     if modeled := sorted(described - chosen):
@@ -457,7 +476,7 @@ class _Outside:
 
     def library(self, unit: str, symbol: str) -> ExternalAssumption:
         rows, detail = self.pins(unit, symbol)
-        return _assumption(
+        row = _assumption(
             outside_id("library", symbol),
             AssumptionKind.LIBRARY_BEHAVIOR,
             contracts.statement(symbol),
@@ -465,6 +484,7 @@ class _Outside:
             detail,
             rows,
         )
+        return replace(row, limits=tuple(limit_assumption_id("model", name) for name in contracts.limits(symbol)))
 
     def storage(self, s: Storage) -> ExternalAssumption:
         """What a declaration says about storage that no unit of the build defines."""
@@ -604,6 +624,51 @@ def refusal_detail(
     return refusal_reason(own_reasons[0].construct), printable("\n".join(shown), DETAIL_LIMIT)
 
 
+class ModelFacts:
+    """What only the models of a library decide, not the contract's assumptions or what Lean rejects.
+
+    Finding it takes most of the time for thousands of functions, so keep it for the next manifest of the same
+    library and call graph."""
+
+    def __init__(self, library: Library, graph: CallGraph) -> None:
+        self.library, self.graph, self.limits = library, graph, Limits(library)
+        self._digests: dict[Key, str] = {}
+        self._places: dict[Key, tuple[list[Place], dict[int, int]]] = {}
+        self._stored: dict[Key, bool] = {}
+        self._errors: dict[Key, frozenset[str]] = {}
+        self._module_errors: dict[str, frozenset[str]] = {}
+
+    @cached_property
+    def inventory(self) -> DocumentRef:
+        return self.graph.inventory.ref
+
+    @cached_property
+    def support(self) -> Tool:
+        return support_tool()
+
+    def digest(self, key: Key) -> str:
+        if key not in self._digests:
+            self._digests[key] = model_digest(self.library, key, self.support.sha256)
+        return self._digests[key]
+
+    def places(self, key: Key) -> tuple[list[Place], dict[int, int]]:
+        if key not in self._places:
+            self._places[key] = self.limits.checked(key)
+        return self._places[key]
+
+    def uses_stored_pointers(self, key: Key) -> bool:
+        if key not in self._stored:
+            self._stored[key] = self.limits.uses_stored_pointers(key)
+        return self._stored[key]
+
+    def errors(self, key: Key) -> frozenset[str]:
+        if key not in self._errors:
+            texts, known = self.library.texts(key), self._module_errors
+            known.update((name, model_errors(text)) for name, text in texts.items() if name not in known)
+            self._errors[key] = frozenset().union(*(known[name] for name in texts))
+        return self._errors[key]
+
+
 @dataclass
 class _Builder:
     program: Program
@@ -615,13 +680,13 @@ class _Builder:
     rejected: Mapping[str, str]
     blocking: Mapping[str, Sequence[BlockingFunction]]
     different: Mapping[Key, str]
+    facts: ModelFacts
 
     def __post_init__(self) -> None:
-        self.translator, self.support = translator_tool(), support_tool()
+        self.translator, self.support = translator_tool(), self.facts.support
         self.outside = _Outside(self.program, self.graph, self.chain, self.origins)
         self.assumptions = {a.assumption_id: a for a in base_assumptions(self.chain)}
         self.base = tuple(self.assumptions)
-        self.limits = Limits(self.library)
 
     def ids(self, keys: Iterable[str], scoped: Mapping[str, str]) -> dict[str, str]:
         given = {key: name for name, key in scoped.items()}
@@ -637,10 +702,14 @@ class _Builder:
         if old != item:
             # The same symbol can name different code in different units. Keep every pin.
             merged = {d.key: d for d in (*old.describes, *item.describes)}
-            self.assumptions[item.assumption_id] = _assumption(
-                old.assumption_id, old.kind, old.statement, old.guarantor, old.guarantor_detail, merged.values()
-            )
+            self.assumptions[item.assumption_id] = replace(old, describes=tuple(merged[key] for key in sorted(merged)))
         return item.assumption_id
+
+    def limits(self, used: Iterable[str]) -> set[str]:
+        """What the rules among these assumptions take for granted, unless the contract says it in its own words."""
+        own = {row.assumption_id for row in self.contract.assumptions}
+        wanted = {item for name in used if name not in own for item in self.assumptions[name].limits}
+        return {self.note(row) for row in map(_limit, contracts.LIMITS) if row.assumption_id in wanted}
 
     def boundary(self, sources: Mapping[str, BoundarySource], used: Iterable[str],
                  variables: Iterable[ModelVariable]) -> tuple[BoundaryFunction, ...]:
@@ -663,9 +732,11 @@ class _Builder:
         return tuple(rows)
 
     def linked(self, libraries: Iterable[LinkedLibrary], used: Iterable[str]) -> tuple[LinkedLibrary, ...]:
-        """``libraries`` with only the functions that a model takes from the image. ``used`` as in ``boundary``."""
+        """``libraries`` with only the functions that a model, or code that the contract describes, takes from the
+        image. ``used`` as in ``boundary``."""
         image = self.chain.image.sha256
-        taken = {pin.subject for name in used for pin in self.assumptions[name].describes
+        taken = {pin.subject for row in (*(self.assumptions[name] for name in used), *self.contract.assumptions)
+                 for pin in row.describes
                  if pin.kind is DependencyKind.LIBRARY and pin.sha256 == image}
         rows = (replace(row, symbols=tuple(symbol for symbol in row.symbols if symbol in taken)) for row in libraries)
         return tuple(row for row in rows if row.symbols)
@@ -683,8 +754,8 @@ class _Builder:
                              lambda unit, symbol: about.get(assumption_name(name_of(unit, symbol)), ()))
 
     def searches(self, code: NamesUsed, rows: Iterable[ModelFunction], used: Iterable[str]) -> tuple[ProgramSearch, ...]:
-        """What each program uses of the names that a condition of the contract, or of a model, rules out."""
-        names = names_to_search((*self.contract.assumptions, *(self.assumptions[name] for name in used)))
+        """What each program uses or defines of the names that a condition of the contract, or of a model, rules out."""
+        names = WantedNames.of((*self.contract.assumptions, *(self.assumptions[name] for name in used)))
         return code.searches(self.contract, names, {row.function_id: row.key for row in rows if row.key in self.graph.rows})
 
     def assumption_ids(self, key: str, name: str, t: Translated) -> tuple[str, ...]:
@@ -766,24 +837,23 @@ class _Builder:
             )  # fmt: skip
         module, table = self.library.entry(definition), self.library.table(definition)
         names = self.assumption_ids(key, ids[key], t)
-        errors: set[str] = set()
-        for name, text in self.library.texts(definition).items():
-            errors |= self.errors(name, text)
         called = [*t.callees, *(table.functions if table else ())]
         callees = tuple(sorted({ids[self.program.keys[c]] for c in called}))
+        places, own = self.facts.places(definition)
         return ModelFunction(
             *common, FunctionModelStatus.MODELED, f"{module.name}.run",
-            model_digest(self.library, definition, self.support.sha256),
+            self.facts.digest(definition),
             self.parameters(t, module.needs_ext, module.needs_fuel, table is not None or bool(self.library.recursive(definition))),
             lean_type(t.program.ret), self.variables(definition), callees, names,
-            error_kinds(errors), None, None, self.depends(key, names), self.unchecked(definition),
-            self.registers(t), self.limits.uses_stored_pointers(definition),
+            error_kinds(self.facts.errors(definition)), None, None, self.depends(key, names), self.unchecked(definition, places),
+            self.registers(t), self.facts.uses_stored_pointers(definition),
+            tuple(OwnObject(t.program.params[n][0], size) for n, size in sorted(own.items())),
         )  # fmt: skip
 
-    def unchecked(self, key: Key) -> tuple[UncheckedLimit, ...]:
+    def unchecked(self, key: Key, places: Iterable[Place]) -> tuple[UncheckedLimit, ...]:
         """The accesses past a part of an object that the model does not report, with the calls that lead there."""
         rows: dict[tuple[str, int, int, str, str, int], UncheckedLimit] = {}
-        for place in self.limits.places(key):
+        for place in places:
             path, line, column = self.position(place.function, place.dbg) or (None, None, None)
             access = LimitAccess(place.access)
             # Compiled code that no line stands for has line 0.
@@ -804,11 +874,11 @@ class _Builder:
             return refusal_detail(t, self.program.project.done, self.called, self.readable(t), self.origins, advice)
         if key in self.different:
             return NotModeledReason.SOURCE_UNAVAILABLE, printable(self.different[key], DETAIL_LIMIT)
-        if found := next((k for k in self.library.closure(key) if k in self.different), None):
+        if self.different and (found := next((k for k in self.library.closure(key) if k in self.different), None)):
             text = f"It calls {self.called(found)}. {self.different[found]}"
             return NotModeledReason.DEPENDS_ON_UNMODELED, printable(text, DETAIL_LIMIT)
         own = [self.library.module(key).name, self.library.entry(key).name]
-        for name in [*own, *self.library.texts(key)]:
+        for name in [*own, *self.library.texts(key)] if self.rejected else ():
             if name in self.rejected:
                 first = next((x for x in self.rejected[name].splitlines() if x.strip()), "no message")
                 code = NotModeledReason.TRANSLATOR_FAILURE if name in own else NotModeledReason.DEPENDS_ON_UNMODELED
@@ -840,13 +910,6 @@ class _Builder:
             return self.called(found) if found else m[0]
 
         return lambda detail: re.sub(r"\b_Z\w+", name, detail)
-
-    def errors(self, name: str, text: str) -> frozenset[str]:
-        if not hasattr(self, "_errors"):
-            self._errors: dict[str, frozenset[str]] = {}
-        if name not in self._errors:
-            self._errors[name] = model_errors(text)
-        return self._errors[name]
 
     def depends(self, key: str, names: tuple[str, ...]) -> tuple[Dependency, ...]:
         return model_dependencies(key, names, self.contract, self.graph, self.translator, self.support)
@@ -893,6 +956,7 @@ def build_manifest(
     libraries: Sequence[LinkedLibrary] = (),
     different: Mapping[Key, str] | None = None,
     uses: NamesUsed | None = None,
+    facts: ModelFacts | None = None,
     cost: Cost = Cost(),
 ) -> ModelPackage:
     """Model the functions of a contract and everything the modeled ones call.
@@ -906,7 +970,8 @@ def build_manifest(
     returned. ``different`` has the functions for which the build has other code than a model would describe,
     with the reason, as ``BuildComparison`` in ``build_difference`` finds them. They and their callers get no
     model. Without it, nothing here shows that the models describe the code of the build. ``uses`` searches the
-    same build for the names that a condition says no program uses. Without it, the libraries are not searched.
+    same build for the names that a condition says no program uses. Without it, the libraries are not searched. ``facts`` is
+    for the same library and call graph, and saves finding them again for each manifest.
     """
     if graph.inventory.build_profile != contract.build_profile:
         raise ManifestError("the inventory and the contract name different build profiles")
@@ -919,8 +984,11 @@ def build_manifest(
         named = callbacks.named_functions(contract, program, library)
     except ValueError as error:
         raise ManifestError(str(error)) from None
+    facts = facts or ModelFacts(library, graph)
+    if facts.library is not library or facts.graph is not graph:
+        raise ValueError("the facts are about another library or call graph")
     make = _Builder(program, library, graph, contract, chain, origins, rejected or {}, blocking or {},
-                    different or {})
+                    different or {}, facts)
     wanted = set(scoped.values()) | set(also)
     keys = set(wanted)
     for key in wanted:
@@ -933,6 +1001,7 @@ def build_manifest(
     modeled = [row.key for row in rows if row.modeled]
     modules = {name: text for key in modeled for name, text in library.texts(program.by_key[key]).items()}
     used = {name for row in rows for name in row.assumption_ids}
+    used |= make.limits(used)
     for what, count, limit in (("modules", len(modules), MODEL_LIST_LIMIT), ("assumptions", len(used), MODEL_LIST_LIMIT),
                                ("named functions", len(named), LIST_LIMIT)):
         if count > limit:
@@ -951,7 +1020,7 @@ def build_manifest(
         manifest_id=manifest_id,
         snapshot=graph.inventory.snapshot,
         contract=contract.ref,
-        inventory=graph.inventory.ref,
+        inventory=facts.inventory,
         generation=ModelGeneration.MECHANICAL,
         representation=RepresentationKind.LLVM_IR,
         build=build,

@@ -58,6 +58,9 @@ class FunctionFingerprint:
     function without any compiled body is named in ``external_callees`` instead.
     ``compiler_generated`` marks a function nobody wrote, such as an implicit destructor.
 
+    ``unit`` is set when the linkage name alone is ambiguous. It is a compiled file, or the header of a
+    function that every unit has its own equal copy of.
+
     ``interface_sha256`` covers the data that conditions about the function can name: the types of its
     parameters, its result and the variables that it uses, with the names and places of the members.
     Pointers count as far as what they point to. A different one does not change the function itself,
@@ -68,6 +71,10 @@ class FunctionFingerprint:
     its own, such as the initial values of members in a constructor. Outside code can have some too.
     Like the function's own lines they say where its code is and are no part of a digest. An older
     inventory does not have them.
+
+    ``receives_object`` says whether a member function gets its object as ``this``. It is False only
+    if the debug information calls the function static. None means that it is no member or that this
+    is unknown, as in an older inventory. A static function can still be passed a pointer to one.
     """
 
     linkage_name: str
@@ -88,6 +95,7 @@ class FunctionFingerprint:
     has_indirect_calls: bool
     interface_sha256: str | None = optional_field(None)
     code_elsewhere: tuple[CodeLines, ...] = optional_field(())
+    receives_object: bool | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> FunctionFingerprint:
@@ -99,6 +107,7 @@ class FunctionFingerprint:
             read.keys("external_callees"), read.boolean("address_taken"), read.boolean("has_indirect_calls"),
             read.optional("interface_sha256", read.sha256),
             read.optional("code_elsewhere", lambda name: read.items(name, CodeLines.from_mapping, limit=100_000)) or (),
+            read.optional("receives_object", read.boolean),
         )
         read.done()
         rows = sorted(result.written_at, key=lambda row: (row.source_path, row.start_line))

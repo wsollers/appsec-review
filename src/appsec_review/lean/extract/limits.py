@@ -11,6 +11,12 @@ formed from. Everything the analysis cannot follow counts as having none.
 A library access through a parameter as it came in is decided where the function is called. There the
 length may be known, and the model gets the end of the member if the argument names it.
 
+The claim is about one function, and nothing is known about the pointers its callers pass. If a parameter
+points to a class, the proof also covers memory that ends with that one object. There the end of its last
+member is the end of the memory, which the model checks. ``Limits.checked`` uses this and names the
+parameters. It holds only if the contract says nothing about bytes outside the object, which
+``determination/member_bounds.py`` has to check.
+
 A call out of the model can use everything around a pointer that it gets. A call through a pointer is
 one only if a function that an assumption describes, or a library rule, can be behind it. A modeled
 function there has places of its own. At every other address the model may do anything at all, so no
@@ -23,7 +29,7 @@ from outside the model, counts as unknown, so each access through one is listed.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import cached_property, reduce
 from math import inf, isinf
@@ -111,8 +117,14 @@ LENGTHS = {
 OBJECTS = {"setData": 8, "createAt": 8}
 #: The bytes of a tree node that the rules for std::map use, in front of its value.
 NODE = 32
-#: Bytes that a rule for an exception class uses at the pointer to its object.
-EXCEPTIONS = {"Exn.runtimeError": 16, "Exn.dropRuntimeError": 16}
+#: Bytes that a rule for an exception class uses at the pointer to its object, and at the string it copies.
+EXCEPTIONS = {
+    "Exn.runtimeError": (16,),
+    "Exn.dropRuntimeError": (16,),
+    "Exn.outOfRange": (16,),
+    "Exn.outOfRangeStr": (16, STRING),
+    "Exn.dropOutOfRange": (16,),
+}
 #: Intrinsics that access nothing through their arguments.
 HARMLESS = {"lifetime", "dbg", "objectsize", "assume", "is", "ubsantrap", "trap", "expect", "eh"}
 UNREAD = {"Exn.beginCatch", "Libc.free", "Libc.opDelete", "Libc.opDeleteSized", "Libc.realloc", "Libc.cxaFree"}
@@ -524,7 +536,8 @@ class _Reader:
                 self.add("join", x, dst="ret ")
         elif op not in ("checkref", "resume", "icmp", "fcmp", "fence", "ptrtoint", "br", "switch", "unreachable"):
             # Anything new counts as an access of unknown length until it is described here.
-            for x in [UNKNOWN] if a is None else [self.operand(v) for v in a if carries(self.lay, v.ty)]:
+            used: list[Operand] = [UNKNOWN] if a is None else [self.operand(v) for v in a if carries(self.lay, v.ty)]
+            for x in used:
                 self.add("touch", x, size=inf, kind="write", dbg=ins.dbg)
                 self.add("put", x, kind="lost")
             if ins.name is not None and (pointer or ins.ty is None):
@@ -685,8 +698,8 @@ class _Reader:
             code = rule.args[i] if i < len(rule.args) else "f" if rule.args.endswith("f") else "-"
             if v.ty[0] != "ptr" or code == "-" or op in UNREAD:
                 continue
-            if i == 0 and op in EXCEPTIONS:
-                self.add("touch", self.operand(v), size=EXCEPTIONS[op], kind="library_call", dbg=ins.dbg)
+            if i < len(EXCEPTIONS.get(op, ())):
+                self.add("touch", self.operand(v), size=EXCEPTIONS[op][i], kind="library_call", dbg=ins.dbg)
             elif code == "p" and kind == "StdString" and short != "copyChars" and not (short == "setData" and i == 1):
                 self.add("touch", self.operand(v), size=OBJECTS.get(short, STRING), kind="library_call", dbg=ins.dbg)
             elif short == "setData":
@@ -762,6 +775,11 @@ class _Outcome:
     touched: tuple[tuple[int | None, str], ...]
     #: Accesses that called functions left to this one, each with the call.
     left: tuple[tuple[Deferred, int | None], ...]
+
+
+def _sites(places: Iterable[Place]) -> set[tuple[Key, int | None, str, int | None]]:
+    """Each access with each call that leads there."""
+    return {(p.function, p.dbg, p.access, call) for p in places for call in p.called_from or (None,)}
 
 
 @dataclass
@@ -980,9 +998,39 @@ class Limits:
         returns = value("ret ") if "ret " in made else NOTHING
         return _Outcome(returns, tuple(calls), stored.value, in_text.value, *lists)
 
-    def places(self, key: Key) -> list[Place]:
-        """The unchecked accesses in ``key`` and in everything it calls."""
-        return self._places(self.library.canonical(key), strict=False)
+    def objects(self, key: Key) -> dict[int, int]:
+        """The parameters declared as pointers to a class, by position, with the size of the class."""
+        unit = self.library.project.units[key[0]]
+        fn = unit.module.function(key[1])
+        assert fn is not None
+        declared, found = Pointees(self.types, unit.layout, fn), {}
+        for n, q in enumerate(fn.params):
+            t = self.types.full(declared.parameter(n))
+            if q.ty == ("ptr",) and t is not None and t.is_object and t.complete and t.size:
+                found[n] = t.size
+        return found
+
+    def checked(self, key: Key) -> tuple[list[Place], dict[int, int]]:
+        """The unchecked accesses if some parameters point to one whole object each, and these parameters.
+
+        Each parameter that is named takes a place off the list."""
+        key = self.library.canonical(key)
+        found = self.places(key)
+        own = self.objects(key) if found else {}
+        fewer = self.places(key, own) if own else found
+        if not _sites(fewer) < _sites(found):
+            return found, {}
+        for n in tuple(own):
+            others = {k: size for k, size in own.items() if k != n}
+            if _sites(self.places(key, others)) == _sites(fewer):
+                own = others
+        return fewer, own
+
+    def places(self, key: Key, own: Mapping[int, int] | None = None) -> list[Place]:
+        """The unchecked accesses in ``key`` and in everything it calls.
+
+        ``own`` has the parameters of ``key`` that point to one whole object, with its size."""
+        return self._places(self.library.canonical(key), strict=False, own=own)
 
     def uses_stored_pointers(self, key: Key) -> bool:
         """Whether ``key``, or anything it calls, may access memory through a pointer that it reads from memory,
@@ -993,7 +1041,7 @@ class Limits:
         key = self.library.canonical(key)
         return bool(self._places(key, strict=False) or self._places(key, strict=True))
 
-    def _places(self, key: Key, strict: bool) -> list[Place]:
+    def _places(self, key: Key, strict: bool, own: Mapping[int, int] | None = None) -> list[Place]:
         closure = self.library.closure(key)
         nodes = dict(self.reached(key, key))
         table = self.library.table(key)
@@ -1003,8 +1051,8 @@ class Limits:
         order = sorted({**nodes, **loose}, key=lambda k: -rank[k])
         results = {k: _Cell() for k in order}
         given = {k: [_Cell(UNKNOWN if k in loose else NOTHING) for _ in self.params(k)] for k in order}
-        for c in given[key]:
-            c.add(OUTSIDE)
+        for n, c in enumerate(given[key]):
+            c.add(whole(own[n]) if own and n in own else OUTSIDE)
         memory, text = _Cell(OUTSIDE), _Cell(whole(inf).join(OUTSIDE.part(INLINE_TEXT)))
         if strict:
             memory.add(UNKNOWN)

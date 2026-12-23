@@ -11,7 +11,8 @@ functions are test inputs, and the model decides what a call to each of them doe
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
+from copy import copy
 from dataclasses import dataclass
 from functools import cached_property
 from itertools import islice
@@ -55,8 +56,16 @@ class Pointees:
         self._types: dict[str, dict[str, list[str]]] = {}
         self._functions: dict[tuple[str, str], tuple[str, ...]] = {}
         self._stored: dict[tuple[str, str], tuple[Handler, ...]] = {}
+        self._named: frozenset[str] = frozenset()
         self._derived: dict[int, dict[int, list[int]]] = {}
         self._usable: dict[str, bool] = {}
+
+    def naming(self, names: Iterable[str]) -> Pointees:
+        """The same, for a function whose contract names what its callbacks can be. Where a named
+        function fits, every one that fits is used and no other."""
+        out = copy(self)
+        out._named = frozenset(names)
+        return out
 
     # -- functions
 
@@ -67,6 +76,8 @@ class Pointees:
     def functions(self, unit: str, home: str, ref: int | None) -> tuple[str, ...]:
         """Functions that a pointer to the function type ``ref`` of unit ``home`` can hold in ``unit``."""
         key = (unit, self.type_text(home, ref))
+        if named := tuple(n for n in sorted(self._named) if self._has_type(n, key[1]) and self.usable(unit, n)):
+            return named
         if key not in self._functions:
             ranked = []
             for other in (unit, *(u for u in sorted(self.project.units) if u != unit)):
@@ -95,6 +106,10 @@ class Pointees:
                 good = all(isinstance(t, Translated) and not t.externals and not t.state for t in called)
             self._usable[name] = good
         return self._usable[name]
+
+    def _has_type(self, name: str, text: str) -> bool:
+        home, symbol = self.project.statics.home(name)
+        return home in self.project.units and symbol in self._of_type(home).get(text, ())
 
     def _of_type(self, unit: str) -> dict[str, list[str]]:
         """The functions a unit defines, by C++ type. Functions called on an object are left out."""
@@ -149,11 +164,13 @@ class Pointees:
                 heap = any(c in ("_ZdlPv", "_ZdlPvm") for c in self.library.contracts(keys[0])) if keys else False
                 size = sum(len(self.library.direct(k)) for k in keys)
                 found.append((size, manager, Handler(manager, invoker, where, functor, heap)))
-            found.sort(key=lambda x: x[:2])
-            # Both ways of storing a callable matter, so neither may crowd out the other.
-            local, heap = ([h for *_, h in found if h.on_heap is x][: LIMIT // 2] for x in (False, True))
-            self._stored[key] = (*local, *heap)
-        return self._stored[key]
+            self._stored[key] = tuple(h for *_, h in sorted(found, key=lambda x: x[:2]))
+        fitting = self._stored[key]
+        if named := tuple(h for h in fitting if {h.manager, h.invoker} & self._named):
+            return named
+        # Both ways of storing a callable matter, so neither may crowd out the other.
+        local, heap = ([h for h in fitting if h.on_heap is x][: LIMIT // 2] for x in (False, True))
+        return (*local, *heap)
 
     def _key(self, name: str) -> tuple[str, str] | None:
         target = self.library.targets[name]

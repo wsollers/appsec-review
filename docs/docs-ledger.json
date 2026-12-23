@@ -324,6 +324,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "operations",
+      "path": "containers/tools/native-cpp-packages/README.md",
+      "reason": "Image with library packages for configuring C++ projects the review did not build: packages, setting, build and limits.",
+      "subsystem": "images and deployment"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
       "path": "containers/tools/native-cpp/README.md",
       "reason": "Retain the source-reconciled current documentation at the docs/docs-sync.json boundary; historical decisions and validation limits remain unchanged.",
       "subsystem": "images and deployment"
@@ -4686,6 +4694,14 @@
       "kind": "schema",
       "path": "docs/schemas/lean/lean-model-manifest.schema.json",
       "reason": "Closed JSON Schema contract (lean-model-manifest.schema.json) for the generated Lean models of one component.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/lean/lean-object-access.schema.json",
+      "reason": "Closed JSON Schema contract (lean-object-access.schema.json) for the functions that can change what a fact says about an object.",
       "subsystem": "scanners and evidence collection"
     },
     {

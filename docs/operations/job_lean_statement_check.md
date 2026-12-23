@@ -58,11 +58,11 @@ Only `yes` counts, and the job succeeds whatever the answers are. What each answ
 | Disputed condition | Yes, for every condition that the statement's author marked as disputed | No |
 | Kinds of failure in the finding's text | At least one named, if the statement's author had to name them | The same |
 
-**The kinds of failure are not asked about yet.** `failure_classes.py` has the question, and the answers have a
-record, but this job does not ask it. Until it does, a finding whose author named kinds of failure stays
-undecided with `failure_class_not_confirmed`. The question has an agent of its own, which sees only the finding's
-text and names what it reports. It must not be the statement's author. If one text has several answers, all
-names in them count, and an answer that names nothing makes the finding undecided.
+**The kinds of failure** are asked about only when the statement's author had to name them. The question has an
+agent of its own, with its own instructions and the model of this job. It sees only the finding's text and names
+what it reports. It must not be the statement's author. Findings with the same text share one answer. If one text
+has several answers, all names in them count, and an answer that names nothing makes the finding undecided. No
+answer leaves it undecided too, with `failure_class_not_confirmed`.
 
 The check of the statement itself accepts that a marked condition leaves out what the finding describes, because
 that is asked separately. It still answers `no` if an unmarked condition or a limit of the author does so, and
@@ -80,7 +80,8 @@ component contract.
 
 One unit, `check.statements`, does all of the work:
 
-1. Read the contracts, inventories, model manifests, statements and claims of this run, and the saved rounds
+1. Read the contracts, inventories, model manifests, object access records, statements and claims of this run,
+   and the saved rounds
    that the settings of [`job_lean_model_generation`](job_lean_model_generation.md#settings) name. Without a
    claim set nothing can be asked, and one gap says so.
 2. Make the questions of each component and collect the source that each one needs. A question that can't be
@@ -91,14 +92,14 @@ One unit, `check.statements`, does all of the work:
 5. Write the round items of each component. A question that several components need is asked once, and its
    cost counts once.
 6. The output check refuses a question without its answer, request or response, and an answer from any other
-   checker than the configured one.
+   agent than the one configured for that question.
 
 ## Dataflow
 
 ```mermaid
 flowchart LR
   freeze["job_lean_proposition_freeze: statements"] --> job["job_lean_statement_check"]
-  models["job_lean_model_generation: contracts, inventories, manifests"] --> job
+  models["job_lean_model_generation: contracts, inventories, manifests, object access records"] --> job
   claims["job_lean_claim_intake: claims"] --> job
   source["Target source"] --> job
   saved["Saved earlier rounds: answers"] --> job
@@ -112,9 +113,13 @@ flowchart LR
 ## Model usage
 
 The model is `models.default`. Each question is one call with a fresh session, and `retry` sets how often a
-failed call is repeated. A call sees its instructions and its own request, and nothing else.
+failed call is repeated. A call sees its instructions and its own request, and nothing else. Two agents share
+the model and its settings: the checker, and the one that names the kinds of failure in a finding's text.
 
 ### What the model sees
+
+The agent that names kinds of failure sees the finding's title and description, or the failure that the statement's
+author chose if the finding has no text, and the list of kinds. The checker sees:
 
 - the finding's own text and location;
 - the statement in Lean, and a plain-language reading that code generates from its fields;
@@ -124,7 +129,8 @@ failed call is repeated. A call sees its instructions and its own request, and n
   threads and signal handlers also shows every function that starts a thread or installs a handler, and
   what those threads and handlers run. Calls into libraries are recognized by name. A question about a
   fact shows the functions that the contracts list for it, the other members of those classes, and
-  their callers with what those call. A question about a duty of callers shows what those callers call
+  their callers with what those call. If the compiled code settles who can change the object, it shows those
+  functions instead, as described below. A question about a duty of callers shows what those callers call
   first. A question about a disputed condition shows the places the finding names, the condition's sources and
   every known caller. If the build has several compiled versions of the checked function, the request lists
   each one with its callers and says whether the statement covers it;
@@ -139,8 +145,21 @@ Some missing functions are listed by name, because the answer can depend on them
 | `NOT SHOWN, BUT THEY CAN CALL THE FUNCTION` | Callers | `yes` is ruled out |
 | `NOT SHOWN, BUT SHOWN CODE CALLS THEM` | Functions that shown code calls | `yes` is ruled out if one of them makes or changes the value in question |
 
-A long list ends in "and N more". In a large program most facts about objects have such a list, so their answer
-is `cannot_tell` and the refutations that rest on them stay undecided. Raising `max_source_characters` shows more.
+A long list ends in "and N more". An answer that is ruled out is `cannot_tell`, and the refutations that rest on it
+stay undecided. Raising `max_source_characters` shows more.
+
+For a fact about an object, the source alone rarely shows who can get at the object. The model generation job
+works that out by following every pointer in the compiled code of each program, and publishes it as
+`lean_object_access`. With such a record the request has two complete lists instead:
+
+| List | What is in it |
+| --- | --- |
+| `THE ONLY FUNCTIONS THAT CAN CHANGE IT` | Every function that can make, change or free the object, and every function that could not be followed, with the reason |
+| `THE ONLY FUNCTIONS IN WHICH THE ORDER MATTERS` | Every function that calls a listed function, or can start one while the fact may not be true |
+
+A function of these lists that did not fit still rules out `yes`. The record is used only for the exact text, code
+and listed functions it was made for, and only if nothing stopped the analysis. In every other case, and when
+there is no record, the question is asked as without one.
 
 The request never contains the finding's ID or where it came from, an earlier decision, another tool's
 output, or the reasoning of the model that wrote the statement. The job does not read
@@ -185,6 +204,8 @@ A question without an answer is a gap. An answer is never one, whatever it says.
 statement, assumption or entry function, and only the findings that need that answer stay undecided.
 `assumption_kind:<name>` is the question about the kind of that assumption. `reported_input:<name>:<hash>` is
 the question about a disputed condition. The hash is missing if the question could not be asked.
+`failure_class:finding:<hash>` is the question about a finding's text. The hash is that of the text, so findings
+with the same text share the gap.
 
 | Gap code | Cause | What to do |
 | --- | --- | --- |
@@ -216,7 +237,8 @@ An interrupted job starts over and asks its questions again.
 
 From one run to the next, answers are kept through the saved rounds. An earlier answer is kept while the
 checked content and the checker are both unchanged. The checker changes when its model, reasoning
-setting, role, skill or answer format changes. If one checker answered twice, the worse answer counts.
+setting, role, skill or answer format changes. If one checker answered twice, the worse answer counts. Answers
+about a finding's text are all kept, because the names in all of them count.
 
 ## Checking outside a run
 
@@ -244,6 +266,8 @@ appsec-review --profile copilot-prod-neon lean check-statement \
 - `--also CONTRACT MANIFEST` adds another component of the same inventory. It is needed when functions of
   that component keep a fact that a statement relies on. Without it the question about that fact cannot
   be asked. Statements are checked against the component they name, harnesses against the first one.
+- `--object-access` takes the `object-access.json` that belongs to the inventory. Without it, questions about
+  facts are asked as in a run without that record.
 - `--earlier` takes the output of an earlier run and keeps the answers that still hold. An interrupted
   run can be continued this way.
 - `--requests-only` writes the requests without calling a model.
@@ -272,7 +296,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `check` | `check.statement_questions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_statement_check/job.py#L241) |
+| `check` | `check.statement_questions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_statement_check/job.py#L259) |
 
 ### Accepted input declarations
 
@@ -283,6 +307,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_lean_model_generation` | `lean_component_contract` | `appsec-review/lean-component-contract/1` | current_out | optional | gap |
 | `job_lean_model_generation` | `lean_model_manifest` | `appsec-review/lean-model-manifest/1` | current_out | optional | gap |
 | `job_lean_model_generation` | `lean_snapshot_inventory` | `appsec-review/lean-snapshot-inventory/1` | current_out | optional | gap |
+| `job_lean_model_generation` | `lean_object_access` | `appsec-review/lean-object-access/1` | current_out | optional | gap |
 
 ### Published dataset declarations
 
@@ -374,6 +399,11 @@ flowchart LR
   input_schema4["appsec-review/lean-snapshot-inventory/1"]
   producer4 --> input4 --> job
   input4 -. schema .-> input_schema4
+  producer5["job_lean_model_generation"]
+  input5["lean_object_access"]
+  input_schema5["appsec-review/lean-object-access/1"]
+  producer5 --> input5 --> job
+  input5 -. schema .-> input_schema5
   output0["lean_statement_check"]
   output_schema0["appsec-review/lean-statement-check/1"]
   job --> output0

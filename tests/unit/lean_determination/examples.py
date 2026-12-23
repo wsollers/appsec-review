@@ -53,6 +53,7 @@ from appsec_review.lean.determination.identity import (
     Agent,
     Cost,
     Dependency,
+    DocumentRef,
     NamedValue,
     SnapshotRef,
     SourceLocation,
@@ -67,7 +68,9 @@ from appsec_review.lean.determination.inventory import (
 from appsec_review.lean.determination.libraries import InspectedUse, UnusedName
 from appsec_review.lean.determination.model import (
     AgreedErrors,
+    Contradiction,
     Coverage,
+    DescriptionTests,
     FunctionCorrespondence,
     LeanModule,
     ModelBuild,
@@ -83,6 +86,7 @@ from appsec_review.lean.determination.model import (
     UncheckedLimit,
     assumption_index,
 )
+from appsec_review.lean.determination.other_builds import OtherBuild
 from appsec_review.lean.determination.proposition import (
     ClaimMapping,
     FrozenProposition,
@@ -219,6 +223,10 @@ class Target:
     limits: tuple[UncheckedLimit, ...] | None = ()
     uncaught: tuple[ProgramExceptions, ...] = ()
     searches: tuple[ProgramSearch, ...] = ()
+    #: What other projects compile. None means that nothing looked.
+    builds: tuple[OtherBuild, ...] | None = ()
+    #: The folder of the analysed project.
+    project: str | None = None
     #: The lemma library that is current, and that every proof used.
     library: str | None = None
 
@@ -292,12 +300,12 @@ class Target:
             f"model-{self.name}", self.snapshot, contract.ref, graph.inventory.ref, V.ModelGeneration.MECHANICAL,
             V.RepresentationKind.LLVM_IR,
             ModelBuild("release", tool("clang"), "x86_64-linux-gnu",
-                       (TranslationUnit(PATH, ("-O0", ""), sha("unit")),)),
+                       (TranslationUnit(PATH, ("-O0", ""), sha("unit")),), self.project),
             self.translator, self.support, tool("lean"),
             tuple(LeanModule(f"Model.t.{row.function_id}", f"Model/t/{row.function_id}.lean",
                              str(row.model_sha256)) for row in rows if row.modeled),
             tuple(rows), tuple(item for _, item in self.generated), Cost(wall_ms=5),
-            uncaught_exceptions=self.uncaught, searches=self.searches))
+            uncaught_exceptions=self.uncaught, searches=self.searches, other_builds=self.builds))
 
     @cached_property
     def state(self) -> DecisionState:
@@ -454,6 +462,15 @@ def searching(*answers: tuple[str, tuple[NameUse, ...] | None], caller: str = "p
         "programs": tuple(Program(name, PATH, True, None) for name, _ in answers),
         "searches": tuple(ProgramSearch(name, PATH, names, uses, missing) for name, uses in answers if uses is not None),
         **settings}
+
+
+def called_by(target: Target, function_id: str) -> DescriptionTests:
+    """Calls of a real function made by ``function_id``, one of which its description rules out."""
+    return closed(DescriptionTests(
+        f"json_at:{function_id}", target.snapshot, DocumentRef("external:json_at", sha("json_at")),
+        NativeBuild(tool("clang"), (), "native-image", sha("binary")), "random", 7, 40, 2,
+        (Contradiction(function_id, "p = 00 01", 3, "result = has(o, key)", "result = 0"),), None, sha("transcript"),
+        Cost(container_ms=5)))
 
 
 def claim(target: Target, **changes: Any) -> Claim:

@@ -19,6 +19,7 @@ from appsec_review.jobs.artifacts import (
     LEAN_COMPONENT_CONTRACT,
     LEAN_CORRESPONDENCE_ROUND_ITEMS,
     LEAN_CORRESPONDENCE_TOOL_IO,
+    LEAN_DESCRIPTION_TESTS,
     LEAN_FUNCTION_CORRESPONDENCE,
     LEAN_MODEL_GENERATION_TOOL_IO,
     LEAN_MODEL_MANIFEST,
@@ -32,7 +33,7 @@ from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.dependencies import DecisionState
 from appsec_review.lean.determination.identity import Tool
 from appsec_review.lean.determination.inventory import CallGraph, SnapshotInventory
-from appsec_review.lean.determination.model import FunctionCorrespondence, ModelManifest
+from appsec_review.lean.determination.model import DescriptionTests, FunctionCorrespondence, ModelManifest
 from appsec_review.lean.determination.vocabulary import CorrespondenceLevel
 from appsec_review.lean.extract.inventory import printable
 from appsec_review.runtime import Job, JobContext, TargetAccess, Unit, UnitContext, UnitExecutor
@@ -46,7 +47,8 @@ from .settings import JOB_ID, CorrespondenceSettings
 # The Lean text of ``lean_model_package`` is not read. It is generated again from the saved capture and
 # must have the digest the manifest gives, so the published text would add nothing.
 CONSUMES = (LEAN_COMPONENT_CONTRACT, LEAN_SNAPSHOT_INVENTORY, LEAN_MODEL_MANIFEST, LEAN_MODEL_GENERATION_TOOL_IO)
-PRODUCES = (LEAN_FUNCTION_CORRESPONDENCE, LEAN_CORRESPONDENCE_ROUND_ITEMS, LEAN_CORRESPONDENCE_TOOL_IO)
+PRODUCES = (LEAN_FUNCTION_CORRESPONDENCE, LEAN_DESCRIPTION_TESTS, LEAN_CORRESPONDENCE_ROUND_ITEMS,
+            LEAN_CORRESPONDENCE_TOOL_IO)
 TOPOLOGY = {"compare": ("function_correspondence",)}
 UNIT_ID = "compare.function_correspondence"
 ROUND_ITEMS_NAME = "correspondence-round-items.json"
@@ -64,8 +66,8 @@ class Component:
     inventory: SnapshotInventory
 
 
-def record_name(folder: str, function_id: str) -> str:
-    return f"{folder}/{hashlib.sha256(function_id.encode()).hexdigest()[:20]}.json"
+def record_name(folder: str, name: str) -> str:
+    return f"{folder}/{hashlib.sha256(name.encode()).hexdigest()[:20]}.json"
 
 
 def _validate_input(context: JobContext, _result: Mapping[str, Any] | None) -> None:
@@ -124,6 +126,8 @@ def _publish(context: JobContext, item: Component, out: ComponentRound, previous
              harness: Harness, notes: list[str]) -> None:
     for name, record in sorted(out.records.items()):
         context.write_json(LEAN_FUNCTION_CORRESPONDENCE, record_name(item.folder, name), record.to_dict())
+    for name, tests in sorted(out.described.items()):
+        context.write_json(LEAN_DESCRIPTION_TESTS, record_name(item.folder, name), tests.to_dict())
     context.write_json(LEAN_CORRESPONDENCE_ROUND_ITEMS, f"{item.folder}/{ROUND_ITEMS_NAME}", {
         "schema": LEAN_CORRESPONDENCE_ROUND_ITEMS.schema,
         "run_id": context.run_id,
@@ -174,7 +178,10 @@ def _summary(contract_id: str, out: ComponentRound) -> dict[str, Any]:
     return {"contract_id": contract_id, "functions": len(out.records), "kept": len(out.kept), "tested": tested,
             "disagreed": sum(row.tested is not None and row.tested.disagreed > 0 for row in out.records.values()),
             "unfinished": len(out.unfinished),
-            "records_sha256": canonical_json_sha256({name: row.ref.sha256 for name, row in out.records.items()})}
+            "descriptions": len({row.assumption.id for row in out.described.values()}),
+            "contradicted": len({row.assumption.id for row in out.described.values() if row.contradictions}),
+            "records_sha256": canonical_json_sha256({name: row.ref.sha256 for name, row in out.records.items()}),
+            "description_tests_sha256": canonical_json_sha256({name: row.ref.sha256 for name, row in out.described.items()})}
 
 
 def _compare(unit: UnitContext) -> Mapping[str, Any]:
@@ -214,8 +221,9 @@ def _validate_output(context: JobContext, result: Mapping[str, Any] | None) -> N
     """Every record that was made is there, unchanged and in the published format."""
     if result is None:
         raise ValueError("the job returned nothing")
-    expected = {row["contract_id"]: row["records_sha256"] for row in result["outputs"][UNIT_ID]["components"]}
-    found: dict[str, str] = {}
+    expected = {row["contract_id"]: (row["records_sha256"], row["description_tests_sha256"])
+                for row in result["outputs"][UNIT_ID]["components"]}
+    found: dict[str, tuple[str, str]] = {}
     for path in sorted(context.output_dir(LEAN_CORRESPONDENCE_ROUND_ITEMS).glob(LEAN_CORRESPONDENCE_ROUND_ITEMS.pattern)):
         document = json.loads(path.read_bytes())
         if document["run_id"] != context.run_id:
@@ -223,7 +231,11 @@ def _validate_output(context: JobContext, result: Mapping[str, Any] | None) -> N
         folder = context.output_dir(LEAN_FUNCTION_CORRESPONDENCE) / path.parent.name
         records = [FunctionCorrespondence.from_mapping(json.loads(file.read_bytes()))
                    for file in sorted(folder.glob("*.json"))]
-        found[document["contract"]["id"]] = canonical_json_sha256({row.function_id: row.ref.sha256 for row in records})
+        folder = context.output_dir(LEAN_DESCRIPTION_TESTS) / path.parent.name
+        tests = [DescriptionTests.from_mapping(json.loads(file.read_bytes())) for file in sorted(folder.glob("*.json"))]
+        found[document["contract"]["id"]] = (
+            canonical_json_sha256({row.function_id: row.ref.sha256 for row in records}),
+            canonical_json_sha256({row.tests_id: row.ref.sha256 for row in tests}))
     if found != expected:
         raise ValueError("the published correspondence records are not the ones this job made")
 

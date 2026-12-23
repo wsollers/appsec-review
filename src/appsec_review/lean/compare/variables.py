@@ -4,6 +4,8 @@ A model knows nothing about what a variable holds, so each case chooses it. In a
 buffer of kind ``g:<name>``, and it follows all other buffers. The Lean harness puts such a buffer
 into the model's memory under that name. The native runner copies the contents into the variable
 itself before the call. Both print the variable afterwards like any other buffer.
+
+``errno`` is a variable like that for a function that asks where it is.
 """
 
 from __future__ import annotations
@@ -13,6 +15,8 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from appsec_review.lean.determination.expressions import ERRNO
+from appsec_review.lean.determination.outside import ERRNO_PLACE
 from appsec_review.lean.extract.debuginfo import NoTypeInfo, sizeof, strip
 from appsec_review.lean.extract.llir import IRSyntaxError, Module, Type
 from appsec_review.lean.extract.ssa import Refuse
@@ -25,6 +29,8 @@ if TYPE_CHECKING:
 PREFIX = "g:"
 #: Every case spells out the contents, so a function with more bytes than this in its variables is left out.
 SIZE_LIMIT = 8192
+#: Contents of ``errno`` that code asks for: none, ENOENT, EINTR, EAGAIN, EEXIST, ECONNRESET and EINPROGRESS.
+ERRORS = (0, 2, 4, 11, 17, 104, 115)
 
 
 @dataclass(frozen=True)
@@ -45,6 +51,13 @@ class Variable:
         return PREFIX + self.storage.name
 
 
+def with_errno(state: Mapping[str, Storage], unit: str, externals: Collection[str]) -> Mapping[str, Storage]:
+    """``state``, and ``errno`` if one of the functions that it stands for is called."""
+    if ERRNO_PLACE.isdisjoint(externals):
+        return state
+    return {**state, ERRNO: Storage(ERRNO, 4, 4, False, unit, ERRNO, thread_local=True)}
+
+
 def variables(statics: Statics, state: Mapping[str, Storage]) -> list[Variable]:
     """The variables of a model, in the order of their names. Raises ``NoTypeInfo`` if a case cannot set them."""
     out = []
@@ -52,6 +65,9 @@ def variables(statics: Statics, state: Mapping[str, Storage]) -> list[Variable]:
         if s.constant:
             raise NoTypeInfo(f"the build does not show what the constant {s.symbol} holds")
         module = statics.units[s.unit].module
+        if s.name == ERRNO:
+            out.append(Variable(s, module, None, ("int", 32), None))
+            continue
         gv = module.global_var(s.symbol)
         assert gv is not None
         described = module.di((module.di(gv.dbg) or {}).get("var")) or {}
@@ -91,6 +107,8 @@ def _contents(gen: Generator, v: Variable, scope: _Scope) -> int:
         # The first byte says that the set-up is done. The others are only used while it runs, and a
         # native call that finds them set waits for a thread that does not exist.
         return gen.buffer(v.kind, [rng.randint(0, 1), *[0] * (size - 1)], align)
+    if v.storage.name == ERRNO:
+        return gen.buffer(v.kind, list(rng.choice((*ERRORS, *gen.small)).to_bytes(4, "little")), align)
     start = None if v.start is None else [None if x > 255 else x for x in v.start]
     if start is not None and rng.random() < (0.5 if any(start) else 0.15):
         return gen.buffer(v.kind, start, align)
@@ -124,8 +142,9 @@ def _offer(module: Module, ref: int | None, place: tuple[int, int, int], scope: 
         scope.pointers.setdefault(strip(module, d.get("baseType"))[0], place)
 
 
-def is_guard(buffer: Buffer) -> bool:
-    return buffer.kind.startswith(tuple(PREFIX + g for g in GUARDS))
+def always_set(buffer: Buffer) -> bool:
+    """No program can find a guard or ``errno`` without a value."""
+    return buffer.kind.startswith(tuple(PREFIX + name for name in (*GUARDS, ERRNO)))
 
 
 def put_last(case: Case) -> None:
@@ -174,6 +193,8 @@ def native_variables(state: Mapping[str, Storage], hidden: Collection[str] = ())
         at = f"lx_v{n}"
         if name in hidden:
             at = "nullptr"
+        elif name == ERRNO:
+            at = "&errno"
         elif not s.defined:
             at = f"dlsym(RTLD_DEFAULT, {json.dumps(s.symbol)})"
         else:
@@ -182,4 +203,4 @@ def native_variables(state: Mapping[str, Storage], hidden: Collection[str] = ())
         lines.append(f"static void *lx_w{n}() {{ return {at}; }}")
         rows.append(f"{{{json.dumps(name)}, lx_w{n}}}")
     table = ",\n".join([*rows, "{nullptr, nullptr}"])
-    return "\n".join(["#include <dlfcn.h>", *lines, "const LxVariable lx_variables[] = {", table, "};", ""])
+    return "\n".join(["#include <dlfcn.h>", "#include <errno.h>", *lines, "const LxVariable lx_variables[] = {", table, "};", ""])

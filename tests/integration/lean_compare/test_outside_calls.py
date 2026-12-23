@@ -1,0 +1,341 @@
+"""Functions that call code outside their model, compared with the answers the real code gave.
+
+The small C++ functions here call others that the model leaves outside although the unit defines them,
+as an assumption about a function of the target does.
+"""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from appsec_review.container_runtime.catalog import load_catalog
+from appsec_review.container_runtime.executor import ContainerExecutor
+from appsec_review.lean.compare.answers import At, read_answers
+from appsec_review.lean.compare.judge import Run
+from appsec_review.lean.compare.run import Comparer, Comparison, recorded
+from appsec_review.lean.contracts import LEAN_IMAGE_TAG_DEFAULT
+from appsec_review.lean.determination.frame import Code
+from appsec_review.lean.determination.model import ModelVariable
+from appsec_review.lean.determination.outside import Outside, Signature
+from appsec_review.lean.extract.capture import CompileUnit, capture
+from appsec_review.lean.extract.library import LeanBuild, Library
+from appsec_review.lean.extract.translate import Project
+from appsec_review.lean.runner import LeanContainerRunner
+
+ROOT = Path(__file__).resolve().parents[3]
+UNIT = "a.cpp"
+SOURCE = """#include <cerrno>
+#include <cstdlib>
+#include <stdexcept>
+struct Node {
+  int value;
+  Node *next;
+};
+extern "C" {
+void fill(char *p, unsigned char n) {
+  for (int i = 0; i < n % 4; i++) p[i] = char(n);
+}
+Node *make(int value) { return new Node{value, nullptr}; }
+void drop(Node *p) { delete p; }
+void join(Node *a, Node *b) { a->next = b; }
+void half(int *p) { p[0] = 7; }
+struct Found {
+  Node *at;
+  bool set;
+};
+Found find(Node *p, int value) { return p->value == value ? Found{p, true} : Found{nullptr, false}; }
+unsigned refuse(unsigned n) {
+  if (n & 1) throw std::runtime_error("odd");
+  return n;
+}
+void fail(int *p, int v) {
+  *p = v;
+  if (v < 0) throw std::runtime_error("negative");
+}
+
+int use_fill(char *p, unsigned char n) {
+  fill(p, n);
+  return p[0];
+}
+int use_node(short v) {
+  Node *a = make(v), *b = make(v + 1);
+  a->next = b;
+  int sum = a->value + a->next->value;
+  drop(b);
+  drop(a);
+  return sum;
+}
+int use_join(short v) {
+  Node a{v, nullptr}, b{v + 1, nullptr};
+  join(&a, &b);
+  return a.next->value;
+}
+int use_half(bool unset) {
+  int a[3];
+  half(a);
+  return a[unset ? 2 : 0];
+}
+int use_find(Node *p, bool same) {
+  Found found = find(p, same ? p->value : 1);
+  return found.set ? found.at->value : -1;
+}
+unsigned use_refuse(unsigned n) { return refuse(n) + refuse(n * 2); }
+int use_fail(short v) {
+  int got = 0;
+  fail(&got, v);
+  return got;
+}
+long use_atol(const char *p) { return atol(p); }
+bool use_getenv(unsigned char n) {
+  const char *text = getenv(n % 2 ? "PATH" : "LX_NOT_SET");
+  return text && *text;
+}
+int seen;
+void note(int v) { seen = v; }
+int use_note(short v) {
+  seen = 1;
+  note(v);
+  return seen + (v > 3);
+}
+int attempt(int v) {
+  if (v % 2 == 0) return v;
+  errno = v % 3 ? EAGAIN : EINTR;
+  return -1;
+}
+int use_errno(short v) {
+  errno = 0;
+  int got = attempt(v);
+  return errno == EINTR ? -2 : got;
+}
+int use_system(const char *p) { return system(p); }
+int first(const char *p) { return *p; }
+int use_pointer(const char *p, unsigned char n) {
+  int (*f)(const char *) = n % 4 ? first : system;
+  return n % 4 == 3 ? n : f(p);
+}
+}
+"""
+BOUNDARY = ("fill", "make", "drop", "join", "half", "find", "refuse", "fail", "note", "attempt", "first")
+NAMES = (
+    *("use_fill", "use_node", "use_join", "use_half", "use_find"),
+    *("use_refuse", "use_fail", "use_atol", "use_getenv", "use_note", "use_errno"),
+)
+
+#: Each function as it is compiled, what it really does, and a wrong description with the clause that shows it.
+DESCRIBED = {
+    "fill": (
+        "void (ptr, i8)",
+        "returns; requires writable(arg1, 3); changes arg1, 3",
+        ("returns; requires writable(arg1, 3); changes arg1, 1", "changes"),
+    ),
+    "make": (
+        "ptr (i32)",
+        "returns; creates; ensures created(result) ∧ from_heap(result) ∧ writable(result, 16) ∧ u32(result) = arg1.toNat",
+        ("returns; ensures result ≠ null", "creates"),
+    ),
+    "drop": ("void (ptr)", "returns; releases arg1", ("returns; requires readable(arg1, 16)", "releases")),
+    "join": (
+        "void (ptr, ptr)",
+        "returns; changes arg1 + 8, 8; ensures ptr(arg1 + 8) = arg2",
+        ("returns; changes arg1 + 8, 8; ensures ptr(arg1 + 8) = arg1", "ensures"),
+    ),
+    "half": (
+        "void (ptr)",
+        "returns; changes arg1, 4; ensures u32(arg1) = 7",
+        ("returns; changes arg1, 4; ensures u32(arg1) = 8", "ensures"),
+    ),
+    "refuse": (
+        "i32 (i32)",
+        "returns or throws; ensures result.toNat = arg1.toNat",
+        ("returns; ensures result.toNat = arg1.toNat", "returns"),
+    ),
+    "fail": (
+        "void (ptr, i32)",
+        "throws; requires arg2.toInt < 0; changes arg1, 4",
+        ("throws; requires arg2.toInt ≠ 1; changes arg1, 4", "throws"),
+    ),
+    "find": (
+        "{ptr, i8} (ptr, i32)",
+        "returns; requires readable(arg1, 4); ensures result.1 = null ∧ result.2.toNat = 0"
+        " ∨ result.1 = arg1 ∧ result.2.toNat = 1",
+        ("returns; requires readable(arg1, 4); ensures result.1 = arg1", "ensures"),
+    ),
+    # The wrong one says the same, but about code that can't write the variable.
+    "note": ("void (i32)", "returns", ("returns", "changes")),
+    # The wrong one doesn't say that the call may change errno.
+    "attempt": ("i32 (i32)", "returns; ensures result.toInt = -1 ∨ result.toNat = arg1.toNat", ("returns", "changes")),
+    "__errno_location": ("ptr ()", "returns; ensures result = errno ∧ unchanged(errno, 4)", None),
+    "atol": ("i64 (ptr)", "returns; requires terminated(arg1)", None),
+    "getenv": (
+        "ptr (ptr)",
+        "returns; requires terminated(arg1); ensures result = null ∨ terminated(result)",
+        ("returns; requires terminated(arg1); ensures result = null", "ensures"),
+    ),
+}
+
+
+SEEN = ModelVariable("seen", "seen", "int", 4, False)
+
+
+def descriptions() -> list[Outside]:
+    out = []
+    for symbol, (compiled, right, wrong) in DESCRIBED.items():
+        signature = Signature.read(f"{symbol}, compiled as {compiled}, is not modeled.")
+        texts = {"right": right, **({"wrong": wrong[0]} if wrong else {})}
+        if symbol == "refuse":
+            texts["silent"] = "returns or ends; ensures result.toNat = arg1.toNat"
+        for kind, text in texts.items():
+            code = Code(written=() if kind == "wrong" else ("seen",))
+            row = Outside.read(f"{kind}:{symbol}", signature, (), text, [SEEN], code)
+            out.append(row if (kind, symbol) == ("wrong", "attempt") else row.with_errno())
+    return out
+
+
+@pytest.fixture(scope="module")
+def comparer(tmp_path_factory: pytest.TempPathFactory) -> Comparer:
+    docker = shutil.which("docker")
+    if docker is None:
+        pytest.skip("docker is not on this machine")
+    for image in (LEAN_IMAGE_TAG_DEFAULT, "appsec-review/tool-native-cpp"):
+        if not subprocess.run([docker, "image", "ls", "-q", image], capture_output=True, check=False).stdout:
+            pytest.skip(f"the image {image} is not on this machine")
+    if not (ROOT / "deploy/dagster/host-pins.toml").is_file():
+        pytest.skip("this checkout has no deploy/dagster/host-pins.toml, which pins the images")
+    folder = tmp_path_factory.mktemp("outside")
+    source = folder / "target"
+    source.mkdir()
+    (source / UNIT).write_text(SOURCE)
+    executor = ContainerExecutor(load_catalog(ROOT), folder)
+    captured = capture(
+        executor,
+        source,
+        [CompileUnit(UNIT, str(source), ("clang-18", "-c", str(source / UNIT)))],
+        folder / "ir",
+    )
+    project = Project(BOUNDARY)
+    project.add_unit(UNIT, captured.units[UNIT].text())
+    build = LeanBuild(LeanContainerRunner(repository_root=ROOT, run_root=folder), folder / "lean")
+    return Comparer(Library(project), captured, executor, build, folder / "work", descriptions(), {"silent:refuse"})
+
+
+@pytest.fixture(scope="module")
+def native(comparer: Comparer) -> dict[str, list[Run]]:
+    """The native half on its own. It does not wait for Lean."""
+    names = (*NAMES, "use_pointer")
+    plans = [comparer.plan((UNIT, name), 40, 1, 1, answers=True) for name in names]
+    assert [p.reason for p in plans if isinstance(p, Comparison)] == []
+    kept = [p for p in plans if not isinstance(p, Comparison)]
+    folder = comparer.work / "alone"
+    folder.mkdir(parents=True)
+    lines = [c.line(f"{n}.{i}", n) for n, p in enumerate(kept) for i, c in enumerate(p.cases)]
+    runs, _ = comparer.native(UNIT, kept, folder, lines, signs=True)
+    assert comparer.notes == []
+    return {name: [runs[f"{n}.{i}"] for i in range(40)] for n, name in enumerate(names)}
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_every_call_has_an_answer(native: dict[str, list[Run]], name: str) -> None:
+    for run in native[name]:
+        assert run.calls or run.status == "report"
+        assert run.status == "report" or all(c.answer for c in run.calls)
+
+
+def test_a_variable_that_outside_code_sets_is_part_of_its_answer(native: dict[str, list[Run]]) -> None:
+    writes = [w for run in native["use_note"] for w in read_answers(recorded(run))[0].writes]
+    assert len(writes) > 20
+    assert {w.place for w in writes} == {At("p", 0)}
+
+
+def test_errno_is_a_variable_that_outside_code_sets(native: dict[str, list[Run]]) -> None:
+    calls = [read_answers(recorded(run)) for run in native["use_errno"]]
+    assert {tuple(c.symbol for c in row) for row in calls} == {("__errno_location", "attempt", "__errno_location")}
+    assert {v for row in calls for c in (row[0], row[2]) for v in c.values} == {At("p", 0)}
+    assert {w.data[0] for row in calls for w in row[1].writes} == {4, 11}
+
+
+def test_code_outside_the_model_may_load_the_unused_bytes_of_a_struct(native: dict[str, list[Run]]) -> None:
+    """``find`` returns a struct with seven bytes that nobody sets."""
+    found = [run.memory for run in native["use_find"] if run.memory]
+    assert not [m for m in found if m.report.get("tool") == "memory"]
+    assert len([m for m in found if m.status == "ok"]) > 20
+
+
+def test_native_stops_where_a_pointer_leads_to_a_function_that_must_not_run(native: dict[str, list[Run]]) -> None:
+    runs = native["use_pointer"]
+    stopped = [run for run in runs if run.status == "refused"]
+    assert {run.detail for run in stopped} == {"system"} and len(stopped) > 4
+    assert {run.memory.status for run in stopped if run.memory} == {"refused"}
+    assert {c.detail.split()[0] for run in runs for c in run.calls} == {"first"}
+    assert [run for run in runs if run.status == "ok" and not run.calls]
+
+
+@pytest.fixture(scope="module")
+def results(comparer: Comparer) -> dict[str, Comparison]:
+    found = comparer.compare(UNIT, [*NAMES, "use_system", "use_pointer"], count=40, seed=1, controls=12)
+    return {r.key[1]: r for r in found}
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_both_sides_agree(results: dict[str, Comparison], name: str) -> None:
+    r = results[name]
+    assert (r.reason, r.mismatches, dict(r.failed)) == ("", [], {})
+    assert r.agreed > sum(r.inconclusive.values())
+    assert sum(r.recorded.values()) > 0
+
+
+def test_wrong_answers_are_noticed(results: dict[str, Comparison]) -> None:
+    """Each way to get outside code wrong is seen in some function, and missed in none that shows it."""
+    ways = [c for r in results.values() for c in r.wrong_models if "outside code" in c.name]
+    assert [c.name for c in ways if not c.detected] == []
+    assert len({c.name for c in ways}) == 3
+
+
+def test_a_value_that_outside_code_never_sets_is_reported(results: dict[str, Comparison]) -> None:
+    assert results["use_half"].errors["uninitRead"] > 0
+
+
+def caller(symbol: str) -> str:
+    return {"make": "use_node", "drop": "use_node", "attempt": "use_errno", "__errno_location": "use_errno"}.get(symbol, f"use_{symbol}")
+
+
+@pytest.mark.parametrize("symbol", DESCRIBED)
+def test_a_correct_description_holds_in_every_call(results: dict[str, Comparison], symbol: str) -> None:
+    checks = results[caller(symbol)].described[f"right:{symbol}"]
+    assert (checks.not_run, checks.contradictions, checks.undecided) == ("", [], {})
+    assert checks.checked > 0
+
+
+@pytest.mark.parametrize("symbol", [s for s, row in DESCRIBED.items() if row[2]])
+def test_a_wrong_description_is_contradicted_by_the_clause_that_is_wrong(
+    results: dict[str, Comparison], symbol: str
+) -> None:
+    checks = results[caller(symbol)].described[f"wrong:{symbol}"]
+    assert checks.contradicted > 0
+    assert {c.clause for c in checks.contradictions} == {DESCRIBED[symbol][2][1]}
+
+
+def test_a_call_that_the_description_leaves_out_counts_neither_way(results: dict[str, Comparison]) -> None:
+    """The buffer of ``fill`` is often too short, and ``atol`` gets texts that never end."""
+    assert results["use_fill"].described["right:fill"].not_covered > 0
+    assert results["use_atol"].described["right:atol"].not_covered > 0
+
+
+def test_a_description_that_leaves_out_exceptions_is_neither_kept_nor_broken_by_one(results: dict[str, Comparison]) -> None:
+    checks = results["use_refuse"].described["silent:refuse"]
+    assert (checks.not_run, checks.contradictions) == ("", [])
+    assert checks.checked > 0 and checks.not_covered > 0
+
+
+def test_a_function_that_must_not_run_is_refused(results: dict[str, Comparison]) -> None:
+    assert "system" in results["use_system"].reason
+
+
+def test_a_call_that_native_did_not_make_is_no_agreement(results: dict[str, Comparison]) -> None:
+    r = results["use_pointer"]
+    assert (r.reason, r.mismatches, dict(r.failed)) == ("", [], {})
+    assert r.inconclusive["the answer of system is not recorded"] > 0
+    assert r.agreed > 0 and set(r.recorded) == {"first"}

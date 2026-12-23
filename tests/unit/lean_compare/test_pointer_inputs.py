@@ -9,7 +9,7 @@ import pytest
 from appsec_review.lean.compare import variables
 from appsec_review.lean.compare.controls import CONTROLS
 from appsec_review.lean.compare.inputs import Case, Generator, NoGenerator
-from appsec_review.lean.compare.pointees import Pointees
+from appsec_review.lean.compare.pointees import Handler, Pointees
 from appsec_review.lean.compare.run import Comparer, _Plan, swapped
 from appsec_review.lean.extract.library import Library
 
@@ -145,6 +145,29 @@ def test_a_function_pointer_only_gets_functions_of_its_own_type_that_the_model_c
     assert {x for c in found for x in c.names} == {"f:negate", "f:thrice", "f:twice", "f:quiet"}
     assert any(c.args[0][0] == "n" for c in found)
     assert re.search(r" 2 p @f:\w+ 0 i [0-9a-f]+$", next(c for c in found if c.names).line("0", 0))
+
+
+def test_the_functions_that_a_contract_names_are_the_ones_tried(library: Library) -> None:
+    found = Pointees(library)
+    assert found.naming(["thrice", "quiet"]).functions("0.cpp", "0.cpp", 6) == ("quiet", "thrice")
+    # Neither fits: one has another type and the model cannot run the other. Then the usual ones are used.
+    assert found.naming(["wide", "loud"]).functions("0.cpp", "0.cpp", 6) == found.functions("0.cpp", "0.cpp", 6)
+
+
+def test_every_named_callable_of_a_std_function_is_tried(library: Library) -> None:
+    found = Pointees(library)
+    known = [Handler(f"manager{i}", f"invoker{i}", "0.cpp", None, on_heap=i % 2 == 1) for i in range(8)]
+    found._stored[("0.cpp", "")] = tuple(known)
+    assert found.stored("0.cpp", "0.cpp", None) == (known[0], known[2], known[1], known[3])
+    named = found.naming(["invoker4", "manager5", "invoker6"])
+    assert named.stored("0.cpp", "0.cpp", None) == (known[4], known[5], known[6])
+
+
+def test_inputs_with_the_named_functions_need_no_wider_model() -> None:
+    library = Library(project(PROGRAM), given=lambda key: ("twice", "quiet"))
+    p = plan(library, "apply")
+    assert {x for c in p.cases for x in c.names} == {"f:quiet", "f:twice"}
+    assert p.result.given == () and p.module is library.entry(("0.cpp", "apply"))
 
 
 def test_an_object_gets_the_virtual_table_of_a_class_that_can_exist(library: Library) -> None:

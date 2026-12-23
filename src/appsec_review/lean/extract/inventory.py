@@ -11,11 +11,13 @@ from __future__ import annotations
 import hashlib
 import posixpath
 import re
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from itertools import groupby
 from pathlib import Path
+from typing import Any
 
 from appsec_review.lean.determination.identity import OutsideSource, SnapshotRef, Tool, lines_sha256, symbol_key
 from appsec_review.lean.determination.inventory import CodeLines, FunctionFingerprint, IncompleteUnit, SnapshotInventory
@@ -266,6 +268,8 @@ class Place:
     generated: bool
     #: File and line of code that is written elsewhere and compiled into the function, such as a member's initial value.
     elsewhere: tuple[tuple[str, int], ...] = ()
+    #: Whether it gets an object as ``this``. None if it is no member or the debug information does not say.
+    receives_object: bool | None = None
 
 
 class Places:
@@ -331,13 +335,23 @@ class Places:
         code = {(self._file(int(place[2])), int(place[1])) for ref in refs if (
             place := re.match(r"!DILocation\(line: (\d+),.*?\bscope: !(\d+)", self.m.meta.get(int(ref), "")))}
         code = {(name, line) for name, line in code if name and line}
+        receives = self._receives_object(node)
         if not file or start < 1:
-            return Place(title, None, None, None, True, tuple(sorted(code)))
+            return Place(title, None, None, None, True, tuple(sorted(code)), receives)
         after = min((line for name, line in self.members(node.get("scope")) if name == file and line > start), default=None)
         end = max((line for name, line in code if name == file and line > start and (after is None or line < after)),
                   default=start)
         others = {(name, line) for name, line in code if name != file or not start <= line <= end}
-        return Place(title, file, start, end, generated, tuple(sorted(others)))
+        return Place(title, file, start, end, generated, tuple(sorted(others)), receives)
+
+    def _receives_object(self, node: Mapping[str, Any]) -> bool | None:
+        """False needs a declaration that is static. A missing ``this`` alone could be missing information."""
+        types = self.m.di_list((self.m.di(node.get("type")) or {}).get("types"))
+        first = self.m.di(types[1]) if len(types) > 1 else None
+        if "DIFlagObjectPointer" in str((first or {}).get("flags", "")):
+            return True
+        declared = self.m.di(node.get("declaration")) or {}
+        return False if "DIFlagStaticMember" in str(declared.get("flags", "")) else None
 
     def members(self, scope: object) -> tuple[tuple[str, int], ...]:
         """File and line of everything a class declares. None of it can be inside one of its functions.
@@ -382,6 +396,12 @@ def code_arguments(argv: Sequence[str], source: str) -> tuple[str, ...]:
 #: Keys that an assumption and a model can use as the name of a function.
 NAMEABLE = re.compile(r"[A-Za-z0-9_$.@?/+-]+")
 
+#: Where a capture has the source tree.
+TARGET = "/target"
+
+#: What models of functions that nobody wrote, such as implicit members, are named after.
+GENERATED = "generated"
+
 
 @dataclass
 class _Body:
@@ -402,6 +422,9 @@ class Program:
     ``keys`` maps every body to its inventory key and ``stands_for`` to the body that represents
     it. Copies are merged only when they have one definition in the source, they and everything they
     call are the same, and none of them uses a variable that each unit has its own copy of.
+
+    A function from a header is named after the header if all its copies are the same. If it were named
+    after the first unit that has it, a new or removed unit would rename it and change all its callers.
     """
 
     def __init__(self, capture: Capture, project: Project | None = None) -> None:
@@ -428,7 +451,7 @@ class Program:
         self._merge()
         self.project.know(self.is_ambiguous, {
             key: name for key, name in self.keys.items() if self.bodies[key].internal and NAMEABLE.fullmatch(name)
-        })
+        }, self.written_in)
 
     def _constant_elsewhere(self, name: str) -> str | None:
         if name not in self._constants:
@@ -500,15 +523,23 @@ class Program:
         members: dict[int, list[Key]] = {}
         for key in sorted(self.bodies):
             members.setdefault(group[key], []).append(key)
-        variants: dict[str, int] = {}
-        for rows in members.values():
-            variants[rows[0][1]] = variants.get(rows[0][1], 0) + 1
+        variants = Counter(rows[0][1] for rows in members.values())
+        written = Counter((rows[0][1], self._written(rows[0])) for rows in members.values())
         self.stands_for: dict[Key, Key] = {}
         self.keys: dict[Key, str] = {}
+        self.written_in: dict[Key, str] = {}
         for rows in members.values():
             first = rows[0]
-            alone = variants[first[1]] == 1 and not self.bodies[first].internal
-            name = symbol_key(first[1], None if alone else first[0])
+            body, file = self.bodies[first], self._written(first)
+            if body.internal:
+                shared = (file is not None and file not in self.capture.units and written[first[1], file] == 1
+                          and not body.definition.own_state)
+                name = symbol_key(first[1], file if shared else first[0])
+            else:
+                shared = variants[first[1]] == 1
+                name = symbol_key(first[1], None if shared else first[0])
+            if shared:
+                self.written_in[first] = file or GENERATED
             for key in rows:
                 self.stands_for[key], self.keys[key] = first, name
         self.by_key: dict[str, Key] = {self.keys[k]: k for k in self.bodies if self.stands_for[k] == k}
@@ -520,6 +551,11 @@ class Program:
         } | {
             self.keys[t] for b in self.bodies.values() for s in b.definition.addresses for t in self.resolve(b.key[0], s)
         }
+
+    def _written(self, key: Key) -> str | None:
+        """The file a body is written in, as inventories show it. None if that can depend on the unit."""
+        start = self.bodies[key].start
+        return start[0].removeprefix(f"{TARGET}/").lstrip("/") if start else None
 
     def canonical(self, key: Key) -> Key:
         return self.stands_for.get(key, key)
@@ -551,7 +587,7 @@ class Origins:
 
     source_root: Path
     outside: Mapping[str, OutsideSource]
-    target: str = "/target"
+    target: str = TARGET
 
     def locate(self, file: str) -> tuple[str, OutsideSource | None]:
         if file.startswith(self.target + "/"):
@@ -599,7 +635,7 @@ def fingerprints(program: Program, origins: Origins) -> Iterator[FunctionFingerp
             text = lines_sha256(content[path], place.start, place.end)
         yield FunctionFingerprint(
             linkage_name=key[1],
-            unit=None if name == key[1] else key[0],
+            unit=name[len(key[1]) + 1 :] or None,
             qualified_name=printable(place.qualified_name, 5000),
             source_path=path,
             start_line=place.start,
@@ -616,6 +652,7 @@ def fingerprints(program: Program, origins: Origins) -> Iterator[FunctionFingerp
             has_indirect_calls=body.definition.indirect,
             interface_sha256=program.interface(key),
             code_elsewhere=tuple(target_lines(place.elsewhere, origins)),
+            receives_object=place.receives_object,
         )
 
 
