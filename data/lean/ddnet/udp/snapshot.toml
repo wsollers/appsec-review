@@ -7,13 +7,14 @@ entry = [
 
 [[interface]]
 id = "datagrams"
-description = """UDP datagrams from connected clients. Each input message names the newest snapshot that the client has. That number
-decides which stored snapshot the server looks up and which older ones it deletes."""
+description = """UDP datagrams. The server gets them from connected clients: each input message names the newest snapshot that the client
+has. That number decides which stored snapshot the server looks up and which older ones it deletes. The game client gets them from the
+server it is connected to: they hold a new snapshot as the difference from an earlier one, and the ticks of both."""
 
 [[interface]]
 id = "demo-files"
-description = """Demo files that the server plays back. They hold whole snapshots and differences between snapshots. The server can also
-record the snapshots it reads from a demo file into a new one."""
+description = """Demo files that the server, the game client or the tool demo_extract_chat plays back. They hold whole snapshots and
+differences between snapshots. The server and the client can also record the snapshots they read from a demo file into a new one."""
 
 # $1 is a pointer to a CSnapshot. The header is followed by one offset for each item and then by the items.
 [macros]
@@ -46,13 +47,13 @@ id = "SNAPSHOT-HEADER"
 kind = "data_invariant"
 guarantor = "component_owner"
 statement = """A snapshot keeps this fact: the number of items is 0 to 1024, and the size of the data is not negative.
-CSnapshotBuilder::Finish establishes it by writing both numbers. For data from a demo file, CSnapshot::IsValid establishes it by
-checking both before it uses them. In the empty snapshot both are zero. No method of CSnapshot changes them, and CSnapshotStorage::Add
-copies whole snapshots. The fact ends when the memory is used for other data."""
+CSnapshotBuilder::Finish establishes it by writing both numbers. For data from a datagram or a demo file, CSnapshot::IsValid establishes it
+by checking both before it uses them. In the empty snapshot, and in a buffer filled with zeros, both are zero. No method of CSnapshot
+changes them, and a copy of a whole snapshot has the same numbers. The fact ends when the memory is used for other data."""
 why = """IsValid compares both numbers with their limits before it calls TotalSize (snapshot.cpp:139-144). Finish copies them from the
-builder, which keeps the same limits (snapshot.cpp:812-817, 887-930). GetItem calls DataStart only for snapshots that passed
-one of the two (snapshot.cpp:24)."""
-refs = ["src/engine/shared/snapshot.h:28-71", "src/engine/shared/snapshot.cpp:20-34", "src/engine/shared/snapshot.cpp:136-173", "src/engine/shared/snapshot.cpp:804-819"]
+builder, which keeps the same limits (snapshot.cpp:812-817, 887-930). GetItem, InvalidateItem and the builder's Init7 call DataStart only
+for snapshots that passed one of the two, or for copies of them."""
+refs = ["src/engine/shared/snapshot.h:28-71", "src/engine/shared/snapshot.cpp:20-34", "src/engine/shared/snapshot.cpp:136-173", "src/engine/shared/snapshot.cpp:804-819", "src/engine/shared/sixup_translate_snapshot.cpp:6-20", "src/engine/client/client.cpp:2208-2297", "src/engine/client/client.cpp:4129-4140", "src/tools/demo_extract_chat.cpp:32-41"]
 state = ["CSnapshot.m_DataSize", "CSnapshot.m_NumItems"]
 established = ["CSnapshotBuilder::Finish", "CSnapshot::IsValid", "CSnapshot::EmptySnapshot"]
 wordings = [
@@ -66,12 +67,12 @@ id = "SNAPSHOT-OFFSET-MEMORY"
 kind = "data_invariant"
 guarantor = "component_owner"
 statement = """A snapshot keeps this fact: the memory behind the header has room for one 4-byte offset for each item.
-CSnapshotBuilder::Finish establishes it, because it only writes into buffers of 65536 bytes. CSnapshot::IsValid establishes it for
-data from a demo file by comparing the total size with the size of the data. No method of CSnapshot changes the number of items, and
-CSnapshotStorage::Add copies whole snapshots. The fact ends when the memory is used for other data."""
-why = """DataStart is called by Finish on a buffer of 65536 bytes with at most 1024 items (snapshot.cpp:811-817), and by GetItem on
-complete snapshots (snapshot.cpp:24)."""
-refs = ["src/engine/shared/snapshot.h:28-89", "src/engine/shared/snapshot.cpp:20-34", "src/engine/shared/snapshot.cpp:136-173", "src/engine/shared/snapshot.cpp:804-819"]
+CSnapshotBuilder::Finish establishes it, because it only writes into buffers of 65536 bytes. CSnapshot::IsValid establishes it for data from
+a datagram or a demo file by comparing the total size with the size of the data. No method of CSnapshot changes the number of items, and a
+copy of a whole snapshot has this memory too. The fact ends when the memory is used for other data."""
+why = """DataStart is called by Finish on a buffer of 65536 bytes with at most 1024 items (snapshot.cpp:811-817), and by GetItem,
+InvalidateItem and the builder's Init7 on complete snapshots (snapshot.cpp:24, 73, engine/shared/sixup_translate_snapshot.cpp:19)."""
+refs = ["src/engine/shared/snapshot.h:28-89", "src/engine/shared/snapshot.cpp:20-34", "src/engine/shared/snapshot.cpp:136-173", "src/engine/shared/snapshot.cpp:804-819", "src/engine/shared/sixup_translate_snapshot.cpp:6-20"]
 state = ["CSnapshot.m_NumItems"]
 established = ["CSnapshotBuilder::Finish", "CSnapshot::IsValid", "CSnapshot::EmptySnapshot"]
 wordings = [
@@ -86,19 +87,22 @@ kind = "data_invariant"
 guarantor = "component_owner"
 statement = """A snapshot keeps this fact: it has at most 1024 items and at most 65536 bytes in total. The header, the offsets and the data
 follow each other in live memory, and all these bytes are initialized. The start and the total size are multiples of 4.
-CSnapshotBuilder::Finish establishes it for the snapshot it makes, and CSnapshot::IsValid for one that it accepts. It holds for the
-empty snapshot. CSnapshotStorage::Add, CDemoRecorder::RecordSnapshot and CDemoPlayer::DoTick copy whole snapshots, and the copies have
-it too. The methods of CSnapshot keep it, and so do CSnapshotDelta::CreateDelta for `pTo` and GenerateHash for `pSnapshot`. It ends when
-the memory is released or used for other data."""
-why = """Finish copies the builder's initialized data. IsValid checks the numbers and the total size (snapshot.cpp:139-144) of data from Finish or
-CVariableInt::Decompress, which writes every byte it reports. CreateDelta gets as `pTo` what Finish just made (server.cpp:1067-1124) or
-RecordSnapshot's argument (demo.cpp:335), which comes from there (server.cpp:1042-1079) or passed IsValid (demo.cpp:705-743).
-GenerateHash gets a snapshot of CreateDelta."""
+CSnapshotBuilder::Finish establishes it for the snapshot it makes, and CSnapshot::IsValid for one that it accepts. It holds for the empty
+snapshot and for a buffer filled with zeros. A copy of a whole snapshot has it too: CSnapshotStorage::Add, CDemoRecorder::RecordSnapshot,
+CDemoPlayer::DoTick, CClient and demo_extract_chat make such copies. The methods of CSnapshot keep it, and so do CSnapshotDelta::CreateDelta
+for `pTo` and GenerateHash for `pSnapshot`. It ends when the memory is released or used for other data."""
+why = """Finish copies the builder's initialized data. IsValid checks the numbers and the total size (snapshot.cpp:139-144) of data from
+Finish or CVariableInt::Decompress, which writes every byte it reports. CreateDelta gets as `pTo` what Finish just made
+(server.cpp:1067-1124) or RecordSnapshot's argument (demo.cpp:335), which comes from there (server.cpp:1042-1079, client.cpp:2282) or passed
+IsValid (demo.cpp:705-743, client.cpp:2215). GenerateHash gets a snapshot of CreateDelta."""
 refs = [
   "src/engine/shared/snapshot.h:28-80", "src/engine/shared/snapshot.cpp:136-173", "src/engine/shared/snapshot.cpp:199-215",
   "src/engine/shared/snapshot.cpp:298-333", "src/engine/shared/snapshot.cpp:804-819", "src/engine/server/server.cpp:1026-1176",
   "src/engine/shared/demo.cpp:312-343", "src/engine/shared/demo.cpp:628-745", "src/engine/shared/demo.cpp:1330-1370",
-  "src/engine/shared/compression.cpp:37-55",
+  "src/engine/shared/compression.cpp:37-55", "src/engine/client/client.cpp:2193-2300", "src/engine/client/client.cpp:2756-2792",
+  "src/engine/client/client.cpp:4129-4140",
+  "src/game/client/sixup_translate_snapshot.cpp:12-72", "src/game/client/sixup_translate_snapshot.cpp:436-490",
+  "src/tools/demo_extract_chat.cpp:32-133",
 ]
 state = ["CSnapshot.m_DataSize", "CSnapshot.m_NumItems"]
 established = ["CSnapshotBuilder::Finish", "CSnapshot::IsValid", "CSnapshot::EmptySnapshot"]
@@ -113,11 +117,18 @@ pins = ["program"]
 id = "SNAPSHOT-ITEM-NUMBER"
 kind = "caller_obligation"
 guarantor = "caller"
-statement = "CSnapshot::GetItem and CSnapshot::GetItemSize only get the number of an item that the snapshot has."
-why = """GetItemIndex, Crc, DebugDump, IsValid, GenerateHash, CreateDelta, UnpackDelta and DebugDumpSnapshot count up to the number of
-items. The other numbers are results of GetItemIndex or GetItemIndexHashed for the same snapshot that are not -1
-(snapshot.cpp:49-55, 91-102, 340-347, 605-613). GetItemType passes on its own argument."""
-refs = ["src/engine/shared/snapshot.cpp:36-132", "src/engine/shared/snapshot.cpp:160-170", "src/engine/shared/snapshot.cpp:199-227", "src/engine/shared/snapshot.cpp:308-373", "src/engine/shared/snapshot.cpp:530-535", "src/engine/shared/snapshot.cpp:604-614"]
+statement = "CSnapshot::GetItem, GetItemSize and InvalidateItem only get the number of an item that the snapshot has."
+why = """GetItemIndex, FindItem, Crc, DebugDump, IsValid, GenerateHash, CreateDelta, UnpackDelta, DebugDumpSnapshot, TranslateSnap,
+ProcessDemoSnapshot, UnpackAndValidateSnapshot and the callers of SnapGetItem count up to the number of items. The other numbers are
+results of GetItemIndex or GetItemIndexHashed for the same snapshot that are not -1 (snapshot.cpp:49-55, 91-105, 340-347, 605-613).
+GetItemType passes on its own argument."""
+refs = [
+  "src/engine/shared/snapshot.cpp:36-132", "src/engine/shared/snapshot.cpp:160-170", "src/engine/shared/snapshot.cpp:199-227",
+  "src/engine/shared/snapshot.cpp:308-373", "src/engine/shared/snapshot.cpp:530-535", "src/engine/shared/snapshot.cpp:604-614",
+  "src/engine/client/client.cpp:916-943", "src/engine/client/client.cpp:2433-2478", "src/game/client/sixup_translate_snapshot.cpp:25-72",
+  "src/game/client/sixup_translate_snapshot.cpp:155-170", "src/game/client/gameclient.cpp:1409-1420", "src/game/client/gameclient.cpp:1448-1455",
+  "src/game/client/gameclient.cpp:1788-1795", "src/game/client/gameclient.cpp:4384-4395", "src/tools/demo_extract_chat.cpp:43-107",
+]
 pins = ["direct_callers"]
 
 [[assumption]]
@@ -126,7 +137,7 @@ kind = "data_invariant"
 guarantor = "component_owner"
 statement = """A snapshot keeps this fact for each of its items: the item's offset is a multiple of 4 and not negative, and the data has at least
 the item's 4-byte header from there on. It holds for a snapshot that CSnapshotBuilder::Finish made or CSnapshot::IsValid accepted.
-The methods of CSnapshot do not change offsets, and CSnapshotStorage::Add copies whole snapshots. It ends when the memory is used for
+The methods of CSnapshot do not change offsets, and a copy of a whole snapshot has the same ones. It ends when the memory is used for
 other data."""
 why = """IsValid checks each offset (snapshot.cpp:148-157) and that no item has a negative size (snapshot.cpp:160-170). NewItemRaw adds
 each item at the end of the data and then counts its header and data (snapshot.cpp:906-930)."""
@@ -139,12 +150,12 @@ pins = ["program"]
 id = "SNAPSHOT-ITEM-OFFSETS"
 kind = "data_invariant"
 guarantor = "component_owner"
-statement = """A snapshot keeps this fact for each of its items: the item's offset and that of the next item, if there is one, are multiples of 4
-from 0 to the size of the data. It holds for a snapshot that CSnapshotBuilder::Finish made, and CSnapshot::IsValid establishes it for
-other data before it asks for the size of an item. The methods of CSnapshot do not change offsets, and CSnapshotStorage::Add copies
-whole snapshots. It ends when the memory is used for other data."""
-why = """IsValid checks each offset first and only then calls GetItemSize (snapshot.cpp:148-163). NewItemRaw uses the size of the data so far
-as the offset, and all sizes are multiples of 4 (snapshot.cpp:887, 906-930). The other callers of GetItemSize have complete
+statement = """A snapshot keeps this fact for each of its items: the item's offset and that of the next item, if there is one, are multiples
+of 4 from 0 to the size of the data. It holds for a snapshot that CSnapshotBuilder::Finish made, and CSnapshot::IsValid establishes it for
+other data before it asks for the size of an item. The methods of CSnapshot do not change offsets, and a copy of a whole snapshot has the
+same ones. It ends when the memory is used for other data."""
+why = """IsValid checks each offset first and only then calls GetItemSize (snapshot.cpp:148-163). NewItemRaw uses the size of the data so
+far as the offset, and all sizes are multiples of 4 (snapshot.cpp:887, 906-930). The other callers of GetItemSize have complete
 snapshots."""
 refs = ["src/engine/shared/snapshot.cpp:20-34", "src/engine/shared/snapshot.cpp:136-173", "src/engine/shared/snapshot.cpp:804-819", "src/engine/shared/snapshot.cpp:881-934"]
 state = ["CSnapshot.m_DataSize", "CSnapshot.m_NumItems"]
@@ -157,22 +168,22 @@ kind = "caller_obligation"
 guarantor = "caller"
 statement = """CSnapshot::IsValid gets a snapshot at the start of a live buffer and the number of bytes that were stored there. This number is a
 multiple of 4 and at most 65536, and may be 0. The stored bytes are initialized. Their values are not limited in any way."""
-why = """The only caller is CDemoPlayer::DoTick. It passes m_aChunkData with the size that CVariableInt::Decompress returned
-(demo.cpp:660-723), or m_Snapshot with the size that UnpackDelta returned if that is not negative (demo.cpp:699-705). Both
-buffers have 65536 bytes."""
-refs = ["src/engine/shared/demo.cpp:628-745", "src/engine/shared/demo.h:90-150", "src/engine/shared/compression.cpp:37-55", "src/engine/shared/snapshot.cpp:804-819"]
+why = """CDemoPlayer::DoTick passes m_aChunkData with the size that CVariableInt::Decompress returned (demo.cpp:660-723), or m_Snapshot with the
+size that UnpackDelta returned if that is not negative (demo.cpp:699-705). CClient::ProcessServerPacket passes a local buffer, also with
+the size that UnpackDelta returned if that is not negative (client.cpp:2209-2215). All three buffers have 65536 bytes."""
+refs = ["src/engine/shared/demo.cpp:628-745", "src/engine/shared/demo.h:90-150", "src/engine/client/client.cpp:2162-2219", "src/engine/shared/compression.cpp:37-55", "src/engine/shared/snapshot.cpp:804-819"]
 pins = ["direct_callers", "function_closure:_ZN12CVariableInt10DecompressEPKviPvi", "function_closure:_ZN14CSnapshotDelta11UnpackDeltaEPK9CSnapshotP15CSnapshotBufferPKvi"]
 
 [[assumption]]
 id = "ITEM-HEADER"
 kind = "data_invariant"
 guarantor = "component_owner"
-statement = """An item keeps this fact: the 4 bytes with its type and ID are initialized. CSnapshotBuilder::NewItemRaw establishes it when it adds
-the item, and CSnapshotItem::Invalidate when it replaces them. In a snapshot from a demo file, all bytes are initialized before
-CSnapshot::IsValid accepts it. The other methods keep it, and it ends when the memory is used for other data."""
-why = """The item comes from CSnapshot::GetItem or CSnapshotBuilder::GetItem in every caller of Key, Id and InternalType. NewItemRaw writes the
-header before it counts the item (snapshot.cpp:927-930)."""
-refs = ["src/engine/shared/snapshot.h:12-26", "src/engine/shared/snapshot.cpp:881-934", "src/engine/shared/demo.cpp:628-745"]
+statement = """An item keeps this fact: the 4 bytes with its type and ID are initialized. CSnapshotBuilder::NewItemRaw establishes it when
+it adds the item, and CSnapshotItem::Invalidate when it replaces them. In a snapshot from a datagram or a demo file, all bytes are
+initialized before CSnapshot::IsValid accepts it. The other methods keep it, and it ends when the memory is used for other data."""
+why = """The item comes from CSnapshot::GetItem or CSnapshotBuilder::GetItem in every caller of Key, Id and InternalType. NewItemRaw writes
+the header before it counts the item (snapshot.cpp:927-930)."""
+refs = ["src/engine/shared/snapshot.h:12-26", "src/engine/shared/snapshot.cpp:881-934", "src/engine/shared/demo.cpp:628-745", "src/engine/client/client.cpp:2162-2219"]
 state = ["CSnapshotItem.m_TypeAndId"]
 established = ["CSnapshotItem::Invalidate", "CSnapshotBuilder::NewItemRaw"]
 wordings = [["CSnapshotBuilder::NewItemRaw", """
@@ -209,7 +220,7 @@ snapshot is a whole copy or the empty one. The methods of CSnapshot and CreateDe
 for other data."""
 why = """CServer::DoSnapshot passes a stored snapshot or the empty one (server.cpp:1097-1124). CDemoRecorder::RecordSnapshot passes its copy of
 an earlier snapshot (demo.cpp:326-340)."""
-refs = ["src/engine/shared/snapshot.h:28-80", "src/engine/shared/snapshot.cpp:136-173", "src/engine/shared/snapshot.cpp:804-819", "src/engine/server/server.cpp:1026-1176", "src/engine/shared/demo.cpp:312-343", "src/engine/shared/demo.cpp:628-745", "src/engine/shared/demo.cpp:1330-1370"]
+refs = ["src/engine/shared/snapshot.h:28-80", "src/engine/shared/snapshot.cpp:136-173", "src/engine/shared/snapshot.cpp:804-819", "src/engine/server/server.cpp:1026-1176", "src/engine/shared/demo.cpp:312-343", "src/engine/shared/demo.cpp:628-745", "src/engine/shared/demo.cpp:1330-1370", "src/engine/client/client.cpp:2278-2300"]
 state = ["CSnapshot.m_DataSize", "CSnapshot.m_NumItems"]
 lean = "{snapshot:this_}"
 established = ["CSnapshotBuilder::Finish", "CSnapshot::IsValid", "CSnapshot::EmptySnapshot"]
@@ -263,9 +274,10 @@ id = "FIXED-SIZE"
 kind = "caller_obligation"
 guarantor = "caller"
 statement = "CSnapshotDelta::SetStaticsize gets an item type from 0 to 22 and a size of at most 32767 bytes."
-why = """CServer::SnapSetStaticsize and SnapSetStaticsize7 pass on their arguments (server.cpp:4831-4839). Their only caller counts the types up
-to 20 and 22 and takes the sizes from tables of sizeof values (gamecontext.cpp:4127-4138)."""
-refs = ["src/engine/server/server.cpp:4831-4839", "src/game/server/gamecontext.cpp:4124-4139"]
+why = """CServer and CClient pass on their arguments (server.cpp:4831-4839, client.cpp:945-953). CGameContext, CGameClient and demo_extract_chat
+count the types up to 20 and 22 and take the sizes from tables of sizeof values (gamecontext.cpp:4127-4138, gameclient.cpp:358-364,
+demo_extract_chat.cpp:242-265)."""
+refs = ["src/engine/server/server.cpp:4831-4839", "src/game/server/gamecontext.cpp:4124-4139", "src/engine/client/client.cpp:945-953", "src/game/client/gameclient.cpp:356-364", "src/tools/demo_extract_chat.cpp:242-265"]
 pins = ["direct_callers", "direct_callers:_ZN7CServer17SnapSetStaticsizeEii", "direct_callers:_ZN7CServer18SnapSetStaticsize7Eii"]
 
 [[assumption]]
@@ -286,7 +298,7 @@ guarantor = "caller"
 statement = """CSnapshotDelta::UndiffItem gets a number of integers from 0 to 16380. `pPast` and `pDiff` each point to that many initialized integers
 with any values, and `pOut` to that much writable memory. All three are multiples of 4. The output does not overlap the inputs."""
 why = "UnpackDelta checks the sizes before the call (snapshot.cpp:581-613)."
-refs = ["src/engine/shared/snapshot.cpp:246-267", "src/engine/shared/snapshot.cpp:555-623", "src/engine/shared/demo.cpp:660-720"]
+refs = ["src/engine/shared/snapshot.cpp:246-267", "src/engine/shared/snapshot.cpp:555-623", "src/engine/shared/demo.cpp:660-720", "src/engine/client/client.cpp:2193-2209"]
 pins = ["direct_callers", "direct_callers:_ZN14CSnapshotDelta11UnpackDeltaEPK9CSnapshotP15CSnapshotBufferPKvi"]
 
 [[assumption]]
@@ -356,8 +368,8 @@ the size that the holder records. It shares no memory with the holder or the sto
 empty list. If it holds before a call of Add, PurgeUntil, PurgeAll or Get, it holds after that call. It ends when the object is
 destroyed."""
 why = """The snapshot comes from a malloc call of its own in Add (snapshot.cpp:686-688). The size is what CSnapshotBuilder::Finish returned
-(server.cpp:1067-1094). Only PurgeUntil and PurgeAll release it (snapshot.cpp:642-644, 659-661)."""
-refs = ["src/engine/shared/snapshot.h:132-161", "src/engine/shared/snapshot.cpp:637-715", "src/engine/server/server.cpp:1062-1094"]
+(server.cpp:1067-1094, client.cpp:2209-2272). Only PurgeUntil and PurgeAll release it (snapshot.cpp:642-644, 659-661)."""
+refs = ["src/engine/shared/snapshot.h:132-161", "src/engine/shared/snapshot.cpp:637-715", "src/engine/server/server.cpp:1062-1094", "src/engine/client/client.cpp:2208-2272"]
 state = ["CSnapshotStorage::CHolder.m_pSnap", "CSnapshotStorage::CHolder.m_SnapSize"]
 classes = ["CSnapshotStorage", "CSnapshotStorage::CHolder"]
 established = ["CSnapshotStorage::CSnapshotStorage", "CSnapshotStorage::Init"]
@@ -382,11 +394,12 @@ pins = ["program"]
 id = "STORED-SNAPSHOT"
 kind = "caller_obligation"
 guarantor = "caller"
-statement = """CSnapshotStorage::Add gets the 8 to 65536 initialized bytes of one snapshot and their number. It gets no second snapshot: that size is 0
-and the pointer is null."""
-why = """The only caller, CServer::DoSnapshot, passes its local buffer, the size that CSnapshotBuilder::Finish returned for it, 0 and a null
-pointer (server.cpp:1067-1094)."""
-refs = ["src/engine/server/server.cpp:1026-1094", "src/engine/shared/snapshot.cpp:804-819"]
+statement = """CSnapshotStorage::Add gets the 8 to 65536 initialized bytes of one snapshot and their number. It can get a second snapshot in the
+same way. Without one, the second size is 0 and the second pointer is null."""
+why = """CServer::DoSnapshot passes its local buffer, the size that CSnapshotBuilder::Finish returned for it, 0 and a null pointer
+(server.cpp:1067-1094). CClient::ProcessServerPacket passes the snapshot that UnpackDelta made and a translated or checked copy of it.
+Both sizes come from Finish and are not negative (client.cpp:2209-2272)."""
+refs = ["src/engine/server/server.cpp:1026-1094", "src/engine/shared/snapshot.cpp:804-819", "src/engine/client/client.cpp:2208-2272", "src/engine/client/client.cpp:2433-2478", "src/game/client/sixup_translate_snapshot.cpp:436"]
 pins = ["direct_callers", "function_closure:_ZN16CSnapshotBuilder6FinishEP15CSnapshotBuffer"]
 
 [[assumption]]
@@ -394,32 +407,21 @@ id = "NEWER-TICK"
 kind = "caller_obligation"
 guarantor = "caller"
 statement = """The tick given to CSnapshotStorage::Add is not negative and is greater than that of the last stored snapshot, if there is one."""
-why = """The only caller passes the current tick (server.cpp:1094). CServer::Run increases it before each call of DoSnapshot (server.cpp:3602-3634).
-Before it starts again at 0, all clients that can have snapshots are reset, which empties their storage (server.cpp:3521-3537)."""
-refs = ["src/engine/server/server.cpp:223-247", "src/engine/server/server.cpp:1026-1094", "src/engine/server/server.cpp:3515-3540", "src/engine/server/server.cpp:3595-3640"]
+why = """CServer::DoSnapshot passes the current tick (server.cpp:1094). CServer::Run increases it before each call (server.cpp:3602-3634). Before it
+starts again at 0, all clients that can have snapshots are reset, which empties their storage (server.cpp:3521-3537).
+CClient::ProcessServerPacket goes on only with ticks from 0 that are newer than the last one it stored (client.cpp:2144-2152, 2358)."""
+refs = ["src/engine/server/server.cpp:223-247", "src/engine/server/server.cpp:1026-1094", "src/engine/server/server.cpp:3515-3540", "src/engine/server/server.cpp:3595-3640", "src/engine/client/client.h:113-117", "src/engine/client/client.cpp:473-496", "src/engine/client/client.cpp:2119-2272", "src/engine/client/client.cpp:2355-2360"]
 pins = ["direct_callers", "direct_callers:_ZN7CServer10DoSnapshotEv"]
-
-[[assumption]]
-id = "OLDEST-NEEDED-TICK"
-kind = "caller_obligation"
-guarantor = "caller"
-statement = """The tick given to CSnapshotStorage::PurgeUntil is at least -1. It is the greater of two numbers: the current tick minus 150, and a
-number that the client chooses from -1 to the current tick."""
-why = """The only caller, CServer::DoSnapshot, passes the greater of the current tick minus 150 and the client's m_LastAckedSnapshot
-(server.cpp:1091). That is -1 at first, and later a number from a datagram that was checked to be from -1 to the current tick
-(server.cpp:1903-1928)."""
-refs = ["src/engine/server/server.cpp:223-247", "src/engine/server/server.cpp:1084-1094", "src/engine/server/server.cpp:1900-1938"]
-pins = ["direct_callers", "function_closure:_ZN7CServer19ProcessClientPacketEP9CNetChunk"]
 
 [[assumption]]
 id = "WANTED-TICK"
 kind = "caller_obligation"
 guarantor = "caller"
-statement = """The tick given to CSnapshotStorage::Get is not negative. The client can choose any number up to the current tick, whether or not a
-snapshot is stored for it."""
+statement = """The tick given to CSnapshotStorage::Get is not negative. The other side of the connection chooses the number, whether or not a snapshot is
+stored for it."""
 why = """CServer::DoSnapshot and CServer::ProcessClientPacket pass the client's m_LastAckedSnapshot only if it is at least MIN_TICK, which is 0
-(server.cpp:1101-1103, 1929-1934)."""
-refs = ["src/engine/shared/protocol.h:90-125", "src/engine/server/server.cpp:1096-1112", "src/engine/server/server.cpp:1900-1938"]
+(server.cpp:1101-1103, 1929-1934). CClient::ProcessServerPacket compares the tick with 0 before the call (client.cpp:2173-2175)."""
+refs = ["src/engine/shared/protocol.h:90-125", "src/engine/server/server.cpp:1096-1112", "src/engine/server/server.cpp:1900-1938", "src/engine/client/client.cpp:2119-2175"]
 pins = ["direct_callers"]
 
 [[assumption]]
@@ -428,9 +430,9 @@ kind = "caller_obligation"
 guarantor = "caller"
 statement = """CSnapshotStorage::Get returns the time or the snapshot, not both: at least one of `pTagtime` and `ppData` is null. The other is null or
 points to 8 writable bytes at a multiple of 8. These are not part of the storage or of its first or last holder. `ppAltData` is always null."""
-why = """CServer::DoSnapshot passes only the address of the local pDeltashot (server.cpp:1103). CServer::ProcessClientPacket passes only the
-address of the local TagTime (server.cpp:1934)."""
-refs = ["src/engine/server/server.cpp:1096-1112", "src/engine/server/server.cpp:1928-1938"]
+why = """CServer::DoSnapshot passes only the address of the local pDeltashot (server.cpp:1103), and CClient::ProcessServerPacket only that of the
+local pDeltaShot (client.cpp:2175). CServer::ProcessClientPacket passes only the address of the local TagTime (server.cpp:1934)."""
+refs = ["src/engine/server/server.cpp:1096-1112", "src/engine/server/server.cpp:1928-1938", "src/engine/client/client.cpp:2171-2175"]
 pins = ["direct_callers"]
 
 # ----------------------------------------------------------------------------------------- CSnapshotBuilder
@@ -439,14 +441,15 @@ pins = ["direct_callers"]
 id = "BUILDER-CONTENTS"
 kind = "data_invariant"
 guarantor = "component_owner"
-statement = """The class keeps this fact: there are 0 to 1024 items, the size of their data is a multiple of 4 and not negative, and the finished
-snapshot has at most 65536 bytes. The used parts of the data and of the offsets are initialized. Init establishes it, starting with no
-items. If it holds before a call of NewItem, NewItemRaw, Finish or any other method, it holds after that call. It does not hold between
-the constructor and the first call of Init."""
-why = """All fields are private. NewItemRaw checks both limits before it adds an item, then writes the header and the offset and clears the data
-(snapshot.cpp:900-932). NewItem copies complete objects: the server's items are initialized with `= {}` or have every field set, and
-UnpackDelta's come from initialized data. All code calls Init first (server.cpp:1036-1038, snapshot.cpp:519-520)."""
-refs = ["src/engine/shared/snapshot.h:163-201", "src/engine/shared/snapshot.cpp:513-627", "src/engine/shared/snapshot.cpp:744-934", "src/engine/server/server.cpp:1026-1074", "src/engine/server/server.cpp:4826-4829", "src/engine/server.h:323-330", "src/game/server/eventhandler.cpp:48-130", "src/game/server/gamecontext.cpp:346-637", "src/game/server/gamecontroller.cpp:570-690", "src/game/server/player.cpp:325-590", "src/game/server/entities/character.cpp:1160-1400", "src/game/server/entities/projectile.cpp:260-408"]
+statement = """The class keeps this fact: there are 0 to 1024 items, the size of their data is a multiple of 4 and not negative, and the
+finished snapshot has at most 65536 bytes. The used parts of the data and of the offsets are initialized. Init establishes it, starting with
+no items, and so does Init7, which copies a complete snapshot. If it holds before a call of NewItem, NewItemRaw, Finish or any other method,
+it holds after that call. It does not hold between the constructor and the first call of Init or Init7."""
+why = """All fields are private. NewItemRaw checks both limits before it adds an item, then writes the header and the offset and clears the
+data (snapshot.cpp:900-932). NewItem copies complete objects: they are initialized with `= {}`, have every field set, were unpacked field by
+field, or come from initialized data, as in UnpackDelta. All code calls Init or Init7 first (server.cpp:1036-1038, snapshot.cpp:519-520,
+client.cpp:2437)."""
+refs = ["src/engine/shared/snapshot.h:163-201", "src/engine/shared/snapshot.cpp:513-627", "src/engine/shared/snapshot.cpp:744-934", "src/engine/server/server.cpp:1026-1074", "src/engine/server/server.cpp:4826-4829", "src/engine/server.h:323-330", "src/game/server/eventhandler.cpp:48-130", "src/game/server/gamecontext.cpp:346-637", "src/game/server/gamecontroller.cpp:570-690", "src/game/server/player.cpp:325-590", "src/game/server/entities/character.cpp:1160-1400", "src/game/server/entities/projectile.cpp:260-408", "src/engine/shared/sixup_translate_snapshot.cpp:6-20", "src/engine/client/client.cpp:2433-2478", "src/game/client/sixup_translate_snapshot.cpp:12-490", "src/tools/demo_extract_chat.cpp:43-81"]
 state = ["CSnapshotBuilder.m_DataSize", "CSnapshotBuilder.m_NumItems", "CSnapshotBuilder.m_aOffsets", "CSnapshotBuilder.m_aData"]
 established = ["CSnapshotBuilder::Init"]
 pins = ["program"]
@@ -465,12 +468,13 @@ pins = ["direct_callers"]
 id = "BUILDER-ITEM-PLACE"
 kind = "data_invariant"
 guarantor = "component_owner"
-statement = """The class keeps this fact for each of its items: the item's offset is a multiple of 4 and not negative, and at least its 4-byte
-header fits before the next item or the end of the data. Init establishes it, starting with no items. NewItemRaw keeps it when it adds
-an item, and no method changes the offset of an item afterwards. It does not hold between the constructor and the first call of Init."""
-why = """NewItemRaw uses the size of the data so far as the offset and then adds the size of the header and of the item, which is not negative
-and a multiple of 4 (snapshot.cpp:887, 906-930)."""
-refs = ["src/engine/shared/snapshot.h:163-201", "src/engine/shared/snapshot.cpp:744-791", "src/engine/shared/snapshot.cpp:881-934"]
+statement = """The class keeps this fact for each of its items: the item's offset is a multiple of 4 and not negative, and at least its
+4-byte header fits before the next item or the end of the data. Init establishes it, starting with no items, and so does Init7, which copies
+the items of a complete snapshot. NewItemRaw keeps it when it adds an item, and no method changes the offset of an item afterwards. It does
+not hold between the constructor and the first call of Init or Init7."""
+why = """NewItemRaw uses the size of the data so far as the offset and then adds the size of the header and of the item, which is not
+negative and a multiple of 4 (snapshot.cpp:887, 906-930)."""
+refs = ["src/engine/shared/snapshot.h:163-201", "src/engine/shared/snapshot.cpp:744-791", "src/engine/shared/snapshot.cpp:881-934", "src/engine/shared/sixup_translate_snapshot.cpp:6-20"]
 state = ["CSnapshotBuilder.m_DataSize", "CSnapshotBuilder.m_NumItems", "CSnapshotBuilder.m_aOffsets"]
 established = ["CSnapshotBuilder::Init"]
 pins = ["program"]
@@ -479,11 +483,13 @@ pins = ["program"]
 id = "BUILDER-ACTIVE"
 kind = "data_invariant"
 guarantor = "component_owner"
-statement = """CSnapshotBuilder::Finish is only called while a snapshot is being made: m_Building is true. Init establishes this. Finish and
-FinishIfNoDroppedItems end it, and the other methods keep it. It does not hold between the constructor and the first call of Init."""
-why = """CServer::DoSnapshot calls Init and then Finish once for each snapshot (server.cpp:1036-1074), and UnpackDelta does so for its local builder
-(snapshot.cpp:519-520, 626). FinishIfNoDroppedItems checks m_Building before it calls Finish (snapshot.cpp:795-801)."""
-refs = ["src/engine/shared/snapshot.cpp:513-627", "src/engine/shared/snapshot.cpp:744-819", "src/engine/server/server.cpp:1026-1074"]
+statement = """CSnapshotBuilder::Finish is only called while a snapshot is being made: m_Building is true. Init and Init7 establish this.
+Finish and FinishIfNoDroppedItems end it, and the other methods keep it. It does not hold between the constructor and the first call of Init
+or Init7."""
+why = """CServer::DoSnapshot calls Init and then Finish once for each snapshot (server.cpp:1036-1074). UnpackDelta does so for its local
+builder (snapshot.cpp:519-520, 626), and so do the game client and demo_extract_chat (client.cpp:2436-2477, demo_extract_chat.cpp:46-80).
+FinishIfNoDroppedItems checks m_Building before it calls Finish (snapshot.cpp:795-801)."""
+refs = ["src/engine/shared/snapshot.cpp:513-627", "src/engine/shared/snapshot.cpp:744-819", "src/engine/server/server.cpp:1026-1074", "src/engine/shared/sixup_translate_snapshot.cpp:6-20", "src/engine/client/client.cpp:2433-2478", "src/game/client/sixup_translate_snapshot.cpp:12-16", "src/game/client/sixup_translate_snapshot.cpp:436-490", "src/tools/demo_extract_chat.cpp:43-81"]
 state = ["CSnapshotBuilder.m_Building"]
 established = ["CSnapshotBuilder::Init"]
 ended = ["CSnapshotBuilder::Finish", "CSnapshotBuilder::FinishIfNoDroppedItems"]
@@ -495,9 +501,10 @@ kind = "caller_obligation"
 guarantor = "caller"
 statement = """CSnapshotBuilder::Finish writes to a live CSnapshotBuffer of 65536 bytes that is not part of the builder. It need not be
 initialized."""
-why = """CServer::DoSnapshot passes a local buffer (server.cpp:1067, 1074). UnpackDelta passes on its argument, which is the demo player's
-m_Snapshot (snapshot.cpp:626, demo.cpp:699). FinishIfNoDroppedItems passes on its argument (snapshot.cpp:801)."""
-refs = ["src/engine/shared/snapshot.h:73-80", "src/engine/shared/snapshot.cpp:793-819", "src/engine/server/server.cpp:1026-1074", "src/engine/shared/demo.cpp:698-700"]
+why = """CServer::DoSnapshot, CClient and demo_extract_chat pass local buffers (server.cpp:1067, 1074, client.cpp:2252-2282, 2764-2778,
+demo_extract_chat.cpp:124-125). UnpackDelta passes on its argument, which is the demo player's m_Snapshot (demo.cpp:699) or a local buffer
+(client.cpp:2209). FinishIfNoDroppedItems passes on its argument (snapshot.cpp:801)."""
+refs = ["src/engine/shared/snapshot.h:73-80", "src/engine/shared/snapshot.cpp:793-819", "src/engine/server/server.cpp:1026-1074", "src/engine/shared/demo.cpp:698-700", "src/engine/client/client.cpp:2164-2282", "src/engine/client/client.cpp:2756-2784", "src/tools/demo_extract_chat.cpp:122-125"]
 pins = ["direct_callers", "direct_callers:_ZN14CSnapshotDelta11UnpackDeltaEPK9CSnapshotP15CSnapshotBufferPKvi"]
 
 [[assumption]]
@@ -536,14 +543,14 @@ assumption = "SNAPSHOT-LAYOUT"
 
 [[require]]
 id = "number"
-of = 'CSnapshot::(GetItem|GetItemSize)'
+of = 'CSnapshot::(GetItem|GetItemSize|InvalidateItem)'
 text = "`Index` is the number of an item in the snapshot."
 lean = "0 ≤ Index.toInt ∧ Index.toInt < {items:this_}"
 assumption = "SNAPSHOT-ITEM-NUMBER"
 
 [[require]]
 id = "place"
-of = 'CSnapshot::GetItem'
+of = 'CSnapshot::(GetItem|InvalidateItem)'
 text = "The item's offset is a multiple of 4 and not negative, and the item's header lies inside the data."
 lean = """
 0 ≤ {offset:this_|Index.toInt} ∧ {offset:this_|Index.toInt} + {CSnapshotItem} ≤ {data:this_}
@@ -746,18 +753,14 @@ lean = """
 assumption = "STORAGE-SECOND-SNAPSHOT"
 
 [[require]]
-id = "tick"
-of = 'CSnapshotStorage::PurgeUntil'
-text = "`Tick` is at least -1."
-lean = "-1 ≤ Tick.toInt"
-assumption = "OLDEST-NEEDED-TICK"
-
-[[require]]
 id = "snapshot"
 of = 'CSnapshotStorage::Add'
-text = "`pData` points to `DataSize` initialized bytes, which are 8 to 65536. `AltDataSize` is 0, and `pAltData` is null."
+text = """`pData` points to `DataSize` initialized bytes, which are 8 to 65536. Either `AltDataSize` is 0 and `pAltData` is null, or `pAltData`
+points to `AltDataSize` initialized bytes, which are 8 to 65536."""
 lean = """
-8 ≤ DataSize.toNat ∧ DataSize.toNat ≤ 65536 ∧ plain(pData, DataSize.toNat) ∧ AltDataSize.toNat = 0 ∧ pAltData = null"""
+8 ≤ DataSize.toNat ∧ DataSize.toNat ≤ 65536 ∧ plain(pData, DataSize.toNat)
+∧ ((AltDataSize.toNat = 0 ∧ pAltData = null)
+  ∨ (8 ≤ AltDataSize.toNat ∧ AltDataSize.toNat ≤ 65536 ∧ plain(pAltData, AltDataSize.toNat)))"""
 assumption = "STORED-SNAPSHOT"
 
 [[require]]

@@ -639,6 +639,19 @@
       "acceptance": [],
       "live": []
     },
+    "job_lean_determination": {
+      "unit": [
+        "tests/unit/job_lean_determination/test_contract.py",
+        "tests/unit/job_lean_determination/test_facts.py",
+        "tests/unit/job_lean_determination/test_job.py",
+        "tests/unit/job_lean_determination/test_proving.py",
+        "tests/unit/job_lean_determination/test_rounds.py",
+        "tests/unit/job_lean_determination/test_shared_facts.py"
+      ],
+      "integration": [],
+      "acceptance": [],
+      "live": []
+    },
     "job_lean_formalization": {
       "unit": [
         "tests/unit/job_lean_formalization/test_lean_formalization.py",
