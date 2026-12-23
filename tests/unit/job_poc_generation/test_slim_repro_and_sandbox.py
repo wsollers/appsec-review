@@ -25,13 +25,14 @@ from appsec_review.jobs.job_poc_generation import (
     slim_reproducer_file_name,
     validate_sandbox_docker_command,
 )
+from appsec_review.jobs.job_poc_generation.buildcheck import LOST_CONTEXT_GAP
 from appsec_review.jobs.job_poc_generation.buildctx import AcceptedBuilds, WorkspaceSourceFile
 from appsec_review.jobs.job_poc_generation.settings import PocGenerationSettings
 from appsec_review.jobs.job_poc_generation.source import WriterAnswer
 from appsec_review.jobs.job_poc_generation.statuses import ARTIFACT_GENERATED, COMPILE_VERIFIED
 from appsec_review.jobs.job_poc_generation.writer import WriterOutcome
 from tests.fixtures.poc_generation import relay
-from tests.poc_support import ROOT, FakeExecutor, ast_document, relay_unit
+from tests.poc_support import ROOT, FakeExecutor, ast_document, command as relay_command, relay_unit
 from .test_job_units import (
     _candidate_dict,
     _compiling_config,
@@ -306,7 +307,9 @@ def test_opt_in_execute_in_sandbox_verifies_docker_isolation_and_asan_outcomes(
     expected_status: str,
 ) -> None:
     workspace, manifest = _fast_workspace(tmp_path / "ws")
-    unit = relay_unit(workspace, manifest)
+    captured = relay_command()
+    unit = relay_unit(workspace, manifest, compile_command=replace(
+        captured, argv=(captured.argv[0], "@more.rsp", *captured.argv[1:])))
     base_cfg = _compiling_config()
     sandbox_settings = {**dict(base_cfg.settings), "execute_in_sandbox": True, "sandbox_timeout_seconds": 25}
     ctx = _job_context(tmp_path, config=replace(base_cfg, settings=sandbox_settings))
@@ -427,3 +430,8 @@ def test_opt_in_execute_in_sandbox_verifies_docker_isolation_and_asan_outcomes(
     assert compile_doc["sandbox_execution"]["crash_reproduced"] is expected_reproduced
     assert prov_doc["sandbox_execution"]["crash_reproduced"] is expected_reproduced
     assert any("repro_standalone" in " ".join(c) for c in docker_runs)
+    assert not any("@more.rsp" in c for c in docker_runs)
+    assert compile_doc["dropped_compiler_options"] == ["@more.rsp"]
+    assert "@more.rsp" in compile_doc["translation_unit"]["dropped_flags"]["object"]
+    assert sbx_doc["compile_steps"][0]["dropped_compiler_options"] == ["@more.rsp"]
+    assert LOST_CONTEXT_GAP in compile_doc["gaps"] and LOST_CONTEXT_GAP in row["gaps"]

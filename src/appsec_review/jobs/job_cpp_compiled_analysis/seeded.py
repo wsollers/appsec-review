@@ -107,6 +107,7 @@ def _publish(unit: UnitContext, case_id: str, mode: str, cataloged: Mapping[str,
              checkpointable: bool = True) -> dict[str, Any]:
     """Write the ledger artifact, qualify the coverage and finish the shard."""
     base = _base()
+    gaps = [*base.lost_context_gaps(cataloged["compile_commands"]), *gaps]
     document = {"schema": record.RECORD_SCHEMA, "branch": mode, "project": case_id, "seeded": section}
     ledger = base._json_artifact(unit, base._case_root(unit, case_id) / f"seeded-{mode}-ledger.json",
                                 document, immutable=True)

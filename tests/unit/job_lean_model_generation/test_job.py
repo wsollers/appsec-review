@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 from pathlib import Path
@@ -284,6 +284,20 @@ def test_a_unit_that_does_not_compile_is_named_and_the_others_are_still_modeled(
     got = bench.run({NAME: bench.contract()}, {**FILES, "b.c": "error no such header"})
 
     assert "b.c did not compile" in got.messages and "no such header" in got.messages
+    assert got.component(NAME)["status"] == "generated"
+    assert got.read("lean_source_regions", f"{fakes.PROFILE}/source-regions.json")["incomplete_units"] == ["b.c"]
+
+
+def test_a_unit_whose_command_lost_an_option_is_named_and_the_others_are_still_modeled(bench: Bench) -> None:
+    def scopes(run_root: Path) -> Any:
+        store, [scope], unavailable = fakes.scopes(FILES)(run_root)
+        a, b = scope.compile_commands
+        return store, [replace(scope, compile_commands=(a, {**b, "dropped_options": ["@flags.rsp"]}))], unavailable
+
+    got = bench.run({NAME: bench.contract()}, scopes=scopes)
+
+    assert "b.c did not compile" in got.messages and "@flags.rsp" in got.messages
+    assert got.result["terminal_status"] == "COMPLETED_WITH_GAPS"
     assert got.component(NAME)["status"] == "generated"
     assert got.read("lean_source_regions", f"{fakes.PROFILE}/source-regions.json")["incomplete_units"] == ["b.c"]
 

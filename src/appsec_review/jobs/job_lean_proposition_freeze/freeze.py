@@ -12,7 +12,7 @@ from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.dependencies import DependencyChange
 from appsec_review.lean.determination.identity import Cost, DocumentRef
 from appsec_review.lean.determination.mapping import Choice, freeze, templates_for
-from appsec_review.lean.determination.model import ModelFunction
+from appsec_review.lean.determination.model import ModelFunction, assumption_index
 from appsec_review.lean.determination.proposition import (
     FrozenProposition,
     Property,
@@ -369,8 +369,10 @@ class Freezer:
             refused = found.explanation.partition(":")[0]
             if refused in ("may_throw", "may_abort"):
                 session.fixed[refused] = False
-            another = found.undecided_reason in _ANOTHER_CHOICE and (
-                found.undecided_reason is not R.FUNCTION_NOT_IN_SCOPE or len(usable) > 1)
+            # An assumption as the subject means that the contract says too little about an outside function.
+            of_the_function = (found.undecided_reason is R.FUNCTION_NOT_IN_SCOPE
+                               or found.undecided_subject in assumption_index(component.contract, component.manifest))
+            another = found.undecided_reason in _ANOTHER_CHOICE and (not of_the_function or len(usable) > 1)
             return _Verdict(TryResult.REFUSED, found.explanation, found.undecided_reason, found.undecided_subject,
                             another)
         compiled = self.compiler(component).check(found.statement)

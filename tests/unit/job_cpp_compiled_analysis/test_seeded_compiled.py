@@ -197,6 +197,20 @@ def test_whole_program_valid_empty_output_is_not_a_parse_failure(tmp_path, mode)
     assert repeated["projects"][sc.CASE]["checkpoint_reused"] and len(executor.calls) == calls
 
 
+@pytest.mark.parametrize("seeded_settings", [None, sc.SEEDED], ids=["whole", "seeded"])
+def test_replay_that_may_lack_macros_is_partial(tmp_path, seeded_settings):
+    staged = sc.stage(tmp_path)
+    staged.rows[0]["dropped_options"] = ["@more.rsp"]
+    staged.rows[1]["dropped_options"] = ["-fplugin=p.so"]
+    database = staged.case_root / "normalized-compile-commands.json"
+    database.write_text(json.dumps(staged.rows))
+    staged.cataloged["compile_database"] = cpp_job._artifact(staged.run_root, database)
+    for output in _pair(staged, sc.FixtureExecutor(staged.run_root), seeded_settings=seeded_settings):
+        gap = f"1 of {len(staged.rows)} compile command(s) are replayed without an option"
+        assert output["gaps"][0].startswith(gap) and output["terminal_status"] == "COMPLETED_WITH_GAPS"
+        assert [(status, gap in text) for _, status, text in _coverage(staged, output)] == [("partial", True)]
+
+
 def test_same_case_compile_context_change_replays_and_keeps_old_evidence(tmp_path):
     from appsec_review.jobs.job_cpp_compiled_analysis import job
     from appsec_review.storage import canonical_json
