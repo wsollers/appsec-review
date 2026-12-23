@@ -167,7 +167,7 @@
         {
           "precondition_id": "track-state",
           "statement": "edit is idle without a track, or open or held with a live TrackData of 0 to 32 keys.",
-          "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16)))",
+          "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16) ∧ different_objects(ptr(edit), edit)))",
           "assumption_ids": [
             "track-state"
           ]
@@ -212,7 +212,7 @@
         {
           "precondition_id": "track-state",
           "statement": "edit is idle without a track, or open or held with a live TrackData of 0 to 32 keys.",
-          "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16)))",
+          "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16) ∧ different_objects(ptr(edit), edit)))",
           "assumption_ids": [
             "track-state"
           ]
@@ -248,7 +248,7 @@
         {
           "precondition_id": "track-state",
           "statement": "edit is idle without a track, or open or held with a live TrackData of 0 to 32 keys.",
-          "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16)))",
+          "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16) ∧ different_objects(ptr(edit), edit)))",
           "assumption_ids": [
             "track-state"
           ]
@@ -284,7 +284,7 @@
         {
           "precondition_id": "track-state",
           "statement": "edit is idle without a track, or open or held with a live TrackData of 0 to 32 keys.",
-          "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16)))",
+          "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16) ∧ different_objects(ptr(edit), edit)))",
           "assumption_ids": [
             "track-state"
           ]
@@ -328,7 +328,7 @@
         {
           "precondition_id": "track-state",
           "statement": "edit is idle without a track, or open or held with a live TrackData of 0 to 32 keys.",
-          "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16)))",
+          "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16) ∧ different_objects(ptr(edit), edit)))",
           "assumption_ids": [
             "track-state"
           ]
@@ -364,7 +364,7 @@
         {
           "precondition_id": "track-state",
           "statement": "edit is idle without a track, or open or held with a live TrackData of 0 to 32 keys.",
-          "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16)))",
+          "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16) ∧ different_objects(ptr(edit), edit)))",
           "assumption_ids": [
             "track-state"
           ]
@@ -945,11 +945,11 @@
     {
       "assumption_id": "track-state",
       "kind": "data_invariant",
-      "statement": "All fields of the TrackEdit are set. If its phase is kTrackIdle, which is 1, it has no track. If the phase is kTrackOpen or kTrackHeld, which are 2 and 4, the track is a live TrackData of 272 bytes from operator new with 0 to 32 keys, and all of its bytes are set. It has no other phase. The six functions of kTrackOps have to keep it. No other code writes a TrackEdit or a TrackData before run_track_script deletes the track at the end.",
+      "statement": "All fields of the TrackEdit are set. If its phase is kTrackIdle, which is 1, it has no track. If the phase is kTrackOpen or kTrackHeld, which are 2 and 4, the track is a live TrackData of 272 bytes from operator new with 0 to 32 keys, and all of its bytes are set. The TrackEdit does not lie in the block of the track, because operator new never returns a block that contains something still in use. It has no other phase. The six functions of kTrackOps have to keep it. No other code writes a TrackEdit or a TrackData before run_track_script deletes the track at the end.",
       "guarantor": "component_owner",
       "guarantor_detail": "The six functions of kTrackOps, the only code that changes a TrackEdit",
       "formal_role": "hypothesis",
-      "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16)))",
+      "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16) ∧ different_objects(ptr(edit), edit)))",
       "origin": "model",
       "source_refs": [
         "src/timeline.cpp struct TrackEdit, struct TrackData and enum TrackPhase",
@@ -1020,7 +1020,7 @@
       "guarantor": "caller",
       "guarantor_detail": "run_track_script, which creates the only TrackEdit in a local variable",
       "formal_role": "hypothesis",
-      "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16)))",
+      "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16) ∧ different_objects(ptr(edit), edit)))",
       "origin": "model",
       "source_refs": [
         "src/timeline.cpp run_track_script: TrackEdit edit"

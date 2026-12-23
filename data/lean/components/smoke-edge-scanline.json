@@ -122,8 +122,8 @@
       "preconditions": [
         {
           "precondition_id": "unpack-unused",
-          "statement": "data points to len set bytes, and out to a live std::string that does not overlap them.",
-          "lean_expr": "plain(data, len.toNat) ∧ writable(out, 32) ∧ aligned(out, 8) ∧ u64(out + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(out), u64(out + 8) + 1) ∧ separate(out, 32, data, len.toNat) ∧ ((ptr(out) = out + 16 ∧ u64(out + 8) ≤ 15) ∨ (from_new(ptr(out)) ∧ writable(ptr(out), u64(out + 16) + 1) ∧ ¬ writable(ptr(out), u64(out + 16) + 2) ∧ separate(ptr(out), u64(out + 16) + 1, out, 32) ∧ separate(ptr(out), u64(out + 16) + 1, data, len.toNat)))",
+          "statement": "data points to len set bytes, and out to a live std::string that does not overlap them. If its text has a block of its own, neither the string itself nor data lies in that block.",
+          "lean_expr": "plain(data, len.toNat) ∧ writable(out, 32) ∧ aligned(out, 8) ∧ u64(out + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(out), u64(out + 8) + 1) ∧ separate(out, 32, data, len.toNat) ∧ ((ptr(out) = out + 16 ∧ u64(out + 8) ≤ 15) ∨ (from_new(ptr(out)) ∧ writable(ptr(out), u64(out + 16) + 1) ∧ ¬ writable(ptr(out), u64(out + 16) + 2) ∧ separate(ptr(out), u64(out + 16) + 1, out, 32) ∧ separate(ptr(out), u64(out + 16) + 1, data, len.toNat) ∧ different_objects(ptr(out), out) ∧ different_objects(ptr(out), data)))",
           "assumption_ids": [
             "unpack-unused"
           ]
@@ -318,11 +318,11 @@
     {
       "assumption_id": "unpack-unused",
       "kind": "caller_obligation",
-      "statement": "Every call passes len readable, set bytes at data and a live, aligned std::string that does not overlap them. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Such a text is stored either inside its object, which has room for 15 bytes, or in a block of its own from operator new that has room for exactly the capacity and a terminator. The program does not call unpack_scanline today, neither directly nor through a pointer, so no call breaks this. It has to be checked again as soon as a caller appears.",
+      "statement": "Every call passes len readable, set bytes at data and a live, aligned std::string that does not overlap them. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Such a text is stored either inside its object, which has room for 15 bytes, or in a block of its own from operator new that has room for exactly the capacity and a terminator. Neither the string itself nor the bytes at data lie in that block. The program does not call unpack_scanline today, neither directly nor through a pointer, so no call breaks this. It has to be checked again as soon as a caller appears.",
       "guarantor": "caller",
       "guarantor_detail": "nobody today; every future caller of unpack_scanline",
       "formal_role": "hypothesis",
-      "lean_expr": "plain(data, len.toNat) ∧ writable(out, 32) ∧ aligned(out, 8) ∧ u64(out + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(out), u64(out + 8) + 1) ∧ separate(out, 32, data, len.toNat) ∧ ((ptr(out) = out + 16 ∧ u64(out + 8) ≤ 15) ∨ (from_new(ptr(out)) ∧ writable(ptr(out), u64(out + 16) + 1) ∧ ¬ writable(ptr(out), u64(out + 16) + 2) ∧ separate(ptr(out), u64(out + 16) + 1, out, 32) ∧ separate(ptr(out), u64(out + 16) + 1, data, len.toNat)))",
+      "lean_expr": "plain(data, len.toNat) ∧ writable(out, 32) ∧ aligned(out, 8) ∧ u64(out + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(out), u64(out + 8) + 1) ∧ separate(out, 32, data, len.toNat) ∧ ((ptr(out) = out + 16 ∧ u64(out + 8) ≤ 15) ∨ (from_new(ptr(out)) ∧ writable(ptr(out), u64(out + 16) + 1) ∧ ¬ writable(ptr(out), u64(out + 16) + 2) ∧ separate(ptr(out), u64(out + 16) + 1, out, 32) ∧ separate(ptr(out), u64(out + 16) + 1, data, len.toNat) ∧ different_objects(ptr(out), out) ∧ different_objects(ptr(out), data)))",
       "origin": "model",
       "source_refs": [
         "src/codec.h unpack_scanline",

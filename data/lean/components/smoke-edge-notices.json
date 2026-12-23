@@ -304,8 +304,8 @@
         },
         {
           "precondition_id": "sent-string",
-          "statement": "out points to a live std::string apart from the queue and its block.",
-          "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ u64(out + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(out), u64(out + 8) + 1) ∧ separate(out, 32, this_, 280) ∧ separate(out, 32, ptr(this_), 256) ∧ ((ptr(out) = out + 16 ∧ u64(out + 8) ≤ 15) ∨ (from_new(ptr(out)) ∧ writable(ptr(out), u64(out + 16) + 1) ∧ ¬ writable(ptr(out), u64(out + 16) + 2) ∧ separate(ptr(out), u64(out + 16) + 1, out, 32) ∧ separate(ptr(out), u64(out + 16) + 1, this_, 280) ∧ separate(ptr(out), u64(out + 16) + 1, ptr(this_), 256)))",
+          "statement": "out points to a live std::string apart from the queue and its block. If its text has a block of its own, nothing else lies in that block.",
+          "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ u64(out + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(out), u64(out + 8) + 1) ∧ separate(out, 32, this_, 280) ∧ separate(out, 32, ptr(this_), 256) ∧ ((ptr(out) = out + 16 ∧ u64(out + 8) ≤ 15) ∨ (from_new(ptr(out)) ∧ writable(ptr(out), u64(out + 16) + 1) ∧ ¬ writable(ptr(out), u64(out + 16) + 2) ∧ separate(ptr(out), u64(out + 16) + 1, out, 32) ∧ separate(ptr(out), u64(out + 16) + 1, this_, 280) ∧ separate(ptr(out), u64(out + 16) + 1, ptr(this_), 256) ∧ different_objects(ptr(out), out) ∧ different_objects(ptr(out), this_) ∧ different_objects(ptr(out), ptr(this_))))",
           "assumption_ids": [
             "sent-string"
           ]
@@ -858,11 +858,11 @@
     {
       "assumption_id": "sent-string",
       "kind": "caller_obligation",
-      "statement": "out points to a live, aligned std::string. run_notice_script passes its local variable sent, which only take changes. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Such a text is stored either inside its object, which has room for 15 bytes, or in a block of its own from operator new that has room for exactly the capacity and a terminator. Neither the object nor its block overlaps the queue or the block of the queue.",
+      "statement": "out points to a live, aligned std::string. run_notice_script passes its local variable sent, which only take changes. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Such a text is stored either inside its object, which has room for 15 bytes, or in a block of its own from operator new that has room for exactly the capacity and a terminator. Neither the object nor its block overlaps the queue or the block of the queue. operator new never returns a block that contains something still in use, so neither the string, nor the queue, nor the content of the queue lies in the block of the text.",
       "guarantor": "caller",
       "guarantor_detail": "run_notice_script, with its local variable sent",
       "formal_role": "hypothesis",
-      "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ u64(out + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(out), u64(out + 8) + 1) ∧ separate(out, 32, this_, 280) ∧ separate(out, 32, ptr(this_), 256) ∧ ((ptr(out) = out + 16 ∧ u64(out + 8) ≤ 15) ∨ (from_new(ptr(out)) ∧ writable(ptr(out), u64(out + 16) + 1) ∧ ¬ writable(ptr(out), u64(out + 16) + 2) ∧ separate(ptr(out), u64(out + 16) + 1, out, 32) ∧ separate(ptr(out), u64(out + 16) + 1, this_, 280) ∧ separate(ptr(out), u64(out + 16) + 1, ptr(this_), 256)))",
+      "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ u64(out + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(out), u64(out + 8) + 1) ∧ separate(out, 32, this_, 280) ∧ separate(out, 32, ptr(this_), 256) ∧ ((ptr(out) = out + 16 ∧ u64(out + 8) ≤ 15) ∨ (from_new(ptr(out)) ∧ writable(ptr(out), u64(out + 16) + 1) ∧ ¬ writable(ptr(out), u64(out + 16) + 2) ∧ separate(ptr(out), u64(out + 16) + 1, out, 32) ∧ separate(ptr(out), u64(out + 16) + 1, this_, 280) ∧ separate(ptr(out), u64(out + 16) + 1, ptr(this_), 256) ∧ different_objects(ptr(out), out) ∧ different_objects(ptr(out), this_) ∧ different_objects(ptr(out), ptr(this_))))",
       "origin": "model",
       "source_refs": [
         "src/protocol.cpp run_notice_script: std::string sent, queue.take(&sent)"

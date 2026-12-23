@@ -108,8 +108,8 @@
         },
         {
           "precondition_id": "object-buffer",
-          "statement": "buf_ is null or starts a live malloc block of at least cap_ bytes, apart from the object.",
-          "lean_expr": "ptr(this_) = null ∨ (from_malloc(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 8)) ∧ separate(this_, 32, ptr(this_), u64(this_ + 8)))",
+          "statement": "buf_ is null or starts a live malloc block of at least cap_ bytes, and the object does not lie in that block.",
+          "lean_expr": "ptr(this_) = null ∨ (from_malloc(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 8)) ∧ separate(this_, 32, ptr(this_), u64(this_ + 8)) ∧ different_objects(this_, ptr(this_)))",
           "assumption_ids": [
             "assembler-buffer"
           ]
@@ -160,8 +160,8 @@
         },
         {
           "precondition_id": "object-buffer",
-          "statement": "buf_ is null or starts a live malloc block of at least cap_ bytes, apart from the object.",
-          "lean_expr": "ptr(this_) = null ∨ (from_malloc(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 8)) ∧ separate(this_, 32, ptr(this_), u64(this_ + 8)))",
+          "statement": "buf_ is null or starts a live malloc block of at least cap_ bytes, and the object does not lie in that block.",
+          "lean_expr": "ptr(this_) = null ∨ (from_malloc(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 8)) ∧ separate(this_, 32, ptr(this_), u64(this_ + 8)) ∧ different_objects(this_, ptr(this_)))",
           "assumption_ids": [
             "assembler-buffer"
           ]
@@ -201,8 +201,8 @@
         },
         {
           "precondition_id": "segment-separate",
-          "statement": "The segment and the text after it overlap neither the object nor its buffer.",
-          "lean_expr": "separate(seg, strlen(seg) + 1, this_, 32) ∧ (ptr(this_) = null ∨ separate(seg, strlen(seg) + 1, ptr(this_), u64(this_ + 8)))",
+          "statement": "The segment and the text after it overlap neither the object nor its buffer, and do not lie in the same malloc block as the buffer.",
+          "lean_expr": "separate(seg, strlen(seg) + 1, this_, 32) ∧ (ptr(this_) = null ∨ (separate(seg, strlen(seg) + 1, ptr(this_), u64(this_ + 8)) ∧ different_objects(seg, ptr(this_))))",
           "assumption_ids": [
             "segment-separate"
           ]
@@ -236,8 +236,8 @@
         },
         {
           "precondition_id": "object-buffer",
-          "statement": "buf_ is null or starts a live malloc block of at least cap_ bytes, apart from the object.",
-          "lean_expr": "ptr(this_) = null ∨ (from_malloc(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 8)) ∧ separate(this_, 32, ptr(this_), u64(this_ + 8)))",
+          "statement": "buf_ is null or starts a live malloc block of at least cap_ bytes, and the object does not lie in that block.",
+          "lean_expr": "ptr(this_) = null ∨ (from_malloc(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 8)) ∧ separate(this_, 32, ptr(this_), u64(this_ + 8)) ∧ different_objects(this_, ptr(this_)))",
           "assumption_ids": [
             "assembler-buffer"
           ]
@@ -315,8 +315,8 @@
         },
         {
           "precondition_id": "object-buffer",
-          "statement": "buf_ is null or starts a live malloc block of at least cap_ bytes, apart from the object.",
-          "lean_expr": "ptr(this_) = null ∨ (from_malloc(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 8)) ∧ separate(this_, 32, ptr(this_), u64(this_ + 8)))",
+          "statement": "buf_ is null or starts a live malloc block of at least cap_ bytes, and the object does not lie in that block.",
+          "lean_expr": "ptr(this_) = null ∨ (from_malloc(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 8)) ∧ separate(this_, 32, ptr(this_), u64(this_ + 8)) ∧ different_objects(this_, ptr(this_)))",
           "assumption_ids": [
             "assembler-buffer"
           ]
@@ -648,11 +648,11 @@
     {
       "assumption_id": "assembler-buffer",
       "kind": "data_invariant",
-      "statement": "After the constructor and after every member function, buf_ is null, or it is the start of a live malloc block of at least cap_ bytes that is separate from the object. The constructor sets buf_ to null. begin_frame stores a new malloc block with its size in cap_, or null with cap_ 0. append_segment replaces buf_ and cap_ together after a successful realloc and changes neither when realloc fails. No other code releases or replaces the buffer before the destructor: the fields are private, data() is read-only, and the class cannot be copied.",
+      "statement": "After the constructor and after every member function, buf_ is null, or it is the start of a live malloc block of at least cap_ bytes, and the object does not lie in that block. malloc and realloc never return a block that contains an object still in use. The constructor sets buf_ to null. begin_frame stores a new malloc block with its size in cap_, or null with cap_ 0. append_segment replaces buf_ and cap_ together after a successful realloc and changes neither when realloc fails. No other code releases or replaces the buffer before the destructor: the fields are private, data() is read-only, and the class cannot be copied.",
       "guarantor": "component_owner",
       "guarantor_detail": "The StreamAssembler constructor and member functions; the fields are private",
       "formal_role": "hypothesis",
-      "lean_expr": "ptr(this_) = null ∨ (from_malloc(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 8)) ∧ separate(this_, 32, ptr(this_), u64(this_ + 8)))",
+      "lean_expr": "ptr(this_) = null ∨ (from_malloc(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 8)) ∧ separate(this_, 32, ptr(this_), u64(this_ + 8)) ∧ different_objects(this_, ptr(this_)))",
       "origin": "model",
       "source_refs": [
         "src/protocol.cpp StreamAssembler::begin_frame",
@@ -1000,11 +1000,11 @@
     {
       "assumption_id": "segment-separate",
       "kind": "caller_obligation",
-      "statement": "The text that a segment is part of never overlaps the StreamAssembler object or its buffer. Segments lie in the static request line of serve_once, the object is a local variable, and the buffer is a private malloc block. data() does hand out the buffer, but no caller passes it back.",
+      "statement": "The text that a segment is part of never overlaps the StreamAssembler object or its buffer, and never lies in the malloc block of the buffer. Segments lie in the static request line of serve_once, the object is a local variable, and the buffer is a private malloc block. data() does hand out the buffer, but no caller passes it back.",
       "guarantor": "caller",
       "guarantor_detail": "handle_request, which passes only parts of the request line",
       "formal_role": "hypothesis",
-      "lean_expr": "separate(seg, strlen(seg) + 1, this_, 32) ∧ (ptr(this_) = null ∨ separate(seg, strlen(seg) + 1, ptr(this_), u64(this_ + 8)))",
+      "lean_expr": "separate(seg, strlen(seg) + 1, this_, 32) ∧ (ptr(this_) = null ∨ (separate(seg, strlen(seg) + 1, ptr(this_), u64(this_ + 8)) ∧ different_objects(seg, ptr(this_))))",
       "origin": "model",
       "source_refs": [
         "src/request.cpp handle_request: FRAME branch",
