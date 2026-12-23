@@ -512,8 +512,8 @@ def _compare(base: DeterminationResult, proposition: FrozenProposition, followed
     starts = [state.manifest.function(item) for item in (*ground.stated, used.entry) if item]
     starts += [part.state.manifest.function(item) for part in ground.parts for item in part.ground.stated]
     keys = {*followed.functions, *(row.key for row in starts if row)}
-    changes = code.changes(
-        compare_dependencies(base.depends_on, decision_dependencies(followed.claim, proposition, state, used)), keys)
+    changes = code.changes(compare_dependencies(base.depends_on, decision_dependencies(
+        followed.claim, proposition, state, used, base.outcome)), keys)
     # Those that only the proof of a fact relies on are not what the old evidence is about.
     own = {*proposition.assumption_ids, *used.setup}
     relied = tuple(dict.fromkeys((*proposition.assumption_ids, *used.setup, *ground.assumption_ids)))

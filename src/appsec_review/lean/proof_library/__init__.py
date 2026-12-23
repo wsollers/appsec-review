@@ -141,13 +141,17 @@ def proof_library_statements(modules: Mapping[str, str] | None = None) -> str:
     A declaration is offered if it has a doc comment or shares one (``@[inherit_doc name]``). The others
     only help to prove these.
     """
-    modules = proof_library_modules() if modules is None else modules
-    order = re.findall(r"^import (\S+)", modules[PROOF_LIBRARY_ROOT], re.MULTILINE)
+    return offered_statements(proof_library_modules() if modules is None else modules, PROOF_LIBRARY_ROOT, _HOW_TO_READ)
+
+
+def offered_statements(modules: Mapping[str, str], root: str, introduction: str) -> str:
+    """The declarations with a comment in each module that ``root`` imports."""
+    order = re.findall(r"^import (\S+)", modules[root], re.MULTILINE)
     also: dict[str, list[str]] = {}
     for module in order:
         for name, first in _similar(modules[module]):
             also.setdefault(first, []).append(name)
-    lines = [_HOW_TO_READ]
+    lines = [introduction]
     for module in order:
         lines.append(f"# {module}")
         for name, line in _listed(modules[module]):
@@ -157,5 +161,5 @@ def proof_library_statements(modules: Mapping[str, str] | None = None) -> str:
     return "\n".join(lines) + "\n"
 
 
-__all__ = ["PROOF_LIBRARY_HELPERS", "PROOF_LIBRARY_ROOT", "PROOF_LIBRARY_STATEMENTS_LIMIT", "proof_library_digest",
-           "proof_library_modules", "proof_library_statements"]
+__all__ = ["PROOF_LIBRARY_HELPERS", "PROOF_LIBRARY_ROOT", "PROOF_LIBRARY_STATEMENTS_LIMIT", "offered_statements",
+           "proof_library_digest", "proof_library_modules", "proof_library_statements"]

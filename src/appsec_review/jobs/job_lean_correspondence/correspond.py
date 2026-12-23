@@ -25,6 +25,7 @@ from appsec_review.lean.compare.run import Comparison
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.bundle import CorrespondencePart
 from appsec_review.lean.determination.dependencies import DecisionState
+from appsec_review.lean.determination.description_tests import needed, tests_id
 from appsec_review.lean.determination.identity import Cost
 from appsec_review.lean.determination.model import DescriptionTests, FunctionCorrespondence, ModelFunction
 from appsec_review.lean.determination.rounds import RoundItem
@@ -33,7 +34,7 @@ from appsec_review.lean.determination.vocabulary import CorrespondenceLevel, Dis
 from appsec_review.lean.extract.inventory import printable
 from appsec_review.lean.extract.library import Key
 
-from .described import LATER, Described, descriptions, from_comparison, needed, not_run, still_stands, tests_id
+from .described import LATER, Described, descriptions, from_comparison, not_run, still_stands
 from .shared import ContractComparisons, Origin
 
 _GONE = {UpkeepAction.REMOVED: Disposition.RETIRED, UpkeepAction.UNTRACEABLE: Disposition.UNTRACEABLE}
@@ -128,7 +129,7 @@ class _Results:
             out.kept = tuple(row for row in out.kept if row != name)
             out.overturned = (*out.overturned, name)
             # The new record has the ID of the old one. What its calls showed takes the place of reasons for not knowing.
-            old = {tests_id(item, out.records[name]) for item in needed(self.state, name, self.rows)}
+            old = {tests_id(item, out.records[name]) for item in needed(self.state.manifest, name, self.rows)}
             out.described = {k: row for k, row in out.described.items() if k not in old or row.not_run is None}
         if name in out.kept:
             record, spent = out.records[name], round(result.seconds * 1000) + extra_ms
@@ -160,7 +161,7 @@ class _Results:
 
     def _missing(self, name: str, record: FunctionCorrespondence, spent_ms: int) -> list[tuple[str, Cost]]:
         """The descriptions still without a document, each with its share of time that no record counts."""
-        found = [item for item in needed(self.state, name, self.rows) if tests_id(item, record) not in self.out.described]
+        found = [item for item in needed(self.state.manifest, name, self.rows) if tests_id(item, record) not in self.out.described]
         share = round(spent_ms / max(1, len(found)))
         return [(item, Cost(wall_ms=share, container_ms=share)) for item in found]
 
@@ -433,7 +434,7 @@ def _carry_over(results: _Results, saved: Mapping[str, DescriptionTests]) -> set
     unknown = set()
     for name in results.out.kept:
         record = results.out.records[name]
-        for item in needed(results.state, name, results.rows):
+        for item in needed(results.state.manifest, name, results.rows):
             if (tests := still_stands(results.state, results.rows[item], record, saved)) is None:
                 unknown.add(name)
             else:

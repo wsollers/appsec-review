@@ -166,8 +166,9 @@ def start (size : Nat) : Mem :=
 example : PULLED.Holds (scans PULLED.Covered0 true) 0 (start 8) 0#32 T A := by decide
 example : PULLED.Holds (scans PULLED.Covered0 false) 0 (start 8) 0#32 T A := by decide
 WRONG
--- It fails where it should: at the read of a number that is not there.
+-- They fail where they should: at the read of a number that is not there, and at the call.
 example : HASTY.outcome (scans HASTY.Covered0 false) 0 (start 8) 1#32 T A = .ub .uninitRead (Model.t.pull.site 1) := rfl
+example : TIGHT.outcome (scans TIGHT.Covered0 false) 0 (start 4) 0#32 T A = .ub .libPrecondition (Model.t.pull.site 0) := rfl
 """.replace("FIRST_BYTE", FIRST_BYTE.strip()).replace("FORMATS", "\n".join(
     f"example : PAIR.Covered0 (pairs {list(text.encode())}) T F {places} := by decide" if fits else
     f"example : ¬ PAIR.Covered0 (pairs {list(text.encode())}) T F {places} := by decide" for text, places, fits in FORMATS)

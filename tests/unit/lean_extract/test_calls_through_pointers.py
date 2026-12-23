@@ -7,10 +7,11 @@ from collections.abc import Callable, Iterable
 import pytest
 
 from appsec_review.lean.extract.indirect import Table
+from appsec_review.lean.extract.leanprint import DEFINITION_DATA
 from appsec_review.lean.extract.library import Library
 from appsec_review.lean.extract.manifest import model_digest
 
-from .programs import project, refusals
+from .programs import many_texts, project, refusals
 
 PROGRAM = """
 @table = dso_local constant { ptr, ptr, ptr } { ptr @twice, ptr @halt, ptr @outer }, align 8
@@ -361,3 +362,22 @@ def test_a_given_variable_is_part_of_the_state() -> None:
     assert list(lib.state(key)) == ["hook", "pending", "total"]
     assert "def state : List Storage := [\n" in lib.entry(key).text
     assert "def state" not in library(VARIABLES).entry(key).text
+
+
+@pytest.mark.parametrize(("symbol", "before"), [("text", ""), ("call", "Model.x0_cpp.call.globals ++ ")])
+def test_data_that_is_too_much_for_one_definition_gets_several(symbol: str, before: str) -> None:
+    count = 2 * DEFINITION_DATA // 24
+    text = library(many_texts(count)).entry(("0.cpp", symbol)).text
+    *parts, last = [part.split("\n\n", 1)[0] for part in text.split("def globals")[1:]]
+    assert last == f" : List (String × Block) := {before}{' ++ '.join(f'globals{n}' for n in range(len(parts)))}"
+    assert len(parts) == 3
+    rows = [part.splitlines()[1:] for part in parts]
+    assert all(sum(row.count(",") + 3 for row in part) <= DEFINITION_DATA for part in rows)
+    names = [row.split('"')[1] for part in rows for row in part]
+    assert len(names) == len(set(names)) == count + 1
+    assert names == sorted(names)
+
+
+def test_data_that_fits_one_definition_is_not_split() -> None:
+    for symbol in ("text", "call"):
+        assert "def globals0" not in library(many_texts(DEFINITION_DATA // 30)).entry(("0.cpp", symbol)).text

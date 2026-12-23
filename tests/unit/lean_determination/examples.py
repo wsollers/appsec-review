@@ -48,6 +48,14 @@ from appsec_review.lean.determination.dependencies import (
     model_dependencies,
     proposition_dependencies,
 )
+from appsec_review.lean.determination.description_tests import (
+    ComparedPart,
+    basis_of,
+    checkable_descriptions,
+    index_tests,
+    needed,
+    tests_id,
+)
 from appsec_review.lean.determination.facts import FactProof, FactStatement, fact_needs, index_facts
 from appsec_review.lean.determination.identity import (
     Agent,
@@ -68,8 +76,11 @@ from appsec_review.lean.determination.inventory import (
 from appsec_review.lean.determination.libraries import InspectedUse, UnusedName
 from appsec_review.lean.determination.model import (
     AgreedErrors,
+    BoundaryBody,
+    BoundaryFunction,
     Contradiction,
     Coverage,
+    DescriptionBasis,
     DescriptionTests,
     FunctionCorrespondence,
     LeanModule,
@@ -79,6 +90,7 @@ from appsec_review.lean.determination.model import (
     ModelParameter,
     NativeBuild,
     ProgramExceptions,
+    ReturnReason,
     TestedEvidence,
     TranslationUnit,
     UncaughtException,
@@ -222,6 +234,7 @@ class Target:
     beside: tuple[Target, ...] = ()
     limits: tuple[UncheckedLimit, ...] | None = ()
     uncaught: tuple[ProgramExceptions, ...] = ()
+    boundary: tuple[BoundaryFunction, ...] = ()
     searches: tuple[ProgramSearch, ...] = ()
     #: What other projects compile. None means that nothing looked.
     builds: tuple[OtherBuild, ...] | None = ()
@@ -229,6 +242,10 @@ class Target:
     project: str | None = None
     #: The lemma library that is current, and that every proof used.
     library: str | None = None
+    #: What sets the recorded calls of a function apart from ones that all fit. None is a lost document.
+    recorded: tuple[tuple[str, Mapping[str, Any] | None], ...] = ()
+    #: The test environment of the comparisons.
+    harness: str = "native"
 
     def changed(self, name: str, *changed: FunctionFingerprint, removed: tuple[str, ...] = (),
                 **settings: Any) -> Target:
@@ -304,14 +321,44 @@ class Target:
             self.translator, self.support, tool("lean"),
             tuple(LeanModule(f"Model.t.{row.function_id}", f"Model/t/{row.function_id}.lean",
                              str(row.model_sha256)) for row in rows if row.modeled),
-            tuple(rows), tuple(item for _, item in self.generated), Cost(wall_ms=5),
-            uncaught_exceptions=self.uncaught, searches=self.searches, other_builds=self.builds))
+            tuple(rows), tuple({item.assumption_id: item for _, item in self.generated}.values()), Cost(wall_ms=5),
+            uncaught_exceptions=self.uncaught, searches=self.searches, other_builds=self.builds,
+            boundary_functions=self.boundary))
 
     @cached_property
     def state(self) -> DecisionState:
+        """What is known when every comparison of the round is done."""
+        return replace(self.compared, description_tests=index_tests(
+            (self.part, *(row.part for row in self.beside)), self.told_before))
+
+    @cached_property
+    def told_before(self) -> tuple[DescriptionTests, ...]:
+        """The contradictions of every earlier snapshot."""
+        return () if self.earlier is None else (
+            *self.earlier.told_before, *(row for row in self.earlier.documents if row.contradictions))
+
+    @cached_property
+    def documents(self) -> tuple[DescriptionTests, ...]:
+        """What the recorded calls of each compared function say about each description it needs."""
+        described = checkable_descriptions(self.contract, self.manifest)
+        special = dict(self.recorded)
+        return tuple(closed(replace(DescriptionTests(
+            tests_id(name, record), record.snapshot, DocumentRef(name, described[name].content_sha256),
+            record.native_build, "random", 7, 40, 2, (), None, sha("transcript"), Cost(container_ms=5),
+            basis=basis_of(described[name], self.component, record)), **(special.get(function_id) or {})))
+            for function_id, record in sorted(self.compared.correspondences.items())
+            if special.get(function_id, {}) is not None
+            for name in needed(self.manifest, function_id, described))
+
+    @cached_property
+    def part(self) -> ComparedPart:
+        return ComparedPart(self.contract, self.manifest, self.compared.correspondences, self.documents)
+
+    @cached_property
+    def compared(self) -> DecisionState:
         """Correspondence evidence is kept from the earlier snapshot when nothing it rests on changed."""
         manifest = self.manifest
-        bare = DecisionState(self.contract, manifest, self.graph, {}, self.checker, sha("settings"), sha("native"))
+        bare = DecisionState(self.contract, manifest, self.graph, {}, self.checker, sha("settings"), sha(self.harness))
         kept = {**(self.earlier.state.correspondences if self.earlier else {}),
                 **{row.function_id: row for row in self.kept}}
         records = {key: row for key, row in kept.items() if manifest.function(key) and not compare_dependencies(
@@ -381,7 +428,7 @@ def reported_input(row: Claim, proposition: FrozenProposition, state: DecisionSt
     digest = reported_input_sha256(proposition, condition, state.contract, state.manifest, state.graph, state.others)
     return CheckTask(subject, name, digest or sha("nothing to answer for"), row.ref, AUTHOR, StatementCheckRequest(
         subject, "Does the source rule out that the reported input arrives?", FindingText.of(row), None, (), (),
-        (ConditionText.of(condition),), (EXCERPT,), ()))
+        (ConditionText.of(condition),), (EXCERPT,), (), lists=()))
 
 
 def _relied_tasks(ground: Grounds, state: DecisionState, assumption: V.CheckAnswer = YES,
@@ -447,6 +494,20 @@ def throwing(*answers: tuple[str, bool | None], caller: str = "parse", **setting
             for name, ends in answers), **settings}
 
 
+def ending(*reasons: V.ReturnKind, caller: str = "parse", **settings: Any) -> dict[str, Any]:
+    """Settings for a target in which ``caller`` calls ``recv``, which is said to end the program.
+
+    ``reasons`` say why its compiled code is not known to do so. Without any, the code confirms it.
+    """
+    ends = replace(RECV, statement="recv, compiled as i32 (ptr), ends the program. It never returns and never throws.",
+                   lean_expr=None, formal_role=V.FormalRole.AMBIENT, origin=V.AuthorKind.DETERMINISTIC,
+                   ends_by_exception=False)
+    body = BoundaryBody("recv", PATH, None, not reasons, tuple(
+        ReturnReason(kind, f"Its code says {kind.value}.", PATH, 305) for kind in reasons), ())
+    return {"generated": ((caller, ends),), "boundary": (BoundaryFunction.of(
+        "recv", V.BoundarySource.CONTRACT, (RECV.assumption_id,), (body,), (RECV.assumption_id,)),), **settings}
+
+
 def searching(*answers: tuple[str, tuple[NameUse, ...] | None], caller: str = "parse",
               missing: tuple[str, ...] = (), names: tuple[str, ...] = ("set_recv_hook",), **settings: Any) -> dict[str, Any]:
     """Settings for a target in which ``caller`` calls ``recv``, described for programs that set no hook.
@@ -464,13 +525,27 @@ def searching(*answers: tuple[str, tuple[NameUse, ...] | None], caller: str = "p
         **settings}
 
 
+def describing(*callers: str, **settings: Any) -> dict[str, Any]:
+    """Settings for a target in which each of ``callers`` calls ``recv``, which is said to return."""
+    described = replace(RECV, statement="recv returns.", lean_expr="returns", ends_by_exception=False)
+    unknown = replace(described, statement="recv, compiled as i32 (ptr), is not modeled.", lean_expr=None,
+                      formal_role=V.FormalRole.AMBIENT, origin=V.AuthorKind.DETERMINISTIC)
+    return {"facts": (described,), "generated": tuple((name, unknown) for name in callers), **settings}
+
+
+def contradicting(function_id: str) -> tuple[str, dict[str, Any]]:
+    """For ``Target.recorded``: a call that ``function_id`` made did something that the description rules out."""
+    return function_id, {"contradictions": (Contradiction(function_id, "n = 1", 0, "returns", "it did not return"),)}
+
+
 def called_by(target: Target, function_id: str) -> DescriptionTests:
     """Calls of a real function made by ``function_id``, one of which its description rules out."""
     return closed(DescriptionTests(
         f"json_at:{function_id}", target.snapshot, DocumentRef("external:json_at", sha("json_at")),
         NativeBuild(tool("clang"), (), "native-image", sha("binary")), "random", 7, 40, 2,
         (Contradiction(function_id, "p = 00 01", 3, "result = has(o, key)", "result = 0"),), None, sha("transcript"),
-        Cost(container_ms=5)))
+        Cost(container_ms=5), basis=DescriptionBasis(
+            sha("has(o, key)"), target.component, function_id, sha(function_id), sha(target.harness))))
 
 
 def claim(target: Target, **changes: Any) -> Claim:
@@ -618,8 +693,9 @@ def finished(target: Target, claims: tuple[Claim, ...], propositions: tuple[Froz
     return complete_bundle(RoundBundle(
         record, state.contract, target.graph.inventory, state.manifest, listed, tuple(state.correspondences.values()),
         propositions, results, statement_checks=tuple(checks.values()),
-        fact_statements=target.fact_statements if proofs else (), fact_proofs=proofs, sources=sources), previous,
-        elsewhere)
+        fact_statements=target.fact_statements if proofs else (), fact_proofs=proofs, sources=sources,
+        description_tests=target.documents), previous,
+        elsewhere, (row for other in target.beside for row in other.documents))
 
 
 def dependency(rows: tuple[Dependency, ...], kind: V.DependencyKind) -> Dependency:
