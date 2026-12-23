@@ -18,6 +18,7 @@ from typing import Any
 
 from appsec_review.container_runtime.executor import ContainerExecutor, ExecutionRequest, Mount
 from appsec_review.jobs.compiler_options import split_code_loading_options
+from appsec_review.jobs.precompiled_headers import frontend_headers, split_forced_headers
 from appsec_review.lean.left_files import read_left_file
 
 HARNESS = Path(__file__).resolve().parent / "harness"
@@ -40,6 +41,7 @@ CAPTURE_FLAGS = (
 COMPILERS = {"clang": "clang-18", "clang++": "clang++-18", "clang-18": "clang-18", "clang++-18": "clang++-18"}
 WITH_VALUE = {"-o", "-MF", "-MT", "-MQ"}
 DROPPED = {"-c", "-MD", "-MMD", "-MP", "-S", "-emit-llvm"}
+FORCED_HEADER = re.compile(r"--?(?:include|imacros).*")
 SHOWN_OPTIONS = 5
 
 
@@ -117,6 +119,26 @@ def remap(text: str, roots: Mapping[str, str]) -> str:
     return text
 
 
+def header_as_text(unit: CompileUnit) -> list[str]:
+    """The options of the unit's command, with a header that the build precompiled included as text.
+
+    The precompiled file fits only the build's own options, for example its optimization level. Its text is
+    known if the command also includes the header it is named after, as CMake writes it. Clang loads the
+    precompiled file before every other forced header, so with another one the order would not be the same.
+    """
+    arguments = list(unit.argv[1:])
+    if not any("-include-pch" in argument for argument in arguments):
+        return arguments
+    rest, headers = split_forced_headers(arguments)
+    if any("-include-pch" in argument for argument in rest):
+        raise CaptureError(f"{unit.path}: the build compiles it with a precompiled header, and its command doesn't "
+                           "include the header that this was made from")
+    if len(headers) > 1 or any(FORCED_HEADER.fullmatch(argument) for argument in rest):
+        raise CaptureError(f"{unit.path}: the build compiles it with a precompiled header and with other headers "
+                           "that its command includes, and their order isn't known")
+    return [*rest, *frontend_headers(headers)]
+
+
 def base_arguments(unit: CompileUnit, roots: Mapping[str, str]) -> tuple[str, ...]:
     """The unit's own compile command, with output options removed and host paths remapped.
 
@@ -132,7 +154,7 @@ def base_arguments(unit: CompileUnit, roots: Mapping[str, str]) -> tuple[str, ..
         raise CaptureError(f"{unit.path}: the build compiles it with options that can change the program and are "
                            f"not used here: {', '.join(shown)}")
     out = [COMPILERS[name]]
-    args = iter(unit.argv[1:])
+    args = iter(header_as_text(unit))
     for a in args:
         if a in WITH_VALUE:
             next(args, None)
