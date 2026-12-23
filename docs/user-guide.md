@@ -362,6 +362,9 @@ verification and deterministic adjudication contract:
   [list format and settings](operations/job_lean_claim_intake.md) to give a run a vulnerability list
   or SARIF file. This opt-in job collects claims and follows earlier ones to changed code. It doesn't
   decide them.
+- **Modeling a component for Lean:** [Model generation](operations/job_lean_model_generation.md) is opt-in.
+  It turns the C and C++ functions named in a component contract into Lean models, and lists their
+  assumptions, the functions it could not model, and what changed since an earlier round.
 - **Stating what each finding claims:** [Statement freezing](operations/job_lean_proposition_freeze.md) is
   opt-in. It gives each claim one Lean statement that compiles, or a reason why it has none. It fixes
   the statement before anything searches for a proof or a counterexample.

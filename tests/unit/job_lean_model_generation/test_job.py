@@ -1,0 +1,262 @@
+"""What the job publishes, with a real translator and a compiler and a Lean that need no container."""
+from __future__ import annotations
+
+from collections.abc import Callable, Collection, Mapping
+from dataclasses import dataclass
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from appsec_review.jobs.job_lean_model_generation import job as job_module
+from appsec_review.jobs.job_lean_model_generation.rounds import outside_digests
+from appsec_review.lean.determination.component import ComponentContract
+from appsec_review.lean.determination.identity import OutsideSource
+from appsec_review.lean.determination.model import ModelManifest
+from appsec_review.lean.extract import library
+from appsec_review.lean.saved_capture import load_capture
+from tests.unit.job_lean_model_generation import fakes
+from tests.unit.job_lean_model_generation.fakes import FakeLean, FakeNative
+from tests.unit.job_lean_model_generation.harness import Outcome, identity_of, run_job, save_round
+
+NAME = "packets"
+A = "low and 1\nnext call low\nprint call puts\n"
+FILES = {"a.c": A, "b.c": "other and 7\n"}
+ENTRIES = ("low", "next", "print")
+CHANGED_IMAGE = OutsideSource("build-image:2", hashlib.sha256(b"another image").hexdigest())
+
+
+@dataclass
+class Bench:
+    """Runs of the job on small projects, in one folder of the test."""
+
+    folder: Path
+    monkeypatch: pytest.MonkeyPatch
+
+    def contract(self, files: Mapping[str, str] = FILES, entries: Collection[str] = ENTRIES,
+                 name: str = NAME) -> dict[str, Any]:
+        return fakes.contract_for(self.folder / f"contract-{name}", files, entries, name)
+
+    def run(self, contracts: Mapping[str, Any], files: Mapping[str, str] = FILES, settings: str = "", *,
+            native: FakeNative | None = None, lean: Any = None, commit: str = fakes.COMMIT,
+            scopes: Callable[[Path], Any] | None = None) -> Outcome:
+        return run_job(self.folder, self.monkeypatch, identity_of(fakes.TARGET, commit, None), contracts,
+                       scopes or fakes.scopes(files), lambda *_: native or FakeNative(), lean or fakes.lean(), settings)
+
+
+@pytest.fixture
+def bench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Bench:
+    monkeypatch.setattr(library, "LOCK", tmp_path / "lean.lock")
+    return Bench(tmp_path, monkeypatch)
+
+
+def manifest_of(outcome: Outcome, name: str = NAME) -> ModelManifest:
+    return ModelManifest.from_mapping(outcome.read("lean_model_manifest", f"{name}/model-manifest.json"))
+
+
+def functions_of(outcome: Outcome, name: str = NAME) -> dict[str, Any]:
+    return {row.function_id.split(":")[0]: row for row in manifest_of(outcome, name).functions}
+
+
+def by_name(dispositions: Mapping[str, str]) -> dict[str, str]:
+    return {key.split(":")[0]: value for key, value in dispositions.items()}
+
+
+def test_first_round_publishes_every_document_and_the_build_the_models_came_from(bench: Bench) -> None:
+    got = bench.run({NAME: bench.contract()})
+
+    assert got.result["terminal_status"] == "COMPLETED" and got.result["gaps"] == []
+    assert all(row.modeled for row in functions_of(got).values())
+    assert set(got.dispositions(NAME).values()) == {"generated"}
+    assert got.has("lean_model_package") and got.has("lean_model_source_map") and got.has("lean_source_regions")
+    tool_io = got.out / "lean_model_generation_tool_io"
+    assert list((tool_io / NAME / "lean" / "out").rglob("*.olean"))
+    saved = load_capture(tool_io / fakes.PROFILE / "capture", got.out.parents[4])
+    assert set(saved.capture.units) == set(FILES) and saved.image == fakes.IMAGE
+    assert manifest_of(got).lean_toolchain == fakes.LEAN
+
+
+def test_unchanged_code_keeps_every_record_of_the_previous_round(bench: Bench) -> None:
+    contract = bench.contract()
+    first = bench.run({NAME: contract})
+    again = bench.run({NAME: contract}, settings=save_round(first, NAME, bench.folder))
+
+    assert set(again.dispositions(NAME).values()) == {"reused"}
+    assert set(again.dispositions(NAME, "assumption").values()) == {"reused"}
+    assert manifest_of(again).ref == manifest_of(first).ref
+
+
+def test_an_edit_replaces_only_the_models_that_rest_on_it(bench: Bench) -> None:
+    contract = bench.contract()
+    settings = save_round(bench.run({NAME: contract}), NAME, bench.folder)
+    got = bench.run({NAME: contract}, {**FILES, "a.c": A.replace("low and 1", "low and 3")}, settings, commit="b" * 40)
+
+    assert by_name(got.dispositions(NAME)) == {"low": "regenerated", "next": "regenerated", "print": "reused"}
+
+
+def test_moved_code_keeps_its_model_and_the_contract_gets_the_new_lines(bench: Bench) -> None:
+    contract = bench.contract()
+    settings = save_round(bench.run({NAME: contract}), NAME, bench.folder)
+    got = bench.run({NAME: contract}, {**FILES, "a.c": "\n\n" + A}, settings, commit="b" * 40)
+
+    assert set(got.dispositions(NAME).values()) == {"reused"}
+    rows = got.read("lean_component_contract", f"{NAME}/component-contract.json")["functions"]
+    assert sorted(row["start_line"] for row in rows) == [3, 4, 5]
+
+
+def test_a_changed_image_rechecks_only_the_assumptions_that_rest_on_it(bench: Bench) -> None:
+    contract = bench.contract()
+    settings = save_round(bench.run({NAME: contract}), NAME, bench.folder)
+    got = bench.run({NAME: contract}, settings=settings, native=FakeNative(CHANGED_IMAGE))
+
+    said = got.dispositions(NAME, "assumption")
+    assert said["external:puts"] == "regenerated", "its text names the image"
+    assert said["model:front-end-ir"] == "invalidated"
+    assert said["model:one-thread"] == said["model:stack-depth"] == "reused"
+    assert set(got.dispositions(NAME).values()) == {"reused"}
+
+
+def test_an_added_function_is_new_and_a_deleted_one_is_retired(bench: Bench) -> None:
+    before = bench.contract(entries=("low", "next"))
+    settings = save_round(bench.run({NAME: before}), NAME, bench.folder)
+    files = {**FILES, "a.c": "low and 1\nextra and 2\n"}
+    after = fakes.contract_for(bench.folder / "after", files, ("low", "extra"))
+    got = bench.run({NAME: after}, files, settings, commit="b" * 40)
+
+    assert by_name(got.dispositions(NAME)) == {"low": "reused", "next": "retired", "extra": "generated"}
+
+
+def test_a_contract_assumption_about_a_library_is_unchanged_while_the_library_is(bench: Bench) -> None:
+    contract = bench.contract()
+    digests = outside_digests(manifest_of(bench.run({NAME: contract})))
+    contract["assumptions"] = [{
+        "assumption_id": "puts-returns", "kind": "library_behavior", "statement": "puts returns.",
+        "guarantor": "library", "guarantor_detail": "the C library", "formal_role": "hypothesis", "lean_expr": "True",
+        "origin": "model", "source_refs": ["a.c print"],
+        "describes": [{"kind": "library", "subject": "puts", "sha256": digests["library", "puts"]}]}]
+    ComponentContract.from_mapping(contract)
+
+    assert bench.run({NAME: contract}).component(NAME)["changed_assumptions"] == []
+    moved = bench.run({NAME: contract}, native=FakeNative(CHANGED_IMAGE))
+    assert moved.component(NAME)["changed_assumptions"] == ["puts-returns"]
+    published = moved.read("lean_component_contract", f"{NAME}/component-contract.json")["assumptions"]
+    assert published[0]["describes"][0]["sha256"] == CHANGED_IMAGE.sha256
+
+
+def test_a_function_that_cannot_be_translated_is_listed_and_the_job_completes(bench: Bench) -> None:
+    files = {**FILES, "a.c": A + "wait asm\n"}
+    got = bench.run({NAME: bench.contract(files, (*ENTRIES, "wait"))}, files)
+
+    assert got.result["terminal_status"] == "COMPLETED_WITH_GAPS"
+    [row] = got.component(NAME)["not_modeled"]
+    assert row["function_id"].startswith("wait:") and row["reason"] == "unsupported_instruction"
+    assert row["function_id"] in got.messages
+    assert functions_of(got)["low"].modeled and not functions_of(got)["wait"].modeled
+
+
+def test_a_model_that_lean_rejects_is_not_published_as_a_model(bench: Bench) -> None:
+    got = bench.run({NAME: bench.contract()}, lean=fakes.lean(FakeLean(refuse=("namespace Model.a_c.print",))))
+
+    rows = functions_of(got)
+    assert not rows["print"].modeled and rows["low"].modeled and rows["next"].modeled
+    assert not list((got.out / "lean_model_package").rglob("print.lean"))
+
+
+def test_a_broken_support_library_fails_the_component(bench: Bench) -> None:
+    got = bench.run({NAME: bench.contract()}, lean=fakes.lean(FakeLean(refuse=("namespace CxxModel",))))
+
+    assert got.component(NAME)["status"] == "failed" and "support library" in got.messages
+    assert not got.has("lean_model_manifest") and got.has("lean_snapshot_inventory")
+
+
+def test_boundary_functions_get_an_assumption_instead_of_a_model(bench: Bench) -> None:
+    contract = bench.contract(entries=("next",))
+    settings = f'boundary_functions = [{{ contract_id = "{NAME}", functions = ["low"] }}]'
+    got = bench.run({NAME: contract}, settings=settings)
+
+    assert set(functions_of(got)) == {"next"} and got.component(NAME)["boundary_functions"] == ["low"]
+    assert "external:low" in {row.assumption_id for row in manifest_of(got).generated_assumptions}
+    assert "low" in functions_of(bench.run({NAME: contract}))
+
+
+def test_a_boundary_function_the_build_does_not_have_fails_the_component(bench: Bench) -> None:
+    settings = f'boundary_functions = [{{ contract_id = "{NAME}", functions = ["lwo"] }}]'
+    got = bench.run({NAME: bench.contract()}, settings=settings)
+    assert got.component(NAME)["status"] == "failed" and "lwo" in got.messages
+
+
+def test_a_unit_that_does_not_compile_is_named_and_the_others_are_still_modeled(bench: Bench) -> None:
+    got = bench.run({NAME: bench.contract()}, {**FILES, "b.c": "error no such header"})
+
+    assert "b.c did not compile" in got.messages and "no such header" in got.messages
+    assert got.component(NAME)["status"] == "generated"
+    assert got.read("lean_source_regions", f"{fakes.PROFILE}/source-regions.json")["incomplete_units"] == ["b.c"]
+
+
+def test_a_build_without_any_compiled_unit_still_leaves_its_evidence(bench: Bench) -> None:
+    got = bench.run({NAME: bench.contract()}, {name: "error no such header" for name in FILES})
+
+    assert got.component(NAME)["status"] == "failed" and "no compile unit could be compiled" in got.messages
+    assert got.has("lean_snapshot_inventory") and got.has("lean_source_regions")
+    saved = load_capture(got.out / "lean_model_generation_tool_io" / fakes.PROFILE / "capture", got.out.parents[4])
+    assert all(unit.error for unit in saved.capture.units.values())
+
+
+@pytest.mark.parametrize("contracts, status, message", [
+    ({}, "NOT_APPLICABLE", ""),
+    ({"broken": "{"}, "COMPLETED_WITH_GAPS", "broken.json cannot be used"),
+], ids=["none", "unreadable"])
+def test_a_target_without_a_usable_contract_starts_no_tool(
+        bench: Bench, contracts: dict[str, Any], status: str, message: str) -> None:
+    def unused(_run_root: Path) -> Any:
+        raise AssertionError("the C++ build was opened")
+
+    got = bench.run(contracts, scopes=unused)
+    assert got.result["terminal_status"] == status and message in got.messages
+
+
+def test_a_contract_for_another_target_is_reported_but_is_no_gap(bench: Bench) -> None:
+    contract = bench.contract()
+    contract["snapshot"]["target"] = "example/other"
+    got = bench.run({NAME: contract})
+    assert got.result["terminal_status"] == "NOT_APPLICABLE"
+    assert got.result["contracts_for_other_targets"] == [{"contract_id": NAME, "target": "example/other"}]
+
+
+def test_a_previous_round_with_the_wrong_digest_is_refused_and_no_comparison_is_claimed(bench: Bench) -> None:
+    contract = bench.contract()
+    first = bench.run({NAME: contract})
+    setting = save_round(first, NAME, bench.folder)
+    got = bench.run({NAME: contract}, settings=setting[:setting.index('sha256 = "')] + f'sha256 = "{"0" * 64}" }}]')
+
+    assert "previous round of component packets cannot be used" in got.messages
+    assert got.has("lean_model_manifest") and not got.has("lean_model_round_items")
+
+
+def test_a_failing_component_leaves_the_others(bench: Bench) -> None:
+    files = {**FILES, "b.c": "other and 7\nlast call other\n"}
+    contracts = {NAME: bench.contract(files), "second": bench.contract(files, ("other", "last"), "second")}
+    settings = f'boundary_functions = [{{ contract_id = "{NAME}", functions = ["lwo"] }}]'
+    got = bench.run(contracts, files, settings)
+
+    assert got.component(NAME)["status"] == "failed" and got.component("second")["status"] == "generated"
+    assert set(functions_of(got, "second")) == {"other", "last"}
+
+
+def test_missing_cpp_output_is_a_gap_and_not_an_empty_result(bench: Bench) -> None:
+    def gone(_run_root: Path) -> Any:
+        raise ValueError("no accepted C++ build")
+
+    got = bench.run({NAME: bench.contract()}, scopes=gone)
+    assert got.result["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert got.component(NAME)["status"] == "failed" and "no accepted C++ build" in got.messages
+
+
+def test_unexpected_failure_keeps_its_traceback(bench: Bench) -> None:
+    bench.monkeypatch.setattr(job_module, "check_manifest", lambda *_: ["the manifest leaves out low"])
+    got = bench.run({NAME: bench.contract()})
+    [trace] = (got.out / "lean_model_generation_tool_io" / "failures").iterdir()
+    assert "the manifest leaves out low" in got.messages and "Traceback" in trace.read_text()
+    assert json.dumps(got.component(NAME)).count("the manifest leaves out low") == 1
