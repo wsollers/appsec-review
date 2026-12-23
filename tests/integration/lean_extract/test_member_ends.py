@@ -64,7 +64,8 @@ OWN_CASES = [
     ("own_later_element", "(P 0) 1 0", "[bytes 12]", "ptrArith"),
     ("own_again", "9 (P 0) 7", "[bytes 12]", "ok"),
     ("own_again", "9 (P 0) 9", "[bytes 12]", "oobWrite"),
-    ("own_either", "(P 0) (P 1) 0 8", "[bytes 12, bytes 12]", "oobWrite"),
+    ("own_either", "(P 0) (P 1) true 8", "[bytes 12, bytes 24]", "oobWrite"),
+    ("own_either", "(P 0) (P 1) false 8", "[bytes 24, bytes 12]", "oobWrite"),
     ("own_second", "(P 0) (P 1) 8", "[bytes 12, bytes 12]", "oobWrite"),
     # With more memory behind the object the same access is no error. So the contract may not promise any.
     ("own_last", "(P 0) 8", "[bytes 24]", "ok"),
