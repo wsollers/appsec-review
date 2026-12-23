@@ -339,7 +339,7 @@ def test_a_proof_of_a_fact_is_not_one_for_another_function_or_another_fact(tmp_p
 import CxxModel
 open CxxModel
 def {name}.globals : List (String × Block) := []
-def {name}.run (p : Ptr) (n : BitVec 64) : M (BitVec 32) := pure 0#32
+def {name}.run (_p : Ptr) (_n : BitVec 64) : M (BitVec 32) := pure 0#32
 """ for name in names})), tmp_path)
     facts = {(row.fact, row.function_id): row for row in target.fact_statements}
     questions = {key: checker.prepare(model, facts[key]) for key in (
