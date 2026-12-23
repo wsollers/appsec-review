@@ -48,7 +48,7 @@ class _Native:
         self.folder, self.odd, self.memory_error = folder, ("", ""), memory_error
         unit = SimpleNamespace(argv=("clang",), cwd="/target", ir_path=folder / "0000.ll")
         self.comparer = R.Comparer(
-            SimpleNamespace(project=SimpleNamespace(units={"a.cpp": SimpleNamespace(module=None)}, statics=None),
+            SimpleNamespace(project=SimpleNamespace(units={"a.cpp": SimpleNamespace(module=None, layout=None)}, statics=None),
                             closure=lambda key: ()),  # type: ignore[arg-type]
             SimpleNamespace(units={"a.cpp": unit}, source_root=folder, mounts={}),  # type: ignore[arg-type]
             None, None, folder)  # type: ignore[arg-type]

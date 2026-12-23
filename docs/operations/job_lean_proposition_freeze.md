@@ -30,11 +30,13 @@ A statement from an earlier round is kept unchanged when nothing it depends on h
 
 ### `publish`
 
-1. Read the claims, the contracts, the generated models and the earlier rounds.
-2. For each claim, keep the earlier statement if the upkeep plan allows it. If the model, the
-   support library and the Lean version are unchanged, it is not compiled again.
-3. Otherwise trace the claim to current code. End it as undecided if the code is gone, is not in the
-   model or cannot be traced, or if no kind of statement fits. A function in a header is compiled once
+1. Read the claims, the contracts, the generated models, the earlier rounds and `contract-choice.json`.
+2. For each claim, keep the earlier statement if the upkeep plan allows it and its contract still
+   [answers](#which-contract-a-claim-goes-to) for the code. If the model, the support library and the
+   Lean version are unchanged, it is not compiled again.
+3. Otherwise trace the claim to current code and find the contract that answers for it. End the claim as
+   undecided if the code is gone, is not in the model or cannot be traced, if no contract answers, or if
+   no kind of statement fits. A function in a header is compiled once
    for each source file that includes it. One statement then covers every version that has a model,
    and it is true only if it holds for all of them. The claim's record names each version left out
    and the reason.
@@ -45,12 +47,36 @@ A statement from an earlier round is kept unchanged when nothing it depends on h
 6. Publish one record for each claim. Then check that every claim has exactly one and that no record
    differs from what was written.
 
+### Which contract a claim goes to
+
+Several contracts can list the same function. `job_lean_model_generation` decides which of them answers for
+it and writes that to `contract-choice.json`
+([the rule](job_lean_model_generation.md#functions-that-several-contracts-list)). This job follows the file.
+The order of the contracts plays no part.
+
+| Situation | Result |
+| --- | --- |
+| One contract answers for all the claimed code | The claim goes to this contract. |
+| No contract answers for a claimed function | `no_answering_contract`. The explanation gives the reason and the contracts. |
+| Different contracts answer for the claimed code | `no_answering_contract`. A statement of one contract would decide code that another one answers for. |
+| The answering contract has no model of the function | `function_not_modeled`, with the reason in its manifest |
+| The answering contract has no model in this run | `tool_failure` |
+| `contract-choice.json` is missing | No contract answers for a function that several list. A function that only one lists is not affected. |
+
+No other contract ever takes the place of the answering one, even if it has a model of the function.
+
+The model may choose a caller of the claimed function only if the same contract answers for the caller. The
+code that this function calls may have other contracts, because the statement covers it only as called here.
+
+The same rule applies to a statement from an earlier round. If its contract no longer answers for the claimed
+code or for the function in the statement, the claim is handled as a new one.
+
 ## Dataflow
 
 ```mermaid
 flowchart LR
   intake["job_lean_claim_intake"] --> claims["Claims"]
-  generation["job_lean_model_generation"] --> model["Contract, model, sources"]
+  generation["job_lean_model_generation"] --> model["Contracts, contract choice, models, sources"]
   earlier["Earlier rounds"] --> job
   checkout["Target source lines"] --> job
   claims --> job["job_lean_proposition_freeze"]
@@ -183,7 +209,8 @@ input which clients can send. Such a finding must never be cleared.
   confirmation needs an accepted statement as well, so this leaves a real finding undecided. In the
   first measurement `claude-sonnet-5.5` accepted a statement with the same conditions.
 - **Needless `cannot_tell`.** The value comes from a function that is passed on as a function object.
-  The request to the check did not contain that function and did not list it as missing.
+  The request to the check did not contain that function and did not list it as missing. Since then the
+  request shows such a function or names it as missing. This was not measured again.
 
 | Median cost of one call | First | Second |
 | --- | --- | --- |
@@ -205,6 +232,36 @@ means only that these two questions no longer stand in the way. The models and t
 together with the rules, so the costs compare two profiles and not two versions of the job. No
 statement used `every(i, n, C)`, dealt with data that was never set, or covered several compiled
 versions.
+
+### Several compiled versions
+
+`pack_datagram` of `smoke-udp` is compiled in `udp_protocol_test.cpp` and in `udp_server.cpp`, with
+different preconditions. The job ran on the generated models of both, with a made-up finding, a
+scripted answer and real Lean:
+
+- The author was asked once and saw one function with two versions.
+- The job froze one statement that has to hold for both versions, and Lean accepted it in 1.7 s.
+- Both models depend on two things that a normal run does not have: the experimental setting
+  [`boundary_functions`](job_lean_model_generation.md) for `json::dump`, and a made-up description of
+  that function in the contract. Without the description the finding ends as undecided, as it should.
+
+The other two functions that `smoke-udp` compiles more than once have no model in any version. So
+leaving out one version, and three versions of one function, ran only on made-up examples.
+
+**Size of the check's request.** The limit of `claude-sonnet-5.5` is 200,000 tokens. The token counts
+are estimates from the length of the request, fitted to the 14 calls of the second measurement and at
+most 13% off for those.
+
+| Request | 1 version | 2 versions | 3 versions |
+| --- | --- | --- | --- |
+| Statement about `pack_datagram` | - | 40,500 (20%) | 45,200 (23%), third version made up |
+| Largest statement of the second measurement | 26,700 (13%) | 37,600 (19%), second made up | 43,500 (22%), two made up |
+| Largest question about a reported input | 48,400 (24%) | 48,400 (24%), second made up | 48,400 (24%), two made up |
+| The first row with all 60,000 characters of source used | - | 69,000 (35%) | 73,700 (37%) |
+
+- Further versions pushed no source out of a request about a statement.
+- If one of the versions has no known caller, the question about a reported input is not asked, and a
+  finding that needs it stays undecided.
 
 ## Settings
 
@@ -242,8 +299,8 @@ gaps, because the run could not examine something:
 
 | Gap code | Meaning |
 | --- | --- |
-| `INPUT_UNAVAILABLE` | A component contract has no published model, or an earlier round belongs to a component without one. |
-| `PRODUCER_REPORTED_GAP` | A claim ended with `tool_failure` or `resource_limit`: a module of the model does not compile, the model call failed, or Lean ran out of time or memory. |
+| `INPUT_UNAVAILABLE` | A component contract has no published model, an earlier round belongs to a component without one, or `contract-choice.json` is missing. |
+| `PRODUCER_REPORTED_GAP` | A claim ended with `tool_failure` or `resource_limit`: a module of the model does not compile, the contract that answers for the code has no model in this run, the model call failed, or Lean ran out of time or memory. |
 
 A statement that Lean rejected on every try ends as `property_not_expressible`, because no reason
 exists for that case alone. Its tries in the round items show `compile_failed`.
@@ -285,7 +342,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `publish` | `publish.statements` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_proposition_freeze/job.py#L182) |
+| `publish` | `publish.statements` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_proposition_freeze/job.py#L185) |
 
 ### Accepted input declarations
 
@@ -293,6 +350,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | --- | --- | --- | --- | --- | --- |
 | `job_lean_claim_intake` | `lean_claim_set` | `appsec-review/lean-claim-set/1` | current_out | required | reject |
 | `job_lean_model_generation` | `lean_component_contract` | `appsec-review/lean-component-contract/1` | current_out | optional | gap |
+| `job_lean_model_generation` | `lean_contract_choice` | `appsec-review/lean-contract-choice/1` | current_out | optional | gap |
 | `job_lean_model_generation` | `lean_snapshot_inventory` | `appsec-review/lean-snapshot-inventory/1` | current_out | optional | gap |
 | `job_lean_model_generation` | `lean_model_manifest` | `appsec-review/lean-model-manifest/1` | current_out | optional | gap |
 | `job_lean_model_generation` | `lean_model_package` | `appsec-review/lean-source/1` | current_out | optional | gap |
@@ -371,20 +429,25 @@ flowchart LR
   producer1 --> input1 --> job
   input1 -. schema .-> input_schema1
   producer2["job_lean_model_generation"]
-  input2["lean_snapshot_inventory"]
-  input_schema2["appsec-review/lean-snapshot-inventory/1"]
+  input2["lean_contract_choice"]
+  input_schema2["appsec-review/lean-contract-choice/1"]
   producer2 --> input2 --> job
   input2 -. schema .-> input_schema2
   producer3["job_lean_model_generation"]
-  input3["lean_model_manifest"]
-  input_schema3["appsec-review/lean-model-manifest/1"]
+  input3["lean_snapshot_inventory"]
+  input_schema3["appsec-review/lean-snapshot-inventory/1"]
   producer3 --> input3 --> job
   input3 -. schema .-> input_schema3
   producer4["job_lean_model_generation"]
-  input4["lean_model_package"]
-  input_schema4["appsec-review/lean-source/1"]
+  input4["lean_model_manifest"]
+  input_schema4["appsec-review/lean-model-manifest/1"]
   producer4 --> input4 --> job
   input4 -. schema .-> input_schema4
+  producer5["job_lean_model_generation"]
+  input5["lean_model_package"]
+  input_schema5["appsec-review/lean-source/1"]
+  producer5 --> input5 --> job
+  input5 -. schema .-> input_schema5
   output0["lean_freeze_round_items"]
   output_schema0["appsec-review/lean-freeze-round-items/1"]
   job --> output0

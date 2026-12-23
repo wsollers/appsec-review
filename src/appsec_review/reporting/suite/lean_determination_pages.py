@@ -210,7 +210,7 @@ def _why_incomplete(decisions: LeanDecisions) -> Iterator[Line]:
     for row in record.without_round:
         yield ("No saved round for contract ", Code(row.contract.id), f": {row.explanation}")
     counts = Counter(row.result.undecided_reason for row in decisions.findings)
-    for reason in (UndecidedReason.TOOL_FAILURE, UndecidedReason.WAITING_FOR_RECHECK):
+    for reason in (UndecidedReason.TOOL_FAILURE, UndecidedReason.WAITING_FOR_RECHECK, UndecidedReason.NOT_REACHED):
         if counts[reason]:
             yield (many(counts[reason], "finding"), " undecided for the reason ",
                    Link(reason_text(reason).label, f"#{_reason_anchor(reason)}"), ".")

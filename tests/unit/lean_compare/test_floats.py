@@ -148,7 +148,7 @@ def blind_spots(ir: str, declarations: str = "") -> Any:
     key = ("0.cpp", "f")
     comparer = Comparer(library, cast(Any, None), cast(Any, None), cast(Any, None), Path())
     module = library.module(key)
-    plan = _Plan(Comparison(key), cast(Any, library.translated(key)), module, [], [])
+    plan = _Plan(Comparison(key), cast(Any, library.translated(key)), module, [], [], library)
     name = module.name.removeprefix("Model.")
     unwatched, prints = comparer.unwatched([plan]), comparer.prints([plan])
     return {(dbg, unwatched((name, n)), prints((name, n))) for n, dbg in enumerate(module.sites)}
