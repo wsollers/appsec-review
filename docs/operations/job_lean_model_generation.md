@@ -441,6 +441,41 @@ reports a gap that names the program, the use and the descriptions concerned.
 although no code that can run names anything from it, and an outside function whose name is only put together
 in assembly.
 
+### Showing that a library's descriptions are possible
+
+Descriptions that contradict each other would make every statement true that uses them. So a library file
+with types or questions needs a stand-in: a small implementation in Lean, with a proof that it meets all
+descriptions of the file at once. `stand_in` in the file names it:
+
+```json
+"stand_in": {"files": ["data/lean/stand_ins/Objects/Steps.lean", "...", "data/lean/stand_ins/StudioJson/StandIn.lean"],
+             "theorem": "JsonStandIn.possible"}
+```
+
+- **What is proved** comes from the library file and is never written by hand: `stand_in_statement` in
+  `library_module.py` prints it. It says that some meaning of the library and some behaviour of its functions
+  fit every description, that objects with any answers and with other objects around them can exist, and that
+  each function that may return or throw can do both. A call whose condition no object meets counts as a
+  contradiction too.
+- **The files** are read in the given order. Each may import the ones before it, as `AppsecReviewProof.` and its
+  path below `data/lean/stand_ins` with dots. The last one has the theorem. In `import` and `open` lines they
+  write `STATEMENT` and `LIBRARY`, because the names of these two modules contain hashes. `stand_in_proof` in
+  `stand_in.py` replaces them.
+- **`data/lean/stand_ins/Objects`** has what stand-ins for any library can use: a memory layout for objects that
+  hold other objects, and lemmas about calls that make, change and end them.
+- **It is checked like any proof,** with both kernels and only Lean's standard axioms, through `prepare_alone` and
+  `check` of the proof checker.
+- **The library's hash leaves out `stand_in`.** Adding a stand-in or shortening its proof makes no contract
+  outdated.
+- **The proof is about the sizes of one build.** Another build, in which an object of the library has another
+  size, has another statement and needs a proof for it. The stand-in for `studio-json-3.7.3` has the sizes of the
+  project's own header, 136 bytes for a JSON value.
+- **A stand-in says nothing about the real library.** Whether the descriptions fit the library is judged from its
+  documentation and by comparing recorded calls.
+
+`tests/integration/lean_determination/test_stand_ins_lean.py` checks every stand-in, and that descriptions which
+contradict each other can't have one.
+
 ### Library files of outside functions
 
 `linked_libraries` in the manifest names the library file in the compiler image that has each outside

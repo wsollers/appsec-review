@@ -329,6 +329,22 @@ def _model_limits(request: ModelRequest | ReviewModelRequest, reported: Any = No
     return record
 
 
+def _model_answer(usage: Sequence[Any], parts: int | None = None) -> dict[str, Any]:
+    """How the replies of this session ended and what they spent on reasoning. ``None`` is what nobody reported.
+
+    ``parts`` counts the replies that make up the answer: more than one if the runtime let the model continue.
+    """
+    calls = []
+    for item in usage:
+        reason = getattr(item, "finish_reason", None)
+        calls.append({"finish_reason": reason[:64] if isinstance(reason, str) else None,
+                      "output_tokens": token_count(getattr(item, "output_tokens", None)),
+                      "reasoning_tokens": token_count(getattr(item, "reasoning_tokens", None))})
+    return {"finish_reason": calls[-1]["finish_reason"] if calls else None,
+            "reasoning_tokens": total_reported([call["reasoning_tokens"] for call in calls]),
+            "parts": parts if calls else None, "calls": calls}
+
+
 def _expected_prompt_limit_floor(
     model: Any | None,
     request: ModelRequest | ReviewModelRequest,
@@ -604,8 +620,9 @@ def _joins_with_certainty(parts: Sequence[str]) -> bool:
 
 
 def _whole_answer(final: Any, usage: Sequence[Any],
-                  messages: Mapping[str, Sequence[Mapping[str, Any]]]) -> tuple[Any, bool]:
-    """The text of every reply that belongs to the final answer, and whether that is certainly all of it.
+                  messages: Mapping[str, Sequence[Mapping[str, Any]]]) -> tuple[Any, bool, int]:
+    """The text of every reply that belongs to the final answer, whether that is certainly all of it, and how
+    many replies these are.
 
     When a reply reaches the output limit, the Copilot runtime asks the model to continue. It reports only the last
     reply as an assistant message; the text of the earlier ones is only in the raw ``message`` event of their call.
@@ -616,22 +633,23 @@ def _whole_answer(final: Any, usage: Sequence[Any],
     last = len(calls) - 1 - (calls[::-1].index(final_call) if final_call in calls else 0)
     reasons = [getattr(item, "finish_reason", None) for item in usage]
     complete = not usage or reasons[last] != "length"
-    parts = [final.content]
+    parts, replies = [final.content], 1
     for index in range(last - 1, -1, -1):
         if reasons[index] != "length":
             break
         reported = messages.get(calls[index], ())
+        if len(reported) == 1 and reported[0].get("tool_calls"):
+            break
+        replies += 1
         if len(reported) != 1:
             complete = False
-            break
-        if reported[0].get("tool_calls"):
             break
         if reported[0].get("content"):  # empty when the model was still reasoning at the limit
             parts.insert(0, reported[0]["content"])
     if len(parts) == 1:
-        return final.content, complete
+        return final.content, complete, replies
     texts = [part for part in parts if isinstance(part, str)]
-    return "".join(texts), complete and len(texts) == len(parts) and _joins_with_certainty(texts)
+    return "".join(texts), complete and len(texts) == len(parts) and _joins_with_certainty(texts), replies
 
 
 async def _send_once(client: Any, catalog: Mapping[str, Any],
@@ -662,6 +680,7 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
         output_limit = min(request.max_output_tokens, output_maximum) if limit_output and output_maximum else None
         expected_prompt_limit = _expected_prompt_limit_floor(model, request)
         observation.model_limits = _model_limits(request)
+        observation.model_answer = None
         observation.peak_input_tokens = None
         observation.peak_output_tokens = None
         usage: list[AssistantUsageData] = []
@@ -688,6 +707,7 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
             if isinstance(data, AssistantUsageData):
                 usage.append(data)
                 observation.model_limits = _model_limits(request, data)
+                observation.model_answer = _model_answer(usage)
             elif raw_event_cls is not None and isinstance(data, raw_event_cls):
                 raw_event = data.raw if isinstance(data.raw, Mapping) else {}
                 message = raw_event.get("message")
@@ -847,7 +867,8 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
                                           else "missing_model_identity", usage=totals)
             if data.tool_requests:
                 raise ModelOutputError("Copilot requested tools in a tool-free inference session")
-            raw, complete = _whole_answer(data, usage, messages)
+            raw, complete, parts = _whole_answer(data, usage, messages)
+            observation.model_answer = _model_answer(usage, parts)
             usage_payload = totals if usage else None
             if isinstance(raw, str) and "{" not in raw:
                 raise_for_soft_cyber_refusal(
@@ -921,6 +942,7 @@ def send(request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int) ->
         failure.client_reused = observation.client_reused
         failure.client_cold_start_ms = observation.client_cold_start_ms
         failure.model_limits = observation.model_limits
+        failure.model_answer = observation.model_answer
         if failure is not error:
             raise failure from None
         raise
@@ -930,6 +952,7 @@ def send(request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int) ->
         client_reused=observation.client_reused,
         client_cold_start_ms=observation.client_cold_start_ms,
         model_limits=observation.model_limits,
+        model_answer=observation.model_answer,
     )
     return attach_peak_tokens(
         updated,

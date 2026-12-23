@@ -30,6 +30,8 @@ looks for a proof or a counterexample:
   takes the limit as true. A limit with names is searched for by code and never asked about, and one about the
   installation gets a question of its own. Text from a contract or library that imitates the line with which the
   request marks such a limit is refused: the question is not asked, so whatever needs its answer stays undecided.
+  A condition such as `is_function(p, "f")` names functions by their symbols. The request says which functions of
+  the source those are, in every compiled version, and that the condition is false for any function it leaves out.
 - **The kind of each assumption:** Is this really something the caller or another named party sees to?
   If it is true only because of what the program stored earlier, it has to be proved as a fact about an
   object, and the answer is `no`. This is not asked about facts that are already filed that way, about
