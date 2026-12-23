@@ -1,0 +1,93 @@
+"""Time that the tools of this job use, counted separately for every step."""
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+import threading
+import time
+from typing import Any, Literal
+
+from appsec_review.lean.determination.identity import Cost
+
+from .records import LeanUse
+
+
+@dataclass
+class Use:
+    """What one step used. Seconds, until it is read as a record."""
+
+    wall: float = 0.0
+    cpu: float = 0.0
+    lean: float = 0.0
+    native: float = 0.0
+    lean_runs: int = 0
+    native_runs: int = 0
+
+    def add(self, other: Use) -> None:
+        """Count a step inside this one. Its wall and CPU time are already part of this one's."""
+        self.lean += other.lean
+        self.native += other.native
+        self.lean_runs += other.lean_runs
+        self.native_runs += other.native_runs
+
+    @property
+    def cost(self) -> Cost:
+        container = _ms(self.lean, self.lean_runs) + _ms(self.native, self.native_runs)
+        return Cost(max(_ms(self.wall, 0), container), container, cost_microusd=0)
+
+    @property
+    def lean_use(self) -> LeanUse:
+        """``waited_ms`` is an estimate: the time in which neither this thread nor a container worked.
+
+        Nearly all of it is waiting for the lock that allows one Lean container at a time. The rest is
+        reading and writing files.
+        """
+        idle = self.wall - self.cpu - self.lean - self.native
+        return LeanUse(self.lean_runs, _ms(self.lean, self.lean_runs), _ms(max(0.0, idle), 0) if self.lean_runs else 0)
+
+
+def _ms(seconds: float, runs: int) -> int:
+    """Milliseconds. A container that ran took at least one, so that a run is never read as none."""
+    return max(1 if runs else 0, round(seconds * 1000))
+
+
+class Meter:
+    """Adds up container time for the step that the current thread is in.
+
+    ``measure`` belongs only around tool work. Around a model call the time spent waiting for the answer
+    would count as waiting for Lean.
+    """
+
+    def __init__(self) -> None:
+        self._local = threading.local()
+
+    def watch(self, owner: Any, kind: Literal["lean", "native"]) -> None:
+        """Time every container that ``owner.execute`` starts."""
+        owner.execute = self._timed(owner.execute, kind)
+
+    def _timed(self, execute: Callable[..., Any], kind: str) -> Callable[..., Any]:
+        def timed(*args: Any, **kwargs: Any) -> Any:
+            started = time.monotonic()
+            try:
+                return execute(*args, **kwargs)
+            finally:
+                use = getattr(self._local, "use", None)
+                if use is not None:
+                    setattr(use, kind, getattr(use, kind) + time.monotonic() - started)
+                    setattr(use, f"{kind}_runs", getattr(use, f"{kind}_runs") + 1)
+        return timed
+
+    @contextmanager
+    def measure(self) -> Iterator[Use]:
+        """Collect what is used until the block ends, also when it raises. Read it after the block."""
+        outer, use = getattr(self._local, "use", None), Use()
+        self._local.use = use
+        started, cpu = time.monotonic(), time.thread_time()
+        try:
+            yield use
+        finally:
+            use.wall, use.cpu = time.monotonic() - started, time.thread_time() - cpu
+            self._local.use = outer
+            if outer is not None:
+                outer.add(use)
