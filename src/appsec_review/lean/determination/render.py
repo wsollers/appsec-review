@@ -41,7 +41,7 @@ statement is about every ``ext'`` with ``Outside ext'``, and ``exercised`` asks 
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import re
 
@@ -269,13 +269,17 @@ def fact_question(fact: ExternalAssumption, function: ModelFunction, contract: C
 
     ``given`` is assumed besides what the function's own preconditions say. When the program stops
     no object is left, so a stop is accepted wherever the analysed build has one. The function has to
-    name the object as the fact does, unless the fact has its own wording for it.
+    name the object as the fact does, unless the fact has its own wording for it. A wording that uses
+    the result says nothing about an exception, so the function then has to return normally.
     """
     assert fact.keepers is not None
     stops = bool(_places_to_stop(function, manifest))
     claimed = fact.keepers.wording(function.function_id) or fact.lean_expr
-    return read_question(Property(PropertyTemplate.POSTCONDITION, ensures=claimed, may_throw=True, may_abort=stops),
-                         function, contract, manifest, given=given, keeps=True)
+    question = read_question(
+        Property(PropertyTemplate.POSTCONDITION, ensures=claimed, may_throw=True, may_abort=stops), function, contract,
+        manifest, given=given, keeps=True)
+    returned = any(row.op == "result" for row in question.term("ensures").walk())
+    return replace(question, may_throw=False) if returned else question
 
 
 def read_question(chosen: Property, function: ModelFunction, contract: ComponentContract, manifest: ModelManifest,
