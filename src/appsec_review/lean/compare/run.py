@@ -604,7 +604,10 @@ class Comparer:
             if v.result in ("value", "error"):
                 counted.append(f"{n}.{i}")
             for k in [k for k in range(1, len(p.variants) + 1) if k not in detected]:
-                other = not same_outcome(here, model.get(f"{n}.{i}.{k}", missing), locate)
+                shown = [visible(model.get(cid, missing), model.get(cid + "~")) for cid in (f"{n}.{i}.0", f"{n}.{i}.{k}")]
+                # Two models can stop at bad pointers on one line and still differ in what follows.
+                apparent = not same_outcome(*shown, locate)
+                other = apparent or not same_outcome(here, model.get(f"{n}.{i}.{k}", missing), locate)
                 if v.result == "failed":
                     other = False  # The native side did not run, so nothing could tell them apart.
                 w = verdict(k).result if v.result in ("value", "error") else v.result
@@ -613,8 +616,7 @@ class Comparer:
                 if v.result in ("value", "error") and (w == "mismatch" or endless):
                     detected[k] = verdict(k).why
                 elif other:
-                    shown = [visible(model.get(cid, missing), model.get(cid + "~")) for cid in (f"{n}.{i}.0", f"{n}.{i}.{k}")]
-                    (unseen if w == "inconclusive" or same_outcome(*shown, locate) else differs).add(k)
+                    (differs if apparent and w != "inconclusive" else unseen).add(k)
         for k, (name, m) in enumerate(p.variants, 1):
             if m.name in rejected:
                 r.controls.append(ControlResult(name, False, True, "Lean rejected the wrong model"))
