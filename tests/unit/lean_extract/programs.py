@@ -40,6 +40,8 @@ def assumptions(p: Project) -> tuple[str, ...]:
     assert isinstance(result, Translated)
     builder = SimpleNamespace(
         base=(),
+        library=SimpleNamespace(recursive=lambda _: []),
+        program=SimpleNamespace(by_key={"key": ("0.cpp", "f")}),
         outside=SimpleNamespace(library=lambda _, symbol: SimpleNamespace(assumption_id=f"library:{symbol}")),
         note=lambda item: item.assumption_id,
         graph=SimpleNamespace(rows={"key": SimpleNamespace(qualified_name="f")}, digest=lambda *_: "0" * 64),

@@ -565,7 +565,7 @@ def Ext.int (e : Ext) (w : Nat) (f : String) (args : List Val) (s : Site) : M (B
   | _ => M.stuck ("result type of " ++ f) s
 
 def Ext.fp (e : Ext) (w : Nat) (f : String) (args : List Val) (s : Site) : M (Fp w) := do
-  match ← e.call f args with
+  match ← e.call f args s with
   | .fp w' x => if h : w' = w then pure (h ▸ x) else M.stuck ("result width of " ++ f) s
   | _ => M.stuck ("result type of " ++ f) s
 
