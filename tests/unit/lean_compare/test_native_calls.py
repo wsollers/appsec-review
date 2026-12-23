@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import re
 import shutil
 import subprocess
@@ -12,6 +13,7 @@ import pytest
 from appsec_review.lean.compare import run
 from appsec_review.lean.compare.calls import native_shims, native_symbols
 from appsec_review.lean.compare.judge import report_location
+from appsec_review.lean.determination.counterexample import target_place
 from appsec_review.lean.extract.library import Library
 
 from ..lean_extract.programs import project
@@ -130,3 +132,20 @@ declare void @{RULE}(ptr noundef, ptr noundef)
 def test_a_constructor_is_known_by_the_name_a_report_has(inner: list[list], blamed: tuple[str, int]) -> None:
     replaced = Library(project(CONSTRUCTORS)).replaced(("0.cpp", "f"))
     assert report_location({"frames": [*inner, ["f", "/target/a.cpp", 4]]}, replaced) == blamed
+
+
+def test_a_failed_check_in_library_code_belongs_to_its_caller(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The driver runs as a script in its container, next to the module it imports.
+    monkeypatch.syspath_prepend(HERE.parent / "extract/harness")
+    driver = importlib.import_module("native_driver")
+    text = """/usr/include/c++/13/bits/basic_string.h:267:6: runtime error: execution reached an unreachable program point
+    #0 0x55d0 (/scratch/address+0x1000) (BuildId: 01)
+    #1 0x55d1 (/scratch/address+0x2000) (BuildId: 01)
+    #2 0x7f00 (/lib/libc.so.6+0x3000) (BuildId: 02)
+"""
+    report = driver.report(text, 78, "address")
+    assert report["frames"] == ["1000", "2000"]
+    report["frames"] = [[RULE, report["file"], 267], ["f", "/target/a.cpp", 4]]
+    assert report_location(report, {RULE}) == ("/target/a.cpp", 4)
+    assert report_location(report, set()) == (report["file"], 267)
+    assert target_place(report) == ("a.cpp", 4)

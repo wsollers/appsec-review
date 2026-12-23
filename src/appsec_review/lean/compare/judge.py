@@ -272,6 +272,12 @@ def same_register(native: str, memory: str | None, model: str, used: Set[int]) -
     return None
 
 
+def _whole_pointer(region: Region, at: int) -> bool:
+    """Whether all bytes of the pointer that starts at ``at`` are there. A copy of a buffer can end within one,
+    and the rest says nothing that a native run could confirm."""
+    return region.data[2 * at : 2 * at + 16] == "pp" * 8 and not any(k in region.links for k in range(at + 1, at + 8))
+
+
 def same_memory(
     native: Run, model: Run, buffers: int, private: Set[int],
     variables: Mapping[str, int] = MappingProxyType({}), used: Set[int] = frozenset(),
@@ -355,7 +361,7 @@ def same_memory(
         skip = 0
         for k in range(m.size):
             b = m.data[2 * k : 2 * k + 2]
-            if k in m.links:
+            if k in m.links and _whole_pointer(m, k):
                 held = int.from_bytes(bytes.fromhex(n.data[2 * k : 2 * k + 16]), "little")
                 why = match(m.links[k], n.links.get(k), held, f"block {name} byte {k}")
                 if why:
@@ -443,10 +449,10 @@ def report_location(report: dict, contracts: Set[str]) -> tuple[str, int] | None
     """The source line a report blames. Frames of code that a contract stands in for are skipped.
 
     The harness has a ``main`` of its own below every frame of the target, which may also have one."""
-    if report.get("file"):
-        return report["file"], int(report["line"])
     frames = [f for f in report.get("frames", []) if not f[1].endswith(HARNESS)]
     inner = max((i + 1 for i, f in enumerate(frames) if f[0] in contracts), default=0)
+    if report.get("file") and not inner:
+        return report["file"], int(report["line"])
     for _, file, line in frames[inner:]:
         if file and line and "compiler-rt" not in file and file != "??":
             return file, line
