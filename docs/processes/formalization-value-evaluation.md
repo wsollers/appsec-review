@@ -118,7 +118,10 @@ known DDNet issue, in a snapshot from before its fix, the report gives:
 This measures search hints. It says nothing about whether formalization has value.
 
 The job's results are recorded with its code as of `0cbccdad4` before any correction to its word
-patterns. Later versions are measured beside that result and do not replace it.
+patterns. Later versions are measured beside that result and do not replace it. The ranking has been
+run on all four fix-history snapshots. Its result names known issues, so it stays private until the
+labels are released. Its SHA-256 is
+`dd8f24debdd082b63dfb1706c03d71570e78eae6fd340e3805af433e316339e4`.
 
 **When a list exists**, candidates are frozen first, then labelled, and the label hash is committed
 before the pipeline runs on them. The report gives the number of candidates, how many are real, the
@@ -746,3 +749,4 @@ own program counts as a pipeline confirmation.
 | 2026-12-22 | Added the scoring script and how to run it. It applies the rules above; rules and thresholds are unchanged | No |
 | 2026-12-22 | Added the second agent's Smoke C++ labels by hash, how often it disagreed, and the bias from using one model for both the second labels and the source-reading baseline. Fixed how storage findings are labelled, since that service does not start, and when KLEE would join the baselines. Rules and thresholds are unchanged | The source-reading baseline had answered both lists. Its answers are registered by hash and had not been compared with any label |
 | 2026-12-22 | Fixed how the score report reads: a baseline has no row for findings it was never asked about, and a missing comparison says that either side may have no answers. No number, rule or threshold changes | The source-reading baseline had been scored, in private. Nothing else |
+| 2026-12-22 | Recorded the as-is history ranking on the four fix-history snapshots by hash. It measures search hints and enters no verdict. Rules and thresholds are unchanged | The source-reading baseline had been scored, in private. Nothing else |
