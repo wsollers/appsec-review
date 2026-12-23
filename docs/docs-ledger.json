@@ -585,6 +585,14 @@
       "subsystem": "code intelligence"
     },
     {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "architecture",
+      "path": "docs/architecture/ddnet-udp-components.md",
+      "reason": "Components, contracts and modeling limits of the DDNet UDP stack for generated Lean models.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
       "decision_record": true,
       "disposition": "keep",
       "kind": "architecture",
