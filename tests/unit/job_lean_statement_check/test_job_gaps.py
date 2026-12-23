@@ -62,9 +62,8 @@ def test_the_job_and_the_command_leave_out_the_same_source(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     long = scene.SOURCE.replace("buffer[1] << 8;", "buffer[1] << 8; // " + "x" * 1200)
     monkeypatch.setattr(scene, "SOURCE", long)
-    monkeypatch.setattr(test_job, "write_source", lambda root: scene.write_source(root, long))
     limit = {"max_source_characters": 1000}
-    done = run(tmp_path, inputs(), **limit)
+    done = run(tmp_path, inputs(), source=long, **limit)
     options = ["--source", str(tmp_path / "source"), "--output", str(tmp_path / "command"), "--requests-only"]
     for name, artifact in (("claims", A.LEAN_CLAIM_SET), ("contract", A.LEAN_COMPONENT_CONTRACT),
                            ("manifest", A.LEAN_MODEL_MANIFEST), ("inventory", A.LEAN_SNAPSHOT_INVENTORY),
