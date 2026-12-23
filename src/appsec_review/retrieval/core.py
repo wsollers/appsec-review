@@ -217,6 +217,11 @@ def retrieval_caller(*, job_id: str, caller_kind: str, cell_id: str | None = Non
         _CALLER.reset(token)
 
 
+def active_caller() -> Mapping[str, Any]:
+    """The caller set by ``retrieval_caller``, or an empty mapping."""
+    return _CALLER.get()
+
+
 @dataclass(frozen=True, slots=True)
 class RetrievalLimits:
     max_results: int = 100

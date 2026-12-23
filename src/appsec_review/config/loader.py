@@ -885,7 +885,7 @@ PROFILE_NAMED_MODEL_JOBS: tuple[str, ...] = (
 # Jobs of which a profile may set only `settings.enabled`.
 PROFILE_ENABLED_ONLY_JOBS = frozenset({
     "job_cbmc_analysis", "job_esbmc_analysis", "job_lean_formalization", "job_lean_history", "job_lean_claim_intake",
-    "job_lean_model_generation", "job_lean_correspondence"})
+    "job_lean_model_generation", "job_lean_correspondence", "job_lean_coverage_indexing"})
 PROFILE_COMPLETION_MODEL_JOBS: Mapping[str, str] = MappingProxyType({
     "job_remediation_planning": "writer",
     "job_remediation_validation": "reviewer",
@@ -1033,7 +1033,7 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
             *PROFILE_MODEL_JOBS, *PROFILE_NAMED_MODEL_JOBS, *PROFILE_COMPLETION_MODEL_JOBS,
             JOB_ID, "job_independent_review_club", "job_cbmc_analysis", "job_esbmc_analysis", "job_lean_formalization",
             "job_lean_history", "job_lean_claim_intake", "job_lean_model_generation",
-            "job_lean_correspondence"})
+            "job_lean_correspondence", "job_lean_coverage_indexing"})
         if "jobs" in root else {}
     )
     for job_id in sorted(jobs):
@@ -2196,6 +2196,9 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         elif job_id == "job_lean_correspondence":
             from appsec_review.jobs.job_lean_correspondence.settings import CorrespondenceSettings
             typed_settings = CorrespondenceSettings.from_mapping(settings)
+        elif job_id == "job_lean_coverage_indexing":
+            from appsec_review.jobs.job_lean_coverage_indexing.settings import CoverageIndexSettings
+            typed_settings = CoverageIndexSettings.from_mapping(settings)
         elif job_id == "job_lean_proposition_freeze":
             from appsec_review.jobs.job_lean_proposition_freeze.settings import PropositionFreezeSettings
             typed_settings = PropositionFreezeSettings.from_mapping(settings)

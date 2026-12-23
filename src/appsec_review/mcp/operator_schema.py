@@ -2,9 +2,13 @@
 
 from typing import Any
 
+from appsec_review import private_index
+from appsec_review.lean.coverage import query as lean_coverage
 from appsec_review.owasp_workbench.crosswalk import FORWARD_ID_PATTERN, REVERSE_ID_PATTERN
 from appsec_review.retrieval import dfd_controls
 
+TEXT = {"type": "string", "minLength": 1, "maxLength": 2048}
+LINE = {"type": "integer", "minimum": 1, "maximum": 2**31 - 1}
 JOB = {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,127}$"}
 ATTEMPT = {"type": "string", "pattern": "^attempt_[0-9]{4,10}$"}
 HASH = {"type": "string", "pattern": "^[0-9a-f]{64}$"}
@@ -59,6 +63,21 @@ OPERATOR_TOOLS = (
     _tool("inspect_recovery_plan", "Inspect an exact recorded RESUME_PLANNED event, never compute or execute recovery.",
           {"offset": {"type": "integer", "minimum": 0, "maximum": 2**63 - 1}, "sha256": HASH},
           ("offset", "sha256")),
+    _tool(private_index.TOOL,
+          "What Lean covers in the reviewed code. summary: totals (scope all, component or file). functions: by file, "
+          "line, component, kind, level, binary or assumption. function: one function with its models, assumptions, "
+          "and what the shipped binaries contain of it. findings: the exact statement or why there is none, and the "
+          "checks. assumptions, assumption_users: what rests on an assumption. binaries: what was built (role image is what ships). gaps. issues: jobs that asked "
+          "for this index without being allowed to. Lookup only: cite the artifact a row names, never the index. "
+          "Not for reviewing, writing or checking statements, or judging findings.",
+          {"mode": {"type": "string", "enum": [*lean_coverage.MODES, "issues"]},
+           "scope": {"type": "string", "enum": list(lean_coverage.SCOPES)},
+           "path": TEXT, "start_line": LINE, "end_line": LINE, "function": TEXT, "component": TEXT, "finding": TEXT,
+           "kind": {"type": "string", "enum": list(lean_coverage.KINDS)}, "level": TEXT, "assumption_id": TEXT,
+           "binary": TEXT, "role": {"type": "string", "enum": list(lean_coverage.ROLES)},
+           "binary_status": {"type": "string", "enum": list(lean_coverage.BINARY_STATUSES)},
+           "code": TEXT, **PAGE},
+          ("mode",)),
     _tool("inspect_dagster", "Read one explicitly named Dagster dispatch at the startup-configured endpoint.",
           {"dispatch_id": {"type": "string",
                            "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"}},

@@ -23,6 +23,7 @@ from pathlib import Path, PurePosixPath
 import subprocess
 from typing import Any, Protocol
 
+from appsec_review import private_index
 from appsec_review.inference import ModelOutputError, ReviewModelRequest
 from appsec_review.inference.cyber_filter import is_json_embedded_cyber_refusal
 from appsec_review.inference.errors import (
@@ -864,11 +865,17 @@ def _run_attempt(
             break
         responses = []
         for index, item in enumerate(turn["requests"]):
+            asked = (private_index.asked_for(item.get("tool"), item.get("parameters"))
+                     if isinstance(item, Mapping) else None)
+            if asked is not None:
+                private_index.record_issue(run_root, job_id="job_poc_generation", asked=asked, request=item,
+                                           role=ROLE, attempt=attempt.number, cell_id=cell_id, turn=turn_number)
             if attempt.queries >= profile.max_queries:
                 responses.append({"index": index, "status": "denied", "code": "query_cap_exceeded",
                                   "reason": "the query budget is spent; answer with a final turn"})
                 continue
-            attempt.queries += 1
+            if asked is None:
+                attempt.queries += 1
             try:
                 engine.deadline.remaining()
                 outcome, denial = _answer_request(attempt, item, reader, bounds=effective_bounds)
@@ -877,10 +884,10 @@ def _run_attempt(
                 attempt.status, attempt.reason, attempt.failure = "cap_reached", exc.code, exc
                 completed_attempts.append(attempt)
                 return completed_attempts, False
-            call = {"index": index, "tool": item.get("tool") if isinstance(item, Mapping) else None,
+            call = {"index": index, "tool": item.get("tool") if isinstance(item, Mapping) and asked is None else None,
                     "status": outcome["status"], "code": outcome.get("code")}
             entry["retrievals"].append(call)
-            if denial:
+            if denial and asked is None:
                 attempt.denials += 1
                 key = f"{denial}:{_sha(item)}"
                 attempt.denied[key] = attempt.denied.get(key, 0) + 1

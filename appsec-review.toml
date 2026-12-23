@@ -2124,6 +2124,20 @@ controls = 12
 workers = 1
 [jobs.job_lean_correspondence.steps.compare.tasks.function_correspondence]
 
+# Indexes what Lean covers, for the final reports and the operator only. Opt-in; see
+# docs/operations/job_lean_coverage_indexing.md.
+[jobs.job_lean_coverage_indexing]
+name = "lean_coverage_indexing"
+description = "Index which functions and findings Lean covers, and what the build really contains of them."
+workers = 1
+
+[jobs.job_lean_coverage_indexing.settings]
+enabled = false
+
+[jobs.job_lean_coverage_indexing.steps.index]
+workers = 1
+[jobs.job_lean_coverage_indexing.steps.index.tasks.lean_coverage]
+
 # SVF points-to cross-check producer (docs/architecture/svf-alias-producer.md). Opt-in: its records
 # only add doubt to graph facts, and large C++ modules may exceed the central 1 GiB/600 s tool policy,
 # which is then reported as a module gap.
