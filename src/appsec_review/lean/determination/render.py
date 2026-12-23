@@ -275,7 +275,12 @@ def fact_question(fact: ExternalAssumption, function: ModelFunction, contract: C
     the result says nothing about an exception, so the function then has to return normally.
     """
     assert fact.keepers is not None
-    claimed = fact.keepers.wording(function.function_id) or fact.lean_expr
+    wording = fact.keepers.worded(function.function_id)
+    if wording is not None and wording.object is not None:
+        raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+                          f"{function.qualified_name} does not receive the object, and a statement about an object that "
+                          "a function does not receive cannot be written yet")
+    claimed = wording.lean_expr if wording is not None else fact.lean_expr
     question = read_question(
         Property(PropertyTemplate.POSTCONDITION, ensures=claimed, may_throw=True), function, contract, manifest,
         given=given, keeps=True)

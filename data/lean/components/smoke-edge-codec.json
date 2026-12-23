@@ -497,7 +497,11 @@
           "evaluate_json_filter:6f6ec0841d"
         ],
         "ended_by": [],
-        "wordings": []
+        "wordings": [],
+        "contracts": [
+          "smoke-edge-request",
+          "smoke-edge-session"
+        ]
       }
     },
     {
