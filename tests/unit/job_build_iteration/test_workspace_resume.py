@@ -67,6 +67,22 @@ def _invoke(request, _label, execute):
     return execute(request, "synthetic-dagster-run")
 
 
+def test_build_result_names_the_line_of_every_graph_gap(tmp_path):
+    runner, root, graph, action = accepted_native(tmp_path)
+    scheduler = _iterations(runner, root, graph, action)
+
+    def worker(request, run_id):
+        # Replaced only here: the scheduler refuses to start from a graph that differs from the accepted one.
+        scheduler.graph["coverage_gaps"] = [
+            {"code": "unresolved_declaration", "reason": "add_executable: conditional", "blocking": False,
+             "evidence": [{"path": "CMakeLists.txt", "line": line}]} for line in (3, 9)]
+        return _failing_worker(root)(request, run_id)
+
+    result = scheduler.run(worker, invoke=_invoke)
+    assert result["gaps"][-2:] == [
+        f"topology:unresolved_declaration: add_executable: conditional (CMakeLists.txt:{line})" for line in (3, 9)]
+
+
 @pytest.mark.parametrize("rejected", [False, True], ids=["provenance", "rejected"])
 @pytest.mark.parametrize("prior_failure", [False, True], ids=["fresh", "after-failure"])
 @pytest.mark.parametrize("wrapped", [False, True], ids=["direct", "wrapped"])

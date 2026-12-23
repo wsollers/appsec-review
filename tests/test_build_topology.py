@@ -1439,7 +1439,7 @@ def test_disconnected_multi_root_cmake_trees_scope_targets_and_resolve_linux_con
     assert "active_coverage_gap:external_requirement" in app_refined["blockers"]
 
 
-def test_cmake_same_tree_ambiguity_and_unknown_conditionals_remain_fail_closed(tmp_path: Path):
+def test_cmake_same_tree_ambiguity_remains_fail_closed(tmp_path: Path):
     ambiguous_units = _units(tmp_path / "same_tree", {
         "CMakeLists.txt": (
             "project(dup LANGUAGES C)\n"
@@ -1452,20 +1452,69 @@ def test_cmake_same_tree_ambiguity_and_unknown_conditionals_remain_fail_closed(t
     })
     ambiguous_graph = compile_build_topology(ambiguous_units, source_fingerprint="snapshot")
     assert "ambiguous_target" in {gap["code"] for gap in ambiguous_graph["coverage_gaps"]}
+    root = next(unit for unit in _refinement(ambiguous_graph, ambiguous_units)["units"]
+                if unit["build_unit_id"] == next(u["build_unit_id"] for u in ambiguous_units if u["root"] == "."))
+    assert "active_coverage_gap:ambiguous_target" in root["blockers"]
 
-    unknown_if_units = _units(tmp_path / "unknown_if", {
-        "CMakeLists.txt": (
-            "project(dynamic LANGUAGES C)\n"
-            "if(ENABLE_UNBOUNDED_PLUGIN)\n"
-            "  add_executable(plugin_bin main.c)\n"
-            "endif()\n"
-        ),
-        "main.c": "int main(void) { return 0; }\n",
-    })
-    unknown_if_graph = compile_build_topology(unknown_if_units, source_fingerprint="snapshot")
-    assert "unresolved_declaration" in {gap["code"] for gap in unknown_if_graph["coverage_gaps"]}
-    unknown_refinement = _refinement(unknown_if_graph, unknown_if_units)
-    assert "active_coverage_gap:unresolved_declaration" in unknown_refinement["units"][0]["blockers"]
+
+UNREAD = {
+    "conditional": ("if(ENABLE_UNBOUNDED_PLUGIN)\nadd_executable(plugin_bin main.c)\nendif()\n",
+                    "unresolved_declaration", 3),
+    "custom-command": ("add_custom_command(OUTPUT gen.c COMMAND gen)\n", "unresolved_declaration", 2),
+    "consumer": ("target_link_libraries(plugin_bin m)\n", "unresolved_consumer", 2),
+}
+
+
+def _gap(tmp_path: Path, body: str, others: dict[str, str], *, hide: str | None = None):
+    """The one gap of the root unit's ``body`` and the blockers of the root unit."""
+    units = _units(tmp_path, {"CMakeLists.txt": "project(dynamic LANGUAGES C)\n" + body,
+                              "main.c": "int main(void) { return 0; }\n", **others})
+    units = [unit for unit in units if unit["root"] != hide]
+    graph = compile_build_topology(units, source_fingerprint="snapshot")
+    validate_build_topology(graph)
+    uid = next(unit["build_unit_id"] for unit in units if unit["root"] == ".")
+    [gap] = [gap for gap in graph["coverage_gaps"]
+             if gap["build_unit_ids"] == [uid] and gap["code"].startswith("unresolved_")]
+    refined = next(unit for unit in _refinement(graph, units)["units"] if unit["build_unit_id"] == uid)
+    return gap, refined["blockers"]
+
+
+@pytest.mark.parametrize("case", sorted(UNREAD))
+def test_the_only_cmake_unit_records_what_it_could_not_read_and_builds(tmp_path: Path, case):
+    body, code, line = UNREAD[case]
+    gap, blockers = _gap(tmp_path, body, {})
+    assert (gap["code"], gap["blocking"], blockers) == (code, False, [])
+    assert [(ref["path"], ref["line"]) for ref in gap["evidence"]] == [("CMakeLists.txt", line)]
+
+
+@pytest.mark.parametrize("hide", [None, "other"], ids=["separate-unit", "unit-removed-before-planning"])
+@pytest.mark.parametrize("case", sorted(UNREAD))
+def test_a_cmake_unit_nobody_includes_keeps_unread_declarations_blocking(tmp_path: Path, case, hide):
+    body, code, _line = UNREAD[case]
+    other = {"other/CMakeLists.txt": "project(other LANGUAGES C)\nadd_library(other STATIC other.c)\n",
+             "other/other.c": "int other(void) { return 1; }\n"}
+    gap, blockers = _gap(tmp_path, body, other, hide=hide)
+    assert (gap["code"], gap["blocking"]) == (code, True)
+    assert f"active_coverage_gap:{code}" in blockers
+
+
+def test_a_cmake_unit_included_literally_is_part_of_the_only_build(tmp_path: Path):
+    gap, blockers = _gap(tmp_path, UNREAD["conditional"][0] + "add_subdirectory(part)\n", {
+        "part/CMakeLists.txt": "add_library(part STATIC part.c)\n", "part/part.c": "int part(void) { return 1; }\n"})
+    assert (gap["blocking"], blockers) == (False, [])
+
+
+def test_unparsed_text_blocks_the_only_cmake_unit(tmp_path: Path):
+    gap, blockers = _gap(tmp_path, "add_executable(app main.c\n", {})
+    assert gap["reason"].startswith("unparsed:") and gap["blocking"]
+    assert "active_coverage_gap:unresolved_declaration" in blockers
+
+
+def test_a_unit_without_the_repository_count_keeps_its_gaps_blocking(tmp_path: Path):
+    units = _units(tmp_path, {"CMakeLists.txt": "project(p)\n" + UNREAD["conditional"][0], "main.c": "int x;\n"})
+    del units[0]["descriptor_facts"]
+    graph = compile_build_topology(units, source_fingerprint="snapshot")
+    assert [gap["blocking"] for gap in graph["coverage_gaps"] if gap["code"] == "unresolved_declaration"] == [True]
 
 
 def _cmake_root(tmp_path: Path, text: str):

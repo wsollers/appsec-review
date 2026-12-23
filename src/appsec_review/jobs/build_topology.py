@@ -470,12 +470,15 @@ def compile_build_topology(units: Sequence[Mapping[str, Any]], *, source_fingerp
     gaps: list[dict[str, Any]] = []
     edges: list[dict[str, Any]] = []
     external: list[dict[str, Any]] = []
+    unread: list[dict[str, Any]] = []
 
-    def gap(code: str, ids: Sequence[str], reason: str, evidence=(), *, blocking=True) -> None:
+    def gap(code: str, ids: Sequence[str], reason: str, evidence=(), *, blocking=True) -> dict[str, Any]:
         value = {"code": code, "build_unit_ids": sorted(set(ids)), "reason": reason,
                  "blocking": blocking, "evidence": _ordered(evidence)}
-        if value not in gaps:
-            gaps.append(value)
+        if value in gaps:
+            return gaps[gaps.index(value)]
+        gaps.append(value)
+        return value
 
     for unit in sorted(units, key=lambda value: str(value["build_unit_id"])):
         uid = str(unit["build_unit_id"])
@@ -566,8 +569,11 @@ def compile_build_topology(units: Sequence[Mapping[str, Any]], *, source_fingerp
             if name == "include" and literal and _is_cmake_nonstructural_include(args):
                 continue
             if not literal or name in {"add_custom_command", "add_custom_target", "include"}:
-                gap("unresolved_declaration", [uid],
+                declaration_gap = gap(
+                    "unresolved_declaration", [uid],
                     f"{name}: dynamic, conditional, included or generator semantics require resolution", [evidence])
+                if name != "unparsed":
+                    unread.append(declaration_gap)
                 continue
             if name != "add_subdirectory":
                 continue
@@ -659,8 +665,8 @@ def compile_build_topology(units: Sequence[Mapping[str, Any]], *, source_fingerp
                 continue
             local_consumers = owner_targets.get((consumer, args[0]), [])
             if len(local_consumers) != 1:
-                gap("unresolved_consumer", [consumer], f"target consumer is unknown or ambiguous: {args[0]}",
-                    [evidence])
+                unread.append(gap("unresolved_consumer", [consumer],
+                                  f"target consumer is unknown or ambiguous: {args[0]}", [evidence]))
                 continue
             for target in args[1:]:
                 upper_target = target.upper()
@@ -698,6 +704,17 @@ def compile_build_topology(units: Sequence[Mapping[str, Any]], *, source_fingerp
                         "evidence": [evidence]}
                 if edge not in edges:
                     edges.append(edge)
+    cmake_units = [unit for unit in units if unit["build_system"] == "cmake"]
+    cmake_owners = {owner(str(unit["build_unit_id"])) for unit in cmake_units}
+    cmake_lists = {str(marker["path"]) for unit in cmake_units for marker in unit.get("markers", ())
+                   if PurePosixPath(str(marker["path"])).name == "CMakeLists.txt"}
+    if len(cmake_owners) == 1 and None not in cmake_owners and all(
+            unit.get("descriptor_facts", {}).get("repository_cmake_lists") == len(cmake_lists)
+            for unit in cmake_units):
+        # The repository's only CMake build has no other unit to depend on or to supply. Its build
+        # settles what the reader could not; the gap still names what may be missing.
+        for value in unread:
+            value["blocking"] = False
     for relationship in component_relationships:
         if relationship.get("kind") == "depends_on":
             gap("unresolved_component_dependency", [],
