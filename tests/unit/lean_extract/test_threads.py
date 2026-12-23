@@ -47,7 +47,7 @@ def names(starts: Collection[Start]) -> set[tuple[str, ...]]:
 
 
 @pytest.mark.parametrize(("case", "writer"), [
-    (0, "_Z5givenPv"), (1, "_ZZ4mainENK3$_0clEv@0.cpp"), (2, "_ZN6Worker3runEv"), (3, "_Z4workPv"), (4, "_Z9on_signali"),
+    (0, "_Z5givenPv"), (1, "_ZZ4mainENK3$_0clEv@src/threads.cpp"), (2, "_ZN6Worker3runEv"), (3, "_Z4workPv"), (4, "_Z9on_signali"),
     (5, "_Z7at_exitv"), (6, "_ZN5Write4stepEv"), (7, "_Z4workPv"), (8, "_Z4bothPv"), (9, "_Z12start_passedPv"),
     (10, "_Z4workPv"), (11, "_Z4workPv"),
 ], ids=["argument", "lambda", "member", "variable", "signal", "exit", "virtual", "container", "same-thread", "passed-on", "memset",
@@ -74,7 +74,7 @@ def test_every_start_is_named_by_the_functions_of_the_target_that_it_runs(thread
     starts = {start.first: start for start in threads.starts}
     assert {(start.kind, *start.first) for start in threads.starts} == {
         ("main",), ("signal", "_Z9on_signali"), ("thread", "_Z5givenPv"), ("thread", "_Z4workPv"), ("thread", "_Z4bothPv"),
-        ("thread", "_Z12start_passedPv"), ("thread", "_ZN6Worker3runEv"), ("thread", "_ZZ4mainENK3$_0clEv@0.cpp")}
+        ("thread", "_Z12start_passedPv"), ("thread", "_ZN6Worker3runEv"), ("thread", "_ZZ4mainENK3$_0clEv@src/threads.cpp")}
     assert starts["_Z4bothPv",].starters == {"_Z6launchPFPvS_E"} and starts["_Z4workPv",].starters == {"main"}
 
 
