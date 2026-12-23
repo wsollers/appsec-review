@@ -354,6 +354,8 @@ class _Reader:
                     slot = self.declared.of(a[1])
                     x = self.seen_as(a[0], x, slot.pointee if slot is not None else None, 0)
                 self.add("put", x, kind="text" if self.is_text_field(a[1]) else "memory")
+        elif op in ("atomicrmw", "cmpxchg") and a and not carries(self.lay, a[1].ty):
+            self.add("touch", self.operand(a[0]), size=self.lay.size(a[1].ty), kind="write", dbg=ins.dbg)
         elif op == HINT:
             assert a
             self.add("join", self.seen_as(a[0], self.operand(a[0]), ins.info["type"]), dst=ins.name)
@@ -390,7 +392,7 @@ class _Reader:
                 if a[0].ty == ("ptr",) and result is not None:
                     x = self.seen_as(a[0], x, result.pointee)
                 self.add("join", x, dst="ret ")
-        elif op not in ("checkref", "resume", "icmp", "ptrtoint", "br", "switch", "unreachable"):
+        elif op not in ("checkref", "resume", "icmp", "fcmp", "fence", "ptrtoint", "br", "switch", "unreachable"):
             # Anything new counts as an access of unknown length until it is described here.
             for x in [UNKNOWN] if a is None else [self.operand(v) for v in a if carries(self.lay, v.ty)]:
                 self.add("touch", x, size=inf, kind="write", dbg=ins.dbg)

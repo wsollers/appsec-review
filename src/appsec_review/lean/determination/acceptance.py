@@ -32,7 +32,7 @@ from .dependencies import (
     questions,
     rests_on_callers,
 )
-from .facts import entry_problems, misfiled_state
+from .facts import entry_problems, misfiled_state, relying_on_facts
 from .identity import Cost, Dependency, DocumentRef, SourceLocation
 from .inventory import CallGraph
 from .member_bounds import MEMBER_ASSUMPTION, only_past_the_end, unseen, why_out_of_bounds
@@ -256,6 +256,8 @@ def derived(claim: Claim, proposition: FrozenProposition, state: DecisionState, 
         "build": build_use(claim, proposition, state),
         "remaining_effects": remaining_effects(proposition) if outcome is Outcome.REFUTED else (),
         "ruled_out_inputs": ruled_out_inputs(proposition, state) if outcome is Outcome.REFUTED else None,
+        "standing_assumptions": relying_on_facts(
+            outcome is Outcome.REFUTED and bool(ground.facts or ground.parts)),
     }
 
 
@@ -269,6 +271,7 @@ _DERIVED = {
     "build": "result does not say which build and programs it is about and how the deployed program differs",
     "remaining_effects": "result does not say what may still happen",
     "ruled_out_inputs": "result does not say which conditions leave out the reported input and what allowed that",
+    "standing_assumptions": "result does not say what relying on a fact about an object takes for granted",
 }
 
 

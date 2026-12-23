@@ -135,6 +135,27 @@ def test_an_instruction_the_analysis_does_not_know_counts_as_an_access_of_any_le
     ]
 
 
+ATOMIC = """
+%struct.Counters = type {{ [4 x i32], [4 x i32] }}
+define dso_local void @f(double %x) {{
+  %c = alloca %struct.Counters, align 4
+  fence seq_cst
+  %small = fcmp olt double %x, 1.0
+  %s = getelementptr inbounds %struct.Counters, ptr %c, i64 0, i32 0, i64 3
+  %p = getelementptr inbounds i8, ptr %s, i64 {offset}
+  {access}
+  ret void
+}}
+"""
+
+
+@pytest.mark.parametrize("access", ["atomicrmw add ptr %p, i32 1 seq_cst, align 4", "cmpxchg ptr %p, i32 1, i32 2 seq_cst seq_cst, align 4"])
+@pytest.mark.parametrize(("offset", "listed"), [(0, []), (4, ["write"])], ids=["inside", "next-member"])
+def test_an_atomic_update_is_an_access_of_its_own_size(access: str, offset: int, listed: list[str]) -> None:
+    limits = Limits(Library(project(ATOMIC.format(access=f"%old = {access}", offset=offset))))
+    assert [p.access for p in limits.places(("0.cpp", "f"))] == listed
+
+
 def test_a_part_only_shortens_what_lies_outside_it() -> None:
     assert whole(16).part(8) == Reach(inf, 8, 0, 16)
     assert whole(8).part(8) == whole(8)

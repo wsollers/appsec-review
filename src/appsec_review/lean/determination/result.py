@@ -36,6 +36,7 @@ from .vocabulary import (
     Outcome,
     RemainingEffect,
     ReproductionLevel,
+    StandingAssumption,
     UndecidedReason,
     VariantKind,
 )
@@ -556,6 +557,8 @@ class DeterminationResult(Document):
     one entry for each other contract whose functions keep a fact that this decision relies on.
     ``ruled_out_inputs`` has every condition a refutation needs because it leaves out the reported
     input. Every refutation says so, and none needed is an empty list. Other outcomes have ``None``.
+    ``standing_assumptions`` is what a refutation takes for granted because it relies on ``facts`` or
+    on those under ``shared``. Nobody checks it. A confirmed result relies on no fact.
     """
 
     SCHEMA: ClassVar[str] = DETERMINATION_RESULT_SCHEMA
@@ -591,6 +594,7 @@ class DeterminationResult(Document):
     other_versions: tuple[VersionEvidence, ...] = ()
     shared: tuple[SharedPart, ...] = ()
     ruled_out_inputs: tuple[RuledOutInput, ...] | None = optional_field(None)
+    standing_assumptions: tuple[StandingAssumption, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> DeterminationResult:
@@ -621,6 +625,7 @@ class DeterminationResult(Document):
             read.optional("shared", lambda name: read.items(name, SharedPart.from_mapping, limit=64)) or (),
             read.optional("ruled_out_inputs", lambda name: read.items(
                 name, RuledOutInput.from_mapping, limit=64)),
+            read.optional("standing_assumptions", lambda name: read.enums(name, StandingAssumption)) or (),
         )
         read.done()
         _check_uses(result, "result")
@@ -653,6 +658,10 @@ class DeterminationResult(Document):
         if (result.ruled_out_inputs is None) == (result.outcome is Outcome.REFUTED):
             raise ValueError("a refutation, and nothing else, says which conditions leave out the reported input")
         _check_ruled_out(result, result.ruled_out_inputs or ())
+        relies = result.outcome is Outcome.REFUTED and bool(result.facts or result.shared)
+        if bool(result.standing_assumptions) != relies:
+            raise ValueError("a refutation that relies on a fact about an object, and nothing else, says what that "
+                             "takes for granted")
         if (result.build is None) != (result.proposition is None):
             raise ValueError("result requires the analysed build exactly when it has a proposition")
         if result.outcome is Outcome.CONFIRMED and (result.counterexample is None or result.proof is not None):
