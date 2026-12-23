@@ -171,6 +171,7 @@
     "lean_coverage": "review_products",
     "lean_coverage_index": "review_products",
     "lean_coverage_manifest": "review_products",
+    "lean_description_tests": "scanner_observations",
     "lean_determination_result": "review_products",
     "lean_determination_round_items": "review_products",
     "lean_determination_tool_io": "review_products",
