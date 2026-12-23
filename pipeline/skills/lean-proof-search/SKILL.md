@@ -17,7 +17,7 @@ A proof is made in pieces. Each question is about one function of the model and 
 | `model` | the Lean module of this function, generated from the program. If a statement is about several compiled versions, it has all of them. |
 | `called` | the functions it calls directly: the name of the `module`, and its code or only its parameters. The function itself is `<module>.run`. |
 | `library` | the definitions of memory, integers and library functions |
-| `general_lemmas` | the names, conditions and uses of proved lemmas and tactics for them, in the namespace `CxxProof` |
+| `general_lemmas` | the names, conditions and uses of proved lemmas and tactics for them, in the namespace `CxxProof`. If the statement is about a `std::map` or `std::set`, also those about its nodes, in `CxxMaps` |
 | `lemmas` | the pieces that are already proved, each with its `namespace`, what it is `about`, its `definitions` and its `lemmas` |
 | `answers` | what became of the lemmas you asked for last |
 | `attempts` | your refused answers since the last piece that was kept, with the messages of the checker, sometimes `advice`, and in `kept` the names of the lemmas that were kept anyway |
@@ -44,7 +44,7 @@ A piece consists of `definitions` and `lemmas`.
 Each piece is a module of its own, in the namespace `Lemmas.<name>`. `CxxModel` is open. The imports are added for you, and an answer with an `import` is refused.
 
 - Write `<name>.<lemma>` for a lemma of an earlier piece, for example `read_u16_1.returns`.
-- Write `open CxxProof` in `definitions` to use the general lemmas and their tactics. Without it, `cxx_step`, `cxx_let`, `cxx_num`, `cxx_side` and `cxx_keep` do not exist.
+- Write `open CxxProof` in `definitions` to use the general lemmas and their tactics. Without it, `cxx_step`, `cxx_let`, `cxx_num`, `cxx_side` and `cxx_keep` do not exist. The lemmas about `std::map` need `open CxxMaps` as well.
 - Single letters such as `m`, `b` or `α` that are not declared become implicit parameters. Longer names do not.
 
 A piece that compiles is kept, and you do not have to send it again. If some lemmas of a piece fail, the ones that do not depend on them are kept. So send several small lemmas rather than one long proof, and at most about 400 lines at a time. Use `more` for the rest.

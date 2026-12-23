@@ -15,6 +15,7 @@ from appsec_review.storage.atomic import canonical_json_sha256
 from .blind_spots import STACK_ASSUMPTION, about_a_stop, hint_of, out_of_stack
 from .claims import Claim, ClaimSet
 from .component import ExternalAssumption
+from .description_tests import DescriptionRecord, FoundContradiction
 from .dependencies import (
     DecisionState,
     Grounds,
@@ -33,6 +34,7 @@ from .dependencies import (
     proposition_dependencies,
     questions,
     reader_classes,
+    recorded_calls,
     relies_on_callers,
     rests_on_callers,
     searched_for,
@@ -54,6 +56,7 @@ from .result import (
     CorrespondenceUse,
     Counterexample,
     DeterminationResult,
+    RecordedCalls,
     RemovalEvidence,
     RuledOutInput,
     RunUse,
@@ -61,6 +64,7 @@ from .result import (
     SharedPart,
 )
 from .searching import why_not_met
+from .source_lists import left_out
 from .statement_check import FINDING, has_known_caller, input_limits_sha256, map_problem, reported_inputs, start_problem
 from .tracing import follow_claim, functions_at, may_be_generated, removal_neighbours
 from .unmodeled import may_wait, never_ends, not_modeled, why_may_wait
@@ -240,9 +244,23 @@ def _support(assumption: ExternalAssumption, ground: Grounds,
 
 
 def _assumption_uses(ground: Grounds, state: DecisionState) -> tuple[AssumptionUse, ...]:
-    known = assumption_index(state.contract, state.manifest)
-    return tuple(AssumptionUse(item, known[item].content_sha256, *_support(known[item], ground, state))
+    known, calls = assumption_index(state.contract, state.manifest), dict(recorded_calls(ground, state))
+    return tuple(AssumptionUse(item, known[item].content_sha256, *_support(known[item], ground, state),
+                               _recorded(calls.get(item)))
                  for item in ground.assumption_ids if item in known)
+
+
+def _recorded(row: DescriptionRecord | None) -> RecordedCalls | None:
+    if row is None:
+        return None
+    return RecordedCalls(row.checked, row.undecided, tuple(dict.fromkeys(map(_contradiction, row.contradictions)))[:20],
+                         tuple(row.not_run), len(row.missing))
+
+
+def _contradiction(row: FoundContradiction) -> str:
+    found = row.found
+    text = f"call {found.call} of {found.function_id} in contract {row.contract_id}: {found.seen} ({found.clause})"
+    return text if len(text) <= 2000 else text[:1997] + "..."
 
 
 def assumption_uses(proposition: FrozenProposition, state: DecisionState) -> tuple[AssumptionUse, ...]:
@@ -255,8 +273,8 @@ def _check_uses(asked: Iterable[Question], state: DecisionState) -> tuple[CheckU
     uses = []
     for subject, name, digest in asked:
         found = state.answers(subject, digest)
-        uses.extend(CheckUse(subject, name if number == 1 else f"{name}:{number}", row.answer, row.ref)
-                    for number, row in enumerate(found, 1))
+        uses.extend(CheckUse(subject, name if number == 1 else f"{name}:{number}", row.answer, row.ref,
+                             left_out(row.lists)) for number, row in enumerate(found, 1))
         if not found:
             uses.append(CheckUse(subject, name, None, None))
     return tuple(uses)
@@ -325,7 +343,7 @@ def derived(claim: Claim, proposition: FrozenProposition, state: DecisionState, 
     """The parts of a result that follow from the state, so that no job has to work them out itself."""
     ground = Grounds.of(proposition, state)
     return {
-        "depends_on": decision_dependencies(claim, proposition, state, used),
+        "depends_on": decision_dependencies(claim, proposition, state, used, outcome),
         "assumptions": _assumption_uses(ground, state),
         "correspondence": tuple(correspondence_use(item, state) for item in ground.functions),
         "checks": check_uses(claim, proposition, state, used),
@@ -358,7 +376,9 @@ def _refused(row: CheckUse) -> str | None:
         return None
     said = ("was not made" if row.answer is None else "named no failure that the finding reports"
             if row.subject is CheckSubject.FAILURE_CLASS else f"answered {row.answer.value}")
-    return f"the independent check of {row.subject.value} {row.subject_id} {said}"
+    missing = [item.words for item in row.missing if item.decides] if row.answer is CheckAnswer.CANNOT_TELL else []
+    why = f", and it was not shown {'; '.join(missing)}" if missing else ""
+    return f"the independent check of {row.subject.value} {row.subject_id} {said}{why}"
 
 
 def _not_accepted(result: DeterminationResult, *subjects: CheckSubject) -> tuple[str, ...]:
@@ -398,6 +418,9 @@ def refutation_obstacles(claim: Claim, proposition: FrozenProposition, state: De
                  and (row := state.contract.assumption(item)) is not None and row.internal)
     found.extend(Obstacle(R.OBJECT_STATE_ASSUMED, name, f"{name} is filed as somebody's duty: {text}")
                  for name, text in misfiled_state(ground.stated, state.contract, state.manifest))
+    for used, where in ((ground, state), *((part.ground, part.state) for part in ground.parts)):
+        found.extend(_against_descriptions(used, where, "" if used is ground else
+                                           f"contract {where.contract.contract_id}: "))
     found.extend(Obstacle(R.INTERNAL_FACT_NOT_PROVED, name, text) for name, text in _unproved(ground))
     found.extend(Obstacle(R.INTERNAL_FACT_NOT_PROVED, name, text) for name, text in entry_problems(
         proposition.stated_functions, proposition.property.template, proposition.assumption_ids,
@@ -497,6 +520,24 @@ def _not_shown_possible(proposition: FrozenProposition, ground: Grounds,
             statements.append(proposition.statement)
         for name in dict.fromkeys(item for row in statements for item in libraries_behind(row, where.contract.libraries)):
             yield name, f"nothing shows that a library can behave as everything said about {name} requires"
+
+
+def _against_descriptions(ground: Grounds, state: DecisionState, prefix: str) -> Iterable[Obstacle]:
+    """Descriptions that a real call contradicts, or whose recorded calls are gone. Unknown counts against them."""
+    for name, row in recorded_calls(ground, state):
+        if row is None:
+            yield Obstacle(UndecidedReason.DESCRIPTION_TESTS_MISSING, name,
+                           f"{prefix}nobody looked whether a recorded call contradicts {name}")
+        elif row.contradictions:
+            more = f", and {len(row.contradictions) - 1} more" if len(row.contradictions) > 1 else ""
+            yield Obstacle(UndecidedReason.DESCRIPTION_CONTRADICTED, name,
+                           f"{prefix}a real call contradicts {name}: {_contradiction(row.contradictions[0])}{more}")
+        elif row.missing:
+            contract_id, function_id = row.missing[0]
+            more = f" and {len(row.missing) - 1} more" if len(row.missing) > 1 else ""
+            yield Obstacle(UndecidedReason.DESCRIPTION_TESTS_MISSING, name,
+                           f"{prefix}the recorded calls that {name} was checked against are missing for "
+                           f"{function_id} in contract {contract_id}{more}, so a contradiction may be lost")
 
 
 def _limits_not_met(ground: Grounds, state: DecisionState) -> Iterable[tuple[str, str]]:
@@ -712,6 +753,7 @@ def _undecided_problems(result: DeterminationResult, claim: Claim, proposition: 
     reason, example = result.undecided_reason, result.counterexample
     if reason in (UndecidedReason.OBJECT_STATE_ASSUMED, UndecidedReason.INTERNAL_FACT_NOT_PROVED,
                   UndecidedReason.CALLERS_NOT_COVERED, UndecidedReason.OTHER_BUILD_NOT_COVERED,
+                  UndecidedReason.DESCRIPTION_CONTRADICTED, UndecidedReason.DESCRIPTION_TESTS_MISSING,
                   UndecidedReason.STACK_USE_NOT_MODELED,
                   UndecidedReason.DISPUTED_ASSUMPTION, UndecidedReason.MEMBER_BOUNDS_NOT_CHECKED,
                   UndecidedReason.RELEASE_NOT_MODELED, UndecidedReason.CONCURRENCY_NOT_MODELED,

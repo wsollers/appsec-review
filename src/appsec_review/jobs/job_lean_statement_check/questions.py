@@ -72,8 +72,8 @@ def _checked(tasks: Iterable[CheckTask]) -> tuple[CheckTask, ...]:
 
 
 def about_statement(code: Code, claim: Claim, proposition: FrozenProposition) -> tuple[CheckTask, ...]:
-    excerpts, omitted = for_statement(code, claim, proposition)
-    return _checked((statement_task(claim, proposition, code.contract, code.manifest, excerpts, omitted),))
+    return _checked((statement_task(claim, proposition, code.contract, code.manifest,
+                                    *for_statement(code, claim, proposition)),))
 
 
 def about_assumption(code: Code, assumption_id: str, others: Mapping[str, Code] = {}) -> tuple[CheckTask, ...]:

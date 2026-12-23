@@ -15,6 +15,7 @@ from typing import Any
 from appsec_review.lean.contracts import LeanModelProfile, LeanRetrySettings, _bool, _pos_int
 from appsec_review.lean.determination import counterexample
 from appsec_review.lean.determination.counterexample import Budget
+from appsec_review.lean.map_lemmas import map_lemmas_digest
 from appsec_review.lean.proof_library import proof_library_digest
 from appsec_review.storage.atomic import canonical_json_sha256
 
@@ -92,5 +93,5 @@ class DeterminationSettings:
         return canonical_json_sha256({
             "version": _SEARCH_VERSION, "guidance": guidance_sha256,
             "inputs": hashlib.sha256(Path(counterexample.__file__).read_bytes()).hexdigest(),
-            "lemmas": proof_library_digest(), "tries": self.tries_per_function, "seconds": self.proof_seconds,
+            "lemmas": [proof_library_digest(), map_lemmas_digest()], "tries": self.tries_per_function, "seconds": self.proof_seconds,
             "model": asdict(self.model), "counterexample": asdict(self.budget)})

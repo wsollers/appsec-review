@@ -88,6 +88,11 @@ def _gaps(stage: Stage, cases: Sequence[Case], facts: FactRoundItems | None) -> 
     rows += [(GapCode.INPUT_UNAVAILABLE, row.round_id,
               f"this run has no model of {row.contract_id}, so its earlier decisions were not reused")
              for row in inputs.rounds if row.plan is None and row.contract_id is not None]
+    recorded = next((row.state.description_tests or {} for row in inputs.grounds.values()), {})
+    lost = Counter(contract_id for row in recorded.values() for contract_id, _ in row.missing)
+    rows += [(GapCode.INPUT_UNAVAILABLE, contract_id,
+              f"{contract_id}: {count} record(s) of whether real calls fit the description of an outside function are "
+              "missing or can't be read, so no claim that rests on one of these descriptions can be refuted") for contract_id, count in sorted(lost.items())]
     if facts is None and _needs_facts(inputs):
         rows.append((GapCode.INPUT_UNAVAILABLE, inputs.claims.ref.sha256,
                      "no facts about objects were published, so no claim that rests on one can be refuted"))

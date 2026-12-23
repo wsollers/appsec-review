@@ -144,9 +144,19 @@ Some missing functions are listed by name, because the answer can depend on them
 | `NOT SHOWN, BUT THEY MAY CHANGE IT` | For a fact about an object: functions that can get the object, or for which the source doesn't clearly show that they can't | `yes` is ruled out |
 | `NOT SHOWN, BUT THEY CAN CALL THE FUNCTION` | Callers | `yes` is ruled out |
 | `NOT SHOWN, BUT SHOWN CODE CALLS THEM` | Functions that shown code calls | `yes` is ruled out if one of them makes or changes the value in question |
+| `NOT SHOWN, BUT THEY CALL ONE OF THE CALLERS` | For a condition about the direct callers only: who calls these. They are named and never shown | `yes` is ruled out if a direct caller only hands on a value that the condition depends on |
 
 A long list ends in "and N more". An answer that is ruled out is `cannot_tell`, and the refutations that rest on it
 stay undecided. Raising `max_source_characters` shows more.
+
+The job doesn't rely on the model for the first two lists. If one of them has an entry, or if a file that belongs to
+the program couldn't be compiled, a `yes` is saved as `cannot_tell`, and `said` keeps the model's `yes`. A `no` stays.
+For the other lists, and for writes by other threads that aren't shown, the model's answer counts. Each saved answer
+has `lists`: every list its question had, how many entries were missing and up to 50 of their names. The decision
+repeats what was missing for each answer it rests on, and the report shows it next to the answer.
+
+An answer without `lists`, from a version before this rule, doesn't count and the question is asked again. A question
+is also asked again when source that was missing can now be shown, for example after raising the limit.
 
 For a fact about an object, the source alone rarely shows who can get at the object. The model generation job
 works that out by following every pointer in the compiled code of each program, and publishes it as
@@ -312,7 +322,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `check` | `check.statement_questions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_statement_check/job.py#L263) |
+| `check` | `check.statement_questions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_statement_check/job.py#L269) |
 
 ### Accepted input declarations
 
