@@ -105,13 +105,15 @@ class Library:
         visit(key)
         return order
 
-    def externals(self, key: Key) -> dict[str, str]:
-        """Functions without a body that the model can call only through a named assumption."""
-        out: dict[str, str] = {}
+    def externals(self, key: Key) -> dict[str, tuple[str, ...]]:
+        """Functions without a body that the model can call only through a named assumption, with
+        the types they are called with."""
+        out: dict[str, tuple[str, ...]] = {}
         for k in self.closure(key):
             t = self.translated(k)
             assert isinstance(t, Translated)
-            out |= t.externals
+            for symbol, types in t.externals.items():
+                out[symbol] = tuple(dict.fromkeys((*out.get(symbol, ()), *types)))
         return out
 
     def contracts(self, key: Key) -> set[str]:

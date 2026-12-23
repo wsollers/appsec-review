@@ -55,6 +55,13 @@ CONTROLS = (
     Control("a right shift goes left", "pure", "lshr", PURE["shl"]),
     Control("a boolean is negated", "pure", "not", "{0}"),
     Control("a true flag becomes zero", "pure", "b2i", "(b2i {w} (!{0}))"),
+    Control("a stored pointer is dropped", "ops", "storePtr", W + "storePtrDropped"),
+    Control("a loaded pointer is one byte off", "ops", "loadPtr", W + "loadPtrPlusOne"),
+    Control("a string keeps its storage", "ops", "StdString.dtor", W + "kept"),
+    Control("storage is not freed", "ops", "Libc.free", W + "kept"),
+    Control("storage is not deleted", "ops", "Libc.opDelete", W + "deleteKept"),
+    Control("sized storage is not deleted", "ops", "Libc.opDeleteSized", W + "deleteSizedKept"),
+    Control("a call is left out", "ops", "call", "nothing"),
 )
 
 
