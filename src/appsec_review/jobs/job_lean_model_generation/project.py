@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
@@ -12,7 +13,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from appsec_review.config.windows_msvc import uses_windows_container
-from appsec_review.container_runtime import ContainerExecutor
+from appsec_review.container_runtime import ContainerExecutor, ExecutionRequest, Mount
 from appsec_review.container_runtime.project_images import receipt_build_image
 from appsec_review.jobs.compiler_options import OPTIMIZATION
 from appsec_review.jobs.cpp_index_scopes import (
@@ -42,6 +43,7 @@ from appsec_review.lean.extract.inventory import Origins, Program, code_argument
 from appsec_review.lean.extract.linked import Ask, library_imports, linked_libraries
 from appsec_review.lean.extract.names_used import LibraryImports
 from appsec_review.lean.extract.regions import SourceRegions, source_regions
+from appsec_review.lean.left_files import read_left_file
 from appsec_review.lean.saved_capture import folder_sha256
 from appsec_review.observability.findings.target_identity import ResolvedTargetIdentity
 
@@ -50,6 +52,7 @@ TARGET = "/target"
 SYSROOT = "/sysroot"
 MOUNTS = {"build": "/build", "sysroot": SYSROOT}
 CONTENT_ALGORITHM = "sha256-bounded-tree-v1"
+IN_IMAGE = Path(__file__).with_name("in_image")
 SHOWN_OPTIONS = 8
 
 
@@ -268,12 +271,35 @@ class NativeTools(Protocol):
         """The IR of each command for the comparison with the build, or why there is none."""
         ...
 
+    def configure(self, source_root: Path, root: str, case: Path) -> Mapping[str, Any]:
+        """Configure the CMake project in folder ``root`` without building it. ``case`` gets its ``build`` folder.
+
+        Returns what ``in_image/configure.py`` writes.
+        """
+        ...
+
+    def in_image(self, tool_id: str) -> NativeTools:
+        """The same tools in another image, which has to be built on this one."""
+        ...
+
+
+class _SameToolsElsewhere(ContainerExecutor):
+    """Runs the requests that name the compiler image in an image that is built on it."""
+
+    def __init__(self, catalog: Any, run_root: Path, tool_id: str) -> None:
+        super().__init__(catalog, run_root)
+        self.tool_id = tool_id
+
+    def execute(self, request: ExecutionRequest) -> Any:
+        return super().execute(replace(request, tool_id=self.tool_id))
+
 
 class ContainerTools:
-    def __init__(self, repository_root: Path, run_root: Path) -> None:
-        catalog = _catalog_for_tool(repository_root, NATIVE_TOOL_ID)
-        tool: Any = catalog.tool(NATIVE_TOOL_ID)
-        self.executor = ContainerExecutor(catalog, run_root)
+    def __init__(self, repository_root: Path, run_root: Path, tool_id: str = NATIVE_TOOL_ID) -> None:
+        catalog = _catalog_for_tool(repository_root, tool_id)
+        tool: Any = catalog.tool(tool_id)
+        self.roots = repository_root, run_root
+        self.executor = _SameToolsElsewhere(catalog, run_root, tool_id)
         self.image = OutsideSource(tool.tag, self.executor.resolve_image(tool).removeprefix("sha256:"))
 
     def capture(self, project: Project, work: Path) -> Capture:
@@ -297,6 +323,19 @@ class ContainerTools:
             return front_end(self.executor, project.source_root, commands, work, project.recorded, project.mounts)
         finally:
             shutil.rmtree(work, ignore_errors=True)
+
+    def configure(self, source_root: Path, root: str, case: Path) -> Mapping[str, Any]:
+        done = self.executor.execute(ExecutionRequest(
+            tool_id=NATIVE_TOOL_ID, argv=("/usr/bin/python3", "/in_image/configure.py", f"{TARGET}/{project_prefix(root)}"),
+            target_root=source_root.resolve(), scratch_root=case, extra_mounts=(Mount(IN_IMAGE, "/in_image", True),),
+            working_directory="/scratch"))
+        result = case / "result.json"
+        if not os.path.lexists(result):
+            raise CaptureError(f"it could not be configured: {done.terminal_status} (exit {done.exit_code})")
+        return json.loads(read_left_file(result))
+
+    def in_image(self, tool_id: str) -> NativeTools:
+        return ContainerTools(*self.roots, tool_id)
 
 
 def compared(first: CapturedUnit, other: CapturedUnit) -> CapturedUnit:

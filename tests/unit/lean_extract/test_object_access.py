@@ -169,5 +169,19 @@ def test_the_real_callers_of_the_listed_functions_are_named(tmp_path: Path) -> N
         "b.c": "other top global ptr null\nmain ir %p = load ptr, ptr @other ; %r = call i32 %p(i32 %x) ; ret i32 %r\n",
     }
     [found] = answers(tmp_path, files, stated(tmp_path, files, "a.c"))
-    assert found.obstacles == () and set(found.callers) == {"direct", "through", "wraps"}
+    assert found.obstacles == () and set(found.around) == {"direct", "through", "wraps"}
     assert found.called_outside == ("set",)
+
+
+def test_for_a_variable_the_order_matters_from_the_start_of_the_program(tmp_path: Path) -> None:
+    files = {"a.c": ("count top global i32 9\nset ir store i32 1, ptr @count ; ret i32 0\n"
+                     "use ir %r = load i32, ptr @count ; ret i32 %r\n"
+                     "main call early start idle\nearly call deep\ndeep call use\nstart call set\nidle and 1\n")}
+    kept = stated(tmp_path, files, "a.c", name="kept", listed="use")
+    made = stated(tmp_path, files, "a.c", name="made", listed="set")
+    use, make = (row["assumptions"][-1]["keepers"]["kept_by"] for row in (kept, made))
+    made["functions"] += kept["functions"]
+    made["assumptions"][-1]["keepers"].update(established_by=make, kept_by=use)
+    before, after = answers(tmp_path, files, kept, made)
+    assert before.around == ("deep",), "it is true from the start and nothing ends it"
+    assert (after.obstacles, set(after.around)) == ((), {"main", "early", "deep", "start"})
