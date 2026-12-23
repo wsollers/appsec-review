@@ -444,7 +444,9 @@ class Question:
     def level(self, start: Entry) -> ReproductionLevel:
         """How much a native call that starts at a function shows about the component."""
         row = self.contract.function(start.function_id)
-        entered = row is not None and row.role is FunctionRole.ENTRY and row.linkage_name in (None, start.key[1])
+        unit, symbol = start.key
+        entered = (row is not None and row.role is FunctionRole.ENTRY and row.linkage_name in (None, symbol)
+                   and row.unit in (None, unit))
         return ReproductionLevel.COMPONENT_ENTRY if entered else ReproductionLevel.FUNCTION_HARNESS
 
     def setup(self, start: Entry) -> tuple[str, ...]:
