@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from appsec_review.reporting.formalization_answers import READINGS
+from appsec_review.reporting.formalization_attempts import ALL_CLAIMS, NO_CLAIM, STOPPED_CLAIMS
 from appsec_review.reporting.formalization_score import score_manifest
 
 _QUESTIONS = {"value": "Does formalization have value? (DDNet fix-history list)",
@@ -90,15 +91,48 @@ def _verdict(name: str, row: Mapping[str, Any], tested: Mapping[str, Any]) -> li
 
 
 def _run(row: Mapping[str, Any]) -> str:
-    missing = [*(f"{name} did not finish" for name in row["unfinished_jobs"]),
-               *(f"contract {name} has no saved round" for name in row["contracts_without_round"])]
-    if row["claims_stopped_by_a_tool"]:
-        missing.append(f"claims whose decision a tool stopped: {row['claims_stopped_by_a_tool']}")
+    commit, *repaired = (name[:9] for name in row["commits"])
     gaps = "; ".join(f"{name}: " + ", ".join(f"{count} {code.replace('_', ' ')}" for code, count in codes.items())
                      for name, codes in row["gaps"].items())
-    return (f"Pipeline run {row['run_id']} of commit {row['commit'][:9]}{', which continues ' + row['continues'] if row['continues'] else ''}: "
-            f"{'finished' if row['finished'] else 'not finished (' + '; '.join(missing) + ')'}."
-            f"{' Gaps that jobs reported: ' + gaps + '.' if gaps else ''}")
+    unfinished = ", ".join(row["unfinished_jobs"])
+    return " ".join(filter(None, (
+        f"Pipeline run {row['run_id']}" + (f", {row['attempt'].replace('_', ' ')} of the saved round" if row["attempt"] else "")
+        + f", stated to be of commit {commit}" + (f" and repaired at {', '.join(repaired)}" if repaired else "")
+        + (f", after {row['follows']}" if row["follows"] else "") + ":",
+        f"not finished ({unfinished} did not finish)." if unfinished else "finished.",
+        f"Claims that a tool stopped: {row['claims_stopped_by_a_tool']}." if row["claims_stopped_by_a_tool"] else "",
+        f"Contracts without a saved round: {', '.join(row['contracts_without_round'])}."
+        if row["contracts_without_round"] else "",
+        f"Gaps that jobs reported: {gaps}." if gaps else "")))
+
+
+_COUNTS_FOR = {ALL_CLAIMS: "all claims", STOPPED_CLAIMS: "claims a tool had stopped", NO_CLAIM: "nothing"}
+
+
+def _attempts(run: Mapping[str, Any]) -> list[str]:
+    """Every attempt of the jobs of one run. Only the ones that count are in the cost of the pipeline."""
+    rows = run.get("attempts") or ()
+    if not rows:
+        return []
+    lost = [row for row in rows if row["counts_for"] == NO_CLAIM]
+    timed = [row["wall_ms"] for row in lost if row["wall_ms"] is not None]
+    lines = [f"### Attempts of the jobs of {run['run_id']}", "",
+             "Model calls and tokens are those in the run's event log. An attempt with none recorded made none, or its "
+             "job does not record them.", ""]
+    lines += _table(("Job", "Part", "Attempt", "How it ended", "Minutes", "Model calls", "Tokens in", "Tokens out",
+                     "Used for"), (
+        (row["job_id"], row["instance"], row["attempt_id"].removeprefix("attempt_"),
+         (row["status"] or "stopped without a status") + (f" ({row['error']})" if row["error"] else ""),
+         "unknown" if row["wall_ms"] is None else _minutes(row["wall_ms"]),
+         "none recorded" if row["model_calls"] is None else str(row["model_calls"]) + (
+             f" ({row['calls_without_usage']} without usage)" if row["calls_without_usage"] else ""),
+         *("-" if row[name] is None else row[name] for name in ("input_tokens", "output_tokens")),
+         _COUNTS_FOR[row["counts_for"]]) for row in rows))
+    if lost:
+        lines += [f"Attempts used for nothing: {len(lost)}. They took {_minutes(sum(timed))} minutes"
+                  + (f", without the {len(lost) - len(timed)} whose time is unknown" if len(timed) < len(lost) else "")
+                  + ". The cost of the pipeline does not include them.", ""]
+    return lines
 
 
 def _list(row: Mapping[str, Any]) -> list[str]:
@@ -137,6 +171,13 @@ def _list(row: Mapping[str, Any]) -> list[str]:
             (_NAMES[method], cost["settled"], _minutes(cost["total"]["wall_ms"]), _minutes(cost["wall_ms_per_settled"]),
              cost["total"]["model_calls"], _price(cost["total"]),
              _minutes(cost["build"]["wall_ms"]) if cost["build"] else "-") for method, cost in measured.items()))
+    for run in row["runs"]:
+        lines += _attempts(run)
+    if row["second_attempt"]:
+        lines += ["### Findings that the second attempt decided, or decided differently"]
+        lines += _table(("Finding", "Label", "First attempt", "Second attempt", "Which counts"), (
+            (part["finding_id"], part["label"].replace("_", " "), part["first"], part["second"], part["counts"])
+            for part in row["second_attempt"]))
     if row["changes"]:
         lines += ["### Earlier decisions after the change", "",
                   f"{row['changes']['silent_carry_overs']} silently carried over, of which "
