@@ -863,6 +863,19 @@ def expand(text: str, macros: Mapping[str, str], members: Members) -> str:
     return re.sub(r"\b(\w+) \+ 0(?=\))", r"\1", text)
 
 
+def with_clauses(text: str, more: str) -> str:
+    """The description ``text`` with more clauses. The format takes ``requires`` and ``ensures`` once, so these are joined."""
+    rows = [row.strip() for row in text.split(";")]
+    for row in map(str.strip, more.split(";")):
+        word, _, condition = row.partition(" ")
+        at = next((n for n, old in enumerate(rows) if word in ("requires", "ensures") and old.startswith(f"{word} ")), None)
+        if at is None:
+            rows.append(row)
+        else:
+            rows[at] = f"{word} ({rows[at].removeprefix(word).strip()}) ∧ ({condition})"
+    return "; ".join(rows)
+
+
 def applies(patterns: str | list[str], function: Function) -> bool:
     name = plain_name(function.row.qualified_name)
     return any(re.fullmatch(item, name) for item in ([patterns] if isinstance(patterns, str) else patterns))
@@ -1149,7 +1162,8 @@ class ContractWriter:
         functions than this tool.
 
         A log line can change memory that no argument leads to. Whether that matters depends on what the
-        caller reads next, so the text of a row with `by_contract` ends with the component's own part.
+        caller reads next, so the text of a row with `by_contract` ends with the component's own part. If the
+        component's calls pass a pointer that leads to such memory, that part adds clauses to the formal text.
         """
         described = library_symbols(self.d.config)
         reached = {name: types for name, types in self.d.outside_types(self.functions, self.named).items() if name not in described}
@@ -1170,6 +1184,8 @@ class ContractWriter:
             if part := own.get(symbol):
                 item = {**item, "statement": f"{item['statement']} {part['statement']}",
                         "refs": list(dict.fromkeys((*item["refs"], *part["refs"])))}
+                if "lean" in part:
+                    item["lean"] = with_clauses(item["lean"], expand(part["lean"], self.component["macros"], self.d.members))
             if item.get("ends") and item.get("library"):
                 continue
             key, text = outside_id("external", symbol), item.get("lean")

@@ -182,6 +182,22 @@ def test_a_component_says_what_it_reads_after_a_call_with_effects_that_no_argume
             texts(reached, *uses)
 
 
+def test_a_component_adds_what_a_call_can_change_through_its_own_arguments(udp_model):
+    log = {"symbol": "log", "statement": "A line can be sent.", "why": "", "refs": [], "by_contract": True,
+           "lean": "returns; requires terminated(arg1) ∨ arg1 = null; ensures unchanged(variable(files), 8)"}
+    use = {"symbol": "log", "statement": "It is sent to the ring at `arg2`.", "refs": [], "lean": """
+        requires readable(arg2, {CRing}); changes {state:arg2}, 4 if u32({state:arg2}) = 1; ensures u32({state:arg2}) < 3"""}
+    members = SimpleNamespace(value=lambda match: {"{CRing}": "12", "{CRing.m_State}": "8"}[match.group(0)])
+    d = SimpleNamespace(functions=[], config={"outside": [log]}, members=members, outside_types=lambda *_: {"log": {"void (ptr, ptr)"}})
+    component = {"id": "ring", "macros": {"state": "$1 + {CRing.m_State}"}, "outside_use": [use]}
+
+    [row] = udp_model.ContractWriter(d, component).outside()
+
+    assert row["lean"] == (
+        "returns; requires (terminated(arg1) ∨ arg1 = null) ∧ (readable(arg2, 12)); "
+        "ensures (unchanged(variable(files), 8)) ∧ (u32(arg2 + 8) < 3); changes arg2 + 8, 4 if u32(arg2 + 8) = 1")
+
+
 def test_a_component_cannot_reach_a_function_whose_code_only_this_tool_leaves_out(udp_model):
     row = {"symbol": "connect", "statement": "It opens a socket.", "why": "", "refs": []}
 
