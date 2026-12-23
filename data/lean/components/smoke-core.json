@@ -1460,7 +1460,7 @@
   "exclusions": [
     {
       "subject": "other programs of the project",
-      "reason": "CMakeLists.txt links src/protocol.cpp and src/util.c only into smoke_server. The callers that the assumptions name are those of that program."
+      "reason": "CMakeLists.txt links src/protocol.cpp and src/util.c into smoke_server. The callers that the assumptions name are those of that program. At some commits it also links both files into the test program studio-policy. The program's own file, src/studio_test.cpp, calls none of their functions. It reaches them only through files that smoke_server contains as well."
     },
     {
       "subject": "other requests and other processes",

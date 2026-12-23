@@ -50,7 +50,7 @@ def test_each_contract_covers_its_sources() -> None:
 
 
 def test_contracts_for_one_commit_share_no_function() -> None:
-    """Of several contracts for a function, the one written for the commit of the run answers. It must be the only one."""
+    """Of several contracts for a function, the one for the commit of the run answers. It must be the only one."""
     owners: dict[tuple[str, str | None, str], set[str]] = {}
     for path in sorted((ROOT / "data/lean/components").glob("*.json")):
         contract = ComponentContract.from_mapping(json.loads(path.read_text(encoding="utf-8")))
