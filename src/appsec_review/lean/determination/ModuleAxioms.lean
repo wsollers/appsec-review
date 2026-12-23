@@ -9,7 +9,7 @@ proof rests on is read from the export that the kernels check.
 
 open Lean
 
-def constantsIn : ConstantInfo ? Array Name
+def constantsIn : ConstantInfo → Array Name
   | .axiomInfo v => #[v.name]
   | .defnInfo v | .thmInfo v | .opaqueInfo v => v.type.getUsedConstants ++ v.value.getUsedConstants
   | info => info.type.getUsedConstants
@@ -17,10 +17,10 @@ def constantsIn : ConstantInfo ? Array Name
 /-- Arguments: the axioms that are allowed, `--`, and the modules, of which the last imports the others.
 Prints the module, the declaration and the axiom as a JSON array for each use of another axiom. -/
 def main (args : List String) : IO Unit := do
-  let allowed := (args.takeWhile (? != "--")).map String.toName
-  let modules := ((args.dropWhile (? != "--")).drop 1).map String.toName
+  let allowed := (args.takeWhile (· != "--")).map String.toName
+  let modules := ((args.dropWhile (· != "--")).drop 1).map String.toName
   let some last := modules.getLast? | throw <| IO.userError "no module was named"
-  let env ? importModules #[{ module := last }] {}
+  let env ← importModules #[{ module := last }] {}
   for module in modules do
     let some index := env.getModuleIdx? module | throw <| IO.userError s!"{module} is not imported"
     let some data := env.header.moduleData[index.toNat]? | throw <| IO.userError s!"{module} is not loaded"
