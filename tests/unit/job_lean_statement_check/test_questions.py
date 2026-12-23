@@ -192,7 +192,7 @@ def test_what_a_search_of_the_programs_answers_is_not_asked_but_named_next_to_wh
     scene, claim = replace(target(), **searching(("server", ()))), finding()
     found = questions_about(code_of(scene, tmp_path, SOURCE), {claim.claim_id: claim}, [freeze(scene, claim)])
     asked = {row.subject_id: row.request for row in found.tasks if row.subject is CheckSubject.ASSUMPTION}
-    assert "no-hook" not in {*asked, *(row.subject for row in found.unasked)}
+    assert "limit:libc/no-hook" not in {*asked, *(row.subject for row in found.unasked)}
     assert any("a search of every program decides whether it holds: The program sets no hook for recv." in line
                for line in asked["external:recv"].reading)
 

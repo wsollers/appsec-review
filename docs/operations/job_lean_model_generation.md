@@ -409,6 +409,8 @@ say that. The library file names it under `limits`, and each description that ne
 - **In the contract,** each limit is an assumption with the ID `limit:<library_id>/<limit_id>`. Only decisions
   that use a description with that limit rest on it. The words, names and exceptions of a limit are part of the
   hash of every description that names it.
+- **An assumption that the contract states itself** and that has no `lean_expr` still counts for every decision
+  of the contract, even if a description names it under `limits`.
 - **If a limit is not shown to hold,** no refutation can rest on the descriptions that need it. The finding is
   undecided with `assumption_unconfirmed`, and the text names what was found and where. Confirmed findings are
   not affected.

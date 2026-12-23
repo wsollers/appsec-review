@@ -211,7 +211,7 @@ def catalog_fixture(root: Path, *, source_fingerprint: str | None = None) -> dic
             package["inventory"] = list(item["markers"])
             facts = dict(item["descriptor_facts"])
         else:
-            facts = android_descriptor_facts(package) or {}
+            facts = {**(android_descriptor_facts(package) or {}), **item.get("descriptor_facts", {})}
         target = {**item, "descriptor_package": package,
                   "project_type": facts.get("kind", "unity" if item.get("engine") else "generic") if facts else "generic",
                   "descriptor_facts": facts or {}}

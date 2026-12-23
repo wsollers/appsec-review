@@ -484,14 +484,14 @@ def test_what_a_description_takes_for_granted_has_to_hold_in_every_program(
         settings: dict[str, Any], problem: str | None) -> None:
     target, row, proposition, state = case(Target(**settings))
     result = refuted(target, row, proposition)
-    text = f"no-hook is not shown to hold for external:recv: {problem}"
+    text = f"limit:libc/no-hook is not shown to hold for external:recv: {problem}"
     found = check_determination(result, row, proposition, state)
     assert (text in found) if problem else found == ()
     support = {item.assumption_id: item.support for item in result.assumptions}
-    assert support["no-hook"] is (V.AssumptionSupport.ASSUMED if problem else V.AssumptionSupport.SEARCHED)
-    open_ = closed(reopened(result, R.ASSUMPTION_UNCONFIRMED, "no-hook", remaining_effects=()))
+    assert support["limit:libc/no-hook"] is (V.AssumptionSupport.ASSUMED if problem else V.AssumptionSupport.SEARCHED)
+    open_ = closed(reopened(result, R.ASSUMPTION_UNCONFIRMED, "limit:libc/no-hook", remaining_effects=()))
     assert check_determination(open_, row, proposition, state) == (
-        () if problem else ("nothing shows that no-hook is assumption_unconfirmed",))
+        () if problem else ("nothing shows that limit:libc/no-hook is assumption_unconfirmed",))
 
 
 def test_a_decision_that_does_not_use_the_description_does_not_need_what_it_takes_for_granted() -> None:
@@ -500,7 +500,7 @@ def test_a_decision_that_does_not_use_the_description_does_not_need_what_it_take
     proposition = freeze(target, row, function_id="read_u16")
     state = target.checked(row, proposition)
     result = refuted(target, row, proposition)
-    assert "no-hook" not in {item.assumption_id for item in result.assumptions}
+    assert "limit:libc/no-hook" not in {item.assumption_id for item in result.assumptions}
     assert check_determination(result, row, proposition, state) == ()
 
 
