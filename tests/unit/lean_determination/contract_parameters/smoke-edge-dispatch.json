@@ -1,0 +1,9 @@
+{
+  "sources": [
+    "src/request.cpp"
+  ],
+  "parameters": {
+    "handle_request": "line:Ptr len:64 sock:32 session:Ptr"
+  },
+  "outside": {}
+}

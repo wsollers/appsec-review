@@ -1,7 +1,8 @@
 """Which compiled functions a contract leaves to an assumption, and which ones outside it stop a model.
 
 The contract decides. Its assumption ``external:<symbol>`` keeps a function that the build compiles
-outside the model, together with whatever only that function calls. ``build_manifest`` lists these
+outside the model, together with whatever only that function calls. ``external:<symbol>@<unit>`` does so
+for a function that only its own unit can call. ``build_manifest`` lists these
 functions in the manifest, and ``with_boundary`` reads the code the way a manifest describes.
 """
 
@@ -15,7 +16,14 @@ from appsec_review.lean.determination.inventory import CallGraph
 
 from .inventory import Key, Program
 from .library import Library
-from .manifest import BlockingFunction, compiled_bodies, described_functions, exports, scoped_functions
+from .manifest import (
+    BlockingFunction,
+    assumption_name,
+    boundary_names,
+    compiled_bodies,
+    described_functions,
+    scoped_functions,
+)
 from .outcomes import short_name
 from .translate import SEVERAL_DEFINITIONS, Project, Refused, Translated
 
@@ -27,7 +35,7 @@ def with_boundary(program: Program, symbols: Iterable[str]) -> Program:
         return program
     result = copy.copy(program)
     result.project = project
-    project.ambiguous = result.is_ambiguous
+    project.know(result.is_ambiguous, program.project.local)
     return result
 
 
@@ -42,12 +50,13 @@ def blocking_functions(
     """The contract functions that have no model only because of compiled code outside the contract.
 
     Each comes with the first functions outside the contract that stop it, for example ``uncompress``
-    and not what ``uncompress`` calls. Every answer was tried: without the code of these functions
-    it translates.
+    and not what ``uncompress`` calls. A function that only its own unit can call is named only if
+    leaving out what it calls is not enough. Every answer was tried: without the code of these
+    functions it translates.
     """
     scoped, _ = scoped_functions(contract, graph)
     own = {program.by_key[key] for key in scoped.values()}
-    bodies = exports(program)
+    bodies = boundary_names(program)
     library = Library(program.project, program.canonical)
     stopped = {
         name: program.by_key[key]
@@ -89,7 +98,10 @@ def _ways_out(
         elif callee not in seen:
             deeper = _ways_out(program, library, callee, own, bodies, seen | {key})
             if deeper is None:
-                return None
+                name = program.project.local.get(callee)
+                if name is None or program.canonical(callee) in own:
+                    return None
+                deeper = {name}
             names |= deeper
     return names
 
@@ -108,6 +120,7 @@ def _outside(
     return tuple(
         BlockingFunction(
             symbol,
+            assumption_name(symbol),
             short_name(graph.rows[program.keys[body]].qualified_name),
             compiled_bodies(program, graph, bodies[symbol]),
         )
