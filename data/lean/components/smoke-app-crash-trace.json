@@ -2786,11 +2786,5 @@
       "function_ids": null
     }
   ],
-  "libraries": [
-    {
-      "library_id": "libstdcxx-14.2.0",
-      "sha256": "4126e311a964d75a11d606d200340f23332d4e22aa11bb4027fa751f25094914",
-      "sizes": []
-    }
-  ]
+  "libraries": []
 }

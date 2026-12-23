@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from appsec_review.inference import ModelRequest, ModelResult
+from appsec_review.jobs.job_lean_statement_check import failure_classes
 from appsec_review.jobs.job_lean_statement_check.asking import ANSWER_SCHEMA, Checker
 from appsec_review.jobs.job_lean_statement_check.settings import StatementCheckSettings
 from appsec_review.jobs.job_lean_statement_check.sources import Code, SourceFiles
@@ -118,6 +119,11 @@ def checker(**settings: Any) -> Checker:
     return Checker.configured(StatementCheckSettings.from_mapping(settings), ROOT)
 
 
+def failure_reader() -> Checker:
+    """The agent that names the failures in a finding."""
+    return failure_classes.configured(StatementCheckSettings.from_mapping({}), ROOT)
+
+
 def configuration() -> Any:
     """What the command reads its settings from."""
     return SimpleNamespace(job=lambda _: SimpleNamespace(typed_settings=StatementCheckSettings.from_mapping({})))
@@ -133,17 +139,27 @@ def says(answer: str = "yes", reason: str = "src/packet.cpp:7 shows it.") -> Mod
     return reply({"schema": ANSWER_SCHEMA, "reason": reason, "answer": answer})
 
 
-class Model:
-    """Answers each question with what ``choose`` returns for the request, and remembers the requests."""
+def names(*classes: str, reason: str = "The text says so.") -> ModelResult:
+    """The kinds of failure that a finding reports."""
+    return reply({"schema": "appsec-review/failure-classes-answer/1", "reason": reason,
+                  "failure_classes": list(classes)})
 
-    def __init__(self, choose: Callable[[Mapping[str, Any]], ModelResult | Exception], about: str = "check") -> None:
+
+class Model:
+    """Answers each question with what ``choose`` returns for the request, and remembers the requests.
+
+    ``about`` is the part of a request that ``choose`` gets, or None for all of it.
+    """
+
+    def __init__(self, choose: Callable[[Mapping[str, Any]], ModelResult | Exception],
+                 about: str | None = "check") -> None:
         self._choose, self._about, self._lock = choose, about, threading.Lock()
         self.requests: list[ModelRequest] = []
 
     def __call__(self, request: ModelRequest, *, timeout_seconds: int) -> ModelResult:
         with self._lock:
             self.requests.append(request)
-            said = self._choose(request.summary[self._about])
+            said = self._choose(request.summary if self._about is None else request.summary[self._about])
         if isinstance(said, Exception):
             raise said
         return said

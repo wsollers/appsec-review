@@ -45,7 +45,7 @@ from appsec_review.lean.runner import LeanContainerRunner
 from tests.unit.lean_determination.examples import ROOT
 from tests.unit.lean_determination.scenes import NO_UB, Scene, ensures
 from tests.unit.lean_determination.test_counterexample import IR, SECOND, SOURCE, UNIT, about_an_object, question
-from tests.unit.lean_determination.test_repair import CONDITIONS, PARAMETERS
+from tests.unit.lean_determination.test_repair import CHAINED, CONDITIONS, OBJECTS, PARAMETERS
 
 ROW = (("row", "const char *", "Ptr"), ("n", "unsigned int", "BitVec 32"))
 FUEL = ("fuel", "", "Nat")
@@ -173,7 +173,8 @@ def test_lean_and_the_search_read_a_condition_alike(tmp_path: Path) -> None:
     """``pick`` says which of the conditions of the unit tests an input has to meet."""
     comparer = compile_and_model(tmp_path, {"src/row.cpp": FRAME}, ("src/row.cpp", ("-std=c++17",)))
     key = ("src/row.cpp", "item")
-    needs = [f"pick.toNat = {k} -> ({need})" for k, (need, _) in enumerate(CONDITIONS)]
+    asked_for = [*(need for need, _ in (*CONDITIONS, *CHAINED)), *OBJECTS]
+    needs = [f"pick.toNat = {k} -> ({need})" for k, need in enumerate(asked_for)]
     statement = Scene.of(*needs, parameters=(*PARAMETERS, ("pick", "unsigned int", "BitVec 32")), result="BitVec 32",
                          model=comparer.library.module(key).name).statement(NO_UB)
     start = Entry("item", key, statement)
@@ -184,7 +185,7 @@ def test_lean_and_the_search_read_a_condition_alike(tmp_path: Path) -> None:
 
     said, unit = stated.read(statement, start.space), comparer.library.project.units[key[0]]
     rows, types = parameters(unit.module, unit.layout, plan.translated.function), Types(unit.module)
-    assert len(said.allowed) == len(needs)
+    assert len(said.allowed) == len(needs) and said.unread == ()
 
     def met(cid: str) -> bool:
         state = Attempt(types, rows, said, cases[cid], (), random.Random(1))
@@ -195,6 +196,21 @@ def test_lean_and_the_search_read_a_condition_alike(tmp_path: Path) -> None:
     assert set(asked.values()) == set(range(len(needs)))
     changed, others = ([answers[cid].allowed for cid in asked if int(cid) % 2 == odd] for odd in (1, 0))
     assert sum(changed) > 0.6 * len(changed) and sum(others) < 0.5 * len(others)
+
+
+def test_inputs_are_searched_for_a_valid_string(tmp_path: Path) -> None:
+    """``s`` is a string in every input, and ``f``, which starts with characters, in none."""
+    comparer = compile_and_model(tmp_path, {"src/row.cpp": FRAME}, ("src/row.cpp", ("-std=c++17",)))
+    key, half = ("src/row.cpp", "item"), 1 << 31
+    statement = Scene.of(
+        f"pick.toNat < {half} → string(s) ∧ apart(string(s), f, 96) ∧ has_text(s)",
+        f"{half} ≤ pick.toNat → string(f)", parameters=(*PARAMETERS, ("pick", "unsigned int", "BitVec 32")),
+        result="BitVec 32", model=comparer.library.module(key).name).statement(NO_UB)
+    start = Entry("item", key, statement)
+    cases = {f"{n}": case for n, case in enumerate(planned(comparer, start, 200, 0).cases)}
+    allowed = {cid for cid, answer in evaluate(comparer, start, cases).items() if answer.allowed}
+    assert allowed == {cid for cid, case in cases.items() if case.args[5][1] < half}
+    assert 0 < len(allowed) < len(cases)
 
 
 def test_a_fact_about_an_object_that_no_function_receives(item: Question) -> None:

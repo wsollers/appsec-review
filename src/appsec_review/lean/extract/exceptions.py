@@ -47,6 +47,9 @@ LIBRARY_CLASSES: dict[str, str | None] = {
 RULE_CONSTANTS = {
     "Exn.runtimeError": ("_ZTVSt13runtime_error", "_ZNSs4_Rep20_S_empty_rep_storageE"),
     "Exn.dropRuntimeError": ("_ZTVSt13runtime_error",),
+    # Also stands for ``Exn.outOfRangeStr``.
+    "Exn.outOfRange": ("_ZTVSt11logic_error", "_ZTVSt12out_of_range", "_ZNSs4_Rep20_S_empty_rep_storageE"),
+    "Exn.dropOutOfRange": ("_ZTVSt11logic_error",),
 }
 
 _KIND = "_ZTVN10__cxxabiv1{}E"

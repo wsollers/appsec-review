@@ -56,6 +56,8 @@ def _whole(keys: Iterable[str], component: Component) -> Iterator[_Wanted]:
         if code and code.source_path and code.start_line and code.end_line and code.in_target:
             yield _Wanted(code.qualified_name, code.source_path, code.start_line, code.end_line,
                           code.source_text_sha256)
+        for row in code.code_elsewhere if code and code.in_target else ():
+            yield _Wanted(f"code that {code.qualified_name} contains", row.source_path, row.start_line, row.end_line, None)
 
 
 def read_source(root: Path | None, claim: Claim, functions: Iterable[str], component: Component,

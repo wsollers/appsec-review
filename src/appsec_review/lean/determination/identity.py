@@ -175,8 +175,8 @@ def read_code_place(read: Fields) -> tuple[str | None, int | None, int | None, b
     return path, first, last, generated, outside
 
 
-def read_dependencies(read: Fields, name: str, minimum: int = 0) -> tuple[Dependency, ...]:
-    rows = read.items(name, Dependency.from_mapping, limit=4096, minimum=minimum)
+def read_dependencies(read: Fields, name: str, minimum: int = 0, *, limit: int = 4096) -> tuple[Dependency, ...]:
+    rows = read.items(name, Dependency.from_mapping, limit=limit, minimum=minimum)
     if len({row.key for row in rows}) != len(rows):
         raise read.fail(name, "must not repeat a dependency")
     return tuple(sorted(rows, key=lambda row: row.key))

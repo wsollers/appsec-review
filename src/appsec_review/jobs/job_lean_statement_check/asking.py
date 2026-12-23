@@ -6,8 +6,9 @@ and ``appsec-review lean check-statement`` both ask through here.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+import re
 import time
 from typing import Any
 
@@ -27,10 +28,12 @@ from appsec_review.inference import (
 )
 from appsec_review.inference.errors import ExecutionLimit
 from appsec_review.inference.response_contract import compile_response_contract
+from appsec_review.lean.asking import printable
 from appsec_review.lean.contracts import LeanModelProfile, LeanRetrySettings, validate_lean_document
+from appsec_review.lean.determination.finding_words import FindingWords
 from appsec_review.lean.determination.identity import Agent, Cost
-from appsec_review.lean.determination.statement_check import CheckTask, StatementCheck
-from appsec_review.lean.determination.vocabulary import AuthorKind, CheckAnswer
+from appsec_review.lean.determination.statement_check import FINDING, CheckTask, StatementCheck
+from appsec_review.lean.determination.vocabulary import AuthorKind, CheckAnswer, CheckSubject
 from appsec_review.runtime import execution_safety as safety
 from appsec_review.storage.atomic import canonical_json_sha256
 
@@ -40,6 +43,7 @@ WORKER_ID = "lean_statement_check"
 ANSWER_SCHEMA = SPECIALIZED_WORKERS[WORKER_ID].response
 RESPONSE_SCHEMA = "appsec-review/statement-check-response/1"
 CHECKER_NAME = "statement-checker"
+_LONGEST_REASON = 20_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,10 +85,30 @@ class Checker:
 
 
 @dataclass(frozen=True, slots=True)
+class FailureTask:
+    """The question which kinds of failure a finding reports.
+
+    It is about the words alone, so findings with the same words share it and it belongs to none of them.
+    """
+
+    request: FindingWords
+    subject: CheckSubject = field(default=CheckSubject.FAILURE_CLASS, init=False)
+    subject_id: str = field(default=FINDING, init=False)
+    claim: None = field(default=None, init=False)
+
+    @property
+    def subject_sha256(self) -> str:
+        return self.request.identity_sha256
+
+
+Task = CheckTask | FailureTask
+
+
+@dataclass(frozen=True, slots=True)
 class Reply:
     """Either ``check`` and the ``response`` behind it, or the ``problem`` that left the question open."""
 
-    task: CheckTask
+    task: Task
     cost: Cost
     check: StatementCheck | None = None
     response: Mapping[str, Any] | None = None
@@ -139,6 +163,11 @@ class Asked:
     def response_sha256(self) -> str:
         return canonical_json_sha256(self.response)
 
+    @property
+    def reason(self) -> str:
+        """As a record can hold it. Unusual spaces and characters are replaced, but the response keeps them."""
+        return printable(re.sub(r"[^\S\n\t]", " ", (self.proposal or {})["reason"]), _LONGEST_REASON)
+
 
 def ask(checker: Checker, task: CheckTask, *, attempt: int = 1, infer: Infer = default_infer,
         run_root: Path | None = None) -> Reply:
@@ -148,7 +177,7 @@ def ask(checker: Checker, task: CheckTask, *, attempt: int = 1, infer: Infer = d
         subject_id=task.subject_id, request_sha256=task.request.identity_sha256, infer=infer, run_root=run_root)
     if asked.proposal is None:
         return Reply(task, asked.cost, problem=asked.problem, category=asked.category)
-    check = task.answered(checker.agent, CheckAnswer(asked.proposal["answer"]), asked.proposal["reason"],
+    check = task.answered(checker.agent, CheckAnswer(asked.proposal["answer"]), asked.reason,
                           response_sha256=asked.response_sha256, cost=asked.cost, attempt=attempt)
     return Reply(task, asked.cost, check, asked.response)
 
@@ -215,4 +244,4 @@ def put(checker: Checker, base: ModelRequest, errors_in: Callable[[Any], Iterabl
 
 
 def _told(problems: list[str]) -> str:
-    return "; ".join(dict.fromkeys(problems))[:2000]
+    return printable("; ".join(dict.fromkeys(problems)), 2000)

@@ -7,7 +7,7 @@ import re
 from typing import Any, ClassVar
 
 from ..contracts import ALLOWED_STANDARD_AXIOMS
-from ._fields import Document, Fields, optional_field, unique_by
+from ._fields import MODEL_LIST_LIMIT, Document, Fields, optional_field, unique_by
 from .component import ComponentContract, ExternalAssumption, limit_problems
 from .identity import (
     Cost,
@@ -281,8 +281,8 @@ class ModelFunction:
             read.optional("model_symbol", read.lean_name), read.optional("model_sha256", read.sha256),
             read.items("parameters", ModelParameter.from_mapping, limit=256),
             read.optional("result_type", read.text), read.items("variables", ModelVariable.from_mapping),
-            read.scalars("callees", "identifier"),
-            read.scalars("assumption_ids", "identifier"), read.enums("possible_errors", ModelErrorKind),
+            read.scalars("callees", "identifier", limit=MODEL_LIST_LIMIT),
+            read.scalars("assumption_ids", "identifier", limit=MODEL_LIST_LIMIT), read.enums("possible_errors", ModelErrorKind),
             read.optional("not_modeled_reason", lambda name: read.enum(name, NotModeledReason)),
             read.optional("not_modeled_detail", read.text), read_dependencies(read, "depends_on", 1),
             read.optional("unchecked_limits", lambda name: read.items(name, UncheckedLimit.from_mapping, limit=10_000)),
@@ -725,9 +725,9 @@ class ModelManifest(Document):
             read.enum("representation", RepresentationKind),
             ModelBuild.from_mapping(read.take("build"), "manifest.build"), read_tool(read, "translator"),
             read_tool(read, "support_library"), read_tool(read, "lean_toolchain"),
-            read.items("modules", LeanModule.from_mapping),
+            read.items("modules", LeanModule.from_mapping, limit=MODEL_LIST_LIMIT),
             read.items("functions", ModelFunction.from_mapping, limit=100_000, minimum=1),
-            read.items("generated_assumptions", ExternalAssumption.from_mapping), read_cost(read),
+            read.items("generated_assumptions", ExternalAssumption.from_mapping, limit=MODEL_LIST_LIMIT), read_cost(read),
             read.optional("boundary_functions", lambda name: read.items(name, BoundaryFunction.from_mapping)) or (),
             read.optional("linked_libraries", lambda name: read.items(name, LinkedLibrary.from_mapping)) or (),
             read.optional("uncaught_exceptions", lambda name: read.items(name, ProgramExceptions.from_mapping)) or (),

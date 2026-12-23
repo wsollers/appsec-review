@@ -28,7 +28,7 @@ from this one and performs the script-disabled restore (`npm ci`/`npm install`, 
 ## Building and pinning
 
 ```sh
-python3 containers/build.py build audit-buildenv-typescript   # builds its toolchain dependencies first
+python3 containers/build.py build audit-buildenv-typescript   # builds missing toolchain dependencies first
 python3 containers/build.py smoke audit-buildenv-typescript
 python3 containers/build.py security audit-buildenv-typescript
 docker image inspect audit-buildenv-typescript:local --format '{{.Id}}'
