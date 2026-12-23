@@ -982,14 +982,15 @@ class _Translator:
             if sub is not None:
                 self.out.globals.update(sub.globals)
             return self.result(ins, S("call", None, ret, (E("fn", "", (), target), *args), ins.dbg))
-        if isinstance(ret, tuple):
+        if isinstance(ret, tuple) and len(ret) != 2:
             raise Refuse("external function returning an aggregate", detail=name)
         for v, at in zip(ins.args, ins.info["attrs"], strict=True):
             if "byval" in at:
                 raise Refuse("aggregate passed to an external function", detail=name)
             args.append(self.argument(v, at, ins.dbg))
         called(self.out.externals, outside, ins)
-        op = {"p": "ext.ptr", "u": "ext.unit", "b": "ext.bool", "f32": "ext.fp", "f64": "ext.fp"}.get(ret, "ext.int")
+        one = {"p": "ext.ptr", "u": "ext.unit", "b": "ext.bool", "f32": "ext.fp", "f64": "ext.fp"}
+        op = "ext.pair" if isinstance(ret, tuple) else one.get(ret, "ext.int")
         return self.result(ins, S(op, None, ret, (raw(outside), *args), ins.dbg))
 
     def words(self, name: str, ins: Instr) -> set[str]:

@@ -132,6 +132,13 @@ def argument_type(ty: Ty) -> str:
     return f"({text})" if " " in text and not text.startswith("(") else text
 
 
+def part_of(ty: str) -> str:
+    """The reading of one part of a structure that a function outside the model returned."""
+    if ty in ("p", "b"):
+        return {"p": "Val.ptr?", "b": "Val.bool?"}[ty]
+    return f"({'Val.fp?' if ty[0] == 'f' else 'Val.int?'} {ty[1:]})"
+
+
 def lean_string(text: str) -> str:
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
@@ -360,6 +367,8 @@ class FunctionPrinter:
         if s.op.startswith("ext."):
             vals = ", ".join(self.passed(a) for a in s.args[1:])
             w = f" {s.ty[1:]}" if s.op in ("ext.int", "ext.fp") else ""
+            if s.op == "ext.pair":
+                w = "".join(f" {part_of(t)}" for t in s.ty)
             return f"{s.op}{w} {lean_string(s.args[0].data)} [{vals}] {self.site(s)}"
         if s.op == "ptrRel":
             rel, x, y = s.args
