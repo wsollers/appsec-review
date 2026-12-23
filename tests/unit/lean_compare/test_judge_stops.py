@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from appsec_review.lean.compare.judge import Case, Run, judge, parse
+from appsec_review.lean.compare.judge import NOT_BUILT, Case, Run, Verdict, judge, parse
 
 CASE = Case(1, frozenset(), frozenset(), lambda site: None)
 MODEL = "1.0.0 aborted fail R 0 b 2 1 0102 ]"
@@ -102,3 +102,12 @@ def test_a_program_that_ends_itself_ends_the_search_too() -> None:
     assert judge(run, parse(MODEL)[1], None, CASE).result == "error"
     run.memory = Run("report", report={"tool": "asan", "message": "out of memory", "frames": []})
     assert judge(run, parse(MODEL)[1], None, CASE).result == "inconclusive"
+
+
+@pytest.mark.parametrize("model", ["1.0.0 ok - R 0 b 2 1 0102 ]", "1.0.0 ub nullDeref f 1"], ids=["returns", "faults"])
+def test_a_call_of_code_the_build_lacks_counts_as_failed(model: str) -> None:
+    report = {"tool": "asan", "access": "read", "frames": [],
+              "message": "SEGV on unknown address 0x000000000000 (pc 0x000000000000 bp 0x7ffe T0)"}
+    run = parse("1.0 report " + json.dumps(report))[1]
+    case = Case(1, frozenset(), frozenset(), lambda site: ("/target/a.c", 3))
+    assert judge(run, parse(model)[1], None, case) == Verdict("failed", NOT_BUILT)

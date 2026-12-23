@@ -10,12 +10,11 @@ name, a file-local one carries its unit, and an unnamed constant is named after 
 from __future__ import annotations
 
 import hashlib
-import math
 import re
-import struct
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
+from . import floats
 from .llir import GlobalVar, IRSyntaxError, Layout, Module, Type, Value, type_text
 from .mir import signed
 from .ssa import Refuse
@@ -270,8 +269,8 @@ class Statics:
             return list((v.data % (1 << (8 * n))).to_bytes(n, "little"))
         if v.kind == "bytes":
             return list(v.data)
-        if v.kind == "float" and ty in (("float", "float"), ("float", "double")):
-            return list(_float_bytes(v.data, ty[1]))
+        if v.kind == "float":
+            return list(floats.bits(v).to_bytes(n, "little"))
         if v.kind in ("global", "gep"):
             at = self.address(unit, v)
             return [(at, i) for i in range(n)]
@@ -288,8 +287,6 @@ class Statics:
                 b = self._items(unit, x, t)
                 out[off : off + len(b)] = b
             return out
-        if v.kind == "float":
-            raise Refuse("floating point", detail=type_text(ty))
         raise Refuse("constant that contains an address", detail=type_text(ty))
 
     def address(self, unit: str, v: Value) -> Address:
@@ -346,16 +343,3 @@ def as_refusal(e: Refuse | IRSyntaxError) -> Refuse:
     if isinstance(e, Refuse):
         return Refuse(e.construct, detail=e.detail)
     return Refuse("compiled form that could not be read", detail=str(e))
-
-
-def _float_bytes(text: str, kind: str) -> bytes:
-    """LLVM writes a float as a decimal number or as the bits of the double with the same value."""
-    if text.startswith("0x"):
-        if not text[2:3].isdigit() and text[2:3] not in "ABCDEF":
-            raise Refuse("floating point", detail=kind)
-        value = struct.unpack("<d", int(text, 16).to_bytes(8, "little"))[0]
-    else:
-        value = float(text)
-    if math.isnan(value):
-        raise Refuse("floating point", detail=kind)
-    return struct.pack("<f" if kind == "float" else "<d", value)
