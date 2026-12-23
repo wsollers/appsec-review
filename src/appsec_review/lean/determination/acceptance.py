@@ -11,6 +11,7 @@ from typing import Any
 
 from appsec_review.storage.atomic import canonical_json_sha256
 
+from .blind_spots import STACK_ASSUMPTION, out_of_stack
 from .claims import Claim, ClaimSet
 from .component import ExternalAssumption
 from .dependencies import (
@@ -291,6 +292,7 @@ def refutation_obstacles(claim: Claim, proposition: FrozenProposition, state: De
     for part in ground.parts:
         found.extend(_shared_obstacles(part))
     found.extend(_unseen_callers(claim, proposition, ground, state))
+    found.extend(_blind_spots(claim, proposition))
     if not claim.locations:
         found.append(Obstacle(R.CODE_NOT_TRACEABLE, None,
                               "the claim names no location, so nothing shows the proof covers it"))
@@ -305,6 +307,11 @@ def refutation_obstacles(claim: Claim, proposition: FrozenProposition, state: De
                 R.CORRESPONDENCE_DISAGREES if record is not None and record.disagrees
                 else R.CORRESPONDENCE_MISSING, item, f"function {item} has no correspondence evidence"))
     return tuple(found)
+
+
+def _blind_spots(claim: Claim, proposition: FrozenProposition) -> Iterable[Obstacle]:
+    if why := out_of_stack(claim, proposition.mapping.derived_failure):
+        yield Obstacle(UndecidedReason.STACK_USE_NOT_MODELED, STACK_ASSUMPTION, why)
 
 
 def _unproved(ground: Grounds) -> list[tuple[str, str]]:
@@ -429,7 +436,7 @@ def _undecided_problems(result: DeterminationResult, claim: Claim, proposition: 
     """A reason that names evidence has to be true of that evidence."""
     reason, example = result.undecided_reason, result.counterexample
     if reason in (UndecidedReason.OBJECT_STATE_ASSUMED, UndecidedReason.INTERNAL_FACT_NOT_PROVED,
-                  UndecidedReason.CALLERS_NOT_COVERED) and not any(
+                  UndecidedReason.CALLERS_NOT_COVERED, UndecidedReason.STACK_USE_NOT_MODELED) and not any(
             (row.reason, row.subject) == (reason, result.undecided_subject)
             for row in refutation_obstacles(claim, proposition, state)):
         yield f"nothing shows that {result.undecided_subject} is {reason.value}"
