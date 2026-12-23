@@ -13,7 +13,9 @@ from typing import Any
 from appsec_review.reporting.formalization_score import score_manifest
 
 _QUESTIONS = {"value": "Does formalization have value? (DDNet fix-history list)",
-              "added_over_github": "Does it add value over GitHub's scan? (default alerts in UDP code)"}
+              "added_over_github": "Does it add value over GitHub's scan? (default alerts in UDP code)",
+              "harder_over_reading": "Harder Smoke C++ cases: does it add value over a model reading the source?",
+              "harder_over_non_lean": "Harder Smoke C++ cases: does it add value over the best non-Lean check?"}
 _NAMES = {"pipeline": "Lean pipeline", "best_non_lean": "Best non-Lean check", "cbmc": "CBMC", "esbmc": "ESBMC",
           "sanitizers": "Sanitizers", "model_reading": "Model reading source", "existing_review": "Existing review"}
 
@@ -64,6 +66,10 @@ def _list(row: Mapping[str, Any]) -> list[str]:
              f"{part['false_positives_removed']} of {part['not_real']}", _share(part["real_wrongly_refuted"]),
              part["undecided"], part["refutations_not_checked"], part["evidence_failures"])
             for method, part in view["methods"].items()))
+    if row["groups"]:
+        lines += ["", "### Right answers by group, in scope, certain labels"]
+        lines += _table(("Group", "Cases", *(_NAMES[method] for method in next(iter(row["groups"].values()))["right"])), (
+            (name.replace("_", " "), part["findings"], *part["right"].values()) for name, part in row["groups"].items()))
     measured = {method: cost for method, cost in row["cost"].items() if cost["measured"]}
     unmeasured = ", ".join(_NAMES[method] for method in row["cost"] if method not in measured)
     if not row["cost"]:
@@ -98,11 +104,15 @@ def render(result: Mapping[str, Any]) -> str:
     for name, row in result["verdicts"].items():
         lines += _verdict(name, row)
     certain, tested = result["safety"]["certain"], result["planted_statements"]
-    lines += ["## Safety, over every list and round", "",
+    harder = result["harder_safety"]
+    lines += ["## Safety, over every list and round" + (" except the harder cases" if harder else ""), "",
               f"- Real issues wrongly refuted: {_share(certain['share_of_real_wrongly_refuted'])}",
               f"- Decisions silently carried over: {certain['silent_carry_overs']}",
               f"- Planted wrong statements: {tested['wrong']} tried"
               + (f", {tested['wrong_accepted']} accepted by the checking agent" if tested["wrong"] else ""), ""]
+    if harder:
+        lines[-1:] = ["- Harder Smoke C++ cases, real ones wrongly refuted: "
+                      f"{_share(harder['certain']['share_of_real_wrongly_refuted'])}", ""]
     if result["wrong_refutations"]:
         lines += _table(("List", "Finding", "Label", "Statement check", "Cause"), (
             (row["list_id"], row["finding_id"], "certain" if row["certain"] else "judgment call",

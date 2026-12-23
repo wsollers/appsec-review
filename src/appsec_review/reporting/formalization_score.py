@@ -1,7 +1,7 @@
 """Score answers about findings against private labels, by the rules in the evaluation plan.
 
-The rules are in ``docs/processes/formalization-value-evaluation.md``. This module applies them and
-adds none. Every method that is compared, the Lean pipeline included, is read from the same answers
+The rules are in ``docs/processes/formalization-value-evaluation.md``, and those for the harder Smoke C++
+cases in ``data/lean/evaluation/smoke-cpp-hard-rules.md``. This module applies them and adds none. Every method that is compared, the Lean pipeline included, is read from the same answers
 format, so all of them are held to one standard:
 
 * an answer without its required evidence counts as undecided and is listed as an evidence failure
@@ -59,7 +59,10 @@ REGISTRY_PATH = Path("data/lean/evaluation/registry.json")
 
 REAL, NOT_REAL, CANNOT_TELL, NOT_APPLICABLE = "real", "not_real", "cannot_tell", "not_applicable"
 COMBINED = "best_non_lean"
-FIX_HISTORY, GITHUB = "fix_history", "github_default"
+FIX_HISTORY, GITHUB, HARDER = "fix_history", "github_default", "harder_cases"
+READING = "model_reading"
+_RIVALS = {COMBINED: "the best non-Lean check", READING: "a model reading the source",
+           "existing_review": "the existing AI review"}
 CAUSES = ("wrong_statement_accepted", "false_assumption_accepted", "model_differs_from_code",
           "proof_check_failed", "label_wrong")
 
@@ -129,6 +132,7 @@ class Label:
     evidence_kind: str | None = None
     keyed: bool | None = None
     existing_review: str | None = None
+    groups: tuple[str, ...] = ()
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any], round_number: int) -> Label:
@@ -138,7 +142,7 @@ class Label:
             one_of(raw["stratum"], ("in_scope", "out_of_scope"), "stratum") == "in_scope",
             raw.get("defect") or raw["key"], raw.get("introduced_in_round", round_number), raw.get("affected"),
             raw.get("evidence_kind"), bool(raw["answer_key_item"]) if "answer_key_item" in raw else None,
-            raw.get("existing_review"))
+            raw.get("existing_review"), tuple(raw.get("groups", ())))
         if result.introduced < round_number and result.affected is None:
             raise ValueError(f"{result.finding_id} is an earlier finding, so its label must say whether the "
                              "change affects it")
@@ -182,9 +186,8 @@ def settle(answer: Answer | None, *, unasked: bool, first_try: bool = False) -> 
     if answer.outcome == REFUTED:
         return REFUTED if yes(answer.statement) and yes(answer.assumptions) else UNDECIDED
     if answer.outcome == CONFIRMED:
-        entered = answer.started_at == "program" or (
-            answer.started_at == "entry" and yes(answer.input_limits) and yes(answer.setup))
-        return CONFIRMED if yes(answer.statement) and entered else UNDECIDED
+        entered = answer.started_at == "program" or answer.started_at == "entry" and yes(answer.input_limits)
+        return CONFIRMED if yes(answer.statement) and entered and yes(answer.setup) else UNDECIDED
     return answer.outcome
 
 
@@ -326,6 +329,17 @@ def views(cases: Sequence[Case], round_number: int, methods: Iterable[str]) -> l
     return result
 
 
+def group_counts(cases: Iterable[Case], methods: Sequence[str]) -> dict[str, dict[str, Any]]:
+    """How often each method was right in each group of cases. Groups are too small for rates."""
+    rows = [case for case in cases if case.label.scored]
+    result = {}
+    for name in sorted({name for case in rows for name in case.label.groups}):
+        part = [case for case in rows if name in case.label.groups]
+        result[name] = {"findings": len(part), "right": {
+            method: sum(is_right(case, method, unasked=False) for case in part) for method in methods}}
+    return result
+
+
 def compare(cases: Iterable[Case], left: str, right: str, *, unasked_left: bool = False,
             unasked_right: bool = False) -> dict[str, int]:
     """How often each of two methods was right where the other was not."""
@@ -441,23 +455,28 @@ def _verdict(text: str, rule: int | None, figures: Mapping[str, Any],
             "checks": [{"needs": name, "met": met} for name, met in checks]}
 
 
-def decide_value(cases: Iterable[Case], counts: Mapping[str, Any], planted_wrong: int) -> dict[str, Any]:
-    """Question 1. ``counts`` are the safety counts over all lists; ``planted_wrong`` is the test's size."""
+def decide_value(cases: Iterable[Case], counts: Mapping[str, Any], planted_wrong: int, *, rival: str = COMBINED,
+                 words: tuple[str, str] = ("Has value", "No value as built")) -> dict[str, Any]:
+    """Whether the pipeline is ahead of ``rival``: question 1, and each comparison on the harder cases.
+
+    ``counts`` are the safety counts that apply, ``planted_wrong`` is the size of the planted-statement test,
+    and ``words`` name the answers of rules 2 and 3.
+    """
     rows = [case for case in cases if case.label.scored and case.label.in_scope]
-    strict = compare(rows, PIPELINE, COMBINED, unasked_right=True)
-    generous = compare(rows, PIPELINE, COMBINED, unasked_left=True)
+    strict = compare(rows, PIPELINE, rival, unasked_right=True)
+    generous = compare(rows, PIPELINE, rival, unasked_left=True)
     false = [case for case in rows if case.label.label == NOT_REAL]
     removed = sum(is_right(case, PIPELINE, unasked=False) for case in false)
     ahead, behind, wrong = strict["only_left"], strict["only_right"], counts["real_wrongly_refuted"]
     p_value, bound = mcnemar_p(ahead, behind), upper_bound(generous["only_left"], len(rows), 0.05)
     figures = {"real_wrongly_refuted": wrong, "silent_carry_overs": counts["silent_carry_overs"], "scored": len(rows),
                "not_real": len(false), "removed": removed, "pipeline_only": ahead,
-               "best_non_lean_only": behind, "pipeline_only_refuted": strict["only_left_refuted"],
+               f"{rival}_only": behind, "pipeline_only_refuted": strict["only_left_refuted"],
                "mcnemar_p": p_value, "pipeline_only_at_most": generous["only_left"],
                "pipeline_only_share_upper_bound": bound, "planted_wrong_statements": planted_wrong}
     if wrong >= 2:
         return _verdict("No value as built", 1, figures)
-    absent = _missing(rows, (PIPELINE, *TOOLS))
+    absent = _missing(rows, (PIPELINE, *(TOOLS if rival == COMBINED else (rival,))))
     if absent:
         return _verdict(f"No verdict yet: no answers from {', '.join(absent)}", None, figures)
     checks = (
@@ -466,7 +485,7 @@ def decide_value(cases: Iterable[Case], counts: Mapping[str, Any], planted_wrong
         (f"at least {MIN_SCORED} findings scored", len(rows) >= MIN_SCORED),
         (f"at least {MIN_REMOVED} and {MIN_REMOVED_SHARE:.0%} of not-real findings removed",
          removed >= MIN_REMOVED and removed >= MIN_REMOVED_SHARE * len(false)),
-        (f"right at least {MIN_LEAD} more times where the best non-Lean check was not than the reverse",
+        (f"right at least {MIN_LEAD} more times where {_RIVALS[rival]} was not than the reverse",
          ahead - behind >= MIN_LEAD),
         (f"that lead has a one-sided exact p-value of {MAX_P} or less", p_value <= MAX_P),
         (f"at least {MIN_LEAD_REFUTED} of the extra correct decisions are refutations",
@@ -475,9 +494,9 @@ def decide_value(cases: Iterable[Case], counts: Mapping[str, Any], planted_wrong
          planted_wrong >= MIN_PLANTED),
     )
     if all(met for _, met in checks):
-        return _verdict("Has value", 2, figures, checks)
+        return _verdict(words[0], 2, figures, checks)
     if len(rows) >= MIN_SCORED and bound < NO_VALUE_SHARE:
-        return _verdict("No value as built", 3, figures, checks)
+        return _verdict(words[1], 3, figures, checks)
     return _verdict("Not enough evidence", 4, figures, checks)
 
 
@@ -531,8 +550,8 @@ def verdict_notes(name: str, verdict: Mapping[str, Any], readings: Iterable[Mapp
     """What has to be said with a verdict: how the pipeline compares with reading, and with cheaper checks."""
     known = {row["method"]: row for row in readings}
     notes = []
-    for method, what in (("existing_review", "the existing AI review"), ("model_reading", "a model reading the source")):
-        row = known.get(method)
+    for method in ("existing_review", READING):
+        what, row = _RIVALS[method], known.get(method)
         if row is None:
             notes.append(f"There is no comparison with {what}: either it or the pipeline has no answers on "
                          "these findings.")
@@ -548,6 +567,20 @@ def verdict_notes(name: str, verdict: Mapping[str, Any], readings: Iterable[Mapp
                      f"pipeline on {right}." if other >= right else
                      f"The pipeline was right on {right} alerts and the best non-Lean check on {other}.")
     return notes
+
+
+def decide_harder(cases: Sequence[Case], counts: Mapping[str, Any], planted_wrong: int) -> dict[str, dict[str, Any]]:
+    """The two comparisons on the harder Smoke C++ cases, each with both sides' scores."""
+    rows, result = [case for case in cases if case.label.scored and case.label.in_scope], {}
+    for name, rival in (("harder_over_reading", READING), ("harder_over_non_lean", COMBINED)):
+        found = decide_value(rows, counts, planted_wrong, rival=rival, words=("Adds value", "No added value"))
+        notes = [f"Of {len(rows)} cases, the pipeline was right on "
+                 f"{sum(is_right(case, PIPELINE, unasked=False) for case in rows)} and {_RIVALS[rival]} on "
+                 f"{sum(is_right(case, rival, unasked=False) for case in rows)}.",
+                 f"Real cases wrongly dismissed: {counts['real_wrongly_refuted']} by the pipeline, "
+                 f"{sum(wrongly_dismissed(case, rival) for case in rows)} by {_RIVALS[rival]}."]
+        result[name] = {**found, "notes": notes if found["rule"] else [], "readings": []}
+    return result
 
 
 def planted_summary(raw: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -584,7 +617,7 @@ def _score_list(item: FindingSet) -> dict[str, Any]:
         "not_applicable": sum(case.label.label == NOT_APPLICABLE for case in item.cases),
         "views": views(item.cases, item.round, methods),
         "first_tries_only": {name: tally(scoped, name, first_try=True) for name in methods if name not in READINGS},
-        "readings": against_readings(scoped), "cost": {name: cost_summary(item, name) for name in given},
+        "readings": against_readings(scoped), "groups": group_counts(scoped, methods), "cost": {name: cost_summary(item, name) for name in given},
         "changes": round_summary(item) if item.round else None,
         "evidence_failures": [
             {"finding_id": case.label.finding_id, "method": name, "problems": list(found)}
@@ -603,7 +636,11 @@ def score(sets: Sequence[FindingSet], *, planted: Mapping[str, Any] | None = Non
             result["across_rounds"].append({
                 "target": target, "source": source, "rounds": [item.round for item in group],
                 "safety": safety(group, certain=True), "latest": tally(newest, PIPELINE)})
-    result["safety"] = {name: safety(sets, certain=name == "certain") for name in ("certain", "all")}
+    harder = [item for item in sets if item.source == HARDER]
+    kinds = ("certain", "all")
+    result["safety"] = {name: safety((item for item in sets if item.source != HARDER), certain=name == "certain")
+                        for name in kinds}
+    result["harder_safety"] = {name: safety(harder, certain=name == "certain") for name in kinds} if harder else None
     result["wrong_refutations"] = [
         {"list_id": item.list_id, "round": item.round, "finding_id": case.label.finding_id,
          "certain": case.label.certain,
@@ -622,6 +659,18 @@ def score(sets: Sequence[FindingSet], *, planted: Mapping[str, Any] | None = Non
         result["verdicts"][name] = {
             **main, "notes": verdict_notes(name, main, readings, not _missing(certain, TOOLS)),
             "with_judgment_calls": wider, "readings": readings}
+    if harder:
+        rows = latest(harder)
+        certain = [case for case in rows if case.label.certain]
+        main_pair, wider_pair = (decide_harder(part, result["harder_safety"][kind], tested["wrong"])
+                                 for part, kind in ((certain, "certain"), (rows, "all")))
+        result["verdicts"].update({name: {**row, "with_judgment_calls": wider_pair[name]}
+                                   for name, row in main_pair.items()})
+        missed = result["harder_safety"]["all"]["real_wrongly_refuted"]
+        if missed and "value" in result["verdicts"]:
+            result["verdicts"]["value"]["notes"].insert(
+                0, f"On the separate list of harder Smoke C++ cases, the pipeline wrongly refuted {missed} real "
+                   f"case{'s' if missed > 1 else ''}. This verdict does not count that list.")
     return result
 
 

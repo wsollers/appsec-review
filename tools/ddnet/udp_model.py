@@ -35,7 +35,7 @@ sys.path[:0] = [item for item in (str(ROOT / "src"), str(ROOT / "tools/ddnet")) 
 
 import ddnet  # noqa: E402
 
-from appsec_review.lean.determination import expressions  # noqa: E402
+from appsec_review.lean.determination import expressions, outside  # noqa: E402
 from appsec_review.lean.determination._fields import plain  # noqa: E402
 from appsec_review.lean.determination.component import ComponentContract  # noqa: E402
 from appsec_review.lean.determination.identity import Dependency, OutsideSource, SnapshotRef  # noqa: E402
@@ -58,8 +58,9 @@ from appsec_review.lean.extract.inventory import (  # noqa: E402
 )
 from appsec_review.lean.extract.leanprint import lean_type  # noqa: E402
 from appsec_review.lean.extract.library import LeanBuild, Library  # noqa: E402
-from appsec_review.lean.extract.llir import Function as Compiled, Layout, Param, Value  # noqa: E402
+from appsec_review.lean.extract.llir import Function as Compiled, Layout, Param, Value, type_text  # noqa: E402
 from appsec_review.lean.extract.manifest import (  # noqa: E402
+    _external_id as external_id,
     contract_function,
     function_id,
     refusal_detail,
@@ -264,8 +265,11 @@ class Description:
     @cached_property
     def program(self) -> Program:
         """The compiled code. Functions that an assumption describes are the boundary: they get no model."""
-        return Program(self.capture, Project(
-            boundary=[symbol for row in self.config["assumption"] for symbol in row.get("symbols", ())]))
+        return Program(self.capture, Project(boundary=self.boundary))
+
+    @property
+    def boundary(self) -> list[str]:
+        return sorted(row["symbol"] for row in self.config["outside"] if not row.get("library"))
 
     @cached_property
     def origins(self) -> Origins:
@@ -385,6 +389,35 @@ class Description:
     def externals(self, function: Function) -> set[str]:
         return set(self.library.externals(function.key)) if function.modeled else set()
 
+    @cached_property
+    def outside_calls(self) -> dict[str, dict[str, set[str]]]:
+        """For each compiled function, the outside functions it calls itself and the types of those calls."""
+        symbols, found = {row["symbol"] for row in self.config["outside"]}, {}
+        for key, (unit, symbol) in self.program.by_key.items():
+            module = self.program.project.units[unit].module
+            if not any(name in line for line in module.defines.get(symbol, ()) for name in symbols):
+                continue
+            code = module.function(symbol)
+            for ins in (ins for block in (code.blocks if code else ()) for ins in block.instrs if ins.op in ("call", "invoke")):
+                name = str(ins.info["callee"].data)
+                if name in symbols:
+                    types = f"{type_text(ins.ty)} ({', '.join(type_text(value.ty) for value in ins.args)})"
+                    found.setdefault(key, {}).setdefault(name, set()).add(types)
+        return found
+
+    def outside_types(self, functions: Iterable[Function]) -> dict[str, set[str]]:
+        """The outside functions that these functions reach, modeled or not, and the types of the calls."""
+        todo, seen, found = [f.row.key for f in functions], set(), {}
+        while todo:
+            key = todo.pop()
+            if key in seen or key in self.boundary:
+                continue
+            seen.add(key)
+            for name, types in self.outside_calls.get(key, {}).items():
+                found.setdefault(name, set()).update(types)
+            todo += self.graph.rows[key].callees
+        return found
+
 
 def plain_name(name: str) -> str:
     """A qualified name without template arguments."""
@@ -421,7 +454,8 @@ def build_record(d: Description) -> dict[str, Any]:
         "cmake": d.config["build"]["cmake"], "flags_added": d.config["build"]["add_flags"],
         "capture_flags": list(CAPTURE_FLAGS), "deviations": d.config["build"]["deviations"],
         "program": {"units": len(d.capture.units), "incomplete_units": len(d.graph.inventory.incomplete_units),
-                    "functions": len(d.graph.rows), "normalization": d.graph.inventory.normalization,
+                    "functions": len(d.graph.rows), "boundary_functions": d.boundary,
+                    "normalization": d.graph.inventory.normalization,
                     "sha256": d.graph.digest(DependencyKind.PROGRAM, "program")},
         "generated_files": [{"path": path, "sha256": digest} for path, digest in generated_files(build).items()],
         "commands": [{"id": key, "arguments": list(command)} for command, key in commands.items()],
@@ -623,6 +657,21 @@ def applies(patterns: str | list[str], function: Function) -> bool:
     return any(re.fullmatch(item, name) for item in ([patterns] if isinstance(patterns, str) else patterns))
 
 
+TEXTS = "{texts:}"
+
+
+def outside_text(text: str, calls: list[outside.Signature]) -> tuple[str, bool]:
+    """The clauses about an outside function, with ``{texts:}`` read against the compiled calls.
+
+    One text has to fit every call, so it names only the pointers that all of them pass at the same place.
+    Also says whether that leaves some pointer out.
+    """
+    pointers = [{name for name, kind in call.parameters[1:] if kind == "Ptr"} for call in calls]
+    shared = sorted(set.intersection(*pointers), key=lambda name: int(name[3:]))
+    text = text.replace(TEXTS, " ∧ ".join(f"terminated({name})" for name in shared))
+    return " ".join(text.split()), any(names != set(shared) for names in pointers)
+
+
 #: What an assumption about an outside function says about calling it again.
 REPEATED = {
     None: "",
@@ -636,7 +685,7 @@ class ContractWriter:
         self.d, self.component = d, component
         self.functions = [f for f in d.functions if f.component == component["id"]]
         own = component.get("assumption", ())
-        self.known = {row["id"]: row for row in (*d.config["assumption"], *own)}
+        self.known = {row["id"]: row for row in own}
         self.own = {row["id"] for row in own}
         self.users: dict[str, list[Function]] = {}
         self.formal: dict[str, set[str]] = {}
@@ -699,19 +748,21 @@ class ContractWriter:
     def describes(self, item: Mapping[str, Any]) -> list[dict[str, Any]]:
         """The code an assumption is about. A caller duty pins the callers of every function that relies on it.
 
-        A boundary function is DDNet's own wrapper around the operating system or a library, so both its body
-        and the outside functions under ``system`` count.
+        An outside function is mostly DDNet's own wrapper around the operating system or a library. Then both
+        its body and the functions under ``system`` count.
         """
         graph, rows = self.d.graph, []
-        for symbol in item.get("symbols", ()):
-            body = graph.dependency(DependencyKind.FUNCTION_CLOSURE, self.d.program_key(symbol))
-            rows.append(body)
-            if not item.get("system"):
-                rows.append(Dependency(DependencyKind.LIBRARY, symbol, body.sha256))
-        for symbol in item.get("system", ()):
-            if symbol in graph.rows:
-                raise SystemExit(f"{symbol} is listed as a system function, but this build compiles it")
-            rows.append(Dependency(DependencyKind.LIBRARY, symbol, self.d.origins.outside["/"].sha256))
+        if "symbol" in item:
+            symbol, system = item["symbol"], item.get("system", ())
+            if item.get("library"):
+                system = [symbol]
+            else:
+                body = graph.dependency(DependencyKind.FUNCTION_CLOSURE, self.d.program_key(symbol))
+                rows += [body] if system else [body, Dependency(DependencyKind.LIBRARY, symbol, body.sha256)]
+            for name in system:
+                if name in graph.rows:
+                    raise SystemExit(f"{name} is listed as a system function, but this build compiles it")
+                rows.append(Dependency(DependencyKind.LIBRARY, name, self.d.origins.outside["/"].sha256))
         for pin in item.get("pins", ()):
             kind, _, subject = pin.partition(":")
             if kind == "program":
@@ -725,19 +776,12 @@ class ContractWriter:
                 for _, row in sorted(unique.items())]
 
     def assumptions(self) -> list[dict[str, Any]]:
-        called = set().union(*(self.d.externals(f) for f in self.functions))
-        used, covered = {*self.users, *self.own}, set()
-        for key, item in self.known.items():
-            boundary = {*item.get("symbols", ()), *item.get("system", ())}
-            covered |= boundary
-            if called & boundary or item.get("with") in used:
-                used.add(key)
-        if called - covered:
-            raise SystemExit(f"{self.component['id']} calls functions that no assumption describes: {called - covered}")
+        self.known |= {row["id"]: row for row in self.outside()}
+        used = {*self.users, *self.own}
         out = []
         for key, item in self.known.items():
-            if key in used:
-                formal = self.formal_text(key, item)
+            formal = item.get("lean") or (self.formal_text(key, item) if key in used else None)
+            if formal or key in used:
                 out.append({
                     "assumption_id": key, "kind": item["kind"],
                     "statement": " ".join((*self.fill(item["statement"]).split(), *REPEATED[item.get("repeated")].split(),
@@ -746,6 +790,34 @@ class ContractWriter:
                     "formal_role": "hypothesis" if formal else "ambient", "lean_expr": formal, "origin": "model",
                     "source_refs": item.get("refs", []), "describes": self.describes(item)})
         return out
+
+    def outside(self) -> Iterator[dict[str, Any]]:
+        """The assumptions about the outside functions that the component reaches.
+
+        Each has the ID that the generator gives the function, so the statement about a caller finds it.
+        """
+        reached = self.d.outside_types(self.functions)
+        rows = {row["symbol"]: row for row in self.d.config["outside"]}
+        if unknown := set().union(*(self.d.externals(f) for f in self.functions)) - set(rows):
+            raise SystemExit(f"{self.component['id']} calls functions that no assumption describes: {sorted(unknown)}")
+        for symbol in sorted(reached):
+            item = rows[symbol]
+            if item.get("ends"):
+                continue
+            key, text, statement = external_id("external", symbol), item.get("lean"), item["statement"]
+            if text is not None:
+                calls = [outside.Signature.read(f"{symbol}, compiled as {types}, is not modeled.")
+                         for types in sorted(reached[symbol])]
+                text, partial = outside_text(MEMBER.sub(self.d.members.value, text), calls)
+                if TEXTS in item["lean"] and partial:
+                    statement += (" The formal text covers only the pointers that every call in this component passes at the "
+                                  "same place, because the calls have different argument lists.")
+                for call in calls:
+                    try:
+                        outside.Outside.read(key, call, (), text)
+                    except expressions.ExpressionError as error:
+                        raise SystemExit(f"{self.component['id']}, {symbol} as {call.compiled}: {error}\n  {text}") from error
+            yield {**item, "id": key, "kind": "library_behavior", "lean": text, "statement": statement}
 
     def formal_text(self, key: str, item: Mapping[str, Any]) -> str | None:
         """The one expression that the preconditions resting on an assumption use.
@@ -784,11 +856,18 @@ class ContractWriter:
             "build_profile": self.d.config["profile"], "functions": functions,
             "assumptions": self.assumptions(),
             "exclusions": [{"subject": row["subject"], "reason": " ".join(row["reason"].split())}
-                           for row in (*self.d.config["exclusion"], *self.component.get("exclusion", ()))]}
+                           for row in (*self.d.config["exclusion"], *self.component.get("exclusion", ()), *self.unstated())]}
         interfaces = self.interfaces()
         if any(field.name == "interfaces" for field in dataclasses.fields(ComponentContract)):
             document["interfaces"] = interfaces
         return ComponentContract.from_mapping(document)
+
+    def unstated(self) -> Iterator[dict[str, str]]:
+        """The outside functions that the component reaches and that no formal text can describe."""
+        for item in self.outside():
+            if item["lean"] is None:
+                yield {"subject": f"Everything that needs to know what `{item['symbol']}` does",
+                       "reason": f"{item['statement']} {item['why']}"}
 
     def interfaces(self) -> list[dict[str, Any]]:
         """What outside the source feeds the component. Every entry must be reachable from one of the starts."""
