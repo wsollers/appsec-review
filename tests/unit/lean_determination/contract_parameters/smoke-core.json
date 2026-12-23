@@ -19,5 +19,7 @@
     "legacy_copy": "dst:Ptr src:Ptr len:64",
     "valid_flat_name": "name:Ptr"
   },
-  "outside": {}
+  "outside": {
+    "system": "i32 (ptr)"
+  }
 }
