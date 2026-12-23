@@ -137,9 +137,8 @@ static void replace(LxSide d, void *x, void *y, void *header) {
 
 static void rotate(LxSide d, void *x, void *header) {
   void *y = child(other(d), x);
-  void *c = child(d, y);
-  set_child(other(d), x, c);
-  if (c) set_parent(c, x);
+  set_child(other(d), x, child(d, y));
+  if (void *c = child(d, y)) set_parent(c, x);
   set_parent(y, parent(x));
   replace(d, x, y, header);
   set_child(d, y, x);
@@ -195,21 +194,25 @@ static void *take_out(void *z, void *header, void *&p) {
     p = parent(z);
     if (x) set_parent(x, p);
     replace(LX_LEFT, z, x, header);
-    if (child(LX_LEFT, header) == z) set_child(LX_LEFT, header, r ? furthest(LX_LEFT, x) : parent(z));
-    if (child(LX_RIGHT, header) == z) set_child(LX_RIGHT, header, l ? furthest(LX_RIGHT, x) : parent(z));
+    if (child(LX_LEFT, header) == z) {
+      set_child(LX_LEFT, header, child(LX_RIGHT, z) ? furthest(LX_LEFT, x) : parent(z));
+    }
+    if (child(LX_RIGHT, header) == z) {
+      set_child(LX_RIGHT, header, child(LX_LEFT, z) ? furthest(LX_RIGHT, x) : parent(z));
+    }
     return x;
   }
   void *y = furthest(LX_LEFT, r);
   void *x = child(LX_RIGHT, y);
   set_parent(l, y);
-  set_child(LX_LEFT, y, l);
+  set_child(LX_LEFT, y, child(LX_LEFT, z));
   p = y;
-  if (y != r) {
+  if (y != child(LX_RIGHT, z)) {
     p = parent(y);
-    if (x) set_parent(x, p);
-    set_child(LX_LEFT, p, x);
-    set_child(LX_RIGHT, y, r);
-    set_parent(r, y);
+    if (x) set_parent(x, parent(y));
+    set_child(LX_LEFT, parent(y), x);
+    set_child(LX_RIGHT, y, child(LX_RIGHT, z));
+    set_parent(child(LX_RIGHT, z), y);
   }
   replace(LX_LEFT, z, y, header);
   set_parent(y, parent(z));

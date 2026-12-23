@@ -258,6 +258,11 @@ class _Reader:
             return 0, (1 << (width - constant)) - 1
         return -inf, inf
 
+    def length(self, v: Value) -> float:
+        """The largest number of bytes that ``v`` can stand for. A library reads it without a sign."""
+        low, high = self.span(v)
+        return high if low >= 0 else inf
+
     # -- addresses
 
     def path(self, source: Type, index: list[Value], past: bool, checked: bool = True) -> Path:
@@ -492,7 +497,7 @@ class _Reader:
     def intrinsic(self, name: str, ins: Instr, a: list[Value], result: str | None) -> None:
         kind = name.split(".")[1]
         if kind in ("memcpy", "memmove", "memset"):
-            n = self.span(a[2])[1]
+            n = self.length(a[2])
             for v in a[:1] if kind == "memset" else a[:2]:
                 self.library_access(v, n, ins.dbg)
             return
@@ -542,13 +547,13 @@ class _Reader:
             elif short == "setData":
                 self.add("put", self.operand(v), kind="text")
             else:
-                self.library_access(v, self.span(a[lengths[i]])[1] if i in lengths else inf, ins.dbg)
+                self.library_access(v, self.length(a[lengths[i]]) if i in lengths else inf, ins.dbg)
         if result is None:
             return
         first = self.operand(a[0]) if a and a[0].ty[0] == "ptr" else UNKNOWN
         if op in FRESH:
             size = FRESH[op]
-            self.add("give", whole(self.span(a[size])[1] if size is not None else inf), dst=result)
+            self.add("give", whole(self.length(a[size]) if size is not None else inf), dst=result)
         elif kind == "StdString" and short in TEXT:
             low, high = self.span(a[1]) if short == "index" else (0, TEXT[short])
             low, high = max(low, 0), min(high, TEXT[short])

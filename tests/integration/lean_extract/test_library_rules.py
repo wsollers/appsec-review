@@ -139,6 +139,10 @@ def differ : Mem := mem [text [1], text [2]]
 
 #guard answer (strncmp (P 0) (P 1) 1 none none at' (mem [text [65, 66], text [65, 67]])) == some 0
 #guard answer (strncmp (P 0) (P 1) 9 none none at' (mem [text [65, 0], text [65, 67, 0]])) == some (-1)
+-- No character is read, so the text may be gone.
+def gone : Mem := { mem [[], text [65]] with dyn := (mem [[], text [65]]).dyn.modify 0 fun b => { b with live := false } }
+#guard answer (strncmp (P 0) (P 1) 0 none none at' gone) == some 0
+#guard says "useAfterFree" (strncmp (P 0) (P 1) 1 none none at' gone)
 #guard [65, 90, 91, 97, 200, -1].map (fun c => answer (tolower c at' {})) == [97, 122, 91, 97, 200, -1].map some
 def parsed (l : List Nat) : Option (BitVec 32) := answer (atoi (P 0) none at' (mem [text l]))
 #guard parsed [9, 32, 45, 49, 50, 120, 51, 0] == some (-12) && parsed [43, 48, 55, 0] == some 7
@@ -166,6 +170,10 @@ def three (k : M Ptr) : Option Ptr :=
 #guard three (StdTree.rebalanceForErase (P 2) (P 0) at') == some (P 2)
 #guard three (do discard <| StdTree.rebalanceForErase (P 2) (P 0) at'; StdTree.increment (P 1) at') == some (P 3)
 #guard three (do discard <| StdTree.rebalanceForErase (P 3) (P 0) at'; StdTree.increment (P 2) at') == some (P 0)
+
+-- Node 1 is its own parent. The change of the parent's link gives it a right child, which the library then sees.
+#guard answer ((do discard <| StdTree.rebalanceForErase (P 1) (P 0) at'; StdTree.child .left (P 0) at')
+  (mem [node 0 .null (P 1) (P 2), node 0 (P 1) (P 2) .null, node 0 (P 1) .null .null])) == some (P 2)
 
 /-- "A smaller block gives -1" is what the C library does today and cannot be proven. -/
 theorem not_minus_one : ¬ ∀ m : Mem, m.dyn = differ.dyn → m.strict = true →

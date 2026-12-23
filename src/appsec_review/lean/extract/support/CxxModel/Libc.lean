@@ -241,9 +241,11 @@ def atMost : Nat → List Byte → Except Mem.Fault (List (BitVec 8))
 
 /-- The first `n` characters at `p`, or those before its NUL. It needs a NUL only if it has fewer. -/
 def counted (p : Ptr) (n : Nat) (lim : Option Nat) (s : Site) : M (List (BitVec 8)) := do
-  let r ← liftFault (atMost n (← tail p s)) s
-  region p (min n (r.length + 1)) lim false s
-  pure r
+  if n == 0 then pure []
+  else
+    let r ← liftFault (atMost n (← tail p s)) s
+    region p (min n (r.length + 1)) lim false s
+    pure r
 
 /-- `src` needs a NUL only if it has fewer than `n` characters. The NUL that is added does not count
 towards `n`. C forbids an overlap of the characters that are read with the bytes that are written.

@@ -269,7 +269,7 @@ declare i32 @strncmp(ptr noundef, ptr noundef, i64 noundef)
 """
 
 
-@pytest.mark.parametrize(("n", "listed"), [(8, []), (9, ["library_call"])])
+@pytest.mark.parametrize(("n", "listed"), [(8, []), (9, ["library_call"]), (-1, ["library_call"])])
 def test_a_comparison_of_texts_ends_at_its_limit(n: int, listed: list[str]) -> None:
     limits = Limits(Library(project(COMPARED.format(n=n))))
     assert [p.access for p in limits.places(("0.cpp", "f"))] == listed

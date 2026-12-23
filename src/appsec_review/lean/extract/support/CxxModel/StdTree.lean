@@ -98,8 +98,8 @@ def replace (d : Side) (x y header : Ptr) (s : Site) : M Unit := do
 /-- The child of `x` opposite to side `d` takes its place, and `x` becomes its child on side `d`. -/
 def rotate (d : Side) (x header : Ptr) (s : Site) : M Unit := do
   let y ← child d.other x s
+  setChild d.other x (← child d y s) s
   let c ← child d y s
-  setChild d.other x c s
   if !c.isNull then setParent c x s
   setParent y (← parent x s) s
   replace d x y header s
@@ -160,23 +160,23 @@ def takeOut (z header : Ptr) (s : Site) : M (Ptr × Ptr) := do
     if !x.isNull then setParent x p s
     replace .left z x header s
     if (← ptrEq (← child .left header s) z s) then
-      setChild .left header (← if r.isNull then parent z s else furthest .left x s) s
+      setChild .left header (← if (← child .right z s).isNull then parent z s else furthest .left x s) s
     if (← ptrEq (← child .right header s) z s) then
-      setChild .right header (← if l.isNull then parent z s else furthest .right x s) s
+      setChild .right header (← if (← child .left z s).isNull then parent z s else furthest .right x s) s
     pure (x, p)
   else
     -- The next node `y` takes the place and the colour of `z`, and its right child the place of `y`.
     let y ← furthest .left r s
     let x ← child .right y s
     setParent l y s
-    setChild .left y l s
-    let near ← ptrEq y r s
+    setChild .left y (← child .left z s) s
+    let near ← ptrEq y (← child .right z s) s
     let p ← if near then pure y else parent y s
     if !near then
-      if !x.isNull then setParent x p s
-      setChild .left p x s
-      setChild .right y r s
-      setParent r y s
+      if !x.isNull then setParent x (← parent y s) s
+      setChild .left (← parent y s) x s
+      setChild .right y (← child .right z s) s
+      setParent (← child .right z s) y s
     replace .left z y header s
     setParent y (← parent z s) s
     let c ← color y s
