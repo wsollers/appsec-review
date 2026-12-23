@@ -79,6 +79,8 @@ STRICT = {
     "(mem [text [0, 0, 0, 0], text [66, 67]]))",
     "strncat reads nothing that it writes": 'says "overlap" (strncat (P 0) (P 0 1) 1 none none at\' '
     "(mem [text [0, 65, 0, 0]]))",
+    "strncat reads no NUL that it writes": 'says "libPrecondition" (strncat (P 0) (P 0) 1 none none at\' '
+    "(mem [text [0, 65]]))",
     "atoi needs the terminator": 'says "oobRead" (atoi (P 0) none at\' (mem [text [49, 32]]))',
     "atoi needs a number that fits": 'says "libPrecondition" (atoi (P 0) none at\' '
     "(mem [text [50, 49, 52, 55, 52, 56, 51, 54, 52, 56, 0]]))",
@@ -120,6 +122,8 @@ STRICT = {
 RELAXED = {
     "a string from null": 'says "std::logic_error" (ctorCstr (P 0) .null none at\' '
     "{ withString [] [] with strict := false })",
+    "adding an empty text to itself": "answer (strncat (P 0) (P 0) 1 none none at' "
+    "{ mem [text [0, 65]] with strict := false }) == some (P 0)",
     "a number too long for an int": "answer (atoi (P 0) none at' "
     "{ mem [text [52, 50, 57, 52, 57, 54, 55, 50, 57, 55, 0]] with strict := false }) == some 1#32",
     "a negative char in lower case": "answer (tolower (-2) at' { mem [] with strict := false }) == some 254#32",

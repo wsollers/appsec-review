@@ -248,9 +248,9 @@ def counted (p : Ptr) (n : Nat) (lim : Option Nat) (s : Site) : M (List (BitVec 
     pure r
 
 /-- `src` needs a NUL only if it has fewer than `n` characters. The NUL that is added does not count
-towards `n`. C forbids an overlap of the characters that are read with the bytes that are written.
-AddressSanitizer looks for it only if there is a character to add, and also reports a source inside the
-old text, about which the model says nothing. -/
+towards `n`. C forbids an overlap of the characters that are read with the bytes that are written. No
+check of the native build looks for it if only the NUL is written. AddressSanitizer also reports a source
+inside the old text, about which the model says nothing. -/
 def strncat (d src : Ptr) (n : BitVec 64) (dlim slim : Option Nat) (s : Site) : M Ptr := do
   nonnull d s
   nonnull src s
@@ -259,7 +259,8 @@ def strncat (d src : Ptr) (n : BitVec 64) (dlim slim : Option Nat) (s : Site) : 
   let old ← cstring d dlim s
   region d (old.length + new.length + 1) dlim true s
   let to ← ptrAdd d old.length s
-  if overlaps to src (new.length + 1) used && ((← M.getMem).strict || !new.isEmpty) then M.ub .overlap s
+  if overlaps to src (new.length + 1) used && !new.isEmpty then M.ub .overlap s
+  else if overlaps to src 1 used && (← M.getMem).strict then M.ub .libPrecondition s
   else if overlaps d src old.length used then M.stuck "strncat from the text that it extends" s
   else
     writeBytes to 1 (new.map .val ++ [.val 0#8]) s
