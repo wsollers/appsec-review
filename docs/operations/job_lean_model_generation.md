@@ -315,6 +315,10 @@ A description that knows more says so in its formal text, for example
 `ensures unchanged(variable(<name>), 4)`. Only the job's own analysis can say that a variable stays without
 such a text.
 
+Such a text is often needed for functions that write a log line. DDNet's logger calls through a pointer, so
+`dbg_msg`, `net_udp_send` and every other function that can log may change every variable. A proof that needs
+the value of a variable after such a call fails unless the description says that the variable stays.
+
 ### What variables hold when the program starts
 
 A model never says what a variable holds, because other code may have run before. What it holds before any
