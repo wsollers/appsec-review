@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from functools import cached_property
+from functools import cached_property, reduce
 from math import inf, isinf
 from typing import NamedTuple
 
@@ -23,7 +23,7 @@ from .llir import Instr, IRSyntaxError, Layout, Type, Value
 from .pointees import HINT, Declared, Pointees, Types, empty
 from .ssa import callee_name, promote
 from .statics import GlobalData
-from .translate import Project, Refused, Translated, _Translator, check_results
+from .translate import Project, Refused, Translated, _Translator, call_type, check_results
 
 
 class Reach(NamedTuple):
@@ -101,8 +101,6 @@ HARMLESS = {"lifetime", "dbg", "objectsize", "assume", "is", "ubsantrap", "trap"
 UNREAD = {"Exn.beginCatch", "Libc.free", "Libc.opDelete", "Libc.opDeleteSized", "Libc.realloc", "Libc.cxaFree"}
 FRESH = {"Libc.malloc": 0, "Libc.opNew": 0, "Libc.cxaAllocate": 0, "Libc.calloc": None, "Libc.realloc": None, "StdString.createAt": None}
 #: Rules that return a pointer into the text of a string, and how far from its start.
-#: Marks a call through a pointer. It can also lead to a modeled function.
-THROUGH = "through"
 TEXT = {"data": 0, "begin_": 0, "localData": 0, "index": 15, "end_": 15, "back": 15}
 
 Path = tuple[tuple[str, float, float], ...]
@@ -112,7 +110,7 @@ Operand = str | Reach
 
 @dataclass(frozen=True)
 class Step:
-    """One effect on pointers. ``op`` is one of join, move, take, put, touch, call, outside, give."""
+    """One effect on pointers. ``op`` is one of join, move, take, put, touch, call, through, outside, give."""
 
     op: str
     dst: str | None = None
@@ -122,6 +120,8 @@ class Step:
     kind: str = ""
     dbg: int | None = None
     target: Key | None = None
+    #: The type of the function that a call through a pointer expects.
+    type: str = ""
 
 
 @dataclass(frozen=True)
@@ -165,6 +165,8 @@ class _Reader:
         self.g = promote(self.declared.convert(check_results(fn)))
         self.declared.use(self.g)
         self.steps: list[Step] = []
+        #: The parameters that are pointers passed as integers.
+        self.numbers = {fn.params[k].name for k in self.p.registers(*key).pointers}
 
     def add(self, op: str, *src: Operand, **more: object) -> None:
         self.steps.append(Step(op, src=src, **more))  # type: ignore[arg-type]
@@ -375,6 +377,8 @@ class _Reader:
             if pointer:
                 assert a
                 self.add("join", *[self.operand(v) for v in a if carries(self.lay, v.ty)], dst=ins.name)
+        elif op == "inttoptr" and a and a[0].kind == "local" and a[0].data in self.numbers:
+            self.add("join", a[0].data, dst=ins.name)
         elif op == "landingpad":
             self.add("give", whole(inf), dst=ins.name)
         elif op in ("call", "invoke"):
@@ -423,6 +427,7 @@ class _Reader:
         target = self.p.find(self.key[0], name) if name else None
         given = []
         types = self.parameters(target) if target else []
+        numbers = self.p.registers(*target).pointers if target else frozenset()
         for k, (v, at) in enumerate(zip(a, ins.info["attrs"], strict=True)):
             x = self.operand(v) if carries(self.lay, v.ty) else NOTHING
             if v.ty == ("ptr",) and "byval" not in at and "sret" not in at:
@@ -430,12 +435,24 @@ class _Reader:
             if "byval" in at:
                 size = self.lay.size(at["byval"])
                 self.add("touch", x, size=size, kind="read", dbg=ins.dbg)
-                x = whole(size) if target else x
+                x = whole(size)
+            elif k in numbers:
+                x = self.behind_number(v)
             given.append(x)
+        if not name:
+            self.add("through", *given, dst=result, dbg=ins.dbg, type=call_type(ins))
+            return
         if target is None:
-            self.add("outside", *given, dst=result, dbg=ins.dbg, kind="" if name else THROUGH)
+            self.add("outside", *given, dst=result, dbg=ins.dbg)
             return
         self.add("call", *given, dst=result, dbg=ins.dbg, target=self.library.canonical(target))
+
+    def behind_number(self, v: Value) -> Operand:
+        """The pointer that was converted to the integer ``v``."""
+        if v.kind == "ptrtoint":
+            return self.operand(v.data)
+        d = self.t.defs.get(v.data) if v.kind == "local" else None
+        return self.operand(d[2].args[0]) if d is not None and d[2].op == "ptrtoint" and d[2].args else UNKNOWN
 
     def parameters(self, target: Key) -> list[Declared | None]:
         unit = self.p.units[target[0]]
@@ -553,7 +570,7 @@ class Limits:
     library: Library
     steps: dict[Key, list[Step]] = field(default_factory=dict)
     _known: dict[tuple[object, ...], _Outcome] = field(default_factory=dict)
-    _reached: dict[Key, dict[Key, None]] = field(default_factory=dict)
+    _reached: dict[tuple[Key, Key | None], dict[Key, None]] = field(default_factory=dict)
     _globals: dict[Key, Reach] = field(default_factory=dict)
 
     @cached_property
@@ -570,17 +587,25 @@ class Limits:
             self.steps[key] = _Reader(self.library, key, self.types).read()
         return self.steps[key]
 
-    def reached(self, key: Key) -> dict[Key, None]:
-        """The function and everything that it calls directly or through others."""
-        if key not in self._reached:
+    def targets(self, step: Step, root: Key) -> list[Key]:
+        """The modeled functions that a call can lead to while ``root`` runs."""
+        if step.target is not None:
+            return [step.target]
+        return self.library.behind(root, step.type) if step.op == "through" else []
+
+    def reached(self, key: Key, root: Key) -> dict[Key, None]:
+        """The function and everything that it calls directly or through others while ``root`` runs."""
+        place = key, root if self.library.table(root) else None
+        if place not in self._reached:
             found, todo = {key: None}, [key]
             while todo:
                 for s in self.body(todo.pop()):
-                    if s.target is not None and s.target not in found:
-                        found[s.target] = None
-                        todo.append(s.target)
-            self._reached[key] = found
-        return self._reached[key]
+                    for k in self.targets(s, root):
+                        if k not in found:
+                            found[k] = None
+                            todo.append(k)
+            self._reached[place] = found
+        return self._reached[place]
 
     def constants(self, key: Key) -> Reach:
         """The addresses inside the constants that a function can read."""
@@ -598,25 +623,17 @@ class Limits:
         return found
 
     def run(
-        self, key: Key, params: tuple[Reach, ...], memory: Reach, text: Reach, results: dict[Key, _Cell], through: Reach
+        self, key: Key, root: Key, params: tuple[Reach, ...], memory: Reach, text: Reach, results: dict[Key, _Cell]
     ) -> _Outcome:
-        """``through`` is what a call through a pointer can return if it leads to a modeled function."""
         steps = self.body(key)
-        used = tuple(results[s.target].value for s in steps if s.target is not None)
-        known = (key, params, memory, text, used, through)
+        returned = [reduce(Reach.join, (results[k].value for k in self.targets(s, root)), NOTHING) for s in steps]
+        known = (key, params, memory, text, tuple(x for s, x in zip(steps, returned, strict=True) if s.op in ("call", "through")))
         if known not in self._known:
-            self._known[known] = self._run(key, steps, params, memory, text, results, through)
+            self._known[known] = self._run(key, steps, params, memory, text, returned)
         return self._known[known]
 
     def _run(
-        self,
-        key: Key,
-        steps: list[Step],
-        params: tuple[Reach, ...],
-        memory: Reach,
-        text: Reach,
-        results: dict[Key, _Cell],
-        through: Reach,
+        self, key: Key, steps: list[Step], params: tuple[Reach, ...], memory: Reach, text: Reach, returned: list[Reach]
     ) -> _Outcome:
         cells: dict[str, _Cell] = {name: _Cell(x) for name, x in zip(self.params(key), params, strict=True)}
         stored, in_text = _Cell(), _Cell()
@@ -633,7 +650,7 @@ class Limits:
         changed = True
         while changed:
             changed = False
-            for s in steps:
+            for s, back in zip(steps, returned, strict=True):
                 new: Reach | None = None
                 values = [value(x) for x in s.src]
                 if s.op in ("join", "give"):
@@ -648,14 +665,12 @@ class Limits:
                     lost = s.kind == "lost" and values[0].limited
                     (in_text if s.kind == "text" else stored).add(UNKNOWN if lost else values[0])
                 elif s.op == "call":
-                    assert s.target is not None
-                    new = results[s.target].value
-                elif s.op == "outside":
-                    new = UNKNOWN if exposed(values) else OUTSIDE
-                    if new == UNKNOWN:
+                    new = back
+                elif s.op in ("outside", "through"):
+                    new = OUTSIDE.join(back)
+                    if exposed(values):
+                        new = UNKNOWN
                         stored.add(UNKNOWN)
-                    if s.kind == THROUGH:
-                        new = new.join(through)
                 if s.dst is not None and new is not None:
                     changed |= cells.setdefault(s.dst, _Cell()).add(new)
         calls: list[tuple[Key, tuple[Reach, ...]]] = []
@@ -664,7 +679,7 @@ class Limits:
             values = [value(x) for x in s.src]
             if s.op == "touch" and not values[0].covers(s.size):
                 touched.append((s.dbg, s.kind))
-            elif s.op == "outside" and exposed(values):
+            elif s.op in ("outside", "through") and exposed(values):
                 touched.append((s.dbg, "outside_call"))
             elif s.op == "call":
                 assert s.target is not None
@@ -675,12 +690,10 @@ class Limits:
         """The unchecked accesses in ``key`` and in everything it calls."""
         key = self.library.canonical(key)
         closure = self.library.closure(key)
+        nodes = dict(self.reached(key, key))
         table = self.library.table(key)
-        pointed = table.functions if table else []
-        behind = dict.fromkeys(k for f in pointed for k in self.reached(f))
-        nodes = {**self.reached(key), **behind}
-        # A pointer leads to these or nothing calls them by name, so nothing is known about what they get.
-        loose = dict.fromkeys((*pointed, *(k for k in closure if k not in nodes)))
+        # Nothing is known about what these get: a pointer leads to them, or nothing calls them by name.
+        loose = {k: None for k in closure if k not in nodes or (table is not None and k in table.functions)}
         rank = {k: n for n, k in enumerate(closure)}
         order = sorted({**nodes, **loose}, key=lambda k: -rank[k])
         results = {k: _Cell() for k in order}
@@ -695,30 +708,22 @@ class Limits:
         while changed:
             changed = False
             for node in order:
-                through = NOTHING
-                for k in pointed:
-                    through = through.join(results[k].value)
-                out = self.run(node, tuple(c.value for c in given[node]), memory.value, text.value, results, through)
+                out = self.run(node, key, tuple(c.value for c in given[node]), memory.value, text.value, results)
                 outcomes[node] = out
                 changed |= results[node].add(out.result) | memory.add(out.memory) | text.add(out.text)
                 for target, values in out.calls:
                     for c, x in zip(given[target], values, strict=False):
                         changed |= c.add(x)
-        return self._collect(key, outcomes, loose, behind)
+        return self._collect(key, outcomes, loose)
 
-    def _collect(
-        self, key: Key, outcomes: dict[Key, _Outcome], loose: Iterable[Key], behind: Iterable[Key]
-    ) -> list[Place]:
+    def _collect(self, key: Key, outcomes: dict[Key, _Outcome], loose: Iterable[Key]) -> list[Place]:
         own = [Place(key, dbg, access) for dbg, access in outcomes[key].touched]
         sites: dict[tuple[Key, int | None, str], dict[int | None, None]] = {}
         for s in self.body(key):
-            if s.target is None and s.kind != THROUGH:
-                continue
-            reached = self.reached(s.target) if s.target is not None else {}
-            within = set(self.library.closure(s.target)) if s.target is not None else set()
-            led = s.kind == THROUGH or any(x.kind == THROUGH for k in reached for x in self.body(k))
-            for k in dict.fromkeys((*reached, *(n for n in loose if n in within), *(behind if led else ()))):
-                if k != key:
-                    for dbg, access in outcomes[k].touched:
-                        sites.setdefault((k, dbg, access), {})[s.dbg] = None
+            for target in self.targets(s, key):
+                within = set(self.library.closure(target))
+                for k in dict.fromkeys((*self.reached(target, key), *(n for n in loose if n in within))):
+                    if k != key:
+                        for dbg, access in outcomes[k].touched:
+                            sites.setdefault((k, dbg, access), {})[s.dbg] = None
         return own + [Place(*place, tuple(calls)) for place, calls in sites.items()]

@@ -12,6 +12,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from . import atomics, contracts, exceptions, floats, formats
+from .held import Held, Registers, registers
 from .llir import BasicBlock, Function, Instr, IRSyntaxError, Layout, Module, Type, Value, type_text, unquote
 from .mir import E, Joint, Program, S, T, const, mk, simplify, var, width
 from .recursion import Cycles
@@ -19,6 +20,7 @@ from .ssa import Graph, Refuse, callee_name, promote
 from .statics import GlobalData, Statics, Storage, Unit, is_internal
 
 SEVERAL_DEFINITIONS = "call to a function with several different definitions"
+PADDED = "aggregate passed in registers with padding"
 IDENT = re.compile(r"[^A-Za-z0-9_]+")
 RESERVED = {
     *"abbrev and at attribute axiom by calc case class def deriving do else end example exists extends".split(),
@@ -34,7 +36,7 @@ RESERVED = {
     *"macro_rules elab_rules decreasing_by nat_lit dbg_trace coinductive hiding renaming constant".split(),
     *"ptrDiff ptrRel ptrEq alloca lifetimeStart lifetimeEnd withFrame copyParam some none Ext".split(),
     *"Fp loadFp storeFp fpBits fpToSigned fpToUnsigned fpMulAdd".split(),
-    *"checkBool throwPtr openAnswer decide".split(),
+    *"checkBool throwPtr openAnswer decide loadHeld storeHeld Held".split(),
 }
 
 
@@ -89,6 +91,8 @@ class Translated:
     code: set[str] = field(default_factory=set)
     #: Whether the function itself does floating-point arithmetic that depends on the rounding mode.
     rounds: bool = False
+    #: The loads that only move a structure into a register: debug location and size.
+    copies: list[tuple[int | None, int]] = field(default_factory=list)
     #: Variables that the function can reach in the same way. The model does not know what they hold.
     state: dict[str, Storage] = field(default_factory=dict)
 
@@ -119,6 +123,7 @@ class Project:
         self.statics = Statics(self.units)
         self.done: dict[tuple[str, str], Translated | Refused] = {}
         self.cycles = Cycles(self.done)
+        self._registers: dict[tuple[str, str], Registers] = {}
         self.know(lambda unit, symbol: False, {})
 
     def know(self, ambiguous: Callable[[str, str], bool], local: Mapping[tuple[str, str], str]) -> None:
@@ -178,6 +183,15 @@ class Project:
         """The library rule that stands for ``symbol``, unless the program defines the function itself."""
         own = symbol not in contracts.OWN_COPY and self.written(unit, symbol)
         return None if own else contracts.lookup(symbol)
+
+    def registers(self, unit: str, symbol: str) -> Registers:
+        """How the body ``symbol`` of ``unit`` receives its parameters and returns its result."""
+        key = unit, self.units[unit].module.resolve(symbol)
+        if key not in self._registers:
+            fn = self.units[unit].module.function(symbol)
+            assert fn is not None
+            self._registers[key] = registers(self.units[unit].module, self.units[unit].layout, fn)
+        return self._registers[key]
 
     def reached(self, symbols: Iterable[tuple[str, str]]) -> set[str]:
         """The units needed to run the compiled bodies of ``symbols``, given as (calling unit, name) pairs."""
@@ -257,7 +271,11 @@ def scalar(ty: Type) -> str:
 def call_type(ins: Instr) -> str:
     """The type of the function that an instruction calls, as text."""
     assert ins.args is not None and ins.ty is not None
-    return f"{type_text(ins.ty)} ({', '.join(type_text(v.ty) for v in ins.args)})"
+    shown = (
+        type_text(v.ty) + (f" to a copy of {type_text(at['byval'])}" if "byval" in at else "")
+        for v, at in zip(ins.args, ins.info["attrs"], strict=True)
+    )
+    return f"{type_text(ins.ty)} ({', '.join(shown)})"
 
 
 def nat(n: int) -> E:
@@ -289,6 +307,11 @@ EXITS = {"_exit", "_Exit", "quick_exit"}
 
 def is_reference(attrs: dict[str, Any]) -> bool:
     return "nonnull" in attrs or "dereferenceable" in attrs
+
+
+def is_held(e: E) -> bool:
+    """Whether a value is a structure in a register that may only be passed on."""
+    return isinstance(e.ty, str) and e.ty.startswith("h")
 
 
 def called(table: dict[str, tuple[str, ...]], name: str, ins: Instr) -> str:
@@ -335,6 +358,9 @@ class _Translator:
         self.defs: dict[str, tuple[str, int, Instr]] = {}
         self.uses: dict[str, list[tuple[str, int, Instr, int]]] = {}
         self.deferred: dict[str, bool] = {}
+        #: Copies that an outside function got by value. They end with its call.
+        self.ended: list[E] = []
+        self.registers = project.registers(unit.name, fn.name)
 
     # -- bookkeeping
 
@@ -372,14 +398,14 @@ class _Translator:
         try:
             if fn.vararg:
                 raise Refuse("variadic function definition")
-            for q in fn.params:
-                ty = scalar(q.ty)
+            for i, (q, spec) in enumerate(zip(fn.params, self.registers.params, strict=True)):
+                ty = spec.ty if spec else "p" if i in self.registers.pointers else scalar(q.ty)
                 name = self.fresh((q.name or "arg").removesuffix(".coerce"))
                 self.out.program.params.append((name, ty))
                 self.env[q.name or ""] = var(name, ty)
                 if ty == "p" and ("nonnull" in q.attrs or "sret" in q.attrs or "byval" in q.attrs):
                     self.nonnull.add(name)
-            self.out.program.ret = self.result_type(fn.ret)
+            self.out.program.ret = self.registers.result.ty if self.registers.result else self.result_type(fn.ret)
             graph = promote(check_results(fn))
         except Refuse as r:
             self.record(r, fn.dbg)
@@ -525,6 +551,8 @@ class _Translator:
                 raise Refuse("pointer converted to an integer")
             if e.op == "tuple" and any(a.op == "hole" for a in e.args) and allow != "hole":
                 raise Refuse("indeterminate aggregate member")
+            if is_held(e) and allow != "held":
+                raise Refuse(PADDED, detail=type_text(v.ty))
             return e
         if v.kind == "int":
             return const(v.data, scalar(v.ty))
@@ -574,6 +602,30 @@ class _Translator:
         """The bytes from ``e`` to the end of its object if they are known, else none."""
         known = self.out.globals.get(e.data[0]) if e.op == "glob" else None
         return known.data[e.data[1] :] if known else ()
+
+    def moved(self, v: Value, spec: Held | None) -> E:
+        """An operand that is only passed on, in the form that ``spec`` asks for."""
+        if spec is None:
+            return self.val(v)
+        e = self.val(v, "held")
+        if e.ty != spec.ty:
+            raise Refuse(PADDED, detail=type_text(v.ty))
+        return e
+
+    def held(self, ins: Instr) -> Held | None:
+        """The structure that a load puts into a register, if every use only passes it on."""
+        wanted: set[Held | None] = set()
+        for _, _, use, k in self.uses.get(ins.name or "", []):
+            if use.op == "ret":
+                wanted.add(self.registers.result)
+            elif use.op in ("call", "invoke") and 0 <= k < len(use.args or []):
+                name = callee_name(use)
+                target = self.p.find(self.u.name, name) if name and not self.p.rule(self.u.name, name) else None
+                params = self.p.registers(*target).params if target else ()
+                wanted.add(params[k] if k < len(params) else None)
+            elif use.op != "store" or k:
+                wanted.add(None)
+        return wanted.pop() if len(wanted) == 1 else None
 
     # -- addresses
 
@@ -718,16 +770,39 @@ class _Translator:
         ins = self.g.slots.get(p.data) if p.kind == "local" else None
         whole = self.m.expand(ty)[0] in ("struct", "array")
         if ins is None:
-            if whole:
+            if not whole:
+                return
+            have = self.member_type(p)
+            if have is None or self.vectors(ty):
                 raise Refuse("aggregate load", detail=type_text(ty))
-            return
-        have = ins.info["alloc"]
+        else:
+            have = ins.info["alloc"]
         if have == ty:
             return
         solid = {off + i for off, t in self.lay.leaves(have) for i in range(self.lay.size(t))}
         need = {off + i for off, t in self.lay.leaves(ty) for i in range(self.lay.size(t))}
         if not need <= solid:
-            raise Refuse("aggregate passed in registers with padding", detail=type_text(have))
+            raise Refuse(PADDED, detail=type_text(have))
+
+    def member_type(self, p: Value) -> Type | None:
+        """The type of the structure member that an address was computed for."""
+        d = self.defs.get(p.data) if p.kind == "local" else None
+        if d is None or d[2].op != "getelementptr" or len(d[2].args or []) < 3:
+            return None
+        ty: Type = self.m.expand(d[2].info["source"])
+        for a in (d[2].args or [])[2:]:
+            if ty[0] == "struct" and a.kind == "int":
+                ty = self.m.expand(ty[2][a.data])
+            elif ty[0] == "array":
+                ty = self.m.expand(ty[2])
+            else:
+                return None
+        return ty
+
+    def vectors(self, ty: Type) -> bool:
+        ty = self.m.expand(ty)
+        inner = ty[2] if ty[0] == "struct" else (ty[2],) if ty[0] == "array" else ()
+        return ty[0] == "vector" or any(self.vectors(t) for t in inner)
 
     def guard(self, ins: Instr) -> E | None:
         """The guard of a static or thread-local variable, if this load looks at its first byte."""
@@ -745,9 +820,13 @@ class _Translator:
             raise Refuse("bit-field")
         assert ins.args and ins.ty
         p = ins.args[0]
+        al = ins.info.get("align", 1)
+        if spec := self.held(ins):
+            used = raw(f"[{', '.join(f'({off}, {size})' for off, size in spec.ranges)}]")
+            self.out.copies.append((ins.dbg, spec.size))
+            return self.bind(ins.name or "x", "loadHeld", spec.ty, nat(spec.size), used, self.val(p), nat(al), dbg=ins.dbg)
         self.check_coerced(p, ins.ty)
         base = self.val(p)
-        al = ins.info.get("align", 1)
         ty = self.m.expand(ins.ty)
         if ty[0] not in ("struct", "array"):
             return self.load_scalar(ins.name or "x", base, ty, al, ins.dbg)
@@ -773,8 +852,11 @@ class _Translator:
     def store(self, ins: Instr) -> None:
         assert ins.args
         v, p = ins.args
-        e, base = self.val(v), self.val(p)
+        e, base = self.val(v, "held"), self.val(p)
         al = ins.info.get("align", 1)
+        if is_held(e):
+            self.emit("storeHeld", "u", nat(int(e.ty[1:])), base, e, nat(al), dbg=ins.dbg)
+            return
         parts: list[tuple[int, E]] = [(0, e)]
         if isinstance(e.ty, tuple):
             offs = [off for off, _ in self.lay.leaves(v.ty)]
@@ -828,7 +910,10 @@ class _Translator:
                 raise Refuse("pointer converted to an integer")
             self.define(ins, E("ptrtoint", "i64", (self.val(a[0]),)))
         elif op == "inttoptr":
-            raise Refuse("integer converted to a pointer")
+            x = self.env.get(a[0].data) if a[0].kind == "local" else None
+            if x is None or x.ty != "p":  # Only a parameter that ``Registers.pointers`` lists is a pointer already.
+                raise Refuse("integer converted to a pointer")
+            self.define(ins, x)
         elif op == "bitcast":
             raise Refuse("bitcast")
         elif op == "icmp":
@@ -898,7 +983,7 @@ class _Translator:
         elif op == "ret":
             if "checked" not in ins.info and a and is_reference(self.fn.ret_attrs):
                 self.reference(self.val(a[0]), ins.dbg)
-            return ("ret", self.val(a[0]) if a else None)
+            return ("ret", self.moved(a[0], self.registers.result) if a else None)
         elif op == "checkref":
             self.reference(self.val(a[0]), ins.dbg)
         elif op == "unreachable":
@@ -965,12 +1050,15 @@ class _Translator:
     # -- calls
 
     def do_call(self, ins: Instr) -> tuple[Any, ...] | None:
+        self.ended = []
         s = self.call(ins)
         if s is None:
             return None
         if s.ty == "never":
             return ("tail", s)
         self.stmts.append(s)
+        for copy in self.ended:
+            self.emit("lifetimeEnd", "u", copy, dbg=ins.dbg)
         return None
 
     def call(self, ins: Instr) -> S | None:
@@ -1013,13 +1101,18 @@ class _Translator:
             if isinstance(sub, Refused):
                 blocked.detail = f"{target[1]} ({sub.reasons[0].text})"
                 raise blocked
-            for v, at in zip(ins.args, ins.info["attrs"], strict=True):
-                e = self.argument(v, at, ins.dbg)
-                if "byval" in at:
-                    size = self.lay.size(at["byval"])
-                    e = self.bind("copy", "copyParam", "p", e, nat(size), nat(at.get("align", 1)), dbg=ins.dbg)
-                    self.out.program.frame = True
-                args.append(e)
+            registers = self.p.registers(*target)
+            if registers.result:
+                ret = registers.result.ty
+            for i, (v, at) in enumerate(zip(ins.args, ins.info["attrs"], strict=True)):
+                if i in registers.pointers:
+                    e = self.val(v, "ptrtoint")
+                    if e.op != "ptrtoint":
+                        raise Refuse("integer converted to a pointer", detail=f"argument {i + 1} of {target[1]}")
+                    args.append(e.args[0])
+                    continue
+                e = self.argument(v, at, ins.dbg, registers.params[i] if i < len(registers.params) else None)
+                args.append(self.passed(e, at, ins.dbg))
             if target not in self.out.callees:
                 self.out.callees.append(target)
             if sub is not None:
@@ -1030,9 +1123,11 @@ class _Translator:
         if isinstance(ret, tuple) and len(ret) != 2:
             raise Refuse("external function returning an aggregate", detail=name)
         for v, at in zip(ins.args, ins.info["attrs"], strict=True):
+            if "byval" in at and ins.op == "invoke":
+                raise Refuse("aggregate passed to an external function", detail=f"{name}, which can throw")
+            args.append(self.passed(self.argument(v, at, ins.dbg), at, ins.dbg))
             if "byval" in at:
-                raise Refuse("aggregate passed to an external function", detail=name)
-            args.append(self.argument(v, at, ins.dbg))
+                self.ended.append(args[-1])
         types = called(self.out.externals, outside, ins)
         if ins.info.get("vararg"):
             fixed = ins.info["fixed"]
@@ -1105,11 +1200,18 @@ class _Translator:
                 self.env[ins.name] = var(s.dst, s.ty)
         return s
 
-    def argument(self, v: Value, attrs: dict[str, Any], dbg: int | None) -> E:
-        e = self.val(v)
+    def argument(self, v: Value, attrs: dict[str, Any], dbg: int | None, spec: Held | None = None) -> E:
+        e = self.moved(v, spec)
         if is_reference(attrs):
             self.reference(e, dbg)
         return e
+
+    def passed(self, e: E, attrs: dict[str, Any], dbg: int | None) -> E:
+        """What the callee receives: its own copy of a structure passed by value, else ``e`` itself."""
+        if "byval" not in attrs:
+            return e
+        self.out.program.frame = True
+        return self.bind("copy", "copyParam", "p", e, nat(self.lay.size(attrs["byval"])), nat(attrs.get("align", 1)), dbg=dbg)
 
     def reference(self, e: E, dbg: int | None) -> None:
         """A reference may not be null."""
@@ -1188,6 +1290,11 @@ class _Translator:
                 self.define(ins, const(1, "b"))
                 return None
             self.define(ins, self.bind(ins.name or "known", "openAnswer", "b", dbg=ins.dbg))
+            return None
+        bits = re.match(r"llvm\.(ctlz|cttz|abs)\.(i8|i16|i32|i64)$", name)
+        if bits and a[1].data == 1:  # The result for zero, or for the smallest number, is undefined.
+            r = self.bind(ins.name or "x", bits[1] + "C", bits[2], self.val(a[0]), dbg=ins.dbg)
+            self.env[ins.name or ""] = r
             return None
         if floats.intrinsic(self, name, ins):
             return None

@@ -577,6 +577,8 @@ inductive Val where
   | unit
   /-- The two parts of a small structure that comes back in two registers. -/
   | pair (a b : Val)
+  /-- The bytes of a small structure in a register, when members do not use all of them. -/
+  | held (bytes : List Byte)
 deriving Repr, Inhabited
 
 def Val.int? (w : Nat) : Val → Option (BitVec w)

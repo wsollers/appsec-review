@@ -169,6 +169,35 @@ extern "C" int first_use(unsigned char n) {
   }
   return 0;
 }
+struct Answer { bool ok; int n; };
+extern "C" Answer answer(bool ok, int n) { return {ok, n}; }
+extern "C" Answer half_answer(bool ok, signed char n) {
+  Answer a;
+  a.ok = ok;
+  if (n > 0) a.n = n;
+  return a;
+}
+extern "C" int use_half(bool ok, signed char n) { return half_answer(ok, n).n; }
+extern "C" Answer relay(Answer a) { return a; }
+extern "C" int take_answer(Answer a) { return a.ok ? a.n : 0; }
+extern "C" int leading(unsigned x) { return __builtin_clz(x); }
+extern "C" int trailing(unsigned long x) { return __builtin_ctzl(x); }
+extern "C" long distance(long x) { return labs(x); }
+struct Digest { unsigned char data[16]; };
+extern "C" Digest digest(unsigned char n) {
+  Digest d;
+  for (int i = 0; i < n % 17; i++) d.data[i] = n + i;
+  return d;
+}
+struct Above {
+  const int *limit;
+  bool operator()(int x) const { return x > *limit; }
+};
+static bool ask(int, int, int, int, int, int x, Above above) { return above(x); }
+extern "C" bool ask_last(const int *limit, int x) { return ask(1, 2, 3, 4, 5, x, Above{limit}); }
+struct Address { int kind; unsigned char bytes[20]; };
+static int change(Address a) { a.kind++; return a.kind + a.bytes[3]; }
+extern "C" int unchanged(Address *a) { int n = change(*a); return n ^ a->kind; }
 """
 #: Since C++20 the code of std::string is part of the unit, and a part of std::allocator is missing.
 NEWER = "b.cpp"
@@ -193,10 +222,13 @@ PLACES = ("freed_block", "block_end", "array_end", "two_texts")
 NULL_TEXT = ("order_string", "refuse")
 #: The one reason for which a case of these functions may prove nothing.
 UNDECIDED = {**dict.fromkeys(PLACES, OTHER_PATH), **dict.fromkeys(NULL_TEXT, UNOBSERVED["libPrecondition"])}
-NAMES = ("by_malloc", "by_new", "too_much", "first_of_new", "far_read", "far_write", *SIGNS, *OPEN, *CAUGHT,
-         "refuse", MIN, NEXT)
-IDS = ("malloc", "new", "refused", "access", "read", "write", *SIGNS, *OPEN, *CAUGHT, "refuse", "min",
-       "inline")
+#: Structures in a register, with three bytes that belong to no member.
+HELD = ("answer", "half_answer", "use_half", "relay", "take_answer")
+#: Bit counts, structures in two registers or on the stack, and a pointer that is passed as an integer.
+SMALL = ("leading", "trailing", "distance", "digest", "ask_last", "unchanged")
+NAMES = ("by_malloc", "by_new", "too_much", "first_of_new", "far_read", "far_write", *SIGNS, *OPEN, *CAUGHT, "refuse", MIN,
+         NEXT, *HELD, *SMALL)
+IDS = ("malloc", "new", "refused", "access", "read", "write", *SIGNS, *OPEN, *CAUGHT, "refuse", "min", "inline", *HELD, *SMALL)
 
 
 @pytest.fixture(scope="module")
@@ -297,6 +329,37 @@ def test_an_undefined_length_of_a_string_is_seen(results: dict[str, Comparison])
     """The memory build cannot see it when std::string comes from the shared library."""
     r = results["length"]
     assert r.mismatches == [] and r.errors["uninitRead"] > 0
+
+
+@pytest.mark.parametrize("name", HELD)
+def test_a_structure_in_a_register_is_compared(results: dict[str, Comparison], name: str) -> None:
+    r = results[name]
+    assert r.tested and r.agreed > sum(r.errors.values())
+
+
+@pytest.mark.parametrize("name", ["use_half", "take_answer"])
+def test_a_member_without_a_value_is_reported_where_it_is_used(results: dict[str, Comparison], name: str) -> None:
+    assert results[name].errors["uninitRead"] > 0
+
+
+def test_returning_a_member_without_a_value_is_no_error_but_is_seen(results: dict[str, Comparison]) -> None:
+    r = results["half_answer"]
+    assert r.errors["uninitRead"] == 0
+    caught = {c.name for c in r.controls if c.detected}
+    assert {"a member without a value gets one in a register", "an unused byte gets a value in a register"} <= caught
+
+
+@pytest.mark.parametrize(
+    ("name", "error"),
+    [("leading", "libPrecondition"), ("trailing", "libPrecondition"), ("distance", "signedOverflow"), ("digest", "uninitRead")],
+    ids=["leading", "trailing", "distance", "digest"],
+)
+def test_an_input_without_a_result_is_an_error_on_both_sides(results: dict[str, Comparison], name: str, error: str) -> None:
+    assert results[name].tested and results[name].errors[error] > 0
+
+
+def test_the_copy_of_a_structure_is_the_callees_own(results: dict[str, Comparison]) -> None:
+    assert "a structure passed by value is not copied" in {c.name for c in results["unchanged"].controls if c.detected}
 
 
 def test_strings_get_storage_and_move_as_in_a_cpp20_unit(comparer: Comparer) -> None:

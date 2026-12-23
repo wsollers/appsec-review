@@ -35,6 +35,8 @@ from appsec_review.lean.determination.model import (
     ModelParameter,
     ModelVariable,
     ProgramExceptions,
+    RegisterLayout,
+    RegisterMember,
     TranslationUnit,
     UncheckedLimit,
 )
@@ -56,7 +58,7 @@ from appsec_review.lean.determination.vocabulary import (
 
 from . import contracts
 from .capture import CAPTURE_FLAGS
-from .debuginfo import parameter_types, variable_text
+from .debuginfo import parameter_types, source_type, variable_text
 from .indirect import Table
 from .inventory import Origins, Places, Program, digest, printable, tool
 from .leanprint import lean_type
@@ -116,7 +118,8 @@ def translator_tool() -> Tool:
     """Everything that decides the Lean text of a model. Code that only describes models is left out."""
     here = Path(__file__).resolve().parent
     names = (
-        *("atomics", "capture", "contracts", "exceptions", "floats", "formats", "indirect", "leanprint", "library"),
+        *("atomics", "capture", "contracts", "exceptions", "floats", "formats", "held", "indirect", "leanprint"),
+        "library",
         *("llir", "mir", "recursion", "ssa", "statics", "translate"),
     )
     return tool("lean-extract", "1", [here / f"{name}.py" for name in names])
@@ -136,8 +139,12 @@ def support_tool() -> Tool:
 
 
 def model_digest(library: Library, key: Key, support_sha256: str) -> str:
-    """The digest of a model: the text of its module, of every module it calls and of the support library."""
-    return digest(support_sha256, *(x for item in sorted(library.texts(key).items()) for x in item))
+    """The digest of a model: the text of its module, of every module it calls and of the support library.
+
+    The text does not name the members of a structure in a register, so these are added where there are any.
+    """
+    layout = str(library.project.registers(*key))
+    return digest(support_sha256, *(x for item in sorted(library.texts(key).items()) for x in item), *([layout] if layout else []))
 
 
 def contract_function(row: FunctionFingerprint, role: FunctionRole) -> ContractFunction:
@@ -694,6 +701,18 @@ class _Builder:
             rows.append(ModelParameter(name, printable(text, 5000), lean_type(ty)))
         return tuple(rows)
 
+    def registers(self, t: Translated) -> tuple[RegisterLayout, ...]:
+        """The members of each structure that the function gets or returns in a register with unused bytes."""
+        unit, found = self.program.project.units[t.unit], self.program.project.registers(t.unit, t.symbol)
+        scope = self.program.places[t.unit].scope
+        specs = [*zip((name for name, _ in t.program.params), found.params, strict=True), (None, found.result)]
+        return tuple(
+            RegisterLayout(name, spec.size, tuple(
+                RegisterMember(m.name, printable(source_type(unit.module, m.type, scope), 5000), m.offset, m.size, m.variant)
+                for m in spec.members))
+            for name, spec in specs if spec
+        )  # fmt: skip
+
     def variables(self, key: Key) -> tuple[ModelVariable, ...]:
         rows = []
         for _, s in sorted(self.library.state(key).items()):
@@ -732,6 +751,7 @@ class _Builder:
             self.parameters(t, module.needs_ext, module.needs_fuel, table is not None or bool(self.library.recursive(definition))),
             lean_type(t.program.ret), self.variables(definition), callees, names,
             error_kinds(errors), None, None, self.depends(key, names), self.unchecked(definition),
+            self.registers(t),
         )  # fmt: skip
 
     def unchecked(self, key: Key) -> tuple[UncheckedLimit, ...]:

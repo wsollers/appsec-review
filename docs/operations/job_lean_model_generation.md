@@ -345,6 +345,46 @@ are the entries of the vtables that this code uses.
   function says what it can be. The table is then often empty, and every such call goes to `ext`. The library
   accepts names of possible functions (`Library.given`), but no contract field or setting supplies them yet.
 
+## Structures with unused bytes in a register
+
+The compiler passes a small structure in a register as one number. Some structures have bytes that belong to
+no member, such as the three bytes after the `bool` in `std::pair<bool, int>`. C++ does not say what a copy
+puts there, and `std::optional<int>` without a value has no number in its value either. Reading such a register
+as a number would report an error that the C++ code does not have.
+
+The model therefore passes these structures as `Held n`, the `n` bytes as they are. A structure in which
+members use every byte stays a number.
+
+- **Copying reports nothing.** A member that was never set stays that way, and the model reports it where the
+  code uses the member.
+- **Bytes without a member** count as never set as soon as the structure is in a register, even if the code
+  cleared the memory before.
+- **Which bytes belong to a member** comes from the debug information. The compiled type does not show it,
+  because for some classes it lists the unused bytes as a member. In a union, every byte that one of its
+  parts uses counts, because copying a union copies all of them.
+- **`registers` in the manifest** has an entry for each parameter and result of this type, with the name, C++
+  type, offset and size of each member. `parameter` is null for the result. `variant` marks a part of a union,
+  which need not have a value. The hash of the model covers these entries.
+- **In a statement,** `h.int offset size` is the number in a member, or `none` if it was never set.
+  `h.isSet offset size` says whether every byte of it was set. Returning a structure with an unset member is
+  no error by itself, so a claim about it has to ask for `isSet`.
+- **Refused:** any other use of such a register, such as arithmetic, a call to an outside function or a call
+  through a pointer.
+- **Still read as numbers:** structures with bit-fields, and those returned in two registers. For them the
+  model can report an error that the C++ code does not have.
+
+## Structures passed by value and bit counts
+
+These also follow the compiled code exactly. Any other form leaves the function listed with its reason.
+
+| Compiled code | In the model | Refused |
+| --- | --- | --- |
+| A structure passed by value in memory | The called function gets the address of its own copy. For a function outside the model the copy ends with the call, so using its address later is an error. The assumption shows the type as `ptr to a copy of %struct.Name`. | A call of an outside function that has a handler for its exceptions |
+| A structure of up to 16 bytes that is read as a pair of numbers | Two numbers. A member without a value is reported at this read. | A structure with unused bytes, a pair of vectors, and an address whose member the code does not name |
+| A structure with one pointer, passed as a number because the registers for pointers are used up | The pointer | Any other conversion of a number to a pointer |
+| `__builtin_clz`, `__builtin_ctz` and `std::countl_zero` | The count. For zero, which has no defined count, undefined behavior `libPrecondition`. | The form of the instruction that has a result for zero |
+| `abs` | The absolute value. For the smallest number, undefined behavior `signedOverflow`. | The form of the instruction that wraps around |
+
 ## What is kept from an earlier round
 
 `previous_rounds` names the saved round of each contract. `model-round-items.json` then has one row

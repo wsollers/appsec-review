@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 from bisect import bisect_left
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -22,6 +23,10 @@ SYMBOLIZER = "/usr/bin/llvm-symbolizer-18"
 FRAME = re.compile(r"^\s*#(\d+) 0x[0-9a-f]+ .*?\(([^()]+)\+0x([0-9a-f]+)\)")
 UBSAN = re.compile(r"^(.+?):(\d+):(\d+): runtime error: (.*)$", re.M)
 REPORT = re.compile(r"^\s*([0-9a-f]+):\s+(?:call|jmp)\w*\s+[0-9a-f]+ <__ubsan_handle_")
+INSTRUCTION = re.compile(r"^\s*([0-9a-f]+):\s")
+FUNCTION = re.compile(r"^([0-9a-f]+) <.*>:$")
+#: The call that checks a load of so many bytes, in the memory build.
+LOAD = re.compile(r"^\s*([0-9a-f]+):\s+call\w*\s+[0-9a-f]+ <__sanitizer_cov_load(\d+)>")
 BROKEN = re.compile(r"Sanitizer: CHECK failed")
 MEMORY = re.compile(r"^==\d+==(?:ERROR|WARNING): MemorySanitizer: (load of an indeterminate.*|use-of-uninit.*)$", re.M)
 ACCESS = re.compile(r"^(READ|WRITE) of size |The signal is caused by a (READ|WRITE) memory access", re.M)
@@ -58,33 +63,75 @@ def capture(request: dict) -> dict:
     return {"compilers": versions, "units": units}
 
 
-def symbolize(binary: str, addresses: list[str]) -> dict[str, tuple[str, str, int]]:
+def look_up(binary: str, addresses: list[str]) -> dict[str, dict]:
+    """What the debug information says about each address."""
     if not addresses:
         return {}
     p = subprocess.run(
         [SYMBOLIZER, f"--obj={binary}", "--output-style=JSON", "--functions=linkage", "--no-demangle", "--no-inlines"],
         input="\n".join("0x" + a for a in addresses), capture_output=True, text=True, check=True,
     )
-    table = {}
-    for a, line in zip(addresses, p.stdout.splitlines(), strict=True):
-        s = (json.loads(line).get("Symbol") or [{}])[0]
-        table[a] = (s.get("FunctionName", ""), s.get("FileName", ""), int(s.get("Line", 0)))
-    return table
+    lines = zip(addresses, p.stdout.splitlines(), strict=True)
+    return {a: (json.loads(line).get("Symbol") or [{}])[0] for a, line in lines}
 
 
-def layout(binary: str) -> tuple[dict[int, set[str]], list[int]]:
-    """Names of the functions at each address, and where undefined-behaviour reports are called."""
+def symbolize(binary: str, addresses: list[str]) -> dict[str, tuple[str, str, int]]:
+    return {
+        a: (s.get("FunctionName", ""), s.get("FileName", ""), int(s.get("Line", 0)))
+        for a, s in look_up(binary, addresses).items()
+    }
+
+
+def functions_of(binary: str) -> dict[int, set[str]]:
+    """Names of the functions at each address."""
     table = subprocess.run(["nm", binary], capture_output=True, text=True, check=True).stdout
     functions: dict[int, set[str]] = {}
     for line in table.splitlines():
         words = line.split()
         if len(words) == 3 and words[1] in "tTwW":
             functions.setdefault(int(words[0], 16), set()).add(words[2])
+    return functions
+
+
+def disassembly(binary: str) -> Iterator[str]:
     code = subprocess.Popen(["objdump", "-d", "--no-show-raw-insn", binary], stdout=subprocess.PIPE, text=True)
     assert code.stdout is not None
-    calls = [int(m[1], 16) for m in map(REPORT.match, code.stdout) if m]
-    code.wait()
-    return functions, sorted(calls)
+    yield from code.stdout
+    if code.wait():
+        raise RuntimeError(f"objdump failed on {binary}")
+
+
+def layout(binary: str) -> tuple[dict[int, set[str]], list[int]]:
+    """Names of the functions at each address, and where undefined-behaviour reports are called."""
+    return functions_of(binary), sorted(int(m[1], 16) for m in map(REPORT.match, disassembly(binary)) if m)
+
+
+def copies(binary: str, places: list[list]) -> list[str]:
+    """Where the checks of the given loads return to.
+
+    A place is a function, file, line, column and size. The binary has one check in front of each load."""
+    wanted: dict[str, set[tuple]] = {}
+    for function, *place in places:
+        wanted.setdefault(function, set()).add(tuple(place))
+    if not wanted:
+        return []
+    starts = functions_of(binary)
+    here: set[tuple] = set()
+    call: tuple[str, int, set[tuple]] | None = None
+    found: dict[str, tuple[str, int, set[tuple]]] = {}
+    for line in disassembly(binary):
+        if m := FUNCTION.match(line.rstrip()):
+            here = {p for name in starts.get(int(m[1], 16), ()) for p in wanted.get(name, ())}
+        elif m := INSTRUCTION.match(line):
+            if call:
+                found[call[0]] = (m[1], *call[1:])
+            m = LOAD.match(line) if here else None
+            call = (m[1], int(m[2]), here) if m else None
+    table = look_up(binary, sorted(found))
+    return sorted(
+        back for at, (back, size, places) in found.items()
+        if (table[at].get("FileName", ""), table[at].get("Line", 0), table[at].get("Column", 0), size) in places
+    )
 
 
 def installed(library: str) -> bool:
@@ -164,7 +211,9 @@ def execute(request: dict, name: str) -> dict | None:
     )
     env["MSAN_OPTIONS"] = common
     env["UBSAN_OPTIONS"] = "print_stacktrace=0:symbolize=0:halt_on_error=1:exitcode=78"
-    argv = [f"./{name}", request["cases"], f"{name}.raw", f"{name}.coverage", f"{name}.stderr"]
+    passed = copies(name, request["copies"]) if name == "memory" else []
+    Path(f"{name}.copies").write_text("\n".join([str(len(passed)), *passed]) + "\n")
+    argv = [f"./{name}", request["cases"], *(f"{name}.{kind}" for kind in ("raw", "coverage", "stderr", "copies"))]
     for _ in range(STARTS):
         p = subprocess.run(argv, env=env, capture_output=True, timeout=request["timeout"], check=False)
         if not (p.returncode and NO_ROOM.search(p.stderr)):

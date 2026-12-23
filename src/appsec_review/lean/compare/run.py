@@ -245,6 +245,7 @@ class Comparer:
             return result
         project = self.library.project
         unit = project.units[t.unit]
+        registers = project.registers(t.unit, t.symbol)
         related = []
         for k in self.library.closure(key):
             other = self.library.translated(k)
@@ -253,10 +254,10 @@ class Comparer:
         try:
             used = variables.variables(project.statics, self.library.state(key))
             generator = Generator(
-                unit.module, unit.layout, t.function, related, self.heap(key), seed, used, self.pointees, t.unit
+                unit.module, unit.layout, t.function, related, self.heap(key), seed, used, self.pointees, t.unit, registers
             )
             cases = generator.generate(count)
-            native_shims([(t.function, unit.layout)])
+            native_shims([(t.function, unit.layout, registers)])
         except NoGenerator as e:
             result.reason = f"no input generator: {e}"
             return result
@@ -331,7 +332,8 @@ class Comparer:
                 }
             )
         assert captured.ir_path is not None
-        shims = native_shims([(p.translated.function, project.units[unit].layout) for p in plans])
+        layout = project.units[unit].layout
+        shims = native_shims([(t.function, layout, project.registers(unit, t.symbol)) for t in (p.translated for p in plans)])
         (folder / CALLS).write_text(
             f"{shims}{native_symbols(symbols)}{variables.native_variables(state, hidden)}"
             f"const bool lx_signs = {'true' if signs else 'false'};\n")
@@ -355,6 +357,7 @@ class Comparer:
                 "allocation_limit_mb": ALLOCATION_LIMIT_MB,
                 "timeout": 540,
                 "coverage_functions": sorted({p.translated.symbol for p in plans}),
+                "copies": self.copies(plans),
             },
             [Mount(Path(h), t, True) for h, t in self.capture.mounts.items()],
             "4g",
@@ -377,6 +380,23 @@ class Comparer:
             if not is_regular(folder / name):
                 raise UnusableFile(f"the native {name} binary is missing or not a regular file")
         return runs, Coverage(result["blocks"], result["paths"], result["taken"])
+
+    def copies(self, plans: Sequence[_Plan]) -> list[tuple[str, str, int, int, int]]:
+        """The loads that only move a structure into a register: function, file, line, column and size.
+
+        A place where the model also has another load is left out, because the native build does not tell
+        the two apart. Its check then stays as it is."""
+        found = set()
+        for key in {k for p in plans for k in p.library.closure(p.result.key)}:
+            t = self.library.translated(key)
+            if not isinstance(t, Translated) or not t.copies:
+                continue
+            module = self.library.project.units[t.unit].module
+            loads = [module.location(i.dbg) for b in t.function.blocks for i in b.instrs if i.op == "load"]
+            for place, n in Counter(module.location(dbg) for dbg, _ in t.copies).items():
+                if place and loads.count(place) == n:
+                    found.update((t.symbol, *place, size) for dbg, size in t.copies if module.location(dbg) == place)
+        return sorted(found)
 
     def named(self, plans: Sequence[_Plan]) -> dict[str, tuple[str, str]]:
         """The constants and functions that the models name, with the unit and symbol of each."""
@@ -432,12 +452,13 @@ class Comparer:
         for n, p in enumerate(plans):
             closure = [p.library.module(k) for k in p.library.closure(p.result.key)]
             fuel = step_limit(p.library, p.result.key)
+            registers = self.library.project.registers(p.translated.unit, p.translated.symbol)
             modules |= {m.name: m.text for m in (*closure, *p.raws)}
             deps += [m.name for m in closure]
             for k, m in enumerate([p.module, *(m for _, m in p.variants)]):
                 modules[m.name] = m.text
                 fn = len(entries)
-                entries.append(Entry(p.translated, m, fuel, p.module if k else None))
+                entries.append(Entry(p.translated, m, fuel, p.module if k else None, registers))
                 lines += [c.line(f"{n}.{i}.{k}", fn) for i, c in enumerate(p.cases)]
         self.build.add(modules)
         rejected = self.build.compile([*sorted(modules), "CxxModel.Harness"])
@@ -566,6 +587,8 @@ class Comparer:
         if r.given:
             transcript[0]["given"] = list(r.given)
         contracts = p.library.replaced(r.key)
+        result = self.library.project.registers(p.translated.unit, p.translated.symbol).result
+        used = frozenset(i for at, size in (result.ranges if result else ()) for i in range(at, at + size))
         differs: set[int] = set()
         unseen: set[int] = set()
         detected: dict[int, str] = {}
@@ -574,7 +597,7 @@ class Comparer:
             there = native.get(f"{n}.{i}", missing)
             private = frozenset(b for b, x in enumerate(case.buffers) if x.private)
             at = variables.places(case)
-            context = Case(len(case.buffers) - len(at), private, contracts, locate, at, *blind)
+            context = Case(len(case.buffers) - len(at), private, contracts, locate, at, *blind, used)
 
             def verdict(k: int, there: Run = there, i: int = i, context: Case = context) -> Verdict:
                 mine = model.get(f"{n}.{i}.{k}", missing)

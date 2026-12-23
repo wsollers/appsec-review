@@ -127,7 +127,8 @@ def lean_type(ty: Ty) -> str:
         return "(" + " × ".join(lean_type(t) for t in ty) + ")" if ty else "Unit"
     if ty in ("b", "p", "u", "Z", "F"):
         return {"b": "Bool", "p": "Ptr", "u": "Unit", "Z": "Int", "F": "List Libc.Fmt"}[ty]
-    return f"{'Fp' if ty[0] == 'f' else 'BitVec'} {ty[1:]}"
+    kind = {"f": "Fp", "h": "Held"}.get(ty[0], "BitVec")
+    return f"{kind} {ty[1:]}"
 
 
 def argument_type(ty: Ty) -> str:
