@@ -1194,6 +1194,7 @@
           "lean_object_access",
           "lean_snapshot_inventory",
           "lean_source_regions",
+          "lean_thread_access",
           "llvm_ir",
           "normalized_symbols",
           "raw_artifact_refs",
@@ -15681,6 +15682,60 @@
         ]
       },
       "schema": "appsec-review/lean-source-regions/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_lean_model_generation.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "symbols_and_calls",
+      "dataset": "lean_thread_access",
+      "description": "What other threads and signal handlers can write of the memory a modeled function uses, one folder for each build profile.",
+      "family": "formal_verification",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_lean_model_generation",
+      "producer_languages": {
+        "basis": "job_lean_model_generation: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/lean-thread-access/1",
       "sensitivity": "internal",
       "source": "docs/generated/inventory.json: jobs.job_lean_model_generation.datasets",
       "stage": "artifact_only",
@@ -33218,6 +33273,7 @@
         "job_lean_model_generation/lean_object_access",
         "job_lean_model_generation/lean_snapshot_inventory",
         "job_lean_model_generation/lean_source_regions",
+        "job_lean_model_generation/lean_thread_access",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
@@ -33300,6 +33356,7 @@
         "job_lean_model_generation/lean_object_access",
         "job_lean_model_generation/lean_snapshot_inventory",
         "job_lean_model_generation/lean_source_regions",
+        "job_lean_model_generation/lean_thread_access",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
@@ -33382,6 +33439,7 @@
         "job_lean_model_generation/lean_object_access",
         "job_lean_model_generation/lean_snapshot_inventory",
         "job_lean_model_generation/lean_source_regions",
+        "job_lean_model_generation/lean_thread_access",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
@@ -33464,6 +33522,7 @@
         "job_lean_model_generation/lean_object_access",
         "job_lean_model_generation/lean_snapshot_inventory",
         "job_lean_model_generation/lean_source_regions",
+        "job_lean_model_generation/lean_thread_access",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
@@ -33546,6 +33605,7 @@
         "job_lean_model_generation/lean_object_access",
         "job_lean_model_generation/lean_snapshot_inventory",
         "job_lean_model_generation/lean_source_regions",
+        "job_lean_model_generation/lean_thread_access",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
@@ -33628,6 +33688,7 @@
         "job_lean_model_generation/lean_object_access",
         "job_lean_model_generation/lean_snapshot_inventory",
         "job_lean_model_generation/lean_source_regions",
+        "job_lean_model_generation/lean_thread_access",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
@@ -33710,6 +33771,7 @@
         "job_lean_model_generation/lean_object_access",
         "job_lean_model_generation/lean_snapshot_inventory",
         "job_lean_model_generation/lean_source_regions",
+        "job_lean_model_generation/lean_thread_access",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
@@ -33792,6 +33854,7 @@
         "job_lean_model_generation/lean_object_access",
         "job_lean_model_generation/lean_snapshot_inventory",
         "job_lean_model_generation/lean_source_regions",
+        "job_lean_model_generation/lean_thread_access",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
@@ -33874,6 +33937,7 @@
         "job_lean_model_generation/lean_object_access",
         "job_lean_model_generation/lean_snapshot_inventory",
         "job_lean_model_generation/lean_source_regions",
+        "job_lean_model_generation/lean_thread_access",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
@@ -33956,6 +34020,7 @@
         "job_lean_model_generation/lean_object_access",
         "job_lean_model_generation/lean_snapshot_inventory",
         "job_lean_model_generation/lean_source_regions",
+        "job_lean_model_generation/lean_thread_access",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
@@ -34038,6 +34103,7 @@
         "job_lean_model_generation/lean_object_access",
         "job_lean_model_generation/lean_snapshot_inventory",
         "job_lean_model_generation/lean_source_regions",
+        "job_lean_model_generation/lean_thread_access",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
@@ -34120,6 +34186,7 @@
         "job_lean_model_generation/lean_object_access",
         "job_lean_model_generation/lean_snapshot_inventory",
         "job_lean_model_generation/lean_source_regions",
+        "job_lean_model_generation/lean_thread_access",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
@@ -34202,6 +34269,7 @@
         "job_lean_model_generation/lean_object_access",
         "job_lean_model_generation/lean_snapshot_inventory",
         "job_lean_model_generation/lean_source_regions",
+        "job_lean_model_generation/lean_thread_access",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
@@ -34284,6 +34352,7 @@
         "job_lean_model_generation/lean_object_access",
         "job_lean_model_generation/lean_snapshot_inventory",
         "job_lean_model_generation/lean_source_regions",
+        "job_lean_model_generation/lean_thread_access",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
@@ -34366,6 +34435,7 @@
         "job_lean_model_generation/lean_object_access",
         "job_lean_model_generation/lean_snapshot_inventory",
         "job_lean_model_generation/lean_source_regions",
+        "job_lean_model_generation/lean_thread_access",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
@@ -34448,6 +34518,7 @@
         "job_lean_model_generation/lean_object_access",
         "job_lean_model_generation/lean_snapshot_inventory",
         "job_lean_model_generation/lean_source_regions",
+        "job_lean_model_generation/lean_thread_access",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
@@ -34530,6 +34601,7 @@
         "job_lean_model_generation/lean_object_access",
         "job_lean_model_generation/lean_snapshot_inventory",
         "job_lean_model_generation/lean_source_regions",
+        "job_lean_model_generation/lean_thread_access",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [

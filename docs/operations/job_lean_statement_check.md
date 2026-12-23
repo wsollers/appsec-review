@@ -161,6 +161,20 @@ A function of these lists that did not fit still rules out `yes`. The record is 
 and listed functions it was made for, and only if nothing stopped the analysis. In every other case, and when
 there is no record, the question is asked as without one.
 
+The question whether another thread or a signal handler interferes with a function has the same problem: in a
+large program, a second thread can run thousands of functions. The model generation job publishes what it found
+as `lean_thread_access`, and the request says it in `omitted`:
+
+| Entry | What it says |
+| --- | --- |
+| `THREADS AND SIGNAL HANDLERS` | Which programs were followed, and what the entries take for granted. More entries name every thread and handler and the ways to the function |
+| `NO WRITE BY OTHERS` | Nothing else writes memory that the function, or anything it calls, uses |
+| `WRITE BY OTHERS` | One object that something else can write, with the lines on both sides. Whether a lock or the order of the threads prevents it is for the model to decide from the source shown |
+| `NOT KNOWN ABOUT OTHER THREADS` | What could not be followed, so that a write could be missing |
+
+The functions that these entries name are shown first. If one of the programs that contain the function could not be
+followed, or there is no record, the request shows what every thread runs, as far as it fits.
+
 The request never contains the finding's ID or where it came from, an earlier decision, another tool's
 output, or the reasoning of the model that wrote the statement. The job does not read
 `lean_freeze_round_items` or `lean_proposition_freeze_tool_io`, which hold that reasoning.
@@ -268,6 +282,8 @@ appsec-review --profile copilot-prod-neon lean check-statement \
   be asked. Statements are checked against the component they name, harnesses against the first one.
 - `--object-access` takes the `object-access.json` that belongs to the inventory. Without it, questions about
   facts are asked as in a run without that record.
+- `--thread-access` takes the `thread-access.json` that belongs to the inventory. Without it, questions about
+  threads are asked as in a run without that record.
 - `--earlier` takes the output of an earlier run and keeps the answers that still hold. An interrupted
   run can be continued this way.
 - `--requests-only` writes the requests without calling a model.
@@ -296,7 +312,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `check` | `check.statement_questions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_statement_check/job.py#L259) |
+| `check` | `check.statement_questions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_statement_check/job.py#L263) |
 
 ### Accepted input declarations
 
@@ -308,6 +324,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_lean_model_generation` | `lean_model_manifest` | `appsec-review/lean-model-manifest/1` | current_out | optional | gap |
 | `job_lean_model_generation` | `lean_snapshot_inventory` | `appsec-review/lean-snapshot-inventory/1` | current_out | optional | gap |
 | `job_lean_model_generation` | `lean_object_access` | `appsec-review/lean-object-access/1` | current_out | optional | gap |
+| `job_lean_model_generation` | `lean_thread_access` | `appsec-review/lean-thread-access/1` | current_out | optional | gap |
 
 ### Published dataset declarations
 
@@ -404,6 +421,11 @@ flowchart LR
   input_schema5["appsec-review/lean-object-access/1"]
   producer5 --> input5 --> job
   input5 -. schema .-> input_schema5
+  producer6["job_lean_model_generation"]
+  input6["lean_thread_access"]
+  input_schema6["appsec-review/lean-thread-access/1"]
+  producer6 --> input6 --> job
+  input6 -. schema .-> input_schema6
   output0["lean_statement_check"]
   output_schema0["appsec-review/lean-statement-check/1"]
   job --> output0

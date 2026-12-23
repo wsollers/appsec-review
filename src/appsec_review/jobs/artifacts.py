@@ -3506,6 +3506,22 @@ LEAN_OBJECT_ACCESS = Artifact(
     query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
     description='Which compiled functions can change what a fact of a contract says about an object, one folder for each build profile.',
 )
+LEAN_THREAD_ACCESS = Artifact(
+    job='job_lean_model_generation',
+    name='lean_thread_access',
+    pattern='*/thread-access.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/lean-thread-access/1',
+    step='publish',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='What other threads and signal handlers can write of the memory a modeled function uses, one folder for each build profile.',
+)
 LEAN_SOURCE_REGIONS = Artifact(
     job='job_lean_model_generation',
     name='lean_source_regions',
@@ -4708,6 +4724,7 @@ ARTIFACTS_BY_JOB: Mapping[str, tuple[Artifact, ...]] = MappingProxyType({
         LEAN_CONTRACT_CHOICE,
         LEAN_SNAPSHOT_INVENTORY,
         LEAN_OBJECT_ACCESS,
+        LEAN_THREAD_ACCESS,
         LEAN_SOURCE_REGIONS,
         LEAN_MODEL_MANIFEST,
         LEAN_MODEL_PACKAGE,

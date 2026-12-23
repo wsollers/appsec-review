@@ -4756,6 +4756,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "schema",
+      "path": "docs/schemas/lean/lean-thread-access.schema.json",
+      "reason": "Closed JSON Schema contract (lean-thread-access.schema.json) for what other threads can write of the memory a function uses.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
       "path": "docs/schemas/lean/lean-vulnerability-list.schema.json",
       "reason": "Closed JSON Schema contract (lean-vulnerability-list.schema.json) for a supplied list of vulnerabilities to decide.",
       "subsystem": "scanners and evidence collection"
