@@ -164,7 +164,7 @@ Some inputs cannot decide anything. They are counted as inconclusive with the re
 | --- | --- |
 | `enabled` | Off by default. |
 | `total_seconds` | Time for all comparisons of the run. Each component first gets an equal share of what is left, the smallest component first. Time that is left at the end goes to the components that still have functions to compare. Nothing new starts after it. Preparing a component and comparing a group are not interrupted, so the job can take longer by one of them, which is several minutes on a busy host. |
-| `group_size` | How many functions of one source file are compared together. A smaller group loses less time when a function fails. |
+| `group_size` | How many functions of one source file are compared together. Each group waits for its turn to run Lean and compiles the source file again, so larger groups are faster. A group that fails or runs out of time is compared again in halves, down to single functions. Its size therefore does not change what is recorded, only the time that a failure costs. |
 | `cases` | Inputs for each function. |
 | `seed` | Start value of the input generator. |
 | `controls` | The most wrong models tried for each function. |
@@ -176,10 +176,10 @@ same ones.
 
 ### Time and size to expect
 
-On Smoke C++, with the default settings and 2 CPUs, comparing takes about 20 seconds for each function and
-writes about 80 KiB of transcripts and receipts. On a busy host, waiting for other work comes on top and can take
-longer than the comparison. A round in which nothing changed took 10 seconds for two components, started
-no container and wrote no transcript.
+On Smoke C++, with groups of six and 2 CPUs on a busy host, a measured run took 77 seconds for each function that ran.
+About 65% of this was waiting, mostly for the turn to run Lean. Each function writes about 80 KiB of transcripts and
+receipts. Larger groups wait less often, but how much time this saves has not been measured in a whole run. A round in
+which nothing changed took 10 seconds for two components, started no container and wrote no transcript.
 
 The default `total_seconds` is meant for a run on top of a saved round. It is far too short for a first run
 over all contracts. In a measured run on a busy host, 128 of 1,428 modeled functions had a result after two
@@ -188,13 +188,13 @@ can have thousands of models.
 
 | Run | `total_seconds` | What to expect |
 | --- | --- | --- |
-| On top of a complete saved round | 7200, the default | Enough for about 130 new or changed functions on a busy host, and about 350 on a quiet one. |
-| First run over all contracts | 86400, the maximum | About 4,300 functions on a quiet host, and about 1,500 on a busy one. The job ends when it is done, so a high limit costs nothing. |
+| On top of a complete saved round | 7200, the default | Enough for about 90 new or changed functions at the measured rate. |
+| First run over all contracts | 86400, the maximum | About 1,100 functions at the measured rate. The job ends when it is done, so a high limit costs nothing. |
 
 A model that several contracts use is compared once (see
 [Comparisons that count for several contracts](#comparisons-that-count-for-several-contracts)). Eight contracts of
 Smoke C++ have 20,444 models together, which need 4,649 comparisons. All its contracts need about 5,200, by a
-calculation from the calls. That is about 29 hours on a quiet host and more than one run can do. Name the saved
+calculation from the calls. That is more than one run can do at the measured rate. Name the saved
 round of each run in `previous_rounds` of the next one, which then continues with the functions that are still missing.
 
 **A function that was not compared cannot support a dismissal.** This also holds for every modeled function that it
@@ -231,7 +231,8 @@ runs both sides and judges the results. No AI model is used.
    3. Run the model and the wrong models on the same inputs and answers in the Lean container.
    4. Compare returned values, exceptions, memory, and the kind and place of every reported error.
    5. Check each recorded call against the assumptions about the called function.
-7. When a group fails, compare its functions one at a time, so that one failure does not lose the others.
+7. When a group fails or lacks a part of the evidence, compare each half of it, down to single functions, so that
+   one failure does not cost the others anything.
 8. Once every component had its share of the time, take over again: a later component can have compared what an
    earlier one still needs. Then use the time that is left for the components with functions to compare, those with the
    fewest first.
@@ -251,7 +252,7 @@ the result is the same:
 - the compiled functions that get no model, if a pointer in the inputs can lead to a function
 
 If one of them differs, the function is compared again. A comparison is not used for another contract if the function
-could not be compared, an input failed, or its group lacked a part of the evidence, such as the memory sanitizer build.
+could not be compared, an input failed, or a part of the evidence was missing, such as the memory sanitizer build.
 
 Each contract still gets its own record and its own results about assumptions. The reason in
 `correspondence-round-items.json` names the contract that the comparison was made for and the folder with the
@@ -376,7 +377,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `compare` | `compare.function_correspondence` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_correspondence/job.py#L206) |
+| `compare` | `compare.function_correspondence` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_correspondence/job.py#L208) |
 
 ### Accepted input declarations
 
