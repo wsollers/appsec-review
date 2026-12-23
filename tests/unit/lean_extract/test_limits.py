@@ -407,3 +407,30 @@ declare i32 @strncmp(ptr noundef, ptr noundef, i64 noundef)
 def test_a_comparison_of_texts_ends_at_its_limit(n: int, listed: list[str]) -> None:
     limits = Limits(Library(project(COMPARED.format(n=n))))
     assert [p.access for p in limits.places(("0.cpp", "f"))] == listed
+
+
+IN_A_PAIR = """
+%struct.Row = type { [8 x i8], i32 }
+define dso_local void @f(i64 noundef %n) {
+  %x = alloca %struct.Row, align 4
+  %name = getelementptr inbounds %struct.Row, ptr %x, i32 0, i32 0
+  %pair = insertvalue { ptr, i64 } undef, ptr %name, 0
+  %both = insertvalue { ptr, i64 } %pair, i64 %n, 1
+  %p = extractvalue { ptr, i64 } %both, 0
+  call void @llvm.memset.p0.i64(ptr align 1 %p, i8 0, i64 %n, i1 false)
+  ret void
+}
+declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
+"""
+
+
+def test_a_pointer_in_a_pair_of_registers_keeps_its_part() -> None:
+    limits = Limits(Library(project(IN_A_PAIR)))
+    assert [p.access for p in limits.places(("0.cpp", "f"))] == ["library_call"]
+
+
+def test_a_pointer_that_nothing_describes_can_be_any() -> None:
+    limits = Limits(Library(project(IN_A_PAIR)))
+    key = ("0.cpp", "f")
+    limits.body(key)[:] = [s for s in limits.body(key) if s.dst != "p"]
+    assert [p.access for p in limits.places(key)] == ["library_call"]

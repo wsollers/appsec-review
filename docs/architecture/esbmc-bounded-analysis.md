@@ -56,11 +56,8 @@ flowchart LR
 
 ## How a function is checked
 
-1. **List the file.** ESBMC parses the original file with its accepted compile options. Its listing gives
-   each function's location, branches, parameters and callees. A file that fails on a missing header, such
-   as OpenSSL's, is listed once more with the build image's headers searched last. Its checks then use the
-   same options, and the result shows them as `--idirafter`. They aren't used for other files, because
-   they bring a C library that ESBMC models itself.
+1. **List the file.** ESBMC parses the original file with its accepted compile options, and searches the
+   build image's headers last. Its listing gives each function's location, branches, parameters and callees.
 2. **Build a harness.** The harness includes the original file, creates symbolic arguments and calls the
    function once.
    - A pointer gets a buffer of up to the input limit. An integer length next to it sets the buffer's
