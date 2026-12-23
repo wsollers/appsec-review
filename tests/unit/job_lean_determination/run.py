@@ -26,6 +26,7 @@ from appsec_review.lean.determination.counterexample import (
     SearchResult,
     SensitivityResult,
 )
+from appsec_review.lean.determination.dependencies import Grounds
 from appsec_review.lean.determination.facts import FactProof, FactStatement
 from appsec_review.lean.determination.identity import SourceLocation, Tool
 from appsec_review.lean.determination.inventory import SnapshotInventory
@@ -44,7 +45,7 @@ from appsec_review.lean.determination.rounds import (
     count_items,
     total_cost,
 )
-from appsec_review.lean.determination.run_record import SavedRun, save_run
+from appsec_review.lean.determination.run_record import SavedRun, UncoveredClaims, record_run, save_run
 from appsec_review.lean.determination.statement_check import StatementCheck
 from appsec_review.lean.extract.library import support_digest
 from appsec_review.observability import EventLog
@@ -57,6 +58,7 @@ from appsec_review.runtime.artifacts import (
 )
 from tests.unit.job_lean_statement_check import scene
 from tests.unit.job_lean_statement_check.scene import checker, reply, write_source
+from tests.unit.lean_determination import runs
 from tests.unit.lean_determination.examples import (
     CLAIM_PLACE,
     PATH,
@@ -64,8 +66,10 @@ from tests.unit.lean_determination.examples import (
     Target,
     claim,
     claim_set,
+    closed,
     freeze,
     native,
+    part_checks,
     sha,
 )
 
@@ -80,14 +84,16 @@ def target(**changes: Any) -> Target:
 
 
 def usable(place: Target, **changes: Any) -> Target:
-    """The target with models that the installed support library can compile."""
-    return replace(place, support=Tool("support", "1", support_digest()), **changes)
+    """The target, with the contracts beside it, with models that the installed support library can compile."""
+    return replace(place, support=Tool("support", "1", support_digest()),
+                   beside=tuple(usable(row) for row in place.beside), **changes)
 
 
 def edited(place: Target, name: str, **settings: Any) -> Target:
     """The next snapshot, in which one function was compiled to something else."""
     row = next(row for row in place.functions if row.linkage_name == name)
-    return place.changed("next", replace(row, representation_sha256=sha("another body")), **settings)
+    return place.changed("next", replace(row, representation_sha256=sha("another body")),
+                         **{"beside": tuple(edited(item, name) for item in place.beside), **settings})
 
 
 def finding(place: Target, number: int = 1, **changes: Any) -> Claim:
@@ -248,34 +254,56 @@ class Given:
     @classmethod
     def of(cls, place: Target, *claims: Claim, settled: tuple[DeterminationResult, ...] = (), freezes: Any = freeze,
            **answers: V.CheckAnswer) -> Given:
-        """A statement for every claim that is not ``settled``. ``answers`` are those of ``Target.checks``."""
+        """A statement for every claim that is not ``settled``. ``answers`` are those of ``Target.checks``.
+
+        Every question about a contract beside this one has a yes.
+        """
         done = {row.claim.id for row in settled}
         statements = {row.claim_id: freezes(place, row) for row in claims if row.claim_id not in done}
-        checks = {item.ref: item for row in claims if row.claim_id in statements for item in place.checks(
-            row, statements[row.claim_id], checker=checker().agent, **answers)}
+        checks = {item.ref: item for row in claims if row.claim_id in statements for item in (
+            *place.checks(row, statements[row.claim_id], checker=checker().agent, **answers),
+            *_elsewhere(place, statements[row.claim_id]))}
         return cls(place, claims, tuple(statements.values()), tuple(checks.values()), settled)
 
     @property
+    def places(self) -> tuple[Target, ...]:
+        return self.target, *self.target.beside
+
+    @property
     def files(self) -> dict[Artifact, dict[str, Any]]:
-        place, state = self.target, self.target.state
-        contract, manifest = state.contract, state.manifest
-        folder = contract.contract_id
-        return {
-            A.LEAN_CLAIM_SET: {"lean-claim-set.json": claim_set(place, *self.claims).to_dict()},
-            A.LEAN_COMPONENT_CONTRACT: {f"{folder}/component-contract.json": contract.to_dict()},
+        files: dict[Artifact, dict[str, Any]] = {
+            A.LEAN_CLAIM_SET: {"lean-claim-set.json": claim_set(self.target, *self.claims).to_dict()},
             A.LEAN_SNAPSHOT_INVENTORY: {f"{row.build_profile}/snapshot-inventory.json": row.to_dict()
-                                        for row in (place.graph.inventory, *self.other_builds)},
-            A.LEAN_MODEL_MANIFEST: {f"{folder}/model-manifest.json": manifest.to_dict()},
-            A.LEAN_MODEL_PACKAGE: {f"{folder}/{row.path}": _module(place, row.module) for row in manifest.modules},
-            A.LEAN_FUNCTION_CORRESPONDENCE: {f"{folder}/{row.function_id}.json": row.to_dict()
-                                             for row in state.correspondences.values()},
-            A.LEAN_CORRESPONDENCE_ROUND_ITEMS: {f"{folder}/{PurePosixPath(A.LEAN_CORRESPONDENCE_ROUND_ITEMS.pattern).name}": {
-                "manifest": {"id": manifest.manifest_id, "sha256": manifest.ref.sha256},
-                "native_environment_sha256": state.native_environment_sha256}},
+                                        for row in (self.target.graph.inventory, *self.other_builds)},
             A.LEAN_FROZEN_PROPOSITION: _named(self.statements),
             A.LEAN_UNFROZEN_RESULT: _named(self.settled),
             A.LEAN_STATEMENT_CHECK: _named(self.checks),
         }
+        for place in self.places:
+            for artifact, documents in _component_files(place).items():
+                files.setdefault(artifact, {}).update(documents)
+        return files
+
+
+def _component_files(place: Target) -> dict[Artifact, dict[str, Any]]:
+    state, folder = place.state, place.component
+    contract, manifest = state.contract, state.manifest
+    return {
+        A.LEAN_COMPONENT_CONTRACT: {f"{folder}/component-contract.json": contract.to_dict()},
+        A.LEAN_MODEL_MANIFEST: {f"{folder}/model-manifest.json": manifest.to_dict()},
+        A.LEAN_MODEL_PACKAGE: {f"{folder}/{row.path}": _module(place, row.module) for row in manifest.modules},
+        A.LEAN_FUNCTION_CORRESPONDENCE: {f"{folder}/{row.function_id}.json": row.to_dict()
+                                         for row in state.correspondences.values()},
+        A.LEAN_CORRESPONDENCE_ROUND_ITEMS: {f"{folder}/{PurePosixPath(A.LEAN_CORRESPONDENCE_ROUND_ITEMS.pattern).name}": {
+            "manifest": {"id": manifest.manifest_id, "sha256": manifest.ref.sha256},
+            "native_environment_sha256": state.native_environment_sha256}},
+    }
+
+
+def _elsewhere(place: Target, statement: FrozenProposition) -> list[StatementCheck]:
+    """The answers about what the statement rests on in the contracts beside this one."""
+    return [closed(replace(row, checker=checker().agent))
+            for part in Grounds.of(statement, place.state).parts for row in part_checks(part)]
 
 
 def _module(place: Target, name: str) -> str:
@@ -348,22 +376,37 @@ class Ran:
         for validate in build_job().output_validators:
             validate(self.context, self.result)
 
-    def as_round(self, previous: RoundBundle | None = None) -> RoundBundle:
-        """What the round job keeps of this run: its records exactly as they were published."""
-        place, state = self.given.target, self.given.target.state
-        claims, inventory = claim_set(place, *self.given.claims), place.graph.inventory
-        results = tuple(self.results[row.claim_id] for row in self.given.claims)
-        items = (*(row.item for row in self.items.claims), *(row.item for row in self.items.facts if row.item))
+    def as_round(self, previous: RoundBundle | None = None, component: str | None = None) -> RoundBundle:
+        """What the round job keeps of this run for one contract: its records exactly as they were published."""
+        place = next(row for row in self.given.places if component in (None, row.component))
+        state, inventory = place.state, place.graph.inventory
+        mine = self.given.claims if place is self.given.target else ()
+        whole, results = claim_set(place, *self.given.claims), tuple(self.results[row.claim_id] for row in mine)
+        claims = whole if mine else whole.part(f"claims-{place.component}", ())
+        facts = [row for row in self.items.facts if row.contract_id == place.component]
+        named = {ref for row in facts for ref in (row.statement, row.proof)}
+        proofs = [row for row in self.fact_proofs if row.ref in named]
+        used = {row.proof.proof_source_sha256 for row in (*results, *proofs) if row.proof is not None}
+        items = (*(row.item for row in self.items.claims if mine), *(row.item for row in facts))
         before = previous.inventory if previous else None
         record = MaintenanceRound(
-            f"round-{place.name}", "demo", before and before.snapshot, place.snapshot, state.contract.ref,
+            f"round-{place.name}-{place.component}", "demo", before and before.snapshot, place.snapshot, state.contract.ref,
             before and before.ref, inventory.ref, previous.claims.ref if previous else None, claims.ref, 0, (), items,
             count_items(items), total_cost(items), RefutationCount.of(results))
         return complete_bundle(RoundBundle(
             record, state.contract, inventory, state.manifest, claims, tuple(state.correspondences.values()),
-            self.given.statements, results, statement_checks=self.given.checks,
-            fact_statements=tuple(self._records(A.LEAN_FACT_STATEMENT, FactStatement)),
-            fact_proofs=tuple(self.fact_proofs), sources=self.sources), previous)
+            self.given.statements if mine else (), results, statement_checks=self.given.checks,
+            fact_statements=tuple(row for row in self._records(A.LEAN_FACT_STATEMENT, FactStatement) if row.ref in named),
+            fact_proofs=tuple(proofs), sources={name: data for name, data in self.sources.items() if name in used}),
+            previous)
+
+    def as_run(self) -> dict[str, Any]:
+        """The same for every contract, with the record of the whole run, as arguments of the next ``run``."""
+        place, bundles = self.given.target, [self.as_round(component=row.component) for row in self.given.places]
+        whole, inventory = claim_set(place, *self.given.claims), place.graph.inventory
+        uncovered = UncoveredClaims(f"round-{place.name}-uncovered", (inventory,), whole.part("claims-uncovered", ()), (), ())
+        return {"previous": bundles, "previous_run": record_run(
+            f"run-{place.name}", place.snapshot, whole, bundles, uncovered, (runs.DONE,))}
 
 
 def run(root: Path, given: Given, writer: Writer | None = None, *, name: str = "run-1",

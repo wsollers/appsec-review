@@ -6,7 +6,17 @@ from pathlib import Path
 import pytest
 
 from appsec_review.jobs.job_lean_determination.proving import THEOREM, read_answer
-from tests.unit.job_lean_determination.run import PROOF, Given, Ran, Writer, finding, gives_up, proves, run, target
+from tests.unit.job_lean_determination.run import (
+    PROOF,
+    Given,
+    Ran,
+    Writer,
+    finding,
+    gives_up,
+    proves,
+    run,
+    target,
+)
 
 ROOT = Path(__file__).parents[3]
 

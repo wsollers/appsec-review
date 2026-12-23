@@ -9,7 +9,6 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 import hashlib
 import time
-from types import MappingProxyType
 from typing import Protocol
 
 from appsec_review.lean.asking import printable
@@ -28,7 +27,7 @@ from appsec_review.lean.determination.vocabulary import Disposition, ItemKind, U
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
 from .decide import Store, common_folder, not_modeled
-from .inputs import EarlierRound, Ground, Inputs
+from .inputs import EarlierRound, Ground, Inputs, connected
 from .measure import Meter, Preparation
 from .proving import Attempt, KnownProof
 from .records import FactRow, LeanUse, Step, StepKind, StepResult
@@ -108,7 +107,7 @@ class FactProver:
 
     def prove(self) -> tuple[Inputs, tuple[Fact, ...]]:
         """The inputs with a record for every fact that a claim of this run needs."""
-        facts = [row for ground in self.inputs.grounds.values() for row in self._needed(ground)]
+        facts = self._needed()
         same: dict[str, Fact] = {}
         for fact in sorted(facts, key=lambda row: (not row.kept, row.pointless is not None)):
             first = same.setdefault(fact.statement.ref.sha256, fact)
@@ -121,34 +120,38 @@ class FactProver:
         for fact in facts:
             if fact.record is None:
                 fact.record = fact.first.record
-        return replace(self.inputs, grounds=MappingProxyType({
+        return replace(self.inputs, grounds=connected({
             name: _with_facts(ground, [row.record for row in facts if row.ground is ground])
             for name, ground in self.inputs.grounds.items()})), tuple(facts)
 
-    def _needed(self, ground: Ground) -> list[Fact]:
-        """Every statement that a claim about this component rests on, with what earlier rounds know of it."""
-        rows: dict[str, FactStatement] = {}
-        useful: set[str] = set()
-        why: dict[str, str] = {}
+    def _needed(self) -> list[Fact]:
+        """Every statement that a claim rests on, with what earlier rounds know of it.
+
+        A claim about one component can need proofs about another, whose functions keep the same fact.
+        """
+        rows: dict[tuple[str, str], FactStatement] = {}
+        useful: set[tuple[str, str]] = set()
+        why: dict[tuple[str, str], str] = {}
         for claim in self.inputs.claims.claims:
             statement = self.inputs.statements.get(claim.claim_id)
-            if statement is None or statement.contract.id != ground.contract_id:
+            if statement is None:
                 continue
-            needs = {row.statement.ref.sha256: row.statement
-                     for row in ground.state.fact_needs(statement.assumption_ids) if row.statement is not None}
+            state = self.inputs.grounds[statement.contract.id].state
+            needs = {(name, row.statement.ref.sha256): row.statement
+                     for name, part in state.facts_needed(statement.assumption_ids).items()
+                     for row in part.needs if row.statement is not None}
             rows.update(needs)
-            obstacle = other_obstacle(claim, statement, ground.state) if needs else None
+            obstacle = other_obstacle(claim, statement, state) if needs else None
             if obstacle is None:
                 useful.update(needs)
             else:
                 why.update(dict.fromkeys(needs, obstacle))
-        earlier = next((row for row in self.inputs.rounds
-                        if row.plan is not None and row.contract_id == ground.contract_id), None)
+        earlier = {row.contract_id: row for row in self.inputs.rounds if row.plan is not None}
         facts = []
-        for key in sorted(rows, key=lambda name: rows[name].statement_id):
-            fact = Fact(ground, rows[key], pointless=None if key in useful else why[key])
-            if earlier is not None:
-                _look_back(fact, earlier)
+        for key in sorted(rows, key=lambda name: (name[0], rows[name].statement_id)):
+            fact = Fact(self.inputs.grounds[key[0]], rows[key], pointless=None if key in useful else why[key])
+            if key[0] in earlier:
+                _look_back(fact, earlier[key[0]])
             facts.append(fact)
         return facts
 
@@ -202,12 +205,14 @@ class FactProver:
 def other_obstacle(claim: Claim, statement: FrozenProposition, state: DecisionState) -> str | None:
     """What rules out a refutation of this claim even when every fact that can be stated is proved."""
     ground, obstacles = Grounds.of(statement, state), refutation_obstacles(claim, statement, state)
+    parts = (ground, *(row.ground for row in ground.parts))
+    unproved = [row.problem for part in parts for row in part.facts if row.problem is not None]
     facts = [row for row in obstacles if row.reason is UndecidedReason.INTERNAL_FACT_NOT_PROVED]
     found = next((row.text for row in obstacles if row.reason is not UndecidedReason.INTERNAL_FACT_NOT_PROVED), None)
     if found is None:
-        found = next((row.problem for row in ground.needs if row.statement is None), None)
-    if found is None and len(facts) > sum(row.problem is not None for row in ground.facts):
-        found = facts[-1].text
+        found = next((row.problem for part in parts for row in part.needs if row.statement is None), None)
+    if found is None and len(facts) > len(unproved):
+        found = next((row.text for row in facts if not row.text.endswith(tuple(unproved))), facts[-1].text)
     return found
 
 

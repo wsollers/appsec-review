@@ -38,7 +38,7 @@ from appsec_review.lean.determination.model import FunctionCorrespondence
 from appsec_review.lean.determination.proposition import FrozenProposition, check_coverage, check_proposition
 from appsec_review.lean.determination.result import DeterminationResult
 from appsec_review.lean.determination.statement_check import StatementCheck, index_checks
-from appsec_review.lean.determination.upkeep import plan_upkeep
+from appsec_review.lean.determination.upkeep import kept_state, plan_upkeep
 from appsec_review.runtime import JobContext
 
 CONSUMES = (
@@ -122,13 +122,28 @@ def _by_claim(rows: Iterable[Any], what: str) -> dict[str, Any]:
     return found
 
 
-def _planned(row: EarlierRound, grounds: Mapping[str, Ground], checker: Agent) -> EarlierRound:
-    """The upkeep of a round, planned again with what this job really checks and searches with."""
-    ground = grounds.get(row.contract_id or "")
-    if row.plan is None or ground is None:
-        return row
-    current = replace(ground.state, correspondences={}, facts={})
-    return replace(row, plan=plan_upkeep(row.bundle, current, outside_digests(ground.component.manifest), checker))
+def connected(grounds: Mapping[str, Ground]) -> Mapping[str, Ground]:
+    """The same components, each with the states of all others, whose functions may keep the same facts."""
+    states = _with_others({name: row.state for name, row in grounds.items()})
+    return MappingProxyType({name: replace(row, state=states[name]) for name, row in grounds.items()})
+
+
+def _with_others(states: Mapping[str, DecisionState]) -> dict[str, DecisionState]:
+    alone = {name: replace(row, others={}) for name, row in states.items()}
+    return {name: replace(row, others={other: item for other, item in alone.items() if other != name})
+            for name, row in alone.items()}
+
+
+def _planned(rounds: Iterable[EarlierRound], grounds: Mapping[str, Ground], checker: Agent) -> tuple[EarlierRound, ...]:
+    """The upkeep of every round, planned again with what this job really checks and searches with."""
+    rows = tuple(rounds)
+    states = {name: replace(row.state, correspondences={}, facts={}, others={}) for name, row in grounds.items()}
+    usable = {row.contract_id: row for row in rows if row.plan is not None and row.contract_id in states}
+    kept = _with_others({name: kept_state(usable[name].bundle, state, checker) if name in usable else state
+                         for name, state in states.items()})
+    return tuple(row if row.contract_id not in usable else replace(row, plan=plan_upkeep(
+        row.bundle, replace(states[row.contract_id], others=kept[row.contract_id].others),
+        outside_digests(grounds[row.contract_id].component.manifest), checker)) for row in rows)
 
 
 def load_inputs(context: JobContext, claims: ClaimSet, *, proof_checker: Callable[[], Tool],
@@ -150,8 +165,7 @@ def load_inputs(context: JobContext, claims: ClaimSet, *, proof_checker: Callabl
             component.contract, component.manifest, component.graph, records, proof_checker(), settings_sha256,
             items.get("native_environment_sha256", _NOT_COMPARED), checks))
     inputs = Inputs(
-        claims, MappingProxyType(grounds), unmodeled,
-        tuple(_planned(row, grounds, statement_checker) for row in rounds),
+        claims, connected(grounds), unmodeled, _planned(rounds, grounds, statement_checker),
         MappingProxyType({row.build_profile: CallGraph(row) for row in load_inventories(context)}),
         _by_claim((FrozenProposition.from_mapping(row.read_json())
                    for row in context.inputs(LEAN_FROZEN_PROPOSITION)), "statements"),
