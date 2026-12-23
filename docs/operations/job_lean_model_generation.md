@@ -116,6 +116,39 @@ published in both cases, but no decision may rest on a contradicted assumption.
 Not covered: a loop that has a way out counts as ending, even if the program never takes that way. The
 check also leaves out the traps that the job itself adds to find undefined behavior.
 
+## Calls through pointers
+
+A function pointer, a virtual function and a `std::function` lead to a function that the calling code does
+not name. The model never guesses which one it is. It looks at the address in the pointer:
+
+| What the pointer holds | What the model does |
+| --- | --- |
+| The address of a function in the table | Runs the model of that function, or the library rule for it |
+| The address of a function in the table that has no model | Ends as `stuck`, with the reason |
+| The address of any other function | Calls `ext` with that function's name, like a call to outside code |
+| Null | Undefined behavior: `nullDeref` at the call |
+| Anything else | Ends as `stuck` |
+
+Without an assumption about it, an outside function is `stuck` as well. A statement about a function is false
+if a run ends as `stuck`, so a missing table entry can leave a finding undecided but cannot refute it.
+
+The table belongs to one modeled function. It lists the functions whose type fits one of its calls through
+pointers and whose address appears in code or constants that the function can reach. For virtual calls these
+are the entries of the vtables that this code uses.
+
+- **Which name to use:** A function with calls through pointers has two definitions. `<Module>.run` leaves
+  these calls open. `<Module>.Closed.run` includes the table, and `model_symbol` in the manifest names this
+  one. Its hash, callees, assumptions and possible errors cover the functions in the table too.
+- **Endless chains:** Each call through the table uses up one unit of depth. A chain that is too long ends as
+  `outOfFuel`, like a loop, and never counts as safe.
+- **Refused:** calls with variable arguments, calls that pass or return a structure in registers or on the
+  stack, and pointers to member functions.
+- **Pointer of a different type:** Calling a function through a pointer of another C++ type is undefined. If
+  the number or size of the arguments differs, the model never runs that function. If only the C++ types
+  differ, it runs the function and reports nothing.
+- **Handlers from outside the function:** If a caller hands over a callback or an object, nothing in the
+  function says what it can be. The table is then often empty, and every such call goes to `ext`. The library
+  accepts names of possible functions (`Library.given`), but no contract field or setting supplies them yet.
 ## What is kept from an earlier round
 
 `previous_rounds` names the saved round of each contract. `model-round-items.json` then has one row
