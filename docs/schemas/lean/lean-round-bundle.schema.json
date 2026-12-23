@@ -131,6 +131,13 @@
       "items": {
         "$ref": "#/$defs/reference"
       }
+    },
+    "kept_description_tests": {
+      "type": "array",
+      "description": "Tests from earlier rounds, of any contract, that contradict a description this contract still uses. Left out when there are none.",
+      "items": {
+        "$ref": "#/$defs/reference"
+      }
     }
   },
   "$defs": {

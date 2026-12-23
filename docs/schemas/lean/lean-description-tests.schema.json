@@ -119,6 +119,10 @@
     },
     "cost": {
       "$ref": "#/$defs/cost"
+    },
+    "basis": {
+      "$ref": "#/$defs/basis",
+      "description": "Left out only in tests made before it existed. Those have to be run again."
     }
   },
   "$defs": {
@@ -326,6 +330,57 @@
           "minLength": 1,
           "maxLength": 2000,
           "pattern": "\\S"
+        }
+      }
+    },
+    "basis": {
+      "type": "object",
+      "description": "What was tested, in which code, and with what. A contradiction counts for the same description in every contract, and a later round needs this to tell whether it still does.",
+      "additionalProperties": false,
+      "required": [
+        "description_sha256",
+        "contract_id",
+        "function_id",
+        "code_sha256",
+        "environment_sha256"
+      ],
+      "properties": {
+        "description_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "Of the assumption's ID and its Lean text only."
+        },
+        "contract_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "function_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "code_sha256": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The compared function with everything it calls."
+        },
+        "environment_sha256": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The compiler, image and programs that made the calls."
         }
       }
     }
