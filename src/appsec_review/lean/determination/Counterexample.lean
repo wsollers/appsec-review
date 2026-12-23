@@ -11,6 +11,8 @@ open CxxModel
 
 structure Answer where
   allowed : Bool
+  /-- `Limits`, for a function whose contract has limits that only a confirmation has to keep. -/
+  within : Option Bool := none
   holds : Bool
   /-- One entry for each situation of the statement. -/
   occurs : List Bool
@@ -26,8 +28,8 @@ def showResult (f : α → List Val) : Outcome α → Outcome (List Val)
 
 def bits (l : List Bool) : String := String.ofList (l.map fun b => if b then '1' else '0')
 
-/-- One line per case: its id, `allowed`, `holds`, the situations, and the outcome as the comparison
-harness prints it. A case that ends in undefined behaviour is run again as `<id>~` without the
+/-- One line per case: its id, `allowed` followed by `within` if there is one, `holds`, the situations,
+and the outcome as the comparison harness prints it. A case that ends in undefined behaviour is run again as `<id>~` without the
 checks that sanitizers cannot make. -/
 def main (ask : Mem → List Val → Option Answer) (globals : List (String × Block)) (limit : Nat)
     (args : List String) : IO UInt32 := do
@@ -41,7 +43,7 @@ def main (ask : Mem → List Val → Option Answer) (globals : List (String × B
       match run true with
       | none => h.putStrLn s!"{c.id} 0 0 - harness the case does not fit the statement"
       | some a =>
-        h.putStrLn s!"{c.id} {bits [a.allowed]} {bits [a.holds]} {bits a.occurs}- {Harness.showOutcome a.outcome}"
+        h.putStrLn s!"{c.id} {bits (a.allowed :: a.within.toList)} {bits [a.holds]} {bits a.occurs}- {Harness.showOutcome a.outcome}"
         if a.outcome.isUB then
           if let some b := run false then
             h.putStrLn s!"{c.id}~ 0 0 - {Harness.showOutcome b.outcome}"
