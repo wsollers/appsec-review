@@ -50,7 +50,7 @@ server receives reaches them.
 | 1 | `codec`: variable-length integers, packer and unpacker | `compression`, `packer` | 23 | 23 | [published](../../data/lean/components/ddnet-udp-codec-20.2.1.json) |
 | 2 | `packet`: packet and chunk headers, Huffman coding, tokens of connectionless packets, 0.7 control messages | `network.cpp`, `huffman`, `protocolglue`, part of `network.h` | 49 | 34 | [published](../../data/lean/components/ddnet-udp-packet-20.2.1.json) |
 | 3 | `message-id`: numbers and UUIDs of messages | `uuid_manager`, `protocol_ex` | 25 | 17 | [published](../../data/lean/components/ddnet-udp-message-id-20.2.1.json) |
-| 4 | `snapshot`: game state snapshots and the differences between them | `snapshot` | 56 | 47 | not yet (T2b) |
+| 4 | `snapshot`: game state snapshots and the differences between them | `snapshot` | 56 | 47 | [published](../../data/lean/components/ddnet-udp-snapshot-20.2.1.json) |
 | 5 | `connection`: one peer's connection, resending, ring buffer | `network_conn`, `ringbuffer` | 78 | 46 | not yet (T2c) |
 | 6 | `server`: the server socket and its connections | `network_server` | 41 | 24 | not yet (T2c) |
 | 7 | `client`: the client socket and STUN | `network_client`, `network_stun` | 34 | 24 | not yet (T1e) |
@@ -139,7 +139,7 @@ starts at an entry or at the whole program.
 | `codec` | Message bytes from datagrams, demo files | `CUnpacker::Reset` and the `Get` functions, `CVariableInt::Decompress`. Received values are packed again by the `Add` functions |
 | `packet` | Datagrams, demo files | `CNetBase::UnpackPacketFlags`, `CNetBase::UnpackPacket`, `CPacketChunkUnpacker`, `CNetChunkHeader::Unpack`, `CNetBase::Decompress`. Received data that is sent on passes through the sending functions, `CNetChunkHeader::Pack` and `CNetBase::Compress` |
 | `message-id` | Message numbers from datagrams; UUIDs from datagrams, map and demo files and the score database | `UnpackMessageId`, `CUuidManager::LookupUuid`, `ParseUuid` |
-| `snapshot` | Demo files, ticks and inputs from datagrams | `CSnapshotDelta::UnpackDelta`, `CSnapshot::IsValid`, `CSnapshotStorage::Get`, `CSnapshotDelta::DiffItem` |
+| `snapshot` | Demo files, acknowledged ticks from datagrams | `CSnapshotDelta::UnpackDelta`, `CSnapshot::IsValid`, `CSnapshotDelta::CreateDelta`, `CSnapshotStorage::Get`, `CSnapshotStorage::PurgeUntil` |
 | `connection` | Unpacked packets | `CNetConnection::Feed` |
 | `server` | Datagrams | `CNetServer::Recv` |
 | `client` | Datagrams | `CNetClient::Recv` |
@@ -175,6 +175,21 @@ describes through a pointer, reference or object of the class, or copies onto me
 The tool finds these in the compiler's output, and stops if it finds none for a member. A copy into a plain
 byte array that holds such an object has no class in that output, so the assumption itself names who makes
 one. These assumptions are meant to be proved in Lean later.
+
+Each of these facts also names the functions that make it true, keep it and end it. The hand-written part
+gives the exceptions, and the tool fills in the rest:
+
+- `established` lists the functions that make the fact true, of any class. Every other constructor or
+  destructor of the classes in `state` ends it, and every other method keeps it.
+- `ended` and `kept` add functions, also from other classes. `classes` replaces the classes in `state`.
+- A name without template arguments stands for every instance.
+- Some functions reach the object through an argument or their result instead of `this`. If the fact must hold
+  when such a function is called, a `[[require]]` with `wording = true` says it in that function's words. If
+  the function only makes or keeps it, the assumption says it under `wordings`, as pairs of a name and an
+  expression.
+
+A `[[require]]` with `confirms_only = true` states a limit that only the order of calls keeps. A
+counterexample has to respect it, but a proof cannot use it.
 
 ## What cannot be modeled yet
 

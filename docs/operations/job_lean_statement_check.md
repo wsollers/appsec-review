@@ -17,7 +17,12 @@ looks for a proof or a counterexample:
 - **Each statement:** Does it say that the reported failure cannot happen, at the reported place, for
   every input the finding covers?
 - **Each assumption the statements rely on:** Does the source support it? An assumption that several
-  findings share is asked about once.
+  findings share is asked about once. This includes assumptions that only the proof of a fact about an
+  object relies on.
+- **The kind of each assumption:** Is this really something the caller or another named party sees to?
+  If it is true only because of what the program stored earlier, it has to be proved as a fact about an
+  object, and the answer is `no`. This is not asked about facts that are already filed that way, about
+  outside functions, or about what the model generator adds itself, such as the thread assumptions.
 - **Each entry function that a failure could start from:** Do the listed conditions rule out every call
   that the program can never make? A missing limit is a `no`, even when it has nothing to do with the
   failure. It is asked once for each function. An entry that nothing is known to call
@@ -30,6 +35,7 @@ Only `yes` counts, and the job succeeds whatever the answers are. What each answ
 | --- | --- | --- |
 | Statement | Yes | Yes |
 | Assumption | Yes | No |
+| Kind of assumption | Yes | No |
 | Input limits | No | Yes, for the entry where the native run started. Not when the whole program was run |
 
 When a needed answer is missing or is not `yes`, the finding stays undecided.
@@ -45,7 +51,9 @@ component contract.
 - source: the claimed lines, the contract function and the target functions it calls. A question about
   callers or input limits also shows every known caller and what those call. A question about other
   threads and signal handlers also shows every function that starts a thread or installs a handler, and
-  what those threads and handlers run. Calls into libraries are recognized by name;
+  what those threads and handlers run. Calls into libraries are recognized by name. A question about a
+  fact shows the functions that the contract lists for it, the other members of those classes, and
+  their callers;
 - a list of what was left out because it did not fit.
 
 The request never contains the finding's ID or where it came from, an earlier decision, another tool's
@@ -65,7 +73,7 @@ output, or the reasoning of the model that wrote the statement. The job does not
 Choose a different model from the one in `job_lean_proposition_freeze`. The same model is allowed, and
 each record names both.
 
-Earlier rounds come from `previous_rounds` of
+Earlier rounds come from `previous_rounds` and `previous_run` of
 [`job_lean_model_generation`](job_lean_model_generation.md). An earlier answer is kept while the
 checked content and the checker are both unchanged. The checker changes when its model, reasoning
 setting, role, skill or answer format changes. If one checker answered twice, the worse answer counts.
@@ -82,7 +90,8 @@ setting, role, skill or answer format changes. If one checker answered twice, th
 ## When a question has no answer
 
 The job finishes with gaps. Each gap names the statement, assumption or entry function, and only the
-findings that need that answer stay undecided. Failed model calls and timeouts can be retried by running the job again.
+findings that need that answer stay undecided. `assumption_kind:<name>` is the question about the kind
+of that assumption. Failed model calls and timeouts can be retried by running the job again.
 
 ## Checking outside a run
 
@@ -135,7 +144,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `check` | `check.statement_questions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_statement_check/job.py#L231) |
+| `check` | `check.statement_questions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_statement_check/job.py#L240) |
 
 ### Accepted input declarations
 
@@ -196,7 +205,7 @@ These are job-level declarations; exact per-task selection is not declared ([T-1
 | acceptance | None declared |
 | integration | None declared |
 | live | None declared |
-| unit | `tests/unit/job_lean_statement_check/test_answers.py`<br>`tests/unit/job_lean_statement_check/test_command.py`<br>`tests/unit/job_lean_statement_check/test_contract.py`<br>`tests/unit/job_lean_statement_check/test_job.py`<br>`tests/unit/job_lean_statement_check/test_job_gaps.py`<br>`tests/unit/job_lean_statement_check/test_questions.py` |
+| unit | `tests/unit/job_lean_statement_check/test_answers.py`<br>`tests/unit/job_lean_statement_check/test_command.py`<br>`tests/unit/job_lean_statement_check/test_contract.py`<br>`tests/unit/job_lean_statement_check/test_job.py`<br>`tests/unit/job_lean_statement_check/test_job_gaps.py`<br>`tests/unit/job_lean_statement_check/test_questions.py`<br>`tests/unit/job_lean_statement_check/test_thread_sources.py` |
 
 ### Dagster placement
 

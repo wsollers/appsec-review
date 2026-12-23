@@ -3,12 +3,21 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
+import re
+from typing import Any
 
 import pytest
 
-from appsec_review.jobs.job_lean_model_generation.project import choose_scope, open_project, without_optimization
+from appsec_review.jobs.job_lean_model_generation.project import (
+    choose_scope,
+    compared,
+    compile_project,
+    open_project,
+    without_optimization,
+)
 from appsec_review.lean.determination.component import ComponentContract
-from tests.unit.job_lean_model_generation.fakes import contract_for, project_in
+from appsec_review.lean.extract.capture import CapturedUnit
+from tests.unit.job_lean_model_generation.fakes import FakeNative, contract_for, project_in
 from tests.unit.job_lean_model_generation.harness import scope_of
 
 COMMAND = {"target_path": "a.c", "directory": "/scratch/build", "arguments": ["clang", "-c", "/scratch/source/a.c"]}
@@ -27,13 +36,58 @@ def test_optimization_is_switched_off_and_the_recorded_flags_stay_visible(
     assert without_optimization(argv) == argv + added
 
 
-def test_a_file_compiled_with_different_arguments_is_a_failed_unit(tmp_path: Path) -> None:
-    scope = project_in(tmp_path, {"a.c": "low and 1\n", "b.c": "other and 7\n"})
-    twice = [*scope.compile_commands, {**COMMAND, "arguments": ["clang", "-DWIDE", "-c", "/scratch/source/a.c"]}]
-    project = open_project(scope_of(tmp_path, twice), tmp_path / "tool-io")
+class Building(FakeNative):
+    """Remembers how many files each run of the compiler was given."""
 
-    assert [unit.path for unit in project.units] == ["b.c"]
-    assert [(unit.path, unit.error) for unit in project.failed] == [("a.c", "compiled 2 times with different arguments")]
+    def __init__(self) -> None:
+        super().__init__()
+        self.runs: list[int] = []
+
+    def capture(self, project: Any, work: Path) -> Any:
+        self.runs.append(len(project.units))
+        return super().capture(project, work)
+
+
+def built(folder: Path, text: str, *options: tuple[str, ...]) -> tuple[CapturedUnit, list[int]]:
+    """``a.c`` after a build that compiles it once with each of ``options``, beside a file compiled once."""
+    scope = project_in(folder, {"a.c": text, "b.c": "other and 7\n"})
+    rows = [{**COMMAND, "arguments": ["clang", *more, "-c", "/scratch/source/a.c"]} for more in options]
+    tools, work = Building(), folder / "work"
+    captured = compile_project(tools, open_project(scope_of(folder, [*rows, scope.compile_commands[1]]), folder / "io"), work)
+    assert not captured.units["b.c"].error and not list(work.glob("again-*"))
+    return captured.units["a.c"], tools.runs
+
+
+def test_a_file_that_every_command_compiles_to_the_same_code_is_one_unit(tmp_path: Path) -> None:
+    server, tests = ("-I/scratch/source/zip", "-DUNUSED=1", "-o", "server/a.o"), ("-o", "tests/a.o")
+    unit, runs = built(tmp_path / "one", "low and 1\n", server, tests)
+    other, _ = built(tmp_path / "two", "low and 1\n", tests, server)
+
+    assert not unit.error and unit.ir_path is not None and unit.ir_path.is_file()
+    assert runs == [2, 1], "only the repeated file is compiled again"
+    assert unit.argv == other.argv, "the order of the build's commands does not matter"
+
+
+def test_commands_that_differ_only_in_their_output_are_compiled_once(tmp_path: Path) -> None:
+    unit, runs = built(tmp_path, "low and 1\n", ("-o", "server/a.o"), ("-MD", "-MF", "a.d", "-o", "tests/a.o"))
+    assert not unit.error and runs == [2]
+
+
+@pytest.mark.parametrize("text, options, expected", [
+    ("low and MASK\n", [("-DMASK=1",), ("-DMASK=1", "-I/x"), ("-DMASK=3",)], "different results; .* in -DMASK=1, -DMASK=3"),
+    ("low and 1\n", [("-fwrapv",), ()], "different results; .* in -fwrapv"),
+    ("START and 1\n", [("-DSTART=error",), ("-DSTART=low",)], "error and 1"),
+], ids=["code", "option-that-the-code-does-not-show", "one-fails"])
+def test_a_file_with_several_versions_is_a_failed_unit(
+        tmp_path: Path, text: str, options: list[tuple[str, ...]], expected: str) -> None:
+    for number, order in enumerate((options, options[::-1])):
+        unit, _ = built(tmp_path / str(number), text, *order)
+        assert re.search(expected, unit.error) and unit.ir_path is None and unit.ir_sha256 is None
+
+
+def test_the_reason_says_when_only_the_folder_differs() -> None:
+    unit = CapturedUnit("a.c", ("clang-18", "a.c"), "/build/one", "1" * 64, Path("a.ll"))
+    assert compared(unit, replace(unit, cwd="/build/two", ir_sha256="2" * 64)).error.endswith("in the folder they run in")
 
 
 def test_a_project_below_the_target_root_keeps_paths_relative_to_the_target(tmp_path: Path) -> None:

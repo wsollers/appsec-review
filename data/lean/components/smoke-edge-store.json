@@ -382,12 +382,13 @@
           ]
         },
         {
-          "precondition_id": "endpoint-closing-fields",
-          "statement": "The record has generation 2, no flags and its first region.",
+          "precondition_id": "endpoint-one-update",
+          "statement": "The record has been updated once.",
           "lean_expr": "u64(rec) = 2 ∧ u64(rec + 8) = 0 ∧ u64(rec + 16) = 0x00747365772d7375",
           "assumption_ids": [
-            "endpoint-closing-fields"
-          ]
+            "endpoint-one-update"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -633,12 +634,21 @@
           ]
         },
         {
-          "precondition_id": "endpoint-fields",
-          "statement": "The record still holds what init_endpoint_record wrote.",
-          "lean_expr": "initialized(rec, 136) ∧ u64(rec) = 1 ∧ u64(rec + 8) = 0 ∧ u64(rec + 16) = 0x00747365772d7375 ∧ u8(ptr(rec + 128)) = 0",
+          "precondition_id": "endpoint-set",
+          "statement": "All bytes of the record are set.",
+          "lean_expr": "initialized(rec, 136)",
           "assumption_ids": [
-            "endpoint-fields"
+            "endpoint-set"
           ]
+        },
+        {
+          "precondition_id": "endpoint-first-update",
+          "statement": "Nothing has updated the record yet.",
+          "lean_expr": "u64(rec) = 1 ∧ u64(rec + 8) = 0 ∧ u64(rec + 16) = 0x00747365772d7375 ∧ u8(ptr(rec + 128)) = 0",
+          "assumption_ids": [
+            "endpoint-first-update"
+          ],
+          "confirms_only": true
         },
         {
           "precondition_id": "endpoint-uri",
@@ -703,7 +713,7 @@
     {
       "assumption_id": "endpoint-record",
       "kind": "caller_obligation",
-      "statement": "rec points to the aligned EndpointRecord of 136 bytes that init_endpoint_record filled for this request and reported as ready. handle_request passes its local variable, calls update_endpoint_uri once and then free_endpoint_record once, and only if init_endpoint_record returned true.",
+      "statement": "rec points to the aligned EndpointRecord of 136 bytes that init_endpoint_record filled for this request and reported as ready. handle_request passes its local variable, and it goes on after init_endpoint_record only if that returned true. It uses the record no more after free_endpoint_record.",
       "guarantor": "caller",
       "guarantor_detail": "handle_request, which calls the three functions in this order on its local variable rec",
       "formal_role": "hypothesis",
@@ -788,13 +798,13 @@
       }
     },
     {
-      "assumption_id": "endpoint-fields",
+      "assumption_id": "endpoint-set",
       "kind": "data_invariant",
-      "statement": "A record that has not been updated yet is completely set. It has generation 1, no flags, the region \"us-west\" and an empty text in uri_buf. init_endpoint_record makes this true, and no function has to keep it: update_endpoint_uri changes the generation and the text.",
+      "statement": "While a record is in use, all its 136 bytes are set. init_endpoint_record makes this true if it returns true. update_endpoint_uri has to keep it, and free_endpoint_record ends the use of the record.",
       "guarantor": "component_owner",
       "guarantor_detail": "The three endpoint functions of src/store.cpp; no other code writes a field of EndpointRecord",
       "formal_role": "hypothesis",
-      "lean_expr": "initialized(rec, 136) ∧ u64(rec) = 1 ∧ u64(rec + 8) = 0 ∧ u64(rec + 16) = 0x00747365772d7375 ∧ u8(ptr(rec + 128)) = 0",
+      "lean_expr": "initialized(rec, 136)",
       "origin": "model",
       "source_refs": [
         "src/store.cpp init_endpoint_record",
@@ -803,6 +813,16 @@
         "src/store.h struct EndpointRecord"
       ],
       "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z19update_endpoint_uriP14EndpointRecordPKcm",
+          "sha256": "aa5cd717eaef70b6c160495b8a73a03f01160b1a58075d3a8a5255bf594221a2"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z20free_endpoint_recordP14EndpointRecord",
+          "sha256": "c479e563433b547e7183dc751553e3bfd7a5c5ab583cfa7ced7eaccf81be0543"
+        },
         {
           "kind": "function_closure",
           "subject": "_Z20init_endpoint_recordP14EndpointRecordPKc",
@@ -819,33 +839,59 @@
         "established_by": [
           "init_endpoint_record:8b18eb0e0a"
         ],
-        "kept_by": [],
+        "kept_by": [
+          "update_endpoint_uri:a04e11b479"
+        ],
         "ended_by": [
-          "update_endpoint_uri:a04e11b479",
           "free_endpoint_record:bcc60be550"
         ],
         "wordings": [
           {
             "function_id": "init_endpoint_record:8b18eb0e0a",
-            "lean_expr": "¬result ∨ (initialized(rec, 136) ∧ u64(rec) = 1 ∧ u64(rec + 8) = 0 ∧ u64(rec + 16) = 0x00747365772d7375 ∧ u8(ptr(rec + 128)) = 0)"
+            "lean_expr": "¬result ∨ initialized(rec, 136)"
           }
         ]
       }
     },
     {
-      "assumption_id": "endpoint-closing-fields",
-      "kind": "data_invariant",
-      "statement": "After its one update a record has generation 2 and still has no flags and the region \"us-west\". init_endpoint_record sets the generation to 1, update_endpoint_uri adds one and has to leave the other two alone, and free_endpoint_record ends the use of the record.",
-      "guarantor": "component_owner",
-      "guarantor_detail": "The three endpoint functions of src/store.cpp; no other code writes a field of EndpointRecord",
+      "assumption_id": "endpoint-first-update",
+      "kind": "caller_obligation",
+      "statement": "The record still holds what init_endpoint_record wrote, because handle_request updates it only once. It has generation 1, no flags, the region \"us-west\" and an empty text in uri_buf.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_request, which calls update_endpoint_uri once and then free_endpoint_record once",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(rec) = 1 ∧ u64(rec + 8) = 0 ∧ u64(rec + 16) = 0x00747365772d7375 ∧ u8(ptr(rec + 128)) = 0",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: ENDPOINT branch",
+        "src/store.cpp init_endpoint_record"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z20init_endpoint_recordP14EndpointRecordPKc",
+          "sha256": "d2da31e56b3d02ac4f0011fbb266bf798d7c3f56323e696a7222e39914804ec0"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z19update_endpoint_uriP14EndpointRecordPKcm",
+          "sha256": "20bdf6429bd0f03131e5b3f7e538563248499de8dc746abfe18e1519a8cc3d87"
+        }
+      ]
+    },
+    {
+      "assumption_id": "endpoint-one-update",
+      "kind": "caller_obligation",
+      "statement": "handle_request has updated the record exactly once, so it has generation 2. It still has no flags and the region \"us-west\".",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_request, which calls update_endpoint_uri once and then free_endpoint_record once",
       "formal_role": "hypothesis",
       "lean_expr": "u64(rec) = 2 ∧ u64(rec + 8) = 0 ∧ u64(rec + 16) = 0x00747365772d7375",
       "origin": "model",
       "source_refs": [
+        "src/request.cpp handle_request: ENDPOINT branch",
         "src/store.cpp init_endpoint_record",
-        "src/store.cpp update_endpoint_uri",
-        "src/store.cpp free_endpoint_record",
-        "src/store.h struct EndpointRecord"
+        "src/store.cpp update_endpoint_uri"
       ],
       "describes": [
         {
@@ -859,23 +905,11 @@
           "sha256": "d2da31e56b3d02ac4f0011fbb266bf798d7c3f56323e696a7222e39914804ec0"
         },
         {
-          "kind": "program",
-          "subject": "program",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "kind": "transitive_callers",
+          "subject": "_Z20free_endpoint_recordP14EndpointRecord",
+          "sha256": "71e5e946a8135f269544251d6c42d830cdb1c3e1274adc6bb90e17629e53c78f"
         }
-      ],
-      "keepers": {
-        "classes": [],
-        "established_by": [
-          "update_endpoint_uri:a04e11b479"
-        ],
-        "kept_by": [],
-        "ended_by": [
-          "init_endpoint_record:8b18eb0e0a",
-          "free_endpoint_record:bcc60be550"
-        ],
-        "wordings": []
-      }
+      ]
     },
     {
       "assumption_id": "endpoint-uri",
@@ -1155,7 +1189,7 @@
     {
       "assumption_id": "cache-empty",
       "kind": "data_invariant",
-      "statement": "Before the first put the map has no entry and one empty bucket, which lies in the object. The constructor makes this true, find_slice, evict_prefix, update_policy and copy_policy_prefix have to keep it, and put ends it.",
+      "statement": "Before the first put the map has no entry and one empty bucket, which lies in the object. The constructor makes this true, update_policy and copy_policy_prefix have to keep it, and put ends it. find_slice and evict_prefix run only after put, so nothing relies on it there.",
       "guarantor": "component_owner",
       "guarantor_detail": "The functions of class BlobCache in src/store.cpp, whose members are private",
       "formal_role": "hypothesis",
@@ -1171,8 +1205,18 @@
       "describes": [
         {
           "kind": "function_closure",
+          "subject": "_ZN9BlobCache13update_policyEPKcj",
+          "sha256": "fbdb813a3cf20290864598c0740ad1108141b2dbcf399b89a99591c90ef875a1"
+        },
+        {
+          "kind": "function_closure",
           "subject": "_ZN9BlobCacheC2Ev",
           "sha256": "c90a7fd3438c3a5f370acee5030459b90e6372ff055beec92836e57fd519ca1d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK9BlobCache18copy_policy_prefixEPcm",
+          "sha256": "d0d0c23370dc534d7836c76439a81acf9a5407ff0bd08fde9dcd81b64893408c"
         },
         {
           "kind": "program",
@@ -1203,7 +1247,7 @@
     {
       "assumption_id": "cache-entry",
       "kind": "data_invariant",
-      "statement": "After the one put and until evict_prefix, the map has exactly one entry, in a block of its own. Its key is \"tmp:hot\", which is short enough to be stored inside the entry. put makes this true. find_slice has to keep it, and evict_prefix ends it by removing the entry.",
+      "statement": "After the one put and until evict_prefix, the map has exactly one entry, in a block of its own. Its key is \"tmp:hot\", which is short enough to be stored inside the entry. put makes this true. find_slice, update_policy and copy_policy_prefix have to keep it, and evict_prefix ends it by removing the entry.",
       "guarantor": "component_owner",
       "guarantor_detail": "The functions of class BlobCache in src/store.cpp, whose members are private",
       "formal_role": "hypothesis",
@@ -1278,7 +1322,7 @@
     {
       "assumption_id": "cache-value",
       "kind": "data_invariant",
-      "statement": "The value of the one entry is a vector. It has no block if the client's text is empty, and otherwise a block of its own with exactly that text, which has at most 1017 bytes. put makes this true. find_slice has to keep it, and evict_prefix ends it by releasing the block. The client chooses the bytes.",
+      "statement": "The value of the one entry is a vector. It has no block if the client's text is empty, and otherwise a block of its own with exactly that text, which has at most 1017 bytes. put makes this true. find_slice, update_policy and copy_policy_prefix have to keep it, and evict_prefix ends it by releasing the block. The client chooses the bytes.",
       "guarantor": "component_owner",
       "guarantor_detail": "The functions of class BlobCache in src/store.cpp, whose members are private",
       "formal_role": "hypothesis",
@@ -1353,7 +1397,7 @@
     {
       "assumption_id": "cache-buckets",
       "kind": "data_invariant",
-      "statement": "After the first put the map has 13 buckets in a block of its own. \"tmp:hot\" is in bucket 7, which points to the list head inside the object, and the others are empty. put makes this true, find_slice has to keep it, and evict_prefix ends it by clearing the bucket. The numbers come from the C++ library that the build compiles into the program.",
+      "statement": "After the first put the map has 13 buckets in a block of its own. \"tmp:hot\" is in bucket 7, which points to the list head inside the object, and the others are empty. put makes this true. find_slice, update_policy and copy_policy_prefix have to keep it, and evict_prefix ends it by clearing the bucket. The numbers come from the C++ library that the build compiles into the program.",
       "guarantor": "component_owner",
       "guarantor_detail": "The functions of class BlobCache in src/store.cpp, whose members are private",
       "formal_role": "hypothesis",
@@ -1428,7 +1472,7 @@
     {
       "assumption_id": "cache-blocks",
       "kind": "data_invariant",
-      "statement": "While the map has its entry, the object, the entry, the buckets and the value lie apart from each other. The entry also stores the hash of \"tmp:hot\", which leads to its bucket. put makes this true, find_slice has to keep it, and evict_prefix ends it by removing the entry.",
+      "statement": "While the map has its entry, the object, the entry, the buckets and the value lie apart from each other. The entry also stores the hash of \"tmp:hot\", which leads to its bucket. put makes this true. find_slice, update_policy and copy_policy_prefix have to keep it, and evict_prefix ends it by removing the entry.",
       "guarantor": "component_owner",
       "guarantor_detail": "The functions of class BlobCache in src/store.cpp, whose members are private",
       "formal_role": "hypothesis",
@@ -1561,7 +1605,7 @@
     {
       "assumption_id": "cache-at-exit",
       "kind": "data_invariant",
-      "statement": "When the program ends, the map has no entry. It has either its first bucket, which lies in the object, or a block of 13 buckets. The constructor makes this true, put ends it, and evict_prefix makes it true again by removing the one entry. find_slice, update_policy and copy_policy_prefix have to keep it.",
+      "statement": "When the program ends, the map has no entry. It has either its first bucket, which lies in the object, or a block of 13 buckets. The constructor makes this true, put ends it, and evict_prefix makes it true again by removing the one entry. update_policy and copy_policy_prefix have to keep it. find_slice runs only between put and evict_prefix, so nothing relies on it there, and the destructor ends it.",
       "guarantor": "component_owner",
       "guarantor_detail": "The functions of class BlobCache in src/store.cpp, whose members are private",
       "formal_role": "hypothesis",
@@ -1588,6 +1632,11 @@
         },
         {
           "kind": "function_closure",
+          "subject": "_ZN9BlobCache13update_policyEPKcj",
+          "sha256": "fbdb813a3cf20290864598c0740ad1108141b2dbcf399b89a99591c90ef875a1"
+        },
+        {
+          "kind": "function_closure",
           "subject": "_ZN9BlobCache3putERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKcm",
           "sha256": "e83281ab70fb5941646e98ceb12b21b54566980b6942f8a1070659c5655b1259"
         },
@@ -1595,6 +1644,11 @@
           "kind": "function_closure",
           "subject": "_ZN9BlobCacheC2Ev",
           "sha256": "c90a7fd3438c3a5f370acee5030459b90e6372ff055beec92836e57fd519ca1d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK9BlobCache18copy_policy_prefixEPcm",
+          "sha256": "d0d0c23370dc534d7836c76439a81acf9a5407ff0bd08fde9dcd81b64893408c"
         },
         {
           "kind": "program",
@@ -1981,6 +2035,44 @@
       "deployed": "Not known: nothing in the repository says how the daemon is built where it runs.",
       "assumptions": [],
       "source_paths": []
+    },
+    {
+      "difference_id": "trimmer-thread",
+      "analysed": "Each function runs alone, and no other thread changes the memory it uses.",
+      "deployed": "The CACHE command starts a second thread in lookup_with_background_trim. It calls evict_prefix on the same cache, and both threads run until lookup_with_background_trim has waited for the second one to end.",
+      "assumptions": [
+        "model:one-thread:lookup_with_background_trim:f54eb6c281",
+        "model:one-thread:lookup_with_background_trim.-unnamed-.operator:424545d888",
+        "model:one-thread:BlobCache.evict_prefix:5e835b022f"
+      ],
+      "source_paths": []
+    },
+    {
+      "difference_id": "cpp-library",
+      "analysed": "The C++ library of GCC in the image the program is built in. Its containers decide where the fields of std::string, std::unordered_map and std::vector lie, that a first entry makes 13 buckets, and which hash a key has.",
+      "deployed": "Not known: nothing in the repository names the C++ library that the daemon is built with. Another one, or another version, can choose other places and numbers.",
+      "assumptions": [
+        "cache-at-exit",
+        "cache-blocks",
+        "cache-buckets",
+        "cache-empty",
+        "cache-entry",
+        "cache-mutex",
+        "cache-policy",
+        "cache-value",
+        "evict-text",
+        "find-key",
+        "put-key"
+      ],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "smoke_server",
+      "main_path": "src/main.cpp",
+      "callers_checked": true,
+      "function_ids": null
     }
   ]
 }

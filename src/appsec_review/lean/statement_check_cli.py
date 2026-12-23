@@ -134,7 +134,8 @@ def check_statements(args: argparse.Namespace, load_config: Callable[[], Any], *
             atomic_json(output / artifact / name, document)
 
     order = secrets.token_hex(16)
-    unanswered = [{"subject": row.subject, "category": "not_asked", "reason": row.reason} for row in questions.unasked]
+    unanswered = [{"subject": row.subject, "question": row.kind.value, "category": "not_asked", "reason": row.reason}
+                  for row in questions.unasked]
     report: dict[str, Any] = {"schema": SUMMARY_SCHEMA, "order": order, "unanswered": unanswered}
     if args.requests_only:
         tasks = in_random_order(questions.tasks, order)
@@ -151,7 +152,8 @@ def check_statements(args: argparse.Namespace, load_config: Callable[[], Any], *
         write(answers.reply_files(reply))
         seen["replies"] += 1
         said = reply.check.answer.value if reply.check is not None else f"no answer ({reply.category})"
-        print(f"{seen['replies']} of {total}: {reply.task.subject_id}: {said}", file=sys.stderr, flush=True)
+        print(f"{seen['replies']} of {total}: {reply.task.subject.value} {reply.task.subject_id}: {said}",
+              file=sys.stderr, flush=True)
 
     asked = {} if infer is None else {"infer": infer}
     try:
@@ -162,8 +164,8 @@ def check_statements(args: argparse.Namespace, load_config: Callable[[], Any], *
             from appsec_review.inference._copilot_worker import shutdown_copilot_worker_pool
             shutdown_copilot_worker_pool(suppress_errors=True)
     write(answers.check_file(row.check) for row in result.kept)
-    unanswered.extend({"subject": row.task.subject_id, "category": row.category, "reason": row.problem}
-                      for row in result.replies if row.check is None)
+    unanswered.extend({"subject": row.task.subject_id, "question": row.task.subject.value, "category": row.category,
+                       "reason": row.problem} for row in result.replies if row.check is None)
     checks = [(row.check, True) for row in result.kept] + [
         (row.check, False) for row in result.replies if row.check is not None]
     report |= {

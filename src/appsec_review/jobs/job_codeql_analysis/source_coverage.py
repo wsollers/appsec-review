@@ -1,0 +1,242 @@
+"""Which of the source files a scope expects are in the CodeQL database built for it.
+
+A build can finish while the extractor saw only part of it, and a query over that database then
+returns few or no results without an error. The files a scope expects come from the accepted build's
+capture, or from the accepted source files when no build runs. They are compared with the database's
+source archive, and the archive with the files the query results list as extracted. This does not
+detect a build that writes plausible contents for a file.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
+import os
+from pathlib import Path, PurePosixPath
+import struct
+from typing import Any, BinaryIO
+from urllib.parse import unquote
+import zipfile
+
+from .planning import CodeQLScope, replay_commands
+
+COMPLETE, PARTIAL, MISSING, NOT_CHECKED = "complete", "partial", "missing", "not_checked"
+COMPILE_COMMANDS = "captured compile commands"
+COMPILER_INPUTS = "captured compiler inputs"
+SOURCE_FILES = "accepted source files"
+
+_ARCHIVE_NAME = "src.zip"
+_ARCHIVE_WORKSPACE = "scratch/workspace/"
+_ARCHIVE_INDEX_BYTES = 32 * 1024 * 1024
+_BUILD_WORKSPACE = "/workspace/"
+_EXTRACTED_FILES_QUERY = "/diagnostics/successfully-extracted-files"
+_HEADER_SUFFIXES = frozenset({".h", ".hh", ".hpp", ".hxx"})
+# These options stop the compiler before it compiles, and CodeQL extracts nothing from such a command.
+_PREPROCESS_ONLY = frozenset({"-E", "-M", "-MM", "-###"})
+_RECORDED_PATHS, _NAMED_PATHS = 20, 5
+
+
+@dataclass(frozen=True, slots=True)
+class ExpectedFiles:
+    """The scope's files its database should hold. ``basis`` is ``None`` when no list names any."""
+
+    basis: str | None
+    paths: frozenset[str]
+    list_complete: bool
+    left_out_by_design: int = 0
+
+
+def expected_files(scope: CodeQLScope, receipt: Mapping[str, Any] | None,
+                   read_document: Callable[[Mapping[str, Any]], Mapping[str, Any]]) -> ExpectedFiles:
+    files = _scope_files(scope)
+    if scope.mode == "none":
+        candidates = [(SOURCE_FILES, files)]
+        complete = True
+    else:
+        receipt = receipt or {}
+        capture = receipt.get("capture_provenance")
+        complete = isinstance(capture, Mapping) and capture.get("complete") is True
+        candidates = [(COMPILE_COMMANDS, files & set(_compile_commands(scope, receipt, read_document))),
+                      (COMPILER_INPUTS, files & set(_compiler_inputs(receipt)))]
+    basis, named = next(((basis, named) for basis, named in candidates if named), (None, frozenset()))
+    left_out = {path for path in named if _left_out_by_design(scope.language, path, files)}
+    paths = frozenset(named - left_out)
+    return ExpectedFiles(basis if paths else None, paths, complete, len(left_out))
+
+
+def archived_files(database: Path) -> frozenset[str] | None:
+    """Target-relative files in the database's source archive, or ``None`` when it is too large to list.
+
+    The build can write the archive, so a link, another kind of file or a damaged archive holds nothing.
+    """
+    if database.is_symlink():
+        return frozenset()
+    try:
+        descriptor = os.open(database / _ARCHIVE_NAME, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                             | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+        with os.fdopen(descriptor, "rb") as stream, zipfile.ZipFile(_BoundedReads(stream)) as archive:
+            names = archive.namelist()
+    except _TooLarge:
+        return None
+    except (OSError, ValueError, OverflowError, NotImplementedError, struct.error, zipfile.BadZipFile):
+        return frozenset()
+    return frozenset(name[len(_ARCHIVE_WORKSPACE):] for name in names if name.startswith(_ARCHIVE_WORKSPACE))
+
+
+def database_record(scope: CodeQLScope, expected: ExpectedFiles, archived: frozenset[str] | None,
+                    first_party: Callable[[str], bool]) -> dict[str, Any]:
+    files = _scope_files(scope)
+    record: dict[str, Any] = {
+        "status": NOT_CHECKED, "basis": expected.basis, "expected_list_complete": expected.list_complete,
+        "scope_files": len(files), "left_out_by_design": expected.left_out_by_design}
+    if archived is None:
+        return {**record, "reason": "its source archive is too large to list"}
+    record["scope_files_in_database"] = len(files & archived)
+    if expected.basis is None:
+        return {**record, "reason": "no list names the source files it should hold"}
+    missing = sorted(expected.paths - archived)
+    not_compiled = [] if scope.mode == "none" else sorted(
+        path for path in files - expected.paths - archived
+        if PurePosixPath(path).suffix.lower() not in _HEADER_SUFFIXES and first_party(path)
+        and not _left_out_by_design(scope.language, path, files))
+    return {**record,
+            "status": COMPLETE if not missing else MISSING if len(missing) == len(expected.paths) else PARTIAL,
+            "expected": len(expected.paths), "missing": len(missing), "missing_paths": missing[:_RECORDED_PATHS],
+            "not_compiled": len(not_compiled), "not_compiled_paths": not_compiled[:_RECORDED_PATHS]}
+
+
+def database_gaps(scope: CodeQLScope, record: Mapping[str, Any]) -> list[str]:
+    where = f"{scope.root}/{scope.language}"
+    if record["status"] == NOT_CHECKED:
+        held = record.get("scope_files_in_database")
+        counted = "" if held is None else (
+            f"; {held} of the scope's {record['scope_files']} source files are in it")
+        return [f"{where}: the CodeQL database was not checked for missing source files: {record['reason']}{counted}"]
+    gaps = []
+    if record["status"] == MISSING:
+        gaps.append(f"{where}: the CodeQL database holds none of the {record['expected']} source files "
+                    f"expected from the {record['basis']}")
+    elif record["missing"]:
+        gaps.append(f"{where}: the CodeQL database lacks {record['missing']} of the {record['expected']} source files "
+                    f"expected from the {record['basis']}: {_named(record['missing_paths'], record['missing'])}")
+    if record["not_compiled"]:
+        gaps.append(f"{where}: {record['not_compiled']} first-party source files were not seen compiling in the "
+                    "accepted build and are not in the CodeQL database, so there are no results for them: "
+                    f"{_named(record['not_compiled_paths'], record['not_compiled'])}")
+    return gaps
+
+
+def results_record(scope: CodeQLScope, archived: frozenset[str] | None,
+                   sarif: Mapping[str, Any]) -> dict[str, Any]:
+    """Compare the source archive with the files the query results list as extracted."""
+    listed = _listed_files(sarif, scope.root)
+    held = _scope_files(scope) & (archived or frozenset())
+    if listed is None or not held:
+        return {"status": NOT_CHECKED, "reason": (
+            "this query profile does not list extracted files" if listed is None else
+            "the database's source archive is too large to list" if archived is None else
+            "the database's source archive holds none of the scope's files")}
+    missing = sorted(held - listed)
+    return {"status": COMPLETE if not missing else MISSING if len(missing) == len(held) else PARTIAL,
+            "expected": len(held), "missing": len(missing), "missing_paths": missing[:_RECORDED_PATHS]}
+
+
+def results_gaps(scope: CodeQLScope, record: Mapping[str, Any]) -> list[str]:
+    if not record.get("missing"):
+        return []
+    return [f"{scope.root}/{scope.language}: the CodeQL results cover {record['expected'] - record['missing']} of the "
+            f"{record['expected']} source files in the database's archive, without "
+            f"{_named(record['missing_paths'], record['missing'])}"]
+
+
+class _TooLarge(Exception):
+    pass
+
+
+class _BoundedReads:
+    """Bounds the memory that reading an archive's index can take."""
+
+    def __init__(self, stream: BinaryIO) -> None:
+        self._stream = stream
+        self.seek, self.tell = stream.seek, stream.tell
+
+    def seekable(self) -> bool:
+        return True
+
+    def read(self, size: int = -1) -> bytes:
+        if size > _ARCHIVE_INDEX_BYTES:
+            raise _TooLarge
+        return self._stream.read(size if size >= 0 else _ARCHIVE_INDEX_BYTES)
+
+
+def _scope_files(scope: CodeQLScope) -> frozenset[str]:
+    return frozenset(str(item["path"]) for item in scope.files)
+
+
+def _named(paths: Sequence[str], count: int) -> str:
+    named = ", ".join(paths[:_NAMED_PATHS])
+    return named if count <= _NAMED_PATHS else f"{named} and {count - _NAMED_PATHS} more"
+
+
+def _mappings(value: Any, *keys: str) -> Iterator[Mapping[str, Any]]:
+    """The mappings in the list at ``value[keys...]``; anything else there holds none."""
+    for key in keys:
+        value = value.get(key) if isinstance(value, Mapping) else None
+    return (item for item in value if isinstance(item, Mapping)) if isinstance(value, list) else iter(())
+
+
+def _compile_commands(scope: CodeQLScope, receipt: Mapping[str, Any],
+                      read_document: Callable[[Mapping[str, Any]], Mapping[str, Any]]) -> Iterator[str]:
+    identity = receipt.get("native_compile_database")
+    if scope.language != "cpp" or not isinstance(identity, Mapping):
+        return
+    for entry in _mappings(read_document(identity), "entries"):
+        file = str(entry.get("file", ""))
+        if file.startswith(_BUILD_WORKSPACE) and _PREPROCESS_ONLY.isdisjoint(map(str, entry.get("arguments", ()))):
+            yield file[len(_BUILD_WORKSPACE):]
+
+
+def _compiler_inputs(receipt: Mapping[str, Any]) -> Iterator[str]:
+    """Inputs of the compilers that the replayed commands ran, observed or declared by the build tool."""
+    replayed = {str(command.get("command_id")) for command, _role in replay_commands(receipt) or ()}
+    declared = (row for row in _mappings(receipt, "declared_compilations") if row.get("did_work") is True)
+    for rows in (_mappings(receipt, "tool_invocations"), declared):
+        for row in rows:
+            if str(row.get("parent_command_id")) in replayed:
+                yield from (str(item.get("workspace_path")) for item in _mappings(row, "inputs"))
+
+
+def _left_out_by_design(language: str, path: str, files: Iterable[str]) -> bool:
+    """Source files that CodeQL's extractors skip by default, so their absence says nothing about a build."""
+    logical = PurePosixPath(path)
+    folders, name = logical.parts[:-1], logical.name.lower()
+    if language == "javascript":
+        return name.endswith((".min.js", "-min.js")) or not {"node_modules", "bower_components"}.isdisjoint(folders)
+    if language == "python":
+        return logical.suffix.lower() == ".pyi" or "site-packages" in folders or any(
+            folders[index:index + 2] == ("build", "lib")
+            and PurePosixPath(*folders[:index], "setup.py").as_posix() in files for index in range(len(folders)))
+    if language == "go":
+        return "vendor" in folders
+    return language == "java" and name == "package-info.java"
+
+
+def _listed_files(sarif: Mapping[str, Any], root: str) -> frozenset[str] | None:
+    """Files the results list as extracted, or ``None`` when no query of the profile lists them."""
+    listed: set[str] = set()
+    ran = False
+    for run in _mappings(sarif, "runs"):
+        ran = ran or any(str(rule.get("id", "")).endswith(_EXTRACTED_FILES_QUERY)
+                         for rule in _mappings(run, "tool", "driver", "notifications"))
+        for invocation in _mappings(run, "invocations"):
+            for notification in _mappings(invocation, "toolExecutionNotifications"):
+                descriptor = notification.get("descriptor")
+                if not isinstance(descriptor, Mapping) or not str(
+                        descriptor.get("id", "")).endswith(_EXTRACTED_FILES_QUERY):
+                    continue
+                for location in _mappings(notification, "locations"):
+                    physical = location.get("physicalLocation")
+                    artifact = physical.get("artifactLocation") if isinstance(physical, Mapping) else None
+                    uri = artifact.get("uri") if isinstance(artifact, Mapping) else None
+                    if isinstance(uri, str):
+                        listed.add(PurePosixPath(root, unquote(uri)).as_posix())
+    return frozenset(listed) if ran else None
