@@ -90,6 +90,14 @@
     },
     "cost": {
       "$ref": "#/$defs/cost"
+    },
+    "boundary_functions": {
+      "type": "array",
+      "description": "Compiled functions that an assumption describes instead of a model. Absent when there are none.",
+      "maxItems": 1024,
+      "items": {
+        "$ref": "#/$defs/boundary_function"
+      }
     }
   },
   "$defs": {
@@ -204,6 +212,7 @@
             "statement",
             "statement_check",
             "fact_proof",
+            "caller_coverage",
             "checker",
             "settings"
           ]
@@ -554,6 +563,27 @@
         },
         "constant": {
           "type": "boolean"
+        }
+      }
+    },
+    "boundary_function": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "symbol",
+        "source"
+      ],
+      "properties": {
+        "symbol": {
+          "type": "string",
+          "maxLength": 4096,
+          "pattern": "^[A-Za-z_$.?][A-Za-z0-9_$.@?]*$"
+        },
+        "source": {
+          "enum": [
+            "contract",
+            "setting"
+          ]
         }
       }
     },

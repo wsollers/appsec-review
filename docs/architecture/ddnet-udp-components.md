@@ -176,6 +176,21 @@ The tool finds these in the compiler's output, and stops if it finds none for a 
 byte array that holds such an object has no class in that output, so the assumption itself names who makes
 one. These assumptions are meant to be proved in Lean later.
 
+Each of these facts also names the functions that make it true, keep it and end it. The hand-written part
+gives the exceptions, and the tool fills in the rest:
+
+- `established` lists the functions that make the fact true, of any class. Every other constructor or
+  destructor of the classes in `state` ends it, and every other method keeps it.
+- `ended` and `kept` add functions, also from other classes. `classes` replaces the classes in `state`.
+- A name without template arguments stands for every instance.
+- Some functions reach the object through an argument or their result instead of `this`. If the fact must hold
+  when such a function is called, a `[[require]]` with `wording = true` says it in that function's words. If
+  the function only makes or keeps it, the assumption says it under `wordings`, as pairs of a name and an
+  expression.
+
+A `[[require]]` with `confirms_only = true` states a limit that only the order of calls keeps. A
+counterexample has to respect it, but a proof cannot use it.
+
 ## What cannot be modeled yet
 
 95 of the 330 functions have no usable model. A function can need several of these.

@@ -11,7 +11,9 @@ import pytest
 
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.bundle import save_bundle
-from appsec_review.lean.determination.identity import Cost
+from appsec_review.lean.determination.component import ExternalAssumption
+from appsec_review.lean.determination.identity import Cost, Dependency, OutsideSource
+from appsec_review.lean.determination.model import BoundaryFunction
 from appsec_review.lean.determination.result import ScriptedAnswer
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.statement_check import index_checks, outside_answer_task
@@ -36,6 +38,7 @@ from appsec_review.reporting.formalization_score import (
     decide_value,
     exact_interval,
     is_right,
+    left_undecided,
     load_sets,
     is_silent_carry_over,
     mcnemar_p,
@@ -47,15 +50,16 @@ from appsec_review.reporting.formalization_score import (
     settle,
     upper_bound,
     views,
-    without_judged_callers,
     wrongly_dismissed,
 )
 from tests.unit.lean_determination.examples import (
     AUTHOR,
     CHECKER,
+    PATH,
     Target,
     buffered,
     claim,
+    closed,
     confirmed,
     finished,
     freeze,
@@ -276,9 +280,33 @@ def test_leaving_judged_refutations_undecided_adds_no_silent_carry_over() -> Non
     kept = says_refuted(judged_callers=True, basis=KEPT)
     item = FindingSet("L", "T", "fix_history", 1, (
         case(real=False, about=label(real=False, affected=False), before=says_refuted(judged_callers=True), pipeline=kept),))
-    [changed] = without_judged_callers(item).cases
+    [changed] = left_undecided(item, lambda row: row.judged_callers).cases
     assert outcome_of(changed, "pipeline", unasked=True) == "undecided"
     assert not is_silent_carry_over(changed)
+
+
+def test_refutations_on_described_functions_count_in_full_and_are_listed_by_function() -> None:
+    copy, log = "uncompress (third_party/zlib/uncompr.c)", "dbg_msg (src/base/log.cpp)"
+    names = {"F000": (log,), "W0": (copy, log)}
+
+    def rests(row: Case) -> Case:
+        found = names.get(row.label.finding_id, ())
+        return replace(row, answers={**row.answers, "pipeline": replace(row.answers["pipeline"], described=found)})
+
+    bad = [case(real=True, about=label(f"W{index}"), pipeline=says_refuted(f"W{index}"), cbmc=undecided(),
+                esbmc=undecided(), sanitizers=undecided()) for index in range(2)]
+    rows = [*group(20, 20, 20), *bad]
+    names[next(row.label.finding_id for row in rows if row.label.label == "not_real")] = (log,)
+    found = score([FindingSet("L", "ddnet", "fix_history", 0, tuple(map(rests, rows)), {})])
+    row = found["verdicts"]["value"]
+    assert row["verdict"] == "No value as built" != row["without_described_functions"]["verdict"]
+    assert row["without_judged_callers"] is None
+    shown = found["refutations"][0]["described"]["certain"]
+    assert {name: (part["count"], part["of"]) for name, part in shown["functions"].items()} == {copy: (1, 1), log: (1, 2)}
+    assert (shown["described"]["of"], shown["none"]["of"]) == (2, 20)
+    text = render({**found, "corrections": []})
+    assert "rests on a described function of the target were left undecided, the result would be: " in text
+    assert log in text
 
 
 def test_lead_is_also_shown_where_a_tool_could_read_the_code() -> None:
@@ -415,6 +443,59 @@ def test_bundle_keeps_a_refused_check_apart_from_missing_evidence() -> None:
     assert unproved.problems and settle(unproved, unasked=True) == "undecided"
     # The result still claims a yes that a later answer took back.
     assert read(made, statement=NO).stale_check
+
+
+def described_by(target: Target, *left_out: str) -> tuple[str, ...]:
+    """The label of a refutation when the models leave out some compiled functions."""
+    row = claim(target)
+    proposition = freeze(target, row)
+    whole = finished(target, (row,), (proposition,), (refuted(target, row, proposition),))
+    manifest = replace(whole.manifest, boundary_functions=tuple(
+        BoundaryFunction(name, V.BoundarySource.CONTRACT) for name in left_out))
+    [found] = answers_from_bundles("list-1", [replace(whole, manifest=manifest)], LISTED).rows.values()
+    return found.described
+
+
+def outside_fact(symbol: str) -> ExternalAssumption:
+    return ExternalAssumption(f"external:{symbol}", V.AssumptionKind.LIBRARY_BEHAVIOR, "It changes no memory.",
+                              V.Guarantor.LIBRARY, "As compiled", V.FormalRole.AMBIENT, None,
+                              V.AuthorKind.DETERMINISTIC, (), (Dependency(V.DependencyKind.LIBRARY, symbol, sha(symbol)),))
+
+
+def test_bundle_labels_a_refutation_that_only_describes_a_function_of_the_target() -> None:
+    plain = Target()
+    target = replace(plain, generated=(("parse", outside_fact("read_u16")), ("parse", outside_fact("gone"))))
+    assert described_by(target) == ()
+    assert described_by(target, "read_u16", "unused") == (f"read_u16 ({PATH})",)
+    assert described_by(target, "gone") == ("gone (source not known)",)
+    image = OutsideSource("build image", sha("image"))
+    header = replace(plain, scope=("parse",), functions=tuple(
+        replace(row, outside=image) if row.linkage_name == "read_u16" else row for row in plain.functions))
+    assert described_by(replace(header, generated=(("parse", outside_fact("read_u16")),)), "read_u16") == ()
+
+
+def test_bundle_counts_any_judged_fact_about_callers_and_reads_uncovered_programs_as_undecided() -> None:
+    target = Target()
+    row = claim(target)
+    proposition = freeze(target, row)
+    made = refuted(target, row, proposition)
+    whole = finished(target, (row,), (proposition,), (made,))
+    contract = replace(whole.contract, assumptions=tuple(
+        replace(item, kind=V.AssumptionKind.ENVIRONMENT) for item in whole.contract.assumptions))
+    [found] = answers_from_bundles("list-1", [replace(whole, contract=contract)], LISTED).rows.values()
+    assert found.judged_callers and not found.described
+
+    unknown = Target(programs=())
+    row = claim(unknown)
+    proposition = freeze(unknown, row)
+    made = refuted(unknown, row, proposition)
+    reason = V.UndecidedReason.CALLERS_NOT_COVERED
+    for result, problems in ((made, True), (closed(replace(made, outcome=V.Outcome.UNDECIDED, undecided_reason=reason,
+                                                           remaining_effects=())), False)):
+        bundle = finished(unknown, (row,), (proposition,), (result,))
+        [found] = answers_from_bundles("list-1", [bundle], LISTED).rows.values()
+        assert (bool(found.problems), settle(found, unasked=False)) == (problems, "undecided")
+    assert found.reason == "callers_not_covered"
 
 
 def test_bundle_confirmation_from_an_internal_function_does_not_count() -> None:
@@ -611,7 +692,12 @@ def test_a_list_that_is_not_published_yet_is_read_from_the_private_folder(files:
         raw = json.loads(path.read_text(encoding="utf-8"))
         change(raw)
         write(path, raw)
+    registry = json.loads((files / "root/data/lean/evaluation/registry.json").read_text(encoding="utf-8"))
+    seen = {"date": "2026-01-01", "who": "One session", "saw": "read the list."}
+    registry["exposures"] = [{"list_id": registry["rounds"][0]["list_id"], **seen}, {"list_id": "another", **seen}]
+    write(files / "root/data/lean/evaluation/registry.json", registry)
     assert run(files, outside) == 0
+    assert (outside / "score.md").read_text(encoding="utf-8").count("One session read the list.") == 1
     write(files / "private/r0.json", {"findings": []})
     with pytest.raises(ValueError, match="not the registered one"):
         run(files, outside)

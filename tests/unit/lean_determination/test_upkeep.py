@@ -14,7 +14,7 @@ from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.acceptance import undecided
 from appsec_review.lean.determination.bundle import RoundBundle
 from appsec_review.lean.determination.claims import Claim
-from appsec_review.lean.determination.component import ExternalAssumption
+from appsec_review.lean.determination.component import ExternalAssumption, Program
 from appsec_review.lean.determination.identity import Dependency, OutsideSource, SourceLocation
 from appsec_review.lean.determination.inventory import FunctionFingerprint, IncompleteUnit
 from appsec_review.lean.determination.result import DeterminationResult, EarlierDecision
@@ -102,6 +102,16 @@ def test_nothing_used_changed_carries_everything_over_with_the_reason() -> None:
     assert row.result and row.result.basis is V.DecisionBasis.CARRIED_OVER
     assert "dependencies are unchanged" in row.decision.reason
     assert set(plan.correspondences) == set(first.correspondences) and plan.queue == ()
+
+
+def test_a_program_that_newly_contains_the_code_reopens_what_relies_on_callers() -> None:
+    one = Target()
+    reader = SourceLocation(PATH, 4, None, None, "read_u16", sha("line"))
+    first = decided(one, claim(one), claim(one, claim_id="reader", locations=(reader,)))
+    client = Program("client", PATH, False, None)
+    plan = planned(first, one.changed("two", programs=(*one.programs, client)))
+    assert [row.decision.action for row in plan.claims] == [A.RECHECK, A.KEEP]
+    assert [item.kind for item in plan.claims[0].decision.changes] == [K.CALLER_COVERAGE]
 
 
 @pytest.mark.parametrize("make", [refuted, confirmed], ids=["refuted", "confirmed"])
