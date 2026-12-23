@@ -56,6 +56,14 @@ def test_the_evidence_names_the_functions_whose_answers_were_recorded() -> None:
         ("clock", None, 1, 0), ("print", None, 2, 0), ("send", "external:send", 3, 0)]
 
 
+def test_the_evidence_tells_chosen_answers_from_recorded_ones() -> None:
+    result = score([RETURNS_1], [RETURNS_1], [RETURNS_2])
+    result.chosen.update({"send": 3})
+    result.described = {"external:send": CallChecks("send", not_run="calls send, which no run may call")}
+    rows = record.tested_evidence(result).replaced
+    assert [(row.symbol, row.assumption_id, row.recorded, row.chosen) for row in rows] == [("send", "external:send", 0, 3)]
+
+
 def test_one_mismatch_blocks_the_function() -> None:
     result = score([RETURNS_1, RETURNS_1], [RETURNS_1, RETURNS_2], [RETURNS_2, RETURNS_2])
     assert not result.tested

@@ -1,15 +1,18 @@
-"""Calls that leave the model: which real functions may answer them, and the C++ code that records them.
+"""Calls that leave the model: which real functions may answer them, and the C++ code that records them
+or answers in their place.
 
 In the native build a wrapper takes the place of such a function in the target's code. It passes the call
 on and lets ``native_outside.h`` write down what the call found and did, as an answer (``answers.py``)
-that the model then gets for the same call.
+that the model then gets for the same call. Where no run may call the real function, each case brings
+answers along that its description allows, and the wrapper does what they say.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Container, Sequence
 from dataclasses import dataclass
+from functools import partial
 
 from appsec_review.lean.extract import contracts
 from appsec_review.lean.extract.library import Key, Library
@@ -19,6 +22,7 @@ from appsec_review.lean.extract.translate import Project, Translated
 LETTERS = {"ptr": "p", "i1": "b", "i8": "c", "i16": "s", "i32": "i", "i64": "l"}
 #: Library functions that may run on made-up arguments: they only touch memory they are given, their own
 #: state, or the clock. Everything else could reach files, processes or the network, or stop the run.
+#: ``_exit`` and its kind may, because the runtime keeps the memory of a run that ends there.
 REAL = re.compile(
     r"getenv|ato(i|l|ll)|(__isoc23_)?strto(l|ul|ll|ull)|mem(chr|rchr|mem)|str(cspn|spn|pbrk|str|ncmp|casecmp|ncasecmp"
     r"|ncat|cat|ncpy|cpy|nlen|rchr|chr)|v?snprintf|inet_(ntop|pton)|[hn]to[hn][sl]|__errno_location|strerror"
@@ -27,7 +31,7 @@ REAL = re.compile(
     r"|_ZSt11_Hash_bytesPKvmm|_ZSt\d+__throw_\w+|_ZSt18_Rb_tree_(in|de)crementP\w+|_ZSt29_Rb_tree_insert_and_rebalance\w+"
     r"|_ZNK?St7__cxx1112basic_stringI\w+|_ZNSt6chrono3_V21[23](system|steady)_clock3nowEv"
     r"|_ZNK?St(9exception|9bad_alloc|11logic_error|12length_error|12out_of_range|13runtime_error|16invalid_argument)\w+"
-    r"|_ZNKSt8__detail20_Prime_rehash_policy\w+"
+    r"|_ZNKSt8__detail20_Prime_rehash_policy\w+|_exit|_Exit|quick_exit"
 )
 #: What compiled C++ refers to besides the functions it calls: tables, and the runtime for exceptions.
 RUNTIME = re.compile(
@@ -47,6 +51,8 @@ class Outside:
     results: str
     keeps: int = 0
     variadic: bool = False
+    #: Each case brings the answers along, and the real function never runs.
+    chosen: bool = False
 
 
 def _harmless(symbol: str) -> bool:
@@ -83,7 +89,32 @@ def _outside(project: Project, unit: str, name: str, text: str, variadic: bool) 
 
 
 def outside_calls(library: Library, key: Key) -> tuple[Outside, ...]:
-    """The calls that the model of ``key`` leaves outside, each with the real function that may answer it.
+    """The calls that the model of ``key`` leaves outside, each with the real function that may answer it."""
+    return _outside_calls(library, key, partial(_outside, library.project))
+
+
+def chosen_calls(library: Library, key: Key, described: Container[tuple[str, str]]) -> tuple[Outside, ...]:
+    """The calls that the model of ``key`` leaves outside, when no real function runs and each case brings
+    the answers along.
+
+    Only a description can say what an answer may be, so ``described`` holds the function and the argument
+    letters of each call that has one."""
+
+    def answer(_: str, name: str, text: str, variadic: bool) -> Outside:
+        if "@" in name:
+            raise NotRecorded(f"calls {name}, which other files cannot call")
+        arguments, results = letters(text)
+        if (name, arguments) not in described:
+            raise NotRecorded(f"calls {name}, and no assumption says in Lean what it may answer")
+        return Outside(name, name, arguments, results, 0, variadic, True)
+
+    return _outside_calls(library, key, answer)
+
+
+def _outside_calls(
+    library: Library, key: Key, answer: Callable[[str, str, str, bool], Outside]
+) -> tuple[Outside, ...]:
+    """The calls of ``key``, each with what ``answer`` says for the unit, name and type of one.
 
     Every function that ``key`` calls by name needs one. Behind a pointer there can be functions that no
     case reaches, so those without an answer are left out here, and a case that calls one proves nothing."""
@@ -101,7 +132,7 @@ def outside_calls(library: Library, key: Key) -> tuple[Outside, ...]:
     found: dict[str, set[Outside | None]] = {}
     for needed, unit, name, text, variadic in calls:
         try:
-            row = _outside(library.project, unit, name, text, variadic)
+            row = answer(unit, name, text, variadic)
         except NotRecorded:
             if needed:
                 raise
@@ -148,7 +179,7 @@ def refused(library: Library, key: Key) -> frozenset[str]:
 
 
 def wrappers(calls: Sequence[Sequence[Outside]], stopped: Collection[str] = ()) -> dict[str, int]:
-    """The number of the wrapper for each symbol whose calls are recorded or, in ``stopped``, end the case."""
+    """The number of the wrapper for each symbol whose calls get an answer or, in ``stopped``, end the case."""
     recorded = {c.symbol for row in calls for c in row}
     return {s: n for n, s in enumerate([*sorted(recorded), *sorted({*stopped} - recorded)])}
 
@@ -157,29 +188,34 @@ def _text(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def _wrapper(n: int, symbol: str, stack: int, stops: bool = False) -> str:
+def _wrapper(n: int, symbol: str, stack: int, stops: bool = False, chosen: bool = False) -> str:
     """The function that the target calls instead of ``symbol``.
 
     It hands on every register and stack slot that can hold an argument, whatever the types are. If it
-    ``stops``, no case gets past it, and only code that runs before the first one gets an answer."""
+    ``stops``, no case gets past it, and only code that runs before the first one gets an answer. If it can
+    be ``chosen``, a case may bring the answer along, and then the real function does not run."""
     words = [f"a{i}" for i in range(6)] + [f"s{i}" for i in range(stack)]
     names = ", ".join([*words[:6], *(f"d{i}" for i in range(8)), *words[6:]])
     params = ", ".join(("double " if x[0] == "d" else "uint64_t ") + x for x in names.split(", "))
-    real = f'extern "C" __attribute__((weak)) LxRegisters lx_real_{n}(uint64_t, ...) __asm__({_text(symbol)});'
-    present = f'if (!&lx_real_{n}) lx_bad("the native build has no code for a function that is called");'
-    if stops:
-        return f"""{real}
-extern "C" LX_PLAIN LxRegisters lx_out_{n}({params}) {{
-  lx_refuse({_text(symbol)});
-  {present}
-  return lx_real_{n}({names});
-}}"""
-    return f"""{real}
-extern "C" LX_PLAIN LxRegisters lx_out_{n}({params}) {{
-  {present}
-  const uint64_t words[] = {{{", ".join(words)}}};
+    call = f"""  const uint64_t words[] = {{{", ".join(words)}}};
   int row = lx_counts({n}, __builtin_return_address(0));
-  if (row < 0) return lx_real_{n}({names});
+"""
+    given = """  if (row >= 0 && lx_outside[row].chosen) {
+    LxRegisters result = {{0, 0}};
+    lx_before(row, words);
+    lx_give(row, words, result.r);
+    lx_after(row, result.r);
+    return result;
+  }
+"""
+    present = f"""  if (!&lx_real_{n}) lx_bad("the native build has no code for a function that is called");
+"""
+    if stops:
+        body = f"""  lx_refuse({_text(symbol)});
+{present}  return lx_real_{n}({names});
+"""
+    else:
+        body = f"""{present}  if (row < 0) return lx_real_{n}({names});
   lx_before(row, words);
   LxRegisters result;
   try {{
@@ -190,7 +226,10 @@ extern "C" LX_PLAIN LxRegisters lx_out_{n}({params}) {{
   }}
   lx_after(row, result.r);
   return result;
-}}"""
+"""
+    return f"""extern "C" __attribute__((weak)) LxRegisters lx_real_{n}(uint64_t, ...) __asm__({_text(symbol)});
+extern "C" LX_PLAIN LxRegisters lx_out_{n}({params}) {{
+{call if chosen or not stops else ""}{given if chosen else ""}{body}}}"""
 
 
 def native_outside(
@@ -199,7 +238,8 @@ def native_outside(
     """C++ text with the wrappers and tables for the functions under test, in the order of ``lx_functions``.
 
     ``calls`` holds what the model of each leaves outside, and ``scopes`` the symbols that the model covers.
-    A case ends where it calls one of ``stopped``."""
+    A case ends where it calls one of ``stopped``. A function whose answers are chosen for one of the
+    functions under test can still run for another one, unless no run may call it."""
     numbers = wrappers(calls, stopped)
     rows = list(dict.fromkeys(c for row in calls for c in row))
     out = ['#define LX_PLAIN __attribute__((no_sanitize("address", "undefined"), noinline))']
@@ -211,14 +251,16 @@ def native_outside(
                 n,
                 symbol,
                 max([0, *(len(c.arguments) - 6 for c in mine)]) + 10 * (not mine or any(c.variadic for c in mine)),
-                not mine,
+                not mine or (all(c.chosen for c in mine) and not _harmless(symbol)),
+                any(c.chosen for c in mine),
             )
         )
     out.append("extern const LxOutside lx_outside[] = {")
     out += [
-        f'{{{numbers[c.symbol]}, {_text(c.name)}, "{c.arguments}", "{c.results}", {c.keeps}}},' for c in rows
+        f'{{{numbers[c.symbol]}, {_text(c.name)}, "{c.arguments}", "{c.results}", {c.keeps}, {str(c.chosen).lower()}}},'
+        for c in rows
     ]
-    out.append("{-1, nullptr, nullptr, nullptr, 0}};")
+    out.append("{-1, nullptr, nullptr, nullptr, 0, false}};")
     table = []
     for n, (row, scope) in enumerate(zip(calls, scopes, strict=True)):
         out.append(
