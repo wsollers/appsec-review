@@ -17,6 +17,7 @@ from appsec_review.jobs.job_codeql_analysis.planning import CodeQLPlan, CodeQLSc
 from appsec_review.runtime import Job, JobRunner, Unit, UnitContext
 from appsec_review.storage import atomic_json, file_sha256
 from tests.capture_fakes import build_capture_toml
+from tests.codeql_database_support import archive_workspace, write_source_archive
 from tests.host_pins_support import fixture_bindings, write_host_pins
 from tests.test_codeql_analysis import _settings_value
 
@@ -73,6 +74,7 @@ def fixture(tmp_path, monkeypatch, request):
             (database / "data.bin").write_bytes(b"fixture database")
             (database / "codeql-database.yml").write_text("fixture: true\n")
             (database / "empty").mkdir()
+            archive_workspace(scratch_root)
         elif action == "query":
             db_root = database_source if database_source is not None else (scratch_root / "query-database")
             assert (db_root / "data.bin").read_bytes() == b"fixture database"
@@ -330,6 +332,18 @@ def test_incompatible_selection_fails_before_any_new_execution(fixture, change, 
 def test_selected_import_never_substitutes_a_fresh_database(fixture):
     unit, _ = fixture.destination()
     with pytest.raises(codeql.FrameworkIntegrityError, match="no completed import"):
+        codeql._database_one(unit, fixture.scope, {})
+    assert len(fixture.calls) == 2
+
+
+def test_import_without_any_expected_source_file_is_refused_not_rebuilt(fixture):
+    unit, _ = fixture.destination()
+    _import(fixture, unit)
+    database = unit.job.run_root / f"data/codeql/attempts/{unit.job.attempt_id}/scopes/{SCOPE}/database"
+    database.chmod(0o700)
+    (database / "src.zip").unlink()
+    write_source_archive(database, ())
+    with pytest.raises(codeql.FrameworkIntegrityError, match="none of its expected source files"):
         codeql._database_one(unit, fixture.scope, {})
     assert len(fixture.calls) == 2
 

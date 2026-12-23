@@ -56,7 +56,8 @@ def fillLess (d : Ptr) (c : BitVec 8) (n : BitVec 64) (dlim : Option Nat) (s : S
 
 def ptrEqNegated (p q : Ptr) (s : Site) : M Bool := do pure (!(← ptrEq p q s))
 
-def strlenPlusOne (p : Ptr) (s : Site) : M (BitVec 64) := do pure ((← Libc.strlen p s) + 1)
+def strlenPlusOne (p : Ptr) (lim : Option Nat) (s : Site) : M (BitVec 64) := do
+  pure ((← Libc.strlen p lim s) + 1)
 
 /-- The neighbour of a number that is nearer to zero, which a rounding mistake would give. -/
 def towardZero : Fp w → Fp w

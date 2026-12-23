@@ -2,8 +2,10 @@
 
 Each line of a source file is one function of one argument: ``low and 1``, ``next call low``,
 ``print call puts``, or ``wait asm``. ``both call low puts`` calls one after the other, ``near alias low``
-is a second name for ``low``. In front of a line, ``local`` keeps a function to its own file and ``image``
-says it comes from a header of the compiler image. A file whose first word is ``error`` does not compile.
+is a second name for ``low``. ``stop ir unreachable`` has the IR of its body, with ``;`` between instructions.
+In front of a line, ``local`` keeps a function to its own file, ``image`` says it comes from a header of the
+compiler image and ``never`` declares that it does not return. A file whose first word is ``error`` does not
+compile.
 """
 from __future__ import annotations
 
@@ -11,6 +13,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 import hashlib
 from pathlib import Path
+import re
 from typing import Any
 
 from appsec_review.jobs.cpp_index_scopes import IndexScope
@@ -28,6 +31,8 @@ from appsec_review.lean.runner import LeanCommandOutcome
 from tests.unit.job_lean_model_generation.harness import scope_of
 
 COMMIT, TARGET, PROFILE = "a" * 40, "example/packets", "debug"
+WORDS = ("local", "image", "never")
+NEVER = {"abort", "_exit", "exit", "other_end", "longjmp", "__cxa_throw", "llvm.trap", "llvm.ubsantrap", "_ZSt9terminatev"}
 IMAGE = OutsideSource("build-image:1", hashlib.sha256(b"image").hexdigest())
 LEAN = Tool("lean", "Lean (version 4.37.1)", hashlib.sha256(b"lean").hexdigest())
 HEAD = """target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
@@ -51,12 +56,28 @@ def calls(names: Sequence[str], place: int) -> str:
                    for n, name in enumerate(names))
 
 
+def body_of(text: str, place: int) -> str:
+    lines = [line.strip() for line in text.split(";")]
+    return "".join(f"{line}\n" if line.endswith(":") else f"  {line}, !dbg !{place}\n" for line in lines)
+
+
+def declared(text: str, here: Collection[str]) -> list[str]:
+    """Declarations of the functions that ``text`` calls and the file does not define."""
+    found = {name: (kind, re.sub(r" (noundef )?[%\w@.]+(?=,|$)", "", values))
+             for kind, name, values in re.findall(r"(?:call|invoke) (\w+) @([\w.$]+)\((.*?)\)", text) if name not in here}
+    return [f"declare {kind} @{name}({types}){' #1' * (name in NEVER)}\n" for name, (kind, types) in sorted(found.items())]
+
+
 def compiled_form(path: str, text: str) -> str:
     """The front-end IR of one source file."""
-    rows = [(line, *words.removeprefix("local ").removeprefix("image ").split(maxsplit=2))
-            for line, words in enumerate(text.splitlines(), 1) if words.strip()]
-    local, image = ({words.split()[1] for words in text.splitlines() if words.startswith(start)}
-                    for start in ("local ", "image "))
+    rows, marked = [], {word: set[str]() for word in WORDS}
+    for line, words in enumerate(text.splitlines(), 1):
+        while words.split(" ")[0] in WORDS:
+            word, words = words.split(" ", 1)
+            marked[word].add(words.split()[0])
+        if words.strip():
+            rows.append((line, *words.split(maxsplit=2)))
+    local, image, never = marked.values()
     here = {name for _, name, *_ in rows}
     body, debug = [HEAD], [DEBUG.format(path=path)]
     for line, name, kind, *rest in rows:
@@ -70,14 +91,17 @@ def compiled_form(path: str, text: str) -> str:
             "read": lambda: f"  %r = load i32, ptr @{rest[0]}, align 4, !dbg !{place}\n",
             "asm": lambda: f'  %r = call i32 asm "nop", "=r,r"(i32 %x), !dbg !{place}\n',
         }
-        body.append(f"define {'internal' if name in local else 'dso_local'} i32 @{name}(i32 noundef %x) !dbg !{scope} {{\nentry:\n{steps[kind]()}"
-                    f"  ret i32 %r, !dbg !{place}\n}}\n")
+        code = body_of(rest[0], place) if kind == "ir" else f"{steps[kind]()}  ret i32 %r, !dbg !{place}\n"
+        body.append(f"define {'internal' if name in local else 'dso_local'} i32 @{name}(i32 noundef %x){' #1' * (name in never)} "
+                    f"!dbg !{scope} {{\nentry:\n{code}}}\n")
         file = "!6" if name in image else "!1"
         debug.append(f'!{scope} = distinct !DISubprogram(name: "{name}", scope: {file}, file: {file}, line: {line}, type: !3, '
                      f"scopeLine: {line}, spFlags: DISPFlagDefinition, unit: !0)\n"
                      f"!{place} = !DILocation(line: {line}, column: 1, scope: !{scope})\n")
     outside = sorted({called for _, _, kind, *rest in rows if kind == "call" for called in rest[0].split()} - here)
     body.extend(f"declare i32 @{name}(i32 noundef)\n" for name in outside)
+    body.extend(declared("\n".join(rest[0] for _, _, kind, *rest in rows if kind == "ir"), {*here, *outside}))
+    body.append("attributes #1 = { noreturn }\n")
     body.extend(f"@{rest[0]} = dso_local constant i32 7, align 4\n" for _, _, kind, *rest in rows if kind == "read")
     return "\n".join([*body, *debug])
 

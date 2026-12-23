@@ -26,6 +26,11 @@ def _constant_text(tr: _Translator, e: E) -> bytes | None:
     return bytes(text) if len(text) == data.index(0) else None
 
 
+def _limit(tr: _Translator, v: Value) -> E:
+    """What is left of the array member that ``v`` comes from."""
+    return E("onat", "N?", (), tr.member_limit(v))
+
+
 def pieces(tr: _Translator, v: Value, rest: list[Value], attrs: list[dict[str, Any]], dbg: int | None) -> E:
     """The format ``v`` with the arguments behind it."""
     if any("byval" in at for at in attrs):
@@ -36,10 +41,12 @@ def pieces(tr: _Translator, v: Value, rest: list[Value], attrs: list[dict[str, A
         passed = tuple(tr.val(x) for x in rest)
         if any(x.ty == "f64" for x in passed):
             floats.default_environment(tr)
-        return tr.bind("format", "Libc.formatAt", "F", e, E("passed", "", passed), dbg=dbg)
+        given = tuple(E("pass.ptr", "", (y, _limit(tr, x))) if y.ty == "p" else y for x, y in zip(rest, passed, strict=True))
+        return tr.bind("format", "Libc.formatAt", "F", e, E("passed", "", given), _limit(tr, v), dbg=dbg)
     shown = text.decode("latin-1")
     parts: list[E] = []
     args = iter(rest)
+    taken: list[Value] = []
 
     def lit(b: bytes) -> None:
         if b"%" in b and b != b"%":
@@ -54,7 +61,12 @@ def pieces(tr: _Translator, v: Value, rest: list[Value], attrs: list[dict[str, A
         y = tr.val(x)
         if y.ty != kind:
             raise Refuse("format argument of the wrong type", detail=shown)
+        taken.append(x)
         return y
+
+    def string() -> tuple[E, E]:
+        e = take("p")
+        return e, _limit(tr, taken[-1])
 
     pos = 0
     for m in DIRECTIVE.finditer(text):
@@ -70,11 +82,11 @@ def pieces(tr: _Translator, v: Value, rest: list[Value], attrs: list[dict[str, A
         elif conv == "s" and not flags and not wide and not size:
             if prec == "*":
                 n = take("i32")
-                parts.append(E("fmt.strPrec", "", (n, take("p"))))
+                parts.append(E("fmt.strPrec", "", (n, *string())))
             elif dotted:
-                parts.append(E("fmt.strPrec", "", (const(int(prec or 0), "i32"), take("p"))))
+                parts.append(E("fmt.strPrec", "", (const(int(prec or 0), "i32"), *string())))
             else:
-                parts.append(E("fmt.str", "", (take("p"),)))
+                parts.append(E("fmt.str", "", string()))
         elif conv in "diuxX" and flags in ("", "0") and wide != "*" and not dotted and size not in ("h", "hh"):
             x = take(ty)
             parts.append(E(f"fmt.{'d' if conv in 'di' else conv}", "", (x,), (int(wide or 0), flags == "0")))

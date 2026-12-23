@@ -65,8 +65,19 @@ def test_an_argument_that_does_not_fit_is_refused(directive: str, passed: str, c
 
 def test_a_format_from_the_caller_is_read_when_the_model_runs() -> None:
     text = model(given(", i32 %x, ptr %s, double %d, i64 7", ", i32 %x, ptr %s, double %d"))
-    assert "let format : List Libc.Fmt ← Libc.formatAt t [.int 32 x, .ptr s, .num d, .int 64 7#64] (site 0)" in text
+    assert "let format : List Libc.Fmt ← Libc.formatAt t [.int 32 x, .ptr s none, .num d, .int 64 7#64] none (site 0)" in text
     assert "Libc.snprintf out n format none (site 1)" in text
+
+
+def test_an_array_member_limits_the_format_and_its_text() -> None:
+    member = "getelementptr inbounds { [8 x i8], [4 x i8] }, ptr %p, i64 0, i32"
+    text = model(
+        "define i32 @f(ptr %out, ptr %p) {\n"
+        f"  %t = {member} 0, i64 0\n  %s = {member} 1, i64 1\n"
+        "  %r = call i32 (ptr, i64, ptr, ...) @snprintf(ptr %out, i64 9, ptr %t, ptr %s)\n  ret i32 %r\n}\n"
+        "declare i32 @snprintf(ptr, i64, ptr, ...)\n"
+    )
+    assert "[.ptr s (some 3)] (some 8)" in text
 
 
 def test_only_a_format_with_a_number_relies_on_the_rounding_mode() -> None:

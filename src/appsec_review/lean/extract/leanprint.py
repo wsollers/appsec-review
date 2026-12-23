@@ -82,7 +82,7 @@ OPS: dict[str, str] = {
 
 REL = {"ult": "(fun i j => decide (i < j))", "ule": "(fun i j => decide (i ≤ j))"}
 REL |= {"ugt": "(fun i j => decide (j < i))", "uge": "(fun i j => decide (j ≤ i))"}
-NO_SITE = {"alloca"}
+NO_SITE = {"alloca", "openAnswer"}
 
 
 @dataclass(frozen=True)
@@ -297,8 +297,8 @@ class _FunctionPrinter:
 
     def format_argument(self, a: E) -> str:
         """An argument behind a format that is only known when the program runs."""
-        if a.ty == "p":
-            return f".ptr {self.expr(a)}"
+        if a.op == "pass.ptr":
+            return ".ptr " + " ".join(self.expr(x) for x in a.args)
         return f".num {self.expr(a)}" if a.ty[0] == "f" else f".int {a.ty[1:]} {self.expr(a)}"
 
     def fmt(self, e: E) -> str:
