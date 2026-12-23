@@ -178,7 +178,7 @@ theorem wp_checkIndexEnd {i : Int} {Q} (q : Q () m) (h : 0 ≤ i ∧ i ≤ n := 
 theorem wp_checkRef {Q} (q : Q () m) : wp (checkRef (.loc b o) s) Q E m := q
 
 /-- A stored `bool`. -/
-theorem wp_checkBool {v : BitVec 8} (q : Q () m) (h : v.toNat < 2 := by omega) : wp (checkBool v s) Q E m :=
+theorem wp_checkBool {v : BitVec 8} (q : Q () m) (h : v.toNat < 2 := by cxx_side) : wp (checkBool v s) Q E m :=
   wp_guardUB (by simp; omega) q
 
 /-- The distance of two pointers into one object. -/

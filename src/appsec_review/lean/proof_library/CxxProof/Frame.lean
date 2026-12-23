@@ -1,4 +1,4 @@
-import CxxProof.Exec
+import CxxProof.Numbers
 
 /-!
 What a proof has to know about memory, and what an operation leaves as it was. The facts are about
@@ -72,8 +72,8 @@ theorem length_ptrBytes : (ptrBytes p).length = 8 := by cases p <;> simp [ptrByt
 
 theorem ne_of_rank (h : rank b ≠ rank c) : b ≠ c := fun e => h (e ▸ rfl)
 
-/-- Closes the side conditions of the rules: ranges and alignment by `omega`, different blocks by a
-hypothesis `b ≠ c` or by their `rank`. -/
+/-- Closes the side conditions of the rules: ranges and alignment by `omega` or `cxx_num`, different
+blocks by a hypothesis `b ≠ c` or by their `rank`. -/
 scoped syntax "cxx_side" : tactic
 macro_rules
   | `(tactic| cxx_side) => `(tactic| (
@@ -91,6 +91,7 @@ macro_rules
         | (simp only [length_leBytes, length_ptrBytes, List.length_replicate, List.length_cons,
              List.length_nil] at *
            first | done | omega | cxx_side)
+        | cxx_num
         | grind [ne_of_rank]))
 
 /-! ## Memory after one operation -/
