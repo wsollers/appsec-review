@@ -14,6 +14,7 @@ from appsec_review.config import load_config
 from appsec_review.jobs.job_lean_model_generation import job as job_module
 from appsec_review.jobs.job_lean_model_generation.rounds import outside_digests
 from appsec_review.lean.determination._fields import plain
+from appsec_review.lean.determination.answering import ContractChoice
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.describing import LIBRARIES_DIR
 from appsec_review.lean.determination.identity import OutsideSource
@@ -25,7 +26,7 @@ from appsec_review.lean.determination.libraries import (
     LibraryType,
 )
 from appsec_review.lean.determination.model import ModelManifest
-from appsec_review.lean.determination.vocabulary import AuthorKind, TypeForm
+from appsec_review.lean.determination.vocabulary import AuthorKind, NotModeledReason, TypeForm
 from appsec_review.lean.extract import library, returning
 from appsec_review.lean.saved_capture import load_capture
 from appsec_review.runtime.resume import ResumePlanner
@@ -53,9 +54,10 @@ class Bench:
         return fakes.contract_for(self.folder / f"contract-{name}", files, entries, name)
 
     def run(self, contracts: Mapping[str, Any], files: Mapping[str, str] = FILES, settings: str = "", *,
-            native: FakeNative | None = None, lean: Any = None, commit: str = fakes.COMMIT,
+            native: FakeNative | None = None, lean: Any = None, commit: str | None = fakes.COMMIT,
             scopes: Callable[[Path], Any] | None = None) -> Outcome:
-        return run_job(self.folder, self.monkeypatch, identity_of(fakes.TARGET, commit, None), contracts,
+        identity = identity_of(fakes.TARGET, commit, None if commit else "0" * 64)
+        return run_job(self.folder, self.monkeypatch, identity, contracts,
                        scopes or fakes.scopes(files), lambda *_: native or FakeNative(), lean or fakes.lean(), settings)
 
 
@@ -436,6 +438,31 @@ def test_a_contract_for_another_target_is_reported_but_is_no_gap(bench: Bench) -
     got = bench.run({NAME: contract})
     assert got.result["terminal_status"] == "NOT_APPLICABLE"
     assert got.result["contracts_for_other_targets"] == [{"contract_id": NAME, "target": "example/other"}]
+    assert got.result["gaps"] == [] and got.result["no_contract"] == (
+        "no usable contract is for target example/packets or packets. The contracts in data/lean/components are for "
+        "example/other. If one of these is the same target, set `target` to it")
+
+
+def test_a_target_named_like_that_of_a_contract_needs_the_setting_and_gets_no_models_without_it(bench: Bench) -> None:
+    contract = bench.contract()
+    contract["snapshot"]["target"] = "ddnet"
+
+    def run(target: str, settings: str = "") -> Outcome:
+        return run_job(bench.folder, bench.monkeypatch, identity_of(target, fakes.COMMIT, None), {NAME: contract},
+                       fakes.scopes(FILES), lambda *_: FakeNative(), fakes.lean(), settings)
+
+    got = run("ddnet-20.2.1")
+    [gap] = got.result["gaps"]
+    assert got.result["terminal_status"] == "COMPLETED_WITH_GAPS" and gap["retryable"] is False
+    assert gap["reason"] == ("no usable contract is for target ddnet-20.2.1, but there are contracts for ddnet. If this is "
+                             'the same target, set `target = "ddnet"` for this job')
+    assert got.result["run_target_names"] == ["ddnet-20.2.1"] and got.result["contract_target_names"] == ["ddnet"]
+    assert got.result["components"] == [] and not got.has("lean_model_manifest")
+
+    assert run("other-ddnet").result["terminal_status"] == "NOT_APPLICABLE"
+    corrected = run("ddnet-20.2.1", 'target = "ddnet"')
+    assert corrected.result["terminal_status"] == "COMPLETED" and corrected.component(NAME)["status"] == "generated"
+    assert corrected.result["no_contract"] is None
 
 
 def test_a_previous_round_with_the_wrong_digest_is_refused_and_no_comparison_is_claimed(bench: Bench) -> None:
@@ -458,6 +485,97 @@ def test_a_failing_component_leaves_the_others(bench: Bench) -> None:
     assert {name: got.component(name)["configured_contract"] for name in contracts} == {
         name: plain(ComponentContract.from_mapping(row).ref) for name, row in contracts.items()}
     assert set(functions_of(got, "second")) == {"other", "last"}
+
+
+OLD, NEW = "1" * 40, "2" * 40
+
+
+def for_commit(contract: Mapping[str, Any], commit: str | None) -> dict[str, Any]:
+    """The contract as if it was written for ``commit``. Without one, it still has a digest of its source."""
+    return {**contract, "snapshot": {**contract["snapshot"], "git_sha": commit, "content_algorithm": "tree",
+                                     "content_sha256": "0" * 64}}
+
+
+@pytest.mark.parametrize("first, second, run, used, said", [
+    (OLD, NEW, OLD, NAME, None),
+    (OLD, NEW, NEW, "second", None),
+    (NEW, NEW, NEW, None, "more than one of them is for the commit of this run, 222222222222. "
+                          "Contracts: packets (222222222222), second (222222222222)"),
+    (OLD, None, NEW, None, "none of them is for the commit of this run, 222222222222. "
+                           "Contracts: packets (111111111111), second (no commit)"),
+    (OLD, NEW, None, None, "the commit of this run is unknown. "
+                               "Contracts: packets (111111111111), second (222222222222)"),
+], ids=["first", "second", "both", "neither", "unknown"])
+def test_the_contract_for_the_commit_of_the_run_answers_for_a_shared_function(
+        bench: Bench, first: str, second: str | None, run: str | None, used: str | None, said: str | None) -> None:
+    got = bench.run({NAME: for_commit(bench.contract(CALLS, ("low", "next")), first),
+                     "second": for_commit(bench.contract(CALLS, ("low", "other"), "second"), second)}, CALLS, commit=run)
+
+    choice = ContractChoice.from_mapping(got.read("lean_contract_choice", "contract-choice.json"))
+    assert choice.to_dict() == got.result["contract_choice"]
+    assert {row.contract_id: row.git_sha for row in choice.contracts} == {NAME: first, "second": second}
+    [shared] = choice.shared_functions
+    assert (shared.linkage_name, shared.answered_by) == ("low", used)
+    assert [(gap["retryable"], gap["reason"]) for gap in got.result["gaps"]] == ([] if said is None else [
+        (False, f"no contract answers for 1 function that several contracts list, because {said}. Functions: low")])
+    for name in (NAME, "second"):
+        low = functions_of(got, name)["low"]
+        assert low.modeled and choice.answers(name, low.function_id) == (name == used)
+        assert choice.answers(name, functions_of(got, name)["next" if name == NAME else "other"].function_id)
+
+
+def test_functions_of_two_files_with_the_same_name_are_not_shared(bench: Bench) -> None:
+    files = {"a.c": "local low and 1\nnext call low\n", "b.c": "\nlocal low and 2\nlast call low\n"}
+    contracts = {name: bench.contract({path: files[path]}, ("low", caller), name)
+                 for name, path, caller in ((NAME, "a.c", "next"), ("second", "b.c", "last"))}
+    got = bench.run(contracts, files)
+
+    assert [row["linkage_name"] for contract in contracts.values() for row in contract["functions"]].count("low") == 2
+    assert all(functions_of(got, name)["low"].modeled for name in contracts)
+    assert got.result["gaps"] == [] and got.result["contract_choice"]["shared_functions"] == []
+
+
+def test_functions_that_are_gone_do_not_cost_the_contract_its_other_models(bench: Bench) -> None:
+    first = {"a.c": "local low and 1\nlocal high and 3\nnext call low\n",
+             "b.c": "local low and 2\nlocal high and 4\nlast call high\n"}
+    # One file lost its "low", and its "high" has another name now.
+    now = {**first, "b.c": "\nlocal top and 4\nlast call top\n"}
+    contract = bench.contract(first, ("low", "high", "next", "last"))
+
+    got = bench.run({NAME: contract}, now, commit="b" * 40)
+
+    rows = {row.key: row for row in manifest_of(got).functions}
+    assert {key for key, row in rows.items() if row.modeled} == {"low@a.c", "high@a.c", "next", "last", "top@b.c"}
+    for key in ("low@b.c", "high@b.c"):
+        assert rows[key].not_modeled_reason is NotModeledReason.SOURCE_UNAVAILABLE
+        assert "no compiled definition" in str(rows[key].not_modeled_detail)
+        assert rows[key].function_id in got.messages
+
+
+def test_a_contract_that_cannot_be_used_still_answers_instead_of_one_for_another_commit(bench: Bench) -> None:
+    broken = for_commit(bench.contract(CALLS, ("low", "other"), "second"), NEW)
+    broken["libraries"] = [{"library_id": "gone-1", "sha256": "0" * 64, "sizes": []}]
+    got = bench.run({NAME: for_commit(bench.contract(CALLS, ("low", "next")), OLD), "second": broken}, CALLS, commit=NEW)
+
+    assert "second.json cannot be used" in got.messages and "no contract answers" not in got.messages
+    assert [row["contract_id"] for row in got.result["components"]] == [NAME]
+    assert [row["answered_by"] for row in got.result["contract_choice"]["shared_functions"]] == ["second"]
+
+
+@pytest.mark.parametrize("commits, used", [((OLD, NEW), "only b.json is used, which is for the commit of this run"),
+                                           ((OLD, OLD), "none is used"), ((NEW, NEW), "none is used")],
+                         ids=["one", "neither", "both"])
+def test_of_two_contracts_with_one_id_only_that_for_the_commit_of_the_run_is_used(
+        bench: Bench, commits: tuple[str, str], used: str) -> None:
+    written = {name: {**for_commit(bench.contract(entries=(entry,), name=name), commit), "contract_id": NAME}
+               for name, entry, commit in zip("ab", ("low", "other"), commits, strict=True)}
+    got = bench.run(written, commit=NEW)
+
+    [gap] = got.result["gaps"]
+    assert gap["reason"] == f"component contracts a.json, b.json have the same ID {NAME}, so {used}"
+    assert len(got.result["components"]) == ("only" in used) == got.has("lean_contract_choice")
+    if "only" in used:
+        assert set(functions_of(got)) == {"other"}
 
 
 def test_missing_cpp_output_is_a_gap_and_not_an_empty_result(bench: Bench) -> None:

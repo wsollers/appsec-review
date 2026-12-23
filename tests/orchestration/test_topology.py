@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import importlib.util
 from pathlib import Path
+import sys
+from types import ModuleType
 
 import pytest
 
+from appsec_review.cli import main
 from appsec_review.config import load_config
 from appsec_review.orchestration.topology import (
     describe_wave1,
@@ -12,6 +16,7 @@ from appsec_review.orchestration.topology import (
     verify_completed_upstreams,
     wave1_dependencies,
 )
+from appsec_review.runtime import job_is_enabled
 from appsec_review.runtime.artifacts import (
     flip_current_symlink,
     instance_root,
@@ -219,3 +224,91 @@ def test_verify_completed_upstreams_checks_immutable_current_instances(tmp_path:
 
     with pytest.raises(ValueError, match="no completed current/ instance"):
         verify_completed_upstreams(run_root, ("job_target_catalog",))
+
+
+GATE_JOB = "job_final_publication_gate"
+REPORT_JOB = "job_final_report_publication"
+POC_JOB = "job_poc_generation"
+RUN_ID = "2026-01-01-0001"
+
+
+def _with_job_setting(config, job_id: str, enabled: bool):
+    settings = {**config.job(job_id).settings, "enabled": enabled}
+    return replace(config, jobs={**config.jobs, job_id: replace(config.job(job_id), settings=settings)})
+
+
+def _enabled_producers(config, job_id: str) -> set[str]:
+    declared = {artifact.job for artifact in builtin_registry().build(job_id).consumes}
+    return {name for name in declared if job_is_enabled(config, name)}
+
+
+@pytest.fixture
+def upstream_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Dispatch a job on a made-up run without executing it, and return the launched job ids."""
+    loaded = load_config(ROOT / "appsec-review.toml")
+    loaded = replace(loaded, runtime=replace(loaded.runtime, runs_dir=tmp_path / "runs"))
+    (tmp_path / "runs" / RUN_ID).mkdir(parents=True)
+    launched: list[tuple[str, str]] = []
+    monkeypatch.setattr("appsec_review.runtime.launch.launch", lambda runner, job, inputs, *, run_id, trigger: (
+        launched.append((job.job_id, run_id)) or {"run_id": run_id}))
+
+    def dispatch(arguments: list[str], completed: set[str], config=loaded) -> list[tuple[str, str]]:
+        monkeypatch.setattr("appsec_review.cli.load_config", lambda *args, **kwargs: config)
+        for job_id in sorted(completed):
+            _publish_instance(tmp_path / "runs" / RUN_ID, job_id)
+        main(arguments)
+        return launched
+
+    return loaded, dispatch
+
+
+def _arguments(job_id: str, *flags: str) -> list[str]:
+    return ["run", job_id, "--run-id", RUN_ID, "--upstream-from-run", *flags]
+
+
+@pytest.mark.parametrize("job_id", [GATE_JOB, REPORT_JOB, POC_JOB])
+def test_upstream_from_run_starts_the_job_when_every_enabled_producer_completed(upstream_run, job_id) -> None:
+    config, dispatch = upstream_run
+    assert dispatch(_arguments(job_id), _enabled_producers(config, job_id)) == [(job_id, RUN_ID)]
+
+
+def test_upstream_from_run_names_an_enabled_producer_without_a_completed_result(upstream_run) -> None:
+    config, dispatch = upstream_run
+    producers = _enabled_producers(config, REPORT_JOB)
+    assert GATE_JOB in producers
+    with pytest.raises(ValueError, match=f"upstream {GATE_JOB} has no completed current/ instance"):
+        dispatch(_arguments(REPORT_JOB), producers - {GATE_JOB})
+
+
+def test_upstream_from_run_does_not_ask_for_a_disabled_producer(upstream_run) -> None:
+    config, dispatch = upstream_run
+    config = _with_job_setting(config, POC_JOB, False)
+    producers = _enabled_producers(config, GATE_JOB)
+    assert POC_JOB in {artifact.job for artifact in builtin_registry().build(GATE_JOB).consumes} - producers
+    assert dispatch(_arguments(GATE_JOB), producers, config) == [(GATE_JOB, RUN_ID)]
+
+
+def test_admit_manual_poc_asks_for_the_disabled_poc_result(upstream_run) -> None:
+    config, dispatch = upstream_run
+    config = _with_job_setting(config, POC_JOB, False)
+    producers = _enabled_producers(config, GATE_JOB)
+    with pytest.raises(ValueError, match=f"upstream {POC_JOB} has no completed current/ instance"):
+        dispatch(_arguments(GATE_JOB, "--admit-manual-poc"), producers, config)
+    assert dispatch(_arguments(GATE_JOB, "--admit-manual-poc"), {POC_JOB}, config) == [(GATE_JOB, RUN_ID)]
+
+
+def test_the_stepwise_local_command_starts_the_job(upstream_run, tmp_path: Path, monkeypatch) -> None:
+    bin_dir = ROOT / "deploy" / "dagster" / "bin"
+    monkeypatch.syspath_prepend(str(bin_dir))
+    # Only the command line is tested. stepwise_rewind needs a function that topology no longer has.
+    monkeypatch.setitem(sys.modules, "stepwise_rewind", ModuleType("stepwise_rewind"))
+    spec = importlib.util.spec_from_file_location("stepwise_upstream", bin_dir / "stepwise.py")
+    stepwise = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(stepwise)
+    target = tmp_path / "target"
+    target.mkdir()
+    command = stepwise.local_command(REPORT_JOB, RUN_ID, str(target), container_paths=False, root=ROOT)
+    assert command[1:3] == ["-m", "appsec_review"]
+
+    config, dispatch = upstream_run
+    assert dispatch(command[3:], _enabled_producers(config, REPORT_JOB)) == [(REPORT_JOB, RUN_ID)]

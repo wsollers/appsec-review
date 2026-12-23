@@ -42,6 +42,7 @@ from .lean_marks import (
     mark_cells,
     mark_fields,
     mark_heads,
+    notice_lines,
     set_apart,
 )
 from .model import Box, Bullets, Cell, Document, Field, Fields, Heading, Para, Table
@@ -441,6 +442,13 @@ def _finding_blocks(index: int, item: Mapping[str, Any], bound: BoundDossier | N
             Box(BoxKind.CLAIM, "Technical finding", items=tuple(items))]
 
 
+def _finding_names(report: Mapping[str, Any], ordered: Sequence[tuple[Mapping[str, Any], str, str]]) -> dict[str, str]:
+    """How this report names each finding: by its number, or by the title in the table of withheld packages."""
+    return {**{row["claim_id"]: f"F{index:02}" for index, (row, *_) in enumerate(ordered, 1)},
+            **{row["claim_id"]: f'"{row.get("title") or row["finding_package_id"]}" (withheld)'
+               for row in report["withheld"]}}
+
+
 def _summary_blocks(
     report: Mapping[str, Any],
     ordered_rows: Sequence[tuple[Mapping[str, Any], str, str]] | None = None,
@@ -448,8 +456,8 @@ def _summary_blocks(
     counts, status = report["summary"]["package_counts"], report["status"]
     accounting = report["summary"].get("accounting") or {}
     states = accounting.get("claims_by_state") or {}
-    ranked = [row for row in (ordered_rows if ordered_rows is not None else _ordered_findings(report))
-              if not row[0].get(SET_APART)]
+    ordered = ordered_rows if ordered_rows is not None else _ordered_findings(report)
+    ranked = [row for row in ordered if not row[0].get(SET_APART)]
     more = mark_heads(report)
     club = _extract_independent_club_summary(report)
     complete = ("It may be presented as complete." if status["review_complete"] else
@@ -523,7 +531,8 @@ def _summary_blocks(
     ))
     return [
         Heading(1, "Scope and summary", "summary"),
-        *((Box(BoxKind.PROVENANCE, NOTICE_TITLE, items=(_bullets((*report[NOTICE], SEE_PAGE)),)),) if NOTICE in report else ()),
+        *((Box(BoxKind.PROVENANCE, NOTICE_TITLE, items=(
+            _bullets((*notice_lines(report, _finding_names(report, ordered)), SEE_PAGE)),)),) if NOTICE in report else ()),
         Box(BoxKind.RESULT, "Review scope", items=tuple(scope_items)),
         Box(BoxKind.RESULT, "Method and assurance", items=(
             Para(POLICY_STATEMENT),

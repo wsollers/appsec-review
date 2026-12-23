@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -30,12 +30,21 @@ from appsec_review.lean.determination.vocabulary import (
     AssumptionSupport,
     DependencyKind,
     Guarantor,
+    ModelErrorKind,
     Outcome,
     RemainingEffect,
     UndecidedReason,
 )
 
 from ..lean_marks import NO_DECISION, FindingMark, LeanMarks, LeanReportError
+
+#: Failures in which code reads, writes or frees memory wrongly. A broken rule of a called function counts,
+#: because the record does not say whether that function then touches memory it must not.
+MEMORY_ERRORS = frozenset({
+    ModelErrorKind.OUT_OF_BOUNDS_READ, ModelErrorKind.OUT_OF_BOUNDS_WRITE, ModelErrorKind.NULL_DEREFERENCE,
+    ModelErrorKind.DANGLING_POINTER, ModelErrorKind.INVALID_FREE, ModelErrorKind.UNINITIALIZED_READ,
+    ModelErrorKind.CALLEE_PRECONDITION,
+})
 
 
 class Ground(StrEnum):
@@ -130,6 +139,17 @@ class FindingDecision:
     def limits(self) -> tuple[str, ...]:
         return limits_of(self.result)
 
+    @property
+    def programs(self) -> frozenset[str]:
+        """The programs that contain the claimed code. Empty when the records do not say."""
+        return frozenset(self.result.build.programs if self.result.build else ())
+
+    @property
+    def memory_error(self) -> ModelErrorKind | None:
+        """The memory error that a confirmation reproduced."""
+        shown = self.result.counterexample if self.result.outcome is Outcome.CONFIRMED else None
+        return shown.model_error if shown and shown.model_error in MEMORY_ERRORS else None
+
     def function_name(self, key: str) -> str:
         return self.function_names.get(key, key)
 
@@ -203,6 +223,13 @@ class LeanDecisions:
     @property
     def refutations(self) -> RefutationCount:
         return RefutationCount.of(row.result for row in self.findings)
+
+    def memory_errors_beside(self, row: FindingDecision) -> tuple[
+            tuple[FindingDecision, ...], tuple[FindingDecision, ...]]:
+        """The confirmed memory errors in a program of this finding, and those whose program is not known to differ."""
+        found = [other for other in self.findings if other.memory_error]
+        return (tuple(other for other in found if other.programs & row.programs),
+                tuple(other for other in found if not (other.programs and row.programs)))
 
     @property
     def libraries(self) -> Mapping[LibraryCopy, int]:
@@ -337,6 +364,9 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
         "No statement form for this rule", "Nothing says which kind of statement would answer what the rule reports."),
     _R.NO_COMPONENT_CONTRACT: ReasonText(
         "No contract covers the code", "Nobody has written a component contract for this code yet."),
+    _R.NO_ANSWERING_CONTRACT: ReasonText(
+        "No single contract answers for this code",
+        "Several contracts list the claimed code, and this run has no single one that answers for all of it."),
     _R.UNSET_DATA_NOT_COVERED: ReasonText(
         "The statement does not cover unset data",
         "The finding is about data that was never set, and the statement would not notice such data being passed on."),
@@ -365,6 +395,12 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
     _R.COST_NOT_MODELED: ReasonText(
         "The models do not measure time or resources",
         "The finding is or may be about how long a call takes, whether it waits forever or how much it uses."),
+    _R.FAILURE_NOT_COVERED: ReasonText(
+        "No statement covers this kind of failure",
+        "The finding reports a kind of failure that no proof or failing input here could decide."),
+    _R.FAILURE_CLASS_NOT_CONFIRMED: ReasonText(
+        "It is not clear what the finding says goes wrong",
+        "The author of the statement and the checking agent did not find the same kind of failure in its text."),
     _R.MEMBER_BOUNDS_NOT_CHECKED: ReasonText(
         "The model may miss an access past a part of an object",
         "The finding is or may be about leaving an array or a member. The model does not report every access that ends "
@@ -476,11 +512,12 @@ def summary_line(result: DeterminationResult) -> str:
 
 
 def make_marks(decisions: LeanDecisions, claims_of: Mapping[str, Sequence[str]], left_out: Mapping[str, str],
-               move_refuted: bool) -> LeanMarks:
+               move_refuted: bool, rejected: Collection[str] = ()) -> LeanMarks:
     """Marks for the findings of a review.
 
     ``claims_of`` has the claims that each finding of the review became, and ``left_out`` says why a
-    finding became none. A finding counts as refuted only when every claim made from it is.
+    finding became none. A finding counts as refuted only when every claim made from it is. ``rejected``
+    has the findings that the review itself rejected.
     """
     results = {row.claim.claim_id: row.result for row in decisions.findings}
     marks = {name: FindingMark(NO_DECISION, f"{NO_DECISION}. Left out when the findings were read: {why}.")
@@ -492,4 +529,5 @@ def make_marks(decisions: LeanDecisions, claims_of: Mapping[str, Sequence[str]],
             " / ".join(dict.fromkeys(outcome_word(row.outcome) for row in rows)),
             texts[0] if len(texts) == 1 else " ".join(f"({at}) {text}" for at, text in enumerate(texts, 1)),
             all(row.outcome is Outcome.REFUTED for row in rows))
-    return LeanMarks(marks, move_refuted, decisions.record.complete)
+    return LeanMarks(marks, move_refuted, decisions.record.complete, tuple(
+        item for name in sorted(rejected) for item in claims_of[name] if results[item].outcome is Outcome.CONFIRMED))

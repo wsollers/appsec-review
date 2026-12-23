@@ -14,7 +14,7 @@ from . import floats
 from .inputs import NoGenerator
 
 REGISTER_ARGUMENTS = 6
-#: Types that fill a returned register, so that a plain structure of them is returned the same way.
+#: Types that fill a returned register. Two values share none if one of them does, also in a plain structure.
 WHOLE = (("ptr",), ("int", 64), ("float", "double"))
 
 #: Loop iterations that a wrong model gets on a case which the right model finishes within as many.
@@ -57,8 +57,8 @@ def results(ret: Type, module_expand: Callable[[Type], Type]) -> list[Type]:
         return []
     if ty[0] == "struct":
         pieces = [module_expand(t) for t in ty[2]]
-        if not 1 <= len(pieces) <= 2 or any(p not in WHOLE for p in pieces):
-            raise NoGenerator("result is returned in several registers of mixed size")
+        if not 1 <= len(pieces) <= 2 or all(p not in WHOLE for p in pieces):
+            raise NoGenerator("result is returned in registers that a plain structure would not use")
         return pieces
     return [ty]
 

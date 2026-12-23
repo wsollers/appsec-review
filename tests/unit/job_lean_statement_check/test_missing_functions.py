@@ -10,7 +10,7 @@ from appsec_review.lean.determination.proposition import FrozenProposition
 from tests.unit.job_lean_statement_check.scene import (
     BUFFER_SOURCE, SOURCE, buffer_target, code_of, finding, functions_in, target,
 )
-from tests.unit.lean_determination.examples import Target, freeze
+from tests.unit.lean_determination.examples import PATH, Target, freeze, function
 
 LONG = "    // " + "x" * 3000 + "\n"
 DEEP = """\
@@ -123,3 +123,83 @@ def test_a_duty_of_callers_shows_what_the_callers_call_and_names_what_that_calls
     shown = "\n".join(row.text for row in excerpts)
     assert "size_t measure(" in shown and "size_t deep(" not in shown
     assert "deep (" in headed(omitted, "NOT SHOWN, BUT SHOWN CODE CALLS THEM")
+
+
+STARTED = """\
+int start(Router &router) {
+    router.on_packet([](const uint8_t *packet) {
+        return serve(packet, 4);
+    });
+    router.identify(sender);
+""" + LONG + """\
+    return router.run();
+}
+int sender(const uint8_t *packet) {
+""" + LONG + """\
+    return packet[0];
+}
+int bystander(const uint8_t *packet) { return packet[1]; }
+"""
+
+
+def started(root: Path, limit: int, others: int = 0) -> tuple[Code, FrozenProposition]:
+    """``start`` installs a lambda that calls ``serve``, and hands over ``sender`` by name.
+
+    Only calls through pointers run the lambda, and ``others`` are functions that make such calls.
+    """
+    names = [f"dispatches_{number}_{'x' * 40}" for number in range(others)]
+    text = STARTED + "".join(f"int {name}(Call call) {{ return call(); }} // {'x' * 300}\n" for name in names)
+    base = target(("parse",))
+    lines = (SOURCE + text).splitlines()
+    first = next(number for number, line in enumerate(lines, 1) if "[](const" in line)
+    handler = function("handler", first, "handler", ("serve",), end_line=first + 2, address_taken=True,
+                       qualified_name="start::(unnamed)::operator()", source_text_sha256=None)
+    scene, _ = grown(replace(base, functions=(*base.functions, handler)), SOURCE, text,
+                     {"start": (), "sender": (), "bystander": (), **dict.fromkeys(names, ())}, root, limit)
+    changed = {"sender": {"address_taken": True}, "bystander": {"address_taken": True},
+               **dict.fromkeys(names, {"has_indirect_calls": True})}
+    scene = replace(scene, functions=tuple(replace(row, **changed.get(row.linkage_name, {})) for row in scene.functions))
+    return code_of(scene, root, SOURCE + text, limit), freeze(scene, finding(), disputed=("caller-length",))
+
+
+def test_the_function_around_a_lambda_and_what_it_hands_over_are_shown(tmp_path: Path) -> None:
+    code, frozen = started(tmp_path, 60_000)
+    duty = code.contract.assumption("caller-length")
+    assert duty is not None
+    excerpts, omitted = for_reported_input(code, finding(), frozen, duty)
+    shown = "\n".join(row.text for row in excerpts)
+    assert "int start(" in shown and "int sender(" in shown and "bystander" not in shown + " ".join(omitted)
+
+
+def test_they_are_all_named_before_functions_that_only_might_call_it(tmp_path: Path) -> None:
+    code, frozen = started(tmp_path, 1500, others=60)
+    duty = code.contract.assumption("caller-length")
+    assert duty is not None
+    _, omitted = for_reported_input(code, finding(), frozen, duty)
+    certain, possible = (row for row in omitted if row.startswith("NOT SHOWN, BUT THEY CAN CALL THE FUNCTION"))
+    assert "start (" in certain and "dispatches_" not in certain
+    assert "dispatches_" in possible and possible.endswith(" more.") and "start (" not in possible
+    assert "sender (" in next(row for row in omitted if row.startswith("NOT SHOWN, BUT SHOWN CODE CALLS THEM"))
+
+
+def test_every_function_that_calls_it_directly_is_named(tmp_path: Path) -> None:
+    names = [f"calls_it_in_way_number_{number}_{'x' * 40}" for number in range(60)]
+    more = "".join(f"int {name}(const uint8_t *p) {{ return parse(p, 1); }} // {'x' * 300}\n" for name in names)
+    _, code = grown(target(("parse",)), SOURCE, more, dict.fromkeys(names, ("parse",)), tmp_path, 1500)
+    excerpts, omitted = for_entry(code, "parse")
+    shown = "\n".join(row.text for row in excerpts)
+    listed = " ".join(row for row in omitted if row.startswith("NOT SHOWN, BUT THEY CAN CALL THE FUNCTION"))
+    assert all(len(row) <= 2000 for row in omitted) and " more." not in listed
+    assert all((f"{name} (" in listed) != (f"int {name}(" in shown) for name in names)
+
+
+def test_a_reference_can_name_functions_after_their_file(tmp_path: Path) -> None:
+    scene, code = grown(target(), SOURCE, "int bounds() { return 4; }\nint other() { return 5; }\n",
+                        {"bounds": (), "other": ()}, tmp_path, 60_000)
+    duty = scene.contract.assumption("caller-length")
+    assert duty is not None
+    for text, expected in ((f"{PATH}: serve and bounds", True), (f"{PATH} bounds: at most 4", True),
+                           (f"{PATH}.txt: bounds", False), ("bounds", False)):
+        excerpts, _ = for_assumption(code, replace(duty, source_refs=(text,)))
+        shown = "\n".join(row.text for row in excerpts)
+        assert ("int bounds(" in shown) is expected and "int other(" not in shown

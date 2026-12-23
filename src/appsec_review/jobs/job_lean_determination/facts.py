@@ -88,7 +88,7 @@ class Fact:
                          () if self.kept or self.planned is None else self.planned.changes, None, None, previous,
                          self.record.ref, self.cost)
         return FactRow(self.ground.contract_id, self.statement.ref, self.record.ref,
-                       self.record.problem(self.ground.state.checker), item,
+                       self.record.problem(self.ground.state.checker, self.ground.state.proof_library_sha256), item,
                        sum((row.lean for row in self.steps), LeanUse()), tuple(self.steps))
 
 
@@ -193,7 +193,7 @@ class FactProver:
             attempt = self.search(fact.ground, fact.statement, fact.known, f"{fact_folder(fact)}/proof", self.deadline)
             fact.steps.extend(attempt.steps)
             last = attempt.steps[-1]
-            if attempt.checked is not None and last.result in (StepResult.FOUND, StepResult.SPENT):
+            if attempt.evidence is not None:
                 fact.record = self.tools[fact.ground.contract_id].fact_proof(
                     fact.statement, attempt.checked, fact.allowed, fact.ground.state.settings_sha256, fact.cost)
             else:
@@ -221,7 +221,9 @@ def fact_folder(fact: Fact) -> str:
 
 
 def _with_facts(ground: Ground, records: Iterable[FactProof]) -> Ground:
-    return replace(ground, state=replace(ground.state, facts=index_facts(records, ground.state.checker)))
+    state = ground.state
+    return replace(ground, state=replace(
+        state, facts=index_facts(records, state.checker, state.proof_library_sha256)))
 
 
 def _look_back(fact: Fact, earlier: EarlierRound) -> None:
@@ -232,10 +234,10 @@ def _look_back(fact: Fact, earlier: EarlierRound) -> None:
     if fact.planned is None or fact.kept:
         return
     before = next((row for row in earlier.bundle.fact_proofs if row.ref == fact.planned.previous), None)
-    source = earlier.bundle.sources.get(before.proof.proof_source_sha256) if before and before.proof else None
-    if source is not None:
+    if before is not None and before.proof is not None:
         proved = next((row for row in earlier.bundle.fact_statements if row.ref == before.statement), None)
-        fact.known = (KnownProof(before.proof.theorem, source, proved and proved.statement_sha256),)
+        known = KnownProof.of(before.proof, earlier.bundle.sources, proved and proved.statement_sha256)
+        fact.known = (known,) if known is not None else ()
 
 
 def _not_run(text: str) -> Step:

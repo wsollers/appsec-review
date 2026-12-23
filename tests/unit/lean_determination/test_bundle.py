@@ -20,7 +20,7 @@ from appsec_review.lean.determination.bundle import (
 )
 from appsec_review.lean.determination.identity import Cost, DocumentRef
 from appsec_review.lean.determination.model import Contradiction, DescriptionTests, NativeBuild
-from appsec_review.lean.determination.result import EarlierDecision
+from appsec_review.lean.determination.result import EarlierDecision, ProofPart
 from appsec_review.lean.determination.rounds import RefutationCount, RoundItem, check_round
 from appsec_review.lean.determination.tracing import follow_claim
 from tests.unit.lean_determination.examples import (
@@ -185,6 +185,22 @@ def test_records_that_do_not_belong_together_are_refused(tmp_path: Path) -> None
         with pytest.raises(ValueError, match=message):
             save_bundle(tmp_path / "bundle", changed)
     assert not (tmp_path / "bundle").exists()
+
+
+def test_a_module_of_a_saved_proof_cannot_be_swapped(tmp_path: Path) -> None:
+    bundle = first_round(Target())
+    done = bundle.results[0].proof
+    assert done is not None
+    kept = {sha("help"): b"help", sha("proof source"): b"proof source"}
+    one = replace(bundle, sources=kept, results=(replace(bundle.results[0], proof=replace(
+        done, modules=(ProofPart("Proof.Help", sha("help")), *done.modules))),))
+    again = finished(Target(), one.claims.claims, one.propositions, one.results)
+    ref = save_bundle(tmp_path / "bundle", replace(again, sources=kept))
+    assert load_bundle(tmp_path / "bundle", ref.sha256).results == one.results
+    path = tmp_path / "bundle" / f"sources/{sha('help')}"
+    path.write_bytes(b"hel0")
+    with pytest.raises(ValueError, match="was changed"):
+        load_bundle(tmp_path / "bundle", ref.sha256)
 
 
 def test_removed_code_keeps_its_inventory_and_decision_in_every_later_round(tmp_path: Path) -> None:

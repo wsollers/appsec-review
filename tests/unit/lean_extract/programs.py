@@ -5,6 +5,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any, cast
 
+from appsec_review.lean.determination._fields import plain
+from appsec_review.lean.determination.component import ExternalAssumption
 from appsec_review.lean.extract import manifest
 from appsec_review.lean.extract.library import Library
 from appsec_review.lean.extract.translate import Project, Refused, Translated
@@ -35,9 +37,16 @@ def model(text: str) -> str:
 
 
 def assumptions(p: Project) -> tuple[str, ...]:
-    """What the model of ``f`` takes for granted, without a capture or a call graph."""
+    """What the model of ``f`` takes for granted, without a capture or a call graph.
+
+    Every assumption goes through the reader that later jobs use, which refuses one it does not allow."""
     result = p.translate("0.cpp", "f")
     assert isinstance(result, Translated)
+
+    def note(item: Any) -> str:
+        read = ExternalAssumption.from_mapping(plain(item)) if isinstance(item, ExternalAssumption) else item
+        return str(read.assumption_id)
+
     builder = SimpleNamespace(
         base=(),
         library=SimpleNamespace(recursive=lambda _: [], table=lambda _: None, state=lambda _: result.state),
@@ -46,7 +55,7 @@ def assumptions(p: Project) -> tuple[str, ...]:
             library=lambda _, symbol: SimpleNamespace(assumption_id=f"library:{symbol}"),
             storage=lambda s: SimpleNamespace(assumption_id=f"storage:{s.name}"),
         ),
-        note=lambda item: item.assumption_id,
+        note=note,
         graph=SimpleNamespace(rows={"key": SimpleNamespace(qualified_name="f")}, digest=lambda *_: "0" * 64),
     )
     return manifest._Builder.assumption_ids(cast(Any, builder), "key", "f", result)
