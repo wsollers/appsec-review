@@ -27,10 +27,10 @@ Use only a name listed in `templates`. Set every expression that the template do
 ## Expressions
 
 - Read an integer parameter as `n.toNat` (unsigned) or `n.toInt` (signed), and the returned value as `result`, `result.toNat` or `result.toInt`. Parts of a pair are `result.1` and `result.2`. A `Bool` parameter is a condition by itself.
-- Use `= ? < ? > ?`, `+ - *`, `? ? ? ?`, whole numbers, `null`, and `p + n` for the pointer n bytes after p.
+- Use `= ≠ < ≤ > ≥`, `+ - *`, `¬ ∧ ∨ →`, whole numbers, `null`, and `p + n` for the pointer n bytes after p.
 - `memory_facts` lists everything that can be said about memory. Facts in `guard` and `bound` describe memory before the call. In `ensures`, `effect` and `measure` they describe memory after it, and `old(...)` describes memory before it.
 - There is no division, remainder, quantifier, function call or name from the program.
-- `A ? B` says nothing when A is false. Use a condition only if the finding does not concern the other cases.
+- `A → B` says nothing when A is false. Use a condition only if the finding does not concern the other cases.
 
 ## Error kinds and assumptions
 
