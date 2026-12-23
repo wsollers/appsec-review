@@ -18,6 +18,7 @@ import pytest
 
 from appsec_review.container_runtime.catalog import load_catalog
 from appsec_review.container_runtime.executor import CommandOutcome, Mount
+from appsec_review.container_runtime.output_files import write_output
 from appsec_review.lean.contracts import ALLOWED_STANDARD_AXIOMS
 from appsec_review.lean.determination import checker as C
 from appsec_review.lean.determination.environment_export import Terms, name_of, read_export
@@ -376,22 +377,28 @@ def _executor(root: Path, monkeypatch: pytest.MonkeyPatch,
 ARGV = ("docker", "run", "--name", "lean-1", "image")
 
 
-def test_links_a_container_left_are_moved_aside_before_the_host_writes(tmp_path: Path,
-                                                                       monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("raw", ["link", "no_permissions"])
+def test_the_host_can_write_whatever_a_container_did_to_its_folder(raw: str, tmp_path: Path,
+                                                                   monkeypatch: pytest.MonkeyPatch) -> None:
     victim, scratch = tmp_path / "victim", tmp_path / "scratch"
     victim.mkdir()
 
     def container() -> CommandOutcome:
-        (scratch / "raw").symlink_to(victim)
-        (scratch / "execution.json").symlink_to(victim / "receipt")
+        if raw == "link":
+            (scratch / "raw").symlink_to(victim)
+        else:
+            (scratch / "raw").mkdir(mode=0)
         scratch.chmod(0)
         return CommandOutcome(0, b"", b"")
 
     executor, calls = _executor(tmp_path, monkeypatch, container)
     executor._run(ARGV, 60)
     assert calls == [ARGV]
-    assert (scratch / "raw").is_dir() and not (scratch / "raw").is_symlink()
-    assert not os.path.lexists(scratch / "execution.json") and not list(victim.iterdir())
+    write_output(scratch, "raw/stdout.bin", b"captured")
+    assert (scratch / "raw" / "stdout.bin").read_bytes() == b"captured" and not list(victim.iterdir())
+    for left in scratch.glob("left-*"):
+        if not left.is_symlink():
+            left.chmod(0o700)  # or the next run could not delete this folder
 
 
 @pytest.mark.parametrize("case", ["error", "timeout"])

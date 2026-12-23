@@ -221,12 +221,24 @@ def same_outcome(a: Run, b: Run) -> bool:
 
 
 _ADDRESS = re.compile(r"0x[0-9a-f]+")
+#: AddressSanitizer names the signal of a program that stopped itself: ``abort`` or a trap instruction.
+_STOPPED = re.compile(r"(?:ABRT|ILL|TRAP) ")
+#: A jump to address 0. The comparison build links only the units it needs, and a missing one is 0.
+_UNLINKED = re.compile(r"^SEGV .*\(pc 0x0+ ")
 _KIND_END = re.compile(r" on (?:unknown )?address\b|: | \(")
 
 
 def _said(report: dict) -> str:
     """The start of a report without addresses, which change from run to run."""
     return _ADDRESS.sub("0x?", report.get("message", ""))[:200]
+
+
+def ended_itself(report: dict) -> bool:
+    """Whether the native program stopped on purpose, by a failed assertion or a call to ``exit``."""
+    tool = report.get("tool")
+    if tool == "signal":
+        return report.get("code", 0) - 1000 in (4, 5, 6)
+    return tool == "exit" or (tool == "asan" and bool(_STOPPED.match(report.get("message", ""))))
 
 
 def native_kind(run: Run) -> str:
@@ -273,8 +285,10 @@ def judge(native: Run, model: Run, relaxed: Run | None, case: Case) -> Verdict:
     if model.status == "ub":
         return judge_error(native, model, relaxed, case)
     if native.status == "report":
-        if model.status == "aborted" and native.report.get("tool") in ("signal", "exit"):
+        if model.status == "aborted" and ended_itself(native.report):
             return Verdict("error")
+        if _UNLINKED.search(native.report.get("message", "")):
+            return Verdict("failed", "native called a function that is not part of the comparison build")
         return Verdict("mismatch", f"native reports {_said(native.report)!r}, model does not")
     if model.status != native.status:
         return Verdict("mismatch", f"model {model.status}, native {native.status}")
@@ -318,6 +332,11 @@ def judge_error(native: Run, model: Run, relaxed: Run | None, case: Case) -> Ver
             if kind not in UNOBSERVED:
                 return Verdict("mismatch", f"{kind} at {here} in the model, {there} in native")
     if kind in UNOBSERVED:
+        if kind == "ptrArith" and native.status == "report":
+            # The sanitizer only sees an address that wraps around, so it passed the model's stop and
+            # reports a later one. The relaxed run ignores both.
+            if any(x in native.report.get("message", "") for x in REPORTS["ptrArith"]):
+                return Verdict("inconclusive", UNOBSERVED[kind])
         if relaxed is not None and relaxed.status == "ub" and relaxed.kind in UNOBSERVED:
             if relaxed.kind != "uninitRead":
                 return Verdict("inconclusive", UNOBSERVED[kind])
