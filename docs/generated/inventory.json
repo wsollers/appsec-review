@@ -5501,6 +5501,27 @@
       "tool_manifest": "containers/tools/joern/tool.toml",
       "version": "4.0.630"
     },
+    "tool-klee": {
+      "acquire": "containers/tools/klee/acquire_assets.sh",
+      "architectures": [
+        "linux/amd64"
+      ],
+      "assets_lock": "containers/tools/klee/assets.lock.json",
+      "build_args": {
+        "TOOL_VERSION": "3.3"
+      },
+      "context": "containers/tools/klee",
+      "dependencies": [],
+      "dockerfile": "Dockerfile",
+      "id": "tool-klee",
+      "kind": "tool",
+      "manual": true,
+      "purpose": "Symbolic execution of LLVM 18 bitcode for C and C++17 harnesses; no job uses it, and it has no Lean proof authority.",
+      "state": "enabled",
+      "tag": "appsec-review/tool-klee:3.3",
+      "tool_manifest": "containers/tools/klee/tool.toml",
+      "version": "3.3"
+    },
     "tool-lean": {
       "acquire": "containers/tools/lean/acquire_assets.sh",
       "architectures": [
@@ -6268,6 +6289,7 @@
       "tool-hadolint": "scanner_observations",
       "tool-infer": "scanner_observations",
       "tool-joern": "dataflow",
+      "tool-klee": "scanner_observations",
       "tool-lean": "review_products",
       "tool-mobsfscan": "scanner_observations",
       "tool-native-cpp": "build_and_deployment",
@@ -51781,8 +51803,8 @@
   "schema": "appsec-review/docs-inventory/1",
   "source_hashes": {
     "appsec-review.toml": "716358fbdad1f448379779a4b2dbe1e69100763f14e3a5d7510d7bacc4c39e90",
-    "containers/catalog.toml": "04576198f6fbff36e95d6e8ddd7d0e286be0fe970b215fb75fe32a365cf6138c",
-    "docs/intelligence-buckets.json": "b9798f80b095d56a7cbd039ef29a88a7c83077079b26b411238c1be88142c3e2",
+    "containers/catalog.toml": "d4425fb33311f3e05b6a3829b5e2504f0660c9a7309a066753b001a11be4c38f",
+    "docs/intelligence-buckets.json": "ea713470fe0078afaefe1bfeee27a55457faab7e19018c0616ac17da815e1634",
     "pipeline/guidance/registry.json": "52ae352f9b2f6cc4fe0c479806af1e599f393965dc258b84df74faa053147046",
     "src/appsec_review/__init__.py": "e8ee360d5e72b7f3ad9bf9b84ca9b734b76a9f9d2cf9730e4eabb11121ce692c",
     "src/appsec_review/__main__.py": "6eb6f048c25e857f17755bbc341b70b7184cb4026b743fba3eaecc6951f65fc3",
@@ -51949,8 +51971,8 @@
     "src/appsec_review/indexing/target_documents.py": "86ad44dfc56325e4cf4455b339532c565537b86618d9503d5a7f11ce4fa7b523",
     "src/appsec_review/inference/__init__.py": "63e6d98a162208072e9116eae27f5d72fde8001a09203ca9292ec36c40063f3f",
     "src/appsec_review/inference/_copilot_worker.py": "ee05d3cedc60838af9d3d6d48031c5c0b429f53a518bb641e185f84d2a1a828e",
-    "src/appsec_review/inference/anthropic_api.py": "565af6103c62f26cfe8ac3ca4f419ab089fe84b89ee0513c879364435c00af79",
-    "src/appsec_review/inference/claude_cli.py": "0381488717e35a2201ed4c58a190b9efb6ebca788e3d99ce5b6c7d2bb3faaa42",
+    "src/appsec_review/inference/anthropic_api.py": "4213b065c12f2078d5b1467689c1298b3cd2ead5ee4307912e921180e3236031",
+    "src/appsec_review/inference/claude_cli.py": "bbe0552118f125117ff48d2fc6e656f205fb514715b0c73e9abecc92ad4b8675",
     "src/appsec_review/inference/copilot_sdk.py": "09a8097094dcb4db78ffe46bda7823aa9ffb1c55468eb375ab94345f40b6f8d7",
     "src/appsec_review/inference/cyber_filter.py": "a7ad91f3a5e177e0848b6a59547bb439d6584cb96648d85d48726057d8cc7430",
     "src/appsec_review/inference/enum_meanings.py": "0afb941a5952dfb35f6a114e92c6f558955fb2f3949ed1659663325848705ca1",
