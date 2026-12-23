@@ -152,7 +152,7 @@ file.
 
 | Code | Meaning |
 | --- | --- |
-| `missing_input`, `unreadable_input` | An artifact is not there or cannot be read. The text says what is unknown without it. |
+| `missing_input`, `unreadable_input` | An artifact is not there or cannot be read. The text says what is unknown without it. The empty files that the runtime publishes for a job that failed twice count as missing, and the text starts with "its job failed". |
 | `no_inventory`, `inventory_not_published` | There is no function inventory, or not the one a model was made from. |
 | `source_state_not_compared`, `other_source_state` | It is unknown whether the inventory and the build are of the same source, or they are not. |
 | `unit_not_compiled`, `contract_function_not_compiled` | A source file or a function of a contract is not in the inventory. |

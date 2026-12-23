@@ -1,7 +1,10 @@
 """Read the stored artifacts this index is made from, and list what could not be read."""
 from __future__ import annotations
 
+import json
+import sqlite3
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, Generic, TypeVar
@@ -34,14 +37,43 @@ class Parsed(Generic[T]):
     folder: str
 
 
-class Inputs:
-    """The input files of one run. Every file opened and every file missing is kept for the index."""
+def _left_by_failed_job(item: ResolvedInput, artifact: Artifact, only: str | None) -> bool:
+    """Whether the runtime put this there because the job failed twice (``synthesize_degraded_job_artifacts``).
 
-    def __init__(self, read: Callable[[Artifact], Sequence[ResolvedInput]], run_root: Path) -> None:
-        self._read, self._root = read, Path(run_root).resolve()
+    It is a valid file without content, so reading it would look like an answer. An unreadable file is not one.
+    """
+    if item.path.is_dir():
+        return not (item.path / (only or "")).is_file()
+    if artifact.kind == "sqlite":
+        try:
+            with closing(item.connect_sqlite()) as database:
+                return database.execute("SELECT 1 FROM coverage WHERE area = ? AND status = 'unavailable'",
+                                        (f"{artifact.job}:{artifact.name}",)).fetchone() is not None
+        except (OSError, ValueError, sqlite3.Error):
+            return False
+    content = item.path.read_bytes()
+    if b'"degraded_after_retry_fault"' not in content:
+        return False
+    try:
+        value = json.loads(content)
+    except ValueError:
+        return False
+    return isinstance(value, dict) and value.get("degraded_after_retry_fault") is True
+
+
+class Inputs:
+    """The input files of one run. Every file opened and every file missing is kept for the index.
+
+    ``failed`` says whether a job failed for good. ``failed_jobs`` are the ones among the jobs asked for so far.
+    """
+
+    def __init__(self, read: Callable[[Artifact], Sequence[ResolvedInput]], run_root: Path,
+                 failed: Callable[[str], bool] = lambda _job: False) -> None:
+        self._read, self._root, self._failed = read, Path(run_root).resolve(), failed
         self._files: dict[str, list[tuple[ResolvedInput, dict[str, str]]]] = {}
         self.sources: dict[str, Row] = {}
         self.gaps: list[Row] = []
+        self.failed_jobs: set[str] = set()
 
     def gap(self, code: str, subject: str, detail: str) -> None:
         row = {"code": code, "subject": subject, "detail": detail}
@@ -61,15 +93,19 @@ class Inputs:
             found = [row for row in self._read(artifact) if row.path.is_dir() or only in (None, row.relative_path)]
         except FileNotFoundError:
             found = []
+        usable = [item for item in found if not _left_by_failed_job(item, artifact, only)]
+        if len(usable) < len(found) or self._failed(artifact.job):
+            self.failed_jobs.add(artifact.job)
+            missing = f"its job failed: {missing}"
         rows = []
-        for item in found:
+        for item in usable:
             path = (item.path / only if only is not None and item.path.is_dir() else item.path).resolve()
             relative = path.relative_to(self._root).as_posix() if self._root in path.parents else item.relative_path
             source = {"path": relative, "sha256": file_sha256(path)}
             self.sources[relative] = {**source, "job": artifact.job, "artifact": artifact.name,
                                       "instance": item.instance, "status": "read", "detail": None}
             rows.append((item, source))
-        if not rows:
+        if not rows or len(usable) < len(found):
             self.sources[name] = {"path": name, "sha256": None, "job": artifact.job, "artifact": artifact.name,
                                   "instance": None, "status": "missing", "detail": missing}
             self.gap("missing_input", name, missing)
