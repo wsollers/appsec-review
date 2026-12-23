@@ -130,12 +130,13 @@ class Scene:
             for row in contract.functions
             for unit in ((UNITS if listed else UNITS[:1]) if row.function_id in names else (None,))))
         changed = {"model_symbol": "Model.t.parse_b.run", **changes}
+        module = str(changed["model_symbol"] or "Model.t.parse_b.run").removesuffix(".run")
         rows = [replace(row, unit=unit, function_id=ids.get((row.function_id, unit), row.function_id),
                         callees=tuple(sorted(ids.get((key, unit or UNITS[0]), key) for key in row.callees)))
                 for row in manifest.functions for unit in (UNITS if row.function_id in names else (None,))]
         return replace(self, contract=contract, graph=graph, manifest=replace(
             manifest, contract=contract.ref, inventory=graph.inventory.ref,
-            modules=(*manifest.modules, LeanModule("Model.t.parse_b", "parse_b.lean", sha("parse_b"))),
+            modules=(*manifest.modules, LeanModule(module, f"{module}.lean", sha(module))),
             functions=tuple(sorted((replace(row, **changed) if row.function_id == "parse_b" else row for row in rows),
                                    key=lambda row: row.function_id))))
 

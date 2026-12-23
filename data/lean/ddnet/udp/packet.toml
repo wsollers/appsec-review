@@ -769,7 +769,7 @@ assumption = "TOKEN-BYTES"
 id = "socket"
 of = 'CNetBase::(SendPacketConnless|SendPacketConnlessWithToken7|SendPacket|SendControlMsg|SendControlMsgWithToken7)|CNetTokenCache::Init'
 text = "`Socket` points to a live socket object."
-lean = "writable(Socket, 1)"
+lean = "writable(Socket, {NETSOCKET_INTERNAL})"
 assumption = "SEND-SOCKET"
 
 [[require]]
@@ -960,7 +960,7 @@ assumption = "PICKUP-TYPES"
 id = "socket"
 of = 'CNetTokenCache::(SendPacketConnless|FetchToken|AddToken)'
 text = "The cache holds a pointer to a live socket object."
-lean = "writable(ptr(this_ + {CNetTokenCache.m_Socket}), 1)"
+lean = "writable(ptr(this_ + {CNetTokenCache.m_Socket}), {NETSOCKET_INTERNAL})"
 assumption = "TOKEN-CACHE-SOCKET"
 
 [[require]]

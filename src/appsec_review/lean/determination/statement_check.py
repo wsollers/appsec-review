@@ -48,6 +48,8 @@ HARNESS_READING_SCHEMA = "appsec-review/harness-reading/1"
 
 _MATCHES = ("Does the statement say that the reported failure cannot happen, at the reported place, "
             "for every input the finding covers?")
+_MATCHES_VERSIONS = (f"{_MATCHES[:-1]}, in each compiled version of the function that the statement covers? Answer no as "
+                     "well if the finding can only be about a version that the statement does not cover.")
 _SHOWS = "If this test fails, is that the reported failure, at the reported place?"
 _ESTABLISHED = "Does the source shown make this condition true in every case it covers?"
 _OUTSIDE = ("Is this condition really about something outside the source shown, and does nothing in "
@@ -392,10 +394,12 @@ def statement_task(claim: Claim, proposition: FrozenProposition, contract: Compo
     unknown = sorted(set(proposition.assumption_ids) - known.keys())
     if unknown:
         raise ValueError(f"{name} names unknown assumption {unknown[0]}")
+    modeled = manifest.function(proposition.function_id)
+    question = _MATCHES if modeled is None or modeled.unit is None else _MATCHES_VERSIONS
     return CheckTask(
         CheckSubject.LEAN_STATEMENT, name, proposition.reading_sha256, proposition.claim,
         proposition.mapping.author, StatementCheckRequest(
-            CheckSubject.LEAN_STATEMENT, _MATCHES, FindingText.of(claim), proposition.statement.source,
+            CheckSubject.LEAN_STATEMENT, question, FindingText.of(claim), proposition.statement.source,
             proposition.statement.imports, proposition.reading,
             tuple(ConditionText.of(known[item]) for item in sorted(proposition.assumption_ids)),
             tuple(excerpts), tuple(omitted)))

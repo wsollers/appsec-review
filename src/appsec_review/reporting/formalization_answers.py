@@ -6,13 +6,12 @@ same format, so the scorer holds all of them to one standard. The rules are in
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass, replace
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 import re
 from typing import Any
 
-from appsec_review.interchange import ProducerStatus
 from appsec_review.lean.determination.acceptance import check_determination, check_uses
 from appsec_review.lean.determination.bundle import RoundBundle, SavedPart, load_bundle
 from appsec_review.lean.determination.component import ExternalAssumption
@@ -46,6 +45,7 @@ from appsec_review.lean.determination.vocabulary import (
     ReproductionLevel,
     UndecidedReason,
 )
+from appsec_review.reporting.formalization_attempts import ENDED, attempt_folder, ran_again, read_attempts
 from appsec_review.runtime.artifacts import sanitize_instance_slug
 
 ANSWERS_SCHEMA = "appsec-review/formalization-answers/1"
@@ -161,7 +161,8 @@ class Answers:
 
     ``total`` counts work shared by several findings once, and ``build`` is what the models cost before
     any finding was judged. ``upkeep`` says what the pipeline reused or made again in a round, and ``runs``
-    whether each run it was read from finished.
+    whether each run it was read from finished, with the attempts of its jobs. ``second`` has the answers of a
+    second attempt after a broad failure. They count only for the findings in ``stopped``.
     """
 
     list_id: str
@@ -171,6 +172,8 @@ class Answers:
     total: Cost | None = None
     build: Cost | None = None
     runs: tuple[Mapping[str, Any], ...] = ()
+    second: Mapping[str, Answer] = field(default_factory=dict)
+    stopped: frozenset[str] = frozenset()
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> Answers:
@@ -209,8 +212,8 @@ _WORST_FIRST = (CheckAnswer.NO, CheckAnswer.CANNOT_TELL, None, CheckAnswer.YES)
 _BUILD = (ItemKind.MODEL, ItemKind.CORRESPONDENCE)
 _BUILD_JOBS = ("job_lean_model_generation", "job_lean_correspondence")
 _TOOL_FAILED = (UndecidedReason.TOOL_FAILURE, UndecidedReason.WAITING_FOR_RECHECK)
-_ENDED = (ProducerStatus.COMPLETED, ProducerStatus.COMPLETE, ProducerStatus.SUCCEEDED, ProducerStatus.NOT_APPLICABLE,
-          ProducerStatus.COMPLETED_WITH_GAPS)
+# The share of the covered claims that a tool must have stopped before the failed jobs may run once more.
+BROAD_FAILURE = 0.10
 _NOT_YES = "the independent check of "
 _NOT_SUPPORTED = "which the independent check did not support"
 _STANDARD = {"C++ standard library": ("C++ library", "C++ standard library"),
@@ -281,10 +284,11 @@ def _named(row: DeterminationResult | SharedPart) -> set[object]:
             *(use.proof for use in row.facts)} - {None}
 
 
-def _shares(run: _Run) -> tuple[list[dict[str, Cost]], Cost, Cost]:
+def _shares(run: _Run, counted: Collection[RoundItem] = ()) -> tuple[list[dict[str, Cost]], Cost, Cost]:
     """Cost per finding of each part with shared work divided, the cost of no finding, and the build cost.
 
-    A proof or check that decisions about several contracts use is divided among all of them.
+    A proof or check that decisions about several contracts use is divided among all of them. Work that was
+    ``counted`` before is left out.
     """
     users: list[dict[tuple[int, str], set[object]]] = [{} for _ in run.parts]
     where = {part.contract.contract_id: at for at, part in enumerate(run.parts) if isinstance(part, RoundBundle)}
@@ -300,6 +304,8 @@ def _shares(run: _Run) -> tuple[list[dict[str, Cost]], Cost, Cost]:
     spare, build = [], []
     for part, known in zip(run.parts, users, strict=True):
         for item in items_of(part):
+            if item in counted:
+                continue
             if item.kind in _BUILD:
                 build.append(item.cost)
                 continue
@@ -341,9 +347,12 @@ def _rests_on(run: _Run, part: SavedPart, result: DeterminationResult,
 
     for bundle, graph, uses in run.assumed(part.contract.contract_id, result):
         known, functions = assumption_index(bundle.contract, bundle.manifest), graph.rows
-        left_out = {row.symbol for row in bundle.manifest.boundary_functions}
-        stops = {(name, row.symbol) for row in bundle.manifest.boundary_functions if row.never_returns
-                 for name in row.said_to_end if known[name].lean_expr is None}
+        # An assumption names an exported function by its symbol, or by the inventory key of each version.
+        names = [(row, {row.key, *(body.key for body in row.bodies if body.key)})
+                 for row in bundle.manifest.boundary_functions]
+        left_out = {name for _, all_names in names for name in all_names}
+        stops = {(said, name) for row, all_names in names if row.never_returns for name in all_names
+                 for said in row.said_to_end if known[said].lean_expr is None}
         for use in uses:
             item = known.get(use.assumption_id)
             if item is None or item.internal:
@@ -351,7 +360,8 @@ def _rests_on(run: _Run, part: SavedPart, result: DeterminationResult,
             subjects = {row.subject for row in item.describes}
             called = {row.subject for row in item.describes if row.kind is DependencyKind.LIBRARY}
             for symbol in subjects & left_out | called:
-                bodies = [row for row in functions.values() if row.linkage_name == symbol]
+                bodies = [functions[symbol]] if symbol in functions else [
+                    row for row in functions.values() if row.linkage_name == symbol]
                 for row in bodies:
                     sort(row, item, (item.assumption_id, symbol) in stops)
                 if not bodies and symbol in left_out:
@@ -368,7 +378,7 @@ def _rests_on(run: _Run, part: SavedPart, result: DeterminationResult,
             else:
                 for key in subjects & functions.keys():
                     if functions[key].in_target:
-                        sort(functions[key], item, (item.assumption_id, functions[key].linkage_name) in stops)
+                        sort(functions[key], item, (item.assumption_id, key) in stops)
     return {"judged_callers": callers, "judged_threads": threads, "described": tuple(sorted(described)),
             "stops_only": tuple(sorted(described - effects)), "third_party": tuple(sorted(libraries))}
 
@@ -422,7 +432,9 @@ def _joined(first: Answer, second: Answer) -> Answer:
     if len({row.outcome for row in decided}) > 1:  # Kept as a dismissal, so that it still counts for safety.
         found = min(decided, key=lambda row: (REFUTED, REMOVED, CONFIRMED).index(row.outcome))
         return replace(found, cost=cost, problems=(*found.problems, "another component decided it differently"))
-    return replace(decided[0] if decided else first if first.modelled else second, cost=cost)
+    # A run on one version of the code says of every finding about another version only that it does not fit.
+    return replace(max((*decided, first, second), key=lambda row: (
+        row.outcome != UNDECIDED, row.modelled, row.reason != UndecidedReason.SNAPSHOT_MISMATCH)), cost=cost)
 
 
 def _upkeep(items: Iterable[RoundItem], never_modelled: set[str]) -> tuple[Mapping[str, Any], ...]:
@@ -435,16 +447,18 @@ def _upkeep(items: Iterable[RoundItem], never_modelled: set[str]) -> tuple[Mappi
 
 
 def answers_from_parts(list_id: str, runs: Iterable[Sequence[SavedPart]], lists: Mapping[str, str],
-                       bundled: Sequence[BundledLibrary] = (), jobs: Iterable[JobState] = ()) -> Answers:
+                       bundled: Sequence[BundledLibrary] = (), jobs: Iterable[JobState] = (),
+                       counted: Collection[RoundItem] = ()) -> Answers:
     """The pipeline's answers to the findings of some published lists, given as list ID and digest.
 
     Each run has one part per component contract, and one for the claims that no saved round has. ``bundled`` are
-    the libraries whose copies the target carries. ``jobs`` did work that belongs to no single record.
+    the libraries whose copies the target carries. ``jobs`` did work that belongs to no single record. The cost
+    leaves out work that was ``counted`` before.
     """
     rows: dict[str, Answer] = {}
     unshared, build, items = [], [], []
     for run in map(_Run.of, runs):
-        costs, spare, built = _shares(run)
+        costs, spare, built = _shares(run, counted)
         unshared.append(spare)
         build.append(built)
         items.extend(item for part in run.parts for item in items_of(part))
@@ -469,19 +483,44 @@ def answers_from_parts(list_id: str, runs: Iterable[Sequence[SavedPart]], lists:
                    add_costs((*(row.cost for row in rows.values()), *unshared)), add_costs(build))
 
 
-def _run_state(record: RunRecord, parts: Iterable[SavedPart]) -> dict[str, Any]:
-    """Whether a run finished, and what is missing if it did not.
+@dataclass(frozen=True, slots=True)
+class _Saved:
+    """One saved round of a run, with the attempt that wrote it if it still lies in its run folder."""
 
-    A gap alone does not count against it. Jobs also report limits as gaps, such as a function without a model,
-    and those are no failure of the run.
-    """
-    found = {"unfinished_jobs": [row.job_id for row in record.jobs if row.status not in _ENDED],
-             "contracts_without_round": [row.contract.id for row in record.without_round],
-             "claims_stopped_by_a_tool": sum(
-                 row.undecided_reason in _TOOL_FAILED for part in parts for row in part.results)}
-    return {"run_id": record.run_id, "finished": not any(found.values()),
-            "continues": record.previous_run.id if record.previous_run else None, **found,
-            "gaps": {row.job_id: {gap.code.value: gap.count for gap in row.gaps} for row in record.jobs if row.gaps}}
+    record: RunRecord
+    parts: Sequence[SavedPart]
+    attempt: Path | None
+
+    @classmethod
+    def load(cls, output: Path, sha256: str) -> _Saved:
+        run = load_run(output / RUN_FOLDER, sha256)
+        return cls(run.record, previous_parts(run, [load_bundle(
+            output / ROUNDS_FOLDER / sanitize_instance_slug(item.contract.id), item.sha256)
+            for item in run.record.rounds]), attempt_folder(output))
+
+    @property
+    def state(self) -> dict[str, Any]:
+        """How the run went. It finished if every job ended, also if a job reported gaps or a tool stopped claims."""
+        unfinished = [row.job_id for row in self.record.jobs if row.status not in ENDED]
+        return {
+            "run_id": self.record.run_id, "attempt": self.attempt.name if self.attempt else None,
+            "follows": self.record.previous_run.id if self.record.previous_run else None,
+            "finished": not unfinished, "unfinished_jobs": unfinished,
+            "contracts_without_round": [row.contract.id for row in self.record.without_round],
+            "claims_stopped_by_a_tool": sum(
+                row.undecided_reason in _TOOL_FAILED for part in self.parts for row in part.results),
+            "gaps": {row.job_id: {gap.code.value: gap.count for gap in row.gaps} for row in self.record.jobs if row.gaps}}
+
+
+def _history(tries: Sequence[_Saved]) -> dict[str, Any]:
+    """The attempts of the jobs of one run. ``attempts`` is None if they cannot be known."""
+    folders = [row.attempt for row in tries if row.attempt]
+    if len(folders) < len(tries):
+        if len(tries) > 1:
+            raise ValueError(f"the two saved rounds of {tries[0].record.run_id} must be given in their run folder")
+        return {"attempts": None, "ran_again": []}
+    found = read_attempts(folders, [job.job_id for row in tries for job in row.record.jobs])
+    return {"attempts": [asdict(row) for row in found], "ran_again": list(ran_again(found))}
 
 
 def read_runs(list_id: str, known: Mapping[str, Any], rows: Iterable[Mapping[str, str]], folder: Path,
@@ -489,22 +528,51 @@ def read_runs(list_id: str, known: Mapping[str, Any], rows: Iterable[Mapping[str
     """The pipeline's answers from saved runs, each given as the output of ``job_lean_round_record`` and a digest.
 
     The digest is that of the run record, which names the digest of every bundle. A run is refused if a bundle
-    is missing or differs, if a claim is in no part of it, or if it did not read the list.
+    is missing or differs, if a claim is in no part of it, or if it did not read the list. A run given twice has
+    a second attempt, which is only accepted after a broad failure.
     """
-    runs: list[Sequence[SavedPart]] = []
-    jobs: list[JobState] = []
-    states = []
-    named = {row["run_id"]: row["pipeline_commit"] for row in known.get("runs", [])}
+    runs: dict[str, list[_Saved]] = {}
+    named = {row["run_id"]: [row["pipeline_commit"], *row.get("repaired_commits", ())] for row in known.get("runs", [])}
     for row in rows:
-        output = folder / row["path"]
-        run = load_run(output / RUN_FOLDER, row["sha256"])
-        if list_id not in {source.source_id for source in run.claims.sources}:
-            raise ValueError(f"{run.record.run_id} did not read {list_id}")
-        if run.record.run_id not in named:
-            raise ValueError(f"{run.record.run_id} is not a run that was named for {list_id}")
-        found = previous_parts(run, [load_bundle(
-            output / ROUNDS_FOLDER / sanitize_instance_slug(item.contract.id), item.sha256) for item in run.record.rounds])
-        runs.append(found)
-        jobs.extend(run.record.jobs)
-        states.append({**_run_state(run.record, found), "commit": named[run.record.run_id]})
-    return replace(answers_from_parts(list_id, runs, {list_id: known["list_sha256"]}, bundled, jobs), runs=tuple(states))
+        saved = _Saved.load(folder / row["path"], row["sha256"])
+        run_id = saved.record.run_id
+        if list_id not in {source.source_id for part in saved.parts for source in part.claims.sources}:
+            raise ValueError(f"{run_id} did not read {list_id}")
+        if run_id not in named:
+            raise ValueError(f"{run_id} is not a run that was named for {list_id}")
+        runs.setdefault(run_id, []).append(saved)
+        if len(runs[run_id]) > 2:
+            raise ValueError(f"{run_id} may have one second attempt and no third")
+    lists = {list_id: known["list_sha256"]}
+    first = replace(
+        answers_from_parts(list_id, [tries[0].parts for tries in runs.values()], lists, bundled,
+                           [job for tries in runs.values() for job in tries[0].record.jobs]),
+        runs=tuple({**row.state, "commits": named[run_id], **(history if row is tries[0] else {})}
+                   for run_id, tries in runs.items() for history in (_history(tries),) for row in tries))
+    again = [tries for tries in runs.values() if len(tries) == 2]
+    return _with_second_attempt(first, again, lists, bundled) if again else first
+
+
+def _with_second_attempt(first: Answers, again: Sequence[Sequence[_Saved]], lists: Mapping[str, str],
+                         bundled: Sequence[BundledLibrary]) -> Answers:
+    """Take the second attempt's answers to the claims that a tool had stopped. Every other answer stays."""
+    stopped = {key for key, row in first.rows.items() if row.reason in _TOOL_FAILED}
+    covered = sum(row.reason != UndecidedReason.NO_COMPONENT_CONTRACT for row in first.rows.values())
+    if not stopped or len(stopped) < BROAD_FAILURE * covered:
+        raise ValueError(f"a tool stopped {len(stopped)} of {covered} covered claims of {first.list_id}. "
+                         "That is too few for a second attempt")
+    later = answers_from_parts(
+        first.list_id, [tries[1].parts for tries in again], lists, bundled,
+        [job for tries in again for job in tries[1].record.jobs if job not in tries[0].record.jobs],
+        {item for tries in again for part in tries[0].parts for item in items_of(part)})
+    second = {key: row for key, row in later.rows.items() if row.reason != UndecidedReason.SNAPSHOT_MISMATCH}
+    used = stopped & second.keys()
+    return replace(
+        first, rows={**first.rows, **{key: replace(second[key], cost=add_costs((first.rows[key].cost, second[key].cost)))
+                                      for key in sorted(used)}},
+        total=_sum(first.total, later.total), build=_sum(first.build, later.build),
+        second=second, stopped=frozenset(used))
+
+
+def _sum(*costs: Cost | None) -> Cost:
+    return add_costs(cost for cost in costs if cost is not None)

@@ -96,6 +96,24 @@ def test_a_fact_names_the_functions_that_make_keep_and_end_it(udp_model, monkeyp
         writer.keepers({**fact, "ended": ["CRing::Grow"]})
 
 
+def test_a_fact_can_name_one_overload_by_a_parameter(udp_model, monkeypatch):
+    pointer = SimpleNamespace(name="", attrs={})
+    functions = [SimpleNamespace(component="ring", row=SimpleNamespace(qualified_name="CRing::Set", key=key), role="internal",
+                                 parameters=[(item, "Ptr", pointer) for item in ("this_", *more)])
+                 for key, more in (("one", ["pFirst"]), ("both", ["pFirst", "pLast"]))]
+    monkeypatch.setattr(udp_model, "contract_function", lambda row, role: SimpleNamespace(function_id=row.key))
+    writer = udp_model.ContractWriter(SimpleNamespace(functions=functions, members=SimpleNamespace(value=str)),
+                                      {"id": "ring", "macros": {}})
+    fact = {"id": "ENDS", "state": ["CRing.m_pLast"], "established": ["CRing::Set(pLast)"]}
+
+    named = writer.keepers({**fact, "ended": ["CRing::Set"]})
+
+    assert (named["established_by"], named["kept_by"], named["ended_by"]) == (["both"], [], ["one"])
+    assert writer.keepers(fact)["kept_by"] == ["one"]
+    with pytest.raises(SystemExit, match="does not have: .*pOther"):
+        writer.keepers({**fact, "ended": ["CRing::Set(pOther)"]})
+
+
 def test_a_fact_is_said_in_the_words_of_a_function_that_makes_it_true(udp_model, monkeypatch):
     pointer = SimpleNamespace(name="", attrs={})
     functions = [SimpleNamespace(component="ring", row=SimpleNamespace(qualified_name=name, key=name), role="internal",
@@ -117,6 +135,48 @@ def test_a_fact_is_said_in_the_words_of_a_function_that_makes_it_true(udp_model,
         writer.keepers({**fact, "wordings": [["CRing::~CRing", "1 ≤ u32(this_)"]]})
     with pytest.raises(SystemExit, match="ROOM in the words of CRing::First: "):
         writer.keepers({**fact, "wordings": [["CRing::First", "1 ≤ u32(result)"]]})
+
+
+def test_contracts_that_share_a_fact_state_it_alike_and_name_each_other(udp_model, monkeypatch):
+    pointer = SimpleNamespace(name="", attrs={})
+    functions = [SimpleNamespace(component=component, row=SimpleNamespace(qualified_name=name, key=name), role="internal",
+                                 parameters=[(item, "Ptr", pointer) for item in names], returns="Unit")
+                 for component, name, names in (("ring", "CRing<int>::Init", ["this_"]), ("ring", "CRing<int>::Clear", ["this_"]),
+                                                ("list", "CList::Take", ["this_", "pRing"]), ("open", "COpen::Fill", ["this_"]))]
+    monkeypatch.setattr(udp_model, "contract_function", lambda row, role: SimpleNamespace(function_id=row.key))
+    fact = {"id": "ROOM", "statement": "The ring has room.", "why": "", "state": ["CRing.m_Size"], "lean": "1 ≤ u32(this_)"}
+    take = {"id": "ROOM", "kept": ["CList::Take"], "wordings": [["CList::.*", "1 ≤ u32(pRing)"]], "starts_by": "NEW-RING"}
+    duty = {"id": "NEW-RING", "kind": "caller_obligation", "guarantor": "caller", "statement": "It starts with room.", "why": ""}
+
+    def document(**more):
+        return {"fact": [fact], "component": [
+            {"id": "ring", "title": "", "macros": {}, "assumption": [{"id": "ROOM", "established": ["CRing::Init"], **more}]},
+            {"id": "list", "title": "", "macros": {}, "assumption": [take, duty]},
+            {"id": "open", "macros": {}, "assumption": [{"id": "ROOM", "kept": ["COpen::Fill"]}]}]}
+
+    shared = document()
+    udp_model.share_facts(shared)
+    d = SimpleNamespace(functions=functions, members=SimpleNamespace(value=str), writers=SimpleNamespace(of=lambda _: []))
+    describes = udp_model.ContractWriter.describes
+    monkeypatch.setattr(udp_model.ContractWriter, "outside", lambda self: ())
+    monkeypatch.setattr(udp_model.ContractWriter, "describes", lambda self, item: [])
+    (ring,), (part, start) = (udp_model.ContractWriter(d, item).assumptions() for item in shared["component"][:2])
+
+    same = ("assumption_id", "kind", "statement", "guarantor", "lean_expr")
+    assert [ring[key] for key in same] == [part[key] for key in same] and ring["lean_expr"] == "1 ≤ u32(this_)"
+    assert ring["keepers"] == {
+        "classes": ["CRing<int>"], "established_by": ["CRing<int>::Init"], "kept_by": ["CRing<int>::Clear"], "ended_by": [],
+        "wordings": [], "contracts": ["ddnet-udp.list"]}
+    assert part["keepers"] == {
+        "classes": ["CRing<int>"], "established_by": [], "kept_by": ["CList::Take"], "ended_by": [],
+        "wordings": [{"function_id": "CList::Take", "lean_expr": "1 ≤ u32(pRing)"}], "contracts": ["ddnet-udp.ring"],
+        "starts_by": "NEW-RING"}
+    assert (start["formal_role"], start["lean_expr"]) == ("ambient", None)
+    writer = udp_model.ContractWriter(SimpleNamespace(**vars(d), graph=None), shared["component"][1])
+    with pytest.raises(SystemExit, match="NEW-RING supports no precondition, so the pin direct_callers has to name a function"):
+        describes(writer, {**duty, "pins": ["direct_callers"]})
+    with pytest.raises(SystemExit, match=r"ring.toml changes the shared fact ROOM: \['lean'\]"):
+        udp_model.share_facts(document(lean="2 ≤ u32(this_)"))
 
 
 NESTED = """
@@ -295,3 +355,54 @@ def test_a_writer_is_found_however_it_reaches_the_member(writers, member, expect
 def test_a_member_that_nothing_writes_is_an_error_even_next_to_a_written_one(writers, written, other):
     with pytest.raises(SystemExit, match=f"no function writes {other}"):
         writers.of([written, other])
+
+
+NINJA = """
+build CMakeFiles/shared.dir/src/shared/net.cpp.o: CXX_COMPILER__shared_unscanned_ /src/src/shared/net.cpp
+build Server: CXX_EXECUTABLE_LINKER__server_Release CMakeFiles/server.dir/src/server/main.cpp.o CMakeFiles/shared.dir/src/shared/net.cpp.o libs/x.a | /usr/lib/libz.so
+build tool: CXX_EXECUTABLE_LINKER__tool_Release CMakeFiles/tool.dir/src/tools/tool.cpp.o CMakeFiles/shared.dir/src/shared/net.cpp.o
+"""
+
+
+def code(calls: dict[tuple[str, str], list[tuple[str, str]]], held: dict[str, list[tuple[str, str]]]) -> SimpleNamespace:
+    """A compiled program: what each function calls, and the functions whose address a file's globals hold."""
+    return SimpleNamespace(
+        bodies={key: SimpleNamespace(targets=targets) for key, targets in calls.items()},
+        keys={key: "main@" + key[0] if key[1] == "main" else key[1] for key in calls},
+        digests={unit: SimpleNamespace(global_addresses=[symbol for _, symbol in held.get(unit, [])]) for unit, _ in calls},
+        resolve=lambda unit, symbol: [key for key in held[unit] if key[1] == symbol])
+
+
+def test_each_program_runs_only_what_its_own_files_reach(udp_model):
+    main, net, tool = "src/server/main.cpp", "src/shared/net.cpp", "src/tools/tool.cpp"
+    program = code({(main, "main"): [(net, "Send")], (tool, "main"): [(net, "Receive")], (main, "OnEvent"): [],
+                    (net, "Send"): [], (net, "Receive"): [(main, "OnEvent"), (tool, "Print")], (net, "Unused"): [],
+                    (tool, "Print"): []}, {main: [(main, "OnEvent")]})
+
+    server, other = udp_model.executables(program, udp_model.linked_units(NINJA))
+
+    assert (server.name, server.main_path, server.reached) == ("Server", main, {f"main@{main}", "Send", "OnEvent"})
+    assert (other.name, other.main_path, other.reached) == ("tool", tool, {f"main@{tool}", "Receive", "Print"})
+    assert server.contains == {f"main@{main}", "OnEvent", "Send", "Receive", "Unused"}
+
+
+def test_a_linked_file_that_was_not_compiled_stops_the_tool(udp_model):
+    program = code({("src/server/main.cpp", "main"): []}, {})
+
+    with pytest.raises(SystemExit, match="not compiled here.*src/shared/net.cpp"):
+        udp_model.executables(program, {"Server": frozenset({"src/server/main.cpp", "src/shared/net.cpp"})})
+
+
+@pytest.mark.parametrize(("checked", "expected"), [
+    ({}, [("DDNet-Server", True, None), ("uuid", False, ["Send"])]),
+    ({"every_program": True}, [("DDNet-Server", True, None), ("uuid", True, ["Send"])]),
+], ids=["server-only", "every-program"])
+def test_a_contract_covers_other_programs_only_when_its_component_says_so(udp_model, checked, expected):
+    functions = [SimpleNamespace(component="part", id=name, parameters=(), row=SimpleNamespace(key=name)) for name in ("Send", "Receive")]
+    programs = [udp_model.Executable("DDNet-Server", "main.cpp", frozenset({"Send", "Receive"}), frozenset()),
+                udp_model.Executable("stun", "stun.cpp", frozenset({"Other"}), frozenset()),
+                udp_model.Executable("uuid", "uuid.cpp", frozenset({"Send"}), frozenset())]
+    writer = udp_model.ContractWriter(SimpleNamespace(functions=functions, executables=programs),
+                                      {"id": "part", "macros": {}, **checked})
+
+    assert [(row["program_id"], row["callers_checked"], row["function_ids"]) for row in writer.programs()] == expected

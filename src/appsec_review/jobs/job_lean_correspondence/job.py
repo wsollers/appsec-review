@@ -30,18 +30,17 @@ from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.bundle import CorrespondencePart, load_correspondence_part
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.dependencies import DecisionState
-from appsec_review.lean.determination.identity import DocumentRef, Tool
+from appsec_review.lean.determination.identity import Tool
 from appsec_review.lean.determination.inventory import CallGraph, SnapshotInventory
 from appsec_review.lean.determination.model import FunctionCorrespondence, ModelManifest
 from appsec_review.lean.determination.vocabulary import CorrespondenceLevel
-from appsec_review.lean.extract.boundary import with_boundary
-from appsec_review.lean.extract.inventory import Program, printable
-from appsec_review.lean.saved_capture import INDEX_NAME, SavedCapture, load_capture
+from appsec_review.lean.extract.inventory import printable
 from appsec_review.runtime import Job, JobContext, TargetAccess, Unit, UnitContext, UnitExecutor
 from appsec_review.storage.atomic import canonical_json_sha256
 
 from .comparing import start_comparisons
 from .correspond import Budget, ComponentRound, Comparisons, round_gaps, update_component
+from .saved import SavedModels
 from .settings import JOB_ID, CorrespondenceSettings
 
 # The Lean text of ``lean_model_package`` is not read. It is generated again from the saved capture and
@@ -77,7 +76,7 @@ def _validate_input(context: JobContext, _result: Mapping[str, Any] | None) -> N
 
 
 class _Round:
-    """Everything this job reads, and the captures already loaded."""
+    """Everything this job reads."""
 
     def __init__(self, unit: UnitContext) -> None:
         self.unit, self.context = unit, unit.job
@@ -93,10 +92,10 @@ class _Round:
              for row in context.inputs(LEAN_COMPONENT_CONTRACT)),
             key=lambda row: (modeled.get(row[1].ref, 0), row[1].contract_id))
         self.inventories = context.inputs(LEAN_SNAPSHOT_INVENTORY)
-        self.files = {row.relative_path: row.path for row in context.inputs(LEAN_MODEL_GENERATION_TOOL_IO)}
+        self.saved = SavedModels(
+            {row.relative_path: row.path for row in context.inputs(LEAN_MODEL_GENERATION_TOOL_IO)},
+            Path(context.run_root))
         self.receipts = 0
-        self._captures: dict[str, SavedCapture] = {}
-        self._programs: dict[str, Program] = {}
 
     def component(self, folder: str, contract: ComponentContract) -> Component:
         manifest = next((row for row in self.manifests if row.contract == contract.ref), None)
@@ -107,34 +106,6 @@ class _Round:
             if inventory.ref == manifest.inventory:
                 return Component(folder, contract, manifest, inventory)
         raise LookupError(f"inventory {manifest.inventory.id}, which the model was made from, is not published")
-
-    def capture(self, inventory: DocumentRef) -> SavedCapture:
-        """The build an inventory was made from. Loading one reads the whole source, so it is done once."""
-        if inventory.sha256 not in self._captures:
-            for name, path in self.files.items():
-                if PurePosixPath(name).name != INDEX_NAME:
-                    continue
-                if json.loads(path.read_bytes()).get("inventory") == {"id": inventory.id, "sha256": inventory.sha256}:
-                    self._captures[inventory.sha256] = load_capture(path.parent, self.context.run_root, inventory)
-                    break
-            else:
-                raise LookupError(f"no saved capture belongs to inventory {inventory.id}")
-        return self._captures[inventory.sha256]
-
-    def program(self, item: Component) -> Program:
-        """The compiled code, read with the boundary functions the component's models were made with."""
-        inventory = item.manifest.inventory
-        if inventory.sha256 not in self._programs:
-            self._programs[inventory.sha256] = Program(self.capture(inventory).capture)
-        return with_boundary(self._programs[inventory.sha256], [row.symbol for row in item.manifest.boundary_functions])
-
-    def compiled(self, folder: str) -> Path:
-        """Where the generation job left the compiled models. The folder need not exist."""
-        prefix = f"{folder}/lean/"
-        for name, path in self.files.items():
-            if name.startswith(prefix):
-                return path.parents[len(PurePosixPath(name[len(prefix):]).parts) - 1]
-        return Path(self.unit.unit_root) / "no-compiled-models"
 
     def previous(self, contract_id: str) -> CorrespondencePart | None:
         row = next((row for row in self.shared.previous_rounds if row.contract_id == contract_id), None)
@@ -170,7 +141,7 @@ def _publish(context: JobContext, item: Component, out: ComponentRound, previous
 
 def _component(work: _Round, item: Component, budget: Budget) -> tuple[ComponentRound, list[dict[str, Any]]]:
     context, settings = work.context, work.settings
-    saved = work.capture(item.manifest.inventory)
+    saved = work.saved.capture(item.manifest.inventory)
     harness = Harness(saved.compiler, saved.image, settings.cases, settings.seed, settings.controls)
     state = DecisionState(item.contract, item.manifest, CallGraph(item.inventory), {}, _NO_CHECKER, "0" * 64,
                           harness.sha256)
@@ -180,7 +151,8 @@ def _component(work: _Round, item: Component, budget: Budget) -> tuple[Component
 
     def start() -> Comparisons:
         comparisons = start_comparisons(
-            state, harness, saved, work.program(item), work.compiled(item.folder), scratch,
+            state, harness, saved, work.saved.program(item.manifest),
+            work.saved.compiled(item.folder, Path(work.unit.unit_root) / "no-compiled-models"), scratch,
             work.shared, Path(context.repository_root), Path(context.run_root), work.resolved,
             lambda receipt: work.keep_receipt(item.folder, receipt))
         comparisons.comparer.notes = notes

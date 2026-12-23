@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/lean/lean-proof-answer.schema.json",
+  "title": "Lean Proof Answer",
+  "description": "A proposed proof of one fixed Lean statement. Two proof checkers decide whether it holds.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "answer", "proof", "missing", "rationale"],
+  "properties": {
+    "schema": {"const": "appsec-review/lean-proof-answer/1"},
+    "answer": {
+      "enum": ["proof", "gave_up"],
+      "x_enum_descriptions": {
+        "proof": "The Lean text to check. It may leave goals open to see what Lean reports about them.",
+        "gave_up": "The statement is false, or it needs something that is not stated. missing says which."
+      }
+    },
+    "proof": {"type": ["string", "null"], "minLength": 1, "maxLength": 60000},
+    "missing": {"type": ["string", "null"], "minLength": 1, "maxLength": 4000},
+    "rationale": {"type": "string", "minLength": 1, "maxLength": 2000}
+  },
+  "if": {"properties": {"answer": {"const": "proof"}}},
+  "then": {"properties": {"proof": {"type": "string"}, "missing": {"type": "null"}}},
+  "else": {"properties": {"proof": {"type": "null"}, "missing": {"type": "string"}}}
+}

@@ -19,7 +19,7 @@ from appsec_review.lean.contracts import (
 JOB_ID = "job_lean_model_generation"
 DEFAULT_CONTRACTS_DIR = "data/lean/components"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
-_SYMBOL = re.compile(r"[A-Za-z_.$][A-Za-z0-9_.$@]*")
+_SYMBOL = re.compile(r"[A-Za-z_.$][A-Za-z0-9_.$@?/+-]*")
 _MEMORY = re.compile(r"[1-9][0-9]{0,5}[mg]")
 
 
@@ -94,7 +94,10 @@ class PreviousRun:
 
 @dataclass(frozen=True, slots=True)
 class BoundaryFunctions:
-    """Compiled functions, by linker name, that an assumption describes instead of a model."""
+    """Compiled functions that an assumption describes instead of a model.
+
+    Each is a linker name, or ``name@file`` for a function that only its own file can call.
+    """
 
     contract_id: str
     functions: tuple[str, ...]
