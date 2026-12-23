@@ -24,11 +24,11 @@ A rendered file defines, in its own namespace and in this order:
 proof of ``statement`` says something only when ``satisfiable`` and ``exercised`` are true too.
 
 With ``may_throw`` or ``may_abort`` the last situation is a normal return, so code that always throws
-or stops exercises nothing. After an exception there is no result, so ``Thrown`` asks only what memory
-can answer. When the program stops the model keeps no memory either, so a property that needs it is
-refused. The places are those that the function can reach in the analysed build. If there is none, for
-example because assertions are compiled out, ``may_abort`` is refused, and the statement is about what
-the code does without them.
+or stops exercises nothing. After an exception or a stop there is no result, so ``Thrown`` and
+``Stopped`` ask only what the memory left there can answer. ``Place`` names where the program may end:
+the places that the function can reach in the analysed build. If there is none, for example because
+assertions are compiled out, ``may_abort`` is refused, and the statement is about what the code does
+without them.
 
 A model that calls functions outside itself takes their behaviour as ``ext'``, which is then the
 first argument of ``outcome`` and ``Holds`` and follows ``n`` in ``Occurs``. ``Outside ext'`` is
@@ -136,16 +136,17 @@ instance {{α : Type}} (o : {_OUTCOME} α) (q : α → {MEM} → Prop) (t : {MEM
 def _stoppable(throws: bool) -> tuple[str, str]:
     """``ended'`` for a property with ``may_abort``."""
     says = ", or an exception\nleft the function and `t` holds of the memory it left" if throws else ""
+    where = f"(s : String → {MEM} → Prop)"
     taken, given = (f" (t : {MEM} → Prop)", " [∀ a, Decidable (t a)]") if throws else ("", "")
-    rows = [(f"{_NORMAL} r a", "q r a"), *([(f"{_THREW} _ a", "t a")] if throws else []), (f"{_ABORTED} w", "s w")]
-    binders = f"{{α : Type}} (o : {_OUTCOME} α) (q : α → {MEM} → Prop){taken} (s : String → Prop)"
+    rows = [(f"{_NORMAL} r a", "q r a"), *([(f"{_THREW} _ a", "t a")] if throws else []), (f"{_ABORTED} w a", "s w a")]
+    binders = f"{{α : Type}} (o : {_OUTCOME} α) (q : α → {MEM} → Prop){taken} {where}"
     others = [row for row in (*(() if throws else (f"{_THREW} ..",)), *_OTHERS) if row != _ABORT]
     return ("\n".join((
         f"/-- The model returned normally and `q` holds of the result and the memory it left{says}, or the\n"
-        "program ended at a place for which `s` holds. -/",
+        "program ended and `s` holds of the place and the memory it left. -/",
         f"def ended' {binders} : Prop :=\n  match o with",
         *(f"  | {end} => {what}" for end, what in rows), "  | _ => False")), "\n".join((
-            f"instance {binders}\n    [∀ r a, Decidable (q r a)]{given} [∀ w, Decidable (s w)] :\n"
+            f"instance {binders}\n    [∀ r a, Decidable (q r a)]{given} [∀ w a, Decidable (s w a)] :\n"
             f"    Decidable (ended' o q{' t' if throws else ''} s) :=\n  match o with",
             *(f"  | {end} => inferInstanceAs (Decidable ({what}))" for end, what in rows),
             *(f"  | {row} => isFalse fun h => h" for row in others))))
@@ -209,10 +210,8 @@ class Question:
         return None
 
     @property
-    def thrown(self) -> Term | None:
-        """What has to hold after an accepted exception, as far as that can be told without a result."""
-        if not self.may_throw:
-            return None
+    def unreturned(self) -> Term | None:
+        """What has to hold after an accepted exception or stop, as far as that can be told without a result."""
         if self.template is PropertyTemplate.GUARDED_EFFECT:
             effect = without_result(self.term("effect"))
             return None if effect is None else implies(effect, self.term("guard"))
@@ -287,14 +286,8 @@ def read_question(chosen: Property, function: ModelFunction, contract: Component
     question = Question(function, module, parameters, takes_fuel, result, preconditions, chosen.template,
                         chosen.may_throw, tuple(terms), _outside(function, contract, manifest) if takes_ext else (),
                         _stops(function, manifest) if chosen.may_abort else ())
-    try:
-        question.thrown
-    except ExpressionError as error:
-        raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
-                          f"may_throw: {error}, and an exception returns no result. Ask about them as separate "
-                          "alternatives, ask only about memory, or leave may_throw out") from error
-    if question.stops:
-        _check_stopped(question)
+    if not question.only_returns:
+        _check_unreturned(question)
     if question.claimed is not None:
         can_be = truth(question.claimed, given)
         if len(can_be) == 1:
@@ -362,8 +355,14 @@ def _outside(function: ModelFunction, contract: ComponentContract, manifest: Mod
             rows.append(_outside_function(known[item], generated[item], covered))
         except ExpressionError as error:
             raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, f"assumption {item}: {error}", item) from error
-    if len({row.symbol for row in rows}) != len(rows):
-        raise NotRendered(UndecidedReason.TOOL_FAILURE, "two assumptions of the model are about the same function")
+    first: dict[tuple[str, tuple[str, ...]], Outside] = {}
+    for row in rows:
+        same = first.setdefault((row.symbol, tuple(kind for _, kind in row.signature.parameters)), row)
+        if same is not row:
+            raise NotRendered(
+                UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+                f"{row.symbol} is called with the same arguments as {same.signature.compiled} and as "
+                f"{row.signature.compiled}, and no single answer can have both types", row.assumption_id)
     return tuple(rows)
 
 
@@ -407,21 +406,22 @@ def _stops(function: ModelFunction, manifest: ModelManifest) -> tuple[tuple[str,
     return tuple((name, tuple(sorted(callers))) for name, callers in sorted(found.items()))
 
 
-def _check_stopped(question: Question) -> None:
-    """The model keeps no memory when the program ends, so an effect in memory would go unseen there."""
-    for name in ("effect", "measure"):
-        term = dict(question.terms).get(name)
-        if term is None:
-            continue
-        try:
-            left = without_result(term)
-        except ExpressionError:
-            left = term
-        if left is not None:
-            raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
-                              f"may_abort: the model does not record memory when the program ends, so {name} "
-                              f"{show(left, False)} cannot be checked there. Ask only about the result, or leave "
-                              "may_abort out")
+def _check_unreturned(question: Question) -> None:
+    """Refuse an exception or a stop where part of the property could not be checked and would go unseen."""
+    option, when = ("may_abort", "a stop") if question.stops else ("may_throw", "an exception")
+    try:
+        question.unreturned
+    except ExpressionError as error:
+        raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+                          f"{option}: {error}, and {when} returns no result. Ask about them as separate "
+                          f"alternatives, ask only about memory, or leave {option} out") from error
+    if question.stops and question.template is PropertyTemplate.POSTCONDITION and (
+            reads_memory_after(question.term("ensures"))):
+        raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+                          f"may_abort: {show(question.term('ensures'), False)} is about memory after the call, and it "
+                          "does not say whether that has to be true already when the program stops. Ask for a limit "
+                          "that holds there too as bounded_output or guarded_effect, ask only about the result, or "
+                          "leave may_abort out")
 
 
 def _precondition(row: Precondition, scope: Scope) -> Term | None:
@@ -466,7 +466,9 @@ def _source(question: Question, name: str) -> str:
     ext, given_ext = (f" {_EXT}", f" ({_EXT} : {EXT})") if question.outside else ("", "")
     run = f"{question.module}.run{ext}{f' {_FUEL}' if question.takes_fuel else ''}{args} {memory}"
     claimed, cases = question.claimed, question.situations
-    after, which, throws, stops = f" ({AFTER} : {MEM})", " which'", question.may_throw, bool(question.stops)
+    after, by, which = f" ({AFTER} : {MEM})", f" ({_BY} : String)", " which'"
+    throws, stops = question.may_throw, bool(question.stops)
+    left = "True" if question.only_returns or question.unreturned is None else lean_condition(question.unreturned)
     situations = [*map(lean_condition, cases), *([] if question.only_returns else ["True"])]
     rejected = [(number, row) for number, row in enumerate(cases) if row == question.rejects]
 
@@ -478,18 +480,17 @@ def _source(question: Question, name: str) -> str:
         return (f"instance{binders} : Decidable ({use(what)}{applied}) := by\n"
                 f"  delta {use(what)}; infer_instance")
 
-    def ends(what: str, thrown: str, stopped: str, first: str = "") -> str:
-        """That the model ends as ``what`` says, or in another accepted way as ``thrown`` or ``stopped`` says."""
-        applied = f"{first} {BEFORE}{args}"
+    def ends(what: str, first: str = "") -> str:
+        """That the model ends as ``what`` says, or in another accepted way as its counterpart says."""
+        applied, rest = f"{first} {BEFORE}{args}", what.removeprefix("Claimed")
         return (f"{'returned' if question.only_returns else 'ended'}' ({use('outcome')}{ext} {_FUEL} {BEFORE}{args}) "
                 f"({use(what)}{applied})"
-                + (f" ({use(thrown)}{applied})" if throws else "")
-                + (f" {stopped}" if stops else ""))
+                + (f" ({use(f'Thrown{rest}')}{applied})" if throws else "")
+                + (f" ({use(f'Stopped{rest}')}{applied})" if stops else ""))
 
     def chosen(rows: Iterable[tuple[int, str]]) -> str:
         return " ∨\n  ".join(f"(which' = {number} ∧ {text})" for number, text in rows) or "False"
 
-    stopped_situation = f"({use('StoppedSituation')}{which} {BEFORE}{args})"
     counts = f"(which' : Nat){given_ext} ({_FUEL} : Nat){inputs}" if ext else f"(which' {_FUEL} : Nat){inputs}"
     allowed = [_STRICT, f"constants' {BEFORE} = true", *map(lean_condition, question.allowed)]
     terms = [*question.allowed, *([claimed] if claimed is not None else []), *cases,
@@ -516,13 +517,15 @@ def _source(question: Question, name: str) -> str:
         + (lean_condition(claimed) if claimed is not None else "True"),
         decidable("Claimed", inputs + returned, f" {BEFORE}{args} {RESULT} {AFTER}"),
         *((f"/-- What has to hold when an exception leaves the function. -/\ndef Thrown{inputs}{after} : Prop :=\n  "
-           + (lean_condition(question.thrown) if question.thrown is not None else "True"),
-           decidable("Thrown", inputs + after, f" {BEFORE}{args} {AFTER}")) if throws else ()),
-        *((f"/-- The places where the program may end. -/\ndef Stopped ({_BY} : String) : Prop :=\n  "
+           + left, decidable("Thrown", inputs + after, f" {BEFORE}{args} {AFTER}")) if throws else ()),
+        *((f"/-- The places where the program may end. -/\ndef Place ({_BY} : String) : Prop :=\n  "
            + " ∨ ".join(f'{_BY} = "{place}"' for place, _ in question.stops),
-           decidable("Stopped", f" ({_BY} : String)", f" {_BY}")) if stops else ()),
+           decidable("Place", f" ({_BY} : String)", f" {_BY}"),
+           f"/-- What has to hold when the program ends. -/\ndef Stopped{inputs}{by}{after} : Prop :=\n  "
+           f"{use('Place')} {_BY} ∧ {left}",
+           decidable("Stopped", inputs + by + after, f" {BEFORE}{args} {_BY} {AFTER}")) if stops else ()),
         f"/-- The input is handled as claimed. -/\ndef Holds{given_ext} ({_FUEL} : Nat){inputs} : Prop :=\n"
-        f"  {ends('Claimed', 'Thrown', use('Stopped'))}",
+        f"  {ends('Claimed')}",
         decidable("Holds", f"{given_ext} ({_FUEL} : Nat){inputs}", f"{ext} {_FUEL} {BEFORE}{args}"),
         "/-- How many situations have to happen for the statement to say something. -/\n"
         f"def situations : Nat := {len(situations)}",
@@ -532,13 +535,13 @@ def _source(question: Question, name: str) -> str:
            f": Prop :=\n  {chosen((number, lean_condition(row)) for number, row in rejected)}",
            decidable("ThrownSituation", f" (which' : Nat){inputs}{after}", f" which' {BEFORE}{args} {AFTER}"))
           if throws else ()),
-        *((f"/-- The situations that a stop can show too. -/\ndef StoppedSituation (which' : Nat){inputs} "
-           f"({_BY} : String) : Prop :=\n  {use('Stopped')} {_BY} ∧ "
-           f"({chosen((number, lean_condition(row)) for number, row in rejected)})",
-           decidable("StoppedSituation", f" (which' : Nat){inputs} ({_BY} : String)", f" which' {BEFORE}{args} {_BY}"))
+        *((f"/-- The situations that a stop can show too. -/\ndef StoppedSituation (which' : Nat){inputs}{by}{after} "
+           f": Prop :=\n  {use('Place')} {_BY} ∧ ({chosen((number, lean_condition(row)) for number, row in rejected)})",
+           decidable("StoppedSituation", f" (which' : Nat){inputs}{by}{after}",
+                     f" which' {BEFORE}{args} {_BY} {AFTER}"))
           if stops else ()),
         f"def Occurs {counts} : Prop :=\n"
-        f"  {ends('Situation', 'ThrownSituation', stopped_situation, which)}",
+        f"  {ends('Situation', which)}",
         decidable("Occurs", f" {counts}", f" which'{ext} {_FUEL} {BEFORE}{args}"),
         f"def satisfiable : Prop :=\n  ∃{inputs}, {use('Allowed')} {BEFORE}{args}",
         f"def exercised : Prop :=\n  ∀ which' : Nat, which' < situations → ∃{given_ext} ({_FUEL} : Nat){inputs},\n"
@@ -635,6 +638,10 @@ def _and(names: Iterable[str]) -> str:
     return f"{', '.join(rest)} and {last}" if rest else last
 
 
+def _symbols(question: Question) -> str:
+    return _and(dict.fromkeys(row.symbol for row in question.outside))
+
+
 def _sentence(text: str) -> str:
     return text[:1].upper() + text[1:] + "."
 
@@ -677,7 +684,7 @@ def _claimed(question: Question, proposition: FrozenProposition, claim: Claim,
     lines = f":{function.start_line}-{function.end_line}" if function.start_line is not None else ""
     where = f"{function.qualified_name} ({function.source_path}{lines})"
     every = "For every allowed input" + (
-        f", and whatever {_and(row.symbol for row in question.outside)} may do within the assumptions below"
+        f", and whatever {_symbols(question)} may do within the assumptions below"
         if question.outside else "")
     if others:
         ways = ["by returning normally", *["by throwing an exception"] * question.may_throw,
@@ -706,9 +713,9 @@ def _claimed(question: Question, proposition: FrozenProposition, claim: Claim,
     if claimed is not None:
         yield f"In the exact notation: {show(claimed, False)}"
         if question.may_throw:
-            yield from _when_not_returned(question, "it throws", question.thrown)
+            yield from _when_not_returned(question, "it throws")
         if question.stops:
-            yield from _when_not_returned(question, "the program stops", None)
+            yield from _when_not_returned(question, "the program stops")
         if defined(claimed) is not None:
             yield ("If a number or pointer this reads from memory is missing, uninitialized or partial, the claim "
                    "is false.")
@@ -724,7 +731,8 @@ def _claimed(question: Question, proposition: FrozenProposition, claim: Claim,
         yield f"Input {name}: any value of type {row.source_type} ({kind} in the model), unless restricted below."
 
 
-def _when_not_returned(question: Question, when: str, claimed: Term | None) -> Iterator[str]:
+def _when_not_returned(question: Question, when: str) -> Iterator[str]:
+    claimed = question.unreturned
     if claimed is not None:
         yield (f"If {when}, this is true of the memory it leaves: {say(claimed, False)}. In the exact notation: "
                f"{show(claimed, False)}")
@@ -791,7 +799,7 @@ def _left_out(question: Question, proposition: FrozenProposition, claim: Claim, 
     yield (f"Calls to {function.qualified_name} that break a precondition above, and calls to other functions, "
            "including direct calls to functions that it also uses.")
     if question.outside:
-        yield (f"What {_and(row.symbol for row in question.outside)} may do outside the program's memory, such as to "
+        yield (f"What {_symbols(question)} may do outside the program's memory, such as to "
                "files, the network or a clock. Whether the assumptions about this are true, also for code that calls "
                "back into the program or keeps a pointer for later, is checked separately.")
     yield "Other threads, signals, timing, and undefined behaviour that the model does not check for."
@@ -847,10 +855,7 @@ def _warnings(question: Question, proposition: FrozenProposition) -> Iterator[st
         yield ("Throwing an exception counts as handling the input properly. If the finding is about the exception "
                "itself, or about a crash, a failed assertion or a denial of service that one causes, this statement "
                "does not answer it.")
-        yield from _unchecked(question, "it threw", question.thrown)
-        if question.template is PropertyTemplate.GUARDED_EFFECT and question.thrown != claimed:
-            yield ("Part of the effect is about the returned value and is not checked when it throws. If the call can "
-                   "grant the same thing by changing memory before it throws, the effect has to include that.")
+        yield from _unchecked(question, "it throws")
     if question.stops:
         yield ("Stopping the program counts as avoiding the failure. If the finding is about a crash, a failed "
                "assertion, an unhandled exception, exhaustion or a denial of service, or if what it reports would "
@@ -858,10 +863,7 @@ def _warnings(question: Question, proposition: FrozenProposition) -> Iterator[st
         yield ("That the whole program ends in the functions named above is assumed. The code only says that they "
                "never return. If one of them jumps back to an earlier call, or ends only a thread, the program runs on, "
                "and this statement does not cover what follows.")
-        yield from _unchecked(question, "the program stopped", None)
-        if question.template is PropertyTemplate.GUARDED_EFFECT:
-            yield ("The effect is about the returned value and is not checked when the program stops. If the call can "
-                   "grant the same thing before that, in memory or outside the program, this statement misses it.")
+        yield from _unchecked(question, "the program stops")
     if claimed is None:
         return
     asked = question.term("guard") if question.template is PropertyTemplate.GUARDED_EFFECT else claimed
@@ -883,11 +885,16 @@ def _warnings(question: Question, proposition: FrozenProposition) -> Iterator[st
                "every way this function can grant what the finding is about.")
 
 
-def _unchecked(question: Question, before: str, claimed: Term | None) -> Iterator[str]:
+def _unchecked(question: Question, when: str) -> Iterator[str]:
+    left = question.unreturned
     if question.template is PropertyTemplate.POSTCONDITION and reads_memory_after(question.term("ensures")):
-        yield f"What the call had already changed in memory before {before} is not checked."
-    if question.template is PropertyTemplate.BOUNDED_OUTPUT and claimed is None:
-        yield f"The amount is the returned value, so what the call used before {before} is not checked."
+        yield f"What the call had already changed in memory is not checked when {when}."
+    if question.template is PropertyTemplate.BOUNDED_OUTPUT and left is None:
+        yield f"The amount is the returned value, so what the call has used is not checked when {when}."
+    if question.template is PropertyTemplate.GUARDED_EFFECT and left != question.claimed:
+        yield (f"{'The' if left is None else 'Part of the'} effect is about the returned value and is not checked when "
+               f"{when}. If the call can grant the same thing by changing memory before that, the effect has to include "
+               "it.")
 
 
 _CALLERS = (DependencyKind.DIRECT_CALLERS, DependencyKind.TRANSITIVE_CALLERS, DependencyKind.PROGRAM)

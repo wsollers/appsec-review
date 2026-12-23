@@ -251,7 +251,7 @@ class Outside:
             yield (f"Once {name} has returned, this is true: {say(self.ensures, False)}. In the exact notation: "
                    f"{show(self.ensures, False)}")
         yield (f"{name} may do anything these limits allow, and equal calls may get different answers wherever they "
-               "leave room. A call that is not covered, that is compiled with other types"
+               "leave room. A call that is not covered, that is compiled with types not listed here"
                f"{', or that no return could answer as assumed' if self.ensures is not None else ''}, may do anything "
                "at all, so the statement is false if one can be reached.")
 

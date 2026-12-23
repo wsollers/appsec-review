@@ -56,14 +56,18 @@ class Scene:
     def of(cls, *needs: str, target: Target = Target(), parameters: tuple[tuple[str, str, str], ...] = COPY,
            result: str = "BitVec 32", model: str = "Model.t.parse", pin: tuple[V.DependencyKind, str] | None = None,
            outside: Mapping[str, tuple[str, str | None]] | None = None, **changes: Any) -> Scene:
-        """``outside`` gives the compiled type of each function outside the model, and what is assumed about it."""
+        """``outside`` gives the compiled type of each function outside the model, and what is assumed about it.
+
+        A name such as ``log/2`` is a second type of ``log``, which the generator records in its own row.
+        """
         graph, contract, manifest = target.graph, target.contract, target.manifest
         assumption = contract.assumptions[0]
         if pin is not None:
             assumption = replace(assumption, describes=(*assumption.describes, graph.dependency(*pin)))
         rows = tuple(Precondition(f"p{number}", f"need {number}", text, (assumption.assumption_id,))
                      for number, text in enumerate(needs))
-        generated = tuple(left_open(symbol, compiled) for symbol, (compiled, _) in (outside or {}).items())
+        generated = tuple(replace(left_open(name.partition("/")[0], compiled), assumption_id=f"external:{name}")
+                          for name, (compiled, _) in (outside or {}).items())
         stated = tuple(replace(row, statement="It does what its manual says.", formal_role=V.FormalRole.HYPOTHESIS,
                                lean_expr=text, origin=V.AuthorKind.HUMAN)
                        for row, (_, text) in zip(generated, (outside or {}).values()) if text is not None)

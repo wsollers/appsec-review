@@ -103,6 +103,16 @@ def Model.t.asserts.run (p : Ptr) (n : BitVec 64) (out : Ptr) (cap : BitVec 64) 
     storeInt 1 out l 1 (site 2)
     pure (BitVec.setWidth 32 l)
 """, "[]"),
+    # Allocates and writes what it was told to before the assertion fails.
+    "marks": ("""
+def Model.t.marks.run (p : Ptr) (n : BitVec 64) (out : Ptr) (cap : BitVec 64) : M (BitVec 32) := do
+  let l ← loadInt 1 p 1 (site 0)
+  let _ ← Libc.opNew .new (BitVec.setWidth 64 l) (site 1)
+  storeInt 1 out l 1 (site 2)
+  if n == 1#64 then Libc.noreturn "assert_failed" (site 3)
+  else if n == 9#64 then Libc.abort (site 4)
+  else pure 0#32
+""", "[]"),
     "ends": ("""
 def Model.t.ends.run (p : Ptr) (n : BitVec 64) (out : Ptr) (cap : BitVec 64) : M (BitVec 32) :=
   Libc.noreturn "assert_failed" (site 0)
@@ -118,6 +128,7 @@ THROWS = Property(T.NO_UNDEFINED_BEHAVIOR, may_throw=True)
 REJECTS = Scene.of("n.toNat > 0 → plain(p, n.toNat)", "writable(out, 1)", parameters=FUELED, model="Model.t.rejects")
 STOPS = Property(T.NO_UNDEFINED_BEHAVIOR, may_abort=True)
 ASSERTS = Scene.of("n.toNat > 0 → plain(p, n.toNat)", "writable(out, 1)", model="Model.t.asserts").ending("assert_failed")
+MARKS = Scene.of("n.toNat > 0", "plain(p, n.toNat)", "writable(out, 1)", model="Model.t.marks").ending("assert_failed")
 LEFT = "distance(ptr(r), ptr(r + 8))"
 
 
@@ -157,6 +168,9 @@ STATEMENTS = {
     "ENDSPOST": ASSERTS.statement(replace(ensures("result.toNat = old(u8(p))"), may_throw=True, may_abort=True)),
     "ENDSGUARD": ASSERTS.statement(Property(
         T.GUARDED_EFFECT, effect="result.toNat = 5", guard="n.toNat = 2", may_abort=True)),
+    "ENDSWROTE": MARKS.statement(Property(
+        T.GUARDED_EFFECT, effect="result.toInt = 5 ∨ u8(out) = 7", guard="n.toNat = 2", may_abort=True)),
+    "ENDSMADE": MARKS.statement(Property(T.BOUNDED_OUTPUT, measure="allocated()", bound="100", may_abort=True)),
     "ENDSONLY": Scene.of(parameters=COPY, model="Model.t.ends").ending("assert_failed").statement(STOPS),
 }
 VERDICTS = """
@@ -284,8 +298,19 @@ example : ¬ ENDSGUARD.Occurs 1 0 (sent [1, 1, 1, 1, 1, 1, 1, 1, 1]) (P 0) 9#64 
 example : ENDSGUARD.Occurs 0 0 (sent [5, 0]) (P 0) 2#64 (P 1) 1#64 := by decide
 example : ENDSGUARD.Occurs 2 0 (sent [5, 0]) (P 0) 2#64 (P 1) 1#64 := by decide
 
+-- What was in memory before the stop counts, and so does the place.
+example : ENDSWROTE.Allowed (sent [7]) (P 0) 1#64 (P 1) 1#64 := by decide
+example : ¬ ENDSWROTE.Holds 0 (sent [7]) (P 0) 1#64 (P 1) 1#64 := by decide
+example : ENDSWROTE.Holds 0 (sent [5]) (P 0) 1#64 (P 1) 1#64 := by decide
+example : ENDSWROTE.Holds 0 (sent [7, 0]) (P 0) 2#64 (P 1) 1#64 := by decide
+example : ¬ ENDSWROTE.Holds 0 (sent [5, 0, 0, 0, 0, 0, 0, 0, 0]) (P 0) 9#64 (P 1) 1#64 := by decide
+example : ENDSWROTE.Occurs 1 0 (sent [5]) (P 0) 1#64 (P 1) 1#64 := by decide
+example : ¬ ENDSWROTE.Occurs 0 0 (sent [7]) (P 0) 1#64 (P 1) 1#64 := by decide
+example : ENDSMADE.Holds 0 (sent [100]) (P 0) 1#64 (P 1) 1#64 := by decide
+example : ¬ ENDSMADE.Holds 0 (sent [101]) (P 0) 1#64 (P 1) 1#64 := by decide
+
 -- A function that always stops meets the statement too, and fails the same check.
-example : ENDSONLY.statement := fun _ _ _ _ _ _ => ⟨0, rfl⟩
+example : ENDSONLY.statement := fun _ _ _ _ _ _ => ⟨0, rfl, trivial⟩
 example : ¬ ENDSONLY.exercised := by
   intro h
   obtain ⟨_, _, _, _, _, _, _, h⟩ := h 0 (by decide)

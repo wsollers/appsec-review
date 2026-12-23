@@ -117,6 +117,27 @@ def test_value_without_a_meaning_in_the_language_is_refused(compiled: str) -> No
     assert refusal.reason is R.PROPERTY_NOT_EXPRESSIBLE and f"recv is compiled as {compiled}" in refusal.explanation
 
 
+def test_each_compiled_type_of_a_function_has_its_own_assumption() -> None:
+    """A function such as ``printf`` is called with many lists of arguments."""
+    kinds = {"log": ("void (ptr)", "returns"), "log/2": ("void (ptr, i32)", "returns; requires arg2.toInt > 0")}
+    scene, row = Scene.of(outside=kinds), claim(Target())
+    frozen = scene.frozen(row)
+    source, text = frozen.statement.source, "\n".join(frozen.reading)
+    assert "Outside0 ext' ∧ Outside1 ext'" in definition(source, "Outside")
+    assert '(ext\' "log" [.ptr arg1] mem\')' in definition(source, "Outside0")
+    assert '(ext\' "log" [.ptr arg1, .int 32 arg2] mem\')' in definition(source, "Outside1")
+    assert "whatever log may do" in text and "log and log" not in text
+    assert "compiled as void (ptr), " in text and "compiled as void (ptr, i32), " in text
+    refusal = why(Scene.of(outside=kinds | {"log/2": ("void (ptr, i32)", None)}))
+    assert refusal.subject == "external:log/2" and "no assumption says what that function does" in refusal.explanation
+
+
+def test_one_call_cannot_have_answers_of_two_types() -> None:
+    refusal = why(Scene.of(outside={"ask": ("i32 (ptr)", "returns"), "ask/2": ("i64 (ptr)", "returns")}))
+    assert refusal.reason is R.PROPERTY_NOT_EXPRESSIBLE and refusal.subject == "external:ask/2"
+    assert "ask is called with the same arguments as i32 (ptr) and as i64 (ptr)" in refusal.explanation
+
+
 def test_model_whose_outside_functions_are_unknown_is_refused() -> None:
     assert why(Scene.of(outside={})).reason is R.TOOL_FAILURE
 
@@ -130,7 +151,7 @@ def test_function_that_ends_the_program_needs_no_assumption() -> None:
 def test_accepted_stop_is_no_answer_of_a_function_outside_the_model() -> None:
     scene = calling(RECV).ending("assert_failed")
     source = scene.statement(replace(NO_UB, may_abort=True)).source
-    assert "| .aborted w => s w" in source and "by' = \"assert_failed\"" in source
+    assert "| .aborted w a => s w a" in source and "by' = \"assert_failed\"" in source
     answers = source.split("Answer")[1].split("instance")[0]
     assert ".aborted" not in answers and "| _ => False" in answers
 
