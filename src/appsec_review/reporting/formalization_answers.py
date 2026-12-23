@@ -16,7 +16,7 @@ from appsec_review.lean.determination.bundle import RoundBundle, load_bundle
 from appsec_review.lean.determination.dependencies import DecisionState
 from appsec_review.lean.determination.facts import index_facts
 from appsec_review.lean.determination.identity import Cost, Tool
-from appsec_review.lean.determination.inventory import CallGraph
+from appsec_review.lean.determination.inventory import CallGraph, FunctionFingerprint
 from appsec_review.lean.determination.model import assumption_index
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.result import DeterminationResult
@@ -24,6 +24,7 @@ from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.statement_check import index_checks
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
+    AssumptionSupport,
     CheckAnswer,
     CheckSubject,
     CorrespondenceLevel,
@@ -85,8 +86,9 @@ class Answer:
     answers it scripted for outside functions included, or yes if that was nothing. ``problems`` lists
     required evidence that is missing, checks left aside. ``judged_callers`` says that a refutation rests
     on facts about the target's own callers that an agent judged and nothing proved, and ``judged_threads``
-    the same about other threads. ``modelled`` says that the finding got a Lean statement, or that a tool
-    could compile the code its harness needs.
+    the same about other threads. ``described`` names the functions of the target whose behavior a
+    refutation takes from a description instead of their code. ``modelled`` says that the finding got a Lean
+    statement, or that a tool could compile the code its harness needs.
     """
 
     finding_id: str
@@ -104,6 +106,7 @@ class Answer:
     stale_check: bool = False
     judged_callers: bool = False
     judged_threads: bool = False
+    described: tuple[str, ...] = ()
     cost: Cost = Cost()
 
     @classmethod
@@ -124,7 +127,7 @@ class Answer:
             attempt=raw.get("attempt", 1), modelled=raw.get("modelled", True),
             basis=DecisionBasis(raw["basis"]) if raw.get("basis") else None,
             stale_check=raw.get("stale_check", False), judged_callers=raw.get("judged_callers", False),
-            judged_threads=raw.get("judged_threads", False),
+            judged_threads=raw.get("judged_threads", False), described=tuple(raw.get("described", ())),
             cost=Cost.from_mapping(raw["cost"], "answer.cost") if "cost" in raw else Cost(), **asked)
         if method == "sanitizers" and result.outcome == REFUTED:
             return replace(result, problems=(*result.problems, "sanitizers cannot show that a failure is impossible"))
@@ -222,6 +225,41 @@ def _part(cost: Cost, among: int) -> Cost:
     return Cost(**{name: value if value is None else value // among for name, value in asdict(cost).items()})
 
 
+def _rests_on(bundle: RoundBundle, result: DeterminationResult) -> dict[str, Any]:
+    """What a refutation takes from the target's own code without a proof, as the labels of an ``Answer``.
+
+    A function whose compiled body the models leave out counts as described even if the contract calls its
+    assumption a library fact. One without a known body counts too, so that doubt cannot help the pipeline.
+    Bodies that come from outside the target, such as a system header, do not.
+    """
+    if result.outcome is not Outcome.REFUTED:
+        return {}
+    known, functions = assumption_index(bundle.contract, bundle.manifest), CallGraph(bundle.inventory).rows
+    left_out = {row.symbol for row in bundle.manifest.boundary_functions}
+    callers, threads, described = False, False, set[str]()
+    for use in result.assumptions:
+        item = known.get(use.assumption_id)
+        if item is None or item.internal:
+            continue
+        subjects = {row.subject for row in item.describes}
+        for symbol in subjects & left_out:
+            bodies = [row for row in functions.values() if row.linkage_name == symbol]
+            described |= {_place(row) for row in bodies if row.in_target} if bodies else {f"{symbol} (source not known)"}
+        if use.support is not AssumptionSupport.JUDGED:
+            continue
+        if item.kind is AssumptionKind.CONCURRENCY:
+            threads = True
+        elif item.differs_by_program:
+            callers = True
+        else:
+            described |= {_place(functions[key]) for key in subjects & functions.keys() if functions[key].in_target}
+    return {"judged_callers": callers, "judged_threads": threads, "described": tuple(sorted(described))}
+
+
+def _place(row: FunctionFingerprint) -> str:
+    return f"{row.qualified_name} ({row.source_path or 'source not known'})"
+
+
 def _answer(bundle: RoundBundle, result: DeterminationResult, proposition: FrozenProposition | None,
             cost: Cost) -> Answer:
     claim = next(row for row in bundle.claims.claims if row.claim_id == result.claim.id)
@@ -238,9 +276,6 @@ def _answer(bundle: RoundBundle, result: DeterminationResult, proposition: Froze
     tries = [row.attempt for row in bundle.statement_checks for use in result.checks
              if use.subject is CheckSubject.LEAN_STATEMENT and use.record == row.ref]
     native = result.counterexample.native if result.counterexample else None
-    known = assumption_index(bundle.contract, bundle.manifest)
-    judged = {known[use.assumption_id].kind for use in result.judged
-              if use.assumption_id in known} if result.outcome is Outcome.REFUTED else set()
     return Answer(
         result.claim.id, result.outcome.value,
         result.undecided_reason.value if result.undecided_reason else None, problems,
@@ -253,8 +288,7 @@ def _answer(bundle: RoundBundle, result: DeterminationResult, proposition: Froze
                       *said[CheckSubject.OUTSIDE_ANSWER].values()), CheckAnswer.YES)
         if native else None, attempt=max(tries, default=1),
         modelled=proposition is not None, basis=result.basis, stale_check=stale,
-        judged_callers=AssumptionKind.CALLER_OBLIGATION in judged, judged_threads=AssumptionKind.CONCURRENCY in judged,
-        cost=cost)
+        cost=cost, **_rests_on(bundle, result))
 
 
 def _joined(first: Answer, second: Answer) -> Answer:
