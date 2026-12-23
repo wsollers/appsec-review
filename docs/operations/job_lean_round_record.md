@@ -84,7 +84,7 @@ run folder for as long as a later run may start from it.
 
 A later agent must not learn how an earlier search ended, because that would steer its answer. The run
 record therefore only counts the gaps of other jobs and leaves out their text, and the round items and tool
-output of `job_lean_determination` stay with that job.
+output of `job_lean_fact_proof` and `job_lean_determination` stay with those jobs.
 
 Two fields of a saved round can still say it: `detail` of a fact proof and `explanation` of a result. They are
 kept because reuse needs the whole document. No job puts them in a prompt, and none may.
@@ -162,7 +162,7 @@ A later run can still start from the earlier saved run in all of these cases.
    `job_lean_claim_intake` and `job_lean_model_generation` published.
 2. **B. Independent comparison:** Count the claims in the claim set, in each bundle and in the uncovered
    claims. The parts add up to the whole. Pick some claims and compare their saved results with those of
-   `job_lean_determination`.
+   `job_lean_determination`, and some facts with those of `job_lean_fact_proof`.
 3. **C. Gaps:** Every contract of the run has a bundle or a gap. Without any bundle there is no `run.json`. Every Lean job that failed, did not run or left
    gaps is listed under `jobs` in `run.json`.
 4. **D. Baseline:** For a run that continues another, look up some earlier claims, including removed ones.
@@ -208,9 +208,11 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_lean_proposition_freeze` | `lean_freeze_round_items` | `appsec-review/lean-freeze-round-items/1` | current_out | optional | gap |
 | `job_lean_statement_check` | `lean_statement_check` | `appsec-review/lean-statement-check/1` | current_out | optional | gap |
 | `job_lean_statement_check` | `lean_statement_check_round_items` | `appsec-review/lean-statement-check-round-items/1` | current_out | optional | gap |
+| `job_lean_fact_proof` | `lean_fact_statement` | `appsec-review/lean-fact-statement/1` | current_out | optional | gap |
+| `job_lean_fact_proof` | `lean_fact_proof` | `appsec-review/lean-fact-proof/1` | current_out | optional | gap |
+| `job_lean_fact_proof` | `lean_fact_proof_source` | `appsec-review/lean-proof-source/1` | current_out | optional | gap |
+| `job_lean_fact_proof` | `lean_fact_round_items` | `appsec-review/lean-fact-round-items/1` | current_out | optional | gap |
 | `job_lean_determination` | `lean_determination_result` | `appsec-review/lean-determination-result/1` | current_out | optional | gap |
-| `job_lean_determination` | `lean_fact_statement` | `appsec-review/lean-fact-statement/1` | current_out | optional | gap |
-| `job_lean_determination` | `lean_fact_proof` | `appsec-review/lean-fact-proof/1` | current_out | optional | gap |
 | `job_lean_determination` | `lean_proof_source` | `appsec-review/lean-proof-source/1` | current_out | optional | gap |
 | `job_lean_determination` | `lean_determination_round_items` | `appsec-review/lean-determination-round-items/1` | current_out | optional | gap |
 
@@ -319,31 +321,41 @@ flowchart LR
   input_schema13["appsec-review/lean-statement-check-round-items/1"]
   producer13 --> input13 --> job
   input13 -. schema .-> input_schema13
-  producer14["job_lean_determination"]
-  input14["lean_determination_result"]
-  input_schema14["appsec-review/lean-determination-result/1"]
+  producer14["job_lean_fact_proof"]
+  input14["lean_fact_statement"]
+  input_schema14["appsec-review/lean-fact-statement/1"]
   producer14 --> input14 --> job
   input14 -. schema .-> input_schema14
-  producer15["job_lean_determination"]
-  input15["lean_fact_statement"]
-  input_schema15["appsec-review/lean-fact-statement/1"]
+  producer15["job_lean_fact_proof"]
+  input15["lean_fact_proof"]
+  input_schema15["appsec-review/lean-fact-proof/1"]
   producer15 --> input15 --> job
   input15 -. schema .-> input_schema15
-  producer16["job_lean_determination"]
-  input16["lean_fact_proof"]
-  input_schema16["appsec-review/lean-fact-proof/1"]
+  producer16["job_lean_fact_proof"]
+  input16["lean_fact_proof_source"]
+  input_schema16["appsec-review/lean-proof-source/1"]
   producer16 --> input16 --> job
   input16 -. schema .-> input_schema16
-  producer17["job_lean_determination"]
-  input17["lean_proof_source"]
-  input_schema17["appsec-review/lean-proof-source/1"]
+  producer17["job_lean_fact_proof"]
+  input17["lean_fact_round_items"]
+  input_schema17["appsec-review/lean-fact-round-items/1"]
   producer17 --> input17 --> job
   input17 -. schema .-> input_schema17
   producer18["job_lean_determination"]
-  input18["lean_determination_round_items"]
-  input_schema18["appsec-review/lean-determination-round-items/1"]
+  input18["lean_determination_result"]
+  input_schema18["appsec-review/lean-determination-result/1"]
   producer18 --> input18 --> job
   input18 -. schema .-> input_schema18
+  producer19["job_lean_determination"]
+  input19["lean_proof_source"]
+  input_schema19["appsec-review/lean-proof-source/1"]
+  producer19 --> input19 --> job
+  input19 -. schema .-> input_schema19
+  producer20["job_lean_determination"]
+  input20["lean_determination_round_items"]
+  input_schema20["appsec-review/lean-determination-round-items/1"]
+  producer20 --> input20 --> job
+  input20 -. schema .-> input_schema20
   output0["lean_maintenance_round"]
   output_schema0["appsec-review/lean-maintenance-round/1"]
   job --> output0
