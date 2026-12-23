@@ -26,6 +26,7 @@ import sys
 import tempfile
 import threading
 import time
+from typing import Any
 
 from .errors import ExecutionContractError, ExecutionLimit, FailureCategory, ModelTimeout, ProviderError, failure_category
 
@@ -125,6 +126,46 @@ def _ensure_sdk_process_group_popen() -> None:
         subproc = getattr(client_mod, "subprocess", None)
         if subproc is not None and not getattr(subproc, "_appsec_pgroup_wrapped", False):
             client_mod.subprocess = _GroupedSubprocessModule(subproc)
+
+
+_RUNTIME_LIMIT_NAMES = {"maxPromptTokens": "max_prompt_tokens", "maxOutputTokens": "max_output_tokens",
+                        "maxContextWindowTokens": "max_context_window_tokens"}
+
+
+def _ensure_sdk_limit_names() -> None:
+    """The SDK sends token limits under names the Copilot runtime silently ignores; use the names it reads."""
+    client_mod = sys.modules.get("copilot.client")
+    with _POPEN_PATCH_LOCK:
+        convert = getattr(client_mod, "_capabilities_to_dict", None)
+        if convert is None or getattr(convert, "_appsec_limit_names", False):
+            return
+
+        def renamed(capabilities):
+            wire = convert(capabilities)
+            if isinstance(wire.get("limits"), dict):
+                wire["limits"] = {_RUNTIME_LIMIT_NAMES.get(name, name): value
+                                  for name, value in wire["limits"].items()}
+            return wire
+
+        renamed._appsec_limit_names = True
+        client_mod._capabilities_to_dict = renamed
+
+
+async def _load_catalog(client) -> dict[str, Any]:
+    """The models by ID. The SDK leaves out their output maximum, so take it from the runtime's own list."""
+    catalog = {item.id: item for item in await client.list_models()}
+    rpc = getattr(client, "_client", None)
+    if rpc is None:
+        return catalog
+    listed = await rpc.request("models.list", {})
+    for entry in listed.get("models") or () if isinstance(listed, Mapping) else ():
+        capabilities = entry.get("capabilities") if isinstance(entry, Mapping) else None
+        known = capabilities.get("limits") if isinstance(capabilities, Mapping) else None
+        item = catalog.get(entry.get("id")) if isinstance(known, Mapping) else None
+        limits = getattr(getattr(item, "capabilities", None), "limits", None)
+        if limits is not None:
+            limits.max_output_tokens = known.get("max_output_tokens")
+    return catalog
 
 
 def popen_in_process_group(*args, **kwargs) -> subprocess.Popen:
@@ -638,6 +679,7 @@ async def _client():
         raise ProviderError("Copilot SDK is unavailable; install appsec-review[copilot]",
                             code="sdk_unavailable") from exc
     _ensure_sdk_process_group_popen()
+    _ensure_sdk_limit_names()
     home = auth_home()
     if not home.is_dir():
         raise ProviderError("Copilot worker login is missing", code="authentication_missing")
@@ -762,6 +804,7 @@ class ConnectionObservation:
     policy_refusal: ProviderError | None = None
     peak_input_tokens: int | None = None
     peak_output_tokens: int | None = None
+    model_limits: Mapping[str, Any] | None = None
 
     def record_subcall_peaks(
         self,
@@ -959,7 +1002,7 @@ class _Worker:
             # A cached catalog must not make a dead connection look healthy; refresh expired catalog in-place.
             await self.client.ping()
             if not self.catalog or _catalog_clock() >= self.expires:
-                self.catalog = {item.id: item for item in await self.client.list_models()}
+                self.catalog = await _load_catalog(self.client)
                 self.expires = _catalog_clock() + _CATALOG_TTL_SECONDS
         else:
             started = _startup_clock()
@@ -967,7 +1010,7 @@ class _Worker:
             self.home = auth_home()
             try:
                 self.client = await self.stack.enter_async_context(_client())
-                self.catalog = {item.id: item for item in await self.client.list_models()}
+                self.catalog = await _load_catalog(self.client)
                 self.expires = _catalog_clock() + _CATALOG_TTL_SECONDS
             finally:
                 self.transport_tasks = asyncio.all_tasks() - before
