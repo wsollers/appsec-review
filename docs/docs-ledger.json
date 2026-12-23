@@ -4564,6 +4564,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "schema",
+      "path": "docs/schemas/lean/lean-run-record.schema.json",
+      "reason": "Closed JSON Schema contract (lean-run-record.schema.json) for the saved record of one run of Lean decisions.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
       "path": "docs/schemas/lean/lean-statement-choice.schema.json",
       "reason": "Closed JSON Schema contract (lean-statement-choice.schema.json) for choosing the Lean statement of a claim.",
       "subsystem": "review inference and guidance"
