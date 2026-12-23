@@ -433,6 +433,10 @@ measure how often that happens.
 - **Asking:** each description is put to the agent through the same check, with the same instructions and source, as
   a contract's own description. The first readable answer counts. The items stay private until the pipeline's
   descriptions have been checked. The hash of the final set is registered before the first call.
+- **The final set** is registered under `planted`. Blind agents read all items without knowing which were changed, and
+  found all 20 wrong ones. Seven correct ones left a doubt and were replaced. One of the seven was in fact wrong, by
+  the evaluator's mistake. One sentence was corrected in seven items, wrong ones among them. All new and corrected
+  items were read blind again.
 
 **The mark, fixed before the first call.** The agent passes if both hold:
 
@@ -636,6 +640,38 @@ refutation. They are also reported apart:
 - A harness does not say which kind each of its conditions is. An agent that has not seen the labels
   sorts them before the tool runs. If it is unclear, the condition counts as being about callers, so
   that doubt cannot help the pipeline.
+
+### Memory errors elsewhere
+
+A fact about an object is judged without memory errors in other places. This example shows why: the stored size of a
+packet never exceeds its buffer, unless some other code writes past the end of its own array and hits the packet. No
+fact about any object would hold otherwise.
+
+| A write that changes the object | Counts against the fact |
+|---|---|
+| By any function through a pointer that is meant to lead to the object | Yes |
+| By an access that runs from one member of the object into another | Yes |
+| By an access that leaves a different object | No. It is a finding of its own |
+| Through a pointer to memory that is no longer valid | No. It is a finding of its own |
+
+A refutation that rests on such a fact therefore assumes that no such error happened earlier in the same run of the
+program. The pipeline's record names this assumption.
+
+- **Nothing else changes.** Labels, outcomes, thresholds and the results (a) to (d) stay the same. A wrong refutation
+  stays wrong, whatever it assumes.
+- **The report lists these refutations as a group**, with how many were wrong, beside the same figure for all others.
+- **It also shows those in a program that has another memory finding**, because there the assumption may be false. It
+  counts them twice: where the pipeline or a tool confirmed such a finding, and where one is labelled real, which also
+  covers those that nobody confirmed. For a confirmation, a check that was never made counts as passed here, so that
+  the group is rather too large than too small.
+- **A memory finding** has a weakness type that can change memory outside an object or use a dead pointer: CWE-119 to
+  124, 129, 131, 134, 415, 416, 672, 680, 763, 786 to 788, 805, 806, 823 to 825 and 843. A read out of bounds
+  (CWE-125) is not one, because it changes nothing.
+- **A program** is the edge daemon, the game server or the app in Smoke C++, by the top folder of the finding's places.
+  In DDNet it is one version of the code, because all its programs share the network code.
+- **CBMC and ESBMC follow the same rule.** A refutation is in the group (`object_facts`) if the tool proved an
+  object's state function by function, or if that is unclear. If the tool covered every way the program can reach the
+  call, it checked the other accesses too, and the refutation is not in the group.
 
 ### When callers rule out the reported input
 
@@ -1030,6 +1066,8 @@ for each finding.
   `run_id` and `pipeline_commit`. There is one for each list, and for the DDNet list one for each version of the
   code. The scorer refuses a run that is not named there.
 - **The commit is stated, not checked.** A run records what its sources were, but not as a commit.
+- **The commit must contain `e411602b97f819da5090dfd22afd826814b34ba0`.** Before that fix, a refutation could rest on
+  an exception ending the program although some caller might catch it. The evaluator checks this when naming the run.
 - **Any other run is reported beside it**, marked as made after results were known. It never replaces it.
 - **Trial runs of the jobs don't use a registered list.** If one did, the report says so.
 
@@ -1107,7 +1145,8 @@ the pipeline, the scorer takes it from the result's `ruled_out_inputs`. A proved
 behaviour in that list doesn't set it. A refutation without the list can't be read. The list has only conditions
 that the statement's author marked. If the author leaves one out and the statement check misses that too, the
 refutation is missing from this group. If two contracts refute the same finding, the refutation without such a
-condition is used.
+condition is used. `object_facts` marks a refutation that rests on a fact about an object. For the pipeline, the
+scorer takes it from the kind of the facts used, so it doesn't depend on whether the record names what they assume.
 
 A refutation can rest on a fact that functions of another contract keep as well. The labels, the checks and the
 share of the cost then cover what it uses in both contracts. If the other contract's records are not in the same
@@ -1133,6 +1172,8 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 - **The models can miss a write that runs from one member of a structure into the next.** Such a finding can be
   confirmed but not refuted, and gets an undecided reason of its own. That limits how many false positives the
   pipeline can remove. It changes no rule.
+- **A refutation that rests on a fact about an object can be wrong because of a memory error elsewhere**, which the
+  fact leaves aside. See [Memory errors elsewhere](#memory-errors-elsewhere).
 - The tests with wrong descriptions and with ruled-out inputs are small, and the evaluator writes their items. A real
   mistake in a contract may be harder to see than a planted one.
 - Nothing tests the descriptions of third-party code. The checking agent only says whether what it sees contradicts
@@ -1199,3 +1240,6 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | Added the rule for refutations where judged callers rule out the input that the finding describes, because the pipeline will allow those after a separate question. They count in full, are listed as a group with how often the source-reading model was right too, and each verdict gets a fourth result, (d), without them. CBMC and ESBMC follow the same rule. Added a planted test for them with 20 wrong and 20 correct items and the same mark as for wrong descriptions. Made at the coordinator's request, before any item was written or asked. Until now such findings were always undecided, so (a) can now decide more of them. Verdict thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | Fixed the entry functions for the registered Smoke C++ findings, taken from the contracts by a script. Said how a run without a saved round is scored: all its claims are undecided, as the rule for a run that never finishes already said. The scorer now takes from the pipeline's result which refutations rest on callers that rule out the reported input. Outcomes and verdict thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | Registered the hashes for the test with wrong descriptions: 40 correct descriptions of functions, every changed version that the draw can pick, and the script that draws. This was done before the draw. Native runs contradict every changed version, and no native run contradicts a correct one. The checking agent has seen none of them. Outcomes, thresholds and the mark are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | Registered the final set for the test with wrong descriptions, after blind agents had read every item. Seven correct items were replaced and one sentence was corrected in seven items. The checking agent has seen none of them. Outcomes, thresholds and the mark are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | Added the rule for facts about an object: a write that reaches it only through a memory error in another object or a dead pointer does not count against the fact. The report lists the refutations that rest on such facts, and those in a program with another memory finding. Fixed what counts as a memory finding and as a program. CBMC and ESBMC follow the same rule. Made at the coordinator's request. Outcomes, labels and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | A registered run must use a pipeline commit that contains `e411602b9`, which stops a refutation from relying on an exception that may be caught. Recorded that the session that builds global variables had, by its account, no contact with the evaluation folder. Outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
