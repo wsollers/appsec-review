@@ -3489,6 +3489,56 @@ LEAN_MODEL_GENERATION_TOOL_IO = Artifact(
     description='Compiler output, compiled Lean modules and container receipts.',
 )
 
+# 43b. job_lean_correspondence
+LEAN_FUNCTION_CORRESPONDENCE = Artifact(
+    job='job_lean_correspondence',
+    name='lean_function_correspondence',
+    pattern='*/*.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/lean-function-correspondence/1',
+    step='publish',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='How well each model matches its native code: one record for each modeled function, one folder for each component.',
+)
+LEAN_CORRESPONDENCE_ROUND_ITEMS = Artifact(
+    job='job_lean_correspondence',
+    name='lean_correspondence_round_items',
+    pattern='*/correspondence-round-items.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/lean-correspondence-round-items/1',
+    step='publish',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Which correspondence records were made, kept or dropped in this round and why, one folder for each component.',
+)
+LEAN_CORRESPONDENCE_TOOL_IO = Artifact(
+    job='job_lean_correspondence',
+    name='lean_correspondence_tool_io',
+    pattern='**/*',
+    kind='file',
+    optional=True,
+    schema='appsec-review/container-execution/1',
+    step='state',
+    family='formal_verification',
+    disposition='protected',
+    authority='producer_evidence',
+    sensitivity='sensitive',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Transcripts of the comparisons and container receipts.',
+)
+
 # 43c. job_lean_proposition_freeze
 LEAN_FROZEN_PROPOSITION = Artifact(
     job='job_lean_proposition_freeze',
@@ -3553,6 +3603,38 @@ LEAN_PROPOSITION_FREEZE_TOOL_IO = Artifact(
     store='retrieval',
     query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
     description='Model requests and answers, compiled statements and Lean container receipts for each try.',
+)
+
+# 43d. job_lean_claim_intake
+LEAN_CLAIM_SET = Artifact(
+    job='job_lean_claim_intake',
+    name='lean_claim_set',
+    pattern='lean-claim-set.json',
+    kind='json',
+    schema='appsec-review/lean-claim-set/1',
+    step='collect',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Every supplied, scanned, reviewed or earlier finding, as a claim to decide or a listed exclusion.',
+)
+LEAN_CLAIM_INTAKE = Artifact(
+    job='job_lean_claim_intake',
+    name='lean_claim_intake',
+    pattern='lean-claim-intake.json',
+    kind='json',
+    schema='appsec-review/lean-claim-intake/1',
+    step='collect',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Where each claim came from, how it was followed to this source and what remains of removed code.',
 )
 
 # 44. job_poc_generation
@@ -4149,11 +4231,20 @@ ARTIFACTS_BY_JOB: Mapping[str, tuple[Artifact, ...]] = MappingProxyType({
         LEAN_MODEL_ROUND_ITEMS,
         LEAN_MODEL_GENERATION_TOOL_IO,
     ),
+    "job_lean_correspondence": (
+        LEAN_FUNCTION_CORRESPONDENCE,
+        LEAN_CORRESPONDENCE_ROUND_ITEMS,
+        LEAN_CORRESPONDENCE_TOOL_IO,
+    ),
     "job_lean_proposition_freeze": (
         LEAN_FROZEN_PROPOSITION,
         LEAN_UNFROZEN_RESULT,
         LEAN_FREEZE_ROUND_ITEMS,
         LEAN_PROPOSITION_FREEZE_TOOL_IO,
+    ),
+    "job_lean_claim_intake": (
+        LEAN_CLAIM_SET,
+        LEAN_CLAIM_INTAKE,
     ),
     "job_poc_generation": (
         POC_GENERATION_SUMMARY,

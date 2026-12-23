@@ -2636,6 +2636,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "operations",
+      "path": "docs/operations/job_lean_claim_intake.md",
+      "reason": "Canonical operational job contract for job_lean_claim_intake.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
       "path": "docs/operations/job_lean_finding_verification.md",
       "reason": "Canonical operational job contract for job_lean_finding_verification.",
       "subsystem": "review inference and guidance"
@@ -2655,6 +2663,14 @@
       "path": "docs/operations/job_lean_history.md",
       "reason": "Canonical operational job contract for job_lean_history.",
       "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
+      "path": "docs/operations/job_lean_proposition_freeze.md",
+      "reason": "Canonical operational job contract for job_lean_proposition_freeze.",
+      "subsystem": "review inference and guidance"
     },
     {
       "decision_record": false,
@@ -4412,6 +4428,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "schema",
+      "path": "docs/schemas/lean/lean-claim-intake.schema.json",
+      "reason": "Closed JSON Schema contract (lean-claim-intake.schema.json) for collecting findings as Lean claims.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
       "path": "docs/schemas/lean/lean-counterexample-witness.schema.json",
       "reason": "Closed JSON Schema contract (lean-counterexample-witness.schema.json) for Lean formalization and finding verification.",
       "subsystem": "scanners and evidence collection"
@@ -4463,6 +4487,14 @@
       "path": "docs/schemas/lean/lean-obligation-proposal.schema.json",
       "reason": "Closed JSON Schema contract (lean-obligation-proposal.schema.json) for Lean formalization and finding verification.",
       "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/lean/lean-statement-choice.schema.json",
+      "reason": "Closed JSON Schema contract (lean-statement-choice.schema.json) for choosing the Lean statement of a claim.",
+      "subsystem": "review inference and guidance"
     },
     {
       "decision_record": false,

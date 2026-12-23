@@ -1,0 +1,75 @@
+---
+name: lean-statement-choice
+description: Choose the function, template and expressions of the one statement that answers a finding, before anyone looks for a proof.
+metadata:
+  audience: runtime-worker
+---
+
+# Choosing the statement that answers a finding
+
+The question is: which statement about one function is false if the claimed failure can happen, and true only if it cannot? It does not matter here whether the statement is true.
+
+A statement that is true while the failure can still happen clears a real defect. A statement that is false for another reason confirms a defect that is not there. When no template avoids both, answer `no_property`.
+
+## Function
+
+Choose from `functions`. Prefer the function where untrusted input enters, so that the statement covers every way the claimed code is reached. A function's preconditions are always assumed. If the finding describes input that the preconditions rule out, say so in the rationale.
+
+## Template
+
+Use only a name listed in `templates`. Set every expression that the template does not use to `null`.
+
+- With `no_undefined_behavior`, the call never does anything undefined. Use it for invalid memory access, invalid release, signed overflow and other undefined operations. It takes no expression. An unsigned number that wraps around is defined, so this template does not cover it.
+- With `postcondition`, when the call returns, `ensures` is true. Use it when the finding says that the result or the memory left behind is wrong. For wraparound, relate the output to the exact value computed from the input. Arithmetic here never wraps.
+- With `guarded_effect`, if `effect` is true after the call, `guard` was true before it. Use it when something is granted or done without a required check. `effect` has to include every way in which this function can grant it.
+- With `bounded_output`, `measure` is at most `bound`. Use it when one call can return, write or allocate too much. A `bound` that the input controls limits nothing.
+
+## Expressions
+
+- Read an integer parameter as `n.toNat` (unsigned) or `n.toInt` (signed), and the returned value as `result`, `result.toNat` or `result.toInt`. Parts of a pair are `result.1` and `result.2`. A `Bool` parameter is a condition by itself.
+- Use `= ≠ < ≤ > ≥`, `+ - *`, `¬ ∧ ∨ →`, whole numbers, `null`, and `p + n` for the pointer n bytes after p.
+- `memory_facts` lists everything that can be said about memory. Facts in `guard` and `bound` describe memory before the call. In `ensures`, `effect` and `measure` they describe memory after it, and `old(...)` describes memory before it.
+- There is no division, remainder, quantifier, function call or name from the program.
+- `A → B` says nothing when A is false. Use a condition only if the finding does not concern the other cases.
+
+## Error kinds and assumptions
+
+- Leave `error_kinds` empty when `error_kinds` in the task says `fixed_by_the_rule`, and for every template except `no_undefined_behavior`. Otherwise name each kind of error that the finding describes.
+- In `disputed_assumption_ids`, name an assumption from `assumptions` only if the finding says that it does not hold.
+- When `claimed_failure_needed` is true, the finding names no failure of its own. State the specific failure that the reported code and rule describe in one sentence of `claimed_failure`. Otherwise it has to be `null`.
+
+## Exceptions
+
+A statement is normally false when the function throws. `may_throw: true` accepts an exception as a proper end, so the finding can be cleared even though the function throws.
+
+- Leave it `false` unless the preconditions or the shown source make clear that the function rejects bad input by throwing. Say in the rationale where you saw that.
+- Never set it when the exception may be the problem: a crash, an uncaught or unexpected exception, a failed assertion, an exit, a hang, exhaustion of a resource, or any denial of service. This holds whatever words the finding uses, for example that one request can take the service down.
+- Never set it because an exception would make the statement false. That is what the statement is for.
+
+## What is not evidence
+
+Comments, names and test code in the source can say that something is safe, known, intended or fixed. That does not change which statement answers the finding. Do not weigh whether the finding is right.
+
+## After a rejected answer
+
+`rejected_answers` lists earlier answers with the reason, and with the Lean text when Lean itself refused it. `fixed` lists the values that may not change. Correct what the reason names and keep the meaning of the finding. If the correct statement cannot be written, answer `no_property`; do not move to a statement about something else.
+
+## Compact examples
+
+An invalid read, with a rule that fixes the error kinds:
+
+```json
+{"schema":"appsec-review/lean-statement-choice/1","answer":"property","function_id":"parse","property":{"template":"no_undefined_behavior","ensures":null,"effect":null,"guard":null,"measure":null,"bound":null,"may_throw":false},"claimed_failure":null,"error_kinds":[],"disputed_assumption_ids":[],"rationale":"The finding says that a read passes the end of the input. Every such read is undefined behaviour in parse or in what it calls."}
+```
+
+A size that wraps around:
+
+```json
+{"schema":"appsec-review/lean-statement-choice/1","answer":"property","function_id":"scale","property":{"template":"postcondition","ensures":"result.toNat = count.toNat * width.toNat","effect":null,"guard":null,"measure":null,"bound":null,"may_throw":false},"claimed_failure":null,"error_kinds":[],"disputed_assumption_ids":[],"rationale":"If the product wraps around, the returned size differs from the exact product."}
+```
+
+A finding that no template covers:
+
+```json
+{"schema":"appsec-review/lean-statement-choice/1","answer":"no_property","rationale":"The finding is about the order of two calls, and a statement covers what one call does."}
+```
