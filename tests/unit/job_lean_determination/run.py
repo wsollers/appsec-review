@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
@@ -20,6 +21,7 @@ from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.bundle import RoundBundle, complete_bundle, save_bundle
 from appsec_review.lean.determination.checker import ProofCheck, ProofChecker, Refusal
 from appsec_review.lean.determination.claims import Claim
+from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.counterexample import (
     Assumptions,
     FactInputs,
@@ -29,7 +31,8 @@ from appsec_review.lean.determination.counterexample import (
 from appsec_review.lean.determination.dependencies import Grounds
 from appsec_review.lean.determination.facts import FactProof, FactStatement
 from appsec_review.lean.determination.identity import SourceLocation, Tool
-from appsec_review.lean.determination.inventory import SnapshotInventory
+from appsec_review.lean.determination.inventory import CallGraph, SnapshotInventory
+from appsec_review.lean.determination.model import ModelManifest
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.result import (
     Counterexample,
@@ -72,6 +75,7 @@ from tests.unit.lean_determination.examples import (
     part_checks,
     sha,
 )
+from tests.unit.lean_determination.scenes import Scene
 
 OUT_OF_BOUNDS = V.ModelErrorKind.OUT_OF_BOUNDS_READ
 ANSWER = "appsec-review/lean-proof-answer/1"
@@ -87,6 +91,39 @@ def usable(place: Target, **changes: Any) -> Target:
     """The target, with the contracts beside it, with models that the installed support library can compile."""
     return replace(place, support=Tool("support", "1", support_digest()),
                    beside=tuple(usable(row) for row in place.beside), **changes)
+
+
+def _settings(place: Target) -> dict[str, Any]:
+    return {row.name: getattr(place, row.name) for row in fields(Target)}
+
+
+class CompiledTwice(Target):
+    """A target with a second compiled version of ``parse``, ``parse_b``."""
+
+    @classmethod
+    def of(cls, place: Target) -> CompiledTwice:
+        return cls(**_settings(place))
+
+    @property
+    def once(self) -> Target:
+        return Target(**_settings(self))
+
+    @property
+    def _scene(self) -> Scene:
+        place = self.once
+        return Scene(place.contract, place.manifest, place.graph).compiled_twice()
+
+    @property
+    def graph(self) -> CallGraph:
+        return self._scene.graph
+
+    @property
+    def contract(self) -> ComponentContract:
+        return self._scene.contract
+
+    @property
+    def manifest(self) -> ModelManifest:
+        return self._scene.manifest
 
 
 def edited(place: Target, name: str, **settings: Any) -> Target:
@@ -128,6 +165,29 @@ class Writer:
     def in_turn(cls, *answers: ModelResult | Exception) -> Writer:
         rest = list(answers)
         return cls(lambda _: rest.pop(0))
+
+
+TOOLS = ("container", "model", "proof check")
+
+
+def broken(tool: str, function_id: str, name: str) -> dict[str, Any]:
+    """Arguments of ``run`` with which one tool fails whenever it works on a statement about one function."""
+    error, mark = OSError(f"the {tool} is gone"), f"  -- {function_id}"
+
+    def write(task: Mapping[str, Any]) -> ModelResult | Exception:
+        if not re.search(rf"\b{name}\b", task["statement"]["meaning"][1]):
+            return proves()
+        return error if tool == "model" else proves(PROOF + mark)
+
+    def answer(usual: Callable[..., Any]) -> Callable[..., Any]:
+        def work(*about: Any) -> Any:
+            if tool == "container" and about[-1].function_id == function_id:
+                raise error
+            return usual(about[-1])
+        return work
+
+    return {"writer": Writer(write), "searched": answer(passes), "tried": answer(allows),
+            "refuses": lambda source: error if tool == "proof check" and mark in source else None}
 
 
 @dataclass
@@ -309,6 +369,8 @@ def _elsewhere(place: Target, statement: FrozenProposition) -> list[StatementChe
 def _module(place: Target, name: str) -> str:
     """The text whose digest the example manifest gives for a module."""
     key = name.removeprefix("Model.t.")
+    if isinstance(place, CompiledTwice):
+        return key if key == "parse_b" else _module(place.once, name)
     return f"model {place.graph.digest(V.DependencyKind.FUNCTION_CLOSURE, place.graph.rows[key].key)}" + (
         " rewritten" * (key in place.rewritten))
 

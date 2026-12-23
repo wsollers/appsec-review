@@ -5,13 +5,17 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from appsec_review.jobs.job_lean_determination.records import StepKind, StepResult
 from appsec_review.lean.determination.counterexample import FactInputs
 from appsec_review.lean.determination.vocabulary import CheckAnswer, DecisionBasis, Disposition
 from tests.unit.job_lean_determination.run import (
+    TOOLS,
     Given,
     Ran,
     Writer,
+    broken,
     edited,
     finding,
     gives_up,
@@ -81,13 +85,13 @@ def test_a_fact_that_no_input_satisfies_is_not_proved(tmp_path: Path) -> None:
     assert done.decided == {"V-1": UNPROVED} and not done.writer.requests
 
 
-def test_a_broken_tool_leaves_the_fact_unfinished(tmp_path: Path) -> None:
-    def tried(statement: Any) -> FactInputs:
-        raise OSError("the container did not start")
-
-    done = decide(tmp_path, tried=tried)
-    assert done.decided == {"V-1": UNPROVED} and all(row.unfinished for row in done.fact_proofs)
-    assert all("did not start" in row.detail for row in done.fact_proofs)
+@pytest.mark.parametrize("tool", TOOLS)
+def test_a_tool_failure_affects_one_fact(tmp_path: Path, tool: str) -> None:
+    done = decide(tmp_path, **broken(tool, "buffer_drop", "Buffer::drop"))
+    failed = {row.function_id: row for row in done.fact_proofs if row.proof is None}
+    assert set(failed) == {"buffer_drop"} and len(done.fact_proofs) > 1
+    assert failed["buffer_drop"].unfinished and f"the {tool} is gone" in failed["buffer_drop"].detail
+    assert done.decided == {"V-1": UNPROVED} and done.unit["terminal_status"] == "COMPLETED_WITH_GAPS"
 
 
 def test_facts_for_claims_that_cannot_be_refuted_are_not_attempted(tmp_path: Path) -> None:

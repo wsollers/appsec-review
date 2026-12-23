@@ -9,7 +9,7 @@ from pathlib import Path
 import time
 from typing import Any, Protocol
 
-from appsec_review.inference import Infer
+from appsec_review.inference import Infer, ModelRequest, ModelResult, ReviewModelRequest
 from appsec_review.inference import infer as default_infer
 from appsec_review.interchange import GapCode, ProducerStatus, producer_gap
 from appsec_review.jobs.artifacts import (
@@ -30,6 +30,7 @@ from appsec_review.lean.determination.identity import Cost, Tool
 from appsec_review.lean.determination.result import DeterminationResult
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.vocabulary import UndecidedReason
+from appsec_review.observability.model_calls import call_model
 from appsec_review.runtime import (
     DispatchClass,
     Job,
@@ -140,22 +141,35 @@ def _publish(job: JobContext, inputs: Inputs, facts: Sequence[Fact], cases: Sequ
     return document
 
 
-def _gaps(unit: UnitContext, inputs: Inputs, cases: Sequence[Case]) -> list[Any]:
+def _gaps(unit: UnitContext, inputs: Inputs, facts: Sequence[Fact], cases: Sequence[Case]) -> list[Any]:
     """What this run could not examine because something was missing or broke."""
     rows = [(GapCode.INPUT_UNAVAILABLE, row.contract_id, f"no model of {row.contract_id} was published")
             for row in inputs.unmodeled]
     rows += [(GapCode.INPUT_UNAVAILABLE, row.round_id,
               f"this run has no model of {row.contract_id}, so its earlier decisions were not reused")
              for row in inputs.rounds if row.plan is None and row.contract_id is not None]
+    rows += [(GapCode.PRODUCER_REPORTED_GAP, row.statement.ref.sha256, row.record.detail[:480])
+             for row in facts if row.record.unfinished and row.pointless is None and row.first is None]
     rows += [(GapCode.PRODUCER_REPORTED_GAP, row.claim.ref.sha256, row.result.explanation[:480])
              for row in cases if row.result.undecided_reason in _FAILED]
     return [producer_gap(code, text, unit_id=unit.unit_id, scope_id=scope) for code, scope, text in rows]
 
 
+def _recorded(infer: Infer, unit: UnitContext) -> Infer:
+    """Every call with its cost in the telemetry of the run, which is there even if this attempt never ends."""
+    def call(request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
+        job = unit.job
+        return call_model(infer, request, timeout_seconds=timeout_seconds, run_root=Path(job.run_root),
+                          run_id=job.run_id, job_id=JOB_ID, attempt_id=job.attempt_id, step_id=unit.step_id,
+                          task_id=unit.task_id, retry_count=getattr(request, "remediation_attempt", 0))
+    return call
+
+
 def _decide_all(unit: UnitContext, settings: DeterminationSettings, infer: Infer, toolbox: Toolbox,
-                resolved: Mapping[str, Any], meter: Meter, started: float) -> tuple[Inputs, dict[str, Any], list[Case]]:
+                resolved: Mapping[str, Any], meter: Meter, started: float,
+                ) -> tuple[dict[str, Any], list[Any], list[Case]]:
     job, repository_root = unit.job, Path(unit.job.repository_root)
-    writer = ProofWriter(repository_root, Path(job.run_root), settings, infer)
+    writer = ProofWriter(repository_root, Path(job.run_root), settings, _recorded(infer, unit))
     settings_sha256 = settings.search_sha256(writer.guidance_sha256)
     claims = load_claims(job)
     preparation = Preparation(meter)
@@ -169,7 +183,8 @@ def _decide_all(unit: UnitContext, settings: DeterminationSettings, infer: Infer
     inputs, facts = FactProver(inputs, tools, search, store, meter, preparation, settings.workers, deadline).prove()
     cases = Decider(inputs, tools, search, store, meter, preparation, job.target_root, settings.workers,
                     deadline).decide()
-    return inputs, _publish(job, inputs, facts, cases, search, preparation, settings_sha256), list(cases)
+    document = _publish(job, inputs, facts, cases, search, preparation, settings_sha256)
+    return document, _gaps(unit, inputs, facts, cases), list(cases)
 
 
 def _unit(infer: Infer, open_toolbox: OpenToolbox) -> Callable[[UnitContext], Mapping[str, Any]]:
@@ -185,10 +200,9 @@ def _unit(infer: Infer, open_toolbox: OpenToolbox) -> Callable[[UnitContext], Ma
         resolved, meter = resolved_configuration(job.run_root), Meter()
         toolbox = open_toolbox(unit, resolved, settings.budget, meter)
         try:
-            inputs, document, cases = _decide_all(unit, settings, infer, toolbox, resolved, meter, started)
+            document, gaps, cases = _decide_all(unit, settings, infer, toolbox, resolved, meter, started)
         finally:
             toolbox.close()
-        gaps = _gaps(unit, inputs, cases)
         counts = Counter(row.result.outcome.value for row in cases)
         return {"terminal_status": (ProducerStatus.COMPLETED_WITH_GAPS if gaps else ProducerStatus.SUCCEEDED).value,
                 "sha256": canonical_json_sha256(document), "claims": len(cases),
