@@ -112,12 +112,12 @@ vector_filled = """
 # `lean` says what a statement may assume about a call, in the clauses of determination/outside.py. A row
 # without it says what no clause can, and a function that needs it stays undecided. `ends` marks a function
 # that stops the process. The generator writes that assumption itself.
-# {texts:} stands for: every pointer argument from the second on is a zero-terminated string.
 
 [[outside]]
 symbol = "dbg_assert_imp"
 guarantor = "library"
-statement = "It logs the failed condition, calls the registered handler if there is one, and stops the process. It never returns."
+statement = """It logs the failed condition and stops the process. In between, it calls the registered handler if there is one and
+no assertion has failed before. It never returns."""
 why = """src/base/dbg.cpp:21-50 ends with `__builtin_trap`. `dbg_assert` is active in every build type (src/base/dbg.h:27), so
 a failed check is an intended stop. Only an exception from the logger or from the handler could leave the function before
 that (dbg.cpp:32-39)."""
@@ -135,33 +135,33 @@ ends = true
 symbol = "_Z7dbg_msgPKcS0_z"
 guarantor = "library"
 statement = """`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of
-the game client keep their own lines. The system name, the format string and every pointer after them have to be
-zero-terminated strings. This covers the game client, the tools, and a server
-without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on
-during the call, through the UDP or console code."""
+the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format
+string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client,
+the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger
+sends the line on during the call, through the UDP or console code."""
 why = """dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread
 CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console
 clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72,
 767-778, assertion_logger.cpp:35-44). A nested log call does nothing."""
 refs = ["src/base/dbg.cpp:57-63", "src/base/log.cpp:76-140", "src/engine/server/server_logger.cpp:14-42", "src/engine/server/server.cpp:660-670", "src/engine/server/server.cpp:1496-1515", "src/game/client/components/console.cpp:54-72", "src/game/client/components/console.cpp:767-778", "src/engine/shared/assertion_logger.cpp:35-44"]
 pins = ["function_closure:_ZN13CServerLogger3LogEPK11CLogMessage", "function_closure:_ZN14CConsoleLogger3LogEPK11CLogMessage", "function_closure:_ZN16CAssertionLogger3LogEPK11CLogMessage"]
-lean = "returns; requires terminated(arg1) ∧ {texts:}"
+lean = "returns; requires terminated(arg1); format arg2"
 
 [[outside]]
 symbol = "_Z7log_log5LEVELPKcS1_z"
 guarantor = "library"
 statement = """`log_log` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of
-the game client keep their own lines. The system name, the format string and every pointer after them have to be
-zero-terminated strings. This covers the game client, the tools, and a server
-without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on
-during the call, through the UDP or console code."""
+the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format
+string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client,
+the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger
+sends the line on during the call, through the UDP or console code."""
 why = """log.cpp:76-140 builds the line in a local buffer and hands it to the installed logger. On the main thread
 CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console
 clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72,
 767-778, assertion_logger.cpp:35-44). A nested log call does nothing."""
 refs = ["src/base/log.cpp:76-140", "src/engine/server/server_logger.cpp:14-42", "src/engine/server/server.cpp:660-670", "src/engine/server/server.cpp:1496-1515", "src/game/client/components/console.cpp:54-72", "src/game/client/components/console.cpp:767-778", "src/engine/shared/assertion_logger.cpp:35-44"]
 pins = ["function_closure:_ZN13CServerLogger3LogEPK11CLogMessage", "function_closure:_ZN14CConsoleLogger3LogEPK11CLogMessage", "function_closure:_ZN16CAssertionLogger3LogEPK11CLogMessage"]
-lean = "returns; requires {texts:}"
+lean = "returns; requires terminated(arg2); format arg3"
 
 [[outside]]
 symbol = "_Z13log_log_color5LEVEL9LOG_COLORPKcS2_z"
@@ -176,11 +176,11 @@ system = ["vsnprintf"]
 guarantor = "library"
 repeated = "same"
 statement = """`str_format` writes to the first `buffer_size` bytes of the buffer and nowhere else, leaves a zero-terminated text there
-and returns its length. The size has to be positive. The format string and every pointer after it have to be
-zero-terminated strings."""
+and returns its length. The size has to be positive. The arguments after the format string have to fit it in number and type.
+Every text it prints has to be zero-terminated and must not lie in the buffer."""
 why = "src/base/str.cpp:57-87 passes the size to vsnprintf and then shortens a cut-off UTF-8 character at the end."
 refs = ["src/base/str.cpp:57-87"]
-lean = """returns; requires 0 < arg2.toInt ∧ {texts:}; changes arg1, arg2.toInt;
+lean = """returns; requires 0 < arg2.toInt; format arg3; changes arg1, arg2.toInt;
 ensures terminated(arg1) ∧ strlen(arg1) < arg2.toInt ∧ result.toInt = strlen(arg1)"""
 
 [[outside]]
@@ -210,12 +210,12 @@ symbol = "_Z8time_getv"
 system = ["_ZNSt6chrono3_V212steady_clock3nowEv"]
 guarantor = "operating_system"
 repeated = "differs"
-statement = "`time_get` returns a number that is not negative and changes no memory of the UDP code."
-why = """src/base/time.cpp:20-45 returns nanoseconds of std::chrono::steady_clock since the process started. The result is also
-never smaller than an earlier one, but no condition can say so. Once ticks are used, it stays the same until the next tick
-starts."""
+statement = "`time_get` returns a number from 0 to 2 to the power of 62 and changes no memory of the UDP code."
+why = """src/base/time.cpp:20-45 returns nanoseconds of std::chrono::steady_clock since the process started, and 2 to the power of 62
+of them are 146 years. The result is also never smaller than an earlier one, but no condition can say so. Once ticks are used,
+it stays the same until the next tick starts."""
 refs = ["src/base/time.cpp:20-45"]
-lean = "returns; ensures 0 ≤ result.toInt"
+lean = "returns; ensures 0 ≤ result.toInt ∧ result.toInt ≤ 0x4000000000000000"
 
 [[outside]]
 symbol = "_Z18secure_random_fillPvj"
