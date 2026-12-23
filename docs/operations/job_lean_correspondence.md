@@ -55,8 +55,8 @@ after them, for the model and for the native side. The comparison then adds:
 - AddressSanitizer and UndefinedBehaviorSanitizer in one build, and MemorySanitizer in a second one.
 - `-D__always_inline__=__unused__`, which gives functions of the C++ library code of their own when the
   library asks for them to be compiled into their callers only.
-- In the MemorySanitizer build, a changed setting of the C++ library that compiles `std::string` into the
-  program, so that uninitialized reads inside it are seen.
+- A changed setting of the C++ library that compiles `std::string` into the program. The installed library
+  has it precompiled, where a sanitizer doesn't see a wrong access.
 
 `native_build` in each record holds the compiler, all arguments, the image and the hash of the
 AddressSanitizer binary. A `tested` record therefore says that the model does what the unoptimized code
