@@ -17,7 +17,7 @@ from appsec_review.runtime.launch import begin as launch_begin, configured_targe
 from appsec_review.storage import atomic_json
 
 from .job import build_job
-from .scope_execution import parse_scope
+from .scope_execution import parse_scope_parts
 
 
 def build_dagster_job(config, runner_factory):
@@ -78,19 +78,21 @@ def build_dagster_job(config, runner_factory):
         unit = UnitContext(job_context, "parse.dynamic_scopes", "parse", "dynamic_scopes", unit_root,
                            MappingProxyType({"load.accepted_inputs": loaded}))
         started = time.monotonic_ns()
-        result = dict(parse_scope(unit, scope))
+        results = [dict(result) for result in parse_scope_parts(unit, scope)]
         duration_ms = (time.monotonic_ns() - started) // 1_000_000
         dynamic_root = unit_root / "dynamic"
         dynamic_root.mkdir(parents=True, exist_ok=True)
-        atomic_json(dynamic_root / f"{scope['scope_id']}.json", result)
-        counts = result.get("counts", {})
-        job_context.events.write("TREE_SITTER_SCOPE_COMPLETED", unit_id="parse.dynamic_scopes",
-            scope_id=result["scope_id"], language=result["language"], disposition=result["terminal_status"],
-            files_parsed=counts.get("files_parsed", 0), bytes_parsed=counts.get("bytes_parsed", 0),
-            nodes_parsed=counts.get("nodes_parsed", 0), errors=counts.get("diagnostic_count", 0),
-            gaps=len(result.get("gaps", ())), reused=bool(result.get("index_reused")),
-            duration_ms=duration_ms)
-        return result
+        document = {"scope_id": scope["scope_id"], "results": results}
+        atomic_json(dynamic_root / f"{scope['scope_id']}.json", document)
+        for result in results:
+            counts = result.get("counts", {})
+            job_context.events.write("TREE_SITTER_SCOPE_COMPLETED", unit_id="parse.dynamic_scopes",
+                scope_id=result["scope_id"], language=result["language"], disposition=result["terminal_status"],
+                files_parsed=counts.get("files_parsed", 0), bytes_parsed=counts.get("bytes_parsed", 0),
+                nodes_parsed=counts.get("nodes_parsed", 0), errors=counts.get("diagnostic_count", 0),
+                gaps=len(result.get("gaps", ())), reused=bool(result.get("index_reused")),
+                duration_ms=duration_ms)
+        return document
 
     @op(name="standalone__tree_sitter_ast__parse__dynamic_scopes",
         ins={"results": In(list), "claim": In(dict)}, out=Out(Nothing),
