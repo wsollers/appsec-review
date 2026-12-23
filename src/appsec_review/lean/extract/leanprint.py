@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from itertools import groupby
 
 from .mir import E, Joint, S, T, Ty, free_variables, walk
-from .statics import GlobalData
+from .statics import GlobalData, Storage
 from .translate import Translated, ident
 
 PURE: dict[str, str] = {
@@ -130,6 +130,11 @@ def block_text(g: GlobalData) -> str:
             if byte == 0:
                 parts.append(f".ptr (.loc (.{'code' if at.code else 'glob'} {lean_string(at.name)}) {lean_int(at.offset)})")
     return f"Block.ofParts {g.align} [{', '.join(parts)}]"
+
+
+def storage_text(s: Storage) -> str:
+    const = ", const := true" if s.constant else ""
+    return f"{{ name := {lean_string(s.name)}, align := {s.align}, size := {s.size}{const} }}"
 
 
 def lean_int(n: int) -> str:
@@ -450,7 +455,7 @@ class FunctionPrinter:
     def module_text(self) -> LeanModule:
         own = self.definitions("run")
         lines = [*header([self.f.symbol], {self.name_of(c).name for c in self.f.callees}), *own.lines]
-        lines += [*constants(self.f.globals.values()), "", f"end {self.module}", ""]
+        lines += [*constants(self.f.globals.values()), "", *variables(self.f.state.values()), f"end {self.module}", ""]
         return self.result("\n".join(lines), own.fuel, own.ext)
 
     def result(self, text: str, fuel: bool, ext: bool) -> LeanModule:
@@ -476,6 +481,12 @@ def constants(data: Iterable[GlobalData]) -> list[str]:
     for g in sorted(data, key=lambda g: g.name):
         rows.append(f"  ({lean_string(g.name)}, {block_text(g)})")
     return ["def globals : List (String × Block) := [", ",\n".join(rows) + "]"]
+
+
+def variables(data: Iterable[Storage]) -> list[str]:
+    """The storage that a caller has to supply, or nothing if the code uses none."""
+    rows = [f"  {storage_text(s)}" for s in sorted(data, key=lambda s: s.name)]
+    return ["def state : List Storage := [", ",\n".join(rows) + "]", ""] if rows else []
 
 
 def print_function(

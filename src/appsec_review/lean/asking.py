@@ -13,6 +13,7 @@ from appsec_review.inference import (
     Infer,
     ModelOutputError,
     ModelRequest,
+    ModelResult,
     ProviderError,
     emit_remediation_exhausted,
     emit_remediation_started,
@@ -25,6 +26,8 @@ from appsec_review.inference.response_contract import compile_response_contract
 from appsec_review.lean.contracts import LeanModelProfile, LeanRetrySettings
 from appsec_review.lean.determination.identity import Agent, Cost
 from appsec_review.lean.determination.vocabulary import AuthorKind
+from appsec_review.observability.model_calls import call_model
+from appsec_review.runtime import UnitContext
 from appsec_review.runtime import execution_safety as safety
 
 T = TypeVar("T")
@@ -33,6 +36,16 @@ T = TypeVar("T")
 def printable(text: str, limit: int = 4000) -> str:
     """Tool or model text as a record may hold it: bounded, not empty and without control characters."""
     return "".join(ch if ch.isprintable() or ch in "\n\t" else "?" for ch in text).strip()[:limit] or "no message"
+
+
+def recorded(infer: Infer, unit: UnitContext) -> Infer:
+    """Every call with its cost in the telemetry of the run, which is there even if this attempt never ends."""
+    def call(request: Any, *, timeout_seconds: int) -> ModelResult:
+        job = unit.job
+        return call_model(infer, request, timeout_seconds=timeout_seconds, run_root=Path(job.run_root),
+                          run_id=job.run_id, job_id=job.config.job_id, attempt_id=job.attempt_id, step_id=unit.step_id,
+                          task_id=unit.task_id, retry_count=getattr(request, "remediation_attempt", 0))
+    return call
 
 
 class Fault(StrEnum):

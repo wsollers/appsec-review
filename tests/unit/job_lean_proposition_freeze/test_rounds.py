@@ -63,6 +63,13 @@ def test_a_statement_is_kept_exactly_while_what_it_was_written_from_is_unchanged
     finished(target, (row,), (kept,), (follows(refuted(target, row, kept), earlier.bundle),), earlier.bundle)
 
 
+def test_a_setting_may_name_the_saved_file_instead_of_its_folder(repository: Bench) -> None:
+    earlier = Earlier(repository)
+    earlier.saved["path"] += "/bundle.json"
+    outcome = earlier.next(repository.target("// one line more\n" + READ + PARSE + SERVE))
+    assert only(outcome).disposition == "reused" and outcome.frozen == earlier.outcome.frozen
+
+
 @pytest.mark.parametrize(("installed", "same"), [("glibc 2.35", True), ("glibc 2.36", False)], ids=("same", "updated"))
 def test_a_library_update_reopens_the_assumption_but_not_the_statement(
         repository: Bench, installed: str, same: bool) -> None:

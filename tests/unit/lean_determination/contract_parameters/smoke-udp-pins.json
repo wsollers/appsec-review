@@ -1,0 +1,24 @@
+{
+  "sources": [
+    "gameserver/src/pin_board.hpp"
+  ],
+  "parameters": {
+    "studio_udp.MapPin.MapPin:d9a7666318": "this_:Ptr x0:Ptr",
+    "studio_udp.MapPin.MapPin:01ff708e35": "this_:Ptr x0:Ptr",
+    "studio_udp.MapPin.MapPin:771cc5cb4e": "this_:Ptr",
+    "studio_udp::MapPin::~MapPin": "this_:Ptr",
+    "studio_udp.MapPin.operator:180dcedd1c": "this_:Ptr x0:Ptr",
+    "studio_udp.MapPin.operator:d644e004cb": "this_:Ptr x0:Ptr",
+    "studio_udp::PinBoard::admit": "this_:Ptr pin:Ptr",
+    "studio_udp::PinBoard::place": "this_:Ptr pin:Ptr limit:64 slot:Ptr",
+    "studio_udp::PinBoard::store": "this_:Ptr slot:64 pin:Ptr",
+    "studio_udp::PinBoard::sweep": "this_:Ptr owner:Ptr",
+    "studio_udp::PinBoard::remove": "this_:Ptr slot:64",
+    "studio_udp::PinBoard::release": "this_:Ptr slot:64",
+    "studio_udp::PinBoard::PinBoard": "this_:Ptr",
+    "studio_udp::PinBoard::~PinBoard": "this_:Ptr",
+    "studio_udp::PinBoard::pins": "agg_result:Ptr this_:Ptr",
+    "studio_udp::PinBoard::next_slot": "this_:Ptr"
+  },
+  "outside": {}
+}

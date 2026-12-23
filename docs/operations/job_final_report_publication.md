@@ -298,7 +298,7 @@ whose agents must not see earlier decisions. The executive candidate reports hav
 | Not looked up | It did not look, the version is unknown, or the lookup is incomplete. The page says which. |
 
 A library is matched only by its folder in the target or by its exact package URL. The copy that the
-build links from the system is not looked up yet ([T-5290](../TODO.md)).
+build links from the system is not looked up yet ([T-5291](../TODO.md)).
 
 **When the job fails:** It stops if a finding is missing, has two decisions or differs from what the Lean
 jobs were given, or if the findings were read again after the Lean run was saved. In the last case, rerun

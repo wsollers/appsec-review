@@ -221,7 +221,7 @@ ranges NVD assigns those releases (replayed read-only against snapshot
 as alternate-vendor leads, four `davegamble/cjson` ranges.
 
 The lookup covers the copies in the target's source, not the packages of the build image that the build
-links instead ([T-5290](../TODO.md)). The [page with the Lean decisions](job_final_report_publication.md#lean-decisions)
+links instead ([T-5291](../TODO.md)). The [page with the Lean decisions](job_final_report_publication.md#lean-decisions)
 shows the answer for each library that a decision relies on.
 
 Focused verification:

@@ -24,7 +24,7 @@ _SEARCH_VERSION = 1
 
 @dataclass(frozen=True, slots=True)
 class DeterminationSettings:
-    """``workers`` proof searches run side by side, although their Lean runs still take turns.
+    """``workers`` proof searches run side by side. The host limits how many Lean containers they get.
 
     ``max_proof_tries`` limits the proofs examined for one statement and ``retry.max_attempts`` the calls
     for one statement that gave no usable answer. ``rounds``, ``cases``, ``seed`` and ``edits`` limit the

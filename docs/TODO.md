@@ -521,7 +521,8 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5287 | [Report where special compiler options were used or left out](#t-5287-report-where-special-compiler-options-were-used-or-left-out) | native | open |
 | T-5288 | [Give the CodeQL images Node.js for TypeScript](#t-5288-give-the-codeql-images-nodejs-for-typescript) | codeql | open |
 | T-5289 | [Record every option the C++ replay leaves out](#t-5289-record-every-option-the-c-replay-leaves-out) | native | open |
-| T-5290 | [Look up known vulnerabilities of the system libraries that the target links](#t-5290-look-up-known-vulnerabilities-of-the-system-libraries-that-the-target-links) | data | open |
+| T-5290 | [Reconcile the documentation with the code since b51de8986](#t-5290-reconcile-the-documentation-with-the-code-since-b51de8986) | pipeline | open |
+| T-5291 | [Look up known vulnerabilities of the system libraries that the target links](#t-5291-look-up-known-vulnerabilities-of-the-system-libraries-that-the-target-links) | data | open |
 
 ## Active entries
 
@@ -6906,7 +6907,16 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Done when:** a test with one command for each option above shows that it is either in the replayed command or recorded as left out.
 - **Refs:** `src/appsec_review/jobs/job_cpp_compiled_analysis/job.py` (`_sanitize_arguments`), `src/appsec_review/jobs/job_lean_model_generation/project.py`
 
-### T-5290 — Look up known vulnerabilities of the system libraries that the target links
+### T-5290 — Reconcile the documentation with the code since b51de8986
+
+- **State:** open
+- **Area:** pipeline
+- **Why:** The last pass over all documentation ended at `b51de8986cdc5ed32eeb07844c7783b3a50b2c88` (`f449b706b`, 2026-12-21). Later commits moved `synced_commit` in `docs/docs-sync.json` forward without such a pass, so pages claimed a check that had not been made. The value is back at `b51de8986`. On 2026-12-23, 154 files outside `docs`, `tests` and `data/lean/evaluation` had changed since then on `main`, and 406 on `feat/lean-finding-determination`. Pages that those changes affect may be out of date.
+- **Scope:** Follow `.claude/skills/docs-sync/SKILL.md` for everything from `b51de8986` to the current `main`, once `feat/lean-finding-determination` is merged. Update the pages that no longer fit the code, then move `synced_commit` and every `last reconciled` line forward together.
+- **Done when:** `docs/docs-sync.json` and all pages name the commit up to which the pages were compared with the code, and `tests/docs` and `tests/test_docs_sync.py` pass.
+- **Refs:** `docs/docs-sync.json`, `.claude/skills/docs-sync/SKILL.md`, `tests/docs/test_docs_frontmatter.py`
+
+### T-5291 — Look up known vulnerabilities of the system libraries that the target links
 
 - **State:** open
 - **Area:** data
