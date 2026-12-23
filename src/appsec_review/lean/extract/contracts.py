@@ -11,23 +11,25 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from appsec_review.lean.extract.mir import Ty
+
 
 @dataclass(frozen=True)
 class Contract:
     """``args`` has one code per C argument: ``p`` pointer, ``d`` pointer whose enclosing array
     member bounds the access, ``w`` integer, ``-`` ignored, ``f`` format string (which also
-    consumes the variadic arguments), ``v`` the function ``vsnprintf``. ``ret`` is a MIR type, or
-    ``never``. It is ``u`` for a function whose result the model does not cover, and a use of that
-    result is refused."""
+    consumes the variadic arguments), ``v`` the function ``vsnprintf``. ``ret`` is a MIR type, a tuple of them
+    for a struct in registers, or ``never``. It is ``u`` for a function whose result the model does not cover,
+    and a use of that result is refused."""
 
     op: str
     args: str
-    ret: str
+    ret: Ty
     about: str
     pre: tuple[str, ...] = ()
 
 
-def _c(op: str, args: str, ret: str, about: str, *pre: str) -> Contract:
+def _c(op: str, args: str, ret: Ty, about: str, *pre: str) -> Contract:
     return Contract(op, args, ret, about, pre)
 
 
@@ -36,6 +38,8 @@ GLIBC = "glibc 2.39"
 LIBSTDCXX = "libstdc++ (headers 13.3, shared library 14.2)"
 ZLIB = "zlib 1.3"
 
+_LOCALE = "the program keeps the C locale"
+_CHARACTER = f"argument must be EOF or an unsigned char; {_LOCALE}"
 _COMPARED = "reads all n bytes of both blocks, which must be initialized"
 _FRESH = "returns new storage, aligned to 16 bytes,"
 _NEW = f"{_FRESH} with indeterminate content, or throws std::bad_alloc; the program neither replaces it nor sets a new-handler"
@@ -47,9 +51,14 @@ LIBC: dict[str, Contract] = {
     "bcmp": _c("Libc.bcmp", "ddw", "i32", f"{_COMPARED}; the result for different blocks is any value but zero"),
     "strlen": _c("Libc.strlen", "d", "i64", "requires a NUL inside the allocation"),
     "strcmp": _c("Libc.strcmp", "dd", "i32", "requires both terminators in bounds; only the sign of the result is known"),
+    "strncmp": _c("Libc.strncmp", "ddw", "i32", "each text needs n characters or its terminator in bounds; only the sign of the result is known"),
     "strcpy": _c("Libc.strcpy", "dd", "p", "copies through the NUL; regions must not overlap"),
+    "strncat": _c("Libc.strncat", "ddw", "p", "adds at most n characters and then a NUL; the source needs a NUL only if it is shorter, and must overlap neither the text before nor after"),
     "strchr": _c("Libc.strchr", "dw", "p", "requires a NUL inside the allocation"),
     "isdigit": _c("Libc.isdigit", "w", "i32", "argument must be EOF or an unsigned char; the result for a digit is any value but zero"),
+    "isalnum": _c("Libc.isalnum", "w", "i32", f"{_CHARACTER}; the result for a letter or digit is any value but zero"),
+    "tolower": _c("Libc.tolower", "w", "i32", _CHARACTER),
+    "atoi": _c("Libc.atoi", "d", "i32", f"requires a NUL inside the allocation and a number that fits an int; {_LOCALE}"),
     "malloc": _c("Libc.malloc", "w", "p", f"{_FRESH} with indeterminate content, or null"),
     "calloc": _c("Libc.calloc", "ww", "p", f"{_FRESH} filled with zeros, or null"),
     "realloc": _c("Libc.realloc", "pw", "p", f"always moves the block or returns null; as in {GLIBC}, a zero size frees and returns null"),
@@ -75,7 +84,15 @@ LIBC: dict[str, Contract] = {
     "__cxa_atexit": _c("Libc.atExit", "---", "u", "succeeds; what runs when the program ends is not part of the model"),
     "__cxa_thread_atexit": _c("Libc.atExit", "---", "u", "succeeds; what runs when the thread ends is not part of the model"),
     "__cxa_free_exception": _c("Libc.cxaFree", "p", "u", "releases an exception that was not thrown"),
+    "__cxa_begin_catch": _c("Exn.beginCatch", "p", "p", "starts handling the exception"),
+    "__cxa_end_catch": _c("Exn.endCatch", "", "u", "ends a handler; the last one destroys the exception"),
+    "__cxa_rethrow": _c("Exn.rethrow", "", "never", "throws the exception that is being handled again"),
 }
+for _k in "12":
+    LIBC[f"_ZNSt13runtime_errorC{_k}EPKc"] = _c(
+        "Exn.runtimeError", "pd", "u", "copies the message, which must be terminated text, to the heap"
+    )
+    LIBC[f"_ZNSt13runtime_errorD{_k}Ev"] = _c("Exn.dropRuntimeError", "p", "u", "releases the message")
 #: Rules that stand for a function even if the program compiles its own copy of it. For any other
 #: name, a definition in the program is what a call reaches.
 OWN_COPY = frozenset({"crc32"})
@@ -92,8 +109,18 @@ for _sym, _ty in {
     "_ZSt17__throw_bad_allocv": "std::bad_alloc",
     "_ZSt28__throw_bad_array_new_lengthv": "std::bad_array_new_length",
     "_ZSt25__throw_bad_function_callv": "std::bad_function_call",
+    "_ZSt16__throw_bad_castv": "std::bad_cast",
 }.items():
     LIBC[_sym] = _c("Libc.throwStd", "", "never", f"throws {_ty}", f'"{_ty}"')
+
+_NODE = "St18_Rb_tree_node_base"
+_WALKS = f"follows the links that the nodes hold, as {LIBSTDCXX} does; links that never end leave the model without an answer"
+_CHANGES = f"changes links and colors in the same steps as {LIBSTDCXX}; nothing checks that the nodes form a valid tree"
+for _of in ("P", "PK"):
+    LIBC[f"_ZSt18_Rb_tree_increment{_of}{_NODE}"] = _c("StdTree.increment", "p", "p", _WALKS)
+    LIBC[f"_ZSt18_Rb_tree_decrement{_of}{_NODE}"] = _c("StdTree.decrement", "p", "p", _WALKS)
+LIBC[f"_ZSt29_Rb_tree_insert_and_rebalancebP{_NODE}S0_RS_"] = _c("StdTree.insertAndRebalance", "wppp", "u", _CHANGES)
+LIBC[f"_ZSt28_Rb_tree_rebalance_for_eraseP{_NODE}RS_"] = _c("StdTree.rebalanceForErase", "pp", "p", _CHANGES)
 
 _S = "St7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE"
 _LAYOUT = (
@@ -122,7 +149,7 @@ _STRING_NOTES = {
 }
 
 
-def _string(name: str, op: str, args: str, ret: str, const: bool = False) -> None:
+def _string(name: str, op: str, args: str, ret: Ty, const: bool = False) -> None:
     about = "; ".join(filter(None, (_LAYOUT, _STRING_NOTES.get(op))))
     LIBC[f"_ZN{'K' if const else ''}{_S}{name}"] = _c(f"StdString.{op}", args, ret, about)
 
@@ -147,6 +174,7 @@ for _n, _op, _a, _r in (
     ("7_M_dataEv", "data", "p", "p"),
     ("13_M_local_dataEv", "localData", "p", "p"),
     ("13get_allocatorEv", "getAllocator", "-p", "u"),
+    ("cvSt17basic_string_viewIcS2_EEv", "view", "p", ("i64", "p")),
 ):
     _string(_n, _op, _a, _r, True)
 for _n, _op, _a, _r in (
@@ -221,7 +249,7 @@ SPECIAL = {
     "memcpy": ("Libc.memcpy", "copies n bytes; the regions must not overlap unless they are equal"),
     "memmove": ("Libc.memmove", "copies n bytes; the regions may overlap"),
     "memset": ("Libc.memset", "fills n bytes"),
-    "__cxa_throw": ("Libc.cxaThrow", "throws the given exception object and does not return"),
+    "__cxa_throw": ("Exn.raise", "throws the given exception object and does not return"),
 }
 #: Functions that access no memory when their length is zero.
 BLOCK = frozenset({"memcpy", "memmove", "memset", "memcmp", "bcmp"})
