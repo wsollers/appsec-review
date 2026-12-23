@@ -1,0 +1,23 @@
+{
+  "sources": [
+    "gameserver/src/event_log.hpp"
+  ],
+  "parameters": {
+    "studio_udp.EventRecord.EventRecord:28ed675284": "this_:Ptr x0:Ptr",
+    "studio_udp.EventRecord.EventRecord:638da9de8a": "this_:Ptr x0:Ptr",
+    "studio_udp.EventRecord.EventRecord:2fd62548a1": "this_:Ptr",
+    "studio_udp::EventRecord::~EventRecord": "this_:Ptr",
+    "studio_udp::clip_length": "text:Ptr limit:64",
+    "studio_udp::EventLog::drop_oldest": "this_:Ptr",
+    "studio_udp::EventLog::put": "this_:Ptr value:8",
+    "studio_udp::EventLog::append": "this_:Ptr kind:8 tick:16 text:Ptr",
+    "studio_udp::EventLog::EventLog": "this_:Ptr",
+    "studio_udp::EventLog::used": "this_:Ptr",
+    "studio_udp::EventLog::records": "agg_result:Ptr this_:Ptr"
+  },
+  "outside": {},
+  "in_words": [
+    "studio_udp.EventLog.append:f5afed3a3e whole-entries",
+    "studio_udp.EventLog.records:e8d43556dc whole-entries"
+  ]
+}
