@@ -111,6 +111,10 @@ def test_strings_can_be_described_in_a_contract_without_a_library(need: str) -> 
     ("ptr(b) = null ∨ map(ptr(b), 16)", "(CxxMaps.map mem' 16 ((pointer' mem' b).getD .null)).isSome = true"),
     ("every(i, 3, map(b + 48 * i, 16))", "(CxxMaps.map mem' 16 (moved' b ((48 : Int) * (i'' : Int)))).isSome = true"),
     ("apart(map(b, 16), string(b + 48))", "CxxObjects.apart b 48 (CxxObjects.owns (CxxMaps.map mem' 16 b)) (moved' b (48 : Int)) 32"),
+    ("apart(owned(string(q)), map(b, 16))",
+     "CxxObjects.apart CxxModel.Ptr.null 0 (CxxObjects.owns (CxxObjects.string mem' q)) b 48 (CxxObjects.owns"),
+    ("map(b, 64) ∧ apart(b, 48, owned(string(q, 2)))",
+     "[(b, (48 : Int), {})] ((CxxObjects.row q (2 : Int) 32 (CxxObjects.string mem')).map fun x' => (CxxModel.Ptr.null, 0, x'.2.2))"),
     ("entry(b, 16, 0) = q", "(CxxMaps.hasEntry mem' 16 b (0 : Int) = true) ∧ ((CxxMaps.entry mem' 16 b (0 : Int)) = q)"),
     ("map(b, 64) ∧ each(i, u64(b + 40), string(entry(b, 64, i)))", "CxxObjects.string mem' (CxxMaps.entry mem' 64 b (i'' : Int))"),
     ("map(b, 64) ∧ each(i, u64(b + 40), each(j, u64(b + 40), i < j → "
@@ -126,7 +130,9 @@ def test_maps_and_their_entries_can_be_described_without_a_library(need: str, sa
 @pytest.mark.parametrize("need, why", [
     ("map(b)", "expected ','"), ("map(b, n.toNat)", r"map\(p, SIZE\): the size of an entry has to be written as a number"),
     ("map(b, 0)", "at least 1; 0 is not"), ("entry(b, 0) = q", r"entry\(p, SIZE, i\): the size of an entry"),
-    ("distinct(map(b, 16))", r"map\(p, SIZE\) is one"), ("map(b, 16, 3)", r"expected '\)'")])
+    ("distinct(map(b, 16))", r"map\(p, SIZE\) is one"), ("apart(owned(b, 8), map(b, 16))", r"owned\(...\) is about objects"),
+    ("apart(owned(text(q)), map(b, 16))", r"owned\(...\) is about objects"), ("owned(map(b, 16))", r"a side of apart\(...\)"),
+    ("distinct(owned(string(b, 2)))", r"a side of apart\(...\)"), ("map(b, 16, 3)", r"expected '\)'")])
 def test_map_without_the_size_of_its_entries_is_refused(need: str, why: str) -> None:
     with pytest.raises(NotRendered, match=why):
         Scene.of(need, parameters=BOX).statement(NO_UB)

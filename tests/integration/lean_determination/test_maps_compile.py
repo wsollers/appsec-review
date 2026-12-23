@@ -12,7 +12,7 @@ from tests.unit.lean_determination.scenes import NO_UB
 ENTRIES = "each(i, u64(r + 40), {})"
 FINITE = "(u64({0}) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64({0}) ∧ u64({0}) < 0xfff0000000000000))"
 USERS, EACH_USER, USER, OTHER = "map(r + 88, 480)", "each(i, u64(r + 128), {})", "entry(r + 88, 480, i)", "entry(r + 88, 480, j)"
-OPTION = "entry(r + 136, 64, j)"
+OPTIONAL, OPTION = "map(r + 136, 64)", "entry(r + 136, 64, j)"
 STATEMENTS = {name: reader(*needs).statement(NO_UB) for name, needs in {
     # The value of each entry is at most 3.
     "SMALL": ("map(r, 8)", ENTRIES.format("u64(entry(r, 8, i)) ≤ 3")),
@@ -21,11 +21,11 @@ STATEMENTS = {name: reader(*needs).statement(NO_UB) for name, needs in {
     "BESIDE": ("apart(map(r, 8), r + 48, 8)",),
     # A map from string to string in which no two entries share memory.
     "OPTIONS": ("map(r, 64)", ENTRIES.format("string(entry(r, 64, i), 2) ∧ distinct(string(entry(r, 64, i), 2))"),
-                ENTRIES.format("apart(string(entry(r, 64, i), 2), map(r, 64))"),
+                ENTRIES.format("apart(owned(string(entry(r, 64, i), 2)), map(r, 64))"),
                 ENTRIES.format("each(j, u64(r + 40), i ≠ j → apart(string(entry(r, 64, i), 2), string(entry(r, 64, j), 2)))")),
     # As long as what a contract needs for a server with a map of users, each with eleven strings, and one of options.
     "SERVER": (
-        f"{USERS} ∧ u64(r + 128) < 0x4000000000 ∧ map(r + 136, 64) ∧ apart({USERS}, map(r + 136, 64)) ∧ apart({USERS}, r, 1784)",
+        f"{USERS} ∧ u64(r + 128) < 0x4000000000 ∧ {OPTIONAL} ∧ apart({USERS}, {OPTIONAL}) ∧ apart(owned({USERS}), r, 1784)",
         EACH_USER.format(f"string({USER}, 10) ∧ string({USER} + 448) ∧ 1 ≤ u64({USER} + 8) ∧ u64({USER} + 456) < 65535 ∧ "
                          f"every(k, 10, u64({USER} + 32 * k + 8) < 65535)"),
         EACH_USER.format(f"u64({USER} + 40) = 0 ∨ text({USER} + 32) = text({USER})"),
@@ -33,7 +33,7 @@ STATEMENTS = {name: reader(*needs).statement(NO_UB) for name, needs in {
                          f"every(k, 6, {FINITE.format(f'{USER} + 400 + 8 * k')})"),
         EACH_USER.format(f"initialized({USER} + 368, 12) ∧ 0 ≤ i64({USER} + 384) ∧ i64({USER} + 384) ≤ 9223372036854"),
         EACH_USER.format(f"distinct(string({USER}, 10)) ∧ apart(string({USER}, 10), string({USER} + 448)) ∧ "
-                         f"apart(string({USER}, 10), {USERS}) ∧ apart(string({USER} + 448), {USERS})"),
+                         f"apart(owned(string({USER}, 10)), {USERS}) ∧ apart(owned(string({USER} + 448)), {USERS})"),
         EACH_USER.format(f"each(j, u64(r + 128), i ≠ j → apart(string({USER}, 10), string({OTHER}, 10)) ∧ "
                          f"apart(string({USER}, 10), string({OTHER} + 448)) ∧ apart(string({USER} + 448), string({OTHER} + 448)))"),
         EACH_USER.format(f"each(j, u64(r + 176), apart(string({USER}, 10), string({OPTION}, 2)) ∧ "
@@ -47,9 +47,10 @@ def num (n k : Nat) : List Byte := (List.range k).map fun i => .val (BitVec.ofNa
 def gap (k : Nat) : List Byte := List.replicate k Byte.undef
 def r : Ptr := .loc (.dyn 0) 0
 def h : Ptr := .loc (.dyn 0) 8
+def top (root first last : Ptr) (n : Nat) : List Byte :=
+  gap 8 ++ num 0 4 ++ gap 4 ++ ptrBytes root ++ ptrBytes first ++ ptrBytes last ++ num n 8
 /-- A map in an object of 56 bytes. -/
-def head (root first last : Ptr) (n : Nat) : Block :=
-  { kind := .stack, data := (gap 8 ++ num 0 4 ++ gap 4 ++ ptrBytes root ++ ptrBytes first ++ ptrBytes last ++ num n 8 ++ gap 8).toArray }
+def head (root first last : Ptr) (n : Nat) : Block := { kind := .stack, data := (top root first last n ++ gap 8).toArray }
 def item (c : Nat) (up left right : Ptr) (v : Nat) : Block :=
   { kind := .new, data := (num c 4 ++ gap 4 ++ ptrBytes up ++ ptrBytes left ++ ptrBytes right ++ num v 8).toArray }
 def memory (blocks : List Block) : Mem := { dyn := blocks.toArray, strict := true }
@@ -103,8 +104,25 @@ example : ¬ OPTIONS.Allowed (options 3) r := by unfold OPTIONS.Allowed; decide 
 /-- A text in memory of the map. -/
 example : ¬ OPTIONS.Allowed (options 1) r := by unfold OPTIONS.Allowed; decide +kernel
 example : OPTIONS.Allowed empty r := by unfold OPTIONS.Allowed; decide +kernel
+
+/-- A user with a key and an ID of 20 letters in blocks `key` and `id`, or without an ID. -/
+def user (b c : Nat) (up right : Ptr) (key : Nat) (id : Option Nat) : Block :=
+  { kind := .new, data := (num c 4 ++ gap 4 ++ ptrBytes up ++ ptrBytes .null ++ ptrBytes right ++ long key 20 ++
+    (match id with | some t => long t 20 | none => short b 64) ++ ((List.range 8).flatMap fun k => short b (96 + 32 * k)) ++
+    List.replicate 128 (Byte.val 0#8) ++ short b 480).toArray }
+/-- A server with two users and two options. The key of the second user has its text in block `b`. -/
+def server (b : Nat) : Mem := memory [
+  { kind := .new, data := (gap 88 ++ top (start 1) (start 1) (start 2) 2 ++ top (start 3) (start 3) (start 4) 2 ++ gap 1600).toArray },
+  user 1 1 (.loc (.dyn 0) 96) (start 2) 5 (some 6), user 2 0 (start 1) .null b none,
+  option 1 (.loc (.dyn 0) 144) (start 4) (long 8 20) (short 3 64), option 0 (start 3) .null (short 4 32) (long 9 20),
+  letters 20, letters 20, letters 20, letters 20, letters 20]
+
 /-- Lean can compute a long condition as well. -/
-example (m : Mem) : Decidable (SERVER.Allowed m r) := by infer_instance
+example : SERVER.Allowed (server 7) r := by unfold SERVER.Allowed; decide +kernel
+/-- The second user shares the text of its key with the first one, with an option, or with a block of a map. -/
+example : ¬ SERVER.Allowed (server 5) r := by unfold SERVER.Allowed; decide +kernel
+example : ¬ SERVER.Allowed (server 8) r := by unfold SERVER.Allowed; decide +kernel
+example : ¬ SERVER.Allowed (server 3) r := by unfold SERVER.Allowed; decide +kernel
 
 /-- A proof gets both strings of any entry from the condition, however many there are. -/
 theorem texts (m : Mem) (p : Ptr) (h : TEXTS.Allowed m p) : ∀ e ∈ entries m 64 p,
