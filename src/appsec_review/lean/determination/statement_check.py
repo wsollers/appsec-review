@@ -16,6 +16,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 import hashlib
+import re
 from typing import Any, ClassVar
 
 from appsec_review.storage.atomic import canonical_json_sha256
@@ -853,6 +854,25 @@ def start_problem(native: NativeReproduction, contract: ComponentContract) -> st
     scoped = contract.function(native.started_at)
     return None if scoped and scoped.role is FunctionRole.ENTRY else (
         f"the run started at {native.started_at}, which is not an entry function of the contract")
+
+
+# The words of ``library_words.py`` that need a valid map. No other name can stand before a parenthesis.
+_ON_A_MAP = re.compile(r"\b(?:map|entry)\s*\(")
+
+
+def map_problem(native: NativeReproduction, contract: ComponentContract) -> str | None:
+    """Why a native run may have started with a ``std::map`` that no program can build, if it may.
+
+    ``map(p, SIZE)`` leaves the order of the keys open, because no access to memory depends on it. Code that looks
+    up or inserts then takes a path that it never takes in a real program. A run of the whole program builds its
+    maps itself. For any other run, what counts are the conditions of the function that it started in.
+    """
+    scoped = None if native.level is ReproductionLevel.PROGRAM else contract.function(native.started_at)
+    named = [row.precondition_id for row in (scoped.preconditions if scoped else ())
+             if row.lean_expr is not None and _ON_A_MAP.search(row.lean_expr)]
+    return None if not named else (
+        f"the run started with a std::map ({', '.join(named)} of {native.started_at}), and nothing checked that its keys "
+        "are in order")
 
 
 def _entry(reading: HarnessReading, contract: ComponentContract) -> ContractFunction | None:

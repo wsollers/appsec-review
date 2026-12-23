@@ -168,9 +168,8 @@
       "target": "ddnet"
     },
     {
-      "commit": null,
-      "target": "appsec-review-smoke-cpp",
-      "still_missing": "the fix for the build plan, which leaves out the separate builds of app and gameserver"
+      "commit": "7b5b2ff234eecfdf8b344395d1e60d258f3713b5",
+      "target": "appsec-review-smoke-cpp"
     },
     {
       "commit": null,
@@ -179,8 +178,19 @@
     {
       "commit": null,
       "still_missing": "the fix so that no refutation rests on a description of an outside function that a real call contradicted"
+    },
+    {
+      "commit": null,
+      "still_missing": "the fix so that no finding is confirmed from an input with a std::map whose order of keys was not checked"
     }
   ],
+  "other_projects_image": {
+    "appsec-review-smoke-cpp": {
+      "tool_id": "tool-native-cpp-packages",
+      "name": "appsec-review/tool-native-cpp-packages:1.0.0",
+      "sha256": "322b2fa0baf8a61bf5b31c38ae9c7802839539f98d4786e7693113702106808f"
+    }
+  },
   "exposures": [
     {
       "list_id": "smoke-cpp-r0",
