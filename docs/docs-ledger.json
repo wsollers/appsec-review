@@ -4564,6 +4564,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "schema",
+      "path": "docs/schemas/lean/lean-round-bundle.schema.json",
+      "reason": "Closed JSON Schema contract (lean-round-bundle.schema.json) for the file list of a saved round of Lean decisions.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
       "path": "docs/schemas/lean/lean-run-record.schema.json",
       "reason": "Closed JSON Schema contract (lean-run-record.schema.json) for the saved record of one run of Lean decisions.",
       "subsystem": "scanners and evidence collection"
