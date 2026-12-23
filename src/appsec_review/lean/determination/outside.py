@@ -65,6 +65,7 @@ from typing import TYPE_CHECKING, TypeVar
 from .expressions import (
     AFTER,
     BEFORE,
+    DOUBLE,
     ERRNO,
     MEM,
     POINTER,
@@ -105,7 +106,7 @@ EXAMPLE = "returns; requires writable(arg1, arg2.toNat); changes arg1, arg2.toNa
 
 # What this file relies on in the Lean support library, and in the text the generator writes.
 EXT, _VALUE, _OUTCOME = "CxxModel.Ext", "CxxModel.Val", "CxxModel.Outcome"
-_TYPES = {"ptr": "Ptr", "i1": "Bool", "void": "Unit", **{f"i{bits}": f"BitVec {bits}" for bits in (8, 16, 32, 64)}}
+_TYPES = {"ptr": "Ptr", "i1": "Bool", "void": "Unit", "double": DOUBLE, **{f"i{bits}": f"BitVec {bits}" for bits in (8, 16, 32, 64)}}
 # A function that only its own file can call is named with its file, as in ``name@src/file.c``.
 _COMPILED = re.compile(r"([A-Za-z0-9_$.@?/+-]+), compiled as ([^()]+) \((.*)\), is not modeled\.")
 _PAIR = re.compile(r"\{ ?(\w+), (\w+) ?\}")
@@ -183,8 +184,8 @@ class Signature:
         returned, _, taken = compiled.removesuffix(")").partition(" (")
         kinds = [_pair(returned), *(_TYPES.get(row) for row in (taken.split(", ") if taken else ()))]
         if None in kinds or "Unit" in kinds[1:]:
-            raise ExpressionError(f"{symbol} is compiled as {compiled}, and only pointers and integers of 1, 8, 16, "
-                                  "32 or 64 bits can be described, and as a result also two of them")
+            raise ExpressionError(f"{symbol} is compiled as {compiled}, and only pointers, doubles and integers of 1, 8, "
+                                  "16, 32 or 64 bits can be described, and as a result also two of them")
         result, *parameters = map(str, kinds)
         return cls(symbol, compiled, tuple((f"arg{number}", kind) for number, kind in enumerate(parameters, 1)), result,
                    _FORMAT_AT.get(symbol) if fixed is None else fixed)
@@ -412,9 +413,7 @@ class Outside:
 
     def reading(self) -> Iterator[str]:
         name = self.symbol
-        kinds = {"Ptr": "a pointer", "Bool": "a truth value"}
-        taken = [f"{row} ({kinds.get(kind, kind.replace('BitVec ', '') + ' bits')})"
-                 for row, kind in self.signature.parameters]
+        taken = [f"{row} ({kind_words(kind)})" for row, kind in self.signature.parameters]
         yield (f"{name} is outside the model. It is called by {', '.join(self.callers)}, compiled as "
                f"{self.signature.compiled}{', with arguments ' + ', '.join(taken) if taken else ''}. A compiled type does "
                "not tell which integers are signed.")
@@ -515,7 +514,13 @@ def lean_type(kind: str) -> str:
     """The type as it is written in a statement."""
     if " × " in kind:
         return f"({' × '.join(map(lean_type, kind[1:-1].split(' × ')))})"
-    return POINTER if kind == "Ptr" else kind
+    return {"Ptr": POINTER, DOUBLE: f"(CxxModel.{DOUBLE})"}.get(kind, kind)
+
+
+def kind_words(kind: str) -> str:
+    """What an argument of the type is, in words."""
+    return {"Ptr": "a pointer", "Bool": "a truth value", DOUBLE: "a double"}.get(
+        kind, f"{kind.removeprefix('BitVec ')} bits")
 
 
 def _check_arguments(signature: Signature, needed: list[Term]) -> None:

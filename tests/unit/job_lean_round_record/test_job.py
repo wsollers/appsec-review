@@ -219,6 +219,14 @@ def test_claims_that_an_unfinished_job_did_not_answer_stay_undecided(tmp_path: P
     assert set(made.gaps) == {DECIDE, "claims"} and made.gaps[DECIDE] == f"{DECIDE} did not finish"
 
 
+@pytest.mark.parametrize("job", [COMPARE, FREEZE, CHECK, DECIDE])
+def test_no_claim_is_lost_when_a_job_crashed_twice(tmp_path: Path, job: str) -> None:
+    made = saved(tmp_path, first_run(crashed=frozenset({job}), propositions=(), unfrozen=(), results=()))
+    assert set(made.where) == {row.claim_id for row in ALL}
+    assert all(made.result(name).outcome is V.Outcome.UNDECIDED for name in made.where)
+    assert {job, "claims"} <= set(made.gaps) and not made.run.record.complete
+
+
 def test_a_job_that_reported_gaps_makes_the_run_incomplete(tmp_path: Path) -> None:
     made = saved(tmp_path, first_run(gaps=frozenset({COMPARE})))
     state = next(row for row in made.run.record.jobs if row.job_id == COMPARE)
@@ -309,6 +317,14 @@ def test_without_a_contract_the_earlier_run_still_starts_the_next_one(tmp_path: 
 ], ids=["no summary", "no claims", "a statement for a contract without a model", "two results", "another claim"])
 def test_a_run_that_cannot_be_saved_is_refused(tmp_path: Path, changes: dict[str, Any], message: str) -> None:
     refused(tmp_path, first_run(**changes), message)
+
+
+def test_a_refused_round_ends_with_gaps_under_dagster(tmp_path: Path) -> None:
+    """``record`` also checks that a later job of the same run then finds no saved run, instead of failing."""
+    status = record(tmp_path, first_run(summary=False), guarded=True)
+    assert not isinstance(status, Outcome) and status["terminal_status"] == "COMPLETED_WITH_GAPS"
+    (_, reason), = status["gaps"]
+    assert "left no summary.json" in reason and resumed(tmp_path)[0] == ()
 
 
 def test_the_job_is_off_unless_it_is_switched_on(tmp_path: Path) -> None:

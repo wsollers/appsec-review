@@ -37,6 +37,7 @@ from .model import FunctionCorrespondence, ModelFunction, assumption_index, chec
 from .proposition import FrozenProposition
 from .result import DeterminationResult, EarlierDecision
 from .reuse import carry_forward, follow_on, repeated_claims
+from .searching import why_not_met
 from .statement_check import index_checks
 from .tracing import FollowedClaim, Trace, follow_claim, trace_function
 from .triage import ModeledComponent, triage
@@ -318,6 +319,8 @@ def _plan_assumption(row: ExternalAssumption, now: ExternalAssumption | None, co
         change = DependencyChange(K.ASSUMPTION_TEXT, subject, DependencyChangeKind.CHANGED, row.text_sha256,
                                   now.text_sha256)
         return UpkeepItem(kind, subject, UpkeepAction.REDO, "it says something else now", (change,))
+    if now.searched:
+        return UpkeepItem(kind, subject, UpkeepAction.KEEP, "the programs are searched for it again")
     # Who calls a function can change without its own code changing, so any crossing counts there.
     about = [item for item in row.describes if item.kind in CODE_DEPENDENCIES]
     keys = {item.subject for item in about} & code.old.rows.keys()
@@ -515,7 +518,8 @@ def _compare(base: DeterminationResult, proposition: FrozenProposition, followed
     reopened = tuple(item for item in relied if item in changed)
     known = assumption_index(state.contract, state.manifest)
     lost = tuple(item for item in reopened
-                 if item not in known or not known[item].pinned
+                 if item not in known or not (known[item].pinned or known[item].searched and not why_not_met(
+                     known[item], state.contract, state.manifest.searches))
                  or item in own and (assumptions is None or item not in assumptions
                                      or assumptions[item].action not in (UpkeepAction.KEEP, UpkeepAction.RECHECK)))
     reason = "; ".join(filter(None, (

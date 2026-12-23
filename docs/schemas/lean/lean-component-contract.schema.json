@@ -221,7 +221,8 @@
             "environment",
             "concurrency",
             "data_invariant",
-            "model_abstraction"
+            "model_abstraction",
+            "program_code"
           ]
         },
         "statement": {
@@ -342,6 +343,24 @@
         "ends_by_exception": {
           "type": "boolean",
           "description": "The description leaves out calls that throw, because an exception that nothing catches ends the program."
+        },
+        "limits": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "description": "Assumptions that the description takes for granted. Only decisions that use the description rest on them."
+        },
+        "not_used": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/unused_name"
+          },
+          "description": "For program_code only: what no program of the contract uses."
         }
       }
     },
@@ -811,6 +830,8 @@
             "truth",
             "number",
             "pointer",
+            "bits64",
+            "double",
             null
           ]
         },
@@ -1027,6 +1048,52 @@
           },
           "uniqueItems": true,
           "description": "Qualified names of the functions that the project changed. They are its own code."
+        }
+      }
+    },
+    "unused_name": {
+      "type": "object",
+      "description": "A function or variable by its linkage name. Any use in the program's own code counts, and any use in a library it links apart from the builds in except.",
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z_$.?][A-Za-z0-9_$.@?]*$"
+        },
+        "except": {
+          "type": "array",
+          "maxItems": 64,
+          "description": "Builds of libraries whose use somebody inspected.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "library",
+              "sha256",
+              "why"
+            ],
+            "properties": {
+              "library": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200,
+                "pattern": "\\S"
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "why": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000,
+                "pattern": "\\S"
+              }
+            }
+          }
         }
       }
     }

@@ -1171,8 +1171,13 @@ for each finding.
   | `384f27476aa62d543f54cf74daeceeb6e2a5d4db` | Contracts could lose conditions about library functions that are compiled into the target |
   | `3e7054630bd8519c8487fc946ad7babdaf3f2b2c` | A contract for files that the source doesn't have was reported as a gap. The contracts for both Smoke C++ commits are in one folder. A C++ project inside another could be used instead of the outer one |
 
-  A DDNet run also needs a fix for the job that builds the target, which can't handle DDNet's build files yet. Its
-  commit is added here before the first DDNet run. Until then the script refuses every DDNet run.
+  Two more fixes are still to come. Their commits are added here before the first run on that target. Until then the
+  script refuses every run on it.
+  - **DDNet:** the job that builds the target can't handle DDNet's build files yet.
+  - **Smoke C++:** the root project compiles the files of `app` and `gameserver` too, so the build plan leaves out
+    their own projects. The Dockerfiles build exactly those two, with other macros and headers. With the fix, a
+    refutation stays undecided, with a reason of its own, if the function's code differs between the builds or can't
+    be compared.
 - **The run must have reviewed the source the list is about.** The scorer refuses a run if none of the list's findings
   belongs to the source it reviewed. Such a run is no result, for the same reason as a run without contracts (below).
   Before a run counts, the evaluator also checks that it linked its source to the commit as `exact`. That covers the
@@ -1200,14 +1205,20 @@ again, without seeing what the stopped attempt had decided.
 - **A repair that an unfinished job needs is allowed.** The run keeps its ID, and `repaired_commits` in the registry
   names the new commit. If the repair makes a job run again that had ended, the later attempt counts, because the jobs
   after it read that one. A note beside the verdict says so. Once there is a saved round, no repair changes it.
-- **A finding that a failed tool left undecided stays undecided**, with one exception:
-    - *When:* tool failures stopped at least 10% of the findings that a contract covers, counted over all runs on that
+- **A finding that missed its attempt stays undecided**, with one exception. It missed its attempt if a tool failed on
+  it, or if the time of a job was over before anyone tried the finding or a fact it needs:
+    - *When:* at least 10% of the findings that a contract covers missed their attempt, counted over all runs on that
       list. One example is a container that never started.
-    - *What:* the failed jobs and those after them run once more in the same run, and not a third time.
-    - *Which answer counts:* the second one for the findings the failure had stopped, and the first one for all others.
+    - *What:* the failed jobs, or those whose time was over, and those after them run once more in the same run, and
+      not a third time.
+    - *Which answer counts:* the second one for the findings that had missed their attempt, and the first one for all
+      others.
     - *What is reported:* both attempts, their cost, and every finding they decided differently. A wrong refutation
       that only the second attempt made on a finding decided before is named beside the verdict.
-- **A run finished if every job ended.** Findings that a tool stopped, contracts without a saved round and other gaps
+- **A finding that used up a time or memory limit had its attempt.** It stays undecided and does not count towards the
+  10%. The same holds for CBMC, ESBMC and the sanitizers: a search that used up its budget has ended. The report gives
+  the numbers of all three kinds: tool failures, never tried, limit used up.
+- **A run finished if every job ended.** Findings that missed their attempt, contracts without a saved round and other gaps
   are listed. They don't make a run unfinished, because the attempt counts as it is.
 - **If a run never finishes**, the decisions it did not reach count as undecided, and a note beside the verdict says so.
 - **The report lists every attempt of the Lean jobs**: how it ended, how long it took, its model calls and tokens, and
@@ -1215,7 +1226,7 @@ again, without seeing what the stopped attempt had decided.
   none, the report says "none recorded". An attempt that counts for nothing is not part of the cost per decision.
   `job_lean_fact_proof`, which proves facts about objects, counts as deciding and not as building models. These proofs
   were part of `job_lean_determination` before.
-- **The same holds for CBMC, ESBMC and the sanitizers.** A search that used up its budget has ended.
+- **All this also holds for CBMC, ESBMC and the sanitizers.**
 
 ### The command
 
@@ -1386,3 +1397,5 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | At the coordinator's request: a finding whose harness could not be written because the writing session was blocked or not started is "not tested" and not "undecided". Comparisons with the best non-Lean check use only findings it tested, and need at least 30 of them. For Smoke C++ this concerns 63 of 75 findings, so that comparison can't be decided. This makes "has value" harder to reach, and rule 3 needs the same 30 findings. No numeric threshold changed. The report now has the supporting calculation on Smoke C++ that this plan always promised. KLEE is no baseline for now. A registered run needs five more fixes, and the scorer refuses a run on other source than its list. Recorded that the session comparing models with the native code now reads the source of the harder cases | As above. No pipeline or tool result on any finding existed. Harnesses for 12 Smoke C++ findings had been written, and none had been run |
 | 2026-12-23 | Published the entry list for the harder Smoke C++ cases and its hash. It repeats what the public contracts say and names no case. Rules, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | At the coordinator's request: contracts may still change, so a script compares them with the entry list when a run is named, and the scorer refuses a run that read other contracts. Added `3e7054630` to the required commits. Said that the new job for proving facts counts as deciding. The DDNet sessions may give ESBMC the build image's headers, as the parallel job does. Rules for findings, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed, and no DDNet baseline session had started |
+| 2026-12-23 | At the coordinator's request: a run on Smoke C++ also needs a fix that is still to come, so that the separate builds of `app` and `gameserver` are taken into account. Until then the script refuses these runs. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | The pipeline now tells apart findings that it never tried because a job's time was over, and findings that used up a limit. The first kind is treated like a tool failure: it stays undecided, and counts towards the 10% that allow the failed jobs to run once more. The second kind had its attempt and does not count, as for CBMC and ESBMC. The report gives both numbers. Outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
