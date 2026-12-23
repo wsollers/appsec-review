@@ -138,18 +138,23 @@ def rebind_contract(contract: ComponentContract, graph: CallGraph,
                     measured: Mapping[tuple[str, str], str]) -> ReboundContract:
     """Move a contract to the inventory's snapshot, re-pinning every assumption to the current code.
 
-    ``measured`` gives current digests of dependencies outside the code, such as a library,
-    keyed by ``Dependency.key``. Anything not measured is unknown, which counts as changed. A
+    A library function that is compiled into the program is in the inventory, which gives its digest.
+    ``measured`` gives current digests of other dependencies outside the code, such as a shared
+    library, keyed by ``Dependency.key``. Anything not measured is unknown, which counts as changed. A
     function that is gone, no longer target code, or without lines is reported as missing.
     One that the program has in several compiled versions is reported apart when the contract does
     not say which unit it means. It keeps its old lines only if the versions are at different ones.
     """
+    def digest(item: Dependency) -> str | None:
+        if item.kind in CODE_DEPENDENCIES:
+            return graph.digest(item.kind, item.subject)
+        if item.kind is DependencyKind.LIBRARY and item.subject in graph.rows:
+            return graph.digest(DependencyKind.FUNCTION_CLOSURE, item.subject)
+        return measured.get(item.key)
+
     changed, assumptions = [], []
     for row in contract.assumptions:
-        current = tuple(
-            Dependency(item.kind, item.subject, graph.digest(item.kind, item.subject)
-                       if item.kind in CODE_DEPENDENCIES else measured.get(item.key))
-            for item in row.describes)
+        current = tuple(Dependency(item.kind, item.subject, digest(item)) for item in row.describes)
         changes = compare_dependencies(row.describes, current)
         if changes:
             changed.append(ChangedAssumption(row.assumption_id, changes))
