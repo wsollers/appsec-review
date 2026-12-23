@@ -67,6 +67,8 @@ class Translated:
     unread: set[str] = field(default_factory=set)
     #: Constants that the function can reach, also through addresses in other constants.
     globals: dict[str, GlobalData] = field(default_factory=dict)
+    #: Variables that the function can reach in the same way. The model does not know what they hold.
+    state: dict[str, Storage] = field(default_factory=dict)
 
 
 class _Tainted(Exception):
@@ -442,13 +444,19 @@ class _Translator:
     def global_ref(self, symbol: str) -> E:
         at = self.p.statics.place(self.u.name, symbol)
         for x in self.p.statics.reach(at.name):
-            if isinstance(x, Storage):
-                raise x.refusal()
-            self.out.globals[x.name] = x
+            if isinstance(x, GlobalData):
+                self.out.globals[x.name] = x
+                continue
+            refusal = x.refusal()
+            if refusal is not None:
+                raise refusal
+            self.out.state[x.name] = x
         return E("code", "p", (), at.name) if at.code else E("glob", "p", (), (at.name, at.offset))
 
     def extent(self, name: str) -> int | None:
         """The size of whole-run storage, if the model describes it."""
+        if name in self.out.state:
+            return self.out.state[name].size
         return len(self.out.globals[name].data) if name in self.out.globals else None
 
     def constant_data(self, e: E) -> tuple[Any, ...]:
@@ -884,6 +892,7 @@ class _Translator:
             if target not in self.out.callees:
                 self.out.callees.append(target)
             self.out.globals.update(sub.globals)
+            self.out.state.update(sub.state)
             return self.result(ins, S("call", None, ret, (E("fn", "", (), target), *args), ins.dbg))
         if isinstance(ret, tuple):
             raise Refuse("external function returning an aggregate", detail=name)

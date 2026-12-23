@@ -96,8 +96,6 @@ def test_units_that_disagree_about_a_constant_are_refused() -> None:
 
 
 STORAGE = [
-    ("@v = dso_local global i32 1, align 4", "mutable global variable"),
-    ("@v = internal global i32 1, align 4", "mutable global variable"),
     ("@v = external global i32, align 4", "external global variable"),
     ("@v = external constant i32, align 4", "external global variable"),
     ("@v = extern_weak global i32, align 4", "symbol that may be absent"),

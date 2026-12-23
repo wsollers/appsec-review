@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from itertools import groupby
 
 from .mir import E, Joint, S, T, Ty, free_variables, walk
-from .statics import GlobalData
+from .statics import GlobalData, Storage
 from .translate import Translated, ident
 
 PURE: dict[str, str] = {
@@ -118,6 +118,11 @@ def block_text(g: GlobalData) -> str:
             if byte == 0:
                 parts.append(f".ptr (.loc (.{'code' if at.code else 'glob'} {lean_string(at.name)}) {lean_int(at.offset)})")
     return f"Block.ofParts {g.align} [{', '.join(parts)}]"
+
+
+def storage_text(s: Storage) -> str:
+    const = ", const := true" if s.constant else ""
+    return f"{{ name := {lean_string(s.name)}, align := {s.align}, size := {s.size}{const} }}"
 
 
 def lean_int(n: int) -> str:
@@ -430,7 +435,11 @@ class _FunctionPrinter:
         rows = []
         for g in sorted(self.f.globals.values(), key=lambda g: g.name):
             rows.append(f"  ({lean_string(g.name)}, {block_text(g)})")
-        lines += [",\n".join(rows) + "]" if rows else "]", "", f"end {self.module}", ""]
+        lines += [",\n".join(rows) + "]" if rows else "]", ""]
+        if self.f.state:
+            rows = [f"  {storage_text(s)}" for _, s in sorted(self.f.state.items())]
+            lines += ["def state : List Storage := [", ",\n".join(rows) + "]", ""]
+        lines += [f"end {self.module}", ""]
         return LeanModule(self.module, "\n".join(lines), self.sites, fuel, ext, frozenset(self.inside_library))
 
     def packed(self, j: Joint) -> str:

@@ -67,13 +67,13 @@ class Storage:
     symbol: str
     thread_local: bool = False
 
-    def refusal(self) -> Refuse:
-        """Why a model cannot use this storage."""
+    def refusal(self) -> Refuse | None:
+        """Why a model cannot use this storage, or None if it can."""
         if self.thread_local:
             return Refuse("thread-local variable", detail=self.symbol)
         if not self.unit:
             return Refuse("external global variable", detail=self.symbol)
-        return Refuse("replaceable constant" if self.constant else "mutable global variable", detail=self.symbol)
+        return Refuse("replaceable constant", detail=self.symbol) if self.constant else None
 
 
 UNNAMED = re.compile(r"const_[0-9a-f]{12}")

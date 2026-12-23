@@ -489,6 +489,46 @@ def Part.data : Part → List Byte
 def Block.ofParts (align : Nat) (ps : List Part) : Block :=
   { kind := .const, align, data := (ps.flatMap Part.data).toArray }
 
+/-! ## Variables that exist for the whole run -/
+
+/-- Storage that a model uses without knowing what it holds: a variable, which earlier code may have
+changed, or a constant that another file defines. -/
+structure Storage where
+  name : String
+  align : Nat
+  size : Nat
+  const : Bool := false
+deriving DecidableEq, Repr, Inhabited
+
+namespace Storage
+
+def kind (s : Storage) : Kind := if s.const then .const else .global
+
+/-- `s` in memory, holding `data`. -/
+def block (s : Storage) (data : Array Byte) : String × Block :=
+  (s.name, { kind := s.kind, align := s.align, data })
+
+/-- `s` in memory, holding zeros. -/
+def zeroed (s : Storage) : String × Block := s.block (Array.replicate s.size (.val 0#8))
+
+/-- `m` has this storage, with any contents. -/
+def present (m : Mem) (s : Storage) : Bool :=
+  match m.glob.lookup s.name with
+  | some b => b.live && b.kind == s.kind && b.align == s.align && b.data.size == s.size
+  | none => false
+
+theorem present_iff {m : Mem} {s : Storage} : s.present m = true ↔
+    ∃ b, m.glob.lookup s.name = some b ∧
+      b.live = true ∧ b.kind = s.kind ∧ b.align = s.align ∧ b.data.size = s.size := by
+  unfold present
+  cases m.glob.lookup s.name <;> simp [and_assoc]
+
+end Storage
+
+/-- `m` has every variable that a model lists as its `state`. A model that uses one that is missing
+ends in `Outcome.stuck`, so a claim about a model has to start from a memory that has them all. -/
+def Mem.hasState (m : Mem) (state : List Storage) : Bool := state.all (Storage.present m)
+
 inductive Val where
   | int (w : Nat) (v : BitVec w)
   | ptr (p : Ptr)
