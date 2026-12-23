@@ -246,6 +246,8 @@ def same_memory(
         if name.isdigit() and int(name) in private:
             continue
         m, n = model.regions.get(name), native.regions.get(pair[name])
+        if m is None and name in variables:
+            return f"variable {name[2:]} is missing in the model"
         if m is None:
             continue  # A constant that the model does not describe; the pointer itself was compared.
         if n is None:
