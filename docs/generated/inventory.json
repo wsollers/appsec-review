@@ -50997,7 +50997,7 @@
     "src/appsec_review/lean/determination/claims.py": "d1f3e55aa24d50b082da52ea8ae97406896d75e85a72e8a7a0b189d83d089fc0",
     "src/appsec_review/lean/determination/component.py": "27623e8605f8d1089bd26ff03878b7bcd2776528eebed353b730e7566079be15",
     "src/appsec_review/lean/determination/continuity.py": "8fa05b0ee99dc6041fab329df8856a8344f909d7eb1bbd6c2a654ee8e2637fc7",
-    "src/appsec_review/lean/determination/counterexample.py": "4898cc40468434f2813fee66b9993f9933033b029a59c12a2462cadbdb5fa16d",
+    "src/appsec_review/lean/determination/counterexample.py": "c3272567ae59adde11e76e9ae395505b49611ce2da52b0b1d6fc6b83efe735f2",
     "src/appsec_review/lean/determination/dependencies.py": "e226e730695de0dab254382bb2941098277939d93ef83e9085ff6eb6dc32150d",
     "src/appsec_review/lean/determination/environment_export.py": "27e6f7c7ba75900dcb875ad4ad467152c349089750b69e9b350c01e21da9d207",
     "src/appsec_review/lean/determination/expressions.py": "db8446cd92e73ac198e14d231bb8bde9e70a59f877e1c76f344d20d575422da8",
