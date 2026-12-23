@@ -43,7 +43,7 @@ def test_a_harmless_library_function_answers_itself() -> None:
     assert outside_calls(calling("atol"), ("a.c", "start")) == (Outside("atol", "atol", "p", "i"),)
 
 
-@pytest.mark.parametrize("symbol", ["system", "unlink", "close", "atol_and_delete"])
+@pytest.mark.parametrize("symbol", ["system", "unlink", "close", "exit", "atol_and_delete"])
 def test_a_function_that_could_reach_beyond_memory_does_not_run(symbol: str) -> None:
     with pytest.raises(NotRecorded, match=f"calls {symbol}, which no run may call"):
         outside_calls(calling(symbol), ("a.c", "start"))
@@ -70,7 +70,7 @@ def test_a_missing_answer_has_the_reasons_of_both_ways() -> None:
     assert both_reasons(real, real) == real
 
 
-@pytest.mark.parametrize(("inner", "allowed"), [("atol", True), ("system", False)])
+@pytest.mark.parametrize(("inner", "allowed"), [("atol", True), ("_exit", True), ("system", False)])
 def test_a_function_of_the_target_runs_only_if_all_it_reaches_is_harmless(inner: str, allowed: bool) -> None:
     own = (
         f"declare i32 @{inner}(ptr)\n"

@@ -489,6 +489,7 @@ static uint64_t number(int base = 10) { return strtoull(word(), nullptr, base); 
 static int64_t integer() { return strtoll(word(), nullptr, 10); }
 
 [[noreturn]] static void finish(int code = 0) {
+  g_active = false;
   g_out->finished = true;
   _exit(code);
 }
@@ -678,6 +679,22 @@ RAW static void stopped() {
   g_out->stopped = !g_out->overflow;
 }
 
+/// Exit code of a target that ended the program itself.
+static const int ENDED = 79;
+
+// These end the program without running any handler. The build passes --wrap for them, so the calls in this
+// file come here too. They must not count as the end of the target, so they clear g_active first.
+extern "C" [[noreturn]] void __real__exit(int);
+extern "C" [[noreturn]] RAW void __wrap__exit(int code) {
+  if (g_active) {
+    if (!LX_MEMORY) stopped();
+    code = ENDED;
+  }
+  __real__exit(code);
+}
+extern "C" [[noreturn]] RAW void __wrap__Exit(int code) { __wrap__exit(code); }
+extern "C" [[noreturn]] RAW void __wrap_quick_exit(int code) { __wrap__exit(code); }
+
 /// A variable of the program, with indeterminate contents.
 static uint8_t *variable(const char *name, size_t size) {
   for (const LxVariable *v = lx_variables; v->name; v++) {
@@ -782,7 +799,7 @@ static void run_case() {
 #endif
   atexit([] {
     if (!LX_MEMORY) stopped();
-    _exit(79);
+    _exit(ENDED);
   });
 #if LX_MEMORY
   g_bottom = static_cast<const uintptr_t *>(__builtin_frame_address(0));
