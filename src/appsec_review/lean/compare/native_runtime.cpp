@@ -31,6 +31,7 @@
 #include <new>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <typeinfo>
 #include <unistd.h>
@@ -852,6 +853,15 @@ static void run_case() {
   finish();
 }
 
+// Before `fork`, the sanitizers lock their tables one entry at a time, and unlock them in both processes. That takes
+// longer than a case. It is only needed if another thread could hold one of these locks, so `_Fork` leaves it out.
+// The kernel counts the threads of this process as links of the folder, which has two links besides.
+static pid_t start_case() {
+  struct stat threads;
+  bool alone = stat("/proc/self/task", &threads) == 0 && threads.st_nlink == 3;
+  return alone ? _Fork() : fork();
+}
+
 int main(int argc, char **argv) {
   if (argc != 7 || !read_code(argv[6])) return 2;
   FILE *in = fopen(argv[1], "r");
@@ -904,7 +914,7 @@ int main(int argc, char **argv) {
     }
     if (ftruncate(err, 0) || lseek(err, 0, SEEK_SET)) return 2;
     fflush(out);
-    pid_t pid = fork();
+    pid_t pid = start_case();
     if (pid < 0) return 2;
     if (pid == 0) {
       dup2(err, 2);
