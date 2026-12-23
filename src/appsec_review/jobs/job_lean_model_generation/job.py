@@ -21,6 +21,7 @@ from appsec_review.jobs.artifacts import (
     CPP_CASE_MATERIAL,
     CPP_PLAN_AND_SUMMARY,
     LEAN_COMPONENT_CONTRACT,
+    LEAN_CONTRACT_CHOICE,
     LEAN_MODEL_GENERATION_TOOL_IO,
     LEAN_MODEL_MANIFEST,
     LEAN_MODEL_PACKAGE,
@@ -32,6 +33,7 @@ from appsec_review.jobs.artifacts import (
 )
 from appsec_review.jobs.cpp_index_scopes import IndexScope, accepted_cpp_scopes
 from appsec_review.lean.determination._fields import plain
+from appsec_review.lean.determination.answering import ContractChoice, choose_contracts
 from appsec_review.lean.determination.bundle import RoundBundle, load_bundle
 from appsec_review.lean.determination.changes import ReboundContract, rebind_contract
 from appsec_review.lean.determination.component import ComponentContract
@@ -48,7 +50,14 @@ from appsec_review.lean.extract.build_difference import COVERING, BuildCompariso
 from appsec_review.lean.extract.capture import Capture, CaptureError
 from appsec_review.lean.extract.inventory import Key, Origins, Program, build_inventory
 from appsec_review.lean.extract.library import LeanBuild, LeanBuildError, Library, support_modules
-from appsec_review.lean.extract.manifest import BlockingFunction, ModelPackage, Toolchain, build_manifest
+from appsec_review.lean.extract.manifest import (
+    BlockingFunction,
+    ManifestError,
+    ModelPackage,
+    Toolchain,
+    build_manifest,
+    scoped_functions,
+)
 from appsec_review.lean.extract.returning import doubt
 from appsec_review.lean.extract.uncaught import Exceptions, caught
 from appsec_review.lean.fault_barrier import record_lean_gap, wrap_non_halting_unit
@@ -63,12 +72,14 @@ from appsec_review.runtime.configuration import configuration_snapshot
 from .project import (
     ContainerTools,
     NativeTools,
+    beginnings,
     choose_scope,
     compile_project,
     folder_identity,
     library_files,
     open_project,
     origins_of,
+    run_commit,
     select_contracts,
     snapshot_of,
     target_names,
@@ -79,6 +90,7 @@ from .settings import JOB_ID, ModelGenerationSettings
 CONSUMES = (REVIEW_INTAKE, CPP_PLAN_AND_SUMMARY, CPP_CASE_MATERIAL)
 PRODUCES = (
     LEAN_COMPONENT_CONTRACT,
+    LEAN_CONTRACT_CHOICE,
     LEAN_SNAPSHOT_INVENTORY,
     LEAN_SOURCE_REGIONS,
     LEAN_MODEL_MANIFEST,
@@ -211,6 +223,26 @@ class _Generation:
         if self.host_failures and all(row["status"] != "generated" for row in self.components.values()):
             self.gap(f"no component has a model because a tool or the host failed; resume the run after fixing it: "
                      f"{self.host_failures[0]}", code=GapCode.OUTPUT_MISSING, retryable=True)
+
+    def publish_choice(self, choice: ContractChoice) -> None:
+        """Publish who answers for functions that several contracts list, with a gap where none of them does."""
+        self.job.write_json(LEAN_CONTRACT_CHOICE, "contract-choice.json", choice.to_dict())
+        commits = {row.contract_id: row.git_sha for row in choice.contracts}
+        unanswered: dict[tuple[str, ...], list[str]] = defaultdict(list)
+        for row in choice.shared_functions:
+            if row.answered_by is None:
+                unanswered[tuple(item.contract_id for item in row.listed_by)].append(row.qualified_name)
+        for contracts, functions in sorted(unanswered.items()):
+            if choice.commit is None:
+                reason = "the commit of this run is unknown"
+            else:
+                several = any(commits[name] == choice.commit for name in contracts)
+                reason = (f"{'more than one' if several else 'none'} of them is for the commit of this run, "
+                          f"{choice.commit[:12]}")
+            named = ", ".join(f"{name} ({(commits[name] or 'no commit')[:12]})" for name in contracts)
+            more = f" and {len(functions) - 3} more" * (len(functions) > 3)
+            self.gap(f"no contract answers for {len(functions)} function{'s' * (len(functions) > 1)} that several "
+                     f"contracts list, because {reason}. Contracts: {named}. Functions: {', '.join(functions[:3])}{more}")
 
     # Build profiles
 
@@ -453,24 +485,41 @@ def _generate(unit: UnitContext, native_factory: NativeFactory, lean_factory: Le
     settings = ModelGenerationSettings.from_mapping(unit.job.config.settings)
     repository = Path(unit.job.repository_root)
     identity = resolve_target_identity(Path(unit.job.run_root), repository_root=repository)
-    selection = select_contracts(
-        repository / settings.contracts_dir, target_names(identity, settings.target), repository / LIBRARIES_DIR)
+    names = target_names(identity, settings.target)
+    commit = run_commit(identity)
+    selection = select_contracts(repository / settings.contracts_dir, names, repository / LIBRARIES_DIR, commit)
     run = _Generation(unit, settings, identity, native_factory, lean_factory, scope_loader)
     for problem in selection.problems:
         run.gap(problem, code=GapCode.INPUT_UNAVAILABLE)
+    choice = choose_contracts(selection.readable, commit) if selection.readable else None
+    if choice is not None:
+        run.publish_choice(choice)
     if selection.contracts:
         run.generate(selection.contracts)
         run.ask_for_a_retry()
+    contract_targets = sorted({row.snapshot.target for row in selection.contracts} | {row for _, row in selection.others})
+    no_contract = None
+    if not selection.contracts and contract_targets:
+        no_contract = (f"no usable contract is for target {' or '.join(names)}. The contracts in {settings.contracts_dir} are "
+                       f"for {', '.join(contract_targets)}. If one of these is the same target, set `target` to it")
+        if close := beginnings(names, contract_targets):
+            run.gap(f"no usable contract is for target {' or '.join(names)}, but there are contracts for {' and '.join(close)}. "
+                    f"If this is the same target, set `target = \"{close[-1]}\"` for this job",
+                    code=GapCode.INPUT_UNAVAILABLE)
     status = (ProducerStatus.COMPLETED_WITH_GAPS if run.gaps else ProducerStatus.COMPLETED if selection.contracts
               else ProducerStatus.NOT_APPLICABLE)
     known = {contract.contract_id for contract in selection.contracts}
     result = {
         "terminal_status": status.value,
+        "run_target_names": list(names),
+        "contract_target_names": contract_targets,
+        "no_contract": no_contract,
         "components": [run.components[key] for key in sorted(run.components)],
         "contracts_for_other_targets": [{"contract_id": key, "target": target} for key, target in selection.others],
         "unused_previous_rounds": [row.contract_id for row in settings.previous_rounds if row.contract_id not in known],
         "unused_boundary_functions": [row.contract_id for row in settings.boundary_functions
                                       if row.contract_id not in known],
+        "contract_choice": None if choice is None else choice.to_dict(),
         "gaps": run.gaps,
     }
     unit.job.write_json(LEAN_MODEL_GENERATION_TOOL_IO, "summary.json", result)
@@ -478,8 +527,9 @@ def _generate(unit: UnitContext, native_factory: NativeFactory, lean_factory: Le
 
 
 def _lost(_unit: UnitContext, _reason: str) -> Mapping[str, Any]:
-    return {"components": [], "contracts_for_other_targets": [], "unused_previous_rounds": [],
-            "unused_boundary_functions": []}
+    return {"run_target_names": [], "contract_target_names": [], "no_contract": None,
+            "components": [], "contracts_for_other_targets": [], "unused_previous_rounds": [],
+            "unused_boundary_functions": [], "contract_choice": None}
 
 
 def build_job(*, native_factory: NativeFactory = ContainerTools, lean_factory: LeanFactory = container_lean,

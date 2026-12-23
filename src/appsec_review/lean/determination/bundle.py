@@ -17,14 +17,14 @@ from typing import Any, ClassVar, Generic, Protocol, Self, TypeVar
 
 from appsec_review.storage.atomic import atomic_bytes, canonical_json
 
-from ._fields import Document, Fields, unique_by
+from ._fields import Document, Fields, optional_field, unique_by
 from .acceptance import check_complete, check_removal
 from .claims import Claim, ClaimSet
 from .component import ComponentContract
 from .facts import FactProof, FactStatement
 from .identity import DocumentRef, read_ref
 from .inventory import CallGraph, SnapshotInventory
-from .model import FunctionCorrespondence, ModelManifest, check_manifest
+from .model import DescriptionTests, FunctionCorrespondence, ModelManifest, check_manifest
 from .proposition import FrozenProposition
 from .result import DeterminationResult, EarlierDecision
 from .reuse import check_basis, check_reversal
@@ -146,6 +146,7 @@ class BundleIndex(Document):
     kept_correspondences: tuple[DocumentRef, ...]
     kept_results: tuple[DocumentRef, ...]
     sources: tuple[str, ...]
+    description_tests: tuple[DocumentRef, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> BundleIndex:
@@ -162,6 +163,7 @@ class BundleIndex(Document):
             refs("fact_statements"), refs("fact_proofs"),
             read.items("history", ClaimHistory.from_mapping, limit=_LIMIT), refs("kept_inventories"),
             refs("kept_correspondences"), refs("kept_results"), read.scalars("sources", "sha256", limit=_LIMIT),
+            read.optional("description_tests", refs) or (),
         )
         read.done()
         unique_by(result.history, lambda row: row.claim_id, "bundle.history")
@@ -171,7 +173,7 @@ class BundleIndex(Document):
     def documents(self) -> tuple[DocumentRef, ...]:
         return (self.record, self.contract, self.inventory, self.manifest, self.claims, *self.correspondences,
                 *self.propositions, *self.results, *self.statement_checks, *self.fact_statements, *self.fact_proofs,
-                *self.kept_inventories, *self.kept_correspondences, *self.kept_results)
+                *self.kept_inventories, *self.kept_correspondences, *self.kept_results, *self.description_tests)
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,7 +184,8 @@ class RoundBundle:
     has every answer ever given, oldest first, so a refused statement is not simply asked again.
     ``fact_proofs`` includes older ones that the decisions in ``kept_results`` name. The
     ``kept_`` records belong to earlier rounds and are named by ``history``. ``sources`` holds proof
-    source by digest; without it an earlier proof cannot be run again.
+    source by digest; without it an earlier proof cannot be run again. ``description_tests`` has those
+    that count for this round, also when they were run in an earlier one.
     """
 
     record: MaintenanceRound
@@ -201,6 +204,7 @@ class RoundBundle:
     kept_correspondences: tuple[FunctionCorrespondence, ...] = ()
     kept_results: tuple[DeterminationResult, ...] = ()
     sources: Mapping[str, bytes] = field(default_factory=dict)
+    description_tests: tuple[DescriptionTests, ...] = ()
 
     @property
     def round_id(self) -> str:
@@ -225,7 +229,8 @@ class RoundBundle:
             self.claims.ref, refs_of(self.correspondences), refs_of(self.propositions), refs_of(self.results),
             refs_of(self.statement_checks), refs_of(self.fact_statements), refs_of(self.fact_proofs), self.history,
             refs_of(self.kept_inventories),
-            refs_of(self.kept_correspondences), refs_of(self.kept_results), tuple(sorted(self.sources)))
+            refs_of(self.kept_correspondences), refs_of(self.kept_results), tuple(sorted(self.sources)),
+            refs_of(self.description_tests))
 
     @property
     def ref(self) -> DocumentRef:
@@ -266,6 +271,9 @@ def _link_problems(bundle: RoundBundle) -> Iterable[str]:
                 record.snapshot, bundle.contract.snapshot, bundle.manifest.snapshot)):
         yield "the records of the round are about different snapshots"
     yield from check_manifest(bundle.manifest, bundle.contract)
+    # The ID stands for one description and one function, and either answer could hide a contradiction in the other.
+    if len({row.tests_id for row in bundle.description_tests}) != len(bundle.description_tests):
+        yield "a description was tested twice for the same function"
     contract, model = bundle.contract.ref, bundle.manifest.ref
     for row in bundle.results:
         if row.contract not in (None, contract) or row.model not in (None, model):
@@ -554,8 +562,8 @@ def save_bundle(directory: Path, bundle: RoundBundle) -> DocumentRef:
     write_files(directory, INDEX_NAME, bundle.index, (
         bundle.record, bundle.contract, bundle.inventory, bundle.manifest, bundle.claims, *bundle.correspondences,
         *bundle.propositions, *bundle.results, *bundle.statement_checks, *bundle.fact_statements,
-        *bundle.fact_proofs, *bundle.kept_inventories, *bundle.kept_correspondences, *bundle.kept_results),
-        bundle.sources)
+        *bundle.fact_proofs, *bundle.kept_inventories, *bundle.kept_correspondences, *bundle.kept_results,
+        *bundle.description_tests), bundle.sources)
     ref = bundle.ref
     load_bundle(directory, ref.sha256)
     return ref
@@ -636,7 +644,7 @@ def load_bundle(directory: Path, expected_sha256: str) -> RoundBundle:
         many(FactStatement, index.fact_statements), many(FactProof, index.fact_proofs), index.history,
         many(SnapshotInventory, index.kept_inventories),
         many(FunctionCorrespondence, index.kept_correspondences), many(DeterminationResult, index.kept_results),
-        saved.sources)
+        saved.sources, many(DescriptionTests, index.description_tests))
     if bundle.ref != DocumentRef(index.round_id, expected_sha256):
         raise ValueError("bundle list is not in the form it was saved in")
     require(check_bundle(bundle), "the bundle is not consistent")
@@ -645,13 +653,18 @@ def load_bundle(directory: Path, expected_sha256: str) -> RoundBundle:
 
 @dataclass(frozen=True, slots=True)
 class CorrespondencePart:
-    """What a bundle says about how well each model matches its code, and nothing about any claim."""
+    """What a bundle says about how well each model matches its code, and nothing about any claim.
+
+    ``description_tests`` belong to ``correspondences`` only. Those of a record in ``kept_correspondences``
+    are not saved, so their absence does not mean that no call contradicted a description.
+    """
 
     round_id: str
     contract: ComponentContract
     inventory: SnapshotInventory
     correspondences: tuple[FunctionCorrespondence, ...]
     kept_correspondences: tuple[FunctionCorrespondence, ...]
+    description_tests: tuple[DescriptionTests, ...] = ()
 
 
 def load_correspondence_part(directory: Path, expected_sha256: str) -> CorrespondencePart:
@@ -663,4 +676,5 @@ def load_correspondence_part(directory: Path, expected_sha256: str) -> Correspon
     index, many = saved.index, saved.many
     return CorrespondencePart(
         index.round_id, saved.one(ComponentContract, index.contract), saved.one(SnapshotInventory, index.inventory),
-        many(FunctionCorrespondence, index.correspondences), many(FunctionCorrespondence, index.kept_correspondences))
+        many(FunctionCorrespondence, index.correspondences), many(FunctionCorrespondence, index.kept_correspondences),
+        many(DescriptionTests, index.description_tests))
