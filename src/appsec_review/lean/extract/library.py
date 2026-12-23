@@ -20,8 +20,10 @@ from typing import IO
 from appsec_review.lean.runner import LeanCommandOutcome, LeanContainerRunner
 from appsec_review.runtime.oom_guard import sample_memory_telemetry
 
+from .indirect import Table, Targets, build_table, print_closed
 from .leanprint import LeanModule, Printer, function_name, print_function, unit_name
 from .recursion import find_cycles, print_cycle
+from .statics import Storage
 from .translate import Project, Refused, Translated
 
 SUPPORT = Path(__file__).resolve().parent / "support"
@@ -132,12 +134,23 @@ class Library:
 
     ``canonical`` maps a definition to the one that stands for it, so that an inline function
     compiled into many units is printed once.
+
+    ``given`` names functions and constants that the memory a caller of the function hands over can
+    refer to, for example the handler in a callback or the virtual functions of an object. The names
+    are those that models use for addresses (``Statics.place``). Calls through such a pointer reach
+    these functions, and calls to any other function stay outside the model.
     """
 
     project: Project
     canonical: Callable[[Key], Key] = lambda key: key  # noqa: E731
     modules: dict[Key, LeanModule] = field(default_factory=dict)
+    given: Callable[[Key], Iterable[str]] = lambda key: ()  # noqa: E731
+    tables: dict[Key, Table | None] = field(default_factory=dict)
+    closed: dict[Key, LeanModule] = field(default_factory=dict)
     _cycles: dict[Key, tuple[Key, ...]] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self.targets = Targets(self)
 
     def translated(self, key: Key) -> Translated | Refused:
         return self.project.translate(*key)
@@ -185,8 +198,43 @@ class Library:
             return print_cycle(self.members(cycle), self.canonical, self.module, (key, suffix, printer))[key]
         return print_function(t, self.name(key) + suffix, self.module, printer)
 
+    def table(self, key: Key) -> Table | None:
+        """The functions that its calls through pointers can lead to, or None if it makes no such call."""
+        key = self.canonical(key)
+        if key not in self.tables:
+            self.tables[key] = build_table(self, self.targets, key)
+        return self.tables[key]
+
+    def entry(self, key: Key) -> LeanModule:
+        """The module whose ``run`` stands for the whole function: its own, or the closed form that also
+        holds the functions behind its pointers."""
+        key = self.canonical(key)
+        table = self.table(key)
+        if table is None:
+            return self.module(key)
+        if key not in self.closed:
+            self.closed[key] = print_closed(self, key, table)
+        return self.closed[key]
+
+    def texts(self, key: Key) -> dict[str, str]:
+        """The text of every generated module that ``entry(key)`` needs, by name."""
+        modules = [self.entry(key), *(self.module(k) for k in self.closure(key))]
+        return {m.name: m.text for m in modules}
+
+    def state(self, key: Key) -> dict[str, Storage]:
+        """The variables that ``entry(key)`` needs in memory, by name."""
+        t, table = self.translated(key), self.table(key)
+        assert isinstance(t, Translated)
+        return t.state | (table.state if table else {})
+
     def closure(self, key: Key) -> list[Key]:
-        """The function and every modeled function it can call, callees first."""
+        """The function and every modeled function it can call, also through pointers."""
+        table = self.table(key)
+        roots = [*(table.functions if table else ()), self.canonical(key)]
+        return list(dict.fromkeys(k for root in roots for k in self.direct(root)))
+
+    def direct(self, key: Key) -> list[Key]:
+        """The function and every modeled function it can call by name, callees first."""
         order: list[Key] = []
         seen: set[Key] = set()
 
@@ -204,13 +252,42 @@ class Library:
         visit(key)
         return order
 
+    def behind(self, key: Key, type_: str) -> list[Key]:
+        """The modeled functions of a type that a pointer can lead to while ``key`` runs."""
+        table = self.table(key)
+        return [e.key for e in table.entries if e.key and self.targets[e.name].signature == type_] if table else []
+
     def recursive(self, key: Key) -> list[Key]:
-        """The functions in its closure that can call themselves, directly or through others."""
-        return [k for k in self.closure(key) if self.cycle(k)]
+        """The functions in its closure that can call themselves, directly or through others.
+
+        A call through a pointer counts as a call of every function in the table that has its type."""
+        closure, table = self.closure(key), self.table(key)
+        behind = [(self.targets[e.name].signature, e.key) for e in table.entries if e.key] if table else []
+        if not behind:
+            return [k for k in closure if self.cycle(k)]
+        calls = {k: [*self.callees(k), *(f for ty, f in behind if ty in self._through(k))] for k in closure}
+        cycles: dict[Key, tuple[Key, ...]] = {}
+        for k in closure:
+            if k not in cycles:
+                find_cycles(k, calls.__getitem__, cycles)
+        return [k for k in closure if cycles[k]]
+
+    def _through(self, key: Key) -> set[str]:
+        t = self.translated(key)
+        assert isinstance(t, Translated)
+        return t.through
 
     def externals(self, key: Key) -> dict[str, tuple[str, ...]]:
         """Functions without a body that the model can call only through a named assumption, with
         the types they are called with."""
+        table = self.table(key)
+        out = self.direct_externals(key)
+        for name, (_, text) in table.outside.items() if table else ():
+            out[name] = tuple(dict.fromkeys((*out.get(name, ()), text)))
+        return out
+
+    def direct_externals(self, key: Key) -> dict[str, tuple[str, ...]]:
+        """Those that it, or a function behind one of its pointers, calls by name."""
         out: dict[str, tuple[str, ...]] = {}
         for k in self.closure(key):
             t = self.translated(k)
@@ -221,7 +298,8 @@ class Library:
 
     def contracts(self, key: Key) -> set[str]:
         """Library functions the model describes with the support library's own rules."""
-        out: set[str] = set()
+        table = self.table(key)
+        out = {symbol for _, symbol in table.contracts} if table else set()
         for k in self.closure(key):
             t = self.translated(k)
             assert isinstance(t, Translated)

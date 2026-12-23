@@ -161,3 +161,73 @@ def test_a_part_only_shortens_what_lies_outside_it() -> None:
     assert whole(16).part(8).moved(4, 4) == Reach(inf, 4, 4, 12)
     assert OUTSIDE.part(8).moved(2, 5).covers(3) and not OUTSIDE.part(8).moved(2, 5).covers(4)
     assert not UNKNOWN.covers(1) and UNKNOWN.covers(0)
+
+
+HANDLER = """
+define dso_local void @fill(ptr noundef %p) {
+  store i8 0, ptr %p, align 1
+  ret void
+}
+define internal void @pick(ptr noundef %out) {
+  store ptr @fill, ptr %out, align 8
+  ret void
+}
+define dso_local void @run(ptr noundef %p) {
+  %f = alloca ptr, align 8
+  call void @pick(ptr noundef %f)
+  %h = load ptr, ptr %f, align 8
+  call void %h(ptr noundef %p)
+  ret void
+}
+"""
+
+
+def test_a_function_behind_a_pointer_may_get_a_part_of_any_length() -> None:
+    limits = Limits(Library(project(HANDLER)))
+    assert limits.places(("0.cpp", "fill")) == []
+    outside, found = limits.places(("0.cpp", "run"))
+    assert outside.access == "outside_call"
+    (call,) = [s for s in limits.body(("0.cpp", "run")) if s.op == "through"]
+    assert (found.function, found.access) == (("0.cpp", "fill"), "write") and found.called_from == (call.dbg,)
+
+
+AS_A_NUMBER = """
+%struct.Pair = type {{ i32, i32 }}
+define internal {ty} @less(i64 %c.coerce) {{
+  %p = inttoptr i64 %c.coerce to ptr
+  %v = load {ty}, ptr %p, align 4
+  ret {ty} %v
+}}
+define dso_local {ty} @f(ptr noundef %x) {{
+  %first = getelementptr inbounds %struct.Pair, ptr %x, i32 0, i32 0
+  %i = ptrtoint ptr %first to i64
+  %r = call {ty} @less(i64 %i)
+  ret {ty} %r
+}}
+"""
+
+
+@pytest.mark.parametrize(("ty", "listed"), [("i32", []), ("i64", ["read"])], ids=["the-member", "past-the-member"])
+def test_a_pointer_that_is_passed_as_a_number_keeps_its_part(ty: str, listed: list[str]) -> None:
+    limits = Limits(Library(project(AS_A_NUMBER.format(ty=ty))))
+    assert [p.access for p in limits.places(("0.cpp", "f"))] == listed
+
+
+SENT = """
+%struct.Address = type {{ i32, i32 }}
+%struct.Peer = type {{ %struct.Address, i64 }}
+define dso_local void @f(ptr noundef %x) {{
+  %a = getelementptr inbounds %struct.Peer, ptr %x, i32 0, i32 0
+  call void @send(ptr noundef {how} %a)
+  ret void
+}}
+declare void @send(ptr noundef {how})
+"""
+
+
+@pytest.mark.parametrize(
+    ("how", "listed"), [("byval(%struct.Address) align 8", []), ("", ["outside_call"])], ids=["a-copy", "the-part"]
+)
+def test_an_outside_function_that_gets_a_copy_cannot_leave_the_part(how: str, listed: list[str]) -> None:
+    limits = Limits(Library(project(SENT.format(how=how))))
+    assert [p.access for p in limits.places(("0.cpp", "f"))] == listed

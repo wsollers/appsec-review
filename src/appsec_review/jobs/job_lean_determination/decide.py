@@ -52,6 +52,8 @@ from .outcome import Case, confirm, leave_undecided, refute, stop_at_obstacles
 from .proving import Attempt, KnownProof
 from .records import LeanUse, Route, Step, StepKind, StepResult
 
+# Reasons that only say the time was too short, so the next run works on the claim again.
+_CONTINUED = (UndecidedReason.RESOURCE_LIMIT, UndecidedReason.NOT_REACHED)
 T = TypeVar("T")
 
 
@@ -105,7 +107,9 @@ class Decider:
         for case in cases:
             if case.result is None:
                 self._guard(case, lambda row: self._settled(row, repeated))
-        open_ones = [row for row in cases if row.result is None]
+        # When the time runs out, this order must not favor the claims of one tool or list.
+        open_ones = sorted((row for row in cases if row.result is None),
+                           key=lambda row: hashlib.sha256(row.claim.claim_id.encode()).digest())
         with PublicationThreadPoolExecutor(max_workers=self.workers, thread_name_prefix="lean-proof") as pool:
             for case in open_ones:
                 self._guard(case, self._examine)
@@ -141,12 +145,12 @@ class Decider:
             case.route, case.result = Route.KEPT, kept
 
     def _kept(self, case: Case, repeated: frozenset[str]) -> DeterminationResult | None:
-        """The earlier decision, when nothing it rests on changed. One that ran out of time is not kept."""
+        """The earlier decision, when nothing it rests on changed. One that time prevented is not kept."""
         upkeep, state = case.upkeep, case.ground.state if case.ground else None
         if upkeep is None or upkeep.decision.action is not UpkeepAction.KEEP or state is None or case.earlier is None:
             return None
         before = case.earlier_result(upkeep.previous)
-        if before is None or before.undecided_reason is UndecidedReason.RESOURCE_LIMIT:
+        if before is None or before.undecided_reason in _CONTINUED:
             return None
         planned = upkeep.result
         if planned is not None and planned.claim == case.claim.ref and not check_determination(
@@ -234,7 +238,7 @@ class Decider:
             stop_at_obstacles(case, f"\nNo failing input was looked for either: {entries.text}")
             return
         if time.monotonic() > self.deadline:
-            leave_undecided(case, UndecidedReason.RESOURCE_LIMIT, "The time for this job ended before this claim.")
+            leave_undecided(case, UndecidedReason.NOT_REACHED, "The time for this job ended before this claim.")
             return
         tools, folder = self.tools[case.contract_id], claim_folder(ground, claim)
         self.prepare(tools.open_search)
@@ -296,8 +300,12 @@ class Decider:
             case.proof = attempt.evidence
             refute(case)
             return
-        reason = {StepResult.FAILED: UndecidedReason.TOOL_FAILURE, StepResult.NOT_RUN: UndecidedReason.RESOURCE_LIMIT
-                  }.get(last.result, UndecidedReason.NO_PROOF_OR_COUNTEREXAMPLE)
+        if last.result is StepResult.NOT_RUN:
+            reason = (UndecidedReason.RESOURCE_LIMIT if any(row.tries for row in attempt.steps) else
+                      UndecidedReason.NOT_REACHED)
+        else:
+            reason = (UndecidedReason.TOOL_FAILURE if last.result is StepResult.FAILED else
+                      UndecidedReason.NO_PROOF_OR_COUNTEREXAMPLE)
         leave_undecided(case, reason, f"No failing input and no proof was found. {last.detail}")
 
 

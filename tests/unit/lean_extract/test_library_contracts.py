@@ -102,7 +102,7 @@ declare i64 @strlen(ptr noundef)
 
 @pytest.mark.parametrize(
     ("packed", "fields", "pieces"),
-    [(False, (("int", 64), ("ptr",)), 2), (True, (("ptr",),), 1), (False, (("int", 32), ("ptr",)), 0)],
+    [(False, (("int", 8), ("ptr",)), 2), (True, (("ptr",),), 1), (False, (("int", 32), ("int", 32)), 0)],
 )
 def test_the_registers_of_a_returned_structure(packed: bool, fields: tuple[tuple[object, ...], ...], pieces: int) -> None:
     ret = ("struct", packed, fields)

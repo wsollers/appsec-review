@@ -36,6 +36,8 @@ from appsec_review.lean.determination.model import (
     ModelParameter,
     ModelVariable,
     ProgramExceptions,
+    RegisterLayout,
+    RegisterMember,
     TranslationUnit,
     UncheckedLimit,
 )
@@ -57,7 +59,8 @@ from appsec_review.lean.determination.vocabulary import (
 
 from . import contracts
 from .capture import CAPTURE_FLAGS
-from .debuginfo import declared_const, parameter_types, variable_text
+from .debuginfo import declared_const, parameter_types, source_type, variable_text
+from .indirect import Table
 from .inventory import Origins, Places, Program, digest, printable, tool
 from .leanprint import lean_type
 from .library import Key, Library, support_digest
@@ -117,7 +120,7 @@ def translator_tool() -> Tool:
     """Everything that decides the Lean text of a model. Code that only describes models is left out."""
     here = Path(__file__).resolve().parent
     names = (
-        *("atomics", "capture", "contracts", "floats", "formats", "leanprint", "library"),
+        *("atomics", "capture", "contracts", "floats", "formats", "held", "indirect", "leanprint", "library"),
         *("llir", "mir", "recursion", "ssa", "statics", "translate"),
     )
     return tool("lean-extract", "1", [here / f"{name}.py" for name in names])
@@ -137,9 +140,12 @@ def support_tool() -> Tool:
 
 
 def model_digest(library: Library, key: Key, support_sha256: str) -> str:
-    """The digest of a model: the text of its module, of every module it calls and of the support library."""
-    modules = sorted((library.module(k) for k in library.closure(key)), key=lambda m: m.name)
-    return digest(support_sha256, *(x for m in modules for x in (m.name, m.text)))
+    """The digest of a model: the text of its module, of every module it calls and of the support library.
+
+    The text does not name the members of a structure in a register, so these are added where there are any.
+    """
+    layout = str(library.project.registers(*key))
+    return digest(support_sha256, *(x for item in sorted(library.texts(key).items()) for x in item), *([layout] if layout else []))
 
 
 def contract_function(row: FunctionFingerprint, role: FunctionRole) -> ContractFunction:
@@ -671,15 +677,18 @@ class _Builder:
 
     def assumption_ids(self, key: str, name: str, t: Translated) -> tuple[str, ...]:
         used = {*self.base, self.note(one_thread(name, self.graph.rows[key].qualified_name, self.graph))}
-        used |= {self.note(self.outside.library(t.unit, s)) for s in t.contracts}
+        table = self.library.table((t.unit, t.symbol)) or Table()
+        rules = [*((t.unit, s) for s in t.contracts), *table.contracts]
+        used |= {self.note(self.outside.library(unit, s)) for unit, s in rules}
         for s, sigs in t.externals.items():
             used |= {self.note(self.outside.external(t.unit, s, sig, t.variadic.get((s, sig)))) for sig in sigs}
-        used |= {self.note(self.outside.storage(s)) for s in t.state.values() if not s.defined}
+        used |= {self.note(self.outside.external(unit, s, sig)) for s, (unit, sig) in table.outside.items()}
+        used |= {self.note(self.outside.storage(s)) for s in self.library.state((t.unit, t.symbol)).values() if not s.defined}
         for s, sigs in t.endings.items():
             used |= {self.note(self.outside.ending(t.unit, s, sig)) for sig in sigs}
             if s in t.unread:
                 used.add(self.note(self.outside.unread(t.unit, s, self.graph.dependency(DependencyKind.FUNCTION_CLOSURE, key))))
-        if contracts.BLOCK.intersection(t.contracts):
+        if contracts.BLOCK.intersection(s for _, s in rules):
             used.add(self.note(_zero_length()))
         if t.rounds:
             used.add(self.note(_float_environment()))
@@ -699,9 +708,21 @@ class _Builder:
             rows.append(ModelParameter(name, printable(text, 5000), lean_type(ty)))
         return tuple(rows)
 
-    def variables(self, t: Translated) -> tuple[ModelVariable, ...]:
+    def registers(self, t: Translated) -> tuple[RegisterLayout, ...]:
+        """The members of each structure that the function gets or returns in a register with unused bytes."""
+        unit, found = self.program.project.units[t.unit], self.program.project.registers(t.unit, t.symbol)
+        scope = self.program.places[t.unit].scope
+        specs = [*zip((name for name, _ in t.program.params), found.params, strict=True), (None, found.result)]
+        return tuple(
+            RegisterLayout(name, spec.size, tuple(
+                RegisterMember(m.name, printable(source_type(unit.module, m.type, scope), 5000), m.offset, m.size, m.variant)
+                for m in spec.members))
+            for name, spec in specs if spec
+        )  # fmt: skip
+
+    def variables(self, key: Key) -> tuple[ModelVariable, ...]:
         rows = []
-        for _, s in sorted(t.state.items()):
+        for _, s in sorted(self.library.state(key).items()):
             module, scope = self.program.project.units[s.unit].module, self.program.places[s.unit].scope
             name, text = variable_text(module, s.symbol, scope)
             guard = s.symbol.startswith("_ZGV")  # made by the compiler, without debug information
@@ -726,19 +747,20 @@ class _Builder:
                 *common, FunctionModelStatus.NOT_MODELED, None, None, (), None, (), callees[:LIMIT], (), (), reason,
                 detail, self.depends(key, ()),
             )  # fmt: skip
-        module = self.library.module(definition)
-        closure = [self.library.module(k) for k in self.library.closure(definition)]
+        module, table = self.library.entry(definition), self.library.table(definition)
         names = self.assumption_ids(key, ids[key], t)
         errors: set[str] = set()
-        for m in closure:
-            errors |= self.errors(m.name, m.text)
-        callees = tuple(sorted({ids[self.program.keys[c]] for c in t.callees}))
+        for name, text in self.library.texts(definition).items():
+            errors |= self.errors(name, text)
+        called = [*t.callees, *(table.functions if table else ())]
+        callees = tuple(sorted({ids[self.program.keys[c]] for c in called}))
         return ModelFunction(
             *common, FunctionModelStatus.MODELED, f"{module.name}.run",
             model_digest(self.library, definition, self.support.sha256),
-            self.parameters(t, module.needs_ext, module.needs_fuel, bool(self.library.recursive(definition))),
-            lean_type(t.program.ret), self.variables(t), callees, names,
+            self.parameters(t, module.needs_ext, module.needs_fuel, table is not None or bool(self.library.recursive(definition))),
+            lean_type(t.program.ret), self.variables(definition), callees, names,
             error_kinds(errors), None, None, self.depends(key, names), self.unchecked(definition),
+            self.registers(t),
         )  # fmt: skip
 
     def unchecked(self, key: Key) -> tuple[UncheckedLimit, ...]:
@@ -768,11 +790,11 @@ class _Builder:
         if found := next((k for k in self.library.closure(key) if k in self.different), None):
             text = f"It calls {self.called(found)}. {self.different[found]}"
             return NotModeledReason.DEPENDS_ON_UNMODELED, printable(text, DETAIL_LIMIT)
-        own = self.library.module(key).name
-        for name in [own, *(self.library.module(k).name for k in self.library.closure(key))]:
+        own = [self.library.module(key).name, self.library.entry(key).name]
+        for name in [*own, *self.library.texts(key)]:
             if name in self.rejected:
                 first = next((x for x in self.rejected[name].splitlines() if x.strip()), "no message")
-                code = NotModeledReason.TRANSLATOR_FAILURE if name == own else NotModeledReason.DEPENDS_ON_UNMODELED
+                code = NotModeledReason.TRANSLATOR_FAILURE if name in own else NotModeledReason.DEPENDS_ON_UNMODELED
                 return code, printable(f"Lean rejected the generated module {name}: {first}"[:DETAIL_LIMIT])
         return None
 
@@ -880,7 +902,7 @@ def build_manifest(
     rows = [make.row(key, ids) for key in sorted(keys)]
     rows += [make.absent(item, missing[item.function_id]) for item in contract.functions if item.function_id in missing]
     modeled = [row.key for row in rows if row.modeled]
-    modules = {m.name: m.text for m in (library.module(program.by_key[key]) for key in modeled)}
+    modules = {name: text for key in modeled for name, text in library.texts(program.by_key[key]).items()}
     used = {name for row in rows for name in row.assumption_ids}
     for what, count in (("modules", len(modules)), ("assumptions", len(used))):
         if count > LIMIT:
