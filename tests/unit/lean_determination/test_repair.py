@@ -240,8 +240,11 @@ def test_entries_follow_each_other_up_to_the_end(condition: str, count: Callable
     assert sum(n > 0 for n in found) >= 50 and max(found) > 1 and not any(map(count, generated))
 
 
+OBJECTS = ("ptr(f + 88) != null /\\ different_objects(f, ptr(f + 88))", "!(dangling(text))")
+
+
 def test_two_pointers_lead_into_different_objects(tmp_path: Path) -> None:
-    changed, _ = cases(tmp_path, "ptr(f + 88) != null /\\ different_objects(f, ptr(f + 88))", "!(dangling(text))")
+    changed, _ = cases(tmp_path, *OBJECTS)
     assert sum((to := link(case, F, 88)) is not None and to[0] != case.args[F][1] for case in changed) >= 60
 
 

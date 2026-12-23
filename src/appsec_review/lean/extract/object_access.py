@@ -38,7 +38,9 @@ class _Fact:
     objects: dict[FoundObject, None] = field(default_factory=dict)
     ways: dict[str, set[AccessWay]] = field(default_factory=lambda: defaultdict(set))
     reasons: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
-    callers: set[str] = field(default_factory=set)
+    #: The listed functions that make the fact true or end it.
+    turning: set[str] = field(default_factory=set)
+    around: set[str] = field(default_factory=set)
     called_outside: set[str] = field(default_factory=set)
     ran: bool = False
 
@@ -53,7 +55,7 @@ class _Fact:
             tuple(sorted(self.objects, key=lambda row: (row.kind, row.name, row.line or 0))),
             tuple(FunctionAccess(key, tuple(sorted(ways)), tuple(sorted(self.reasons[key])))
                   for key, ways in sorted(self.ways.items())),
-            tuple(sorted(self.callers)), tuple(sorted(self.called_outside)),
+            tuple(sorted(self.around)), tuple(sorted(self.called_outside)),
             tuple(self.obstacles))
 
 
@@ -102,6 +104,8 @@ def _facts(contracts: Sequence[ComponentContract], graph: CallGraph) -> Iterator
                         fact.obstacles["the fact has no formal expression"] = None
                     else:
                         fact.rows.append(Listed(found[function_id], text))
+                fact.turning |= {found[name] for name in (*same.keepers.established_by, *same.keepers.ended_by)
+                                 if name in found}
             if not fact.programs:
                 fact.programs[None] = None
             yield fact
@@ -142,7 +146,7 @@ def _follow(program: Program, inventory: SnapshotInventory, main_path: str | Non
             continue
         fact.ran |= bool(rows)
         listed = {row.key for row in rows}
-        fact.callers |= objects.callers(listed)
+        fact.around |= changes.order(listed, fact.turning, found.things)
         fact.called_outside |= objects.called_outside(listed)
         _note(fact, found, names)
         for key in found.unreached:
