@@ -82,7 +82,7 @@ def outOfRange (this what : Ptr) (lim : Option Nat) (s : Site) : M Unit :=
 def outOfRangeStr (this what : Ptr) (s : Site) : M Unit :=
   outOfRangeWith this (do
     if (← StdString.size what s).toNat > longestText then throwStd "std::length_error" s
-    else StdString.contents what s) s
+    else StdString.copied (← StdString.contents what s) s) s
 
 /-- The destructor of `std::out_of_range`, which ends as the one of its base class. -/
 def dropOutOfRange (this : Ptr) (s : Site) : M Unit := do

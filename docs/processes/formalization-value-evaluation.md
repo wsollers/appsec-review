@@ -511,7 +511,8 @@ confirmed only if all of these hold:
 - The checking agent accepted the statement or harness as matching the finding. Yes on every assumption
   is not needed, because a failure seen in the native code stays real. A refutation still needs it.
 - The failure happened in native code. A sanitizer report, a crash, or a wrong result that the test
-  defined in advance all count.
+  defined in advance all count. It must be a kind of failure that the finding reports, so a wrong result alone
+  never confirms a finding that reports only a memory error.
 - The native run started at an entry function, or was the target's own program.
 - The entry where it started has passed the input-limit question below.
 - The test's own setup passed its separate condition check.
@@ -1178,7 +1179,10 @@ for each finding.
   More fixes are still to come. Their commits are added here before the first run that needs them. Until then the
   script refuses every such run.
   - **Every run:** the model generator's fix for characters of a `std::string` that were never set, the fix for the
-    limit on the length of an output, and the record of the kind of failure given to a finding without a rule.
+    limit on the length of an output, the record of the kind of failure given to a finding without a rule, and the
+    fix so that a wrong result confirms only a finding that reports one. Without the last one, a finding that reports
+    only a memory error could be confirmed by a run that returned a wrong result without any memory error. The same
+    check decides whether a broken variant fails as claimed, so refutations depend on it too.
   - **DDNet:** the job that builds the target can't handle DDNet's build files yet.
   - **Smoke C++:** the root project compiles the files of `app` and `gameserver` too, so the build plan leaves out
     their own projects. The Dockerfiles build exactly those two, with other macros and headers. With the fix, a
@@ -1411,3 +1415,4 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | At the coordinator's request: a run on Smoke C++ also needs a fix that is still to come, so that the separate builds of `app` and `gameserver` are taken into account. Until then the script refuses these runs. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | The pipeline now tells apart findings that it never tried because a job's time was over, and findings that used up a limit. The first kind is treated like a tool failure: it stays undecided, and counts towards the 10% that allow the failed jobs to run once more. The second kind had its attempt and does not count, as for CBMC and ESBMC. The report gives both numbers. Outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | At the coordinator's request: five more commits are required, and three more fixes that are still to come. Saving a round decides nothing, so it may be repeated if nothing was saved, as long as no job before it runs again. Before, the first attempt that ended counted even if it had saved nothing. Outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | At the coordinator's request: every run needs one more fix that is still to come, so that a wrong result confirms only a finding that reports one. The plan now says the same for the native tests of every baseline. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |

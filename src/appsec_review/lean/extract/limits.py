@@ -7,15 +7,23 @@ proof about the model says nothing about it. This module lists those accesses.
 
 For each pointer it computes how many bytes around it certainly belong to the innermost part it was
 formed from. Everything the analysis cannot follow counts as having none.
+
+A library access through a parameter as it came in is decided where the function is called. There the
+length may be known, and the model gets the end of the member if the argument names it.
+
+A call out of the model can use everything around a pointer that it gets. A call through a pointer is
+one only if a function that an assumption describes, or a library rule, can be behind it. A modeled
+function there has places of its own. At every other address the model may do anything at all, so no
+proof covers a call that can reach one.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property, reduce
 from math import inf, isinf
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from . import contracts
 from .library import Key, Library
@@ -113,9 +121,39 @@ FRESH = {"Libc.malloc": 0, "Libc.opNew": 0, "Libc.cxaAllocate": 0, "Libc.calloc"
 #: Rules that return a pointer into the text of a string, and how far from its start.
 TEXT = {"data": 0, "view": 0, "begin_": 0, "localData": 0, "index": 15, "end_": 15, "back": 15}
 
+@dataclass(frozen=True)
+class Deferred:
+    """A library access of ``function`` through the parameter ``pointer``, as its callers see it.
+
+    It covers at most ``size`` bytes, and as many as the parameter ``length`` says if there is one."""
+
+    function: Key
+    dbg: int | None
+    access: str
+    pointer: int
+    size: float
+    length: int | None
+    #: Whether the model stops at the end of a member that it knows of.
+    checked: bool
+
+
 Path = tuple[tuple[str, float, float], ...]
 #: A register, or an address that is known without running the code.
 Operand = str | Reach
+
+
+@dataclass(frozen=True)
+class Argument:
+    """What a call says about one parameter: of a pointer the address ``at``, of a number its maximum ``high``."""
+
+    #: The parameter of the calling function that is passed on unchanged.
+    own: int | None = None
+    at: Operand = UNKNOWN
+    #: What ``at`` stands for as an argument, see ``_Reader.standing``.
+    standing: tuple[float, float] | None = None
+    #: What is left of the array member that the model tells the called function.
+    left: float = inf
+    high: float = inf
 
 
 @dataclass(frozen=True)
@@ -132,6 +170,9 @@ class Step:
     target: Key | None = None
     #: The type of the function that a call through a pointer expects.
     type: str = ""
+    arguments: tuple[Argument, ...] = ()
+    #: Set if callers can decide about the access.
+    deferred: Deferred | None = None
 
 
 @dataclass(frozen=True)
@@ -192,14 +233,24 @@ class _Reader:
             v = i.args[0]
         return v
 
+    def own_pointer(self, v: Value) -> int | None:
+        """The parameter of this function that the pointer ``v`` is, if no conversion made it stand for a part."""
+        limit = self.t.limit(self.plain(v))
+        while v.kind == "local" and (i := self.declared.defs.get(v.data)) is not None and i.op == HINT:
+            assert i.args
+            if self.standing(i.args[0], i.info["type"]) is not None:
+                return None
+            v = i.args[0]
+        return limit.data if limit.op == "limit" else None
+
     # -- conversions
 
     def seen_as(self, v: Value, x: Operand, target: Declared | None, n: float = inf) -> Operand:
         """``x``, the address ``v``, used as a pointer to ``target`` or for ``n`` bytes of anything.
 
         If ``target`` is a part of the object that ``v`` points to, the address is one of that part."""
-        size = self.converted(v, target, n)
-        return x if size is None else self.part(x, size)
+        part = self.standing(v, target)
+        return x if part is None or n <= part[0] else self.part(x, part[1])
 
     def part(self, x: Operand, size: float) -> Operand:
         """``x`` as the address of a part of ``size`` bytes."""
@@ -209,8 +260,9 @@ class _Reader:
         self.add("move", x, dst=name, path=(("part", size, 0),))
         return name
 
-    def converted(self, v: Value, target: Declared | None, n: float) -> float | None:
-        """The size of the part that ``v`` stands for when it is used that way, or None if it isn't one.
+    def standing(self, v: Value, target: Declared | None) -> tuple[float, float] | None:
+        """The part that ``v`` stands for when it is used that way: how many bytes may be used without
+        meaning the part, and its size. None if it isn't one.
 
         A conversion to a first member or base class leaves no instruction. Without a ``target``, an access
         that fits into the whole object is fine. A longer one may mean any part that starts there. The parts
@@ -224,18 +276,19 @@ class _Reader:
         if source is None:
             if target is None or not target.is_object:
                 first = max(self.types.size(target), 1) if target is not None else 1
-                return first if n > first else None
-            return self.types.size(target) if self.types.can_be_part(target) else None
+                return first, first
+            return (-inf, self.types.size(target)) if self.types.can_be_part(target) else None
         if source.is_object and not source.complete:
             if target is not None and target.is_object:
-                return self.types.size(target)
-            return 0 if n > 0 and source.name not in NO_NAMED_PARTS else None
+                return -inf, self.types.size(target)
+            return None if source.name in NO_NAMED_PARTS else (0, 0)
         parts = list(self.types.hidden(source, v.kind != "local"))
         if target is not None:
             for size, t in parts:
                 if t.identity == target.identity:
-                    return size
-        return None if n <= source.size else min((size for size, t in parts if not empty(t)), default=None)
+                    return -inf, size
+        smallest = min((size for size, t in parts if not empty(t)), default=None)
+        return None if smallest is None else (source.size, smallest)
 
     # -- integers
 
@@ -486,7 +539,27 @@ class _Reader:
         if target is None:
             self.add("outside", *given, dst=result, dbg=ins.dbg)
             return
-        self.add("call", *given, dst=result, dbg=ins.dbg, target=self.library.canonical(target))
+        passed = tuple(
+            self.argument(v, at, types[k] if k < len(types) else None)
+            for k, (v, at) in enumerate(zip(a, ins.info["attrs"], strict=True))
+        )
+        self.add("call", *given, dst=result, dbg=ins.dbg, target=self.library.canonical(target), arguments=passed)
+
+    def argument(self, v: Value, attrs: dict[str, Any], target: Declared | None) -> Argument:
+        if v.ty[0] == "int":
+            return Argument(self.own_number(v), high=self.length(v))
+        if v.ty != ("ptr",) or "byval" in attrs or "sret" in attrs:
+            return Argument()
+        left = self.t.member_limit(self.plain(v))
+        return Argument(self.own_pointer(v), self.operand(v), self.standing(v, target), inf if left is None else left)
+
+    def own_number(self, v: Value) -> int | None:
+        """The parameter of this function that the number ``v`` is."""
+        d = self.t.defs.get(v.data) if v.kind == "local" else None
+        if d is not None and d[2].op in ("zext", "sext") and d[2].args:
+            v = d[2].args[0]
+        names = [q.name if q.ty[0] == "int" else None for q in self.fn.params]
+        return names.index(v.data) if v.kind == "local" and v.data in names else None
 
     def behind_number(self, v: Value) -> Operand:
         """The pointer that was converted to the integer ``v``."""
@@ -505,9 +578,8 @@ class _Reader:
     def intrinsic(self, name: str, ins: Instr, a: list[Value], result: str | None) -> None:
         kind = name.split(".")[1]
         if kind in ("memcpy", "memmove", "memset"):
-            n = self.length(a[2])
             for v in a[:1] if kind == "memset" else a[:2]:
-                self.library_access(v, n, ins.dbg)
+                self.library_access(v, a[2], ins.dbg)
             return
         if kind == "threadlocal":
             self.add("join", self.operand(a[0]), dst=result)
@@ -518,17 +590,26 @@ class _Reader:
         if result is not None:
             self.add("give", UNKNOWN, dst=result)
 
-    def library_access(self, v: Value, n: float, dbg: int | None) -> None:
-        left = self.t.member_limit(self.plain(v))
+    def library_access(self, v: Value, length: Value | float, dbg: int | None, checked: bool = True) -> None:
+        """A library function uses ``length`` bytes at ``v``.
+
+        ``checked`` says that its rule in the model takes the end of a member."""
+        n = self.length(length) if isinstance(length, Value) else length
+        left = self.t.member_limit(self.plain(v)) if checked else None
         n = n if left is None else min(n, left)
-        self.add("touch", self.seen_as(v, self.operand(v), None, n), size=n, kind="library_call", dbg=dbg)
+        own, part, later = self.own_pointer(v), self.standing(v, None), None
+        if own is not None and (part is None or n <= part[0]):
+            number = self.own_number(length) if isinstance(length, Value) else None
+            later = Deferred(self.key, dbg, "library_call", own, n, number, checked)
+        at = self.seen_as(v, self.operand(v), None, n)
+        self.add("touch", at, size=n, kind="library_call", dbg=dbg, deferred=later)
 
     def tree(self, ins: Instr, a: list[Value], result: str | None) -> None:
         """A rule for the tree under std::map. It reads and writes the nodes that it is given and those that
         they lead to, may store the address of each, and returns one of them."""
         nodes: list[Operand] = []
         for v in (v for v in a if v.ty == ("ptr",)):
-            self.library_access(v, NODE, ins.dbg)
+            self.library_access(v, NODE, ins.dbg, checked=False)
             nodes.append(name := f"node{len(self.steps)}")
             self.add("move", self.operand(v), dst=name, path=(("part", NODE, 0),))
         near = f"node{len(self.steps)}"
@@ -557,13 +638,13 @@ class _Reader:
             elif short == "setData":
                 self.add("put", self.operand(v), kind="text")
             else:
-                self.library_access(v, self.length(a[lengths[i]]) if i in lengths else inf, ins.dbg)
-                self.library_access(v, self.span(a[lengths[i]])[1] if i in lengths else inf, ins.dbg)
+                self.library_access(v, a[lengths[i]] if i in lengths else inf, ins.dbg, code in "df")
         if op == "Exn.endCatch":
             this = self.library.translated(self.key)
             assert isinstance(this, Translated)
             for body in this.releases.values():
-                self.add("call", whole(inf), dbg=ins.dbg, target=self.library.canonical(body))
+                given = (Argument(at=whole(inf)),)
+                self.add("call", whole(inf), dbg=ins.dbg, target=self.library.canonical(body), arguments=given)
         if result is None:
             return
         first = self.operand(a[0]) if a and a[0].ty[0] == "ptr" else UNKNOWN
@@ -622,6 +703,8 @@ class _Outcome:
     memory: Reach
     text: Reach
     touched: tuple[tuple[int | None, str], ...]
+    #: Accesses that called functions left to this one, each with the call.
+    left: tuple[tuple[Deferred, int | None], ...]
 
 
 @dataclass
@@ -633,6 +716,8 @@ class Limits:
     _known: dict[tuple[object, ...], _Outcome] = field(default_factory=dict)
     _reached: dict[tuple[Key, Key | None], dict[Key, None]] = field(default_factory=dict)
     _globals: dict[Key, Reach] = field(default_factory=dict)
+    _deferred: dict[Key, tuple[Deferred, ...]] = field(default_factory=dict)
+    _leaving: dict[Key, frozenset[str]] = field(default_factory=dict)
 
     @cached_property
     def types(self) -> Types:
@@ -653,6 +738,24 @@ class Limits:
         if step.target is not None:
             return [step.target]
         return self.library.behind(root, step.type) if step.op == "through" else []
+
+    def leaving(self, root: Key) -> frozenset[str]:
+        """The types of the calls through pointers that count as calls out of the model while ``root`` runs.
+
+        They are those of all functions that the manifest has an assumption for, however they are called,
+        because a condition may say that a pointer leads to one. An assumption is about calls of its type
+        only. A library rule in the table is told no limits."""
+        if root not in self._leaving:
+            found: set[str] = set()
+            if (table := self.library.table(root)) is not None:
+                found.update(self.library.targets[e.name].signature for e in table.entries if e.contract is not None)
+                for k in self.library.closure(root):
+                    t, own = self.library.translated(k), self.library.table(k)
+                    assert isinstance(t, Translated)
+                    found.update(ty for types in t.externals.values() for ty in types)
+                    found.update(ty for _, ty in (own.outside.values() if own else ()))
+            self._leaving[root] = frozenset(found)
+        return self._leaving[root]
 
     def reached(self, key: Key, root: Key) -> dict[Key, None]:
         """The function and everything that it calls directly or through others while ``root`` runs."""
@@ -683,18 +786,76 @@ class Limits:
         self._globals[key] = found
         return found
 
+    def deferred(self, key: Key) -> tuple[Deferred, ...]:
+        """The accesses of a function, and of what it calls, that its callers decide about.
+
+        The model of a function that can call itself gets no limits from its callers."""
+        if key not in self._deferred:
+            found: dict[Deferred, None] = {}
+            for s in self.body(key) if not self.library.cycle(key) else ():
+                if s.deferred is not None:
+                    found[s.deferred] = None
+                for d in self.deferred(s.target) if s.target is not None else ():
+                    if (up := self.passed_on(d, s)) is not None:
+                        found[up] = None
+            self._deferred[key] = tuple(found)
+        return self._deferred[key]
+
+    @staticmethod
+    def passed_on(d: Deferred, call: Step) -> Deferred | None:
+        """The access as the callers of the calling function see it, or None if that function decides."""
+        if d.pointer >= len(call.arguments):
+            return None
+        a, size, length = call.arguments[d.pointer], d.size, None
+        if d.length is not None and d.length < len(call.arguments):
+            n = call.arguments[d.length]
+            size, length = min(size, n.high), n.own
+        if a.own is None or (a.standing is not None and size > a.standing[0]):
+            return None
+        return replace(d, pointer=a.own, size=size, length=length)
+
+    def certain(self, d: Deferred, call: Step, value: Callable[[Operand], Reach]) -> bool:
+        """Whether the access stays in the part that the argument points into or stops the model."""
+        assert call.target is not None
+        if d.pointer >= len(call.arguments):
+            return False
+        a, size = call.arguments[d.pointer], d.size
+        if d.length is not None and d.length < len(call.arguments):
+            size = min(size, call.arguments[d.length].high)
+        if d.checked and d.pointer in self.library.module(call.target).limits:
+            size = min(size, a.left)
+        at = value(a.at)
+        return (at if a.standing is None or size <= a.standing[0] else at.part(a.standing[1])).covers(size)
+
     def run(
-        self, key: Key, root: Key, params: tuple[Reach, ...], memory: Reach, text: Reach, results: dict[Key, _Cell]
+        self,
+        key: Key,
+        root: Key,
+        params: tuple[Reach, ...],
+        memory: Reach,
+        text: Reach,
+        results: dict[Key, _Cell],
+        loose: bool,
     ) -> _Outcome:
         steps = self.body(key)
         returned = [reduce(Reach.join, (results[k].value for k in self.targets(s, root)), NOTHING) for s in steps]
-        known = (key, params, memory, text, tuple(x for s, x in zip(steps, returned, strict=True) if s.op in ("call", "through")))
+        away = [s.op == "outside" or (s.op == "through" and s.type in self.leaving(root)) for s in steps]
+        inside = tuple((x, out) for s, x, out in zip(steps, returned, away, strict=True) if s.op in ("call", "through"))
+        known = (key, loose, params, memory, text, inside)
         if known not in self._known:
-            self._known[known] = self._run(key, steps, params, memory, text, returned)
+            self._known[known] = self._run(key, steps, params, memory, text, returned, away, loose)
         return self._known[known]
 
     def _run(
-        self, key: Key, steps: list[Step], params: tuple[Reach, ...], memory: Reach, text: Reach, returned: list[Reach]
+        self,
+        key: Key,
+        steps: list[Step],
+        params: tuple[Reach, ...],
+        memory: Reach,
+        text: Reach,
+        returned: list[Reach],
+        away: list[bool],
+        loose: bool,
     ) -> _Outcome:
         cells: dict[str, _Cell] = {name: _Cell(x) for name, x in zip(self.params(key), params, strict=True)}
         stored, in_text = _Cell(), _Cell()
@@ -711,7 +872,7 @@ class Limits:
         changed = True
         while changed:
             changed = False
-            for s, back in zip(steps, returned, strict=True):
+            for s, back, out in zip(steps, returned, away, strict=True):
                 new: Reach | None = None
                 values = [value(x) for x in s.src]
                 if s.op in ("join", "give"):
@@ -729,23 +890,29 @@ class Limits:
                     new = back
                 elif s.op in ("outside", "through"):
                     new = OUTSIDE.join(back)
-                    if exposed(values):
+                    if out and exposed(values):
                         new = UNKNOWN
                         stored.add(UNKNOWN)
                 if s.dst is not None and new is not None:
                     changed |= cells.setdefault(s.dst, _Cell()).add(new)
         calls: list[tuple[Key, tuple[Reach, ...]]] = []
         touched: list[tuple[int | None, str]] = []
-        for s in steps:
+        left: list[tuple[Deferred, int | None]] = []
+        later = () if loose else self.deferred(key)
+        for s, out in zip(steps, away, strict=True):
             values = [value(x) for x in s.src]
-            if s.op == "touch" and not values[0].covers(s.size):
+            if s.op == "touch" and s.deferred not in later and not values[0].covers(s.size):
                 touched.append((s.dbg, s.kind))
-            elif s.op in ("outside", "through") and exposed(values):
+            elif out and exposed(values):
                 touched.append((s.dbg, "outside_call"))
             elif s.op == "call":
                 assert s.target is not None
                 calls.append((s.target, tuple(values)))
-        return _Outcome(value("ret "), tuple(calls), stored.value, in_text.value, tuple(dict.fromkeys(touched)))
+                for d in self.deferred(s.target):
+                    if (loose or self.passed_on(d, s) not in later) and not self.certain(d, s, value):
+                        left.append((d, s.dbg))
+        lists = tuple(dict.fromkeys(touched)), tuple(dict.fromkeys(left))
+        return _Outcome(value("ret "), tuple(calls), stored.value, in_text.value, *lists)
 
     def places(self, key: Key) -> list[Place]:
         """The unchecked accesses in ``key`` and in everything it calls."""
@@ -769,7 +936,7 @@ class Limits:
         while changed:
             changed = False
             for node in order:
-                out = self.run(node, key, tuple(c.value for c in given[node]), memory.value, text.value, results)
+                out = self.run(node, key, tuple(c.value for c in given[node]), memory.value, text.value, results, node in loose)
                 outcomes[node] = out
                 changed |= results[node].add(out.result) | memory.add(out.memory) | text.add(out.text)
                 for target, values in out.calls:
@@ -780,11 +947,14 @@ class Limits:
     def _collect(self, key: Key, outcomes: dict[Key, _Outcome], loose: Iterable[Key]) -> list[Place]:
         own = [Place(key, dbg, access) for dbg, access in outcomes[key].touched]
         sites: dict[tuple[Key, int | None, str], dict[int | None, None]] = {}
+        for d, call in outcomes[key].left:
+            sites.setdefault((d.function, d.dbg, d.access), {})[call] = None
         for s in self.body(key):
             for target in self.targets(s, key):
                 within = set(self.library.closure(target))
                 for k in dict.fromkeys((*self.reached(target, key), *(n for n in loose if n in within))):
                     if k != key:
-                        for dbg, access in outcomes[k].touched:
-                            sites.setdefault((k, dbg, access), {})[s.dbg] = None
+                        left = ((d.function, d.dbg, d.access) for d, _ in outcomes[k].left)
+                        for place in (*((k, *x) for x in outcomes[k].touched), *left):
+                            sites.setdefault(place, {})[s.dbg] = None
         return own + [Place(*place, tuple(calls)) for place, calls in sites.items()]

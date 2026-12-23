@@ -65,8 +65,8 @@ def test_an_argument_that_does_not_fit_is_refused(directive: str, passed: str, c
 
 def test_a_format_from_the_caller_is_read_when_the_model_runs() -> None:
     text = model(given(", i32 %x, ptr %s, double %d, i64 7", ", i32 %x, ptr %s, double %d"))
-    assert "let format : List Libc.Fmt ← Libc.formatAt t [.int 32 x, .ptr s none, .num d, .int 64 7#64] none (site 0)" in text
-    assert "Libc.snprintf out n format none (site 1)" in text
+    assert "let format : List Libc.Fmt ← Libc.formatAt t [.int 32 x, .ptr s s'left, .num d, .int 64 7#64] t'left (site 0)" in text
+    assert "Libc.snprintf out n format out'left (site 1)" in text
 
 
 def test_an_array_member_limits_the_format_and_its_text() -> None:

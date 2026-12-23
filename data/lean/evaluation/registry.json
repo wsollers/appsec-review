@@ -141,6 +141,10 @@
     {
       "commit": null,
       "still_missing": "the record of the kind of failure given to a finding without a rule"
+    },
+    {
+      "commit": null,
+      "still_missing": "the fix so that a wrong result confirms only a finding that reports one"
     }
   ],
   "exposures": [

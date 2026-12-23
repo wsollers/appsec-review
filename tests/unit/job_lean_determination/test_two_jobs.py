@@ -102,5 +102,5 @@ def test_the_limits_of_a_profile_take_effect(job: str) -> None:
     limits = {key: value for key, value in written.items() if key in {"workers", "total_seconds"}}
     resolved = load_config(ROOT / "appsec-review.toml", profile=name, overlay="").resolved_json
     settings = json.loads(resolved)["jobs"][job]["settings"]
-    assert limits["total_seconds"] == 43_200
+    assert limits == {"workers": 8, "total_seconds": 43_200}
     assert {key: settings[key] for key in limits} == limits

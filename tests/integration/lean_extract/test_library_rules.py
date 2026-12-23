@@ -117,11 +117,33 @@ STRICT = {
     "a string from null with a length": 'says "libPrecondition" (ctorCstrN (P 0) .null 3 none at\' (withString [] []))',
     "text inside the object has at most 15 characters": 'says "libPrecondition" (dtor (P 0) at\' '
     "(withString (text [65]) [] 16))",
+    "one character that was never set, appended": 'says "uninitRead" (appendN (P 0) (P 1) 1 none at\' '
+    "(withString (text [65]) [bad]))",
+    "one character that was never set, in a new string": 'says "uninitRead" (ctorCstrN (P 0) (P 1) 1 none at\' '
+    "(withString [] [bad]))",
+    "one character that was never set, in a copied string": 'says "uninitRead" (ctorCopy (P 1) (P 0) at\' '
+    "(withString bad [List.replicate 32 .undef]))",
+    "one character that was never set, moved to larger storage": 'says "uninitRead" (appendFill (P 0) 20 66 at\' '
+    "(withString bad []))",
+    "one character that was never set, moved along": 'says "uninitRead" (insertN (P 0) 0 (P 1) 1 none at\' '
+    "(withString bad [text [65]]))",
+    "one character that was never set, copied by a template": 'says "uninitRead" (copyChars (P 0) (P 1) (P 1 1) at\' '
+    "(mem [bad, bad]))",
+    "characters that were never set": 'says "libPrecondition" (appendN (P 0) (P 1) 2 none at\' '
+    "(withString (text [65]) [text [66] ++ bad]))",
+    "characters that were never set, copied by a template": 'says "libPrecondition" (copyChars (P 0) (P 1) (P 1 2) at\' '
+    "(mem [bad ++ bad, text [66] ++ bad]))",
 }
 #: Without the checks that no sanitizer has, the rules do what the installed library does.
 RELAXED = {
     "a string from null": 'says "std::logic_error" (ctorCstr (P 0) .null none at\' '
     "{ withString [] [] with strict := false })",
+    "one character that was never set": 'says "uninitRead" (appendN (P 0) (P 1) 1 none at\' '
+    "{ withString (text [65]) [bad] with strict := false })",
+    "characters that were never set": 'says "ok" (appendN (P 0) (P 1) 2 none at\' '
+    "{ withString (text [65]) [text [66] ++ bad] with strict := false })",
+    "a text that stays where it is": 'says "ok" (assignN (P 0) (P 1) 0 none at\' '
+    "{ withString bad [text [66]] with strict := false })",
     "adding an empty text to itself": "answer (strncat (P 0) (P 0) 1 none none at' "
     "{ mem [text [0, 65]] with strict := false }) == some (P 0)",
     "a number too long for an int": "answer (atoi (P 0) none at' "
@@ -330,6 +352,8 @@ def lastText (r : Outcome Unit) : List Byte := match r with
 #guard lastText (ofString (P 0) (named [65#8, 0#8, 66#8])) == [65#8, 0#8, 66#8, 0#8].map .val
 #guard says "std::length_error" (ofString (P 0) (named [65#8] (2 ^ 62)))
 #guard says "oobRead" (ofString (P 0) (named [65#8] 40))
+#guard says "uninitRead" (ofString (P 0) (withString [.undef] []))
+#guard says "libPrecondition" (ofString (P 0) (withString [.val 65, .undef] []))
 -- What is left behind is the base class, whose table a later virtual call would use.
 #guard match (do Exn.outOfRange (P 1) (P 0) none at'; Exn.dropOutOfRange (P 1) at'; loadPtr (P 1) 8 at')
     (mem [text [104, 105, 0], List.replicate 16 .undef]) with

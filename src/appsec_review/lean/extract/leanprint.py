@@ -8,10 +8,10 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import groupby
 
-from .mir import E, Joint, S, T, Ty, free_variables, walk
+from .mir import E, Joint, S, T, Ty, free_variables, map_statements, substitute, walk
 from .statics import GlobalData, Storage
 from .translate import Translated, ident
 
@@ -97,7 +97,8 @@ class Printer:
 @dataclass
 class LeanModule:
     """``sites`` maps each site number to the debug location the statement came from, and ``prints``
-    holds the sites of calls of the ``printf`` family."""
+    holds the sites of calls of the ``printf`` family. ``limits`` are the pointer parameters for which
+    ``runWithin`` takes what is left of the array member that the argument decayed from."""
 
     name: str
     text: str
@@ -105,6 +106,7 @@ class LeanModule:
     needs_fuel: bool
     needs_ext: bool
     prints: frozenset[int] = frozenset()
+    limits: tuple[int, ...] = ()
 
 
 #: Name and Lean type of a parameter.
@@ -120,13 +122,14 @@ class Definitions:
     ext: bool
     #: Functions of the same call cycle.
     peers: list[Binder]
+    limits: tuple[int, ...] = ()
 
 
 def lean_type(ty: Ty) -> str:
     if isinstance(ty, tuple):
         return "(" + " × ".join(lean_type(t) for t in ty) + ")" if ty else "Unit"
-    if ty in ("b", "p", "u", "Z", "F"):
-        return {"b": "Bool", "p": "Ptr", "u": "Unit", "Z": "Int", "F": "List Libc.Fmt"}[ty]
+    if ty in ("b", "p", "u", "Z", "F", "N?"):
+        return {"b": "Bool", "p": "Ptr", "u": "Unit", "Z": "Int", "F": "List Libc.Fmt", "N?": "Option Nat"}[ty]
     kind = {"f": "Fp", "h": "Held"}.get(ty[0], "BitVec")
     return f"{kind} {ty[1:]}"
 
@@ -141,6 +144,11 @@ def part_of(ty: str) -> str:
     if ty in ("p", "b"):
         return {"p": "Val.ptr?", "b": "Val.bool?"}[ty]
     return f"({'Val.fp?' if ty[0] == 'f' else 'Val.int?'} {ty[1:]})"
+
+
+def left_of(name: str) -> str:
+    """The parameter with what is left of the array member behind the pointer ``name``."""
+    return f"{name}'left"
 
 
 def lean_string(text: str) -> str:
@@ -208,7 +216,7 @@ class FunctionPrinter:
         self.sites: list[int | None] = []
         self.site_of: dict[int, int] = {}
         self.prints: set[int] = set()
-        self.joints = f.program.joints
+        self.entry, self.joints = f.program.entry, f.program.joints
         self.names: dict[str, str] = {}
         self.live: dict[str, list[tuple[str, Ty]]] = {}
         self.fuel: dict[str, bool] = {}
@@ -217,6 +225,35 @@ class FunctionPrinter:
         self.loops: dict[str, list[str]] = {}
         #: Destructors that a handler can run, by address.
         self.releases = {symbol: name_of(key) for symbol, key in sorted(f.releases.items())}
+
+    # -- limits of array members that the caller knows
+
+    def callee(self, s: S) -> LeanModule | None:
+        """The model that a call runs, unless it is of the same call cycle."""
+        key = s.args[0].data if s.op == "call" else None
+        return None if key is None or self.peer(key) else self.name_of(key)
+
+    def bound(self, ask: bool) -> tuple[int, ...]:
+        """Give every access and every call the limits it needs. The result is the parameters whose
+        limit the caller has to pass; without ``ask``, those limits count as unknown."""
+        needed: set[int] = set()
+
+        def known(e: E) -> E | None:
+            if e.op != "limit" or not ask:
+                return E("onat", "N?", (), None) if e.op == "limit" else None
+            needed.add(e.data)
+            return E("var", "N?", (), left_of(self.f.program.params[e.data][0]))
+
+        def one(s: S) -> S:
+            if s.op != "call":
+                return replace(s, args=tuple(substitute(a, known) for a in s.args))
+            m = self.callee(s)
+            limits = tuple(substitute(s.limits[k], known) for k in m.limits) if m and s.limits else ()
+            return replace(s, limits=limits if any(e.data is not None for e in limits) else ())
+
+        self.entry = map_statements(self.entry, one)
+        self.joints = {k: replace(j, body=map_statements(j.body, one)) for k, j in self.joints.items()}
+        return tuple(sorted(needed))
 
     # -- dependencies between blocks
 
@@ -236,7 +273,7 @@ class FunctionPrinter:
             self.facts(label, j)
             order.append(label)
 
-        for t in walk(self.f.program.entry):
+        for t in walk(self.entry):
             if t.term[0] == "jump":
                 visit(t.term[1])
         return order
@@ -377,7 +414,8 @@ class FunctionPrinter:
                 return " ".join([peer[0], *args])
             m = self.name_of(s.args[0].data)
             extra = ["ext"] * m.needs_ext + ["fuel"] * m.needs_fuel
-            return " ".join([f"{m.name}.run", *extra, *args])
+            args += [self.expr(e) for e in s.limits]
+            return " ".join([f"{m.name}.{'runWithin' if s.limits else 'run'}", *extra, *args])
         if s.op.startswith("ext."):
             vals = ", ".join(self.passed(a) for a in s.args[1:])
             if s.op == "ext.through":
@@ -471,9 +509,11 @@ class FunctionPrinter:
     def binders(self, params: list[tuple[str, Ty]]) -> str:
         return "".join(f" ({n} : {lean_type(t)})" for n, t in params)
 
-    def definitions(self, entry: str) -> Definitions:
-        """The function as the definition ``entry``, after the definitions for its blocks."""
+    def definitions(self, entry: str, within: str | None = None) -> Definitions:
+        """The function as the definition ``entry``, after the definitions for its blocks. If an access
+        depends on limits that the caller knows, ``within`` takes them and ``entry`` runs it without any."""
         p = self.f.program
+        limits = self.bound(within is not None)
         order = self.analyse()
         used: set[str] = set()
         for label in order:
@@ -484,7 +524,7 @@ class FunctionPrinter:
                 name = f"{base}_{k}"
             used.add(name)
             self.names[label] = name
-        fuel, ext, peers, _ = self.tree_facts(p.entry)
+        fuel, ext, peers, _ = self.tree_facts(self.entry)
         ret = argument_type(p.ret)
         body: list[str] = []
         for label in order:
@@ -505,17 +545,22 @@ class FunctionPrinter:
                 body.append(f"{head}{self.binders(j.params)} : M {ret} := do")
                 self.tree(j.body, "  ", body)
             body.append("")
-        head = f"def {entry}" + " (ext : Ext)" * ext + " (fuel : Nat)" * fuel + binders(peers) + self.binders(p.params)
+        takes = " (ext : Ext)" * ext + " (fuel : Nat)" * fuel + binders(peers) + self.binders(p.params)
+        head = f"def {within if limits else entry}{takes}"
+        head += self.binders([(left_of(p.params[k][0]), "N?") for k in limits])
         if p.frame:
             body += [f"{head} : M {ret} :=", "  withFrame do"]
-            self.tree(p.entry, "    ", body)
+            self.tree(self.entry, "    ", body)
         else:
             body.append(f"{head} : M {ret} := do")
-            self.tree(p.entry, "  ", body)
+            self.tree(self.entry, "  ", body)
         body.append("")
+        if limits:
+            given = ["ext"] * ext + ["fuel"] * fuel + [n for n, _ in (*peers, *p.params)] + ["none"] * len(limits)
+            body += [f"def {entry}{takes} : M {ret} :=", f"  {within} {' '.join(given)}", ""]
         lines = [f"namespace {self.module}", "open CxxModel", ""]
         lines += [f"@[reducible] def site (i : Nat) : Site := ⟨{lean_string(self.tag)}, i⟩", ""]
-        return Definitions([*lines, *self.exceptions(), *body], fuel, ext, peers)
+        return Definitions([*lines, *self.exceptions(), *body], fuel, ext, peers, limits)
 
     def exceptions(self) -> list[str]:
         """What the function's handlers have to know about the program's own classes that can arrive."""
@@ -535,13 +580,13 @@ class FunctionPrinter:
         return lines
 
     def module_text(self) -> LeanModule:
-        own = self.definitions("run")
+        own = self.definitions("run", "runWithin")
         lines = [*header([self.f.symbol], {self.name_of(c).name for c in self.f.callees}), *own.lines]
         lines += [*constants(self.f.globals.values()), "", *variables(self.f.state.values()), f"end {self.module}", ""]
-        return self.result("\n".join(lines), own.fuel, own.ext)
+        return self.result("\n".join(lines), own.fuel, own.ext, own.limits)
 
-    def result(self, text: str, fuel: bool, ext: bool) -> LeanModule:
-        return LeanModule(self.module, text, self.sites, fuel, ext, frozenset(self.prints))
+    def result(self, text: str, fuel: bool, ext: bool, limits: tuple[int, ...] = ()) -> LeanModule:
+        return LeanModule(self.module, text, self.sites, fuel, ext, frozenset(self.prints), limits)
 
     def packed(self, j: Joint) -> str:
         tys = [lean_type(t) for _, t in j.params]
