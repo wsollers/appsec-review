@@ -89,6 +89,7 @@
         "assumption_not_supported",
         "object_state_assumed",
         "internal_fact_not_proved",
+        "callers_not_covered",
         "waiting_for_recheck",
         "axiom_not_allowed",
         "sensitivity_not_shown",
@@ -450,6 +451,7 @@
             "statement",
             "statement_check",
             "fact_proof",
+            "caller_coverage",
             "checker",
             "settings"
           ]
@@ -1253,7 +1255,8 @@
       "required": [
         "build_profile",
         "differences",
-        "rests_on"
+        "rests_on",
+        "programs"
       ],
       "properties": {
         "build_profile": {
@@ -1276,6 +1279,16 @@
           },
           "uniqueItems": true,
           "description": "The differences that touch what this decision uses. A refutation with any does not carry over to the deployed program."
+        },
+        "programs": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true,
+          "description": "The programs listed in the contract that contain the claimed code."
         }
       }
     },
