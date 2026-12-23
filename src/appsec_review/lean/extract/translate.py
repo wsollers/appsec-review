@@ -600,19 +600,22 @@ class _Translator:
         self.deferred[name] = ok
         return ok
 
+    def accessed(self, name: str) -> bool:
+        """Whether an access to an element follows in the same block, so that this address can't be one past the end."""
+        home = self.defs[name][0]
+        return any(
+            b == home
+            and (self.is_address_use(u, k) or (u.op == "getelementptr" and k == 0 and len(u.args or []) > 2))
+            for b, _, u, k in self.uses.get(name, [])
+        )
+
     def gep(self, ins: Instr) -> E:
         args = ins.args or []
         name = ins.name or ""
         if any(a.ty[0] == "vector" for a in args):
             raise Refuse("vector instruction")
         base = self.val(args[0])
-        home = self.defs[name][0]
-        element = any(
-            b == home
-            and (self.is_address_use(u, k) or (u.op == "getelementptr" and k == 0 and len(u.args or []) > 2))
-            for b, _, u, k in self.uses.get(name, [])
-        )
-        off, dyn, checks = self.offsets(ins.info["source"], args[1:], not element)
+        off, dyn, checks = self.offsets(ins.info["source"], args[1:], not self.accessed(name))
         for e, bound, past in checks:
             self.emit("checkIndex", "u", e, nat(bound), raw("true" if past else "false"), dbg=ins.dbg)
         if not dyn and off == 0:

@@ -1,0 +1,219 @@
+// Accesses past a part of an object. The comment "unchecked" marks each access whose end the
+// model does not check. The functions named right_* have none. limits.ll is the compiled form:
+//
+//   clang++-18 -O0 -std=c++17 -g -S -emit-llvm -Xclang -disable-O0-optnone -Xclang -disable-llvm-passes
+//     -fno-discard-value-names limits.cpp -o limits.ll
+#include <cstddef>
+#include <cstring>
+
+struct Row { int id; char name[8]; char tail[4]; int last; };
+struct Packet { char data[8]; char next[8]; };
+struct Table { Row rows[3]; int end; };
+struct Base { int id; char tag[4]; void wipe(size_t n); };
+struct Derived : Base { char secret[8]; int level; };
+struct Left { int left; };
+struct Two : Left, Base { int tail; };
+struct Inner { int a; int b; };
+struct Outer { Inner in; int next; };
+union Either { Inner small; char wide[32]; };
+struct Holder { char *text; Base *base; };
+
+extern "C" void outside(char *p);
+extern "C" char *through(char *p);
+extern "C" void look(Holder *h);
+
+static void clear(char *p, size_t n) {
+    memset(p, 0, n); // unchecked
+}
+static void clear_base(Base *b, size_t n) {
+    memset(b, 0, n); // unchecked
+}
+static void clear_ref(Base &b, size_t n) {
+    memset(&b, 0, n); // unchecked
+}
+static void clear_any(void *p, size_t n) {
+    memset(p, 0, n); // unchecked
+}
+void Base::wipe(size_t n) {
+    memset(this, 0, n); // unchecked
+}
+static void put(char *p, int i) {
+    p[i] = 0; // unchecked
+}
+static char *name_of(Row *r) { return r->name; }
+static char &at(Row *r, unsigned i) { return r->name[i]; }
+static Base *up(Derived *d) { return d; }
+static void hold(Holder *h, char *p) { h->text = p; }
+
+// -- an array that is a member
+
+void wrong_parameter(Row *r, size_t n) { clear(r->name, n); }
+void wrong_first_member(Packet *p, size_t n) { clear(p->data, n); }
+void wrong_fixed_length(Row *r) { clear(r->name, 9); }
+void wrong_start(Row *r, unsigned i, size_t n) {
+    if (i < 8)
+        memset(&r->name[i], 0, n); // unchecked
+}
+void wrong_result(Row *r, size_t n) {
+    memset(name_of(r), 0, n); // unchecked
+}
+void wrong_reference(Row *r, unsigned i) {
+    at(r, i) = 0; // unchecked
+}
+void wrong_memory(Row *r, size_t n) {
+    Holder h;
+    hold(&h, r->name);
+    memset(h.text, 0, n); // unchecked
+}
+void wrong_index(Row *r, int i) { put(r->name, i); }
+void wrong_end(Row *r, size_t n) {
+    char *end = r->name + n;
+    *end = 0; // unchecked
+}
+void wrong_before(Row *r) {
+    char *p = r->tail;
+    p[-1] = 0; // unchecked
+}
+void wrong_element(Table *t, int i, int j) {
+    char *p = t->rows[i].name;
+    p[j] = 0; // unchecked
+}
+void wrong_loop(Row *r, int n) {
+    for (char *p = r->name; n > 0; --n)
+        *p++ = 0; // unchecked
+}
+void wrong_row(size_t n) {
+    int grid[4][4];
+    int *p = grid[1];
+    p[n] = 1; // unchecked
+}
+
+// -- code outside the model
+
+void wrong_outside(Row *r) {
+    outside(r->name); // unchecked
+}
+void wrong_outside_result(Row *r) {
+    char *p = through(r->name); // unchecked
+    p[9] = 0; // unchecked
+}
+void wrong_outside_memory(Row *r) {
+    Holder h;
+    h.text = r->name;
+    look(&h); // unchecked
+}
+
+// -- a member that is not an array
+
+void wrong_scalar(Row *r, size_t n) {
+    memset(&r->id, 0, n); // unchecked
+}
+void wrong_first_struct(Outer *o, size_t n) {
+    memset(&o->in, 0, n); // unchecked
+}
+void wrong_local_struct(size_t n) {
+    Outer o;
+    memset(&o.in, 0, n); // unchecked
+}
+
+// -- the start of an object that is also the start of a part, which the compiled code does not show
+
+void wrong_base(Derived *d, size_t n) { clear_base(d, n); }
+void wrong_base_reference(Derived *d, size_t n) { clear_ref(*d, n); }
+void wrong_base_method(Derived *d, size_t n) { d->wipe(n); }
+void wrong_base_local(Derived *d, size_t n) {
+    Base *b = d;
+    memset(b, 0, n); // unchecked
+}
+void wrong_base_result(Derived *d, size_t n) {
+    memset(up(d), 0, n); // unchecked
+}
+void wrong_base_memory(Derived *d, size_t n) {
+    Holder h;
+    h.base = d;
+    memset(h.base, 0, n); // unchecked
+}
+void wrong_base_choice(Derived *d, Base *other, bool own, size_t n) {
+    Base *b = own ? d : other;
+    memset(b, 0, n); // unchecked
+}
+void wrong_second_base(Two *t, size_t n) {
+    memset(static_cast<Base *>(t), 0, n); // unchecked
+}
+void wrong_base_cast(Derived *d, size_t n) {
+    memset(static_cast<Base *>(d), 0, n); // unchecked
+}
+void wrong_base_cast_passed(Derived *d, size_t n) { clear_any(static_cast<Base *>(d), n); }
+void wrong_union(Either *u, size_t n) {
+    memset(&u->small, 0, n); // unchecked
+}
+
+static const Packet PACKET = {"first", "second"};
+static const Outer OUTER = {{1, 2}, 3};
+static const Row ROWS[2] = {{1, "one", "o", 1}, {2, "two", "t", 2}};
+static const int GRID[2][4] = {{1, 2, 3, 4}, {5, 6, 7, 8}};
+void wrong_constant_array(char *to, size_t n) {
+    memcpy(to, PACKET.data, n); // unchecked
+}
+void wrong_constant_struct(char *to, size_t n) {
+    memcpy(to, &OUTER.in, n); // unchecked
+}
+void wrong_constant_row(char *to, size_t n) {
+    memcpy(to, GRID[0], n); // unchecked
+}
+
+// -- nothing to list
+
+void right_checked_by_the_model(Row *r, size_t n) { memset(r->name, 0, n); }
+void right_checked_through_a_local(Row *r, size_t n) {
+    char *p = r->name;
+    memset(p, 0, n);
+}
+void right_checked_index(Row *r, unsigned i) { r->name[i] = 2; }
+void right_first_byte(Row *r) { name_of(r)[0] = 1; }
+void right_member(Row *r) {
+    int *p = &r->last;
+    *p = 1;
+}
+void right_whole_local(size_t n) {
+    char a[16];
+    clear(a, n);
+}
+void right_whole_local_index(int i) {
+    char a[16];
+    put(a, i);
+}
+void right_whole_allocation(size_t n) {
+    char *a = new char[16];
+    clear(a, n);
+}
+void right_whole_object(size_t n) {
+    Row r;
+    memset(&r, 0, n);
+}
+void right_pointer_from_the_caller(char *p, size_t n) { clear(p, n); }
+void right_outside(char *p) { outside(p); }
+void right_base_fields(Derived *d) {
+    Base *b = d;
+    b->id = 1;
+    b->tag[3] = 2;
+    d->level = 3;
+}
+void right_derived_length(Derived *d) { memset(d, 0, sizeof(Derived)); }
+void right_plain_base(Base *b, size_t n) { clear_base(b, n); }
+void right_constant_length(char *to) { memcpy(to, PACKET.data, 8); }
+void right_text() { outside(const_cast<char *>("text")); }
+int right_table_row(unsigned i) { return ROWS[i].last; }
+
+// -- fine, but listed: no length is followed into the called function
+
+void fine_length(Row *r) { clear(r->name, 8); }
+void fine_rest(Row *r) {
+    char *p = r->name + 4;
+    clear(p, 4);
+}
+void fine_base_length(Derived *d) { clear_base(d, sizeof(Base)); }
+// The compiled form is the same as that of wrong_base_cast.
+void fine_whole_derived(Derived *d, size_t n) { memset(d, 0, n); }
+// The compiled form is the same as that of a copy from ROWS[0].id.
+void fine_constant_table(char *to, size_t n) { memcpy(to, ROWS, n); }
