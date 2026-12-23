@@ -26,5 +26,14 @@
         "model_reading": "23b792d09762f573eecc000935371f099c3201fa15550d3561a6ffec49c18afa"
       }
     }
+  ],
+  "case_rules": [
+    {
+      "rules_id": "smoke-cpp-hard-r0",
+      "target": "appsec-review-smoke-cpp",
+      "rules_path": "data/lean/evaluation/smoke-cpp-hard-rules.md",
+      "rules_sha256": "08603380f5e882eddc75c7cede8cee64f03c6819786859d599c3e7e1355ca530",
+      "private_part_sha256": "a57b7a62c2f6582c264546f63e13bc823aebe5ba34982d670e046f531dd511e2"
+    }
   ]
 }
