@@ -1,0 +1,123 @@
+import CxxModel.Core
+/-!
+# CxxModel.Calls
+
+Calls through pointers. The model of the calling function hands the pointer to `Ext.through`, which
+finds the function whose address it is. Which functions have a model is not known there: the closed
+form of a model supplies a table of them (`Ext.table`), and every other function stays outside.
+-/
+
+namespace CxxModel
+
+/-- Types whose values a call passes in one register, or that stand for no result. -/
+class Word (α : Type) where
+  enc : α → Val
+  dec : Val → Option α
+
+instance : Word (BitVec w) where
+  enc v := .int w v
+  dec
+    | .int w' v => if h : w' = w then some (h ▸ v) else none
+    | _ => none
+
+instance : Word Bool where
+  enc b := .int 1 (b2i 1 b)
+  dec
+    | .int 1 v => some (v == 1#1)
+    | _ => none
+
+instance : Word Ptr where
+  enc p := .ptr p
+  dec
+    | .ptr p => some p
+    | _ => none
+
+instance : Word Unit where
+  enc _ := .unit
+  dec
+    | .unit => some ()
+    | _ => none
+
+/-- The caller and the function disagree about the arguments. C++ leaves such a call undefined, but
+it can work on a given machine, so it is reported as outside the model. -/
+def otherType : M α := M.stuck "a function called through a pointer of another type" default
+
+/-- Models that can be called with a list of values. -/
+class Callable (α : Type) where
+  apply : α → List Val → M Val
+
+instance [Word α] : Callable (M α) where
+  apply x
+    | [] => do pure (Word.enc (← x))
+    | _ => otherType
+
+instance [Word α] [Callable β] : Callable (α → β) where
+  apply f
+    | v :: vs =>
+      match Word.dec v with
+      | some a => Callable.apply (f a) vs
+      | none => otherType
+    | [] => otherType
+
+/-- Library rules have no site of their own when they are reached through a pointer, so what they
+report happens at the call. -/
+def atCall (s : Site) (x : M α) : M α := fun m =>
+  match x m with
+  | .ub k t => .ub k (if t.fn = "" then s else t)
+  | .stuck w t => .stuck w (if t.fn = "" then s else t)
+  | other => other
+
+/-- A call through `p` of a function that returns an `α`. A pointer to anything but the start of a
+function is outside the model: what then runs is not C++. -/
+def Ext.through (e : Ext) (α : Type) [Word α] (p : Ptr) (args : List Val) (s : Site) : M α :=
+  match p with
+  | .null => M.ub .nullDeref s
+  | .loc (.code f) 0 => do
+    match Word.dec (← atCall s (e.call f args)) with
+    | .some a => pure a
+    | .none => M.stuck ("result type of " ++ f) s
+  | _ => M.stuck "call through a pointer that is not the address of a function" s
+
+/-- `ext` extended with the functions that a pointer may lead to and that have a model.
+
+Such a function can make calls through pointers itself, so a chain of calls can go on forever. Each
+call through the table uses up one unit of the last argument. A chain that is longer runs out of
+fuel, as a loop does: it counts as unfinished and never as safe. -/
+def Ext.table (fs : Ext → List (String × (List Val → M Val))) (ext : Ext) : Nat → Ext
+  | 0 => fun _ _ => M.outOfFuel
+  | depth + 1 => fun f args =>
+    match (fs (Ext.table fs ext depth)).lookup f with
+    | .some g => g args
+    | .none => ext f args
+
+/-! ## Equations for proofs -/
+
+@[simp] theorem Ext.through_null (e : Ext) (α : Type) [Word α] (args : List Val) (s : Site) :
+    e.through α .null args s = M.ub .nullDeref s := rfl
+
+theorem Ext.through_code (e : Ext) (α : Type) [Word α] (f : String) (args : List Val) (s : Site) :
+    e.through α (.loc (.code f) 0) args s = (do
+      match Word.dec (← atCall s (e.call f args)) with
+      | .some a => pure a
+      | .none => M.stuck ("result type of " ++ f) s) := rfl
+
+@[simp] theorem Ext.table_zero (fs : Ext → List (String × (List Val → M Val))) (ext : Ext) (f : String)
+    (args : List Val) : Ext.table fs ext 0 f args = M.outOfFuel := rfl
+
+theorem Ext.table_succ (fs : Ext → List (String × (List Val → M Val))) (ext : Ext) (depth : Nat) (f : String)
+    (args : List Val) : Ext.table fs ext (depth + 1) f args =
+      match (fs (Ext.table fs ext depth)).lookup f with
+      | .some g => g args
+      | .none => ext f args := rfl
+
+@[simp] theorem dec_enc_int (v : BitVec w) : (Word.dec (Word.enc v) : Option (BitVec w)) = some v := by
+  simp [Word.enc, Word.dec]
+
+@[simp] theorem dec_enc_bool (b : Bool) : (Word.dec (Word.enc b) : Option Bool) = some b := by
+  cases b <;> rfl
+
+@[simp] theorem dec_enc_ptr (p : Ptr) : (Word.dec (Word.enc p) : Option Ptr) = some p := rfl
+
+@[simp] theorem dec_enc_unit (u : Unit) : (Word.dec (Word.enc u) : Option Unit) = some u := rfl
+
+end CxxModel

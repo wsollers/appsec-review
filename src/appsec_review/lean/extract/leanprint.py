@@ -59,6 +59,7 @@ PURE: dict[str, str] = {
 OPS: dict[str, str] = {
     "ub": "M.ub",
     "ptrRel": "ptrRel",
+    "ext.through": "Ext.through",
 }
 
 REL = {"ult": "(fun i j => decide (i < j))", "ule": "(fun i j => decide (i ≤ j))"}
@@ -304,6 +305,9 @@ class _FunctionPrinter:
                 f".ptr {self.expr(a)}" if a.ty == "p" else f".int {1 if a.ty == 'b' else a.ty[1:]} {self.as_bits(a)}"
                 for a in s.args[1:]
             )
+            if s.op == "ext.through":
+                call = f"{self.pr.ops[s.op]} ext {argument_type(s.ty)} {self.expr(s.args[0])}"
+                return f"{call} [{vals}] {self.site(s)}"
             w = f" {s.ty[1:]}" if s.op == "ext.int" else ""
             return f"{s.op}{w} {lean_string(s.args[0].data)} [{vals}] {self.site(s)}"
         if s.op == "ptrRel":
