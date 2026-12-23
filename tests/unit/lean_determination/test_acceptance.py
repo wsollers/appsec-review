@@ -112,16 +112,10 @@ def test_a_model_written_by_hand_refutes_nothing() -> None:
         "refutation needs a mechanically generated model",)
 
 
-def test_a_claim_without_a_place_or_with_a_disputed_assumption_is_not_refuted() -> None:
+def test_a_claim_without_a_place_is_not_refuted() -> None:
     target, row, proposition, state = case(locations=())
     assert "the claim names no location, so nothing shows the proof covers it" in check_determination(
         refuted(target, row, proposition), row, proposition, state)
-    target = Target()
-    row = claim(target)
-    proposition = freeze(target, row, disputed=("caller-length",))
-    assert check_determination(refuted(target, row, proposition), row, proposition,
-                               target.checked(row, proposition)) == (
-        "the claim disputes an assumption the proof uses",)
 
 
 def test_the_failure_must_start_where_outsiders_can_start_it() -> None:
@@ -189,7 +183,8 @@ def test_confirmation_needs_a_failure_of_the_native_code_that_was_claimed(change
 
 def reopened(result: DeterminationResult, reason: R, subject: str | None = None,
              **changes: Any) -> DeterminationResult:
-    return replace(result, outcome=V.Outcome.UNDECIDED, undecided_reason=reason, undecided_subject=subject, **changes)
+    return replace(result, outcome=V.Outcome.UNDECIDED, undecided_reason=reason, undecided_subject=subject,
+                   ruled_out_inputs=None, **changes)
 
 
 def test_a_failure_seen_only_below_an_entry_function_is_kept_with_its_reason() -> None:

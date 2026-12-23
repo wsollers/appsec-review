@@ -656,11 +656,31 @@ def test_bundle_counts_any_judged_fact_about_callers_and_reads_uncovered_program
     made = refuted(unknown, row, proposition)
     reason = V.UndecidedReason.CALLERS_NOT_COVERED
     for result, problems in ((made, True), (closed(replace(made, outcome=V.Outcome.UNDECIDED, undecided_reason=reason,
-                                                           remaining_effects=())), False)):
+                                                           remaining_effects=(), ruled_out_inputs=None)), False)):
         bundle = finished(unknown, (row,), (proposition,), (result,))
         [found] = answers_from_parts("list-1", [[bundle]], LISTED).rows.values()
         assert (bool(found.problems), settle(found, unasked=False)) == (problems, "undecided")
     assert found.reason == "callers_not_covered"
+
+
+def test_bundle_says_when_judged_callers_rule_out_the_reported_input() -> None:
+    def read(target: Target, name: str | None, **checks: Any) -> Answer:
+        row = claim(target)
+        proposition = freeze(target, row, disputed=(name,) if name else ())
+        whole = finished(target, (row,), (proposition,), (refuted(target, row, proposition),))
+        made = refuted(target, row, proposition, state=target.checked(row, proposition, **checks))
+        bundle = replace(whole, results=(made,), statement_checks=target.checks(row, proposition, **checks))
+        return answers_from_parts("list-1", [[bundle]], LISTED).rows["V-1"]
+
+    found = read(Target(), "caller-length")
+    assert (found.problems, found.judged_callers, found.callers_rule_out_input) == ((), True, True)
+    assert not read(Target(), None).callers_rule_out_input
+    proved = read(buffered(), "buffer-count")  # Callers are still judged, but a proof leaves out this input.
+    assert (proved.problems, proved.judged_callers, proved.callers_rule_out_input) == ((), True, False)
+    refused = read(Target(), "caller-length", arrives=NO)
+    assert (refused.assumptions, refused.problems, settle(refused, unasked=True)) == (NO, (), "undecided")
+    unasked = read(Target(), "caller-length", arrives=None)
+    assert (unasked.assumptions, settle(unasked, unasked=False)) == (None, "undecided")
 
 
 def test_bundle_confirmation_from_an_internal_function_does_not_count() -> None:

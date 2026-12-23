@@ -105,15 +105,20 @@ from appsec_review.lean.determination.rounds import (
 )
 from appsec_review.lean.determination.statement_check import (
     CheckTask,
+    ConditionText,
     Excerpt,
+    FindingText,
     HarnessReading,
     StatementCheck,
+    StatementCheckRequest,
     assumption_task,
     kind_task,
     kinds_to_check,
     has_known_caller,
     index_checks,
     input_limits_task,
+    reported_input_sha256,
+    reported_inputs,
     statement_task,
 )
 from appsec_review.lean.determination.tracing import follow_claim, removal_evidence
@@ -236,8 +241,10 @@ class Target:
                   for index, name in enumerate(self.scope) if name in rows),
             (OutsideInterface("network", "A packet from any host on the network.",
                               tuple(name for name in self.called if name in rows and name in self.scope)),),
-            (self.assumption, *(replace(row, describes=(self.graph.dependency(V.DependencyKind.PROGRAM, "program"),))
-                                for row in self.facts)), (), self.differences, self.programs))
+            (self.assumption, *(replace(row, describes=(
+                *(item for item in row.describes if item.kind is V.DependencyKind.LIBRARY),
+                self.graph.dependency(V.DependencyKind.PROGRAM, "program"))) for row in self.facts)),
+            (), self.differences, self.programs))
 
     @cached_property
     def manifest(self) -> ModelManifest:
@@ -305,26 +312,44 @@ class Target:
 
     def checks(self, row: Claim, proposition: FrozenProposition, statement: V.CheckAnswer = YES,
                assumption: V.CheckAnswer = YES, limits: V.CheckAnswer = YES, *,
-               kind: V.CheckAnswer = YES, checker: Agent = CHECKER) -> tuple[StatementCheck, ...]:
-        """The answers about a statement, each assumption it relies on, their kinds, and the entry's input limits."""
+               kind: V.CheckAnswer = YES, arrives: V.CheckAnswer | None = YES,
+               checker: Agent = CHECKER) -> tuple[StatementCheck, ...]:
+        """The answers about a statement, each assumption it relies on, their kinds, and the entry's input limits.
+
+        ``arrives`` is the answer about the reported input for each condition that leaves it out: yes
+        says that it never arrives, and None that nobody was asked.
+        """
         contract, manifest, graph = self.contract, self.manifest, self.graph
         state = self.state
-        tasks = [(statement, statement_task(row, proposition, contract, manifest, (EXCERPT,)))]
+        tasks: list[tuple[V.CheckAnswer | None, CheckTask]] = [
+            (statement, statement_task(row, proposition, contract, manifest, (EXCERPT,)))]
         tasks.extend(_relied_tasks(Grounds.of(proposition, state), state, assumption, kind))
         tasks.extend((limits, input_limits_task(item.function_id, contract, manifest, graph, (EXCERPT,)))
                      for item in contract.functions if item.role is V.FunctionRole.ENTRY
                      and has_known_caller(item.function_id, contract, manifest, graph))
-        return tuple(_answer(answer, task, checker) for answer, task in tasks)
+        tasks.extend((arrives, reported_input(row, proposition, state, name))
+                     for name in (reported_inputs(proposition, contract) if arrives else ()))
+        return tuple(_answer(answer, task, checker) for answer, task in tasks if answer)
 
     def checked(self, row: Claim, proposition: FrozenProposition, statement: V.CheckAnswer = YES,
                 assumption: V.CheckAnswer = YES, limits: V.CheckAnswer = YES, *,
-                kind: V.CheckAnswer = YES) -> DecisionState:
+                kind: V.CheckAnswer = YES, arrives: V.CheckAnswer | None = YES) -> DecisionState:
         state = self.state
         return replace(state, checks=index_checks(
-            self.checks(row, proposition, statement, assumption, limits, kind=kind)), others={
+            self.checks(row, proposition, statement, assumption, limits, kind=kind, arrives=arrives)), others={
                 **state.others, **{part.state.contract.contract_id: replace(
                     state.others[part.state.contract.contract_id], checks=index_checks(part_checks(part)))
                     for part in Grounds.of(proposition, state).parts}})
+
+
+def reported_input(row: Claim, proposition: FrozenProposition, state: DecisionState, name: str) -> CheckTask:
+    """The question whether the source rules out the reported input that a condition leaves out."""
+    condition, subject = state.contract.assumption(name), V.CheckSubject.REPORTED_INPUT
+    assert condition is not None
+    digest = reported_input_sha256(proposition, condition, state.contract, state.manifest, state.graph, state.others)
+    return CheckTask(subject, name, digest or sha("nothing to answer for"), row.ref, AUTHOR, StatementCheckRequest(
+        subject, "Does the source rule out that the reported input arrives?", FindingText.of(row), None, (), (),
+        (ConditionText.of(condition),), (EXCERPT,), ()))
 
 
 def _relied_tasks(ground: Grounds, state: DecisionState, assumption: V.CheckAnswer = YES,
@@ -434,7 +459,8 @@ def _decided(target: Target, row: Claim, proposition: FrozenProposition, outcome
         made["checks"], parts["satisfiability"], parts["proof"], parts["sensitivity"],
         parts["counterexample"], None, made["depends_on"],
         V.DecisionBasis.FRESH, "First decision.", None, None, Cost(wall_ms=90, container_ms=80, cost_microusd=0),
-        made["facts"], made["build"], made["remaining_effects"], shared=made["shared"])
+        made["facts"], made["build"], made["remaining_effects"], shared=made["shared"],
+        ruled_out_inputs=made["ruled_out_inputs"])
 
 
 def refuted(target: Target, row: Claim, proposition: FrozenProposition, *, state: DecisionState | None = None,

@@ -27,6 +27,7 @@ from appsec_review.lean.determination.model import (
     BoundaryFunction,
     CompiledBody,
     LeanModule,
+    LinkedLibrary,
     ModelBuild,
     ModelFunction,
     ModelManifest,
@@ -613,6 +614,14 @@ class _Builder:
             rows.append(BoundaryFunction.of(symbol, source, ids, code.bodies(bodies[name]), tuple(ending), unit))
         return tuple(rows)
 
+    def linked(self, libraries: Iterable[LinkedLibrary], used: Iterable[str]) -> tuple[LinkedLibrary, ...]:
+        """``libraries`` with only the functions that a model takes from the image. ``used`` as in ``boundary``."""
+        image = self.chain.image.sha256
+        taken = {pin.subject for name in used for pin in self.assumptions[name].describes
+                 if pin.kind is DependencyKind.LIBRARY and pin.sha256 == image}
+        rows = (replace(row, symbols=tuple(symbol for symbol in row.symbols if symbol in taken)) for row in libraries)
+        return tuple(row for row in rows if row.symbols)
+
     def about(self, used: Iterable[str]) -> dict[str, tuple[str, ...]]:
         """All assumptions by the ID they have without the ending for the type. ``used`` as in ``boundary``."""
         out: dict[str, list[str]] = {}
@@ -767,6 +776,7 @@ def build_manifest(
     rejected: Mapping[str, str] | None = None,
     blocking: Mapping[str, Sequence[BlockingFunction]] | None = None,
     exceptions: Exceptions | None = None,
+    libraries: Sequence[LinkedLibrary] = (),
     cost: Cost = Cost(),
 ) -> ModelPackage:
     """Model the functions of a contract and everything the modeled ones call.
@@ -776,7 +786,7 @@ def build_manifest(
     function that needs one of them is reported as not modeled. Without it, nothing here shows that
     Lean accepts the text. ``blocking`` is what ``blocking_functions`` in ``boundary`` returned, and
     adds to the reasons of the functions it names. ``exceptions`` is for the same build, and saves reading its
-    code again for each manifest.
+    code again for each manifest. ``libraries`` is what ``linked_libraries`` in ``linked`` returned.
     """
     if graph.inventory.build_profile != contract.build_profile:
         raise ManifestError("the inventory and the contract name different build profiles")
@@ -828,6 +838,7 @@ def build_manifest(
         generated_assumptions=tuple(a for name, a in sorted(make.assumptions.items()) if name in used),
         cost=cost,
         boundary_functions=make.boundary(boundary, used),
+        linked_libraries=make.linked(libraries, used),
         uncaught_exceptions=make.uncaught(exceptions or Exceptions(program, graph, origins), rows, used),
     )
     return ModelPackage(manifest, dict(sorted(modules.items())), {ids[key]: make.sites(key) for key in sorted(modeled)})

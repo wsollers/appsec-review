@@ -20,7 +20,9 @@ from appsec_review.jobs.cpp_index_scopes import (
     project_prefix,
 )
 from appsec_review.lean.determination.component import ComponentContract
+from appsec_review.lean.determination.describing import expand, load_libraries
 from appsec_review.lean.determination.identity import OutsideSource, SnapshotRef
+from appsec_review.lean.determination.model import LinkedLibrary
 from appsec_review.lean.extract.capture import (
     Capture,
     CaptureError,
@@ -29,14 +31,16 @@ from appsec_review.lean.extract.capture import (
     base_arguments,
     capture,
 )
-from appsec_review.lean.extract.inventory import Origins, code_arguments
+from appsec_review.lean.extract.inventory import Origins, Program, code_arguments
+from appsec_review.lean.extract.linked import linked_libraries
 from appsec_review.lean.extract.regions import SourceRegions, source_regions
 from appsec_review.lean.saved_capture import folder_sha256
 from appsec_review.observability.findings.target_identity import ResolvedTargetIdentity
 
 NATIVE_TOOL_ID = "tool-native-cpp"
 TARGET = "/target"
-MOUNTS = {"build": "/build", "sysroot": "/sysroot"}
+SYSROOT = "/sysroot"
+MOUNTS = {"build": "/build", "sysroot": SYSROOT}
 CONTENT_ALGORITHM = "sha256-bounded-tree-v1"
 OPTIMIZATION = re.compile(r"-O([0-3sgz]|fast)?")
 SHOWN_OPTIONS = 8
@@ -51,12 +55,16 @@ class Selection:
     problems: tuple[str, ...]
 
 
-def select_contracts(folder: Path, targets: Collection[str]) -> Selection:
+def select_contracts(folder: Path, targets: Collection[str], libraries_folder: Path) -> Selection:
+    """The contracts of this target, with the shared descriptions of the libraries that each one names."""
     contracts: dict[str, ComponentContract] = {}
-    others, problems = [], []
+    libraries, unusable = load_libraries(libraries_folder)
+    others, problems = [], [*unusable]
     for path in sorted(folder.glob("*.json")):
         try:
             contract = ComponentContract.from_mapping(json.loads(path.read_text(encoding="utf-8")))
+            if contract.snapshot.target in targets:
+                contract = expand(contract, libraries)
         except (OSError, ValueError) as error:
             problems.append(f"component contract {path.name} cannot be used: {error}")
             continue
@@ -69,9 +77,10 @@ def select_contracts(folder: Path, targets: Collection[str]) -> Selection:
     return Selection(tuple(contracts[key] for key in sorted(contracts)), tuple(others), tuple(problems))
 
 
-def folder_identity(folder: Path) -> str:
-    """A digest of the contract files, to be compared between runs of the job."""
-    rows = [(path.name, hashlib.sha256(path.read_bytes()).hexdigest()) for path in sorted(folder.glob("*.json"))]
+def folder_identity(*folders: Path) -> str:
+    """A digest of the JSON files in these folders, to be compared between runs of the job."""
+    rows = [(path.name, hashlib.sha256(path.read_bytes()).hexdigest())
+            for folder in folders for path in sorted(folder.glob("*.json"))]
     return hashlib.sha256(json.dumps(rows).encode()).hexdigest()
 
 
@@ -180,6 +189,8 @@ class NativeTools(Protocol):
 
     def regions(self, captured: Capture, work: Path) -> SourceRegions: ...
 
+    def libraries(self, program: Program, work: Path) -> tuple[LinkedLibrary, ...]: ...
+
 
 class ContainerTools:
     def __init__(self, repository_root: Path, run_root: Path) -> None:
@@ -194,6 +205,9 @@ class ContainerTools:
 
     def regions(self, captured: Capture, work: Path) -> SourceRegions:
         return source_regions(self.executor, captured, work)
+
+    def libraries(self, program: Program, work: Path) -> tuple[LinkedLibrary, ...]:
+        return linked_libraries(self.executor, program, work)
 
 
 def compared(first: CapturedUnit, other: CapturedUnit) -> CapturedUnit:
@@ -232,6 +246,14 @@ def compile_project(tools: NativeTools, project: Project, work: Path) -> Capture
         shutil.rmtree(folder)
     captured.units.update({unit.path: unit for unit in project.failed})
     return captured
+
+
+def library_files(tools: NativeTools, project: Project, program: Program, work: Path) -> tuple[LinkedLibrary, ...]:
+    """The library files of the image that have the functions this project calls and doesn't define.
+
+    A project with a system root was built in another image, and only the headers of that one are here.
+    """
+    return () if SYSROOT in project.mounts.values() else tools.libraries(program, work)
 
 
 def origins_of(project: Project, image: OutsideSource) -> Origins:
