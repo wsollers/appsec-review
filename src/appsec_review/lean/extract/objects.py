@@ -972,12 +972,13 @@ class Objects:
 
     def call(self, i: Instance, e: Effect, dst: int | None, src: list[int | None]) -> None:
         site = len(self.calls)
-        callee = self.register(i, e.callee)  # type: ignore[arg-type]
-        self.calls.append((i.owner, e, -1 if callee is None else callee))
+        # A constant that is no function's address, such as SIG_DFL, leads to no code.
+        callee = self.nothing if e.callee is None else self.register(i, e.callee)
+        assert callee is not None
+        self.calls.append((i.owner, e, callee))
         self.calling.append(i)
         self.ends.append((dst, tuple(src), set()))
-        if callee is not None:
-            self.rule(callee, "call", site, i.owner)
+        self.rule(callee, "call", site, i.owner)
 
     def apply(self, rule: tuple, new: set[int]) -> None:
         kind = rule[0]
@@ -1228,7 +1229,7 @@ class Objects:
         null = self.leads(self.nothing)
         calls = ((o, e, n) for site, (o, e, n) in enumerate(self.calls) if site not in self.targets)
         found = [*((o, e) for o, e, n in self.accesses if not self.leads(n))]
-        found += [(o, e) for o, e, n in calls if n < 0 or self.leads(n) != null]
+        found += [(o, e) for o, e, n in calls if self.leads(n) != null]
         for owner, e in found:
             if e.what != "exception":
                 out[owner].add(f"{e.op} in line {e.line}: {e.ins.text.strip() if e.ins else e}")
