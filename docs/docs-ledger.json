@@ -2636,6 +2636,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "operations",
+      "path": "docs/operations/job_lean_claim_intake.md",
+      "reason": "Canonical operational job contract for job_lean_claim_intake.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
       "path": "docs/operations/job_lean_finding_verification.md",
       "reason": "Canonical operational job contract for job_lean_finding_verification.",
       "subsystem": "review inference and guidance"
@@ -4407,6 +4415,14 @@
       "path": "docs/schemas/job-interchange.schema.json",
       "reason": "Keep job-interchange.schema.json as a machine-readable contract consumed by code and linked rather than restated in prose.",
       "subsystem": "runtime interchange"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/lean/lean-claim-intake.schema.json",
+      "reason": "Closed JSON Schema contract (lean-claim-intake.schema.json) for collecting findings as Lean claims.",
+      "subsystem": "scanners and evidence collection"
     },
     {
       "decision_record": false,

@@ -1,8 +1,8 @@
 # appsec-review
 
 Evidence-backed, multi-language application-security review platform. `appsec-review` executes a
-deterministic graph of **54 registered semantic jobs** (`52` `review_graph` declarations—`48`
-enabled in the dev recipe and `4` opt-in—plus internal build iteration and standalone threat-feed
+deterministic graph of **56 registered semantic jobs** (`54` `review_graph` declarations—`48`
+enabled in the dev recipe and `6` opt-in—plus internal build iteration and standalone threat-feed
 synchronization) against a pinned local checkout or composed multi-repository system.
 
 Rather than returning unfiltered scanner output or ungrounded LLM chat, `appsec-review` grounds discovery in
@@ -55,6 +55,9 @@ Missing, skipped, or failed coverage is recorded as a named gap in `gaps.jsonl`,
 - **External assumptions and Lean history:** [Track declaration dependencies](docs/operations/job_lean_history.md)
   with the opt-in `job_lean_history`. It compares submitted revisions and evidence references
   with accepted baseline metadata. A match means unchanged metadata, not a proof or source verdict.
+- **Collecting findings for Lean to decide:** [`job_lean_claim_intake`](docs/operations/job_lean_claim_intake.md)
+  turns vulnerability lists, SARIF files and the run's own findings into one set of claims, and
+  follows earlier claims to changed code. It is opt-in and decides nothing itself.
 - **Lean 4 formalization & forked finding verification:** [`job_lean_formalization`](docs/operations/job_lean_formalization.md)
   verifies target `formalization/` Lake packages asynchronously off the indexing critical path
   (pure-Python `check-sources.sh` SHA-256 excerpt verification, `coverage.md` `Partial`/`Excluded`/`Unsupported`
@@ -1224,7 +1227,7 @@ After a batch of merged pull requests, reconcile the docs with the code delta re
 | --- | --- |
 | `appsec-review.toml` | Central typed configuration: jobs, steps, tasks, models, schedules, limits. |
 | `profiles/` | Closed-allowlist runtime model profile overlays (`prod`, `copilot-prod-neon`, `copilot-prod-hybrid`, `copilot-carbon-prod`, `copilot-prod-*`, `copilot-dev-*`, `wsollers1-dev`). |
-| `src/appsec_review/` | The package: CLI, immutable artifact runtime, 54 semantic jobs, `RetrievalCore`, MCP server, Dagster adapter. |
+| `src/appsec_review/` | The package: CLI, immutable artifact runtime, 56 semantic jobs, `RetrievalCore`, MCP server, Dagster adapter. |
 | `scripts/` | Paired Bash/PowerShell operator wrappers (`stack-*`, `review-*`, `run-readiness`, `render-report`, `run-tests`) plus `live-run-report.py`, `smoke-score.py`, and `cell-outcomes.py`. |
 | `containers/` | Base, build-environment, and tool image definitions (`catalog.toml`), pinned asset locks, build launchers, and `containers/tools/codeql/`. |
 | `deploy/dagster/` | Compose stack (`compose.yaml`, `compose.claude.yaml`, `compose.copilot.yaml`, `compose.msvc.yaml`), bootstrap, lifecycle, and verification scripts. |
