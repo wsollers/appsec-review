@@ -63,9 +63,10 @@ _NOTHING_LEFT_OUT = ("Do the listed conditions rule out every call that the prog
                      "of global data, the configuration, and the calls that always come before it.")
 _POSSIBLE = ("Can the program, as the source shown builds and runs it, really be in this state when the "
              "call starts?")
-_NOTHING_ELSE = ("copy, move, change or end what it speaks of, or if anything uses it after an ending function and "
-                 "before a function makes it true again. Answer no as well if a wording listed for one function says "
-                 "something else than the condition does, or says it of another object.")
+_NOTHING_ELSE = ("copy, move, change or end what it speaks of, or if, after an ending function and before the condition "
+                 "is true again, a function starts that is listed as keeping it true or that relies on it in another "
+                 "way. Answer no as well if a wording listed for one function says something else than the condition "
+                 "does, or says it of another object.")
 _KEPT_BY_THESE = ("Between calls, is this condition always true because of the listed functions alone? Answer no if "
                   f"anything else in the source shown can create, {_NOTHING_ELSE}")
 _KEPT_FROM_A_START = ("Between calls, is this condition always true because whoever creates the object makes it true, "
