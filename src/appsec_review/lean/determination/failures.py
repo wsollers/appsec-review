@@ -21,6 +21,7 @@ from .unmodeled import RULES_NOT_MODELED, Unmodeled
 from .vocabulary import FailureClass as F
 from .vocabulary import ModelErrorKind as E
 from .vocabulary import PropertyTemplate as T
+from .vocabulary import RunEnding as X
 from .vocabulary import UndecidedReason as R
 
 # What both agents read about each kind, in an order that does not show which kinds a statement can cover.
@@ -75,6 +76,14 @@ _FAULTS = MappingProxyType({
     F.ENDLESS_LOOP: frozenset(),
     F.PROGRAM_STOPS: frozenset(),
 })
+# How else a call that shows a kind can end. Where the rule of a claim says it, nothing else counts.
+_ENDINGS = MappingProxyType({
+    F.ENDLESS_LOOP: (X.NEVER_ENDS,),
+    F.PROGRAM_STOPS: (X.ABORTS, X.THROWS),
+})
+_RULE_ENDINGS = MappingProxyType({
+    "CWE-835": (X.NEVER_ENDS,), "CWE-617": (X.ABORTS,), "CWE-248": (X.THROWS,),
+})
 # Kinds that need a statement of their own. Those in neither table have none.
 _TEMPLATES = MappingProxyType({
     F.WRONG_VALUE: frozenset({T.POSTCONDITION}),
@@ -123,6 +132,12 @@ def needs_classes(claim: Claim) -> bool:
 def faults_of(kinds: Iterable[F]) -> frozenset[E]:
     """Every fault that can show one of these kinds."""
     return frozenset(fault for kind in kinds for fault in _FAULTS.get(kind, ()))
+
+
+def endings_of(claim: Claim, kinds: Collection[F]) -> tuple[X, ...]:
+    """How a call can end that shows the claimed failure without a fault, by the rule or else by these kinds."""
+    return _RULE_ENDINGS.get(rule_of(claim) or "") or tuple(sorted({
+        ending for kind in kinds for ending in _ENDINGS.get(kind, ())}))
 
 
 def templates_covering(claim: Claim, kinds: Collection[F]) -> tuple[T, ...]:
@@ -197,9 +212,9 @@ def _misfit(claim: Claim, chosen: Property, faults: Collection[E], named: Collec
 
 
 def confirmed_by_result(claim: Claim, shared: Collection[F]) -> bool:
-    """Whether a run without a fault can show the claimed failure, because the statement is false after it.
+    """Whether a call that returned without a fault can show the claimed failure, because the statement is false then.
 
-    A statement can say more than the finding does. If the finding reports only faults, a wrong result shows
+    Where a call ended in another way, ``endings_of`` decides. A statement can say more than the finding does. If the finding reports only faults, a wrong result shows
     something else.
     """
     return not needs_classes(claim) or any(kind in _TEMPLATES or kind is F.UNSET_DATA for kind in shared)

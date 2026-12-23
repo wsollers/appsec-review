@@ -774,7 +774,8 @@ class _Builder:
             self.parameters(t, module.needs_ext, module.needs_fuel, table is not None or bool(self.library.recursive(definition))),
             lean_type(t.program.ret), self.variables(definition), callees, names,
             error_kinds(errors), None, None, self.depends(key, names), self.unchecked(definition, places),
-            self.registers(t), tuple(OwnObject(t.program.params[n][0], size) for n, size in sorted(own.items())),
+            self.registers(t), self.limits.uses_stored_pointers(definition),
+            tuple(OwnObject(t.program.params[n][0], size) for n, size in sorted(own.items())),
         )  # fmt: skip
 
     def unchecked(self, key: Key, places: Iterable[Place]) -> tuple[UncheckedLimit, ...]:

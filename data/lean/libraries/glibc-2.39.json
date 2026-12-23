@@ -225,18 +225,6 @@
   },
   "functions": [
     {
-      "entry_id": "atoi",
-      "symbols": [
-        {
-          "symbol": "atoi",
-          "compiled": "i32 (ptr)"
-        }
-      ],
-      "statement": "For a zero-terminated text of at most 9 characters, atoi returns a number and changes no memory. Nine characters cannot hold a number outside the range of an int. For a longer text the C standard promises nothing when the number does not fit, so such a call is not covered. Nothing is said about which number comes back. It depends only on the text and on the locale of the program.",
-      "lean_expr": "returns; requires terminated(arg1) ∧ strlen(arg1) ≤ 9",
-      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Parsing-of-Integers.html#index-atoi, https://manpages.ubuntu.com/manpages/noble/en/man3/atoi.3.html"
-    },
-    {
       "entry_id": "clock",
       "symbols": [
         {
@@ -649,18 +637,6 @@
       "statement": "strcspn counts the bytes at the start of a zero-terminated string that do not occur in the second one, which has to be zero-terminated too. The count is at most the length of the string. If the second string is a single character, the byte after the counted ones is that character or the zero byte. It changes no memory. Calls with the same arguments and the same memory behind them always have the same result.",
       "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2); ensures result.toNat ≤ strlen(arg1) ∧ (u8(arg2) = 0 ∨ u8(arg2 + 1) ≠ 0 ∨ u8(arg1 + result.toNat) = 0 ∨ u8(arg1 + result.toNat) = u8(arg2))",
       "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Search-Functions.html#index-strcspn, https://manpages.ubuntu.com/manpages/noble/en/man3/strcspn.3.html"
-    },
-    {
-      "entry_id": "strncmp",
-      "symbols": [
-        {
-          "symbol": "strncmp",
-          "compiled": "i32 (ptr, ptr, i64)"
-        }
-      ],
-      "statement": "strncmp compares two zero-terminated strings up to their end or up to arg3 bytes, whichever comes first, and changes no memory. It returns 0 exactly when they agree that far. Calls with the same arguments and the same memory behind them always have the same result.",
-      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2); ensures ((arg3.toNat ≤ strlen(arg1) ∧ arg3.toNat ≤ strlen(arg2) ∧ same(arg1, arg2, arg3.toNat)) ∨ (strlen(arg1) = strlen(arg2) ∧ same(arg1, arg2, strlen(arg1))) → result.toInt = 0) ∧ (result.toInt = 0 → (arg3.toNat ≤ strlen(arg1) ∧ arg3.toNat ≤ strlen(arg2) ∧ same(arg1, arg2, arg3.toNat)) ∨ (strlen(arg1) = strlen(arg2) ∧ same(arg1, arg2, strlen(arg1))))",
-      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/String_002fArray-Comparison.html#index-strncmp, https://manpages.ubuntu.com/manpages/noble/en/man3/strncmp.3.html"
     },
     {
       "entry_id": "strtol",

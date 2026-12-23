@@ -258,6 +258,11 @@ class ModelFunction:
     ``unchecked_limits`` covers the function and everything it calls. It is empty when no such place
     was found, and null when nobody looked. ``own_objects`` has the parameters that it relies on.
     ``registers`` has one entry for each parameter or result of the Lean type ``Held n``.
+
+    ``uses_stored_pointers`` also covers everything it calls. It is false only when every access goes
+    through a parameter, a variable, or memory that the code creates itself. It is true when the code uses
+    memory, or may do so, through a pointer that it reads from memory, makes from a number, or gets from
+    outside the model. Releasing memory does not count. It is null when nobody looked.
     """
 
     function_id: str
@@ -283,6 +288,7 @@ class ModelFunction:
     depends_on: tuple[Dependency, ...]
     unchecked_limits: tuple[UncheckedLimit, ...] | None = optional_field(None)
     registers: tuple[RegisterLayout, ...] = optional_field(())
+    uses_stored_pointers: bool | None = optional_field(None)
     own_objects: tuple[OwnObject, ...] = optional_field(())
 
     @classmethod
@@ -301,6 +307,7 @@ class ModelFunction:
             read.optional("not_modeled_detail", read.text), read_dependencies(read, "depends_on", 1),
             read.optional("unchecked_limits", lambda name: read.items(name, UncheckedLimit.from_mapping, limit=10_000)),
             read.optional("registers", lambda name: read.items(name, RegisterLayout.from_mapping, minimum=1)) or (),
+            read.optional("uses_stored_pointers", read.boolean),
             read.optional("own_objects", lambda name: read.items(name, OwnObject.from_mapping, minimum=1)) or (),
         )
         read.done()
@@ -314,6 +321,8 @@ class ModelFunction:
                 raise read.fail("unchecked_limits", "requires a model")
             if len(set(result.unchecked_limits)) != len(result.unchecked_limits):
                 raise read.fail("unchecked_limits", "must not contain duplicates")
+        if result.uses_stored_pointers is not None and not result.modeled:
+            raise read.fail("uses_stored_pointers", "requires a model")
         unique_by(result.own_objects, lambda row: row.parameter, f"{where}.own_objects")
         if result.own_objects and result.unchecked_limits is None:
             raise read.fail("own_objects", "requires unchecked_limits")

@@ -409,6 +409,8 @@ say that. The library file names it under `limits`, and each description that ne
 - **In the contract,** each limit is an assumption with the ID `limit:<library_id>/<limit_id>`. Only decisions
   that use a description with that limit rest on it. The words, names and exceptions of a limit are part of the
   hash of every description that names it.
+- **An assumption that the contract states itself** and that has no `lean_expr` still counts for every decision
+  of the contract, even if a description names it under `limits`.
 - **If a limit is not shown to hold,** no refutation can rest on the descriptions that need it. The finding is
   undecided with `assumption_unconfirmed`, and the text names what was found and where. Confirmed findings are
   not affected.
@@ -604,6 +606,17 @@ These stay in the list even if they are fine:
 - the last member of a class if padding follows it, because a derived class may use the padding
 - a member of a parameter of a *called* function, because its caller may pass a part of a larger object
 - anything passed on inside functions that call each other in a circle
+
+`uses_stored_pointers` says whether the function, or anything it calls, uses memory through a pointer that it reads
+from memory, makes from a number, or gets from outside the model. It is `false` only when every access goes through a
+parameter, a variable, or memory that the code creates itself. When in doubt it is `true`:
+
+- a pointer that the code kept in memory itself and reads back, unless the compiler's `mem2reg` step removes that
+- text of a `std::string`, except when the string is only built, measured or released
+- any call out of the model that gets a pointer, and any function that a pointer can lead to
+- a function with an entry in `unchecked_limits`
+
+Releasing memory through such a pointer does not count, because it uses no bytes.
 
 ## What is kept from an earlier round
 

@@ -12,7 +12,5 @@
     "camera::photo": "agg_result:Ptr bytes:Ptr gps:Ptr",
     "camera::Problem::Problem": "this_:Ptr s:32 message:Ptr"
   },
-  "outside": {
-    "_ZNSt13runtime_errorC2EPKc": "void (ptr, ptr)"
-  }
+  "outside": {}
 }

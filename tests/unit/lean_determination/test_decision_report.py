@@ -108,8 +108,8 @@ def test_what_a_search_of_the_programs_confirmed_is_shown_apart_from_what_an_age
     frozen = freeze(target, row)
     run = make_run(target, (row,), (Decided(target, (refuted(target, row, frozen),), (frozen,)),), ())
     basis = section(page(decisions(run)), "Refuted").split("**What it rests on**")[1].split("<details>")[0]
-    assert "- **Confirmed by a search of every program and of what it links:** 1 assumption.\n  - `no-hook`" in basis
-    assert "`no-hook`" not in basis.split("**Judged by an agent and not proved:**")[1].split("\n- ")[0]
+    assert "- **Confirmed by a search of every program and of what it links:** 1 assumption.\n  - `limit:libc/no-hook`" in basis
+    assert "`limit:libc/no-hook`" not in basis.split("**Judged by an agent and not proved:**")[1].split("\n- ")[0]
 
 
 @pytest.mark.parametrize("names", [("AppsecReviewProof",), ("AppsecReviewProof.Decode", "AppsecReviewProof.Main")])

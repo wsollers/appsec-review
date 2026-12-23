@@ -12,7 +12,7 @@ from .claims import Claim
 from .component import ComponentContract, with_limits
 from .identity import Agent, Dependency, DocumentRef, SnapshotRef, read_dependencies, read_ref, read_snapshot
 from .model import ModelManifest, assumption_index
-from .vocabulary import AssumptionKind, DependencyKind, ModelErrorKind, PropertyTemplate
+from .vocabulary import AssumptionKind, DependencyKind, ModelErrorKind, PropertyTemplate, RunEnding
 
 FROZEN_PROPOSITION_SCHEMA = "appsec-review/lean-frozen-proposition/1"
 
@@ -150,6 +150,9 @@ class FrozenProposition(Document):
     A function in a header is compiled once for each file that uses it. ``other_versions`` names the
     compiled versions besides ``function_id`` that the statement also covers. It says the same of each
     and is true only when it holds for all of them.
+
+    ``claimed_error_kinds`` and ``claimed_endings`` say what the claim reports: a fault of the model, or
+    another way for a call to end than by returning. Only a failure that is in one of them is the claimed one.
     """
 
     SCHEMA: ClassVar[str] = FROZEN_PROPOSITION_SCHEMA
@@ -171,6 +174,7 @@ class FrozenProposition(Document):
     mapping: ClaimMapping
     depends_on: tuple[Dependency, ...]
     other_versions: tuple[str, ...] = ()
+    claimed_endings: tuple[RunEnding, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> FrozenProposition:
@@ -188,6 +192,7 @@ class FrozenProposition(Document):
             read_lines(read, "reading", 1),
             ClaimMapping.from_mapping(read.take("mapping"), "proposition.mapping"),
             read_dependencies(read, "depends_on", 1), read.scalars("other_versions", "identifier"),
+            read.optional("claimed_endings", lambda name: read.enums(name, RunEnding)) or (),
         )
         read.done()
         if result.function_id in result.other_versions or not set(result.stated_functions) <= set(result.model_functions):
@@ -212,11 +217,12 @@ class FrozenProposition(Document):
     @property
     def mapping_sha256(self) -> str:
         """This question, for this claim, about this function."""
+        endings = {"claimed_endings": sorted(self.claimed_endings)} if self.claimed_endings else {}
         return canonical_json_sha256({
             "claim_sha256": self.claim.sha256, "functions": list(self.stated_functions),
             "statement_sha256": self.statement_sha256, "derived_failure": self.mapping.derived_failure,
             "claimed_error_kinds": sorted(self.claimed_error_kinds),
-            "disputed_assumption_ids": sorted(self.disputed_assumption_ids),
+            "disputed_assumption_ids": sorted(self.disputed_assumption_ids), **endings,
         })
 
     @property

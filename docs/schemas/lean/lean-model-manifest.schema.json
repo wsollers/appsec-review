@@ -1272,6 +1272,13 @@
             "$ref": "#/$defs/register_layout"
           }
         },
+        "uses_stored_pointers": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether the function, or anything it calls, uses memory or may use memory through a pointer that it reads from memory, makes from a number, or gets from outside the model. False only when every access goes through a parameter, a variable, or memory that the code creates itself. Releasing memory does not count. Absent or null when nobody looked, and for a function that is not modeled."
+        },
         "own_objects": {
           "type": [
             "array",
