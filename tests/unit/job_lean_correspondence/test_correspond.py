@@ -77,9 +77,13 @@ def test_functions_of_the_contract_go_first_and_those_not_reached_say_so() -> No
 
 
 def test_nothing_starts_when_no_time_is_left() -> None:
-    fake = Fake()
-    done = run(WHOLE, fake, total=0)
-    assert fake.calls == [] and len(done.not_reached) == 3
+    started = []
+    done = run(WHOLE, Fake(), total=0, start=lambda: started.append(1))
+
+    assert started == [], "preparing a comparison takes minutes, so it must not start either"
+    assert len(done.not_reached) == 3 and done.unfinished == done.not_reached
+    assert all("not reached within the 0 s" in (row.reason or "") for row in done.records.values())
+    assert gaps(done) == [("TRUNCATED", "packet", True)]
 
 
 def test_a_model_the_manifest_does_not_name_is_not_compared() -> None:

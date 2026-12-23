@@ -19,7 +19,7 @@
     "property": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["template", "ensures", "effect", "guard", "measure", "bound", "may_throw"],
+      "required": ["template", "ensures", "effect", "guard", "measure", "bound", "may_throw", "may_abort"],
       "properties": {
         "template": {
           "enum": ["no_undefined_behavior", "postcondition", "guarded_effect", "bounded_output"],
@@ -35,7 +35,8 @@
         "guard": {"$ref": "#/$defs/expression"},
         "measure": {"$ref": "#/$defs/expression"},
         "bound": {"$ref": "#/$defs/expression"},
-        "may_throw": {"type": "boolean"}
+        "may_throw": {"type": "boolean"},
+        "may_abort": {"type": "boolean"}
       }
     },
     "claimed_failure": {"type": ["string", "null"], "minLength": 1, "maxLength": 2000},

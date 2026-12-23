@@ -331,7 +331,8 @@ class Freezer:
                             R.PROPERTY_NOT_EXPRESSIBLE)
         try:
             chosen = {"function_id": answer.function_id, "template": answer.property.template.value,
-                      "may_throw": answer.property.may_throw, "error_kinds": sorted(answer.error_kinds),
+                      "may_throw": answer.property.may_throw, "may_abort": answer.property.may_abort,
+                      "error_kinds": sorted(answer.error_kinds),
                       "disputed_assumption_ids": sorted(answer.disputed_assumption_ids)}
             if answer.claimed_failure is not None:
                 session.fixed.setdefault("claimed_failure", answer.claimed_failure)
@@ -362,8 +363,9 @@ class Freezer:
                        component.contract, component.manifest, component.graph)
         if isinstance(found, DeterminationResult):
             assert found.undecided_reason is not None
-            if found.explanation.startswith("may_throw:"):
-                session.fixed["may_throw"] = False
+            refused = found.explanation.partition(":")[0]
+            if refused in ("may_throw", "may_abort"):
+                session.fixed[refused] = False
             another = found.undecided_reason in _ANOTHER_CHOICE and (
                 found.undecided_reason is not R.FUNCTION_NOT_IN_SCOPE or len(usable) > 1)
             return _Verdict(TryResult.REFUSED, found.explanation, found.undecided_reason, found.undecided_subject,
@@ -390,6 +392,7 @@ class Freezer:
             replace(reply.cost, wall_ms=reply.cost.wall_ms + spent, container_ms=spent), reply.usage_reported,
             reply.agent.provider, reply.agent.model, chosen.template if chosen else None,
             answer.function_id if answer else None, chosen.may_throw if chosen else None,
+            chosen.may_abort if chosen else None,
             verdict.proposition.statement_sha256 if verdict.proposition else None, folder))
         self.record(folder, {"request": reply.asked, "answer": reply.answered, "statement": source,
                              "outcomes": verdict.compiled.outcomes})

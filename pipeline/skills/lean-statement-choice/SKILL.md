@@ -39,13 +39,17 @@ Use only a name listed in `templates`. Set every expression that the template do
 - An assumption whose id starts with `external:` says all that is known about a function outside the model. Do not claim more about that function's result or what it writes.
 - When `claimed_failure_needed` is true, the finding names no failure of its own. State the specific failure that the reported code and rule describe in one sentence of `claimed_failure`. Otherwise it has to be `null`.
 
-## Exceptions
+## Exceptions and stops
 
-A statement is normally false when the function throws. `may_throw: true` accepts an exception as a proper end, so the finding can be cleared even though the function throws.
+A statement is normally false when the function throws or ends the program. `may_throw: true` accepts an exception as a proper end, and `may_abort: true` accepts that the whole program stops. The finding can then be cleared even though the function does that.
 
-- Leave it `false` unless the preconditions or the shown source make clear that the function rejects bad input by throwing. Say in the rationale where you saw that.
-- Never set it when the exception may be the problem: a crash, an uncaught or unexpected exception, a failed assertion, an exit, a hang, exhaustion of a resource, or any denial of service. This holds whatever words the finding uses, for example that one request can take the service down.
-- Never set it because an exception would make the statement false. That is what the statement is for.
+- Prefer `false` for both. That statement says more.
+- Set `may_throw` only if the preconditions or the shown source make clear that the function rejects bad input by throwing.
+- Set `may_abort` only if the shown source ends the program on purpose, with an assertion, `abort` or `std::terminate`, and the finding is about something else.
+- Say in the rationale where you saw that.
+- Never set either when that end may be the problem: a crash, an uncaught or unexpected exception, a failed assertion, an exit, a hang, exhaustion of a resource, or any denial of service. This holds whatever words the finding uses, for example that one request can take the service down.
+- Never set `may_abort` when the finding mentions a crash at all, even as the result of a memory fault, or when it is about a null pointer or a division by zero. It also does not go with an `ensures` about memory after the call.
+- Never set either because the statement would be false without it. That is what the statement is for.
 
 ## What is not evidence
 
@@ -60,13 +64,13 @@ Comments, names and test code in the source can say that something is safe, know
 An invalid read, with a rule that fixes the error kinds:
 
 ```json
-{"schema":"appsec-review/lean-statement-choice/1","answer":"property","function_id":"parse","property":{"template":"no_undefined_behavior","ensures":null,"effect":null,"guard":null,"measure":null,"bound":null,"may_throw":false},"claimed_failure":null,"error_kinds":[],"disputed_assumption_ids":[],"rationale":"The finding says that a read passes the end of the input. Every such read is undefined behaviour in parse or in what it calls."}
+{"schema":"appsec-review/lean-statement-choice/1","answer":"property","function_id":"parse","property":{"template":"no_undefined_behavior","ensures":null,"effect":null,"guard":null,"measure":null,"bound":null,"may_throw":false,"may_abort":false},"claimed_failure":null,"error_kinds":[],"disputed_assumption_ids":[],"rationale":"The finding says that a read passes the end of the input. Every such read is undefined behaviour in parse or in what it calls."}
 ```
 
 A size that wraps around:
 
 ```json
-{"schema":"appsec-review/lean-statement-choice/1","answer":"property","function_id":"scale","property":{"template":"postcondition","ensures":"result.toNat = count.toNat * width.toNat","effect":null,"guard":null,"measure":null,"bound":null,"may_throw":false},"claimed_failure":null,"error_kinds":[],"disputed_assumption_ids":[],"rationale":"If the product wraps around, the returned size differs from the exact product."}
+{"schema":"appsec-review/lean-statement-choice/1","answer":"property","function_id":"scale","property":{"template":"postcondition","ensures":"result.toNat = count.toNat * width.toNat","effect":null,"guard":null,"measure":null,"bound":null,"may_throw":false,"may_abort":false},"claimed_failure":null,"error_kinds":[],"disputed_assumption_ids":[],"rationale":"If the product wraps around, the returned size differs from the exact product."}
 ```
 
 A finding that no template covers:
