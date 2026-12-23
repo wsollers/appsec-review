@@ -235,7 +235,7 @@ def test_function_that_no_assumption_describes_is_named() -> None:
     assert "external:clock" not in refusal.explanation
 
 
-@pytest.mark.parametrize("compiled", ["i32 (ptr, ...)", "void (ptr, i128)", "double (double)", "{ ptr, i64 } (i32)"])
+@pytest.mark.parametrize("compiled", ["i32 (ptr, ...)", "void (ptr, i128)", "double (double)", "{ ptr, i64, i8 } (i32)", "{ double, i64 } (i32)"])
 def test_value_without_a_meaning_in_the_language_is_refused(compiled: str) -> None:
     refusal = why(calling("returns", compiled))
     assert refusal.reason is R.PROPERTY_NOT_EXPRESSIBLE and f"recv is compiled as {compiled}" in refusal.explanation
@@ -427,6 +427,7 @@ def test_reading_warns_about_an_answer_that_never_varies(text: str, warned: bool
     ("CWE-908", "returns; requires plain(arg2, arg3.toNat)", True),
     ("CWE-908", "returns; requires lacks(arg2, 0x25)", True),
     ("CWE-125", "returns; format arg2", True),
+    ("CWE-134", "returns; format arg2", True),
     ("CWE-415", "returns; releases arg2", True),
     ("CWE-416", "returns; releases arg2", True),
     ("CWE-416", "returns; requires from_malloc(arg2)", True),

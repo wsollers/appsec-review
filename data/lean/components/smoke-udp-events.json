@@ -188,11 +188,19 @@
           ]
         },
         {
-          "precondition_id": "oldest",
-          "statement": "At least 269 bytes are in use, and the first byte is from 4 to 244.",
-          "lean_expr": "269 ≤ u64(this_ + 512) ∧ 4 ≤ u8(this_) ∧ u8(this_) ≤ 244",
+          "precondition_id": "room-used",
+          "statement": "At least 269 bytes are in use.",
+          "lean_expr": "269 ≤ u64(this_ + 512)",
           "assumption_ids": [
             "oldest-entry"
+          ]
+        },
+        {
+          "precondition_id": "oldest",
+          "statement": "The log is empty, or its first byte is from 4 to 244.",
+          "lean_expr": "u64(this_ + 512) = 0 ∨ (4 ≤ u8(this_) ∧ u8(this_) ≤ 244)",
+          "assumption_ids": [
+            "log-oldest"
           ]
         }
       ]
@@ -229,6 +237,14 @@
           "assumption_ids": [
             "log-room"
           ]
+        },
+        {
+          "precondition_id": "first-byte",
+          "statement": "When the log is empty, value is from 4 to 244.",
+          "lean_expr": "u64(this_ + 512) = 0 → 4 ≤ value.toNat ∧ value.toNat ≤ 244",
+          "assumption_ids": [
+            "first-byte"
+          ]
         }
       ]
     },
@@ -263,6 +279,14 @@
           "lean_expr": null,
           "assumption_ids": [
             "log-history"
+          ]
+        },
+        {
+          "precondition_id": "oldest",
+          "statement": "The log is empty, or its first byte is from 4 to 244.",
+          "lean_expr": "u64(this_ + 512) = 0 ∨ (4 ≤ u8(this_) ∧ u8(this_) ≤ 244)",
+          "assumption_ids": [
+            "log-oldest"
           ]
         },
         {
@@ -368,6 +392,14 @@
           "lean_expr": null,
           "assumption_ids": [
             "log-history"
+          ]
+        },
+        {
+          "precondition_id": "oldest",
+          "statement": "The log is empty, or its first byte is from 4 to 244.",
+          "lean_expr": "u64(this_ + 512) = 0 ∨ (4 ≤ u8(this_) ∧ u8(this_) ≤ 244)",
+          "assumption_ids": [
+            "log-oldest"
           ]
         },
         {
@@ -493,7 +525,7 @@
     {
       "assumption_id": "log-history",
       "kind": "caller_obligation",
-      "statement": "The log was empty when it was made, and only earlier calls of append have changed it since. So the bytes in use are whole entries, one after the other without a gap. Each entry starts with its own length in bytes, which is from 4 to 244. No expression can say this, because the place of an entry depends on the lengths of all entries before it.",
+      "statement": "Between calls, the bytes of the log in use are whole entries, one after the other without a gap. Each entry starts with its own length in bytes, which is from 4 to 244. This is what the log itself holds, not something that a caller passes: the log starts empty, and only its own functions append, put and drop_oldest change it. No expression can say this, because the place of an entry depends on the lengths of all entries before it.",
       "guarantor": "caller",
       "guarantor_detail": "SessionTools, which uses its log only through append, records and used",
       "formal_role": "ambient",
@@ -542,13 +574,38 @@
       ]
     },
     {
-      "assumption_id": "oldest-entry",
+      "assumption_id": "first-byte",
       "kind": "caller_obligation",
-      "statement": "At least 269 bytes are in use, and the first byte is from 4 to 244. append makes this call only while the bytes in use and the new entry together exceed 512, and an entry has at most 244 bytes. The first byte is the length of the oldest entry, which append wrote as 4 plus a text length of at most 240.",
+      "statement": "When the log is empty, value is from 4 to 244. append first writes the length of the new entry, which is 4 plus a text length of at most 240, and then the rest of the entry.",
       "guarantor": "caller",
       "guarantor_detail": "EventLog::append",
       "formal_role": "hypothesis",
-      "lean_expr": "269 ≤ u64(this_ + 512) ∧ 4 ≤ u8(this_) ∧ u8(this_) ≤ 244",
+      "lean_expr": "u64(this_ + 512) = 0 → 4 ≤ value.toNat ∧ value.toNat ≤ 244",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/event_log.hpp: EventLog::append, clip_length"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp8EventLog3putEh",
+          "sha256": "41581b06bc20ae2929357f7aac2128c4c19a29d4f6b8fe2d43781e1502ab1e3d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp8EventLog6appendEhtRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "de3bf270c740e7126381ff343e1f366ac485b596a1c033040671b375e4f2e502"
+        }
+      ]
+    },
+    {
+      "assumption_id": "oldest-entry",
+      "kind": "caller_obligation",
+      "statement": "At least 269 bytes are in use. append makes this call only while the bytes in use and the new entry together exceed 512, and an entry has at most 244 bytes.",
+      "guarantor": "caller",
+      "guarantor_detail": "EventLog::append",
+      "formal_role": "hypothesis",
+      "lean_expr": "269 ≤ u64(this_ + 512)",
       "origin": "model",
       "source_refs": [
         "gameserver/src/event_log.hpp: EventLog::append, clip_length"
@@ -565,6 +622,53 @@
           "sha256": "de3bf270c740e7126381ff343e1f366ac485b596a1c033040671b375e4f2e502"
         }
       ]
+    },
+    {
+      "assumption_id": "log-oldest",
+      "kind": "data_invariant",
+      "statement": "Between calls, the log is empty or its first byte is from 4 to 244. The first byte is the length of the oldest entry, which append wrote as 4 plus a text length of at most 240. After drop_oldest it is the length of the next entry. The number of bytes in use is at offset 512 in the analysed build.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "EventLog: append, put and drop_oldest are its only functions that change it",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(this_ + 512) = 0 ∨ (4 ≤ u8(this_) ∧ u8(this_) ≤ 244)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/event_log.hpp: class EventLog, append, put, drop_oldest, clip_length"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp8EventLog6appendEhtRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "de3bf270c740e7126381ff343e1f366ac485b596a1c033040671b375e4f2e502"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp8EventLogC2Ev",
+          "sha256": "7c1ed0ce44f1d629eb72bb965dd143a093d8a1107e1fa40775ef48c29571e377"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::EventLog"
+        ],
+        "established_by": [
+          "studio_udp.EventLog.EventLog:70bd6028b8"
+        ],
+        "kept_by": [
+          "studio_udp.EventLog.append:f5afed3a3e",
+          "studio_udp.EventLog.put:715ea80bbf",
+          "studio_udp.EventLog.drop_oldest:4740abc32f",
+          "studio_udp.EventLog.used:16396a694b",
+          "studio_udp.EventLog.records:e8d43556dc"
+        ],
+        "ended_by": [],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "event-kind",
@@ -900,6 +1004,10 @@
     }
   ],
   "exclusions": [
+    {
+      "subject": "what a client sends in a request",
+      "reason": "Any value that a request can carry is possible. The conditions state only the limits that the code applies before a call."
+    },
     {
       "subject": "the build that was analysed",
       "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux and the stand-in JSON library in third_party/studio_compat. gameserver/Dockerfile builds the server that is deployed on Ubuntu 20.04 with GCC, the Release setting and the nlohmann-json3-dev package. A result holds for the analysed build. It does not carry over by itself to the deployed one, whose compiler, optimisation, JSON library and object sizes differ."

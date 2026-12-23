@@ -135,10 +135,13 @@ def test_copilot_prod_opus_5_6_profile_sizing_preflight_and_operator_parity() ->
         for job_id in ("job_lean_proposition_freeze", "job_lean_statement_check", "job_lean_determination")
     }
     assert {m["provider"] for m in models} == {"copilot-sdk"}
-    assert {m["model"] for m in models} == {"claude-opus-5.6", "gemini-4-hydrogen"}
+    assert {m["model"] for m in models} == {"claude-opus-5.6", "gemini-4-hydrogen", "claude-sonnet-5.5"}
     assert {m["model"] for m in req_models} == {"claude-opus-5.6", "gemini-4-hydrogen"}
     assert [(m["job_id"], m["setting"]) for m in models if m["model"] == "gemini-4-hydrogen"] == [
         ("job_inference_security_review", "settings.models.fallback"),
+    ]
+    # Opus writes the statements and the proofs, so another model has to check them.
+    assert [(m["job_id"], m["setting"]) for m in models if m["model"] == "claude-sonnet-5.5"] == [
         ("job_lean_statement_check", "settings.models.default"),
     ]
 
