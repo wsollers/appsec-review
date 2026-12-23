@@ -422,6 +422,11 @@ def taken' (m a : {MEM}) (p : {POINTER}) (n : Int) : {MEM} :=
     "takenIf'": f"""\
 /-- `m` with the `n` bytes at `p` as they are in `a`, if `may` is true. -/
 def takenIf' (m a : {MEM}) (may : Bool) (p : {POINTER}) (n : Int) : {MEM} := if may then taken' m a p n else m""",
+    "takenEach'": f"""\
+/-- `m` with the `n i` bytes at `p i` as they are in `a`, for each `i` below the count. -/
+def takenEach' (a : {MEM}) (p : Nat → {POINTER}) (n : Nat → Int) : (count : Nat) → {MEM} → {MEM}
+  | 0, m => m
+  | i + 1, m => taken' (takenEach' a p n i m) a (p i) (n i)""",
     "varied'": f"""\
 /-- `m` with these variables, each with its size, as they are in `a`. -/
 def varied' (m a : {MEM}) : List (String × Int) → {MEM}
@@ -1334,6 +1339,26 @@ def region(text: str, scope: Scope) -> tuple[Term, Term]:
     if size.high is not None and size.high <= 0:
         raise ExpressionError(f"{show(size)} is never more than 0 bytes")
     return start, size
+
+
+def each_region(text: str, scope: Scope) -> tuple[Term, int, Term, Term]:
+    """The index, how many values it has, and the place and the number of bytes that ``every(i, n, P, N)`` stands for."""
+    parser = Parser(text, scope)
+    if parser.rows[:2] != [("name", "every"), ("sign", "(")]:
+        raise ExpressionError("expected every(i, n, P, N)")
+    parser.at = 2
+    index, count = parser.index("every", "P, {0} < n.toNat → N")
+    start = parser.want(parser.implication(), P)
+    parser.need(",")
+    size = parser.want(parser.implication(), N)
+    parser.need(")")
+    if parser.rows[parser.at][0] != "end":
+        raise ExpressionError(f"did not expect {parser.rows[parser.at][1]!r}")
+    if index not in start.walk():
+        raise ExpressionError(f"{show(start)} does not use {index.name}, so it is the same place each time")
+    if size.high is not None and size.high <= 0:
+        raise ExpressionError(f"{show(size)} is never more than 0 bytes")
+    return index, count, start, size
 
 
 def to_release(text: str, scope: Scope) -> Term:

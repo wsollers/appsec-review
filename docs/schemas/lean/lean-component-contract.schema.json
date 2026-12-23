@@ -373,6 +373,69 @@
             "pattern": "^[A-Za-z_$.?][A-Za-z0-9_$.@?]*$"
           },
           "description": "For program_code only: what no program of the contract has its own definition of. Calling it is fine."
+        },
+        "elsewhere": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "minItems": 1,
+          "maxItems": 1024,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "function_ids",
+              "lean_expr"
+            ],
+            "properties": {
+              "function_ids": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 1024,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+                },
+                "description": "The functions of the contract that this row is for. A function has at most one row."
+              },
+              "lean_expr": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 8000,
+                "pattern": "\\S",
+                "description": "The memory, named with the parameters of these functions as they are when the function starts."
+              },
+              "keeps": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "maxItems": 256,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+                },
+                "description": "The data_invariant assumptions that every such call keeps true. Set together with runs."
+              },
+              "runs": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "maxItems": 64,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+                },
+                "description": "The functions of the contract through which the outside code gets at that memory."
+              }
+            }
+          },
+          "description": "What calls change although none of their arguments leads there. Descriptions that say 'changes elsewhere' name this assumption in their limits."
         }
       }
     },
