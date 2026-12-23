@@ -212,6 +212,39 @@ def test_changed_inputs_meet_a_condition(condition: str, met: Check, tmp_path: P
     assert 25 <= after >= 2 * before or after == len(changed), (before, after)
 
 
+def entries(data: list[int | None], end: int | None, low: int, size: Callable[[int], int], tag: int) -> int:
+    """How many entries with this first byte fill ``data`` up to ``end``. The second byte says how long each is. 0 if
+    they do not."""
+    start = count = 0
+    while end is not None and start < end:
+        if start + 2 > len(data) or data[start] != tag or (stored := data[start + 1]) is None:
+            return 0
+        if not low <= size(stored) <= end - start:
+            return 0
+        start, count = start + size(stored), count + 1
+    return count
+
+
+CHAINED: tuple[tuple[str, Callable[[Case], int]], ...] = (
+    ("n.toNat != 0 /\\ chained(i, n.toNat, 3, u8(text + i + 1), u8(text + i) = 7)",
+     lambda c: entries(raw(c, TEXT), c.args[N][1], 3, lambda x: x, 7)),
+    ("20 <= u64(f + 72) /\\ u64(f + 72) <= 64 /\\ chained(i, u64(f + 72), 4, 4 + u8(f + i + 1), u8(f + i) = 35)",
+     lambda c: entries(raw(c, F, 0, 64), number(c, F, 72), 4, lambda x: 4 + x, 35)),
+)
+
+
+@pytest.mark.parametrize("condition, count", CHAINED, ids=["argument", "member"])
+def test_entries_follow_each_other_up_to_the_end(condition: str, count: Callable[[Case], int], tmp_path: Path) -> None:
+    changed, generated = cases(tmp_path, condition)
+    found = list(map(count, changed))
+    assert sum(n > 0 for n in found) >= 50 and max(found) > 1 and not any(map(count, generated))
+
+
+def test_two_pointers_lead_into_different_objects(tmp_path: Path) -> None:
+    changed, _ = cases(tmp_path, "ptr(f + 88) != null /\\ different_objects(f, ptr(f + 88))", "!(dangling(text))")
+    assert sum((to := link(case, F, 88)) is not None and to[0] != case.args[F][1] for case in changed) >= 60
+
+
 def test_an_input_keeps_a_contracts_limits_when_they_are_exact_contents(tmp_path: Path) -> None:
     """The limits that a published contract has for a function that fills a frame."""
     word = "reply"

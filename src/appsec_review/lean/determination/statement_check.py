@@ -20,10 +20,11 @@ from typing import Any, ClassVar
 
 from appsec_review.storage.atomic import canonical_json_sha256
 
-from ._fields import Document, Fields, plain, read_lines
+from ._fields import Document, Fields, optional_field, plain, read_lines
 from .claims import Claim, FlowStep, read_flow
 from .component import ComponentContract, ContractFunction, ExternalAssumption, OutsideInterface, with_limits
 from .facts import Modeled
+from .finding_words import FindingWords
 from .helper_module import with_definitions
 from .identity import Agent, Cost, Dependency, DocumentRef, SourceLocation, read_cost, read_ref
 from .inventory import CallGraph
@@ -38,6 +39,7 @@ from .vocabulary import (
     CheckAnswer,
     CheckSubject,
     DependencyKind,
+    FailureClass,
     FormalRole,
     FunctionRole,
     Guarantor,
@@ -86,8 +88,11 @@ _DOCUMENTED = ("The finding describes behaviour that this condition leaves out. 
 _REAL_ANSWER = "Can this function, as documented, really give this answer when it is called with these arguments?"
 _IN_SOURCE = frozenset({AssumptionKind.CALLER_OBLIGATION, AssumptionKind.CONCURRENCY})
 _SHARED = frozenset({CheckSubject.ASSUMPTION, CheckSubject.ASSUMPTION_KIND, CheckSubject.INPUT_LIMITS,
-                     CheckSubject.OUTSIDE_ANSWER})
+                     CheckSubject.OUTSIDE_ANSWER, CheckSubject.FAILURE_CLASS})
 _WORST_FIRST = (CheckAnswer.NO, CheckAnswer.CANNOT_TELL, CheckAnswer.YES)
+#: What the question about the words of a finding is about, and who wrote them.
+FINDING = "finding"
+_FINDING_SOURCE = Agent(AuthorKind.DETERMINISTIC, "finding-source")
 
 _ABOUT = {
     DependencyKind.DIRECT_CALLERS: "every direct caller of {}",
@@ -321,8 +326,11 @@ class StatementCheck(Document):
 
     ``attempt`` counts the statements written for this finding in this code state: it goes up when
     the statement is rewritten and starts again at 1 when the code or the finding changes. Checks of
-    an assumption, of the input limits of a function and of an outside function's answer are shared by
-    findings, so they name no claim and their cost is counted once.
+    an assumption, of the input limits of a function, of an outside function's answer and of the words of
+    a finding are shared by findings, so they name no claim and their cost is counted once.
+
+    ``failure_classes`` are the kinds of failure that the words of a finding report. Only that question
+    has them, and it has no other answer: ``answer`` says whether any was named.
     """
 
     SCHEMA: ClassVar[str] = STATEMENT_CHECK_SCHEMA
@@ -340,6 +348,7 @@ class StatementCheck(Document):
     answer: CheckAnswer
     reason: str
     cost: Cost
+    failure_classes: tuple[FailureClass, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> StatementCheck:
@@ -351,12 +360,20 @@ class StatementCheck(Document):
             read.integer("attempt", 1), Agent.from_mapping(read.take("author"), "check.author"),
             Agent.from_mapping(read.take("checker"), "check.checker"), read.sha256("request_sha256"),
             read.sha256("response_sha256"), read.enum("answer", CheckAnswer), read.text("reason", 20_000),
-            read_cost(read),
+            read_cost(read), read.optional("failure_classes", lambda name: read.enums(name, FailureClass)) or (),
         )
         read.done()
         shared = result.subject in _SHARED
         if (result.claim is None) != shared:
-            raise ValueError("check requires a claim, except about an assumption, input limits or an outside answer")
+            raise ValueError("check requires a claim, except about an assumption, input limits, an outside answer "
+                             "or the failures a finding reports")
+        if result.subject is not CheckSubject.FAILURE_CLASS:
+            if result.failure_classes:
+                raise ValueError("check.failure_classes belongs only to the question which failures a finding reports")
+        elif result.failure_classes != tuple(sorted(result.failure_classes)):
+            raise ValueError("check.failure_classes must be sorted")
+        elif result.answer is not _named_any(result.failure_classes):
+            raise ValueError("check.answer must be yes when failures are named, and no when none is")
         if result.checker.kind is not AuthorKind.MODEL or not result.checker.known:
             raise ValueError("check.checker must be a named model; this record is never a person's approval")
         if result.author.name == result.checker.name:
@@ -396,6 +413,20 @@ class CheckTask:
         return StatementCheck.from_mapping(StatementCheck(
             f"check:{identity[:32]}", self.subject, self.subject_id, self.subject_sha256, self.claim, attempt,
             self.author, checker, self.request.identity_sha256, response_sha256, answer, reason, cost).to_dict())
+
+
+def _named_any(classes: tuple[FailureClass, ...]) -> CheckAnswer:
+    return CheckAnswer.YES if classes else CheckAnswer.NO
+
+
+def failure_check(words: FindingWords, reader: Agent, classes: Iterable[FailureClass], reason: str, *,
+                  response_sha256: str, cost: Cost) -> StatementCheck:
+    """The record of which kinds of failure ``reader`` found in the words of a finding. None is an answer too."""
+    named, digest = tuple(sorted(set(classes))), words.identity_sha256
+    identity = canonical_json_sha256([CheckSubject.FAILURE_CLASS.value, digest, plain(reader), 1, digest, response_sha256])
+    return StatementCheck.from_mapping(StatementCheck(
+        f"check:{identity[:32]}", CheckSubject.FAILURE_CLASS, FINDING, digest, None, 1, _FINDING_SOURCE, reader, digest,
+        response_sha256, _named_any(named), reason, cost, named).to_dict())
 
 
 def _same_claim(claim: Claim, item: FrozenProposition | HarnessReading, name: str) -> None:
@@ -907,17 +938,42 @@ def in_random_order(tasks: Iterable[CheckTask], nonce: str) -> tuple[CheckTask, 
         found, key=lambda key: hashlib.sha256(f"{nonce}:{key}".encode()).hexdigest()))
 
 
-def index_checks(rows: Iterable[StatementCheck], checker: Agent | None = None) -> dict[str, StatementCheck]:
+def checking_agents(checker: Agent, reader: Agent | None = None) -> dict[CheckSubject, Agent]:
+    """Whose answers count for each question. ``reader`` names the failures in a finding, ``checker`` answers the rest."""
+    agents = {subject: checker for subject in CheckSubject if subject is not CheckSubject.FAILURE_CLASS}
+    return agents if reader is None else {**agents, CheckSubject.FAILURE_CLASS: reader}
+
+
+def _counting(rows: Iterable[StatementCheck], checkers: Mapping[CheckSubject, Agent] | None) -> Iterable[StatementCheck]:
+    return rows if checkers is None else (row for row in rows if checkers.get(row.subject) == row.checker)
+
+
+def index_checks(rows: Iterable[StatementCheck],
+                 checkers: Mapping[CheckSubject, Agent] | None = None) -> dict[str, StatementCheck]:
     """The answer that stands for each content. Give ``rows`` oldest first.
 
-    The worst answer wins, so asking again until the answer is yes gains nothing. With ``checker``,
-    answers by any other agent, model or prompt do not count.
+    The worst answer wins, so asking again until the answer is yes gains nothing. With ``checkers``,
+    answers by any other agent, model or prompt do not count, and neither does an answer to a question
+    that no agent is named for.
     """
     standing: dict[str, StatementCheck] = {}
-    for row in rows:
-        if checker is not None and row.checker != checker:
-            continue
+    for row in _counting(rows, checkers):
         known = standing.get(row.subject_sha256)
         if known is None or _WORST_FIRST.index(row.answer) < _WORST_FIRST.index(known.answer):
             standing[row.subject_sha256] = row
     return standing
+
+
+def index_failures(rows: Iterable[StatementCheck], checkers: Mapping[CheckSubject, Agent] | None = None,
+                   ) -> dict[str, tuple[StatementCheck, ...]]:
+    """The answers that stand about the words of each finding, by the digest of the words. Give ``rows`` oldest first.
+
+    An answer that names no failure stands alone. Otherwise all of them stand, and what any of them names
+    counts, so asking again can only make a statement harder to accept.
+    """
+    found: dict[str, dict[str, StatementCheck]] = {}
+    for row in _counting(rows, checkers):
+        if row.subject is CheckSubject.FAILURE_CLASS:
+            found.setdefault(row.subject_sha256, {}).setdefault(row.check_id, row)
+    return {digest: tuple([row for row in known.values() if not row.failure_classes][:1] or known.values())
+            for digest, known in found.items()}
