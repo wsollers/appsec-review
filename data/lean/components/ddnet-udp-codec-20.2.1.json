@@ -1279,7 +1279,9 @@
           "CUnpacker.CompleteData:6d03328961"
         ],
         "ended_by": [],
-        "wordings": []
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
       }
     },
     {
@@ -1440,7 +1442,9 @@
           "CAbstractPacker.CAbstractPacker:ddbcded241",
           "CPacker.CPacker:dec3f88f27"
         ],
-        "wordings": []
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
       }
     },
     {
@@ -1630,9 +1634,9 @@
     {
       "assumption_id": "external:dbg_assert_imp",
       "kind": "library_behavior",
-      "statement": "It logs the failed condition, calls the registered handler if there is one, and stops the process.",
+      "statement": "It logs the failed condition, calls the registered handler if there is one, and stops the process. It never returns.",
       "guarantor": "library",
-      "guarantor_detail": "src/base/dbg.cpp:21-50 ends with `__builtin_trap`. `dbg_assert` is active in every build type (src/base/dbg.h:27), so a failed check is an intended stop and nothing after it runs.",
+      "guarantor_detail": "src/base/dbg.cpp:21-50 ends with `__builtin_trap`. `dbg_assert` is active in every build type (src/base/dbg.h:27), so a failed check is an intended stop. Only an exception from the logger or from the handler could leave the function before that (dbg.cpp:32-39).",
       "formal_role": "ambient",
       "lean_expr": null,
       "origin": "model",
