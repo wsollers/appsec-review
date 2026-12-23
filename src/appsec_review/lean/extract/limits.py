@@ -101,6 +101,8 @@ HARMLESS = {"lifetime", "dbg", "objectsize", "assume", "is", "ubsantrap", "trap"
 UNREAD = {"Exn.beginCatch", "Libc.free", "Libc.opDelete", "Libc.opDeleteSized", "Libc.realloc", "Libc.cxaFree"}
 FRESH = {"Libc.malloc": 0, "Libc.opNew": 0, "Libc.cxaAllocate": 0, "Libc.calloc": None, "Libc.realloc": None, "StdString.createAt": None}
 #: Rules that return a pointer into the text of a string, and how far from its start.
+#: Marks a call through a pointer. It can also lead to a modeled function.
+THROUGH = "through"
 TEXT = {"data": 0, "begin_": 0, "localData": 0, "index": 15, "end_": 15, "back": 15}
 
 Path = tuple[tuple[str, float, float], ...]
@@ -431,7 +433,7 @@ class _Reader:
                 x = whole(size) if target else x
             given.append(x)
         if target is None:
-            self.add("outside", *given, dst=result, dbg=ins.dbg)
+            self.add("outside", *given, dst=result, dbg=ins.dbg, kind="" if name else THROUGH)
             return
         self.add("call", *given, dst=result, dbg=ins.dbg, target=self.library.canonical(target))
 
@@ -595,16 +597,26 @@ class Limits:
         self._globals[key] = found
         return found
 
-    def run(self, key: Key, params: tuple[Reach, ...], memory: Reach, text: Reach, results: dict[Key, _Cell]) -> _Outcome:
+    def run(
+        self, key: Key, params: tuple[Reach, ...], memory: Reach, text: Reach, results: dict[Key, _Cell], through: Reach
+    ) -> _Outcome:
+        """``through`` is what a call through a pointer can return if it leads to a modeled function."""
         steps = self.body(key)
         used = tuple(results[s.target].value for s in steps if s.target is not None)
-        known = (key, params, memory, text, used)
+        known = (key, params, memory, text, used, through)
         if known not in self._known:
-            self._known[known] = self._run(key, steps, params, memory, text, results)
+            self._known[known] = self._run(key, steps, params, memory, text, results, through)
         return self._known[known]
 
     def _run(
-        self, key: Key, steps: list[Step], params: tuple[Reach, ...], memory: Reach, text: Reach, results: dict[Key, _Cell]
+        self,
+        key: Key,
+        steps: list[Step],
+        params: tuple[Reach, ...],
+        memory: Reach,
+        text: Reach,
+        results: dict[Key, _Cell],
+        through: Reach,
     ) -> _Outcome:
         cells: dict[str, _Cell] = {name: _Cell(x) for name, x in zip(self.params(key), params, strict=True)}
         stored, in_text = _Cell(), _Cell()
@@ -642,6 +654,8 @@ class Limits:
                     new = UNKNOWN if exposed(values) else OUTSIDE
                     if new == UNKNOWN:
                         stored.add(UNKNOWN)
+                    if s.kind == THROUGH:
+                        new = new.join(through)
                 if s.dst is not None and new is not None:
                     changed |= cells.setdefault(s.dst, _Cell()).add(new)
         calls: list[tuple[Key, tuple[Reach, ...]]] = []
@@ -661,9 +675,12 @@ class Limits:
         """The unchecked accesses in ``key`` and in everything it calls."""
         key = self.library.canonical(key)
         closure = self.library.closure(key)
-        nodes = dict(self.reached(key))
-        # Nothing calls these by name, so nothing is known about what they get.
-        loose = {k: None for k in closure if k not in nodes}
+        table = self.library.table(key)
+        pointed = table.functions if table else []
+        behind = dict.fromkeys(k for f in pointed for k in self.reached(f))
+        nodes = {**self.reached(key), **behind}
+        # A pointer leads to these or nothing calls them by name, so nothing is known about what they get.
+        loose = dict.fromkeys((*pointed, *(k for k in closure if k not in nodes)))
         rank = {k: n for n, k in enumerate(closure)}
         order = sorted({**nodes, **loose}, key=lambda k: -rank[k])
         results = {k: _Cell() for k in order}
@@ -678,22 +695,29 @@ class Limits:
         while changed:
             changed = False
             for node in order:
-                out = self.run(node, tuple(c.value for c in given[node]), memory.value, text.value, results)
+                through = NOTHING
+                for k in pointed:
+                    through = through.join(results[k].value)
+                out = self.run(node, tuple(c.value for c in given[node]), memory.value, text.value, results, through)
                 outcomes[node] = out
                 changed |= results[node].add(out.result) | memory.add(out.memory) | text.add(out.text)
                 for target, values in out.calls:
                     for c, x in zip(given[target], values, strict=False):
                         changed |= c.add(x)
-        return self._collect(key, outcomes, loose)
+        return self._collect(key, outcomes, loose, behind)
 
-    def _collect(self, key: Key, outcomes: dict[Key, _Outcome], loose: Iterable[Key]) -> list[Place]:
+    def _collect(
+        self, key: Key, outcomes: dict[Key, _Outcome], loose: Iterable[Key], behind: Iterable[Key]
+    ) -> list[Place]:
         own = [Place(key, dbg, access) for dbg, access in outcomes[key].touched]
         sites: dict[tuple[Key, int | None, str], dict[int | None, None]] = {}
         for s in self.body(key):
-            if s.target is None:
+            if s.target is None and s.kind != THROUGH:
                 continue
-            within = set(self.library.closure(s.target))
-            for k in dict.fromkeys((*self.reached(s.target), *(n for n in loose if n in within))):
+            reached = self.reached(s.target) if s.target is not None else {}
+            within = set(self.library.closure(s.target)) if s.target is not None else set()
+            led = s.kind == THROUGH or any(x.kind == THROUGH for k in reached for x in self.body(k))
+            for k in dict.fromkeys((*reached, *(n for n in loose if n in within), *(behind if led else ()))):
                 if k != key:
                     for dbg, access in outcomes[k].touched:
                         sites.setdefault((k, dbg, access), {})[s.dbg] = None

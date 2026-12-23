@@ -13,6 +13,7 @@ from appsec_review.lean.extract.limits import OUTSIDE, UNKNOWN, Limits, Place, R
 from appsec_review.lean.extract.translate import Project, Translated
 
 from .programs import project
+from .test_exceptions import CLASSES, RUNTIME, SWALLOW, catching, thrower
 
 FOLDER = Path(__file__).resolve().parents[3] / "tests/fixtures/lean_extract/limits"
 SOURCE = (FOLDER / "limits.cpp").read_text("utf-8").splitlines()
@@ -140,3 +141,97 @@ def test_a_part_only_shortens_what_lies_outside_it() -> None:
     assert whole(16).part(8).moved(4, 4) == Reach(inf, 4, 4, 12)
     assert OUTSIDE.part(8).moved(2, 5).covers(3) and not OUTSIDE.part(8).moved(2, 5).covers(4)
     assert not UNKNOWN.covers(1) and UNKNOWN.covers(0)
+
+
+ROW = """
+%struct.Row = type { i32, [8 x i8], i32 }
+declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
+"""
+CLEAR = "call void @llvm.memset.p0.i64(ptr align 1 {}, i8 0, i64 {}, i1 false)"
+
+
+def accesses(text: str, name: str) -> list[tuple[str, str]]:
+    p = project(text)
+    assert isinstance(p.translate("0.cpp", name), Translated)
+    return [(place.function[1], place.access) for place in Limits(Library(p)).places(("0.cpp", name))]
+
+
+BEHIND = ROW + f"""
+define dso_local ptr @name(ptr noundef %r) {{
+  %p = getelementptr inbounds %struct.Row, ptr %r, i32 0, i32 1
+  ret ptr %p
+}}
+define dso_local void @clear(ptr noundef %p) {{
+  {CLEAR.format("%p", 16)}
+  ret void
+}}
+define dso_local void @returned(ptr noundef %r, i1 zeroext %b, i64 noundef %n) {{
+  %f = select i1 %b, ptr @name, ptr null
+  %p = call ptr %f(ptr noundef %r)
+  {CLEAR.format("%p", "%n")}
+  ret void
+}}
+define dso_local void @passed(ptr noundef %r, i1 zeroext %b) {{
+  %f = select i1 %b, ptr @clear, ptr null
+  call void %f(ptr noundef %r)
+  ret void
+}}
+define dso_local void @above(ptr noundef %r, i1 zeroext %b) {{
+  call void @passed(ptr noundef %r, i1 zeroext %b)
+  ret void
+}}
+"""
+
+
+@pytest.mark.parametrize(
+    ("name", "found"),
+    [
+        ("returned", [("returned", "library_call")]),
+        ("passed", [("clear", "library_call")]),
+        ("above", [("clear", "library_call")]),
+    ],
+)
+def test_a_function_behind_a_pointer_counts_like_one_called_by_name(name: str, found: list[tuple[str, str]]) -> None:
+    assert accesses(BEHIND, name) == found
+
+
+DESTROY = """
+define dso_local void @_ZN4BaseD1Ev(ptr noundef %this) {{
+  {}
+  ret void
+}}
+"""
+WHOLE = DESTROY.format(CLEAR.format("%this", 8))
+PART = DESTROY.format(
+    "%p = getelementptr inbounds %struct.Row, ptr %this, i32 0, i32 1\n  " + CLEAR.format("%p", 9)
+)
+READING = """%c = call ptr @__cxa_begin_catch(ptr %p)
+  %v = load i64, ptr %c
+  call void @__cxa_end_catch()
+  ret i32 %which"""
+
+
+@pytest.mark.parametrize(
+    ("destructor", "found"),
+    [(WHOLE, []), (PART, [("_ZN4BaseD1Ev", "library_call")])],
+    ids=["whole", "part"],
+)
+def test_a_handler_gets_the_whole_exception_and_runs_its_destructor(destructor: str, found: list[tuple[str, str]]) -> None:
+    thrown = thrower("_ZTI4Base", "@_ZN4BaseD1Ev")
+    text = RUNTIME + CLASSES + ROW + destructor + thrown + catching("catch ptr @_ZTI4Base", body=READING)
+    assert accesses(text, "guarded") == found
+
+
+def test_the_rules_for_a_library_exception_stay_within_its_16_bytes() -> None:
+    text = RUNTIME + """
+%struct.Error = type { [16 x i8], i32 }
+@words = constant [4 x i8] c"bad\\00"
+define dso_local void @make(ptr noundef %e) {
+  %base = getelementptr inbounds %struct.Error, ptr %e, i32 0, i32 0
+  call void @_ZNSt13runtime_errorC1EPKc(ptr %base, ptr @words)
+  call void @_ZNSt13runtime_errorD1Ev(ptr %base)
+  ret void
+}
+"""
+    assert accesses(text, "make") == []
+    assert accesses(text.replace("[16 x i8], i32", "[8 x i8], i32"), "make") == [("make", "library_call")]
