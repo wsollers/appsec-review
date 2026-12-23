@@ -27,7 +27,8 @@
           "lean_expr": "writable(pManager, 48) ∧ aligned(pManager, 8) ∧ ptr(pManager) = null ∧ ptr(pManager + 8) = null ∧ ptr(pManager + 16) = null ∧ ptr(pManager + 24) = null ∧ ptr(pManager + 32) = null ∧ ptr(pManager + 40) = null",
           "assumption_ids": [
             "EMPTY-MANAGER"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -47,7 +48,8 @@
           "lean_expr": "writable(pId, 4) ∧ aligned(pId, 4) ∧ writable(pSys, 1) ∧ writable(pUuid, 16) ∧ separate(pId, 4, pSys, 1) ∧ separate(pId, 4, pUuid, 16) ∧ separate(pSys, 1, pUuid, 16) ∧ separate(pId, 4, pUnpacker, 32) ∧ separate(pSys, 1, pUnpacker, 32) ∧ separate(pUuid, 16, pUnpacker, 32) ∧ separate(pId, 4, pPacker, 2096) ∧ separate(pSys, 1, pPacker, 2096) ∧ separate(pUuid, 16, pPacker, 2096) ∧ separate(pUnpacker, 32, pPacker, 2096)",
           "assumption_ids": [
             "MESSAGE-OUTPUTS"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "unpacker",
@@ -56,7 +58,8 @@
           "assumption_ids": [
             "MESSAGE-UNPACKER",
             "NO-ANTIBOT-MODULE"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "packer",
@@ -64,7 +67,8 @@
           "lean_expr": "writable(pPacker, 2096) ∧ aligned(pPacker, 8)",
           "assumption_ids": [
             "MESSAGE-PACKER"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -95,7 +99,8 @@
           "lean_expr": "terminated(pName) ∧ strlen(pName) < 2147483647",
           "assumption_ids": [
             "NAME-TEXT"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -115,7 +120,8 @@
           "lean_expr": "37 ≤ BufferLength.toNat ∧ BufferLength.toNat ≤ 2147483647 ∧ writable(pBuffer, BufferLength.toNat)",
           "assumption_ids": [
             "TEXT-BUFFER"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -135,7 +141,8 @@
           "lean_expr": "terminated(pBuffer) ∧ strlen(pBuffer) ≤ 36",
           "assumption_ids": [
             "PARSED-TEXT"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "result",
@@ -143,7 +150,8 @@
           "lean_expr": "writable(pUuid, 16) ∧ separate(pUuid, 16, pBuffer, strlen(pBuffer) + 1)",
           "assumption_ids": [
             "PARSED-RESULT"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -163,7 +171,8 @@
           "lean_expr": "readable(Uuid, 16)",
           "assumption_ids": [
             "REFERENCE-Uuid-16"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "conversion",
@@ -171,7 +180,8 @@
           "lean_expr": "plain(Uuid, 16) ∧ writable(pInts, 16) ∧ aligned(pInts, 4) ∧ separate(Uuid, 16, pInts, 16)",
           "assumption_ids": [
             "CONVERTED-UUID"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -191,7 +201,8 @@
           "lean_expr": "plain(pInts, 16) ∧ aligned(pInts, 4)",
           "assumption_ids": [
             "STORED-UUID"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -211,7 +222,8 @@
           "lean_expr": "readable(this_, 16)",
           "assumption_ids": [
             "OBJECT-CUuid"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "reference-Other",
@@ -219,7 +231,8 @@
           "lean_expr": "readable(Other, 16)",
           "assumption_ids": [
             "REFERENCE-Other-16"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "complete",
@@ -228,7 +241,8 @@
           "assumption_ids": [
             "COMPARED-UUIDS",
             "DATABASE-IDS"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -248,7 +262,8 @@
           "lean_expr": "readable(this_, 16)",
           "assumption_ids": [
             "OBJECT-CUuid"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "reference-Other",
@@ -256,7 +271,8 @@
           "lean_expr": "readable(Other, 16)",
           "assumption_ids": [
             "REFERENCE-Other-16"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "complete",
@@ -265,7 +281,8 @@
           "assumption_ids": [
             "COMPARED-UUIDS",
             "DATABASE-IDS"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -285,7 +302,8 @@
           "lean_expr": "readable(this_, 16)",
           "assumption_ids": [
             "OBJECT-CUuid"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "reference-Other",
@@ -293,7 +311,8 @@
           "lean_expr": "readable(Other, 16)",
           "assumption_ids": [
             "REFERENCE-Other-16"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "complete",
@@ -302,7 +321,8 @@
           "assumption_ids": [
             "COMPARED-UUIDS",
             "DATABASE-IDS"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -322,7 +342,8 @@
           "lean_expr": "65536 ≤ Id.toInt",
           "assumption_ids": [
             "ID-TO-INDEX"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -342,7 +363,8 @@
           "lean_expr": "0 ≤ Index.toInt ∧ Index.toInt ≤ 2147483647 - 65536",
           "assumption_ids": [
             "INDEX-TO-ID"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -362,7 +384,8 @@
           "lean_expr": "writable(this_, 48) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CUuidManager"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "names",
@@ -370,7 +393,8 @@
           "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ 0 < distance(ptr(this_), ptr(this_ + 8)) ∧ (distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∨ 24 ≤ distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8)))",
           "assumption_ids": [
             "NAMES-STATE"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "index",
@@ -378,7 +402,8 @@
           "lean_expr": "ptr(this_ + 24) = null ∧ ptr(this_ + 32) = null ∧ ptr(this_ + 40) = null ∨ 0 < distance(ptr(this_ + 24), ptr(this_ + 32)) ∧ (distance(ptr(this_ + 32), ptr(this_ + 40)) = 0 ∨ 20 ≤ distance(ptr(this_ + 32), ptr(this_ + 40))) ∧ aligned(ptr(this_ + 24), 4) ∧ aligned(ptr(this_ + 32), 4) ∧ writable(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 40))) ∧ initialized(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 32)))",
           "assumption_ids": [
             "INDEX-STATE"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "lengths",
@@ -386,7 +411,8 @@
           "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 24) = null ∨ 20 * distance(ptr(this_), ptr(this_ + 8)) = 24 * distance(ptr(this_ + 24), ptr(this_ + 32))",
           "assumption_ids": [
             "EQUAL-LENGTHS"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "memory",
@@ -394,7 +420,8 @@
           "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 24) = null ∨ from_new(ptr(this_)) ∧ from_new(ptr(this_ + 24)) ∧ separate(ptr(this_), 1, ptr(this_ + 24), 1)",
           "assumption_ids": [
             "MANAGER-MEMORY"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "next",
@@ -402,7 +429,8 @@
           "lean_expr": "ptr(this_) = null ∧ Id.toInt = 65536 ∨ 24 * (Id.toInt - 65536) = distance(ptr(this_), ptr(this_ + 8))",
           "assumption_ids": [
             "NEXT-ID"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "name",
@@ -410,7 +438,8 @@
           "lean_expr": "terminated(pName) ∧ strlen(pName) < 2147483647",
           "assumption_ids": [
             "NAME-TEXT"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -430,7 +459,8 @@
           "lean_expr": "readable(this_, 48) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CUuidManager"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "names",
@@ -438,7 +468,8 @@
           "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ 0 < distance(ptr(this_), ptr(this_ + 8)) ∧ (distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∨ 24 ≤ distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8)))",
           "assumption_ids": [
             "NAMES-STATE"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "index",
@@ -446,7 +477,8 @@
           "lean_expr": "ptr(this_ + 24) = null ∧ ptr(this_ + 32) = null ∧ ptr(this_ + 40) = null ∨ 0 < distance(ptr(this_ + 24), ptr(this_ + 32)) ∧ (distance(ptr(this_ + 32), ptr(this_ + 40)) = 0 ∨ 20 ≤ distance(ptr(this_ + 32), ptr(this_ + 40))) ∧ aligned(ptr(this_ + 24), 4) ∧ aligned(ptr(this_ + 32), 4) ∧ writable(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 40))) ∧ initialized(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 32)))",
           "assumption_ids": [
             "INDEX-STATE"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "lengths",
@@ -454,7 +486,8 @@
           "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 24) = null ∨ 20 * distance(ptr(this_), ptr(this_ + 8)) = 24 * distance(ptr(this_ + 24), ptr(this_ + 32))",
           "assumption_ids": [
             "EQUAL-LENGTHS"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "registered",
@@ -462,7 +495,8 @@
           "lean_expr": "65536 ≤ Id.toInt ∧ 24 * (Id.toInt - 65536) < distance(ptr(this_), ptr(this_ + 8))",
           "assumption_ids": [
             "REGISTERED-ID"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -482,7 +516,8 @@
           "lean_expr": "readable(this_, 48) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CUuidManager"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "names",
@@ -490,7 +525,8 @@
           "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ 0 < distance(ptr(this_), ptr(this_ + 8)) ∧ (distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∨ 24 ≤ distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8)))",
           "assumption_ids": [
             "NAMES-STATE"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "index",
@@ -498,7 +534,8 @@
           "lean_expr": "ptr(this_ + 24) = null ∧ ptr(this_ + 32) = null ∧ ptr(this_ + 40) = null ∨ 0 < distance(ptr(this_ + 24), ptr(this_ + 32)) ∧ (distance(ptr(this_ + 32), ptr(this_ + 40)) = 0 ∨ 20 ≤ distance(ptr(this_ + 32), ptr(this_ + 40))) ∧ aligned(ptr(this_ + 24), 4) ∧ aligned(ptr(this_ + 32), 4) ∧ writable(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 40))) ∧ initialized(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 32)))",
           "assumption_ids": [
             "INDEX-STATE"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "lengths",
@@ -506,7 +543,8 @@
           "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 24) = null ∨ 20 * distance(ptr(this_), ptr(this_ + 8)) = 24 * distance(ptr(this_ + 24), ptr(this_ + 32))",
           "assumption_ids": [
             "EQUAL-LENGTHS"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "registered",
@@ -514,7 +552,8 @@
           "lean_expr": "65536 ≤ Id.toInt ∧ 24 * (Id.toInt - 65536) < distance(ptr(this_), ptr(this_ + 8))",
           "assumption_ids": [
             "REGISTERED-ID"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -534,7 +573,8 @@
           "lean_expr": "readable(this_, 48) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CUuidManager"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "names",
@@ -542,7 +582,8 @@
           "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ 0 < distance(ptr(this_), ptr(this_ + 8)) ∧ (distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∨ 24 ≤ distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8)))",
           "assumption_ids": [
             "NAMES-STATE"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "index",
@@ -550,7 +591,8 @@
           "lean_expr": "ptr(this_ + 24) = null ∧ ptr(this_ + 32) = null ∧ ptr(this_ + 40) = null ∨ 0 < distance(ptr(this_ + 24), ptr(this_ + 32)) ∧ (distance(ptr(this_ + 32), ptr(this_ + 40)) = 0 ∨ 20 ≤ distance(ptr(this_ + 32), ptr(this_ + 40))) ∧ aligned(ptr(this_ + 24), 4) ∧ aligned(ptr(this_ + 32), 4) ∧ writable(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 40))) ∧ initialized(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 32)))",
           "assumption_ids": [
             "INDEX-STATE"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "lengths",
@@ -558,7 +600,8 @@
           "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 24) = null ∨ 20 * distance(ptr(this_), ptr(this_ + 8)) = 24 * distance(ptr(this_ + 24), ptr(this_ + 32))",
           "assumption_ids": [
             "EQUAL-LENGTHS"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -578,7 +621,8 @@
           "lean_expr": "readable(this_, 48) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CUuidManager"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "names",
@@ -586,7 +630,8 @@
           "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ 0 < distance(ptr(this_), ptr(this_ + 8)) ∧ (distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∨ 24 ≤ distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8)))",
           "assumption_ids": [
             "NAMES-STATE"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "index",
@@ -594,7 +639,8 @@
           "lean_expr": "ptr(this_ + 24) = null ∧ ptr(this_ + 32) = null ∧ ptr(this_ + 40) = null ∨ 0 < distance(ptr(this_ + 24), ptr(this_ + 32)) ∧ (distance(ptr(this_ + 32), ptr(this_ + 40)) = 0 ∨ 20 ≤ distance(ptr(this_ + 32), ptr(this_ + 40))) ∧ aligned(ptr(this_ + 24), 4) ∧ aligned(ptr(this_ + 32), 4) ∧ writable(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 40))) ∧ initialized(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 32)))",
           "assumption_ids": [
             "INDEX-STATE"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "lengths",
@@ -602,7 +648,8 @@
           "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 24) = null ∨ 20 * distance(ptr(this_), ptr(this_ + 8)) = 24 * distance(ptr(this_ + 24), ptr(this_ + 32))",
           "assumption_ids": [
             "EQUAL-LENGTHS"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -622,7 +669,8 @@
           "lean_expr": "readable(this_, 48) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CUuidManager"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "unpacker",
@@ -630,7 +678,8 @@
           "lean_expr": "writable(pUnpacker, 32) ∧ aligned(pUnpacker, 8) ∧ initialized(pUnpacker, 24 + 1) ∧ u8(pUnpacker + 24) ≤ 1 ∧ 0 ≤ distance(ptr(pUnpacker), ptr(pUnpacker + 8)) ∧ 0 ≤ distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)) ∧ distance(ptr(pUnpacker), ptr(pUnpacker + 16)) ≤ 2147483647 ∧ plain(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ writable(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pUnpacker, 32, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)))",
           "assumption_ids": [
             "UNPACKER-IN-USE"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "names",
@@ -638,7 +687,8 @@
           "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ 0 < distance(ptr(this_), ptr(this_ + 8)) ∧ (distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∨ 24 ≤ distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8)))",
           "assumption_ids": [
             "NAMES-STATE"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "index",
@@ -646,7 +696,8 @@
           "lean_expr": "ptr(this_ + 24) = null ∧ ptr(this_ + 32) = null ∧ ptr(this_ + 40) = null ∨ 0 < distance(ptr(this_ + 24), ptr(this_ + 32)) ∧ (distance(ptr(this_ + 32), ptr(this_ + 40)) = 0 ∨ 20 ≤ distance(ptr(this_ + 32), ptr(this_ + 40))) ∧ aligned(ptr(this_ + 24), 4) ∧ aligned(ptr(this_ + 32), 4) ∧ writable(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 40))) ∧ initialized(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 32)))",
           "assumption_ids": [
             "INDEX-STATE"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "lengths",
@@ -654,7 +705,8 @@
           "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 24) = null ∨ 20 * distance(ptr(this_), ptr(this_ + 8)) = 24 * distance(ptr(this_ + 24), ptr(this_ + 32))",
           "assumption_ids": [
             "EQUAL-LENGTHS"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -674,7 +726,8 @@
           "lean_expr": "readable(this_, 48) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CUuidManager"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "unpacker",
@@ -682,7 +735,8 @@
           "lean_expr": "writable(pUnpacker, 32) ∧ aligned(pUnpacker, 8) ∧ initialized(pUnpacker, 24 + 1) ∧ u8(pUnpacker + 24) ≤ 1 ∧ 0 ≤ distance(ptr(pUnpacker), ptr(pUnpacker + 8)) ∧ 0 ≤ distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)) ∧ distance(ptr(pUnpacker), ptr(pUnpacker + 16)) ≤ 2147483647 ∧ plain(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ writable(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pUnpacker, 32, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)))",
           "assumption_ids": [
             "UNPACKER-IN-USE"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "result",
@@ -690,7 +744,8 @@
           "lean_expr": "writable(pOut, 16) ∧ separate(pOut, 16, pUnpacker, 32) ∧ separate(pOut, 16, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)))",
           "assumption_ids": [
             "UUID-RESULT"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "names",
@@ -698,7 +753,8 @@
           "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ 0 < distance(ptr(this_), ptr(this_ + 8)) ∧ (distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∨ 24 ≤ distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8)))",
           "assumption_ids": [
             "NAMES-STATE"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "index",
@@ -706,7 +762,8 @@
           "lean_expr": "ptr(this_ + 24) = null ∧ ptr(this_ + 32) = null ∧ ptr(this_ + 40) = null ∨ 0 < distance(ptr(this_ + 24), ptr(this_ + 32)) ∧ (distance(ptr(this_ + 32), ptr(this_ + 40)) = 0 ∨ 20 ≤ distance(ptr(this_ + 32), ptr(this_ + 40))) ∧ aligned(ptr(this_ + 24), 4) ∧ aligned(ptr(this_ + 32), 4) ∧ writable(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 40))) ∧ initialized(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 32)))",
           "assumption_ids": [
             "INDEX-STATE"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "lengths",
@@ -714,7 +771,8 @@
           "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 24) = null ∨ 20 * distance(ptr(this_), ptr(this_ + 8)) = 24 * distance(ptr(this_ + 24), ptr(this_ + 32))",
           "assumption_ids": [
             "EQUAL-LENGTHS"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -734,7 +792,8 @@
           "lean_expr": "readable(this_, 48) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CUuidManager"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "packer",
@@ -742,7 +801,8 @@
           "lean_expr": "writable(pPacker, 2088) ∧ aligned(pPacker, 8) ∧ initialized(pPacker + 16, 32 + 1 - 16) ∧ u64(pPacker + 8) ≤ 2147483647 ∧ writable(ptr(pPacker), u64(pPacker + 8)) ∧ separate(pPacker, 32 + 1, ptr(pPacker), u64(pPacker + 8)) ∧ u8(pPacker + 32) ≤ 1 ∧ ptr(pPacker + 24) = ptr(pPacker) + u64(pPacker + 8) ∧ 0 ≤ distance(ptr(pPacker), ptr(pPacker + 16)) ∧ 0 ≤ distance(ptr(pPacker + 16), ptr(pPacker + 24))",
           "assumption_ids": [
             "PACKER-IN-USE"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "names",
@@ -750,7 +810,8 @@
           "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ 0 < distance(ptr(this_), ptr(this_ + 8)) ∧ (distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∨ 24 ≤ distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8)))",
           "assumption_ids": [
             "NAMES-STATE"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "index",
@@ -758,7 +819,8 @@
           "lean_expr": "ptr(this_ + 24) = null ∧ ptr(this_ + 32) = null ∧ ptr(this_ + 40) = null ∨ 0 < distance(ptr(this_ + 24), ptr(this_ + 32)) ∧ (distance(ptr(this_ + 32), ptr(this_ + 40)) = 0 ∨ 20 ≤ distance(ptr(this_ + 32), ptr(this_ + 40))) ∧ aligned(ptr(this_ + 24), 4) ∧ aligned(ptr(this_ + 32), 4) ∧ writable(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 40))) ∧ initialized(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 32)))",
           "assumption_ids": [
             "INDEX-STATE"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "lengths",
@@ -766,7 +828,8 @@
           "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 24) = null ∨ 20 * distance(ptr(this_), ptr(this_ + 8)) = 24 * distance(ptr(this_ + 24), ptr(this_ + 32))",
           "assumption_ids": [
             "EQUAL-LENGTHS"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "registered",
@@ -774,7 +837,8 @@
           "lean_expr": "65536 ≤ Id.toInt ∧ 24 * (Id.toInt - 65536) < distance(ptr(this_), ptr(this_ + 8))",
           "assumption_ids": [
             "REGISTERED-ID"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -794,7 +858,8 @@
           "lean_expr": "readable(this_, 48) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CUuidManager"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "names",
@@ -802,7 +867,8 @@
           "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ 0 < distance(ptr(this_), ptr(this_ + 8)) ∧ (distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∨ 24 ≤ distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8)))",
           "assumption_ids": [
             "NAMES-STATE"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "index",
@@ -810,7 +876,8 @@
           "lean_expr": "ptr(this_ + 24) = null ∧ ptr(this_ + 32) = null ∧ ptr(this_ + 40) = null ∨ 0 < distance(ptr(this_ + 24), ptr(this_ + 32)) ∧ (distance(ptr(this_ + 32), ptr(this_ + 40)) = 0 ∨ 20 ≤ distance(ptr(this_ + 32), ptr(this_ + 40))) ∧ aligned(ptr(this_ + 24), 4) ∧ aligned(ptr(this_ + 32), 4) ∧ writable(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 40))) ∧ initialized(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 32)))",
           "assumption_ids": [
             "INDEX-STATE"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "lengths",
@@ -818,7 +885,8 @@
           "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 24) = null ∨ 20 * distance(ptr(this_), ptr(this_ + 8)) = 24 * distance(ptr(this_ + 24), ptr(this_ + 32))",
           "assumption_ids": [
             "EQUAL-LENGTHS"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -838,7 +906,8 @@
           "lean_expr": "readable(this_, 20) ∧ aligned(this_, 4)",
           "assumption_ids": [
             "OBJECT-CNameIndexed"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "reference-Other",
@@ -846,7 +915,8 @@
           "lean_expr": "readable(Other, 20) ∧ aligned(Other, 4)",
           "assumption_ids": [
             "REFERENCE-Other-20"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "complete",
@@ -854,7 +924,8 @@
           "lean_expr": "plain(this_, 16) ∧ plain(Other, 16)",
           "assumption_ids": [
             "COMPARED-UUIDS"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -874,7 +945,8 @@
           "lean_expr": "writable(this_, 48) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CUuidManager"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -894,7 +966,8 @@
           "lean_expr": "writable(this_, 48) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CUuidManager"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "names",
@@ -902,7 +975,8 @@
           "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ 0 < distance(ptr(this_), ptr(this_ + 8)) ∧ (distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∨ 24 ≤ distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8)))",
           "assumption_ids": [
             "NAMES-STATE"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "index",
@@ -910,7 +984,8 @@
           "lean_expr": "ptr(this_ + 24) = null ∧ ptr(this_ + 32) = null ∧ ptr(this_ + 40) = null ∨ 0 < distance(ptr(this_ + 24), ptr(this_ + 32)) ∧ (distance(ptr(this_ + 32), ptr(this_ + 40)) = 0 ∨ 20 ≤ distance(ptr(this_ + 32), ptr(this_ + 40))) ∧ aligned(ptr(this_ + 24), 4) ∧ aligned(ptr(this_ + 32), 4) ∧ writable(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 40))) ∧ initialized(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 32)))",
           "assumption_ids": [
             "INDEX-STATE"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "lengths",
@@ -918,7 +993,8 @@
           "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 24) = null ∨ 20 * distance(ptr(this_), ptr(this_ + 8)) = 24 * distance(ptr(this_ + 24), ptr(this_ + 32))",
           "assumption_ids": [
             "EQUAL-LENGTHS"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "memory",
@@ -926,7 +1002,8 @@
           "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 24) = null ∨ from_new(ptr(this_)) ∧ from_new(ptr(this_ + 24)) ∧ separate(ptr(this_), 1, ptr(this_ + 24), 1)",
           "assumption_ids": [
             "MANAGER-MEMORY"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     }
@@ -968,14 +1045,15 @@
         {
           "kind": "direct_callers",
           "subject": "_Z15UnpackMessageIdPiPbP5CUuidP9CUnpackerP10CMsgPacker",
-          "sha256": "29e2c373dc91afbffc967fa573567cd555d97bc17dd922fd69763a62e4ae2542"
+          "sha256": "cae22043844c3129272b75c06e3f9011cbe723fe10b836336f72877d0243328a"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN10CNetServer4RecvEP9CNetChunkPi",
-          "sha256": "acc6daddb486c97f257c667844d5dc480ef1eb7d153ba05e7b7e84cc3ca74a8f"
+          "sha256": "51d783ac1d51f1df3611c2c870fb9b39eb330f20efea5caca4aa9fa9e06e47d2"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "NO-ANTIBOT-MODULE",
@@ -995,9 +1073,10 @@
         {
           "kind": "function_closure",
           "subject": "_ZN8CAntibot29OnEngineSimulateClientMessageEPiPviS0_S0_",
-          "sha256": "c1729a9102ed3d6f9e92d341544fd8b1405ca7fbd04352d56fc3af1f8b546742"
+          "sha256": "a4a41d40d70efbd7eb77f9417a0272cc2309878d6f219072ea323355ea5dff9f"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "MESSAGE-OUTPUTS",
@@ -1015,9 +1094,10 @@
         {
           "kind": "direct_callers",
           "subject": "_Z15UnpackMessageIdPiPbP5CUuidP9CUnpackerP10CMsgPacker",
-          "sha256": "29e2c373dc91afbffc967fa573567cd555d97bc17dd922fd69763a62e4ae2542"
+          "sha256": "cae22043844c3129272b75c06e3f9011cbe723fe10b836336f72877d0243328a"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "MESSAGE-PACKER",
@@ -1037,9 +1117,10 @@
         {
           "kind": "direct_callers",
           "subject": "_Z15UnpackMessageIdPiPbP5CUuidP9CUnpackerP10CMsgPacker",
-          "sha256": "29e2c373dc91afbffc967fa573567cd555d97bc17dd922fd69763a62e4ae2542"
+          "sha256": "cae22043844c3129272b75c06e3f9011cbe723fe10b836336f72877d0243328a"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "UNPACKER-IN-USE",
@@ -1063,19 +1144,20 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager10UnpackUuidEP9CUnpackerP5CUuid",
-          "sha256": "cebbd398d343ce1d715b9fa4018b1af73e9ea5ae9651c4d72a22983231c8a11b"
+          "sha256": "0b4ed98e40dbff63687876f75940d68d6602752e63d95800f191bd0707a60b84"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN9CUnpacker6GetIntEv",
-          "sha256": "40b9d4f8f33c77961d21e3e19d014c566d8c569a7c062a7d8c9a8153102bca7f"
+          "sha256": "50b91f323bc7fde941804bd03b131d5b3b8d2af00f714e42f96c7da541d588ce"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN9CUnpacker6GetRawEi",
-          "sha256": "e493abc8ddf1a0454f9794e32ae69a973bc280207f870480e3329269b16bd594"
+          "sha256": "cfa088014126af5e9cd9a2d4c958caac39615849fc8fe6e1dda949bef87272d1"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "UUID-RESULT",
@@ -1094,14 +1176,15 @@
         {
           "kind": "direct_callers",
           "subject": "_Z15UnpackMessageIdPiPbP5CUuidP9CUnpackerP10CMsgPacker",
-          "sha256": "29e2c373dc91afbffc967fa573567cd555d97bc17dd922fd69763a62e4ae2542"
+          "sha256": "cae22043844c3129272b75c06e3f9011cbe723fe10b836336f72877d0243328a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager10UnpackUuidEP9CUnpackerP5CUuid",
-          "sha256": "cebbd398d343ce1d715b9fa4018b1af73e9ea5ae9651c4d72a22983231c8a11b"
+          "sha256": "0b4ed98e40dbff63687876f75940d68d6602752e63d95800f191bd0707a60b84"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "PACKER-IN-USE",
@@ -1121,14 +1204,15 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager8PackUuidEiP7CPacker",
-          "sha256": "52efce43f435bc010c2bc51bd488ba516dd50888d0fba513e8335e9136ed5356"
+          "sha256": "d09aeecf16ec026ac5d783a8464c4a638ea3165b5a1bac7f96450bb3940c98ad"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN15CAbstractPacker6AddIntEi",
-          "sha256": "5814d7e6efa740f4ba9579f6d239f5c44f0ed151caeaf8307e251d8470bb8149"
+          "sha256": "8eef369bdc03f30aee6b42a5c49a50838682fdfc571e1e568b1c00308f917f86"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "REGISTERED-ID",
@@ -1154,29 +1238,30 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15CDataFileWriter24GetExtendedItemTypeIndexEiPK5CUuid",
-          "sha256": "24a0aac2b21964e3f14ca7ec8b60bb33334f018e3628b4331854c2071be2bda6"
+          "sha256": "639571808852893c7693f03faa34094f5cc92635574109291818b6ad5a3537db"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotBuilder24GetExtendedItemTypeIndexEi",
-          "sha256": "9a549fcac75ed204c971e03276cf7a7d6815615e1b1bceedb9c59bf3c29b6ba7"
+          "sha256": "80e611bf518a5790f93f0f39ad6e2548f0eac4f3dc2b84477eb52b0fa2ab6da7"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager7GetNameEi",
-          "sha256": "ce3571b94a153e3cdcaf3f54e994758b63cc64ef86b33cfc50ad653d276324f1"
+          "sha256": "4368f42aaf1d316359d97627e422d81359e903ada6c78a33a067de8f6e0318c6"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager7GetUuidEi",
-          "sha256": "8cf682996cd053126377c85ac0c8cca409ee7c1a89627e2c11fa30d0200884ef"
+          "sha256": "eace618d2e830fa87a6a9b79d7a8a66b1e373d1dd7f3902870ee56b72ba6d3a9"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager8PackUuidEiP7CPacker",
-          "sha256": "52efce43f435bc010c2bc51bd488ba516dd50888d0fba513e8335e9136ed5356"
+          "sha256": "d09aeecf16ec026ac5d783a8464c4a638ea3165b5a1bac7f96450bb3940c98ad"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "ID-TO-INDEX",
@@ -1196,14 +1281,15 @@
         {
           "kind": "direct_callers",
           "subject": "_ZL8GetIndexi@src/engine/shared/uuid_manager.cpp",
-          "sha256": "a036f39d5b07d408a0ccb4c2f14e14751f0bcecb98a6a6d505fb4d72a05b2488"
+          "sha256": "f2bc6490aa9dda8332d1e4288edc3d6d49740232ee4b5a6caeeca732da2395d2"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN12CUuidManager12RegisterNameEiPKc",
-          "sha256": "6ce6448dd8ef54fff6166d96256063bd04729eebd62934d21d25a489570c5059"
+          "sha256": "f65294a8e00e1b0443cf530e0b683262ddeb418647c5e9be9fe016255b8d6006"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "INDEX-TO-ID",
@@ -1221,14 +1307,15 @@
         {
           "kind": "direct_callers",
           "subject": "_ZL5GetIdi@src/engine/shared/uuid_manager.cpp",
-          "sha256": "8575e1aa9b0cb1cebda5f0b979d6d488468ed28485a409af6d037d2e9de7ec90"
+          "sha256": "fae0ec716533f7c567903f86af2717ec97eaeffab3ec7ca778c4793d595f2cd6"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12CUuidManager12RegisterNameEiPKc",
-          "sha256": "2184df3fd2d2e4cceec9ac9362793ee53f77fd0b562c5ef7c5496c1759d8ca04"
+          "sha256": "182eec4a068820115205598af7921c3a8312667697a66c885fd35fc77d99438b"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "NEXT-ID",
@@ -1252,9 +1339,10 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN12CUuidManager12RegisterNameEiPKc",
-          "sha256": "6ce6448dd8ef54fff6166d96256063bd04729eebd62934d21d25a489570c5059"
+          "sha256": "f65294a8e00e1b0443cf530e0b683262ddeb418647c5e9be9fe016255b8d6006"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "EMPTY-MANAGER",
@@ -1272,14 +1360,15 @@
         {
           "kind": "direct_callers",
           "subject": "_Z13RegisterUuidsP12CUuidManager",
-          "sha256": "f5fadd8c6792a6401afd0b14ce1ae67f2543306865b56bd8263fe3d59f32a960"
+          "sha256": "243472bde88e80ba686c0df81ccd2424633db9ae5498debf0ac263fe6e5a9df3"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12CUuidManagerC2Ev",
-          "sha256": "a3c494dffc315ff5599fca3739e90f8aefcda47a3e6a89c88f76e522fe82c0fa"
+          "sha256": "67ab62c56b772aa50a2591b8811f14aa1016ae7e98fb492fbf38cf85f1a6b93b"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "NAME-TEXT",
@@ -1301,14 +1390,15 @@
         {
           "kind": "direct_callers",
           "subject": "_Z13CalculateUuidPKc",
-          "sha256": "71ad51e23dd0540f0595bfd106289536348c211ef6b4743519850ff83e4480a6"
+          "sha256": "40ab40c8f6d0257c4e21d3c782b8cec9d65993c5623f411f63fbcddd4fc4c0dc"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12CUuidManager12RegisterNameEiPKc",
-          "sha256": "47826dd9f220247b843a29c74545bd27e42c35b9e13351f471addc93b0c7b536"
+          "sha256": "efbb21d6e439e2a3facc08b83266e359388606ea77123f1305c7337e8948e534"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "TEXT-BUFFER",
@@ -1331,9 +1421,10 @@
         {
           "kind": "direct_callers",
           "subject": "_Z10FormatUuid5CUuidPcj",
-          "sha256": "dc67e5cb0acd180cbb1e81994b43a975d748709bb12c30a1512768f5dc3b5b6f"
+          "sha256": "54e15dc98283e562b84a2a7ce7445ce9754c047bfc6133f89a63e126e5445507"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "PARSED-TEXT",
@@ -1353,9 +1444,10 @@
         {
           "kind": "direct_callers",
           "subject": "_Z9ParseUuidP5CUuidPKc",
-          "sha256": "fc29119d65aa1288bc2b772860b1616b626ae0d3a488e318ab04e24c0861e904"
+          "sha256": "2573ee59596d92d905c63402539b425501a49024de77e43ed4c2d157ff33a8b8"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "PARSED-RESULT",
@@ -1373,9 +1465,10 @@
         {
           "kind": "direct_callers",
           "subject": "_Z9ParseUuidP5CUuidPKc",
-          "sha256": "fc29119d65aa1288bc2b772860b1616b626ae0d3a488e318ab04e24c0861e904"
+          "sha256": "2573ee59596d92d905c63402539b425501a49024de77e43ed4c2d157ff33a8b8"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "STORED-UUID",
@@ -1397,14 +1490,15 @@
         {
           "kind": "direct_callers",
           "subject": "_Z12UuidFromIntsPKi",
-          "sha256": "94431a224221e40abfe0eef81affa53e78244a239c65bd67bf018b6c887f9554"
+          "sha256": "e7dd678ac8dda4dcd12c5482373d8ed941156cb4afd1f568298de682137988b7"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK7CItemEx6ToUuidEv",
-          "sha256": "97c402da173bbdcc24d4c7eb86f3699f6b0e9edfc6e1244ccb81ba1601319d7a"
+          "sha256": "0a109748cc3c82f8ea69223ac9f28f660b93f485fa97f5a4214ccb69e028e9fb"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "CONVERTED-UUID",
@@ -1425,14 +1519,15 @@
         {
           "kind": "direct_callers",
           "subject": "_Z10UuidToIntsRK5CUuidPi",
-          "sha256": "09be3a23669f635bf87e919839b29079b18aad69da8b6cfa2dfdffd95f24d7a6"
+          "sha256": "7db90fe4fa0dde4153fd8eae48022352fd5b722ca35a9ca6457a5010cd48c879"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN7CItemEx8FromUuidE5CUuid",
-          "sha256": "f3e5f7070b714a09c85775244ea0ecf5c8c877aadc1fa0946f33b98aac666dfa"
+          "sha256": "646d80e4e95bc8bb96afd7faa5b939db218e78656f221ddca78aed91895ff38c"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "COMPARED-UUIDS",
@@ -1454,24 +1549,25 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CNameIndexedltERKS_",
-          "sha256": "cb971bedbdb61a813dd07f0d3b9905bbaa2ca1b41a057529c5bd1d6772192552"
+          "sha256": "cd210c4bd6fa7dd470028fde0ed40dc897c0cd66461c2f5fd8c3df6e61b71bca"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK5CUuideqERKS_",
-          "sha256": "e22b47335807f84c63bbec6fc293241270de2a1c07502ff52ee29161b7f7370d"
+          "sha256": "a51df01bd68279dd4c4bb1ff7ecf91ee8d09973b364d1f473fdd2a739286b54e"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK5CUuidltERKS_",
-          "sha256": "e105b79e962b37bd6658862c597f380e89a2b259647111281a6aaece6a215b69"
+          "sha256": "6404d9460a943e4cc4145576b71e341eb8380cc70e0fbd89a6154005af518a7d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK5CUuidneERKS_",
-          "sha256": "99e305221e58bce95588a822c574d3b7233df960e0ef9b25df4c50eb7e842154"
+          "sha256": "f185cc0fa28bd50110ae05ee86274c7c90c75163b2993ee88c86dd9c10e93a3b"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "DATABASE-IDS",
@@ -1491,24 +1587,25 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK5CUuideqERKS_",
-          "sha256": "e22b47335807f84c63bbec6fc293241270de2a1c07502ff52ee29161b7f7370d"
+          "sha256": "a51df01bd68279dd4c4bb1ff7ecf91ee8d09973b364d1f473fdd2a739286b54e"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK5CUuidltERKS_",
-          "sha256": "e105b79e962b37bd6658862c597f380e89a2b259647111281a6aaece6a215b69"
+          "sha256": "6404d9460a943e4cc4145576b71e341eb8380cc70e0fbd89a6154005af518a7d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK5CUuidneERKS_",
-          "sha256": "99e305221e58bce95588a822c574d3b7233df960e0ef9b25df4c50eb7e842154"
+          "sha256": "f185cc0fa28bd50110ae05ee86274c7c90c75163b2993ee88c86dd9c10e93a3b"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "NAMES-STATE",
       "kind": "data_invariant",
-      "statement": "The class keeps this fact: the list of names is empty and owns no memory, or it lies in live memory. Then its entries come first and are initialized, and behind them is nothing or room for at least one more. It holds after construction. If it and the other facts about the lists hold before a call of any method, it holds after that call. In this build, only these functions write CUuidManager.m_vNames: CUuidManager::RegisterName (uuid_manager.cpp:142), CUuidManager::CUuidManager (uuid_manager.h:75), CUuidManager::~CUuidManager (uuid_manager.h:75).",
+      "statement": "The class keeps this fact: the list of names is empty and owns no memory, or it lies in live memory. Then its entries come first and are initialized, and behind them is nothing or room for at least one more. It holds after construction. If it and the other facts about the lists hold before a call of any method, it holds after that call. In this build, only these functions write CUuidManager.m_vNames through a pointer, reference or object of the class: CUuidManager::RegisterName (uuid_manager.cpp:142), CUuidManager::CUuidManager (uuid_manager.h:75), CUuidManager::~CUuidManager (uuid_manager.h:75).",
       "guarantor": "component_owner",
       "guarantor_detail": "It is a private std::vector (uuid_manager.h:77), and the class has no friend and no subclass. Only RegisterName changes it, by adding one entry (uuid_manager.cpp:150). The other methods are const.",
       "formal_role": "hypothesis",
@@ -1522,7 +1619,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
+          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
         }
       ],
       "keepers": {
@@ -1552,7 +1649,7 @@
     {
       "assumption_id": "INDEX-STATE",
       "kind": "data_invariant",
-      "statement": "The class keeps this fact: the sorted index is empty and owns no memory, or it lies in live memory. Then its entries come first and are initialized, and behind them is nothing or room for at least one more. It holds after construction. If it and the other facts about the lists hold before a call of any method, it holds after that call. In this build, only these functions write CUuidManager.m_vNamesSorted: CUuidManager::RegisterName (uuid_manager.cpp:142), CUuidManager::CUuidManager (uuid_manager.h:75), CUuidManager::~CUuidManager (uuid_manager.h:75).",
+      "statement": "The class keeps this fact: the sorted index is empty and owns no memory, or it lies in live memory. Then its entries come first and are initialized, and behind them is nothing or room for at least one more. It holds after construction. If it and the other facts about the lists hold before a call of any method, it holds after that call. In this build, only these functions write CUuidManager.m_vNamesSorted through a pointer, reference or object of the class: CUuidManager::RegisterName (uuid_manager.cpp:142), CUuidManager::CUuidManager (uuid_manager.h:75), CUuidManager::~CUuidManager (uuid_manager.h:75).",
       "guarantor": "component_owner",
       "guarantor_detail": "It is a private std::vector (uuid_manager.h:78), and the class has no friend and no subclass. Only RegisterName changes it, by adding one entry (uuid_manager.cpp:155). The other methods are const.",
       "formal_role": "hypothesis",
@@ -1566,7 +1663,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
+          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
         }
       ],
       "keepers": {
@@ -1596,7 +1693,7 @@
     {
       "assumption_id": "EQUAL-LENGTHS",
       "kind": "data_invariant",
-      "statement": "The class keeps this fact: the list of names and the sorted index have the same number of entries. It holds after construction. If it and the other facts about the lists hold before a call of any method, it holds after that call. In this build, only these functions write CUuidManager.m_vNames, CUuidManager.m_vNamesSorted: CUuidManager::RegisterName (uuid_manager.cpp:142), CUuidManager::CUuidManager (uuid_manager.h:75), CUuidManager::~CUuidManager (uuid_manager.h:75).",
+      "statement": "The class keeps this fact: the list of names and the sorted index have the same number of entries. It holds after construction. If it and the other facts about the lists hold before a call of any method, it holds after that call. In this build, only these functions write CUuidManager.m_vNames, CUuidManager.m_vNamesSorted through a pointer, reference or object of the class: CUuidManager::RegisterName (uuid_manager.cpp:142), CUuidManager::CUuidManager (uuid_manager.h:75), CUuidManager::~CUuidManager (uuid_manager.h:75).",
       "guarantor": "component_owner",
       "guarantor_detail": "Both are private (uuid_manager.h:77-78). Only RegisterName changes them, and it adds one entry to each (uuid_manager.cpp:142-156). An exception for lack of memory between the two additions ends the process, because names are registered before main.",
       "formal_role": "hypothesis",
@@ -1610,7 +1707,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
+          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
         }
       ],
       "keepers": {
@@ -1640,7 +1737,7 @@
     {
       "assumption_id": "MANAGER-MEMORY",
       "kind": "data_invariant",
-      "statement": "The class keeps this fact: unless both are empty, the list of names and the sorted index each own one block from `operator new`, and the two blocks are different. In this build, only these functions write CUuidManager.m_vNames, CUuidManager.m_vNamesSorted: CUuidManager::RegisterName (uuid_manager.cpp:142), CUuidManager::CUuidManager (uuid_manager.h:75), CUuidManager::~CUuidManager (uuid_manager.h:75).",
+      "statement": "The class keeps this fact: unless both are empty, the list of names and the sorted index each own one block from `operator new`, and the two blocks are different. In this build, only these functions write CUuidManager.m_vNames, CUuidManager.m_vNamesSorted through a pointer, reference or object of the class: CUuidManager::RegisterName (uuid_manager.cpp:142), CUuidManager::CUuidManager (uuid_manager.h:75), CUuidManager::~CUuidManager (uuid_manager.h:75).",
       "guarantor": "component_owner",
       "guarantor_detail": "std::vector with the default allocator gets its memory from `operator new`, and no other code touches the two private members (uuid_manager.h:77-78). The manager is returned from its creating function as the same object or by a move (global_uuid_manager.cpp:7-16).",
       "formal_role": "hypothesis",
@@ -1654,7 +1751,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
+          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
         }
       ],
       "keepers": {
@@ -1695,9 +1792,10 @@
         {
           "kind": "direct_callers",
           "subject": "_Z10UuidToIntsRK5CUuidPi",
-          "sha256": "09be3a23669f635bf87e919839b29079b18aad69da8b6cfa2dfdffd95f24d7a6"
+          "sha256": "7db90fe4fa0dde4153fd8eae48022352fd5b722ca35a9ca6457a5010cd48c879"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "OBJECT-CUuid",
@@ -1713,19 +1811,20 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK5CUuideqERKS_",
-          "sha256": "e22b47335807f84c63bbec6fc293241270de2a1c07502ff52ee29161b7f7370d"
+          "sha256": "a51df01bd68279dd4c4bb1ff7ecf91ee8d09973b364d1f473fdd2a739286b54e"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK5CUuidltERKS_",
-          "sha256": "e105b79e962b37bd6658862c597f380e89a2b259647111281a6aaece6a215b69"
+          "sha256": "6404d9460a943e4cc4145576b71e341eb8380cc70e0fbd89a6154005af518a7d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK5CUuidneERKS_",
-          "sha256": "99e305221e58bce95588a822c574d3b7233df960e0ef9b25df4c50eb7e842154"
+          "sha256": "f185cc0fa28bd50110ae05ee86274c7c90c75163b2993ee88c86dd9c10e93a3b"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "REFERENCE-Other-16",
@@ -1741,19 +1840,20 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK5CUuideqERKS_",
-          "sha256": "e22b47335807f84c63bbec6fc293241270de2a1c07502ff52ee29161b7f7370d"
+          "sha256": "a51df01bd68279dd4c4bb1ff7ecf91ee8d09973b364d1f473fdd2a739286b54e"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK5CUuidltERKS_",
-          "sha256": "e105b79e962b37bd6658862c597f380e89a2b259647111281a6aaece6a215b69"
+          "sha256": "6404d9460a943e4cc4145576b71e341eb8380cc70e0fbd89a6154005af518a7d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK5CUuidneERKS_",
-          "sha256": "99e305221e58bce95588a822c574d3b7233df960e0ef9b25df4c50eb7e842154"
+          "sha256": "f185cc0fa28bd50110ae05ee86274c7c90c75163b2993ee88c86dd9c10e93a3b"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "OBJECT-CUuidManager",
@@ -1769,22 +1869,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12CUuidManager12RegisterNameEiPKc",
-          "sha256": "47826dd9f220247b843a29c74545bd27e42c35b9e13351f471addc93b0c7b536"
+          "sha256": "efbb21d6e439e2a3facc08b83266e359388606ea77123f1305c7337e8948e534"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12CUuidManagerC2Ev",
-          "sha256": "4c249eb47e552d053f672b9bce6ec5e2a9aabffaa949efcd96c2e473e4b6d078"
+          "sha256": "dad144595cf76bce96ace86dc4050a03ee4587dd959767881c3f3bdf908cb592"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12CUuidManagerD2Ev",
-          "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
+          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager10LookupUuidE5CUuid",
-          "sha256": "ea1bbc0903bd3183617b195331f07c7ae8e8fa366f9f35022052c146371ed9d0"
+          "sha256": "078e01f40ef9062f011d31359bea09b9749bf01007990712499e57d062e8de63"
         },
         {
           "kind": "direct_callers",
@@ -1794,34 +1894,35 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager10UnpackUuidEP9CUnpackerP5CUuid",
-          "sha256": "cebbd398d343ce1d715b9fa4018b1af73e9ea5ae9651c4d72a22983231c8a11b"
+          "sha256": "0b4ed98e40dbff63687876f75940d68d6602752e63d95800f191bd0707a60b84"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager7GetNameEi",
-          "sha256": "ce3571b94a153e3cdcaf3f54e994758b63cc64ef86b33cfc50ad653d276324f1"
+          "sha256": "4368f42aaf1d316359d97627e422d81359e903ada6c78a33a067de8f6e0318c6"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager7GetUuidEi",
-          "sha256": "8cf682996cd053126377c85ac0c8cca409ee7c1a89627e2c11fa30d0200884ef"
+          "sha256": "eace618d2e830fa87a6a9b79d7a8a66b1e373d1dd7f3902870ee56b72ba6d3a9"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager8NumUuidsEv",
-          "sha256": "5d06dcd63f77cd0880b9cd88629d2f85bcf138310a1223a20c458265b40e262c"
+          "sha256": "35197dc3a85dc98082c8e4f339506df6bd21f1ae1f93e1a47528b34f7e98aa1b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager8PackUuidEiP7CPacker",
-          "sha256": "52efce43f435bc010c2bc51bd488ba516dd50888d0fba513e8335e9136ed5356"
+          "sha256": "d09aeecf16ec026ac5d783a8464c4a638ea3165b5a1bac7f96450bb3940c98ad"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager9DebugDumpEv",
-          "sha256": "28c99849650f4f21d247f3a79b436fbeb8cf590a9505c9456aee6d81f27537c4"
+          "sha256": "3f32c07b0ed35846a207f39c95f11d34b778738d2365475c2c1c73eea13d9439"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "OBJECT-CNameIndexed",
@@ -1837,9 +1938,10 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CNameIndexedltERKS_",
-          "sha256": "cb971bedbdb61a813dd07f0d3b9905bbaa2ca1b41a057529c5bd1d6772192552"
+          "sha256": "cd210c4bd6fa7dd470028fde0ed40dc897c0cd66461c2f5fd8c3df6e61b71bca"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "REFERENCE-Other-20",
@@ -1855,9 +1957,10 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CNameIndexedltERKS_",
-          "sha256": "cb971bedbdb61a813dd07f0d3b9905bbaa2ca1b41a057529c5bd1d6772192552"
+          "sha256": "cd210c4bd6fa7dd470028fde0ed40dc897c0cd66461c2f5fd8c3df6e61b71bca"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "external:MD5_Final",
@@ -1877,7 +1980,8 @@
           "subject": "MD5_Final",
           "sha256": "45d2d3938749d864eb4b463e9df7a446fdc96ab3577a010ceba78a068ca27155"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "external:MD5_Init",
@@ -1897,7 +2001,8 @@
           "subject": "MD5_Init",
           "sha256": "45d2d3938749d864eb4b463e9df7a446fdc96ab3577a010ceba78a068ca27155"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "external:MD5_Update",
@@ -1917,7 +2022,8 @@
           "subject": "MD5_Update",
           "sha256": "45d2d3938749d864eb4b463e9df7a446fdc96ab3577a010ceba78a068ca27155"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "external:_Z10str_formatPciPKcz",
@@ -1935,14 +2041,15 @@
         {
           "kind": "function_closure",
           "subject": "_Z10str_formatPciPKcz",
-          "sha256": "7941f548db22c8406653ebdc9521973379c142555b1e424edd668a3ab4771bd6"
+          "sha256": "012e0ee552f60c38ce0d7bf66fb09e4d869387614aa6b3b449a73f24b5e9d622"
         },
         {
           "kind": "library",
           "subject": "vsnprintf",
           "sha256": "45d2d3938749d864eb4b463e9df7a446fdc96ab3577a010ceba78a068ca27155"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "external:_Z18secure_random_fillPvj",
@@ -1960,14 +2067,15 @@
         {
           "kind": "function_closure",
           "subject": "_Z18secure_random_fillPvj",
-          "sha256": "247d69a12408de7ed3c2247aa81b769ab23c6b4c49544b5117277570caec7765"
+          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
         },
         {
           "kind": "library",
           "subject": "_Z18secure_random_fillPvj",
-          "sha256": "247d69a12408de7ed3c2247aa81b769ab23c6b4c49544b5117277570caec7765"
+          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "external:_Z7dbg_msgPKcS0_z",
@@ -1989,19 +2097,47 @@
         {
           "kind": "function_closure",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "247d69a12408de7ed3c2247aa81b769ab23c6b4c49544b5117277570caec7765"
+          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
-          "sha256": "247d69a12408de7ed3c2247aa81b769ab23c6b4c49544b5117277570caec7765"
+          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
         },
         {
           "kind": "library",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "247d69a12408de7ed3c2247aa81b769ab23c6b4c49544b5117277570caec7765"
+          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
         }
-      ]
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "external:dbg_assert_imp",
+      "kind": "library_behavior",
+      "statement": "It logs the failed condition, calls the registered handler if there is one, and stops the process.",
+      "guarantor": "library",
+      "guarantor_detail": "src/base/dbg.cpp:21-50 ends with `__builtin_trap`. `dbg_assert` is active in every build type (src/base/dbg.h:27), so a failed check is an intended stop and nothing after it runs.",
+      "formal_role": "ambient",
+      "lean_expr": null,
+      "origin": "model",
+      "source_refs": [
+        "src/base/dbg.cpp:21-50",
+        "src/base/dbg.h:27-34"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "dbg_assert_imp",
+          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+        },
+        {
+          "kind": "library",
+          "subject": "dbg_assert_imp",
+          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+        }
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "external:strncat",
@@ -2019,7 +2155,8 @@
           "subject": "strncat",
           "sha256": "45d2d3938749d864eb4b463e9df7a446fdc96ab3577a010ceba78a068ca27155"
         }
-      ]
+      ],
+      "keepers": null
     }
   ],
   "exclusions": [
