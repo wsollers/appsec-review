@@ -91,6 +91,11 @@ def target_names(identity: ResolvedTargetIdentity, configured: str | None) -> tu
     return tuple(dict.fromkeys((identity.target_id, identity.target_id.rsplit("/", 1)[-1])))
 
 
+def beginnings(targets: Collection[str], others: Collection[str]) -> list[str]:
+    """The names in ``others`` that a target name begins with, such as ``ddnet`` for ``ddnet-20.2.1``."""
+    return sorted({name for name in others for target in targets if target.casefold().startswith(name.casefold())})
+
+
 def snapshot_of(target: str, identity: ResolvedTargetIdentity) -> SnapshotRef:
     """The source state of this run. The content digest tells a changed checkout from its commit."""
     commit, content = identity.snapshot_commit, identity.source_fingerprint
