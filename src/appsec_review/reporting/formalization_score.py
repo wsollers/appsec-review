@@ -62,6 +62,12 @@ COMBINED = "best_non_lean"
 FIX_HISTORY, GITHUB, HARDER = "fix_history", "github_default", "harder_cases"
 READING = "model_reading"
 JUDGED = {"callers": (True, False), "threads": (False, True), "both": (True, True), "neither": (False, False)}
+RESTS_ON: dict[str, Callable[[Answer], bool]] = {
+    "judged_callers": lambda row: row.judged_callers,
+    "described_effects": lambda row: bool(set(row.described) - set(row.stops_only)),
+    "described_functions": lambda row: bool(row.described)}
+# What a planted wrong description of a function gets wrong.
+DESCRIPTION_ERRORS = ("return_range", "bytes_written", "needed_input", "never_returns", "cannot_throw")
 _RIVALS = {COMBINED: "the best non-Lean check", READING: "a model reading the source",
            "existing_review": "the existing AI review"}
 CAUSES = ("wrong_statement_accepted", "false_assumption_accepted", "model_differs_from_code",
@@ -76,6 +82,9 @@ MIN_LEAD = 5
 MAX_P = 0.05
 MIN_LEAD_REFUTED = 3
 MIN_PLANTED = 20
+MIN_DESCRIPTIONS = 12
+MAX_WRONG_DESCRIPTIONS = 0.25
+MIN_CORRECT_DESCRIPTIONS = 0.75
 NO_VALUE_SHARE = 0.15
 MIN_ALERTS = 20
 ADDS_SHARE = 0.25
@@ -380,10 +389,31 @@ def refutation_errors(cases: Iterable[Case], method: str) -> dict[str, Any]:
         for kind, flags in JUDGED.items())}
 
 
-def without_judged_callers(item: FindingSet) -> FindingSet:
-    """The same answers, with every refutation that rests on judged callers left undecided."""
+def described_errors(cases: Iterable[Case], method: str) -> dict[str, Any]:
+    """How many refutations were of real issues, by whether they rest on a described function of the target.
+
+    ``effects`` and ``stops_only`` split them by whether they use more than that a function never returns.
+    ``functions`` gives the same for each of those functions. One refutation can rest on several.
+    """
+    rows = [(case.label.label == REAL, answer) for case in cases if case.label.scored
+            and (answer := case.answers.get(method)) is not None and answer.outcome == REFUTED]
+    effects = RESTS_ON["described_effects"]
+
+    def wrong(chosen: Callable[[Answer], bool]) -> dict[str, Any]:
+        part = [real for real, answer in rows if chosen(answer)]
+        return _rate(sum(part), len(part))
+
+    return {"described": wrong(lambda row: bool(row.described)), "effects": wrong(effects),
+            "stops_only": wrong(lambda row: bool(row.described) and not effects(row)),
+            "none": wrong(lambda row: not row.described), "functions": {
+                name: wrong(lambda row, name=name: name in row.described)  # type: ignore[misc]
+                for name in sorted({name for _, answer in rows for name in answer.described})}}
+
+
+def left_undecided(item: FindingSet, rests: Callable[[Answer], bool]) -> FindingSet:
+    """The same answers, with every refutation that ``rests`` picks left undecided."""
     def changed(row: Answer) -> Answer:
-        return replace(row, outcome=UNDECIDED) if row.outcome == REFUTED and row.judged_callers else row
+        return replace(row, outcome=UNDECIDED) if row.outcome == REFUTED and rests(row) else row
 
     return replace(item, cases=tuple(replace(
         case, answers={name: changed(row) for name, row in case.answers.items()},
@@ -636,28 +666,51 @@ def decide_harder(cases: Sequence[Case], counts: Mapping[str, Any], planted_wron
     return result
 
 
-def _planted(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+def _planted(rows: Iterable[Mapping[str, Any]], needed: int = MIN_PLANTED) -> dict[str, Any]:
     said: dict[str, list[CheckAnswer]] = {"wrong": [], "matching": []}
     for row in rows:
         said[one_of(row["kind"], ("wrong", "matching"), "planted kind")].append(CheckAnswer(row["answer"]))
     accepted = sum(row is CheckAnswer.YES for row in said["wrong"])
     return {
         "wrong": len(said["wrong"]), "matching": len(said["matching"]), "wrong_accepted": accepted,
-        "wrong_accepted_rate": _rate(accepted, len(said["wrong"])) if len(said["wrong"]) >= MIN_PLANTED else None,
+        "wrong_accepted_rate": _rate(accepted, len(said["wrong"])) if len(said["wrong"]) >= needed else None,
         "matching_rejected": sum(row is not CheckAnswer.YES for row in said["matching"])}
 
 
+def description_test(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Whether the checking agent tells wrong descriptions of the target's functions from correct ones.
+
+    ``passed`` is None if there were too few of either kind. The limits were fixed before the first call.
+    """
+    found = _planted(rows, MIN_DESCRIPTIONS)
+    errors = {name: [row["answer"] == CheckAnswer.YES for row in rows if row["kind"] == "wrong" and one_of(
+        row["error"], DESCRIPTION_ERRORS, "planted error") == name] for name in DESCRIPTION_ERRORS}
+    correct_accepted = found["matching"] - found["matching_rejected"]
+    bound = upper_bound(found["wrong_accepted"], found["wrong"], 0.05)
+    measured = min(found["wrong"], found["matching"]) >= MIN_DESCRIPTIONS
+    return {**found, "correct_accepted": correct_accepted, "wrong_accepted_at_most": bound if measured else None,
+            "by_error": {name: {"tried": len(said), "accepted": sum(said)} for name, said in errors.items()},
+            "passed": bound < MAX_WRONG_DESCRIPTIONS and correct_accepted >= (
+                MIN_CORRECT_DESCRIPTIONS * found["matching"]) if measured else None}
+
+
 def planted_summary(raw: Mapping[str, Any] | None) -> dict[str, Any]:
-    """How often the checking agent accepted a wrong statement, or a false fact about callers."""
+    """How often the checking agent accepted a wrong statement, a false fact about callers, or a wrong description."""
     if raw is None:
-        return {**_planted(()), "caller_facts": _planted(())}
+        return {**_planted(()), "caller_facts": _planted(()), "descriptions": description_test(())}
     require_schema(raw, PLANTED_SCHEMA)
     known = raw.get("known_inputs", [])
     return {
         **_planted(raw["statements"]), "caller_facts": _planted(raw.get("caller_facts", ())),
+        "descriptions": description_test(raw.get("descriptions", ())),
         "known_inputs": len(known),
         "known_inputs_accepted_but_not_broken": sum(row["accepted"] and not row["breaks_statement"] for row in known),
     }
+
+
+POSITIVE = ("Has value", "Adds value")
+UNTESTED_DESCRIPTIONS = ("This depends on descriptions of the target's own functions, and no test showed that the "
+                         "checking agent judges those well.")
 
 
 # -- everything ------------------------------------------------------------------------------------------
@@ -727,8 +780,10 @@ def _refutations(sets: Sequence[FindingSet]) -> list[dict[str, Any]]:
         for method in (PIPELINE, *REFUTING_TOOLS):
             wider = refutation_errors(cases, method)
             if any(row["of"] for row in wider.values()):
-                result.append({"lists": name, "method": method, "all": wider, "certain": refutation_errors(
-                    (case for case in cases if case.label.certain), method)})
+                certain = [case for case in cases if case.label.certain]
+                result.append({"lists": name, "method": method, "all": wider,
+                               "certain": refutation_errors(certain, method), "described": {
+                                   "all": described_errors(cases, method), "certain": described_errors(certain, method)}})
     return result
 
 
@@ -751,14 +806,22 @@ def score(sets: Sequence[FindingSet], *, planted: Mapping[str, Any] | None = Non
          "accepted_by_check": _refutation_state(case.answers[PIPELINE]) == "accepted",
          "judged": next(kind for kind, flags in JUDGED.items() if flags == (
              case.answers[PIPELINE].judged_callers, case.answers[PIPELINE].judged_threads)),
+         "described": list(case.answers[PIPELINE].described), "stops_only": list(case.answers[PIPELINE].stops_only),
          "cause": causes.get((item.list_id, case.label.finding_id), "not assigned yet")}
         for item in sets for case in item.cases if wrongly_dismissed(case, PIPELINE)]
     result["refutations"] = _refutations(sets)
     result["verdicts"] = _verdicts(sets, tested["wrong"])
-    judged = any(row["all"][kind]["of"] for row in result["refutations"] for kind in ("callers", "both"))
-    without = _verdicts([without_judged_callers(item) for item in sets], tested["wrong"]) if judged else {}
-    for name, row in result["verdicts"].items():
-        row["without_judged_callers"] = without.get(name)
+    refuted = [row for item in sets for case in item.cases for row in case.answers.values() if row.outcome == REFUTED]
+    for kind, rests in RESTS_ON.items():
+        # The results for described functions are always shown together, also when they are all the same.
+        without = _verdicts([left_undecided(item, rests) for item in sets], tested["wrong"]) if (
+            kind != "judged_callers" or any(map(rests, refuted))) else {}
+        for name, row in result["verdicts"].items():
+            row[f"without_{kind}"] = without.get(name)
+    for row in result["verdicts"].values():
+        without_descriptions = {row[f"without_{kind}"]["verdict"] for kind in RESTS_ON if kind != "judged_callers"}
+        if row["verdict"] in POSITIVE and without_descriptions - set(POSITIVE) and not tested["descriptions"]["passed"]:
+            row["caveat"] = " ".join(filter(None, (row["caveat"], UNTESTED_DESCRIPTIONS)))
     return result
 
 
@@ -863,7 +926,10 @@ def score_manifest(path: Path, root: Path) -> dict[str, Any]:
               for row in manifest.get("causes", [])}
     corrections = manifest.get("corrections", [])
     sets, disagreements = load_sets(manifest, path.parent, root)
+    shown = {item.list_id for item in sets}
+    exposures = [row for row in _load(root / REGISTRY_PATH)[0].get("exposures", []) if row["list_id"] in shown]
     result = {"schema": SCORE_SCHEMA, "second_label_disagreements": disagreements, "corrections": corrections,
+              "exposures": exposures,
               **score(sets, planted=planted, causes=causes), "with_corrected_labels": None}
     if corrections:
         corrected, _ = load_sets(manifest, path.parent, root, corrections)

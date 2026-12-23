@@ -210,6 +210,11 @@ def constructWith (t : Ptr) (n : Nat) (src : M (List Byte)) (s : Site) : M Unit 
   writeBytes (← data t s) 1 (← if n == 0 then pure [] else src) s
   setSize t n s
 
+def constructFill (t : Ptr) (n : BitVec 64) (c : BitVec 8) (s : Site) : M Unit :=
+  constructWith t n.toNat (filled n.toNat c) s
+
+def construct (t : Ptr) (bs : List Byte) (s : Site) : M Unit := constructWith t bs.length (pure bs) s
+
 /-- `__gnu_cxx::__to_xstring`, behind `std::to_string` of a number with a fraction: the text goes
 through a buffer of `n` bytes on the stack. The library passes a size that is always enough. -/
 def toText (t : Ptr) (n : BitVec 64) (fs : List Fmt) (s : Site) : M Unit := do
@@ -218,11 +223,6 @@ def toText (t : Ptr) (n : BitVec 64) (fs : List Fmt) (s : Site) : M Unit := do
   else
     bindInline t s
     construct t (out.map .val) s
-
-def constructFill (t : Ptr) (n : BitVec 64) (c : BitVec 8) (s : Site) : M Unit :=
-  constructWith t n.toNat (filled n.toNat c) s
-
-def construct (t : Ptr) (bs : List Byte) (s : Site) : M Unit := constructWith t bs.length (pure bs) s
 
 def ctorCopy (t o : Ptr) (s : Site) : M Unit := do
   bindInline t s

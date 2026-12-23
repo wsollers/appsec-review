@@ -71,7 +71,15 @@ PRINTING = "reads an indeterminate value while printing, which the memory build 
 PRINTED = "prints text that lies in its own output, which no check reports"
 ELSEWHERE = "the check for indeterminate values reports code that is not part of the program"
 
+UNFINISHED = "the run that looks for indeterminate values ended before the function did"
+
 UNREADABLE = "the program ended in a way that left no memory to read"
+
+#: Source files of the comparison itself. No report blames them.
+HARNESS = ("native_runtime.cpp", "native_calls.cpp")
+
+#: Exit codes of a native run that was stopped from outside: the KILL, ALRM and XCPU signals.
+LIMITS = (1009, 1014, 1024)
 
 #: Fill byte of native storage that a case leaves indeterminate.
 FILL = "be"
@@ -342,7 +350,7 @@ def report_location(report: dict, contracts: Set[str]) -> tuple[str, int] | None
     frames = report.get("frames", [])
     inner = max((i + 1 for i, f in enumerate(frames) if f[0] in contracts), default=0)
     for _, file, line in frames[inner:]:
-        if file and line and "compiler-rt" not in file and not file.endswith("native_runtime.cpp") and file != "??":
+        if file and line and "compiler-rt" not in file and not file.endswith(HARNESS) and file != "??":
             return file, line
     return None
 
@@ -360,11 +368,12 @@ def _judge(native: Run, model: Run, relaxed: Run | None, case: Case) -> Verdict:
         return Verdict("failed", native.detail or model.detail)
     if native.status == "report" and native.report.get("tool") == "broken":
         return Verdict("inconclusive", "the sanitizer failed one of its own checks")
-    timed_out = native.status == "report" and native.report.get("code") in (1014, 1024)
+    timed_out = native.status == "report" and native.report.get("code") in LIMITS
     if model.status == "fuel" or timed_out:
         if model.status == "fuel" and timed_out:
             return Verdict("inconclusive", "neither side finished within its limit")
-        return Verdict("failed", "the model ran out of steps" if model.status == "fuel" else "native timed out")
+        why = "the model ran out of steps" if model.status == "fuel" else "native reached its time or memory limit"
+        return Verdict("failed", why)
     if model.status == "stuck":
         return Verdict("inconclusive", f"the model does not describe this step: {model.detail[:200]}")
     if model.status == "ub":
@@ -385,10 +394,14 @@ def _judge(native: Run, model: Run, relaxed: Run | None, case: Case) -> Verdict:
     return judge_quiet(native.memory, case) or Verdict("value")
 
 
-def judge_quiet(memory: Run | None, case: Case) -> Verdict | None:
-    """The model reads no indeterminate value. None if the memory build found none either."""
-    if memory is None or memory.report.get("tool") != "memory":
+def judge_quiet(memory: Run | None, case: Case, stops: bool = False) -> Verdict | None:
+    """The model reads no indeterminate value. None if the memory build found none either.
+
+    ``stops`` says that the program ends itself, so the memory build ends the same way."""
+    if memory is None or memory.status in ("ok", "threw"):
         return None
+    if memory.report.get("tool") != "memory":
+        return None if stops and ended_itself(memory.report) else Verdict("inconclusive", UNFINISHED)
     there = report_location(memory.report, case.contracts)
     if there is None:
         return Verdict("inconclusive", ELSEWHERE)
@@ -406,7 +419,7 @@ def judge_stop(native: Run, model: Run, case: Case) -> Verdict:
     # The function that ends the program is not modeled, so what it reads is an assumption.
     if memory is not None and any(f[0] == model.detail for f in memory.report.get("frames", [])):
         return Verdict("error")
-    return judge_quiet(memory, case) or Verdict("error")
+    return judge_quiet(memory, case, stops=True) or Verdict("error")
 
 
 def judge_load(model: Run, memory: Run | None, case: Case) -> Verdict:
