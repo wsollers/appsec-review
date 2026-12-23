@@ -633,7 +633,7 @@ def _set_apart_blocks(report: Mapping[str, Any], ordered_rows: Sequence[tuple[Ma
     findings = [(index, row, poc) for index, (row, poc, _fix) in enumerate(ordered_rows, 1) if row.get(SET_APART)]
     if not backlog and not findings:
         return []
-    blocks: list[Any] = [Heading(1, SECTION, "lean-refuted"), Para(IN_FULL)]
+    blocks: list[Any] = [Heading(1, SECTION, "lean-refuted"), Box(BoxKind.PROVENANCE, "Where the reasons are", items=(Para(IN_FULL),))]
     for index, row, poc in findings:
         blocks += _finding_blocks(index, row, by_claim.get(row["claim_id"]), poc_label=poc)
     if backlog:
@@ -786,7 +786,7 @@ def executive_document(
     for index, (item, poc_lbl, _fix_lbl) in enumerate(main_rows, 1):
         blocks += _finding_blocks(index, item, by_claim.get(item["claim_id"]), poc_label=poc_lbl)
     if ordered_rows and not main_rows:
-        blocks.append(Para(NONE_LEFT))
+        blocks.append(Box(BoxKind.PROVENANCE, "No finding in the main list", items=(Para(NONE_LEFT),)))
     if not report["findings"]:
         blocks.append(Box(BoxKind.GAP, "No publishable confirmed findings", items=(
             Para("No finding package is publishable as confirmed. " + NOT_CLEAN),)))

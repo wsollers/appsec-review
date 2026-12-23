@@ -53,7 +53,7 @@ class LeanMarks:
             "Confirmed means that the failure was reproduced in the compiled code. Refuted means that a proof about a "
             "generated model was checked, under the assumptions that the decision lists.",
             f"This report lists {refuted} refuted finding{'s' if refuted != 1 else ''}. "
-            + (f'They are in the section "{SECTION}", apart from the main list.' if self.move_refuted
+            + (f'Refuted findings are in the section "{SECTION}", apart from the main list.' if self.move_refuted
                else "Refuted findings stay in their usual place."),
             "Counts and ratings in this report do not take the decisions into account.",
         ]
