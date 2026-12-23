@@ -13,6 +13,7 @@ import pytest
 from appsec_review.config import load_config
 from appsec_review.jobs.job_lean_model_generation import job as job_module
 from appsec_review.jobs.job_lean_model_generation.rounds import outside_digests
+from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.identity import OutsideSource
 from appsec_review.lean.determination.model import ModelManifest
@@ -79,6 +80,18 @@ def test_first_round_publishes_every_document_and_the_build_the_models_came_from
     saved = load_capture(tool_io / fakes.PROFILE / "capture", got.out.parents[4])
     assert set(saved.capture.units) == set(FILES) and saved.image == fakes.IMAGE
     assert manifest_of(got).lean_toolchain == fakes.LEAN
+
+
+def test_nested_calls_are_named_and_need_enough_stack(bench: Bench) -> None:
+    files = {"a.c": "even call odd\nodd call even\nlow and 1\nstart call even\n"}
+    got = bench.run({NAME: bench.contract(files, ("start", "low"))}, files)
+
+    rows, said = functions_of(got), {a.assumption_id: a.statement for a in manifest_of(got).generated_assumptions}
+    asked = {name: [said[a] for a in row.assumption_ids if a.startswith("model:nested-calls:")] for name, row in rows.items()}
+    assert asked["low"] == [] and all(len(asked[name]) == 1 for name in ("start", "even", "odd"))
+    assert asked["start"][0].startswith("While start runs, the thread has enough stack") and "even, odd" in asked["start"][0]
+    assert [p.source_type for p in rows["start"].parameters if p.name == "fuel"] == [
+        "limit on loop iterations and on how deep calls nest"]
 
 
 def test_unchanged_code_keeps_every_record_of_the_previous_round(bench: Bench) -> None:
@@ -311,6 +324,8 @@ def test_a_failing_component_leaves_the_others(bench: Bench) -> None:
     got = bench.run(contracts, files, settings)
 
     assert got.component(NAME)["status"] == "failed" and got.component("second")["status"] == "generated"
+    assert {name: got.component(name)["configured_contract"] for name in contracts} == {
+        name: plain(ComponentContract.from_mapping(row).ref) for name, row in contracts.items()}
     assert set(functions_of(got, "second")) == {"other", "last"}
 
 

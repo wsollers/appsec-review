@@ -412,8 +412,8 @@ measure how often that happens.
 
 **How the test with wrong descriptions works.**
 
-- **Size:** 20 wrong and 20 correct descriptions of functions that DDNet or Smoke C++ compiles itself. With fewer
-  than 12 of either, the test counts as not run.
+- **Size:** 20 wrong and 20 correct descriptions of functions that the DDNet or Smoke C++ project wrote, none of
+  [third-party code](#third-party-code). With fewer than 12 of either, the test counts as not run.
 - **What is wrong:** four descriptions for each of five errors. They are the range of the returned value, the bytes
   written, the input the function needs, that it never returns, and that it can't throw. At least 12 different
   functions are used for the wrong ones.
@@ -537,19 +537,19 @@ A refutation may rest on facts about the target's own code. The rule depends on 
 |---|---|---|
 | An object's own state | The stored size never exceeds the buffer | The finding is undecided |
 | Callers, including which thread calls | Every caller passes at least four bytes | The refutation stands and is labelled |
-| What another function of the target does | `uncompress` writes no more than the given size | The refutation stands and is labelled |
+| What another function of the project does | DDNet's `str_format` writes no more than the given size | The refutation stands and is labelled |
 
 "Judged" means the checking agent read the source and answered yes. A no or "cannot tell" still leaves
-the finding undecided. Facts about things outside the target, such as the C library, are not affected.
+the finding undecided. Facts about [third-party code](#third-party-code) are not affected.
 
 - **The callers label goes by what a fact is about**, not by its name. A contract can file a fact about callers
   as a fact about the environment, such as the range of a size they pass. It gets the label all the same.
-- **A described function** is one that the target compiles itself and the proof does not look into. A contract
-  can describe such a function in words and conditions instead of having it modelled. Bundled libraries such as
-  zlib are part of the target. The C library, and code compiled from system headers, are not.
+- **A described function** is one that the project wrote and the proof does not look into. A contract can
+  describe such a function in words and conditions instead of having it modelled.
 - **The scorer finds described functions itself**, from the record of which compiled functions the models leave
-  out. A contract may file such a description as a library fact that nobody judged. It gets the label anyway,
-  and so does a function whose source the record doesn't show.
+  out, and from the functions the assumptions name. A contract may file such a description as a library fact that
+  nobody judged. It gets the label anyway, and so does a function that the models leave out and whose source the
+  record doesn't show.
 
 **Labelled refutations count in full**, in both verdicts and in the results on the harder cases. One
 that is correct counts as a false positive removed. One that dismisses a real issue counts as a wrong
@@ -571,9 +571,9 @@ refutation. They are also reported apart:
 | (c) | Not those that rest on a described function in any way |
 
 - **(b) and (c) differ only by functions that stop the program**, such as DDNet's `dbg_assert_imp`. There, a decision
-  may use only that the function never returns. (b) keeps such a refutation if a check of the compiled code also
-  says that the function never returns. Without that check, or if the refutation uses anything else about a
-  described function, (b) leaves it out. Until the pipeline's results record the check, (b) equals (c).
+  may use only that the function never returns. (b) keeps such a refutation if the check of the compiled code, which
+  the job that builds the models makes, also says that the function never returns. Without that check, or if the
+  refutation uses anything else about a described function, (b) leaves it out.
 - **(b) still assumes that no exception leaves the function where one could.** The report says so each time.
 - (b) and (c) leave out wrong refutations as well as right ones, so they can look better than (a). They never replace
   the verdict.
@@ -586,12 +586,43 @@ refutation. They are also reported apart:
   the report says how often this happened to each tool.
 - A refutation that relies on callers stands and is labelled. So does one that relies on no other thread
   interfering, which every harness with a single thread does.
-- A refutation gets the described-function label if its harness replaces a function that the target compiles
-  itself, or leaves it without a body. The answer names each such function and its source path. For (b), a function
-  replaced by a stop needs the same check of the compiled code.
+- A refutation gets the described-function label if its harness replaces a function that the project wrote, or
+  leaves it without a body. The answer names each such function and its source path. For (b), a function replaced by
+  a stop needs the same check of the compiled code. If the function is third-party code, the answer names the library
+  instead.
 - A harness does not say which kind each of its conditions is. An agent that has not seen the labels
   sorts them before the tool runs. If it is unclear, the condition counts as being about callers, so
   that doubt cannot help the pipeline.
+
+### Third-party code
+
+The user decided this on 2026-12-23, before any pipeline or tool result: "you can axiom 3rd party software. we may
+need to model it later for reachabilkity etc. But if there was an issue in 3rd party code we'd upgrade or
+workaround".
+
+- **What it is:** the C and C++ standard libraries, the operating system, linked libraries, and bundled copies of
+  libraries. A function that the project changed in a bundled copy is the project's own. So is a stand-in that the
+  project wrote for a library, such as Smoke C++'s `third_party/studio_compat`.
+- **How it counts:** a description of a third-party function does not make a refutation one that rests on a
+  described function. The refutation counts in (a), (b) and (c).
+- **How it is shown:** the report has a table with the number of refutations that rest on such descriptions, by
+  library, and how many of them were wrong.
+- **A wrong refutation stays wrong**, even if a wrong description of a library caused it.
+- **CBMC and ESBMC follow the same rule** for functions that a harness replaces or leaves without a body.
+
+`registry.json` lists the bundled copies under `third_party`, with what each was compared with and the functions the
+project changed:
+
+| Target | Copy | Compared with the original |
+|---|---|---|
+| Smoke C++ | zlib, bzip2, lz4, cJSON | Identical |
+| DDNet | zlib | Identical |
+| DDNet | json-parser | DDNet added a conversion to `int`, and changed a cast in `new_value` |
+| DDNet | md5 | DDNet renamed `md5_finish` |
+
+A bundled copy that is not listed counts as the project's own code, so doubt cannot help the pipeline. The name of a
+linked library comes from the contract. A reader can therefore see if a function of the project was filed under a
+library. No finding on any registered list is located in third-party code.
 
 ## Baselines
 
@@ -906,6 +937,23 @@ for each finding.
 
 ## Running the scorer
 
+### Which pipeline run counts
+
+- **The run that counts is named before it starts**, in the `runs` field of its list in `registry.json`, with its
+  `run_id` and `pipeline_commit`. There is one for each list, and for the DDNet list one for each version of the
+  code. The scorer refuses a run that is not named there.
+- **If it does not finish, it is continued.** A repair that it needs to finish is allowed. The run that continues it
+  is named in the same way, so both commits are on record.
+- **A run finished** if every job ended, every contract has a saved round, and no claim is undecided because a tool
+  failed. Jobs also report limits as gaps, such as a function without a model. Those don't make a run unfinished,
+  and the report lists them.
+- **If it never finishes**, the decisions it did not reach count as undecided, and a note beside the verdict says so.
+- **Any other run is reported beside it**, marked as made after results were known. It never replaces it.
+- **Trial runs of the jobs don't use a registered list.** If one did, the report says so.
+- **The same holds for CBMC, ESBMC and the sanitizers.**
+
+### The command
+
 `scripts/formalization-score.py` applies the rules in this plan:
 
 ```bash
@@ -919,13 +967,15 @@ The manifest (`appsec-review/formalization-scoring/1`) names the files. Paths ar
 
 | Field | Content |
 |---|---|
-| `sets` | One entry per list: `list_id`, its `labels` file, an optional `second_labels` file, the `list` file if it is not published yet, `answers` files, and pipeline `bundles` with their hashes |
+| `sets` | One entry per list: `list_id`, its `labels` file, an optional `second_labels` file, the `list` file if it is not published yet, `answers` files, and pipeline `runs`: the output folder of `job_lean_round_record` as `path`, and the `sha256` of its run record |
 | `planted` | Results of the tests of the checking agent, if they have run: `statements`, `caller_facts` and `descriptions`, each item with its `kind` and `answer`, and a wrong description with its `error` |
 | `causes` | The cause given to each wrong refutation |
 | `corrections` | Labels corrected after results existed. They produce a second result beside the original |
 
-- **Pipeline answers** come straight from the saved round bundles. The scorer checks each bundle's hash
-  and records again, and refuses a bundle that read a different version of the published list.
+- **Pipeline answers** come straight from the saved runs. A run has one bundle for each contract, and a list of the
+  claims that no contract covers. The scorer checks every hash and record again. It refuses a run that is not named
+  in `registry.json`, lacks a bundle, loses a claim or read a different version of the published list. The cost is
+  that of the whole run.
 - **Baseline answers** use one file per method and list (`appsec-review/formalization-answers/1`), with
   the outcome, the check answers, where the native failure started, and the cost.
 - **A check that was never made** is not treated as passed. In a verdict it counts in the way that makes
@@ -940,9 +990,14 @@ The bundles hold the answers about input limits and test setup described in
 put nothing in place itself counts as having passed the setup check.
 
 The bundles say which assumptions were judged and not proved, what each is about, and which compiled functions
-the models leave out. The scorer takes the labels for callers, other threads and described functions from
-there. Answers from CBMC and ESBMC state them as `judged_callers`, `judged_threads` and `described`. `stops_only`
-names the described functions of which only a checked "never returns" is used.
+the models leave out. The scorer takes the labels for callers, other threads, described functions and third-party
+code from there. Answers from CBMC and ESBMC state them as `judged_callers`, `judged_threads`, `described` and
+`third_party`, which names libraries. `stops_only` names the described functions of which only a checked "never
+returns" is used.
+
+A refutation can rest on a fact that functions of another contract keep as well. The labels, the checks and the
+share of the cost then cover what it uses in both contracts. If the other contract's records are not in the same
+run, or do not say what the refutation claims, it counts as undecided.
 
 The report also counts why findings were left undecided, for each method, and lists who had seen a finding list
 before the pipeline ran on it.
@@ -963,6 +1018,8 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
   DDNet result.
 - The test with wrong descriptions is small, and the evaluator writes them. A real mistake in a contract may be harder
   to see than a planted one.
+- Nothing tests the descriptions of third-party code. The checking agent only says whether what it sees contradicts
+  them. A wrong one shows up only if it leads to a wrong refutation of a labelled issue.
 - Labels, statements and checks all come from agents. See
   [what that weakens](#no-human-checks-the-labels).
 - A refutation covers the reported failure under the stated assumptions. It does not show that the
@@ -1019,3 +1076,5 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | **Exposure, registered Smoke C++ list.** The design session had read the list, without labels, before it converted the contracts. This is now under Limits. The session that compares models with the native code opened no file in `data/lean/evaluation/`. It saw file names and line counts, and a script of the design session (2026-12-22, 21:12 UTC) with a line that opens the list. The output it saw held no list contents. `registry.json` now records who saw what, and the report prints it | As above |
 | 2026-12-23 | Each verdict now shows three results for described functions instead of two. The new one, (b), leaves out only refutations that use what such a function returns, writes or needs. (a) stays the verdict, and (c) is the comparison registered before. Made at the coordinator's request, after the rule in `3fad59058`. Outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | Added a test with planted wrong descriptions of functions as a group of its own, with its size, how the items are made, the mark and what the mark changes. Made at the coordinator's request, after the rule in `3fad59058`, and before any item was written or asked. The limit that nothing measures this is replaced | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | **User decision, made before any pipeline or tool result:** "you can axiom 3rd party software. we may need to model it later for reachabilkity etc. But if there was an issue in 3rd party code we'd upgrade or workaround". Bundled libraries no longer count as part of the target. Descriptions of third-party code count in (a), (b) and (c) and are listed by library. This replaces the sentence that called bundled libraries such as zlib part of the target. None of the registered findings is located in third-party code, so no finding counts differently. Outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | Fixed which run counts: one that is named before it starts. The scorer now reads whole saved runs instead of single bundles, so claims that no contract covers and work that belongs to no single claim are included. It also reads the check of the compiled code for functions that never return, so (b) can now differ from (c). Labels, checks and cost follow a fact into every contract that keeps it. Outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
