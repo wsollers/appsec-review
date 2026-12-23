@@ -52,7 +52,49 @@
       "limit_id": "no-own-operator-new",
       "statement": "The program does not define an operator new of its own. The library would call that one in place of its own.",
       "documentation": "https://timsong-cpp.github.io/cppwp/n4868/new.delete.single",
-      "not_used": []
+      "not_used": [],
+      "not_defined": [
+        "_Znwm",
+        "_Znam",
+        "_ZnwmRKSt9nothrow_t",
+        "_ZnamRKSt9nothrow_t",
+        "_ZnwmSt11align_val_t",
+        "_ZnamSt11align_val_t",
+        "_ZnwmSt11align_val_tRKSt9nothrow_t",
+        "_ZnamSt11align_val_tRKSt9nothrow_t"
+      ]
+    },
+    {
+      "limit_id": "no-own-operator-delete",
+      "statement": "The program does not define an operator delete of its own. The library would call that one in place of its own.",
+      "documentation": "https://timsong-cpp.github.io/cppwp/n4868/new.delete.single",
+      "not_used": [],
+      "not_defined": [
+        "_ZdlPv",
+        "_ZdaPv",
+        "_ZdlPvm",
+        "_ZdaPvm",
+        "_ZdlPvRKSt9nothrow_t",
+        "_ZdaPvRKSt9nothrow_t",
+        "_ZdlPvSt11align_val_t",
+        "_ZdaPvSt11align_val_t",
+        "_ZdlPvmSt11align_val_t",
+        "_ZdaPvmSt11align_val_t",
+        "_ZdlPvSt11align_val_tRKSt9nothrow_t",
+        "_ZdaPvSt11align_val_tRKSt9nothrow_t"
+      ]
+    },
+    {
+      "limit_id": "no-own-malloc",
+      "statement": "The program does not define malloc, calloc, realloc or free itself. The library would call that function in place of the one of the C library.",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Replacing-malloc.html",
+      "not_used": [],
+      "not_defined": [
+        "malloc",
+        "calloc",
+        "realloc",
+        "free"
+      ]
     }
   ],
   "terms": {
@@ -112,7 +154,8 @@
       "documentation": "https://timsong-cpp.github.io/cppwp/n4868/new.delete.single, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/libsupc%2B%2B/new_opnt.cc, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/libsupc%2B%2B/new_op.cc",
       "limits": [
         "no-new-handler",
-        "no-own-operator-new"
+        "no-own-operator-new",
+        "no-own-malloc"
       ]
     },
     {
@@ -172,7 +215,8 @@
       "documentation": "https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/include/bits/functexcept.h, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/src/c%2B%2B11/functexcept.cc, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/src/c%2B%2B11/snprintf_lite.cc",
       "limits": [
         "no-new-handler",
-        "no-own-operator-new"
+        "no-own-operator-new",
+        "no-own-malloc"
       ]
     },
     {
@@ -188,7 +232,9 @@
       "documentation": "https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/include/bits/functexcept.h, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/src/c%2B%2B11/system_error.cc",
       "limits": [
         "no-new-handler",
-        "no-own-operator-new"
+        "no-own-operator-new",
+        "no-own-operator-delete",
+        "no-own-malloc"
       ]
     }
   ]
