@@ -451,6 +451,8 @@ class Comparer:
                 counted.append(f"{n}.{i}")
             for k in [k for k in range(1, len(p.variants) + 1) if k not in detected]:
                 other = not same_outcome(here, model.get(f"{n}.{i}.{k}", missing))
+                if v.result == "failed":
+                    other = False  # The native side did not run, so nothing could tell them apart.
                 w = verdict(k).result if v.result in ("value", "error") else v.result
                 if w == "mismatch" and v.result != "mismatch":
                     detected[k] = verdict(k).why

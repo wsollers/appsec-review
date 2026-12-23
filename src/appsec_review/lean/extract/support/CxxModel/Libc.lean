@@ -216,6 +216,11 @@ def throwStd (ty : String) (_ : Site) : M α := fun m =>
   let (p, m') := m.push { kind := .exn ty, data := #[] }
   .threw p m'
 
+/-- `std::__throw_length_error(what)` and its relatives. Building the exception's text from a null
+pointer throws `std::logic_error` instead. -/
+def throwMsg (ty : String) (what : Ptr) (s : Site) : M α :=
+  throwStd (if what.isNull then "std::logic_error" else ty) s
+
 def opNew (k : Kind) (n : BitVec 64) (s : Site) : M Ptr := do
   match ← alloc k n.toNat with
   | some p => pure p
