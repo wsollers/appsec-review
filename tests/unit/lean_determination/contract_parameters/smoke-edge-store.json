@@ -1,0 +1,30 @@
+{
+  "sources": [
+    "src/store.cpp",
+    "src/store.h"
+  ],
+  "parameters": {
+    "init_endpoint_record": "rec:Ptr region:Ptr",
+    "update_endpoint_uri": "rec:Ptr uri:Ptr uri_len:64",
+    "free_endpoint_record": "rec:Ptr",
+    "serialize_metrics_batch": "batch_spec:Ptr written_out:Ptr",
+    "record_ring_sample": "sample:Ptr len:64",
+    "(anonymous namespace)::write_ring_entry": "slot:Ptr src:Ptr n:64 seq:32",
+    "BlobCache::put": "this_:Ptr key:Ptr data:Ptr len:64",
+    "BlobCache::find_slice": "this_:Ptr key:Ptr",
+    "BlobCache::evict_prefix": "this_:Ptr prefix_:Ptr",
+    "BlobCache::update_policy": "this_:Ptr prefix_:Ptr ttl_sec:32",
+    "BlobCache::copy_policy_prefix": "this_:Ptr out:Ptr out_cap:64",
+    "BlobCache::~BlobCache": "this_:Ptr",
+    "BlobCache::BlobCache": "this_:Ptr",
+    "lookup_with_background_trim": "cache:Ptr key:Ptr out:Ptr out_cap:64",
+    "lookup_with_background_trim::(unnamed)::operator()": "this_:Ptr"
+  },
+  "outside": {
+    "pthread_mutex_lock": "i32 (ptr)",
+    "pthread_mutex_unlock": "i32 (ptr)",
+    "_ZSt20__throw_system_errori": "void (i32)",
+    "_ZSt11_Hash_bytesPKvmm": "i64 (ptr, i64, i64)",
+    "_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7compareEmmRKS4_": "i32 (ptr, i64, i64, ptr)"
+  }
+}
