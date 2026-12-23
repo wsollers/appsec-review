@@ -168,6 +168,11 @@ if it handles only some types. If a contract uses `ends_by_exception` for a func
 reason than `not_called`, the job reports a gap for it. The models are still published. A contract
 without programs gets no answers.
 
+A contract can take descriptions of library functions from the shared files in `data/lean/libraries`,
+one per library version, by naming a file and its hash under `libraries`. The published contract has a
+copy of each description that a model uses. A component gets no model when its library file is missing,
+has changed, or gives another compiled type for a function than the build calls it with.
+
 Not covered: a library that is not part of the build and calls a function of the target by its name. The
 job knows this only for `malloc`, `operator new` and their relatives.
 

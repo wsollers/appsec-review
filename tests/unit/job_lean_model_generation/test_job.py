@@ -17,7 +17,12 @@ from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.describing import LIBRARIES_DIR
 from appsec_review.lean.determination.identity import OutsideSource
-from appsec_review.lean.determination.libraries import LibraryDescriptions, LibraryFunction, LibraryTerms
+from appsec_review.lean.determination.libraries import (
+    LibraryDescriptions,
+    LibraryFunction,
+    LibrarySymbol,
+    LibraryTerms,
+)
 from appsec_review.lean.determination.model import ModelManifest
 from appsec_review.lean.determination.vocabulary import AuthorKind
 from appsec_review.lean.extract import library
@@ -185,7 +190,8 @@ def test_a_contract_gets_the_descriptions_that_its_models_use_from_a_library_fil
     shared = LibraryDescriptions(
         "libc-2.39", "https://www.gnu.org/software/libc/manual", AuthorKind.MODEL, (),
         LibraryTerms("C library", "2.39", (), (), None), tuple(
-            LibraryFunction(name, (name,), "returns", "True", f"chapter 12, {name}") for name in ("puts", "fopen")))
+            LibraryFunction(name, (LibrarySymbol(name, compiled),), "It returns.", "returns", f"chapter 12, {name}")
+            for name, compiled in (("puts", "i32 (i32)"), ("fopen", "ptr (ptr, ptr)"))))
     folder = bench.folder / LIBRARIES_DIR
     folder.mkdir(parents=True)
     (folder / "libc-2.39.json").write_text(json.dumps(shared.to_dict()), encoding="utf-8")
@@ -206,6 +212,11 @@ def test_a_contract_gets_the_descriptions_that_its_models_use_from_a_library_fil
     (folder / "libc-2.39.json").write_text(json.dumps(replace(shared, documentation="the manual").to_dict()), encoding="utf-8")
     assert identity() != before
     assert "but its file is now" in bench.run({NAME: contract}).messages
+
+    other = replace(shared, functions=(replace(shared.functions[0], symbols=(LibrarySymbol("puts", "i32 (ptr)"),)),))
+    (folder / "libc-2.39.json").write_text(json.dumps(other.to_dict()), encoding="utf-8")
+    contract["libraries"][0]["sha256"] = other.identity_sha256
+    assert "but the build calls it as i32 (i32)" in bench.run({NAME: contract}).messages
 
 
 def test_a_function_that_cannot_be_translated_is_listed_and_the_job_completes(bench: Bench) -> None:
