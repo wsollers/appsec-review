@@ -743,8 +743,8 @@ def run_notes(sets: Iterable[FindingSet]) -> list[str]:
                         for case in item.cases for key in (case.label.finding_id,)
                         if key in found.second and key not in found.stopped and not wrongly_dismissed(case, PIPELINE))
             notes.append(
-                f"After a broad failure of a tool, the failed jobs ran once more on {item.list_id}. The second attempt "
-                f"counts for the {len(found.stopped)} claim{'s' * (len(found.stopped) != 1)} that the failure had stopped, and "
+                f"After a broad failure, the failed jobs ran once more on {item.list_id}. The second attempt "
+                f"counts for the {len(found.stopped)} claim{'s' * (len(found.stopped) != 1)} that had missed the first one, and "
                 "for no other."
                 + (f" On the others it wrongly refuted {wrong} real, where the first attempt had not." if wrong else ""))
     return notes
@@ -754,7 +754,7 @@ def second_attempt(item: FindingSet) -> list[dict[str, Any]]:
     """The findings that a second attempt was made for, and those it decided differently."""
     found = item.methods.get(PIPELINE)
     return [{"finding_id": key, "label": case.label.label,
-             "first": "stopped by a tool" if key in found.stopped else case.answers[PIPELINE].outcome,
+             "first": "missed its attempt" if key in found.stopped else case.answers[PIPELINE].outcome,
              "second": found.second[key].outcome, "counts": "second" if key in found.stopped else "first"}
             for case in item.cases for key in (case.label.finding_id,) if key in found.second and (
                 key in found.stopped or found.second[key].outcome != case.answers[PIPELINE].outcome)

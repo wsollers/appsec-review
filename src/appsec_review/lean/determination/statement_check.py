@@ -248,7 +248,7 @@ class ConditionText:
         result = cls(read.text("statement"), read.optional("guarantor", lambda name: read.enum(name, Guarantor)),
                      read.optional("guarantor_detail", lambda name: read.text(name, 500)),
                      read.scalars("about", "text"), read.scalars("source_refs", "text", limit=64),
-                     read.optional("lean_expr", read.text))
+                     read.optional("lean_expr", read.expression))
         read.done()
         return result
 

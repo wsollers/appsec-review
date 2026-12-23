@@ -3,6 +3,8 @@ import CxxModel.Bits
 import CxxModel.FloatOps
 import CxxModel.Held
 import CxxModel.Libc
+import CxxModel.Exceptions
 import CxxModel.StdString
+import CxxModel.StdTree
 import CxxModel.Zlib
 import CxxModel.Calls
