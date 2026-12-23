@@ -85,14 +85,15 @@ def test_a_described_call_may_change_the_variables_that_its_code_can_write(writt
 
 
 def test_each_function_that_can_make_the_call_gets_one_document() -> None:
-    done = run(target(), Fake(ALL_GOOD))
+    fake = Fake(ALL_GOOD)
+    done = run(target(), fake)
 
     tests = by_function(done)
     assert sorted(tests) == ["parse", "serve"]
     row = tests["parse"]
     assert (row.checked, row.not_covered, row.undecided, row.not_run) == (40, 2, 3, None)
     assert row.passed and row.assumption.id == RECV.assumption_id
-    assert row.transcript_sha256 in done.transcripts
+    assert row.transcript_sha256 in fake.transcripts
     assert gaps(done) == []
 
 
@@ -168,7 +169,7 @@ def test_a_missing_document_is_made_again_and_the_record_stays() -> None:
     assert set(dispositions(second).values()) == {Disposition.REUSED}
     assert by_function(second)["parse"].contradictions
     assert by_function(second)["parse"].cost.wall_ms == 7000, "no record counts this time"
-    assert by_function(second)["parse"].transcript_sha256 in second.transcripts
+    assert by_function(second)["parse"].transcript_sha256 in fake.transcripts
 
 
 def test_another_description_is_tested_although_the_record_stays() -> None:
@@ -268,7 +269,7 @@ def test_a_new_result_replaces_only_documents_that_say_nothing() -> None:
     """The document of one description is missing. The other one is about the same calls."""
     first = run(target(), Fake({**ALL_GOOD, "parse": WRONG}))
     state = state_of(target())
-    results = _Results(state, HARNESS, first, descriptions(state))
+    results = _Results(state, HARNESS, first, descriptions(state), lambda *_: None)
     first.kept = ("parse", "serve")
     results.done("parse", compared("parse", **GOOD, **DISAGREED))
     assert first.overturned == ("parse",) and by_function(first)["parse"].contradictions
