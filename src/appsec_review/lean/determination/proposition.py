@@ -9,10 +9,10 @@ from appsec_review.storage.atomic import canonical_json_sha256
 
 from ._fields import Document, Fields, optional_field, plain, read_lines
 from .claims import Claim
-from .component import ComponentContract
+from .component import ComponentContract, with_limits
 from .identity import Agent, Dependency, DocumentRef, SnapshotRef, read_dependencies, read_ref, read_snapshot
 from .model import ModelManifest, assumption_index
-from .vocabulary import AssumptionKind, DependencyKind, FormalRole, ModelErrorKind, PropertyTemplate
+from .vocabulary import AssumptionKind, DependencyKind, ModelErrorKind, PropertyTemplate
 
 FROZEN_PROPOSITION_SCHEMA = "appsec-review/lean-frozen-proposition/1"
 
@@ -243,18 +243,19 @@ def used_assumptions(function_id: str, contract: ComponentContract, manifest: Mo
     """Every assumption a statement about this function, and these versions of it, relies on.
 
     That is what the preconditions it may assume name, what the functions it can run name, and every
-    ambient assumption of the contract, because those have no formal use to look for. A generated
-    assumption counts only for the functions that name it. One about other threads already covers
-    everything its function calls, so those of the callees are left out.
+    ambient assumption of the contract, because those have no formal use to look for. Only what a
+    description of outside code takes for granted counts just for those that use the description. A
+    generated assumption counts only for the functions that name it. One about other threads already
+    covers everything its function calls, so those of the callees are left out.
     """
-    used = {row.assumption_id for row in contract.assumptions if row.formal_role is FormalRole.AMBIENT}
+    used = set(contract.always_used)
     threads = {row.assumption_id for row in manifest.generated_assumptions if row.kind is AssumptionKind.CONCURRENCY}
     for stated in (function_id, *other_versions):
         scoped = contract.function(stated)
         used |= {item for row in (scoped.required if scoped else ()) for item in row.assumption_ids}
         used |= {item for row in manifest.closure(stated) for item in row.assumption_ids
                  if row.function_id == stated or item not in threads}
-    return tuple(sorted(used))
+    return tuple(sorted(with_limits(used, assumption_index(contract, manifest))))
 
 
 def check_proposition(proposition: FrozenProposition, claim: Claim, contract: ComponentContract,

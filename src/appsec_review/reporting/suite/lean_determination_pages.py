@@ -17,6 +17,7 @@ from appsec_review.lean.determination.result import NamedValue, NativeReproducti
 from appsec_review.lean.determination.statement_check import start_problem
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
+    AssumptionSupport,
     CheckAnswer,
     CheckSubject,
     DecisionBasis,
@@ -367,6 +368,10 @@ def _rests_on(row: FindingDecision, answers: Answers) -> Iterator[Line | Bullets
     proved = sum(fact.proof is not None for _, fact in row.facts)
     yield (Strong("Proved: "), "the statement itself" + (
         f", and {many(proved, 'proof')} that the target's own objects are as it needs them." if proved else "."))
+    if searched := row.resting_on(Ground.SEARCHED):
+        yield (Strong("Confirmed by a search of every program and of what it links: "),
+               f"{many(len(searched), 'assumption')}.")
+        yield Bullets(tuple(map(_reliance_line, searched)))
     judged = [item for item in row.reliances if item.judged]
     yield (Strong("Judged by an agent and not proved: "), f"{many(len(judged), 'assumption')} about the target.")
     if judged:
@@ -438,6 +443,8 @@ def _reliance_line(item: Reliance) -> Line:
         out.append(" The analysed build has no such caller.")
     if item.text and item.text.ends_by_exception:
         out.append(" Calls that throw are left out, because an exception that nothing catches ends the program.")
+    if item.ground is Ground.SEARCHED and item.use.support is not AssumptionSupport.SEARCHED:
+        out.append(" The search of the programs did not confirm this.")
     if item.callers:
         out += [" Asked about these callers: ", *codes(item.callers), "."]
     if item.contract_id:
@@ -446,7 +453,7 @@ def _reliance_line(item: Reliance) -> Line:
 
 
 _GROUND_WORDS = {
-    Ground.PROVED: "Proved", Ground.JUDGED: "Judged by an agent", Ground.DESCRIBED: "Described function of the target",
+    Ground.PROVED: "Proved", Ground.SEARCHED: "Searched for in the programs", Ground.JUDGED: "Judged by an agent", Ground.DESCRIBED: "Described function of the target",
     Ground.LIBRARY: "Library, assumed", Ground.OTHER: "Assumed, outside the target's code",
 }
 

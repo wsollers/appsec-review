@@ -14,7 +14,7 @@ from appsec_review.lean.determination.vocabulary import (
     AssumptionKind, CheckSubject, DependencyKind, Guarantor, HarnessEngine, PropertyTemplate,
 )
 from tests.unit.job_lean_statement_check.scene import SOURCE, buffer_target, code, code_of, finding, target
-from tests.unit.lean_determination.examples import freeze, harness
+from tests.unit.lean_determination.examples import freeze, harness, searching
 from tests.unit.lean_determination.scenes import left_open
 
 
@@ -186,6 +186,15 @@ def test_an_assumption_that_names_no_code_is_asked_about_in_neither_way(tmp_path
     assert [row.subject for row in found.tasks] == [CheckSubject.LEAN_STATEMENT]
     assert [(row.kind, row.subject) for row in found.unasked] == [
         (CheckSubject.ASSUMPTION, "caller-length"), (CheckSubject.ASSUMPTION_KIND, "caller-length")]
+
+
+def test_what_a_search_of_the_programs_answers_is_not_asked_but_named_next_to_what_needs_it(tmp_path: Path) -> None:
+    scene, claim = replace(target(), **searching(("server", ()))), finding()
+    found = questions_about(code_of(scene, tmp_path, SOURCE), {claim.claim_id: claim}, [freeze(scene, claim)])
+    asked = {row.subject_id: row.request for row in found.tasks if row.subject is CheckSubject.ASSUMPTION}
+    assert "no-hook" not in {*asked, *(row.subject for row in found.unasked)}
+    assert any("a search of every program decides whether it holds: The program sets no hook for recv." in line
+               for line in asked["external:recv"].reading)
 
 
 def test_the_model_is_told_when_the_statement_accepts_that_the_program_stops(tmp_path: Path) -> None:
