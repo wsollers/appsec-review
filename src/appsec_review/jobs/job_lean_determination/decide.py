@@ -21,7 +21,12 @@ from appsec_review.lean.determination.acceptance import (
 )
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.component import ComponentContract
-from appsec_review.lean.determination.counterexample import Assumptions, SearchResult, SensitivityResult
+from appsec_review.lean.determination.counterexample import (
+    Assumptions,
+    SearchResult,
+    SensitivityResult,
+    version_evidence,
+)
 from appsec_review.lean.determination.identity import Cost
 from appsec_review.lean.determination.inventory import CallGraph, SnapshotInventory
 from appsec_review.lean.determination.proposition import FrozenProposition, LeanStatement, Property
@@ -223,8 +228,8 @@ class Decider:
         tried = self._step(case, StepKind.SENSITIVITY, f"{folder}/sensitivity",
                            lambda: tools.sensitivity(claim, statement), _read_sensitivity)
         self._keep_files(f"{folder}/sensitivity", tried.files)
-        case.sensitivity = tried.check
-        if tried.check is None:
+        case.sensitivity, case.versions = tried.check, version_evidence(found, tried)
+        if tried.check is None or any(row.sensitivity is None for row in case.versions):
             leave_undecided(case, UndecidedReason.SENSITIVITY_NOT_SHOWN,
                             "No proof was looked for, because the statement was not shown to fail on any changed "
                             f"copy of the code in which the claimed issue is real. {_read_sensitivity(tried)[1]}")
@@ -397,8 +402,12 @@ def _read_search(found: SearchResult) -> tuple[StepResult, str]:
 
 def _read_sensitivity(tried: SensitivityResult) -> tuple[StepResult, str]:
     lines = [f"{row.edit.path}:{row.edit.line}: {row.edit.what}: {row.result}" for row in tried.attempts]
-    return (StepResult.FOUND if tried.check else StepResult.NOT_FOUND), (
-        f"{len(lines)} changed copies of the code tried." + "".join(f"\n{line}" for line in lines))
+    missing = [name for name, check in tried.versions.items() if check is None]
+    text = f"{len(lines)} changed copies of the code tried."
+    if tried.check is not None and missing:
+        text += f" None of them fails in {', '.join(missing)}, which was compiled differently."
+    return (StepResult.FOUND if tried.check and not missing else StepResult.NOT_FOUND), (
+        text + "".join(f"\n{line}" for line in lines))
 
 
 def _earlier_proofs(case: Case) -> tuple[KnownProof, ...]:

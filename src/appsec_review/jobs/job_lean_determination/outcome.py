@@ -32,6 +32,7 @@ from appsec_review.lean.determination.result import (
     ProofEvidence,
     RunUse,
     SensitivityCheck,
+    VersionEvidence,
 )
 from appsec_review.lean.determination.reuse import check_basis, check_reversal, follow_on
 from appsec_review.lean.determination.rounds import total_cost
@@ -66,6 +67,7 @@ class Case:
     steps: list[Step] = field(default_factory=list)
     found: SearchResult | None = None
     sensitivity: SensitivityCheck | None = None
+    versions: tuple[VersionEvidence, ...] = ()
     proof: ProofEvidence | None = None
     result: DeterminationResult | None = None
 
@@ -126,8 +128,8 @@ def _record(case: Case, outcome: Outcome, explanation: str, reason: UndecidedRea
         explanation=printable(explanation, _LONGEST), contract=state.contract.ref, model=state.manifest.ref,
         proposition=case.statement.ref, satisfiability=case.found.satisfiability if case.found else None,
         proof=None if outcome is Outcome.CONFIRMED else case.proof, sensitivity=case.sensitivity,
-        counterexample=example, removal=None, basis=DecisionBasis.FRESH, basis_reason=FIRST_DECISION,
-        previous=None, evidence_from=None, cost=case.cost, **derived(claim, case.statement, state, outcome, used))
+        other_versions=case.versions, counterexample=example, removal=None, basis=DecisionBasis.FRESH,
+        basis_reason=FIRST_DECISION, previous=None, evidence_from=None, cost=case.cost, **derived(claim, case.statement, state, outcome, used))
 
 
 def _problems(case: Case, result: DeterminationResult) -> tuple[str, ...]:
@@ -205,8 +207,8 @@ def _why_not_confirmed(case: Case, example: Counterexample, checks: Iterable[Che
         if (row.subject is CheckSubject.ASSUMPTION and row.answer is not CheckAnswer.YES
                 and row.subject_id in native.setup):
             return UndecidedReason.ASSUMPTION_NOT_SUPPORTED, row.subject_id
-    return UndecidedReason.COUNTEREXAMPLE_NOT_FROM_ENTRY if native.setup else (
-        UndecidedReason.COUNTEREXAMPLE_OUTSIDE_CLAIM), native.started_at
+    # What is left are inputs that the contract's limits exclude. No reason says exactly that.
+    return UndecidedReason.COUNTEREXAMPLE_OUTSIDE_CLAIM, native.started_at
 
 
 def refute(case: Case) -> None:

@@ -4268,6 +4268,43 @@ retry_on_invalid_output = true
 workers = 1
 [jobs.job_lean_proposition_freeze.steps.publish.tasks.statements]
 
+# Lean image, limits and earlier rounds are settings of job_lean_model_generation.
+[jobs.job_lean_determination]
+name = "lean_determination"
+description = "Decide each claim by an accepted proof or a reproduced failing input, or record why neither exists."
+workers = 1
+
+[jobs.job_lean_determination.settings]
+enabled = false
+workers = 2
+max_proof_tries = 6
+rounds = 3
+cases = 300
+seed = 1
+edits = 12
+total_seconds = 14400
+
+[jobs.job_lean_determination.settings.models.default]
+provider = "claude-cli"
+model = "claude-sonnet-5-5"
+reasoning = "high"
+max_input_tokens = 128000
+max_output_tokens = 32768
+max_queries = 0
+max_turns = 2
+timeout_seconds = 600
+thinking_min_output_tokens = 4096
+
+[jobs.job_lean_determination.settings.retry]
+max_attempts = 3
+retry_on_timeout = true
+retry_on_provider_error = true
+retry_on_invalid_output = true
+
+[jobs.job_lean_determination.steps.publish]
+workers = 1
+[jobs.job_lean_determination.steps.publish.tasks.decisions]
+
 # Confirmed-only remediation proposes inert exact-byte patches and never changes the target. Validation
 # replays only the bounded native syntax adapter; build_checked never means runtime-fixed.
 [jobs.job_remediation_planning]

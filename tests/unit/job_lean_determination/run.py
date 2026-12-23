@@ -1,0 +1,388 @@
+"""Runs of the job on a small made-up target, with scripted tools and a scripted proof writer."""
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field, replace
+from hashlib import sha256
+import json
+from pathlib import Path, PurePosixPath
+import threading
+from types import SimpleNamespace
+from typing import Any
+
+from appsec_review.config import JobConfig, StepConfig, TaskConfig
+from appsec_review.inference import ModelRequest, ModelResult
+from appsec_review.jobs import artifacts as A
+from appsec_review.jobs.job_lean_determination import CONSUMES, JOB_ID, PRODUCES, TOPOLOGY, build_job
+from appsec_review.jobs.job_lean_determination.job import UNIT_ID
+from appsec_review.jobs.job_lean_determination.records import ClaimRow, DeterminationRoundItems, FactRow
+from appsec_review.lean.determination import vocabulary as V
+from appsec_review.lean.determination.bundle import RoundBundle, save_bundle
+from appsec_review.lean.determination.checker import ProofCheck, ProofChecker, Refusal
+from appsec_review.lean.determination.claims import Claim
+from appsec_review.lean.determination.counterexample import (
+    Assumptions,
+    FactInputs,
+    SearchResult,
+    SensitivityResult,
+)
+from appsec_review.lean.determination.facts import FactProof, FactStatement
+from appsec_review.lean.determination.identity import SourceLocation, Tool
+from appsec_review.lean.determination.proposition import FrozenProposition
+from appsec_review.lean.determination.result import (
+    Counterexample,
+    DeterminationResult,
+    NamedValue,
+    ProofEvidence,
+    SatisfiabilityCheck,
+    SensitivityCheck,
+)
+from appsec_review.lean.determination.statement_check import StatementCheck
+from appsec_review.lean.extract.library import support_digest
+from appsec_review.observability import EventLog
+from appsec_review.runtime import JobContext
+from appsec_review.runtime.artifacts import Artifact, artifact_output_dir, flip_current_symlink, write_instance_status
+from tests.unit.job_lean_statement_check import scene
+from tests.unit.job_lean_statement_check.scene import checker, reply, write_source
+from tests.unit.lean_determination.examples import (
+    CLAIM_PLACE,
+    PATH,
+    ROOT,
+    Target,
+    claim,
+    claim_set,
+    finished,
+    freeze,
+    native,
+    sha,
+)
+
+OUT_OF_BOUNDS = V.ModelErrorKind.OUT_OF_BOUNDS_READ
+ANSWER = "appsec-review/lean-proof-answer/1"
+PROOF = "theorem statement_holds : stated := by\n  omega"
+
+
+def target(**changes: Any) -> Target:
+    """``parse`` is called from the network."""
+    return usable(scene.target(called=("parse",)), **changes)
+
+
+def usable(place: Target, **changes: Any) -> Target:
+    """The target with models that the installed support library can compile."""
+    return replace(place, support=Tool("support", "1", support_digest()), **changes)
+
+
+def finding(place: Target, number: int = 1, **changes: Any) -> Claim:
+    return claim(place, **{"claim_id": f"V-{number}", "source_finding_id": f"UPSTREAM-{number}",
+                           "locations": (SourceLocation(PATH, 7, 7),), **changes})
+
+
+def proves(text: str = PROOF, rationale: str = "The bounds follow.") -> ModelResult:
+    return reply({"schema": ANSWER, "answer": "proof", "proof": text, "missing": None, "rationale": rationale})
+
+
+def gives_up(missing: str = "Nothing bounds n.") -> ModelResult:
+    return reply({"schema": ANSWER, "answer": "gave_up", "proof": None, "missing": missing, "rationale": "Tried."})
+
+
+class Writer:
+    """Answers with what ``choose`` returns for the question, or raises it, and remembers the requests."""
+
+    def __init__(self, choose: Callable[[Mapping[str, Any]], ModelResult | Exception] = lambda _: proves()) -> None:
+        self._choose, self._lock = choose, threading.Lock()
+        self.requests: list[ModelRequest] = []
+
+    def __call__(self, request: ModelRequest, *, timeout_seconds: int) -> ModelResult:
+        with self._lock:
+            self.requests.append(request)
+            said = self._choose(request.summary)
+        if isinstance(said, Exception):
+            raise said
+        return said
+
+    @classmethod
+    def in_turn(cls, *answers: ModelResult | Exception) -> Writer:
+        rest = list(answers)
+        return cls(lambda _: rest.pop(0))
+
+
+@dataclass
+class Workbench:
+    """Every tool of the job. ``searched``, ``varied``, ``tried`` and ``refuses`` replace the usual answers.
+
+    ``used`` lists what ran, in order, as pairs of the tool and what it was used for.
+    """
+
+    logs: Path
+    checker: Any
+    searched: Callable[[Claim, FrozenProposition], SearchResult] = lambda row, statement: passes(statement)
+    varied: Callable[[Claim, FrozenProposition], SensitivityResult] = lambda row, statement: varies(statement)
+    tried: Callable[[FactStatement], FactInputs] = lambda statement: allows(statement)
+    refuses: Callable[[str], str | Exception | None] = lambda source: None
+    used: list[tuple[str, str]] = field(default_factory=list)
+    entries: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    closed: bool = False
+
+    def execute(self) -> None:
+        """Stands for a run of the Lean container."""
+
+    # -- what Workshop offers
+
+    def __call__(self, unit: Any, resolved: Any, budget: Any, meter: Any) -> Workbench:
+        meter.watch(self, "lean")
+        return self
+
+    def proof_checker(self) -> Any:
+        self.execute()
+        return self.checker
+
+    def tools(self, ground: Any) -> Workbench:
+        return self
+
+    def close(self) -> None:
+        self.closed = True
+
+    # -- what ComponentTools offers
+
+    def _run(self, tool: str, subject: str) -> None:
+        self.used.append((tool, subject))
+        self.execute()
+
+    def open_search(self) -> None:
+        self._run("open_search", "")
+
+    def open_checker(self) -> None:
+        self._run("open_checker", "")
+
+    def search(self, row: Claim, statement: FrozenProposition, entries: Iterable[tuple[str, Any]]) -> SearchResult:
+        self._run("search", row.claim_id)
+        self.entries[row.claim_id] = tuple(name for name, _ in entries)
+        return replace(self.searched(row, statement), files=(self._log("search.json"),))
+
+    def sensitivity(self, row: Claim, statement: FrozenProposition) -> SensitivityResult:
+        self._run("sensitivity", row.claim_id)
+        return self.varied(row, statement)
+
+    def allowed_input(self, statement: FactStatement) -> FactInputs:
+        self._run("allowed_input", statement.function_id)
+        return self.tried(statement)
+
+    def prepare(self, statement: Any) -> Any:
+        return statement
+
+    def check(self, question: Any, theorem: str, proof: str) -> ProofCheck:
+        self._run("check", question.function_id)
+        said, log = self.refuses(proof), self._log("check.json")
+        if isinstance(said, Exception):
+            raise said
+        refusal = None if said is None else Refusal.DOES_NOT_COMPILE
+        evidence = ProofEvidence(question.ref.sha256, theorem, sha256(proof.encode()).hexdigest(), True, True, (),
+                                 self.checker, sha("log")) if said is None else None
+        return ProofCheck(evidence, refusal, said or "", log, sha("log"))
+
+    def fact_proof(self, *args: Any) -> FactProof:
+        return ProofChecker.fact_proof(SimpleNamespace(tool=self.checker), *args)
+
+    def _log(self, name: str) -> Path:
+        self.logs.mkdir(exist_ok=True)
+        path = self.logs / f"{threading.get_ident()}-{name}"
+        path.write_text(json.dumps({"log": name}))
+        return path
+
+
+def satisfiable(statement: Any, exercised: bool = True) -> SatisfiabilityCheck:
+    return SatisfiabilityCheck(statement.ref.sha256, True, exercised, (NamedValue("n", "4"),), sha("satisfiable"))
+
+
+def passes(statement: FrozenProposition, **changes: Any) -> SearchResult:
+    """No failing input, and the assumptions are met by some input."""
+    return replace(SearchResult(None, False, satisfiable(statement), {}, Assumptions.SATISFIED, 300, 200), **changes)
+
+
+def fails(statement: FrozenProposition, run: Any = None, **changes: Any) -> SearchResult:
+    """A failure in the claimed way, which the native code shows too."""
+    example = Counterexample(statement.ref.sha256, (NamedValue("n", "1"),), True, OUT_OF_BOUNDS,
+                             replace(CLAIM_PLACE, start_line=7), sha("counterexample"), run or native())
+    return passes(statement, counterexample=replace(example, **changes), as_claimed=True, failing=1)
+
+
+def varies(statement: FrozenProposition) -> SensitivityResult:
+    return SensitivityResult(SensitivityCheck(
+        statement.statement_sha256, V.VariantKind.SEEDED_FAULT, None, "The length check is removed.", sha("variant"),
+        True, OUT_OF_BOUNDS, native(), sha("sensitivity")), ())
+
+
+def allows(statement: FactStatement) -> FactInputs:
+    return FactInputs(replace(satisfiable(statement), property_exercised=False))
+
+
+@dataclass(frozen=True)
+class Given:
+    """What the jobs before this one published."""
+
+    target: Target
+    claims: tuple[Claim, ...]
+    statements: tuple[FrozenProposition, ...]
+    checks: tuple[StatementCheck, ...] = ()
+    settled: tuple[DeterminationResult, ...] = ()
+
+    @classmethod
+    def of(cls, place: Target, *claims: Claim, settled: tuple[DeterminationResult, ...] = (), freezes: Any = freeze,
+           **answers: V.CheckAnswer) -> Given:
+        """A statement for every claim that is not ``settled``. ``answers`` are those of ``Target.checks``."""
+        done = {row.claim.id for row in settled}
+        statements = {row.claim_id: freezes(place, row) for row in claims if row.claim_id not in done}
+        checks = {item.ref: item for row in claims if row.claim_id in statements for item in place.checks(
+            row, statements[row.claim_id], checker=checker().agent, **answers)}
+        return cls(place, claims, tuple(statements.values()), tuple(checks.values()), settled)
+
+    @property
+    def files(self) -> dict[Artifact, dict[str, Any]]:
+        place, state = self.target, self.target.state
+        contract, manifest = state.contract, state.manifest
+        folder = contract.contract_id
+        return {
+            A.LEAN_CLAIM_SET: {"lean-claim-set.json": claim_set(place, *self.claims).to_dict()},
+            A.LEAN_COMPONENT_CONTRACT: {f"{folder}/component-contract.json": contract.to_dict()},
+            A.LEAN_SNAPSHOT_INVENTORY: {"release/snapshot-inventory.json": place.graph.inventory.to_dict()},
+            A.LEAN_MODEL_MANIFEST: {f"{folder}/model-manifest.json": manifest.to_dict()},
+            A.LEAN_MODEL_PACKAGE: {f"{folder}/{row.path}": _module(place, row.module) for row in manifest.modules},
+            A.LEAN_FUNCTION_CORRESPONDENCE: {f"{folder}/{row.function_id}.json": row.to_dict()
+                                             for row in state.correspondences.values()},
+            A.LEAN_CORRESPONDENCE_ROUND_ITEMS: {f"{folder}/{PurePosixPath(A.LEAN_CORRESPONDENCE_ROUND_ITEMS.pattern).name}": {
+                "manifest": {"id": manifest.manifest_id, "sha256": manifest.ref.sha256},
+                "native_environment_sha256": state.native_environment_sha256}},
+            A.LEAN_FROZEN_PROPOSITION: _named(self.statements),
+            A.LEAN_UNFROZEN_RESULT: _named(self.settled),
+            A.LEAN_STATEMENT_CHECK: _named(self.checks),
+        }
+
+
+def _module(place: Target, name: str) -> str:
+    """The text whose digest the example manifest gives for a module."""
+    key = name.removeprefix("Model.t.")
+    return f"model {place.graph.digest(V.DependencyKind.FUNCTION_CLOSURE, place.graph.rows[key].key)}" + (
+        " rewritten" * (key in place.rewritten))
+
+
+def _named(rows: Iterable[Any]) -> dict[str, Any]:
+    return {f"{row.ref.sha256}.json": row.to_dict() for row in rows}
+
+
+@dataclass(frozen=True)
+class Ran:
+    given: Given
+    context: JobContext
+    result: Mapping[str, Any]
+    bench: Workbench
+    writer: Writer
+
+    @property
+    def unit(self) -> Mapping[str, Any]:
+        return self.result["outputs"][UNIT_ID]
+
+    def _records(self, artifact: Artifact, kind: Any) -> list[Any]:
+        return [kind.from_mapping(json.loads(path.read_bytes()))
+                for path in sorted(self.context.output_dir(artifact).glob("*.json"))]
+
+    @property
+    def results(self) -> dict[str, DeterminationResult]:
+        return {row.claim.id: row for row in self._records(A.LEAN_DETERMINATION_RESULT, DeterminationResult)}
+
+    @property
+    def decided(self) -> dict[str, tuple[str, str | None]]:
+        return {name: (row.outcome.value, row.undecided_reason and row.undecided_reason.value)
+                for name, row in self.results.items()}
+
+    @property
+    def fact_proofs(self) -> list[FactProof]:
+        return self._records(A.LEAN_FACT_PROOF, FactProof)
+
+    @property
+    def items(self) -> DeterminationRoundItems:
+        (record,) = self._records(A.LEAN_DETERMINATION_ROUND_ITEMS, DeterminationRoundItems)
+        return record
+
+    def row(self, claim_id: str = "V-1") -> ClaimRow:
+        return next(row for row in self.items.claims if row.claim.id == claim_id)
+
+    def fact(self, function_id: str) -> FactRow:
+        return next(row for row in self.items.facts if row.statement.id.endswith(function_id))
+
+    def steps(self, claim_id: str = "V-1") -> list[tuple[str, str]]:
+        return [(row.kind.value, row.result.value) for row in self.row(claim_id).steps]
+
+    def used(self, tool: str) -> list[str]:
+        return [subject for name, subject in self.bench.used if name == tool]
+
+    @property
+    def sources(self) -> dict[str, bytes]:
+        return {path.stem: path.read_bytes()
+                for path in sorted(self.context.output_dir(A.LEAN_PROOF_SOURCE).glob("*.lean"))}
+
+    def saved(self, pattern: str) -> list[str]:
+        folder = self.context.output_dir(A.LEAN_DETERMINATION_TOOL_IO)
+        return [path.read_text("utf-8") for path in sorted(folder.glob(pattern)) if path.is_file()]
+
+    def check_output(self) -> None:
+        for validate in build_job().output_validators:
+            validate(self.context, self.result)
+
+    def as_round(self, previous: RoundBundle | None = None) -> RoundBundle:
+        """What the round job would keep of this run."""
+        given, results = self.given, self.results
+        made = finished(given.target, given.claims, given.statements,
+                        tuple(results[row.claim_id] for row in given.claims), previous)
+        return replace(made, statement_checks=given.checks, fact_proofs=tuple(self.fact_proofs),
+                       fact_statements=tuple(self._records(A.LEAN_FACT_STATEMENT, FactStatement)),
+                       sources={**made.sources, **self.sources})
+
+
+def run(root: Path, given: Given, writer: Writer | None = None, *, name: str = "run-1",
+        previous: Iterable[RoundBundle] = (), source: str = scene.SOURCE, without: Iterable[Artifact] = (),
+        settings: Mapping[str, Any] | None = None, **answers: Any) -> Ran:
+    """Run the job with its validators. ``answers`` are the scripted answers of the ``Workbench``."""
+    run_root, rounds = root / name, []
+    _publish(run_root, {key: {} if key in set(without) else row for key, row in given.files.items()})
+    for number, bundle in enumerate(previous):
+        folder = root / f"{name}-round-{number}"
+        rounds.append({"contract_id": bundle.contract.contract_id, "path": str(folder.relative_to(ROOT)),
+                       "sha256": save_bundle(folder, bundle).sha256})
+    configuration = run_root / "data" / "configuration" / "resolved.json"
+    configuration.parent.mkdir(parents=True)
+    configuration.write_text(json.dumps({"jobs": {
+        "job_lean_model_generation": {"settings": {"previous_rounds": rounds}},
+        "job_lean_statement_check": {"settings": {}}}}))
+    attempt = run_root / "jobs" / JOB_ID / "default" / "attempt_0001"
+    attempt.mkdir(parents=True)
+    writer, bench = writer or Writer(), Workbench(root / f"{name}-logs", given.target.checker, **answers)
+    job = build_job(infer=writer, open_toolbox=bench)
+    ((step, (task,)),) = TOPOLOGY.items()
+    context = JobContext(
+        name, "attempt_0001", "unit", ROOT, run_root, attempt, root / "metadata", {},
+        JobConfig(JOB_ID, "lean_determination", 1, None, {"enabled": True, **(settings or {})},
+                  {step: StepConfig(step, 1, {}, {task: TaskConfig(task, 1, {})})}),
+        EventLog(attempt / "events.jsonl"), target_root=write_source(root / f"{name}-source", source),
+        produces=PRODUCES, consumes=CONSUMES)
+    for validate in job.input_validators:
+        validate(context, None)
+    done = Ran(given, context, job.handler(context), bench, writer)
+    assert bench.closed or not bench.used
+    done.check_output()
+    return done
+
+
+def _publish(run_root: Path, files: Mapping[Artifact, Mapping[str, Any]]) -> None:
+    for job_id in sorted({row.job for row in files}):
+        attempt = run_root / "jobs" / job_id / "default" / "attempt_0001"
+        for artifact, documents in files.items():
+            if artifact.job == job_id:
+                folder = artifact_output_dir(attempt, artifact)
+                for name, document in documents.items():
+                    (folder / name).parent.mkdir(exist_ok=True, parents=True)
+                    (folder / name).write_text(document if isinstance(document, str) else json.dumps(document))
+        write_instance_status(attempt, run_id=run_root.name, job_id=job_id, instance="default",
+                              attempt_id="attempt_0001", terminal_status="SUCCEEDED",
+                              started_at="2026-01-01T00:00:00+00:00", completed_at="2026-01-01T00:00:01+00:00",
+                              duration_ms=1000)
+        flip_current_symlink(attempt.parent, "attempt_0001")
