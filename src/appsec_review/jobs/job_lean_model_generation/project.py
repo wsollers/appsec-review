@@ -48,33 +48,47 @@ SHOWN_OPTIONS = 8
 
 @dataclass(frozen=True)
 class Selection:
-    """The contracts of this target. ``others`` lists contracts written for other targets."""
+    """The contracts of this target, ready to use. ``others`` lists contracts written for other targets.
+
+    ``readable`` has them as they were written, together with those that cannot be used.
+    """
 
     contracts: tuple[ComponentContract, ...]
+    readable: tuple[ComponentContract, ...]
     others: tuple[tuple[str, str], ...]
     problems: tuple[str, ...]
 
 
-def select_contracts(folder: Path, targets: Collection[str], libraries_folder: Path) -> Selection:
+def select_contracts(folder: Path, targets: Collection[str], libraries_folder: Path, commit: str | None) -> Selection:
     """The contracts of this target, with the shared descriptions of the libraries that each one names."""
-    contracts: dict[str, ComponentContract] = {}
     libraries, unusable = load_libraries(libraries_folder)
-    others, problems = [], [*unusable]
+    found: dict[str, list[tuple[str, ComponentContract]]] = defaultdict(list)
+    usable, readable, others, problems = [], [], [], [*unusable]
     for path in sorted(folder.glob("*.json")):
         try:
             contract = ComponentContract.from_mapping(json.loads(path.read_text(encoding="utf-8")))
-            if contract.snapshot.target in targets:
-                contract = expand(contract, libraries)
         except (OSError, ValueError) as error:
             problems.append(f"component contract {path.name} cannot be used: {error}")
             continue
-        if contract.snapshot.target not in targets:
-            others.append((contract.contract_id, contract.snapshot.target))
-        elif contract.contract_id in contracts:
-            problems.append(f"component contract {path.name} repeats the ID {contract.contract_id}")
+        if contract.snapshot.target in targets:
+            found[contract.contract_id].append((path.name, contract))
         else:
-            contracts[contract.contract_id] = contract
-    return Selection(tuple(contracts[key] for key in sorted(contracts)), tuple(others), tuple(problems))
+            others.append((contract.contract_id, contract.snapshot.target))
+    for name, rows in sorted(found.items()):
+        if len(rows) > 1:
+            files = ", ".join(file for file, _ in rows)
+            rows = [row for row in rows if commit is not None and row[1].snapshot.git_sha == commit]
+            used = f"only {rows[0][0]} is used, which is for the commit of this run" if len(rows) == 1 else "none is used"
+            problems.append(f"component contracts {files} have the same ID {name}, so {used}")
+            if len(rows) != 1:
+                continue
+        [(file, contract)] = rows
+        readable.append(contract)
+        try:
+            usable.append(expand(contract, libraries))
+        except ValueError as error:
+            problems.append(f"component contract {file} cannot be used: {error}")
+    return Selection(tuple(usable), tuple(readable), tuple(others), tuple(problems))
 
 
 def folder_identity(*folders: Path) -> str:
@@ -91,6 +105,17 @@ def target_names(identity: ResolvedTargetIdentity, configured: str | None) -> tu
     return tuple(dict.fromkeys((identity.target_id, identity.target_id.rsplit("/", 1)[-1])))
 
 
+def beginnings(targets: Collection[str], others: Collection[str]) -> list[str]:
+    """The names in ``others`` that a target name begins with, such as ``ddnet`` for ``ddnet-20.2.1``."""
+    return sorted({name for name in others for target in targets if target.casefold().startswith(name.casefold())})
+
+
+def run_commit(identity: ResolvedTargetIdentity) -> str | None:
+    """The commit of the run if it is recorded in full."""
+    commit = identity.snapshot_commit
+    return commit if commit and len(commit) in (40, 64) else None
+
+
 def snapshot_of(target: str, identity: ResolvedTargetIdentity) -> SnapshotRef:
     """The source state of this run. The content digest tells a changed checkout from its commit."""
     commit, content = identity.snapshot_commit, identity.source_fingerprint
@@ -102,7 +127,7 @@ def snapshot_of(target: str, identity: ResolvedTargetIdentity) -> SnapshotRef:
         "snapshot_id": label,
         "content_algorithm": CONTENT_ALGORITHM if content else None,
         "content_sha256": content,
-        "git_sha": commit if commit and len(commit) in (40, 64) else None,
+        "git_sha": run_commit(identity),
     })
 
 

@@ -69,15 +69,20 @@ def test_the_decisions_change_only_what_people_read(tmp_path: Path, monkeypatch:
         assert set(files) == set(off)
         assert {name for name in off if files[name] != off[name]} == READ_BY_PEOPLE
 
-    titles = [row["title"] for name in ("defects", "backlog_defects")
-              for row in json.loads(off["detailed-finding-report.json"])[name]]
-    assert titles
+    listed = json.loads(off["detailed-finding-report.json"])
+    titles = [row["title"] for name in ("defects", "backlog_defects") for row in listed[name]]
+    refuted = listed["defects"][0]
+    assert refuted["disposition"] == "confirmed"
     for name in READ_BY_PEOPLE:
         assert SECTION not in kept[name] and SECTION in moved[name]
         for text in (kept[name], moved[name]):
             assert all(title in text for title in titles)
             assert "Refuted by a proof about the generated model. Rests on 1 assumption" in text
             assert "Undecided. The model was not compared with the code." in text
+            line = ("The review and Lean contradict each other on 1 finding. Confirmed by the review and refuted by "
+                    f"Lean: {refuted['finding_id']}.")
+            text = text.replace("{-}", "-")
+            assert line in text and text.index(line) < text.index("Each finding shows its Lean decision")
 
 
 def test_a_run_without_any_model_shows_the_reason_and_marks_no_finding(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

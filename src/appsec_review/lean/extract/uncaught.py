@@ -182,7 +182,7 @@ class Exceptions:
 
     def _read(self, key: Key) -> _Code:
         unit, name = key
-        fn = self.program.digests[unit].m.function(name)
+        fn = self.program.digests[unit].m.function(name, keep=False)
         if fn is None:
             raise ValueError(f"no code for {name}")
         pads = {block.name: _pad(block.instrs) for block in fn.blocks}
