@@ -1,0 +1,831 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-udp-fields",
+  "title": "Smoke C++ game server: reading the fields of a JSON request",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "anonymous-namespace-.json_int64:8a8fc6708d",
+      "role": "entry",
+      "qualified_name": "(anonymous namespace)::json_int64",
+      "linkage_name": "_ZN12_GLOBAL__N_110json_int64ERKN8nlohmann4jsonEPKcl",
+      "unit": "gameserver/src/udp_server.cpp",
+      "source_path": "gameserver/src/udp_server.cpp",
+      "start_line": 133,
+      "end_line": 142,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "obj is a live JSON object.",
+          "lean_expr": "readable(obj, 136) ∧ aligned(obj, 8) ∧ initialized(obj, 4) ∧ u32(obj) = 1 ∧ initialized(obj + 104, 32) ∧ u64(obj + 128) < 65535 ∧ (u64(obj + 128) = 0 → ptr(obj + 104) = null ∧ ptr(obj + 112) = obj + 96 ∧ ptr(obj + 120) = obj + 96)",
+          "assumption_ids": [
+            "request-object"
+          ]
+        },
+        {
+          "precondition_id": "node",
+          "statement": "The root of the tree of members is a live node with a name.",
+          "lean_expr": "1 ≤ u64(obj + 128) → readable(ptr(obj + 104), 200) ∧ aligned(ptr(obj + 104), 8) ∧ initialized(ptr(obj + 104), 4) ∧ initialized(ptr(obj + 104) + 8, 24) ∧ ptr(ptr(obj + 104) + 8) = obj + 96 ∧ u64(ptr(obj + 104) + 40) < 65535 ∧ plain(ptr(ptr(obj + 104) + 32), u64(ptr(obj + 104) + 40) + 1)",
+          "assumption_ids": [
+            "request-node"
+          ]
+        },
+        {
+          "precondition_id": "member",
+          "statement": "The member at the root has a valid value.",
+          "lean_expr": "1 ≤ u64(obj + 128) → initialized(ptr(obj + 104) + 64, 5) ∧ u32(ptr(obj + 104) + 64) ≤ 7 ∧ u8(ptr(obj + 104) + 64 + 4) ≤ 1 ∧ initialized(ptr(obj + 104) + 64 + 8, 24) ∧ (u64(ptr(obj + 104) + 64 + 24) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(obj + 104) + 64 + 24) ∧ u64(ptr(obj + 104) + 64 + 24) < 0xfff0000000000000)) ∧ u64(ptr(obj + 104) + 64 + 40) < 65535 ∧ plain(ptr(ptr(obj + 104) + 64 + 32), u64(ptr(obj + 104) + 64 + 40) + 1)",
+          "assumption_ids": [
+            "request-member"
+          ]
+        },
+        {
+          "precondition_id": "single",
+          "statement": "An object with one member has a tree of one node.",
+          "lean_expr": "u64(obj + 128) = 1 → ptr(ptr(obj + 104) + 16) = null ∧ ptr(ptr(obj + 104) + 24) = null ∧ ptr(obj + 112) = ptr(obj + 104) ∧ ptr(obj + 120) = ptr(obj + 104)",
+          "assumption_ids": [
+            "request-single"
+          ]
+        },
+        {
+          "precondition_id": "key",
+          "statement": "key is a zero-terminated text of at most 11 characters.",
+          "lean_expr": "terminated(key) ∧ strlen(key) ≤ 11",
+          "assumption_ids": [
+            "integer-field-names"
+          ]
+        },
+        {
+          "precondition_id": "fallback",
+          "statement": "fallback is 0.",
+          "lean_expr": "fallback.toInt = 0",
+          "assumption_ids": [
+            "integer-fallback"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.json_double:49a015fcca",
+      "role": "entry",
+      "qualified_name": "(anonymous namespace)::json_double",
+      "linkage_name": "_ZN12_GLOBAL__N_111json_doubleERKN8nlohmann4jsonEPKcd",
+      "unit": "gameserver/src/udp_server.cpp",
+      "source_path": "gameserver/src/udp_server.cpp",
+      "start_line": 125,
+      "end_line": 131,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "obj is a live JSON object.",
+          "lean_expr": "readable(obj, 136) ∧ aligned(obj, 8) ∧ initialized(obj, 4) ∧ u32(obj) = 1 ∧ initialized(obj + 104, 32) ∧ u64(obj + 128) < 65535 ∧ (u64(obj + 128) = 0 → ptr(obj + 104) = null ∧ ptr(obj + 112) = obj + 96 ∧ ptr(obj + 120) = obj + 96)",
+          "assumption_ids": [
+            "request-object"
+          ]
+        },
+        {
+          "precondition_id": "node",
+          "statement": "The root of the tree of members is a live node with a name.",
+          "lean_expr": "1 ≤ u64(obj + 128) → readable(ptr(obj + 104), 200) ∧ aligned(ptr(obj + 104), 8) ∧ initialized(ptr(obj + 104), 4) ∧ initialized(ptr(obj + 104) + 8, 24) ∧ ptr(ptr(obj + 104) + 8) = obj + 96 ∧ u64(ptr(obj + 104) + 40) < 65535 ∧ plain(ptr(ptr(obj + 104) + 32), u64(ptr(obj + 104) + 40) + 1)",
+          "assumption_ids": [
+            "request-node"
+          ]
+        },
+        {
+          "precondition_id": "member",
+          "statement": "The member at the root has a valid value.",
+          "lean_expr": "1 ≤ u64(obj + 128) → initialized(ptr(obj + 104) + 64, 5) ∧ u32(ptr(obj + 104) + 64) ≤ 7 ∧ u8(ptr(obj + 104) + 64 + 4) ≤ 1 ∧ initialized(ptr(obj + 104) + 64 + 8, 24) ∧ (u64(ptr(obj + 104) + 64 + 24) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(obj + 104) + 64 + 24) ∧ u64(ptr(obj + 104) + 64 + 24) < 0xfff0000000000000)) ∧ u64(ptr(obj + 104) + 64 + 40) < 65535 ∧ plain(ptr(ptr(obj + 104) + 64 + 32), u64(ptr(obj + 104) + 64 + 40) + 1)",
+          "assumption_ids": [
+            "request-member"
+          ]
+        },
+        {
+          "precondition_id": "single",
+          "statement": "An object with one member has a tree of one node.",
+          "lean_expr": "u64(obj + 128) = 1 → ptr(ptr(obj + 104) + 16) = null ∧ ptr(ptr(obj + 104) + 24) = null ∧ ptr(obj + 112) = ptr(obj + 104) ∧ ptr(obj + 120) = ptr(obj + 104)",
+          "assumption_ids": [
+            "request-single"
+          ]
+        },
+        {
+          "precondition_id": "key",
+          "statement": "key is a zero-terminated text of at most 3 characters.",
+          "lean_expr": "terminated(key) ∧ strlen(key) ≤ 3",
+          "assumption_ids": [
+            "number-field-names"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.json_string:ffcb2416bc",
+      "role": "entry",
+      "qualified_name": "(anonymous namespace)::json_string",
+      "linkage_name": "_ZN12_GLOBAL__N_111json_stringERKN8nlohmann4jsonEPKcRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "unit": "gameserver/src/udp_server.cpp",
+      "source_path": "gameserver/src/udp_server.cpp",
+      "start_line": 105,
+      "end_line": 123,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "obj is a live JSON object.",
+          "lean_expr": "readable(obj, 136) ∧ aligned(obj, 8) ∧ initialized(obj, 4) ∧ u32(obj) = 1 ∧ initialized(obj + 104, 32) ∧ u64(obj + 128) < 65535 ∧ (u64(obj + 128) = 0 → ptr(obj + 104) = null ∧ ptr(obj + 112) = obj + 96 ∧ ptr(obj + 120) = obj + 96)",
+          "assumption_ids": [
+            "request-object"
+          ]
+        },
+        {
+          "precondition_id": "node",
+          "statement": "The root of the tree of members is a live node with a name.",
+          "lean_expr": "1 ≤ u64(obj + 128) → readable(ptr(obj + 104), 200) ∧ aligned(ptr(obj + 104), 8) ∧ initialized(ptr(obj + 104), 4) ∧ initialized(ptr(obj + 104) + 8, 24) ∧ ptr(ptr(obj + 104) + 8) = obj + 96 ∧ u64(ptr(obj + 104) + 40) < 65535 ∧ plain(ptr(ptr(obj + 104) + 32), u64(ptr(obj + 104) + 40) + 1)",
+          "assumption_ids": [
+            "request-node"
+          ]
+        },
+        {
+          "precondition_id": "member",
+          "statement": "The member at the root has a valid value.",
+          "lean_expr": "1 ≤ u64(obj + 128) → initialized(ptr(obj + 104) + 64, 5) ∧ u32(ptr(obj + 104) + 64) ≤ 7 ∧ u8(ptr(obj + 104) + 64 + 4) ≤ 1 ∧ initialized(ptr(obj + 104) + 64 + 8, 24) ∧ (u64(ptr(obj + 104) + 64 + 24) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(obj + 104) + 64 + 24) ∧ u64(ptr(obj + 104) + 64 + 24) < 0xfff0000000000000)) ∧ u64(ptr(obj + 104) + 64 + 40) < 65535 ∧ plain(ptr(ptr(obj + 104) + 64 + 32), u64(ptr(obj + 104) + 64 + 40) + 1)",
+          "assumption_ids": [
+            "request-member"
+          ]
+        },
+        {
+          "precondition_id": "single",
+          "statement": "An object with one member has a tree of one node.",
+          "lean_expr": "u64(obj + 128) = 1 → ptr(ptr(obj + 104) + 16) = null ∧ ptr(ptr(obj + 104) + 24) = null ∧ ptr(obj + 112) = ptr(obj + 104) ∧ ptr(obj + 120) = ptr(obj + 104)",
+          "assumption_ids": [
+            "request-single"
+          ]
+        },
+        {
+          "precondition_id": "key",
+          "statement": "key is a zero-terminated text of at most 12 characters.",
+          "lean_expr": "terminated(key) ∧ strlen(key) ≤ 12",
+          "assumption_ids": [
+            "text-field-names"
+          ]
+        },
+        {
+          "precondition_id": "result-storage",
+          "statement": "The storage for the returned string is live and aligned.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "text-result"
+          ]
+        },
+        {
+          "precondition_id": "fallback",
+          "statement": "fallback is a live string of fewer than 65535 bytes.",
+          "lean_expr": "aligned(fallback, 8) ∧ u64(fallback + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(fallback), u64(fallback + 8) + 1) ∧ u64(fallback + 8) < 65535",
+          "assumption_ids": [
+            "text-fallback"
+          ]
+        },
+        {
+          "precondition_id": "separate",
+          "statement": "The result does not overlap the inputs.",
+          "lean_expr": "separate(agg_result, 32, obj, 136) ∧ (1 ≤ u64(obj + 128) → separate(agg_result, 32, ptr(obj + 104), 200) ∧ separate(agg_result, 32, ptr(ptr(obj + 104) + 32), u64(ptr(obj + 104) + 40) + 1) ∧ separate(agg_result, 32, ptr(ptr(obj + 104) + 96), u64(ptr(obj + 104) + 104) + 1)) ∧ separate(agg_result, 32, fallback, 32) ∧ separate(agg_result, 32, ptr(fallback), u64(fallback + 8) + 1) ∧ separate(agg_result, 32, key, strlen(key) + 1)",
+          "assumption_ids": [
+            "text-result-apart"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "text-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.json_vec3:24cb3f1cb1",
+      "role": "entry",
+      "qualified_name": "(anonymous namespace)::json_vec3",
+      "linkage_name": "_ZN12_GLOBAL__N_19json_vec3ERKN8nlohmann4jsonEPKcRKSt5arrayIdLm3EE",
+      "unit": "gameserver/src/udp_server.cpp",
+      "source_path": "gameserver/src/udp_server.cpp",
+      "start_line": 144,
+      "end_line": 163,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "obj is a live JSON object.",
+          "lean_expr": "readable(obj, 136) ∧ aligned(obj, 8) ∧ initialized(obj, 4) ∧ u32(obj) = 1 ∧ initialized(obj + 104, 32) ∧ u64(obj + 128) < 65535 ∧ (u64(obj + 128) = 0 → ptr(obj + 104) = null ∧ ptr(obj + 112) = obj + 96 ∧ ptr(obj + 120) = obj + 96)",
+          "assumption_ids": [
+            "request-object"
+          ]
+        },
+        {
+          "precondition_id": "node",
+          "statement": "The root of the tree of members is a live node with a name.",
+          "lean_expr": "1 ≤ u64(obj + 128) → readable(ptr(obj + 104), 200) ∧ aligned(ptr(obj + 104), 8) ∧ initialized(ptr(obj + 104), 4) ∧ initialized(ptr(obj + 104) + 8, 24) ∧ ptr(ptr(obj + 104) + 8) = obj + 96 ∧ u64(ptr(obj + 104) + 40) < 65535 ∧ plain(ptr(ptr(obj + 104) + 32), u64(ptr(obj + 104) + 40) + 1)",
+          "assumption_ids": [
+            "request-node"
+          ]
+        },
+        {
+          "precondition_id": "member",
+          "statement": "The member at the root has a valid value.",
+          "lean_expr": "1 ≤ u64(obj + 128) → initialized(ptr(obj + 104) + 64, 5) ∧ u32(ptr(obj + 104) + 64) ≤ 7 ∧ u8(ptr(obj + 104) + 64 + 4) ≤ 1 ∧ initialized(ptr(obj + 104) + 64 + 8, 24) ∧ (u64(ptr(obj + 104) + 64 + 24) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(obj + 104) + 64 + 24) ∧ u64(ptr(obj + 104) + 64 + 24) < 0xfff0000000000000)) ∧ u64(ptr(obj + 104) + 64 + 40) < 65535 ∧ plain(ptr(ptr(obj + 104) + 64 + 32), u64(ptr(obj + 104) + 64 + 40) + 1)",
+          "assumption_ids": [
+            "request-member"
+          ]
+        },
+        {
+          "precondition_id": "single",
+          "statement": "An object with one member has a tree of one node.",
+          "lean_expr": "u64(obj + 128) = 1 → ptr(ptr(obj + 104) + 16) = null ∧ ptr(ptr(obj + 104) + 24) = null ∧ ptr(obj + 112) = ptr(obj + 104) ∧ ptr(obj + 120) = ptr(obj + 104)",
+          "assumption_ids": [
+            "request-single"
+          ]
+        },
+        {
+          "precondition_id": "key",
+          "statement": "key is a zero-terminated text of at most 8 characters.",
+          "lean_expr": "terminated(key) ∧ strlen(key) ≤ 8",
+          "assumption_ids": [
+            "vector-field-names"
+          ]
+        },
+        {
+          "precondition_id": "result-storage",
+          "statement": "The storage for the returned array is live and aligned.",
+          "lean_expr": "writable(agg_result, 24) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "vector-result"
+          ]
+        },
+        {
+          "precondition_id": "fallback",
+          "statement": "fallback is a live array of three numbers.",
+          "lean_expr": "aligned(fallback, 8) ∧ plain(fallback, 24)",
+          "assumption_ids": [
+            "vector-fallback"
+          ]
+        },
+        {
+          "precondition_id": "separate",
+          "statement": "The result does not overlap the inputs.",
+          "lean_expr": "separate(agg_result, 24, obj, 136) ∧ (1 ≤ u64(obj + 128) → separate(agg_result, 24, ptr(obj + 104), 200) ∧ separate(agg_result, 24, ptr(ptr(obj + 104) + 32), u64(ptr(obj + 104) + 40) + 1) ∧ separate(agg_result, 24, ptr(ptr(obj + 104) + 96), u64(ptr(obj + 104) + 104) + 1)) ∧ separate(agg_result, 24, fallback, 24) ∧ separate(agg_result, 24, key, strlen(key) + 1)",
+          "assumption_ids": [
+            "vector-result-apart"
+          ]
+        },
+        {
+          "precondition_id": "row",
+          "statement": "An array at the root of the tree is a live row of values.",
+          "lean_expr": "(1 ≤ u64(obj + 128) ∧ u32(ptr(obj + 104) + 64) = 2) → ((ptr(ptr(obj + 104) + 128) = null ∧ ptr(ptr(obj + 104) + 136) = null) ∨ (aligned(ptr(ptr(obj + 104) + 128), 8) ∧ readable(ptr(ptr(obj + 104) + 128), distance(ptr(ptr(obj + 104) + 128), ptr(ptr(obj + 104) + 136))) ∧ (distance(ptr(ptr(obj + 104) + 128), ptr(ptr(obj + 104) + 136)) = 136 ∨ distance(ptr(ptr(obj + 104) + 128), ptr(ptr(obj + 104) + 136)) = 272 ∨ 408 ≤ distance(ptr(ptr(obj + 104) + 128), ptr(ptr(obj + 104) + 136)))))",
+          "assumption_ids": [
+            "vector-row"
+          ]
+        },
+        {
+          "precondition_id": "first",
+          "statement": "The first of three or more values is valid.",
+          "lean_expr": "((1 ≤ u64(obj + 128) ∧ u32(ptr(obj + 104) + 64) = 2) ∧ ptr(ptr(obj + 104) + 128) ≠ null ∧ 408 ≤ distance(ptr(ptr(obj + 104) + 128), ptr(ptr(obj + 104) + 136))) → initialized(ptr(ptr(obj + 104) + 128), 4) ∧ u32(ptr(ptr(obj + 104) + 128)) ≤ 7 ∧ initialized(ptr(ptr(obj + 104) + 128) + 8, 24) ∧ (u64(ptr(ptr(obj + 104) + 128) + 24) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(ptr(obj + 104) + 128) + 24) ∧ u64(ptr(ptr(obj + 104) + 128) + 24) < 0xfff0000000000000))",
+          "assumption_ids": [
+            "vector-first"
+          ]
+        },
+        {
+          "precondition_id": "second",
+          "statement": "The second of three or more values is valid.",
+          "lean_expr": "((1 ≤ u64(obj + 128) ∧ u32(ptr(obj + 104) + 64) = 2) ∧ ptr(ptr(obj + 104) + 128) ≠ null ∧ 408 ≤ distance(ptr(ptr(obj + 104) + 128), ptr(ptr(obj + 104) + 136))) → initialized(ptr(ptr(obj + 104) + 128) + 136, 4) ∧ u32(ptr(ptr(obj + 104) + 128) + 136) ≤ 7 ∧ initialized(ptr(ptr(obj + 104) + 128) + 136 + 8, 24) ∧ (u64(ptr(ptr(obj + 104) + 128) + 136 + 24) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(ptr(obj + 104) + 128) + 136 + 24) ∧ u64(ptr(ptr(obj + 104) + 128) + 136 + 24) < 0xfff0000000000000))",
+          "assumption_ids": [
+            "vector-second"
+          ]
+        },
+        {
+          "precondition_id": "third",
+          "statement": "The third of three or more values is valid.",
+          "lean_expr": "((1 ≤ u64(obj + 128) ∧ u32(ptr(obj + 104) + 64) = 2) ∧ ptr(ptr(obj + 104) + 128) ≠ null ∧ 408 ≤ distance(ptr(ptr(obj + 104) + 128), ptr(ptr(obj + 104) + 136))) → initialized(ptr(ptr(obj + 104) + 128) + 272, 4) ∧ u32(ptr(ptr(obj + 104) + 128) + 272) ≤ 7 ∧ initialized(ptr(ptr(obj + 104) + 128) + 272 + 8, 24) ∧ (u64(ptr(ptr(obj + 104) + 128) + 272 + 24) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(ptr(obj + 104) + 128) + 272 + 24) ∧ u64(ptr(ptr(obj + 104) + 128) + 272 + 24) < 0xfff0000000000000))",
+          "assumption_ids": [
+            "vector-third"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "game-port",
+      "description": "One datagram on the UDP game port, which main receives and passes to handle_datagram. Any host that can reach the port chooses its bytes and its length.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "request-object",
+      "kind": "caller_obligation",
+      "statement": "obj is a live JSON object, 136 bytes in the analysed build, with fewer than 65535 members. The handlers pass the client's request. on_camera_sync may pass its rig member instead, after checking that it is an object, and json_vec3 passes a member that it has checked in the same way. handle_datagram passes a request on only when it is an object. An object without members has an empty tree of members. The request is the JSON text of one datagram, which main receives into 65535 bytes. Decoding a JSON string never makes it longer.",
+      "guarantor": "caller",
+      "guarantor_detail": "The handlers of StudioUdpServer",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(obj, 136) ∧ aligned(obj, 8) ∧ initialized(obj, 4) ∧ u32(obj) = 1 ∧ initialized(obj + 104, 32) ∧ u64(obj + 128) < 65535 ∧ (u64(obj + 128) = 0 → ptr(obj + 104) = null ∧ ptr(obj + 112) = obj + 96 ∧ ptr(obj + 120) = obj + 96)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer::handle_datagram, req",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::ensure_session, on_ticket_join, on_state_tick, on_camera_sync and on_diag_console",
+        "third_party/studio_compat/nlohmann/json.hpp: value_t, class json, parse_value"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110json_int64ERKN8nlohmann4jsonEPKcl@gameserver/src/udp_server.cpp",
+          "sha256": "4acfa9203b4516cf538e7a3b7b44bc8c07fecc66a8c5dfcae6eeb5dbc7eb5890"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111json_doubleERKN8nlohmann4jsonEPKcd@gameserver/src/udp_server.cpp",
+          "sha256": "c4c45377d66a0bedd785f29a4a6978d00a0b423c14916b2c156e59e13b26a447"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111json_stringERKN8nlohmann4jsonEPKcRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "18c327bf2e07414f86a4ea0a3cdfc2348435ba8c88b90cde0f239d81b4e99be6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19json_vec3ERKN8nlohmann4jsonEPKcRKSt5arrayIdLm3EE@gameserver/src/udp_server.cpp",
+          "sha256": "626a744032c9e82329385bf31b9dd43c4e445dcc9d97f186e9b3da6cb9920644"
+        }
+      ]
+    },
+    {
+      "assumption_id": "request-node",
+      "kind": "caller_obligation",
+      "statement": "When obj has members, the root of their tree is a live node of 200 bytes that points back to obj. The name of the member is a live text of fewer than 65535 bytes that the client chose. The same holds for every other node, which no expression can say. The request is the JSON text of one datagram, which main receives into 65535 bytes. Decoding a JSON string never makes it longer.",
+      "guarantor": "caller",
+      "guarantor_detail": "The handlers of StudioUdpServer",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ u64(obj + 128) → readable(ptr(obj + 104), 200) ∧ aligned(ptr(obj + 104), 8) ∧ initialized(ptr(obj + 104), 4) ∧ initialized(ptr(obj + 104) + 8, 24) ∧ ptr(ptr(obj + 104) + 8) = obj + 96 ∧ u64(ptr(obj + 104) + 40) < 65535 ∧ plain(ptr(ptr(obj + 104) + 32), u64(ptr(obj + 104) + 40) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer::handle_datagram, req",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::ensure_session, on_ticket_join, on_state_tick, on_camera_sync and on_diag_console",
+        "third_party/studio_compat/nlohmann/json.hpp: value_t, class json, parse_value",
+        "third_party/studio_compat/nlohmann/json.hpp: parse_string_token"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110json_int64ERKN8nlohmann4jsonEPKcl@gameserver/src/udp_server.cpp",
+          "sha256": "4acfa9203b4516cf538e7a3b7b44bc8c07fecc66a8c5dfcae6eeb5dbc7eb5890"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111json_doubleERKN8nlohmann4jsonEPKcd@gameserver/src/udp_server.cpp",
+          "sha256": "c4c45377d66a0bedd785f29a4a6978d00a0b423c14916b2c156e59e13b26a447"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111json_stringERKN8nlohmann4jsonEPKcRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "18c327bf2e07414f86a4ea0a3cdfc2348435ba8c88b90cde0f239d81b4e99be6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19json_vec3ERKN8nlohmann4jsonEPKcRKSt5arrayIdLm3EE@gameserver/src/udp_server.cpp",
+          "sha256": "626a744032c9e82329385bf31b9dd43c4e445dcc9d97f186e9b3da6cb9920644"
+        }
+      ]
+    },
+    {
+      "assumption_id": "request-member",
+      "kind": "caller_obligation",
+      "statement": "When obj has members, the value at the root of their tree has a known type, a number that is finite and a text of fewer than 65535 bytes. The client chooses the type and the content. parse discards a request with a number that is not finite. The same holds for every other member, which no expression can say. The request is the JSON text of one datagram, which main receives into 65535 bytes. Decoding a JSON string never makes it longer.",
+      "guarantor": "caller",
+      "guarantor_detail": "The handlers of StudioUdpServer",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ u64(obj + 128) → initialized(ptr(obj + 104) + 64, 5) ∧ u32(ptr(obj + 104) + 64) ≤ 7 ∧ u8(ptr(obj + 104) + 64 + 4) ≤ 1 ∧ initialized(ptr(obj + 104) + 64 + 8, 24) ∧ (u64(ptr(obj + 104) + 64 + 24) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(obj + 104) + 64 + 24) ∧ u64(ptr(obj + 104) + 64 + 24) < 0xfff0000000000000)) ∧ u64(ptr(obj + 104) + 64 + 40) < 65535 ∧ plain(ptr(ptr(obj + 104) + 64 + 32), u64(ptr(obj + 104) + 64 + 40) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer::handle_datagram, req",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::ensure_session, on_ticket_join, on_state_tick, on_camera_sync and on_diag_console",
+        "third_party/studio_compat/nlohmann/json.hpp: value_t, class json, parse_value",
+        "third_party/studio_compat/nlohmann/json.hpp: parse_string_token, parse_number_token"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110json_int64ERKN8nlohmann4jsonEPKcl@gameserver/src/udp_server.cpp",
+          "sha256": "4acfa9203b4516cf538e7a3b7b44bc8c07fecc66a8c5dfcae6eeb5dbc7eb5890"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111json_doubleERKN8nlohmann4jsonEPKcd@gameserver/src/udp_server.cpp",
+          "sha256": "c4c45377d66a0bedd785f29a4a6978d00a0b423c14916b2c156e59e13b26a447"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111json_stringERKN8nlohmann4jsonEPKcRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "18c327bf2e07414f86a4ea0a3cdfc2348435ba8c88b90cde0f239d81b4e99be6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19json_vec3ERKN8nlohmann4jsonEPKcRKSt5arrayIdLm3EE@gameserver/src/udp_server.cpp",
+          "sha256": "626a744032c9e82329385bf31b9dd43c4e445dcc9d97f186e9b3da6cb9920644"
+        }
+      ]
+    },
+    {
+      "assumption_id": "request-single",
+      "kind": "caller_obligation",
+      "statement": "When obj has exactly one member, the root of the tree has no further nodes below it and is both the first and the last. Larger trees are valid as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "The handlers of StudioUdpServer",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(obj + 128) = 1 → ptr(ptr(obj + 104) + 16) = null ∧ ptr(ptr(obj + 104) + 24) = null ∧ ptr(obj + 112) = ptr(obj + 104) ∧ ptr(obj + 120) = ptr(obj + 104)",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/nlohmann/json.hpp: object_t",
+        "libstdc++ of GCC 13, bits/stl_tree.h"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110json_int64ERKN8nlohmann4jsonEPKcl@gameserver/src/udp_server.cpp",
+          "sha256": "4acfa9203b4516cf538e7a3b7b44bc8c07fecc66a8c5dfcae6eeb5dbc7eb5890"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111json_doubleERKN8nlohmann4jsonEPKcd@gameserver/src/udp_server.cpp",
+          "sha256": "c4c45377d66a0bedd785f29a4a6978d00a0b423c14916b2c156e59e13b26a447"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111json_stringERKN8nlohmann4jsonEPKcRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "18c327bf2e07414f86a4ea0a3cdfc2348435ba8c88b90cde0f239d81b4e99be6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19json_vec3ERKN8nlohmann4jsonEPKcRKSt5arrayIdLm3EE@gameserver/src/udp_server.cpp",
+          "sha256": "626a744032c9e82329385bf31b9dd43c4e445dcc9d97f186e9b3da6cb9920644"
+        }
+      ]
+    },
+    {
+      "assumption_id": "text-field-names",
+      "kind": "caller_obligation",
+      "statement": "key is a zero-terminated constant of the program with at most 12 characters. The callers pass session_id, player, display_name, build, preset, cmd, key, name, cvar and value.",
+      "guarantor": "caller",
+      "guarantor_detail": "Every caller, with a constant",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(key) ∧ strlen(key) ≤ 12",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: the json_string calls"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111json_stringERKN8nlohmann4jsonEPKcRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "18c327bf2e07414f86a4ea0a3cdfc2348435ba8c88b90cde0f239d81b4e99be6"
+        }
+      ]
+    },
+    {
+      "assumption_id": "number-field-names",
+      "kind": "caller_obligation",
+      "statement": "key is a zero-terminated constant of the program with at most 3 characters. The callers pass fov, x, y and z.",
+      "guarantor": "caller",
+      "guarantor_detail": "Every caller, with a constant",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(key) ∧ strlen(key) ≤ 3",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: the json_double calls"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111json_doubleERKN8nlohmann4jsonEPKcd@gameserver/src/udp_server.cpp",
+          "sha256": "c4c45377d66a0bedd785f29a4a6978d00a0b423c14916b2c156e59e13b26a447"
+        }
+      ]
+    },
+    {
+      "assumption_id": "integer-field-names",
+      "kind": "caller_obligation",
+      "statement": "key is a zero-terminated constant of the program with at most 11 characters. The callers pass score_delta.",
+      "guarantor": "caller",
+      "guarantor_detail": "Every caller, with a constant",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(key) ∧ strlen(key) ≤ 11",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: the json_int64 calls"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110json_int64ERKN8nlohmann4jsonEPKcl@gameserver/src/udp_server.cpp",
+          "sha256": "4acfa9203b4516cf538e7a3b7b44bc8c07fecc66a8c5dfcae6eeb5dbc7eb5890"
+        }
+      ]
+    },
+    {
+      "assumption_id": "vector-field-names",
+      "kind": "caller_obligation",
+      "statement": "key is a zero-terminated constant of the program with at most 8 characters. The callers pass pos, vel, position and rotation.",
+      "guarantor": "caller",
+      "guarantor_detail": "Every caller, with a constant",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(key) ∧ strlen(key) ≤ 8",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: the json_vec3 calls"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19json_vec3ERKN8nlohmann4jsonEPKcRKSt5arrayIdLm3EE@gameserver/src/udp_server.cpp",
+          "sha256": "626a744032c9e82329385bf31b9dd43c4e445dcc9d97f186e9b3da6cb9920644"
+        }
+      ]
+    },
+    {
+      "assumption_id": "text-result",
+      "kind": "caller_obligation",
+      "statement": "The returned std::string is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: the json_string calls"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111json_stringERKN8nlohmann4jsonEPKcRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "18c327bf2e07414f86a4ea0a3cdfc2348435ba8c88b90cde0f239d81b4e99be6"
+        }
+      ]
+    },
+    {
+      "assumption_id": "text-fallback",
+      "kind": "caller_obligation",
+      "statement": "fallback is a live std::string of fewer than 65535 bytes. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Most calls pass an empty text or status. For the name of a setting, on_diag_console passes what another json_string call read from the same request, so the client chooses that text. The request is the JSON text of one datagram, which main receives into 65535 bytes. Decoding a JSON string never makes it longer. A number becomes at most 317 characters.",
+      "guarantor": "caller",
+      "guarantor_detail": "The handlers of StudioUdpServer",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(fallback, 8) ∧ u64(fallback + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(fallback), u64(fallback + 8) + 1) ∧ u64(fallback + 8) < 65535",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: the json_string calls",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::on_diag_console, key"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111json_stringERKN8nlohmann4jsonEPKcRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "18c327bf2e07414f86a4ea0a3cdfc2348435ba8c88b90cde0f239d81b4e99be6"
+        }
+      ]
+    },
+    {
+      "assumption_id": "text-result-apart",
+      "kind": "caller_obligation",
+      "statement": "The storage for the result overlaps none of the inputs. It is new storage of the caller, the request and the fallback exist before the call, and key is a constant.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(agg_result, 32, obj, 136) ∧ (1 ≤ u64(obj + 128) → separate(agg_result, 32, ptr(obj + 104), 200) ∧ separate(agg_result, 32, ptr(ptr(obj + 104) + 32), u64(ptr(obj + 104) + 40) + 1) ∧ separate(agg_result, 32, ptr(ptr(obj + 104) + 96), u64(ptr(obj + 104) + 104) + 1)) ∧ separate(agg_result, 32, fallback, 32) ∧ separate(agg_result, 32, ptr(fallback), u64(fallback + 8) + 1) ∧ separate(agg_result, 32, key, strlen(key) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: the json_string calls"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111json_stringERKN8nlohmann4jsonEPKcRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "18c327bf2e07414f86a4ea0a3cdfc2348435ba8c88b90cde0f239d81b4e99be6"
+        }
+      ]
+    },
+    {
+      "assumption_id": "text-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The function makes one copy of a text from one datagram, which the server receives into 65535 bytes, or writes one number as text. One call therefore needs less than 1 MiB. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux with default overcommit, for less than 1 MiB",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: main, recv_buf",
+        "deploy/k8s/gameserver.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111json_stringERKN8nlohmann4jsonEPKcRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "18c327bf2e07414f86a4ea0a3cdfc2348435ba8c88b90cde0f239d81b4e99be6"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111json_stringERKN8nlohmann4jsonEPKcRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "94cf198d6bdd8ff2eb8a851421948af6ef0ef2000697628c9ef3b063a6ba8225"
+        }
+      ]
+    },
+    {
+      "assumption_id": "integer-fallback",
+      "kind": "caller_obligation",
+      "statement": "fallback is 0. The only call is the one for score_delta in on_state_tick.",
+      "guarantor": "caller",
+      "guarantor_detail": "StudioUdpServer::on_state_tick",
+      "formal_role": "hypothesis",
+      "lean_expr": "fallback.toInt = 0",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer::on_state_tick, score_delta"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110json_int64ERKN8nlohmann4jsonEPKcl@gameserver/src/udp_server.cpp",
+          "sha256": "4acfa9203b4516cf538e7a3b7b44bc8c07fecc66a8c5dfcae6eeb5dbc7eb5890"
+        }
+      ]
+    },
+    {
+      "assumption_id": "vector-result",
+      "kind": "caller_obligation",
+      "statement": "The returned array of three numbers is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 24) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: the json_vec3 calls"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19json_vec3ERKN8nlohmann4jsonEPKcRKSt5arrayIdLm3EE@gameserver/src/udp_server.cpp",
+          "sha256": "626a744032c9e82329385bf31b9dd43c4e445dcc9d97f186e9b3da6cb9920644"
+        }
+      ]
+    },
+    {
+      "assumption_id": "vector-fallback",
+      "kind": "caller_obligation",
+      "statement": "fallback is a live array of three numbers. The callers pass the position, speed or camera values that the session holds.",
+      "guarantor": "caller",
+      "guarantor_detail": "StudioUdpServer::on_state_tick and on_camera_sync",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(fallback, 8) ∧ plain(fallback, 24)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: the json_vec3 calls"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19json_vec3ERKN8nlohmann4jsonEPKcRKSt5arrayIdLm3EE@gameserver/src/udp_server.cpp",
+          "sha256": "626a744032c9e82329385bf31b9dd43c4e445dcc9d97f186e9b3da6cb9920644"
+        }
+      ]
+    },
+    {
+      "assumption_id": "vector-result-apart",
+      "kind": "caller_obligation",
+      "statement": "The storage for the result overlaps none of the inputs. It is new storage of the caller, the request and the fallback exist before the call, and key is a constant. The caller copies the result into the session afterwards.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(agg_result, 24, obj, 136) ∧ (1 ≤ u64(obj + 128) → separate(agg_result, 24, ptr(obj + 104), 200) ∧ separate(agg_result, 24, ptr(ptr(obj + 104) + 32), u64(ptr(obj + 104) + 40) + 1) ∧ separate(agg_result, 24, ptr(ptr(obj + 104) + 96), u64(ptr(obj + 104) + 104) + 1)) ∧ separate(agg_result, 24, fallback, 24) ∧ separate(agg_result, 24, key, strlen(key) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: the json_vec3 calls"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19json_vec3ERKN8nlohmann4jsonEPKcRKSt5arrayIdLm3EE@gameserver/src/udp_server.cpp",
+          "sha256": "626a744032c9e82329385bf31b9dd43c4e445dcc9d97f186e9b3da6cb9920644"
+        }
+      ]
+    },
+    {
+      "assumption_id": "vector-row",
+      "kind": "caller_obligation",
+      "statement": "When the member at the root of the tree is an array, it is empty or a live row of values of 136 bytes each. The condition allows any length from 408 bytes on, because no expression can say that it is a multiple of 136. Arrays under other names follow the same rule, which no expression can say either.",
+      "guarantor": "caller",
+      "guarantor_detail": "The handlers of StudioUdpServer",
+      "formal_role": "hypothesis",
+      "lean_expr": "(1 ≤ u64(obj + 128) ∧ u32(ptr(obj + 104) + 64) = 2) → ((ptr(ptr(obj + 104) + 128) = null ∧ ptr(ptr(obj + 104) + 136) = null) ∨ (aligned(ptr(ptr(obj + 104) + 128), 8) ∧ readable(ptr(ptr(obj + 104) + 128), distance(ptr(ptr(obj + 104) + 128), ptr(ptr(obj + 104) + 136))) ∧ (distance(ptr(ptr(obj + 104) + 128), ptr(ptr(obj + 104) + 136)) = 136 ∨ distance(ptr(ptr(obj + 104) + 128), ptr(ptr(obj + 104) + 136)) = 272 ∨ 408 ≤ distance(ptr(ptr(obj + 104) + 128), ptr(ptr(obj + 104) + 136)))))",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/nlohmann/json.hpp: array_t, parse_value"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19json_vec3ERKN8nlohmann4jsonEPKcRKSt5arrayIdLm3EE@gameserver/src/udp_server.cpp",
+          "sha256": "626a744032c9e82329385bf31b9dd43c4e445dcc9d97f186e9b3da6cb9920644"
+        }
+      ]
+    },
+    {
+      "assumption_id": "vector-first",
+      "kind": "caller_obligation",
+      "statement": "When the member at the root of the tree is an array of three or more values, the first one has a known type and a number that is finite. The client chooses both. json_vec3 reads only the first three, and it reads only the length of a shorter array.",
+      "guarantor": "caller",
+      "guarantor_detail": "The handlers of StudioUdpServer",
+      "formal_role": "hypothesis",
+      "lean_expr": "((1 ≤ u64(obj + 128) ∧ u32(ptr(obj + 104) + 64) = 2) ∧ ptr(ptr(obj + 104) + 128) ≠ null ∧ 408 ≤ distance(ptr(ptr(obj + 104) + 128), ptr(ptr(obj + 104) + 136))) → initialized(ptr(ptr(obj + 104) + 128), 4) ∧ u32(ptr(ptr(obj + 104) + 128)) ≤ 7 ∧ initialized(ptr(ptr(obj + 104) + 128) + 8, 24) ∧ (u64(ptr(ptr(obj + 104) + 128) + 24) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(ptr(obj + 104) + 128) + 24) ∧ u64(ptr(ptr(obj + 104) + 128) + 24) < 0xfff0000000000000))",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/nlohmann/json.hpp: array_t, parse_value, parse_number_token"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19json_vec3ERKN8nlohmann4jsonEPKcRKSt5arrayIdLm3EE@gameserver/src/udp_server.cpp",
+          "sha256": "626a744032c9e82329385bf31b9dd43c4e445dcc9d97f186e9b3da6cb9920644"
+        }
+      ]
+    },
+    {
+      "assumption_id": "vector-second",
+      "kind": "caller_obligation",
+      "statement": "When the member at the root of the tree is an array of three or more values, the second one has a known type and a number that is finite. The client chooses both. json_vec3 reads only the first three, and it reads only the length of a shorter array.",
+      "guarantor": "caller",
+      "guarantor_detail": "The handlers of StudioUdpServer",
+      "formal_role": "hypothesis",
+      "lean_expr": "((1 ≤ u64(obj + 128) ∧ u32(ptr(obj + 104) + 64) = 2) ∧ ptr(ptr(obj + 104) + 128) ≠ null ∧ 408 ≤ distance(ptr(ptr(obj + 104) + 128), ptr(ptr(obj + 104) + 136))) → initialized(ptr(ptr(obj + 104) + 128) + 136, 4) ∧ u32(ptr(ptr(obj + 104) + 128) + 136) ≤ 7 ∧ initialized(ptr(ptr(obj + 104) + 128) + 136 + 8, 24) ∧ (u64(ptr(ptr(obj + 104) + 128) + 136 + 24) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(ptr(obj + 104) + 128) + 136 + 24) ∧ u64(ptr(ptr(obj + 104) + 128) + 136 + 24) < 0xfff0000000000000))",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/nlohmann/json.hpp: array_t, parse_value, parse_number_token"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19json_vec3ERKN8nlohmann4jsonEPKcRKSt5arrayIdLm3EE@gameserver/src/udp_server.cpp",
+          "sha256": "626a744032c9e82329385bf31b9dd43c4e445dcc9d97f186e9b3da6cb9920644"
+        }
+      ]
+    },
+    {
+      "assumption_id": "vector-third",
+      "kind": "caller_obligation",
+      "statement": "When the member at the root of the tree is an array of three or more values, the third one has a known type and a number that is finite. The client chooses both. json_vec3 reads only the first three, and it reads only the length of a shorter array.",
+      "guarantor": "caller",
+      "guarantor_detail": "The handlers of StudioUdpServer",
+      "formal_role": "hypothesis",
+      "lean_expr": "((1 ≤ u64(obj + 128) ∧ u32(ptr(obj + 104) + 64) = 2) ∧ ptr(ptr(obj + 104) + 128) ≠ null ∧ 408 ≤ distance(ptr(ptr(obj + 104) + 128), ptr(ptr(obj + 104) + 136))) → initialized(ptr(ptr(obj + 104) + 128) + 272, 4) ∧ u32(ptr(ptr(obj + 104) + 128) + 272) ≤ 7 ∧ initialized(ptr(ptr(obj + 104) + 128) + 272 + 8, 24) ∧ (u64(ptr(ptr(obj + 104) + 128) + 272 + 24) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(ptr(obj + 104) + 128) + 272 + 24) ∧ u64(ptr(ptr(obj + 104) + 128) + 272 + 24) < 0xfff0000000000000))",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/nlohmann/json.hpp: array_t, parse_value, parse_number_token"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19json_vec3ERKN8nlohmann4jsonEPKcRKSt5arrayIdLm3EE@gameserver/src/udp_server.cpp",
+          "sha256": "626a744032c9e82329385bf31b9dd43c4e445dcc9d97f186e9b3da6cb9920644"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "requests with more than one field",
+      "reason": "A JSON object keeps its members in a tree, and no expression can describe a tree of any size. The conditions describe an object with no or one member completely, except for the parts of an array or object inside it. For larger objects they describe the root only. A counterexample therefore needs a request with at most one field, or a separate check that its tree is one the parser can build. A proof for larger requests cannot rely on the rest of the tree."
+    },
+    {
+      "subject": "the JSON library (nlohmann::json)",
+      "reason": "The four functions rely on find, end, size, the type checks and get to read a value without changing it. In the analysed build this is the stand-in library, whose object layout the conditions use. Strings that its parser returns contain no zero byte, and the conditions do not use that, because the library of the deployed server does not have this limit."
+    },
+    {
+      "subject": "the numbers that a session holds",
+      "reason": "json_double and json_vec3 return their fallback when a field is missing or has another type. The fallback comes from the session. What a session holds between two datagrams is the subject of smoke-udp-server, and nothing here says which numbers they are."
+    },
+    {
+      "subject": "receiving datagrams (recvfrom in gameserver/src/udp_server.cpp)",
+      "reason": "The bytes come from anyone who can reach the UDP port, so every byte and every length up to 65535 is possible. Identical calls return different data. No assumption limits what arrives."
+    },
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux and the stand-in JSON library in third_party/studio_compat. gameserver/Dockerfile builds the server that is deployed on Ubuntu 20.04 with GCC, the Release setting and the nlohmann-json3-dev package. A result holds for the analysed build. It does not carry over by itself to the deployed one, whose compiler, optimisation, JSON library and object sizes differ."
+    },
+    {
+      "subject": "memory limits of the deployed server",
+      "reason": "The deployment files set no memory limit for the game server. If an operator adds one, the assumption that every request for memory succeeds has to be checked again."
+    }
+  ]
+}
