@@ -52,6 +52,8 @@ from .outcome import Case, confirm, leave_undecided, refute, stop_at_obstacles
 from .proving import Attempt, KnownProof
 from .records import LeanUse, Route, Step, StepKind, StepResult
 
+# With these in the way, a failing input would not confirm the claim either.
+_NO_ANSWER_POSSIBLE = (UndecidedReason.STATEMENT_NOT_ACCEPTED, UndecidedReason.FAILURE_CLASS_NOT_CONFIRMED)
 T = TypeVar("T")
 
 
@@ -226,7 +228,7 @@ class Decider:
         """Everything short of a proof. The case has no result afterwards only when a proof is wanted."""
         claim, statement, ground = case.claim, case.statement, case.ground
         case.obstacles = refutation_obstacles(claim, statement, ground.state)
-        if any(row.reason is UndecidedReason.STATEMENT_NOT_ACCEPTED for row in case.obstacles):
+        if any(row.reason in _NO_ANSWER_POSSIBLE for row in case.obstacles):
             case.route = Route.STOPPED
             stop_at_obstacles(case)
             return

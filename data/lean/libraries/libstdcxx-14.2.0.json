@@ -29,6 +29,10 @@
       "sha256": "d3809ec09a8429a18e33b59ec34f7d3304193b5cfb0aa01a697f6bc53c2dd1b1"
     },
     {
+      "path": "usr/include/c++/13/new",
+      "sha256": "152cb4e978947f907e1c4138edfa8bb02d29395a0f2764803ca54ae071b7b458"
+    },
+    {
       "path": "usr/include/c++/13/stdexcept",
       "sha256": "cb5eef895abb12dea1c4e9bea24cbad86a5ec92a1f952e21f0c30da9e7a88b74"
     }
@@ -43,6 +47,12 @@
           "name": "_ZSt15set_new_handlerPFvvE"
         }
       ]
+    },
+    {
+      "limit_id": "no-own-operator-new",
+      "statement": "The program does not define an operator new of its own. The library would call that one in place of its own.",
+      "documentation": "https://timsong-cpp.github.io/cppwp/n4868/new.delete.single",
+      "not_used": []
     }
   ],
   "terms": {
@@ -90,6 +100,22 @@
       "documentation": "https://timsong-cpp.github.io/cppwp/n4868/unord.req, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/include/bits/hashtable_policy.h, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/src/c%2B%2B11/hashtable_c%2B%2B0x.cc"
     },
     {
+      "entry_id": "operator-new-nothrow",
+      "symbols": [
+        {
+          "symbol": "_ZnwmRKSt9nothrow_t",
+          "compiled": "ptr (i64, ptr)"
+        }
+      ],
+      "statement": "operator new with std::nothrow returns a new block of arg1 bytes, or null if there is not enough memory. It never throws. The block is aligned to 16 bytes, its contents are not set, and the program may use nothing behind its arg1 bytes. The program releases it as it releases a block from the usual operator new, and where it gives a size, that has to be arg1. The call changes no memory that the program can already reach, except errno. arg2 is the address of std::nothrow, which is never null, and nothing is read there. Two calls with the same arguments and the same memory behind them can have different results.",
+      "lean_expr": "returns; requires arg2 ≠ null; creates; ensures result = null ∨ (created(result) ∧ from_new(result) ∧ aligned(result, 16) ∧ writable(result, arg1.toNat) ∧ ¬ readable(result, arg1.toNat + 1))",
+      "documentation": "https://timsong-cpp.github.io/cppwp/n4868/new.delete.single, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/libsupc%2B%2B/new_opnt.cc, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/libsupc%2B%2B/new_op.cc",
+      "limits": [
+        "no-new-handler",
+        "no-own-operator-new"
+      ]
+    },
+    {
       "entry_id": "out-of-range-from-string",
       "symbols": [
         {
@@ -105,7 +131,8 @@
       "lean_expr": "returns or throws; requires writable(arg1, 16) ∧ aligned(arg1, 8) ∧ aligned(arg2, 8) ∧ u64(arg2 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(arg2), u64(arg2 + 8) + 1) ∧ separate(arg1, 16, arg2, 32) ∧ separate(arg1, 16, ptr(arg2), u64(arg2 + 8) + 1); changes arg1, 16; creates",
       "documentation": "https://timsong-cpp.github.io/cppwp/n4868/out.of.range, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/src/c%2B%2B11/cow-stdexcept.cc",
       "limits": [
-        "no-new-handler"
+        "no-new-handler",
+        "no-own-operator-new"
       ]
     },
     {
@@ -124,7 +151,8 @@
       "lean_expr": "returns or throws; requires writable(arg1, 16) ∧ aligned(arg1, 8) ∧ terminated(arg2) ∧ separate(arg1, 16, arg2, strlen(arg2) + 1); changes arg1, 16; creates",
       "documentation": "https://timsong-cpp.github.io/cppwp/n4868/out.of.range, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/src/c%2B%2B11/cow-stdexcept.cc",
       "limits": [
-        "no-new-handler"
+        "no-new-handler",
+        "no-own-operator-new"
       ]
     },
     {
@@ -183,7 +211,8 @@
       "lean_expr": "returns or throws; requires terminated(arg1); format arg1; creates",
       "documentation": "https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/include/bits/functexcept.h, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/src/c%2B%2B11/functexcept.cc, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/src/c%2B%2B11/snprintf_lite.cc",
       "limits": [
-        "no-new-handler"
+        "no-new-handler",
+        "no-own-operator-new"
       ]
     },
     {
@@ -198,7 +227,8 @@
       "lean_expr": "returns or throws; creates",
       "documentation": "https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/include/bits/functexcept.h, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/src/c%2B%2B11/system_error.cc",
       "limits": [
-        "no-new-handler"
+        "no-new-handler",
+        "no-own-operator-new"
       ]
     }
   ]

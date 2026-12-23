@@ -403,7 +403,7 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
         "The finding reports a kind of failure that no proof or failing input here could decide."),
     _R.FAILURE_CLASS_NOT_CONFIRMED: ReasonText(
         "It is not clear what the finding says goes wrong",
-        "The author of the statement and the checking agent did not find the same kind of failure in its text."),
+        "No second agent confirmed what kind of failure the author of the statement finds in its text."),
     _R.MEMBER_BOUNDS_NOT_CHECKED: ReasonText(
         "The model may miss an access past a part of an object",
         "The finding is or may be about leaving an array or a member. The model does not report every access that ends "

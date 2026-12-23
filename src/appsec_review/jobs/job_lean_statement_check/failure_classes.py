@@ -13,11 +13,9 @@ from typing import Any
 from appsec_review.inference import Infer
 from appsec_review.inference import infer as default_infer
 from appsec_review.lean.contracts import validate_lean_document
-from appsec_review.lean.determination.claims import Claim
-from appsec_review.lean.determination.failures import HOW_TO_NAME, MEANINGS
+from appsec_review.lean.determination.finding_words import FindingWords
 from appsec_review.lean.determination.identity import Cost
 from appsec_review.lean.determination.vocabulary import FailureClass
-from appsec_review.storage.atomic import canonical_json_sha256
 
 from .asking import Checker, put
 from .settings import StatementCheckSettings
@@ -29,34 +27,6 @@ READER_NAME = "failure-reader"
 def configured(settings: StatementCheckSettings, repository_root: Path) -> Checker:
     """The agent that names the failures. It has the checker's model, but guidance of its own."""
     return Checker.configured(settings, repository_root, worker_id=WORKER_ID, name=READER_NAME)
-
-
-@dataclass(frozen=True, slots=True)
-class FindingWords:
-    """What the finding says goes wrong."""
-
-    title: str
-    description: str
-
-    @classmethod
-    def of(cls, claim: Claim, derived_failure: str | None = None) -> FindingWords:
-        """``derived_failure`` is what the author of the statement chose. It counts only for a finding without a text."""
-        description = claim.statement if claim.statement is not None else derived_failure
-        if description is None:
-            raise ValueError("a finding without a text needs the failure that was chosen for it")
-        return cls(claim.title, description)
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "finding": {"title": self.title, "description": self.description},
-            "how_to_name": HOW_TO_NAME,
-            "choose_from": [{"failure_class": kind.value, "means": text} for kind, text in MEANINGS.items()],
-        }
-
-    @property
-    def identity_sha256(self) -> str:
-        """The text and what each kind means. With the agent, it says when an earlier answer still counts."""
-        return canonical_json_sha256(self.to_dict())
 
 
 @dataclass(frozen=True, slots=True)
