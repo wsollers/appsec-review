@@ -57,6 +57,12 @@ return the same.
 `float` and `double` values must agree in every bit, and `0.0` differs from `-0.0`. Any two NaNs count as
 equal, because the bits of a NaN that a calculation produces are not fixed.
 
+A structure with unused bytes in a register (`Held n`) is compared byte by byte. A member's byte must have the
+same value on both sides, or have none in the model and be uninitialized in the MemorySanitizer build. The
+other bytes are not compared. Reading the whole structure into the register is no error in the model, so the
+MemorySanitizer build does not check those reads either. It still reports a member without a value where the
+code uses it.
+
 Some inputs cannot decide anything. They are counted as inconclusive with the reason, never as agreement:
 
 - The model stops because it does not describe the step, for example the text of a NaN, or a multiply and
