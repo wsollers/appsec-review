@@ -68,7 +68,18 @@ theorem lookup_write (m : Mem) (g k : String) (i : Nat) (xs : List Byte) :
   | nil => simp
   | cons row rest ih =>
     obtain ⟨j, o⟩ := row
-    by_cases hj : j = g <;> by_cases hk : k = j <;> simp_all [List.lookup]
+    have no {a b : String} (h : ¬a = b) : (a == b) = false := beq_eq_false_iff_ne.mpr h
+    by_cases hj : j = g
+    · subst hj
+      by_cases hk : k = j
+      · subst hk; simp [List.lookup]
+      · simp only [hk, ite_false] at ih
+        simp only [List.map_cons, beq_self_eq_true, ite_true, List.lookup, no hk, hk, ite_false]
+        exact ih
+    · by_cases hk : k = j
+      · subst hk; simp [List.lookup, hj]
+      · simp only [List.map_cons, no hj, Bool.false_eq_true, ite_false, List.lookup, no hk]
+        exact ih
 
 theorem writeAt_self (n : Nat) : ∀ (d : Array Byte) (i : Nat),
     Mem.writeAt d i ((List.range' i n).map fun k => d.getD k .undef) = d := by
@@ -81,7 +92,7 @@ theorem writeAt_self (n : Nat) : ∀ (d : Array Byte) (i : Nat),
       intro j h1 h2
       by_cases hj : i = j
       · subst hj; simp [Array.getD_eq_getD_getElem?, h2]
-      · simp [Array.getElem_setIfInBounds, hj]
+      · grind
     rw [List.range'_succ, List.map_cons, Mem.writeAt, h]
     exact ih d (i + 1)
 
@@ -90,6 +101,15 @@ abbrev Same (a m : Mem) : Prop := ∀ g, a.glob.lookup g = m.glob.lookup g
 theorem same_bytes {a m : Mem} (h : Same a m) (g : String) (n : Int) :
     QUIET.bytes' a (at' g) n = QUIET.bytes' m (at' g) n := by
   simp only [QUIET.bytes', QUIET.object', Mem.block?, h g]
+
+theorem same_compared {a m : Mem} (h : Same a m) (g : String) (n : Int) : QUIET.compared' m a (at' g) n = true := by
+  simp [QUIET.compared', same_bytes h]
+
+theorem same_unchanged {a m : Mem} (h : Same a m) (g : String) (n : Int) (hr : QUIET.readable' m (at' g) n = true) :
+    QUIET.unchanged' m a (at' g) n = true := by
+  have ht : QUIET.readable' a (at' g) n = true := by
+    rw [← hr]; simp only [QUIET.readable', QUIET.object', Mem.block?, h g]
+  simp [QUIET.unchanged', hr, ht, same_bytes h]
 
 theorem taken_same {x m : Mem} (h : Same x m) (g : String) (n : Int) : Same (QUIET.taken' x m (at' g) n) m := by
   intro k
@@ -101,11 +121,14 @@ theorem taken_same {x m : Mem} (h : Same x m) (g : String) (n : Int) : Same (QUI
     | none => rfl
     | some o =>
       simp only [Option.map_some, QUIET.bytes', QUIET.object', Mem.block?, hb]
-      cases hl : o.live
+      obtain ⟨kind, align, live, data, release⟩ := o
+      cases live
       · rfl
-      · have := writeAt_self n.toNat o.data 0
+      · have := writeAt_self n.toNat data 0
         simp only [← List.range_eq_range'] at this
-        simp [this]
+        show some (Block.mk kind align true
+          (Mem.writeAt data 0 ((List.range n.toNat).map fun k => data.getD (0 + k) .undef)) release) = _
+        simp only [Nat.zero_add, this]
   · rfl
 
 theorem varied_same (m : Mem) : ∀ (l : List (String × Int)) (x : Mem), Same x m → Same (MOVED.varied' x m l) m
@@ -139,11 +162,9 @@ theorem same_plain {a m : Mem} (h : Same a m) (g : String) (n : Int) :
 
 theorem errno_possible (m : Mem) :
     QUIET.errnoFrom' m m = { QUIET.errnoFrom' m (QUIET.errnoFrom' m m) with calls := (QUIET.errnoFrom' m m).calls } := by
-  have h := errno_same m
-  have : QUIET.errnoFrom' m (QUIET.errnoFrom' m m) = QUIET.errnoFrom' m m := by
-    generalize QUIET.errnoFrom' m m = a at h ⊢
+  have same {a : Mem} (h : Same a m) : QUIET.errnoFrom' m a = QUIET.errnoFrom' m m := by
     simp only [QUIET.errnoFrom', QUIET.taken', same_plain h, same_bytes h]
-  rw [this]
+  rw [same (errno_same m)]
 
 -- So this call is allowed: it sets the four bytes to 1 if they are 0, and otherwise changes nothing.
 def numbers (g : String) (l : List Nat) : List (String × Block) :=
@@ -167,17 +188,10 @@ theorem erred : ERRED.Outside (raising errno fun m => QUIET.errnoFrom' m m) := b
   refine ⟨fun m _ h => ?_, fun m _ => ?_⟩
   · obtain ⟨_, a, _, r, _, _, _, hu⟩ := h
     simp only [raising, ite_true]
-    refine ⟨errno_possible m, _, rfl, fun _ => ?_, rfl, ?_⟩
-    · show (QUIET.compared' _ _ _ _) = true
-      simp [QUIET.compared', same_bytes (errno_same m)]
-    · have hr : QUIET.readable' m (at' errno) 4 = true := by
-        have : QUIET.unchanged' m a (at' errno) 4 = true := hu
-        simp only [QUIET.unchanged', Bool.and_eq_true] at this
-        exact this.1.1
-      have ht : QUIET.readable' (QUIET.errnoFrom' m m) (at' errno) 4 = true := by
-        rw [← hr]; simp only [QUIET.readable', QUIET.object', Mem.block?, errno_same m errno]
-      show QUIET.unchanged' _ _ _ _ = true
-      simp [QUIET.unchanged', hr, ht, same_bytes (errno_same m)]
+    have hr : QUIET.unchanged' m a (at' errno) 4 = true := hu
+    simp only [QUIET.unchanged', Bool.and_eq_true] at hr
+    exact ⟨errno_possible m, _, rfl, fun _ => same_compared (errno_same m) errno 4, rfl,
+      same_unchanged (errno_same m) errno 4 hr.1.1⟩
   · simp only [raising, show ("work" = "__errno_location") = False from by decide, ite_false]
     split
     · next h => obtain ⟨d, g, c, s, p, k⟩ := m; simp only at h; subst h; exact ⟨rfl, trivial⟩
@@ -192,19 +206,45 @@ def number (m : Mem) (g : String) : BitVec 32 :=
 def Good (m : Mem) (g : String) : Prop :=
   Storage.present m { name := g, align := 4, size := 4 } = true ∧ QUIET.plain' m (at' g) 4 = true
 
+theorem four {m : Mem} {g : String} (h : Storage.present m { name := g, align := 4, size := 4 } = true) :
+    ∃ r b0 b1 b2 b3, m.glob.lookup g = some { kind := .global, align := 4, data := #[b0, b1, b2, b3], release := r } := by
+  obtain ⟨⟨kind, align, live, ⟨data⟩, release⟩, hb, hl, hk, ha, hz⟩ := Storage.present_iff.mp h
+  dsimp only at hl ha
+  have hk : kind = .global := hk
+  have hz : data.length = 4 := hz
+  subst hl hk ha
+  match data, hz with
+  | [b0, b1, b2, b3], _ => exact ⟨release, b0, b1, b2, b3, hb⟩
+
+section
+variable {m : Mem} {g : String} {r : Ptr} {b0 b1 b2 b3 : Byte}
+  (hb : m.glob.lookup g = some { kind := .global, align := 4, data := #[b0, b1, b2, b3], release := r })
+include hb
+
+theorem bytes_four : QUIET.bytes' m (at' g) 4 = [b0, b1, b2, b3] := by
+  simp only [QUIET.bytes', QUIET.object', Mem.block?, hb]; rfl
+
+theorem readable_four : QUIET.readable' m (at' g) 4 = true := by
+  simp only [QUIET.readable', QUIET.object', Mem.block?, hb]; rfl
+
+theorem access_four (write : Bool) : m.access (at' g) 4 4 write = .ok (.glob g, 0) := by
+  simp only [Mem.access, Mem.block?, hb]; cases write <;> rfl
+end
+
 theorem loaded {m : Mem} {g : String} (h : Good m g) (s : Site) : loadInt 4 (at' g) 4 s m = .ok (number m g) m := by
   obtain ⟨hs, hp⟩ := h
-  obtain ⟨b, hb, hl, hk, ha, hz⟩ := Storage.present_iff.mp hs
-  dsimp only at hb ha hz
-  have hr : List.range 4 = [0, 1, 2, 3] := rfl
-  simp only [QUIET.plain', QUIET.bytes', QUIET.object', Mem.block?, hb, hl, ite_true, Bool.and_eq_true,
-    show (4 : Int).toNat = 4 from rfl, show (0 : Int).toNat = 0 from rfl, hr, List.map, List.all, Nat.zero_add] at hp
+  obtain ⟨r, b0, b1, b2, b3, hb⟩ := four hs
+  have val {b : Byte} (h : (match b with | .val _ => true | _ => false) = true) : ∃ v, b = .val v := by
+    cases b <;> first | exact ⟨_, rfl⟩ | cases h
+  simp only [QUIET.plain', bytes_four hb, List.all_cons, List.all_nil, Bool.and_eq_true] at hp
   obtain ⟨_, h0, h1, h2, h3, _⟩ := hp
-  simp only [loadInt, readBytes, Mem.access, Mem.bytes, Mem.block?, M.bind_apply, hb, hl, ha, hz, number, QUIET.bytes',
-    QUIET.object', show (4 : Int).toNat = 4 from rfl, show (0 : Int).toNat = 0 from rfl, hr, List.map, Nat.zero_add, ite_true]
-  revert h0 h1 h2 h3
-  cases b.data.getD 0 .undef <;> cases b.data.getD 1 .undef <;> cases b.data.getD 2 .undef <;>
-    cases b.data.getD 3 .undef <;> simp [leNat, liftFault, M.bind_apply]
+  obtain ⟨_, rfl⟩ := val h0
+  obtain ⟨_, rfl⟩ := val h1
+  obtain ⟨_, rfl⟩ := val h2
+  obtain ⟨_, rfl⟩ := val h3
+  have hr : m.bytes (.glob g) 0 4 = QUIET.bytes' m (at' g) 4 := by
+    rw [bytes_four hb]; simp only [Mem.bytes, Mem.block?, hb]; rfl
+  simp only [loadInt, readBytes, M.bind_apply, access_four hb, hr, number, bytes_four hb, leNat, liftFault, M.pure_apply]
 
 theorem present_write {m : Mem} {s : Storage} (h : s.present m = true) (g : String) (i : Nat) (xs : List Byte) :
     s.present (m.write (.glob g) i xs) = true := by
@@ -231,14 +271,9 @@ theorem kept : KEPT.statement := by
   have hs : Storage.present m { name := "retries", align := 4, size := 4 } = true := by
     simpa [KEPT.variables', Mem.hasState, Model.t.watch.state] using hs
   have hg : Good m "retries" := ⟨hs, hp⟩
-  have h := he m trivial ⟨MOVED.varied' m m [("retries", 4)], varied_possible m _, by
-    show QUIET.compared' _ _ _ _ = true
-    simp [QUIET.compared', same_bytes (varied_same m _ m fun _ => rfl)], by
-    have h := varied_same m [("retries", 4)] m fun _ => rfl
-    have hr : QUIET.readable' m (at' "retries") 4 = true := (Bool.and_eq_true_iff.mp hp).1
-    show QUIET.unchanged' _ _ _ _ = true
-    simp only [QUIET.unchanged', same_bytes h, hr, Bool.and_eq_true, beq_self_eq_true, and_true, true_and]
-    rw [← hr]; simp only [QUIET.readable', QUIET.object', Mem.block?, h "retries"]⟩
+  have same := varied_same m [("retries", 4)] m fun _ => rfl
+  have h := he m trivial ⟨MOVED.varied' m m [("retries", 4)], varied_possible m _, same_compared same "retries" 4,
+    same_unchanged same "retries" 4 (Bool.and_eq_true_iff.mp hp).1⟩
   refine ⟨0, ?_⟩
   simp only [KEPT.Holds, KEPT.outcome, Model.t.watch.run, Ext.unit, M.bind_apply, loaded hg, Ext.call]
   revert h
@@ -267,34 +302,18 @@ theorem errno_after {m a : Mem} (hg : Good m errno) (h : a = { QUIET.errnoFrom' 
 theorem quiet_possible {m : Mem} (hg : Good m errno) :
     QUIET.unchanged' m (QUIET.errnoFrom' m m) (at' errno) 4 = true ∧
     QUIET.compared' m (QUIET.errnoFrom' m m) (at' errno) 4 = true := by
-  have h := errno_same m
-  have hr : QUIET.readable' m (at' errno) 4 = true := (Bool.and_eq_true_iff.mp hg.2).1
-  have ht : QUIET.readable' (QUIET.errnoFrom' m m) (at' errno) 4 = true := by
-    rw [← hr]; simp only [QUIET.readable', QUIET.object', Mem.block?, h errno]
-  constructor
-  · simp [QUIET.unchanged', hr, ht, same_bytes h]
-  · simp [QUIET.compared', same_bytes h]
+  exact ⟨same_unchanged (errno_same m) errno 4 (Bool.and_eq_true_iff.mp hg.2).1, same_compared (errno_same m) errno 4⟩
 
 theorem stored {m : Mem} (hg : Good m errno) (s : Site) :
     ∃ t, storeInt 4 (at' errno) 0#32 4 s m = .ok () t ∧ Good t errno ∧ number t errno = 0#32 := by
-  obtain ⟨b, hb, hl, hk, ha, hz⟩ := Storage.present_iff.mp hg.1
-  dsimp only at hb ha hz
-  have hk : b.kind = .global := hk
-  have hr : List.range 4 = [0, 1, 2, 3] := rfl
-  refine ⟨m.write (.glob errno) 0 (leBytes 4 0#32), ?_, ?_⟩
-  · simp [storeInt, writeBytes, Mem.access, Mem.block?, leBytes, hb, hl, ha, hz, hk, Kind.writable]
-  · have hw := lookup_write m errno errno 0 (leBytes 4 0#32)
-    rw [ite_eq_left rfl, hb] at hw
-    have hd : (Mem.writeAt b.data 0 (leBytes 4 0#32)) = #[.val 0#8, .val 0#8, .val 0#8, .val 0#8] := by
-      apply Array.ext (by simp [leBytes, hr, Mem.writeAt, hz])
-      intro i h1 h2
-      have : i < 4 := h2
-      match i, this with
-      | 0, _ | 1, _ | 2, _ | 3, _ => simp [leBytes, hr, Mem.writeAt, Array.getElem_setIfInBounds]
-    simp only [Option.map_some, hd] at hw
-    refine ⟨⟨present_write hg.1 errno 0 _, ?_⟩, ?_⟩
-    · simp [QUIET.plain', QUIET.readable', QUIET.bytes', QUIET.object', Mem.block?, hw, hl, hr]
-    · simp [number, QUIET.bytes', QUIET.object', Mem.block?, hw, hl, hr, leNat]
+  obtain ⟨r, _, _, _, _, hb⟩ := four hg.1
+  have hw : (m.write (.glob errno) 0 (leBytes 4 0#32)).glob.lookup errno = some
+      { kind := .global, align := 4, data := #[.val 0#8, .val 0#8, .val 0#8, .val 0#8], release := r } := by
+    rw [lookup_write, ite_eq_left rfl, hb]; rfl
+  refine ⟨m.write (.glob errno) 0 (leBytes 4 0#32), ?_, ⟨present_write hg.1 errno 0 _, ?_⟩, ?_⟩
+  · simp only [storeInt, writeBytes, show (leBytes 4 0#32).length = 4 from rfl, access_four hb]
+  · simp only [QUIET.plain', readable_four hw, bytes_four hw]; rfl
+  · simp only [number, bytes_four hw]; rfl
 
 theorem quiet : QUIET.statement := by
   intro e ⟨place, work⟩ m ⟨_, _, hs⟩
@@ -312,7 +331,8 @@ theorem quiet : QUIET.statement := by
     cases e "__errno_location" [] m <;> intro h <;> try exact h.elim
     next v a =>
     obtain ⟨hm, r, rfl, _, rfl, hu⟩ := h
-    exact ⟨{ a with calls := m.calls + 1 }, rfl, unchanged_number hg (errno_after hg hm) hu⟩
+    have hs := errno_after hg hm
+    exact ⟨{ a with calls := m.calls + 1 }, rfl, unchanged_number (a := { a with calls := m.calls + 1 }) hg hs hu⟩
   refine ⟨0, ?_⟩
   obtain ⟨a, ea, ga, _⟩ := find hg (Model.t.failed.site 0)
   obtain ⟨b, eb, gb, nb⟩ := stored ga (Model.t.failed.site 1)
