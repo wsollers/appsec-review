@@ -8,6 +8,7 @@ front-end IR at all; the trap sanitizers named in ``TRAPS`` keep those visible a
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 from collections.abc import Iterable, Mapping, Sequence
@@ -16,6 +17,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from appsec_review.container_runtime.executor import ContainerExecutor, ExecutionRequest, Mount
+from appsec_review.lean.left_files import read_left_file
 
 HARNESS = Path(__file__).resolve().parent / "harness"
 TRAPS = "shift-base,bool,enum,return,float-cast-overflow"
@@ -147,9 +149,9 @@ def native_request(
             **({"memory": memory, "memory_swap": memory} if memory else {}),
         )
     )
-    if not result.is_file():
+    if not os.path.lexists(result):
         raise CaptureError(f"native tool run failed: {done.terminal_status} (exit {done.exit_code})")
-    return json.loads(result.read_text())
+    return json.loads(read_left_file(result))
 
 
 def capture(

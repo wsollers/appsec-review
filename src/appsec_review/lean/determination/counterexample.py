@@ -38,6 +38,7 @@ from appsec_review.lean.extract.capture import Capture, CaptureError, CompileUni
 from appsec_review.lean.extract.library import Key, LeanBuild, LeanBuildError, Library, support_digest
 from appsec_review.lean.extract.llir import Function, IRSyntaxError
 from appsec_review.lean.extract.translate import Project, Refused, Translated
+from appsec_review.lean.left_files import is_regular, left_file_sha256
 
 from .acceptance import counterexample_matches
 from .claims import Claim
@@ -654,11 +655,11 @@ def _plain(run: Run) -> dict:
 
 
 def native_files(folder: Path) -> tuple[Path, ...]:
-    return tuple(f for name in ("address", "memory") for f in (folder / name, folder / f"{name}.out") if f.is_file())
+    return tuple(f for name in ("address", "memory") for f in (folder / name, folder / f"{name}.out") if is_regular(f))
 
 
 def _digest(file: Path) -> str:
-    return sha256(file.read_bytes()).hexdigest()
+    return left_file_sha256(file)
 
 
 def model_digest(library: Library, key: Key) -> str:
