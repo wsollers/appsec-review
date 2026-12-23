@@ -8,7 +8,7 @@ open CxxModel
 /-- What a library object owns: whole allocations, by their number, and in them the bytes that hold
 values of the program's own types. Only the other bytes are the library's private memory. -/
 structure Owns where
-  blocks : List Nat
+  blocks : List Nat := []
   lent : List (Nat × Nat × Nat) := []
 deriving DecidableEq, Repr, Inhabited
 
@@ -120,11 +120,11 @@ def initialized (m : Mem) (p : Ptr) (n : Int) : Bool :=
 
 /-- Whether `n` objects of `size` bytes each, starting at `p`, are all valid. `f` says what the one at a pointer owns. -/
 def valid (p : Ptr) (n size : Int) (f : Ptr → Option Owns) : Bool :=
-  decide (0 ≤ n) && (List.range n.toNat).all fun i => (f (moved p (i * size))).isSome
+  decide (0 ≤ n) && (List.range n.toNat).all fun (i : Nat) => (f (moved p (i * size))).isSome
 
 /-- These objects. -/
 def row (p : Ptr) (n size : Int) (f : Ptr → Option Owns) : List Thing :=
-  (List.range n.toNat).map fun i => (moved p (i * size), size, owns (f (moved p (i * size))))
+  (List.range n.toNat).map fun (i : Nat) => (moved p (i * size), size, owns (f (moved p (i * size))))
 
 /-- Whether an object `r` at `q` is valid and in private memory of the object `o`, with all it owns. -/
 def inside (o r : Option Owns) (q : Ptr) : Bool :=
@@ -150,7 +150,7 @@ def gained (o : Option Owns) (m : Mem) (old : List Nat) : Bool :=
   | none => false
 
 def gainedAll (p : Ptr) (n size : Int) (f : Ptr → Option Owns) (m : Mem) (old : List Nat) : Bool :=
-  decide (0 ≤ n) && (List.range n.toNat).all fun i => gained (f (moved p (i * size))) m old
+  decide (0 ≤ n) && (List.range n.toNat).all fun (i : Nat) => gained (f (moved p (i * size))) m old
 
 def number (m : Mem) (p : Ptr) (n : Nat) : Option Nat :=
   if readable m p n then (leNat (bytes m p n)).toOption else none
