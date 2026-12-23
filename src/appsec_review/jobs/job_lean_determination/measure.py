@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime
 import json
 import threading
 import time
@@ -83,7 +84,8 @@ class Meter:
     def receipt(self, data: bytes) -> None:
         """Count a container from the receipt it left, where its runner cannot be watched."""
         found = json.loads(data)
-        self._count("lean" if found.get("tool_id") == LEAN_TOOL_ID else "native", found.get("duration_ms", 0) / 1000)
+        started, ended = (datetime.fromisoformat(found[name]) for name in ("started_at", "completed_at"))
+        self._count("lean" if found["tool_id"] == LEAN_TOOL_ID else "native", max(0.0, (ended - started).total_seconds()))
 
     def _count(self, kind: str, seconds: float) -> None:
         use = getattr(self._local, "use", None)

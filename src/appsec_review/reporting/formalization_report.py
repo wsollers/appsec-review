@@ -113,6 +113,8 @@ def _run(row: Mapping[str, Any]) -> str:
         + f", stated to be of commit {commit}" + (f" and repaired at {', '.join(repaired)}" if repaired else "")
         + (f", after {row['follows']}" if row["follows"] else "") + ":",
         f"not finished ({unfinished} did not finish)." if unfinished else "finished.",
+        "It saved no round, so all its claims are undecided." if "nothing_saved" in row else "",
+        f"Reasons given: {'; '.join(row['nothing_saved'])}." if row.get("nothing_saved") else "",
         f"Claims that a tool stopped: {row['claims_stopped_by_a_tool']}." if row["claims_stopped_by_a_tool"] else "",
         f"Contracts without a saved round: {', '.join(row['contracts_without_round'])}."
         if row["contracts_without_round"] else "",

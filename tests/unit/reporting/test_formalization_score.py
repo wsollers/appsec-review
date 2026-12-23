@@ -928,6 +928,28 @@ def scored_on(found: Answers) -> dict[str, Any]:
     return score([FindingSet("list-1", "ddnet", "fix_history", 0, cases, {"pipeline": found})])
 
 
+@pytest.mark.parametrize("status", ["COMPLETED_WITH_GAPS", "NOT_APPLICABLE"])
+def test_run_that_ended_without_a_model_is_finished_and_says_why(tmp_path: Path, status: str) -> None:
+    target = Target()
+    row = claim(target)
+    made = make_run(target, (row,), (), (no_contract(row),))
+    run = tmp_path / made.saved.record.run_id
+    intake = attempt(run, "job_lean_claim_intake", 1, "SUCCEEDED")
+    write(intake / "out/lean_claim_set/lean-claim-set.json", claim_set(target, row).to_dict())
+    last = attempt(run, ROUND, 1, status, job_lean_claim_intake=1)
+    if status == "COMPLETED_WITH_GAPS":
+        (last / "gaps.jsonl").write_text("".join(
+            json.dumps({"scope_id": key, "reason": f"{key} got no model"}) + "\n" for key in ("packets", "codec")))
+
+    found = read_runs("list-1", named(made), [{"claims": str(intake / "out")}], tmp_path)
+    assert [(part.outcome, part.reason) for part in found.rows.values()] == [("undecided", "no_saved_round")]
+    scored = scored_on(found)
+    assert not any("did not finish" in note for note in scored["verdicts"]["value"]["notes"])
+    text = render({**scored, "corrections": []})
+    assert "finished. It saved no round, so all its claims are undecided." in text
+    assert ("Reasons given: packets got no model; codec got no model." in text) == (status == "COMPLETED_WITH_GAPS")
+
+
 def test_run_without_a_saved_round_leaves_every_claim_it_read_undecided(tmp_path: Path) -> None:
     target = Target()
     row = claim(target)

@@ -32,6 +32,7 @@ from appsec_review.jobs.job_detailed_finding_report.settings import (
     DEFAULT_IMAGE_TAG,
     DetailedFindingReportSettings,
 )
+from appsec_review.jobs.lean_decisions import INPUTS
 from appsec_review.observability.completion import LANES
 from appsec_review.orchestration.topology import describe_wave1, wave1_dependencies
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess, validate_job_artifacts
@@ -157,6 +158,7 @@ def test_contract_datasets_registry_operational_and_topology_parity() -> None:
         CODE_GRAPH_SUMMARY,
         ALTERNATE_CPG,
         LANGUAGE_BUILD_RECEIPTS,
+        *INPUTS,
         LEAN_COVERAGE_INDEX,
         LEAN_COVERAGE_MANIFEST,
     }
@@ -164,6 +166,8 @@ def test_contract_datasets_registry_operational_and_topology_parity() -> None:
         "job_final_publication_gate",
         "job_code_graph_index",
         "job_language_build",
+        "job_lean_round_record",
+        "job_lean_claim_intake",
         "job_lean_coverage_indexing",
     )
     assert job.schedule_after == ("job_final_publication_gate",)
@@ -204,6 +208,8 @@ def test_contract_datasets_registry_operational_and_topology_parity() -> None:
         "job_final_publication_gate",
         "job_code_graph_index",
         "job_language_build",
+        "job_lean_round_record",
+        "job_lean_claim_intake",
         "job_lean_coverage_indexing",
     }
 
