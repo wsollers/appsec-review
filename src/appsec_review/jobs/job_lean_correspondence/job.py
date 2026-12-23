@@ -34,8 +34,8 @@ from appsec_review.lean.determination.identity import DocumentRef, Tool
 from appsec_review.lean.determination.inventory import CallGraph, SnapshotInventory
 from appsec_review.lean.determination.model import FunctionCorrespondence, ModelManifest
 from appsec_review.lean.determination.vocabulary import CorrespondenceLevel
+from appsec_review.lean.extract.boundary import with_boundary
 from appsec_review.lean.extract.inventory import Program, printable
-from appsec_review.lean.extract.translate import Project
 from appsec_review.lean.saved_capture import INDEX_NAME, SavedCapture, load_capture
 from appsec_review.runtime import Job, JobContext, TargetAccess, Unit, UnitContext, UnitExecutor
 from appsec_review.storage.atomic import canonical_json_sha256
@@ -96,7 +96,7 @@ class _Round:
         self.files = {row.relative_path: row.path for row in context.inputs(LEAN_MODEL_GENERATION_TOOL_IO)}
         self.receipts = 0
         self._captures: dict[str, SavedCapture] = {}
-        self._programs: dict[tuple[str, tuple[str, ...]], Program] = {}
+        self._programs: dict[str, Program] = {}
 
     def component(self, folder: str, contract: ComponentContract) -> Component:
         manifest = next((row for row in self.manifests if row.contract == contract.ref), None)
@@ -124,12 +124,9 @@ class _Round:
     def program(self, item: Component) -> Program:
         """The compiled code, read with the boundary functions the component's models were made with."""
         inventory = item.manifest.inventory
-        boundary = next((row.functions for row in self.shared.boundary_functions
-                         if row.contract_id == item.contract.contract_id), ())
-        key = inventory.sha256, boundary
-        if key not in self._programs:
-            self._programs[key] = Program(self.capture(inventory).capture, Project(boundary))
-        return self._programs[key]
+        if inventory.sha256 not in self._programs:
+            self._programs[inventory.sha256] = Program(self.capture(inventory).capture)
+        return with_boundary(self._programs[inventory.sha256], [row.symbol for row in item.manifest.boundary_functions])
 
     def compiled(self, folder: str) -> Path:
         """Where the generation job left the compiled models. The folder need not exist."""

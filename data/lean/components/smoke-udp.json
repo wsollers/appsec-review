@@ -1634,5 +1634,13 @@
       "assumptions": [],
       "source_paths": []
     }
+  ],
+  "programs": [
+    {
+      "program_id": "studio-udp-server",
+      "main_path": "gameserver/src/udp_server.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
   ]
 }

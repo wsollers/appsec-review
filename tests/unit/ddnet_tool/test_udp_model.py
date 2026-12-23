@@ -45,6 +45,80 @@ def test_calls_with_other_arguments_get_the_same_statement_under_their_own_id(ud
         replace(log, assumption_id="external:log/0123456789")]
 
 
+def method(name: str, size: int) -> SimpleNamespace:
+    pointer = SimpleNamespace(name="this", attrs={"dereferenceable": size, "align": 8})
+    return SimpleNamespace(component="ring", row=SimpleNamespace(qualified_name=name, key=name + str(size)),
+                           parameters=[("this_", "Ptr", pointer)], code=SimpleNamespace(params=[pointer]))
+
+
+def test_instances_of_a_template_with_different_sizes_get_one_object_assumption_each(udp_model, monkeypatch):
+    functions = [method("CRing<int, 8>::First()", 104), method("CRing<int, 16>::First()", 112),
+                 method("CList::First()", 80)]
+    monkeypatch.setattr(udp_model, "points_to_const", lambda *_: False)
+    program = SimpleNamespace(by_key={f.row.key: ("unit", f.row.key) for f in functions},
+                              project=SimpleNamespace(units={"unit": SimpleNamespace(module=None)}))
+    writer = udp_model.ContractWriter(SimpleNamespace(functions=functions, program=program, members=SimpleNamespace(value=str)),
+                                      {"id": "ring", "macros": {}})
+
+    named = [row["assumption_ids"] for f in functions for row in writer.objects(f)]
+
+    assert named == [["OBJECT-CRing-104"], ["OBJECT-CRing-112"], ["OBJECT-CList"]]
+    assert "104 live bytes" in writer.known["OBJECT-CRing-104"]["statement"]
+    assert "112 live bytes" in writer.known["OBJECT-CRing-112"]["statement"]
+
+
+def test_a_fact_names_the_functions_that_make_keep_and_end_it(udp_model, monkeypatch):
+    names = {"CRing::CRing": [], "CRing::Init": [], "CRing::First": [], "CRing::Swap": ["pOther"], "CRing::operator=": ["x0"],
+             "CList<int>::Take": ["pRing"], "CList<int>::First": []}
+    pointer = SimpleNamespace(name="", attrs={})
+    functions = [SimpleNamespace(component="ring", row=SimpleNamespace(qualified_name=name, key=name), role="internal",
+                                 parameters=[(item, "Ptr", pointer) for item in ("this_", *more)],
+                                 code=SimpleNamespace(params=[])) for name, more in names.items()]
+    program = SimpleNamespace(by_key={name: ("unit", name) for name in names},
+                              project=SimpleNamespace(units={"unit": SimpleNamespace(module=None)}))
+    fact = {"id": "ROOM", "kind": "data_invariant", "state": ["CRing.m_Size"], "established": ["CRing::Init"],
+            "ended": ["CRing::operator="], "kept": ["CList::Take"]}
+    both = "1 ≤ u32(this_) ∧ 1 ≤ u32(pOther)"
+    monkeypatch.setattr(udp_model, "contract_function", lambda row, role: SimpleNamespace(function_id=row.key))
+    writer = udp_model.ContractWriter(
+        SimpleNamespace(functions=functions, program=program, members=SimpleNamespace(value=str)),
+        {"id": "ring", "macros": {}, "assumption": [fact], "require": [
+            {"id": "room", "of": "CRing::First", "text": "", "lean": "1 ≤ u32(this_)", "assumption": "ROOM"},
+            {"id": "room", "of": "CRing::Swap", "text": "", "lean": both, "assumption": "ROOM", "wording": True}]})
+
+    assert [row["lean_expr"] for f in functions for row in writer.preconditions(f)] == ["1 ≤ u32(this_)", both]
+    assert writer.formal_text("ROOM", fact) == "1 ≤ u32(this_)"
+    assert writer.keepers(fact) == {
+        "classes": ["CRing"], "established_by": ["CRing::Init"], "kept_by": ["CRing::First", "CRing::Swap", "CList<int>::Take"],
+        "ended_by": ["CRing::CRing", "CRing::operator="], "wordings": [{"function_id": "CRing::Swap", "lean_expr": both}]}
+    assert writer.keepers({**fact, "classes": ["CList", "COther"]})["classes"] == ["CList<int>", "COther"]
+    with pytest.raises(SystemExit, match="does not have: .*CRing::Grow"):
+        writer.keepers({**fact, "ended": ["CRing::Grow"]})
+
+
+def test_a_fact_is_said_in_the_words_of_a_function_that_makes_it_true(udp_model, monkeypatch):
+    pointer = SimpleNamespace(name="", attrs={})
+    functions = [SimpleNamespace(component="ring", row=SimpleNamespace(qualified_name=name, key=name), role="internal",
+                                 parameters=[(item, "Ptr", pointer) for item in names], returns=returns)
+                 for name, names, returns in (("CRing::First", ["this_"], "Ptr"), ("CRing::~CRing", ["this_"], "Unit"),
+                                              ("CMaker::Fill", ["this_", "pMemory"], "BitVec 32"),
+                                              ("CMaker::Make", ["this_"], "Ptr"))]
+    monkeypatch.setattr(udp_model, "contract_function", lambda row, role: SimpleNamespace(function_id=row.key))
+    writer = udp_model.ContractWriter(SimpleNamespace(functions=functions, members=SimpleNamespace(value=str)),
+                                      {"id": "ring", "macros": {}})
+    fact = {"id": "ROOM", "state": ["CRing.m_Size"], "established": ["CMaker::Fill", "CMaker::Make"]}
+    fill, make = ["CMaker::Fill", "1 ≤ u32(pMemory)"], ["CMaker::Make", "result = null ∨ 1 ≤ u32(result)"]
+
+    kept = writer.keepers({**fact, "wordings": [fill, make]})
+
+    assert kept["classes"] == ["CRing"] and kept["established_by"] == ["CMaker::Fill", "CMaker::Make"]
+    assert kept["wordings"] == [{"function_id": name, "lean_expr": text} for name, text in (fill, make)]
+    with pytest.raises(SystemExit, match="neither make nor keep it: .*CRing::~CRing"):
+        writer.keepers({**fact, "wordings": [["CRing::~CRing", "1 ≤ u32(this_)"]]})
+    with pytest.raises(SystemExit, match="ROOM in the words of CRing::First: "):
+        writer.keepers({**fact, "wordings": [["CRing::First", "1 ≤ u32(result)"]]})
+
+
 NESTED = """
 %"class.COuter::CPart" = type { i64, ptr, [12 x i8] }
 

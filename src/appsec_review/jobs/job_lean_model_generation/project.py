@@ -1,6 +1,7 @@
 """What to model and from which code: the contracts, the source state, and the compiled project."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -58,6 +59,12 @@ def select_contracts(folder: Path, targets: Collection[str]) -> Selection:
         else:
             contracts[contract.contract_id] = contract
     return Selection(tuple(contracts[key] for key in sorted(contracts)), tuple(others), tuple(problems))
+
+
+def folder_identity(folder: Path) -> str:
+    """A digest of the contract files, to be compared between runs of the job."""
+    rows = [(path.name, hashlib.sha256(path.read_bytes()).hexdigest()) for path in sorted(folder.glob("*.json"))]
+    return hashlib.sha256(json.dumps(rows).encode()).hexdigest()
 
 
 def target_names(identity: ResolvedTargetIdentity, configured: str | None) -> tuple[str, ...]:

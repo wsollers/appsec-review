@@ -1152,5 +1152,13 @@
       "reason": "The function runs the constant command /bin/true through the host shell and ignores the result. No input reaches the command text. It relies on /bin/sh and /bin/true of the host being the real ones. Nothing here checks that."
     }
   ],
-  "differences": []
+  "differences": [],
+  "programs": [
+    {
+      "program_id": "smoke_server",
+      "main_path": "src/main.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ]
 }
