@@ -362,7 +362,7 @@ _R = UndecidedReason
 REASONS: Mapping[UndecidedReason, ReasonText] = {
     _R.INCOMPLETE_CLAIM: ReasonText("The finding is incomplete", "It names no snapshot or no place in the code."),
     _R.NO_CLAIMED_FAILURE: ReasonText(
-        "The finding names no failure", "It does not say what goes wrong, and no failure was chosen for it."),
+        "The finding names no failure", "It does not say what goes wrong, or no failure was chosen for it."),
     _R.RULE_NOT_MAPPED: ReasonText(
         "No statement form for this rule", "Nothing says which kind of statement would answer what the rule reports."),
     _R.NO_COMPONENT_CONTRACT: ReasonText(
@@ -399,11 +399,11 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
         "The models do not measure time or resources",
         "The finding is or may be about how long a call takes, whether it waits forever or how much it uses."),
     _R.FAILURE_NOT_COVERED: ReasonText(
-        "No statement covers this kind of failure",
-        "The finding reports a kind of failure that no proof or failing input here could decide."),
+        "The statement does not cover the failure",
+        "The finding reports a kind of failure that no statement here covers, or that this one leaves out."),
     _R.FAILURE_CLASS_NOT_CONFIRMED: ReasonText(
         "It is not clear what the finding says goes wrong",
-        "No second agent confirmed what kind of failure the author of the statement finds in its text."),
+        "The second agent did not name the kind of failure that the author of the statement finds in its text."),
     _R.MEMBER_BOUNDS_NOT_CHECKED: ReasonText(
         "The model may miss an access past a part of an object",
         "The finding is or may be about leaving an array or a member. The model does not report every access that ends "
@@ -440,6 +440,10 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
         "A fact about an object is not proved", "A function that has to keep the fact true was not shown to do so."),
     _R.CALLERS_NOT_COVERED: ReasonText(
         "Callers in a program were not looked at", "Another program contains the code, or the list of programs is missing."),
+    _R.OTHER_BUILD_NOT_COVERED: ReasonText(
+        "Another project may compile other code from this file",
+        "The proof is about one project of the target. Another one also compiles the file, with other code or in a way "
+        "that could not be compared, or nothing looked for one."),
     _R.OUTSIDE_ANSWER_NOT_SUPPORTED: ReasonText(
         "The check did not accept a scripted answer",
         "The failing run needs an outside function to do something that it may never do."),

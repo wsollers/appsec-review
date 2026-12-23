@@ -25,6 +25,7 @@ from .helper_module import NAMESPACE, shared_modules
 from .libraries import LibraryDescriptions, LibraryQuestion, LibraryUse
 from .library_calls import LibraryCall
 from .library_words import LibraryWords
+from .model import RegisterLayout
 from .outside import EXT, Signature
 from .proposition import StatementModule, LeanStatement
 from .vocabulary import AnswerKind
@@ -87,10 +88,11 @@ def lean_modules(libraries: Iterable[LibraryModule], *, shared: bool = False, ma
 
 
 def scope_with(libraries: tuple[LibraryModule, ...], parameters: tuple[tuple[str, str], ...],
-               result: str | None = None, *, variables: tuple[str, ...] = (), functions: tuple[str, ...] = ()) -> Scope:
+               result: str | None = None, *, variables: tuple[str, ...] = (), functions: tuple[str, ...] = (),
+               registers: tuple[RegisterLayout, ...] = ()) -> Scope:
     """What a condition can name. Raises ``ExpressionError`` if two libraries share a word."""
     first, *others = (row.words for row in libraries) if libraries else (LibraryWords.shared(),)
-    return first.along_with(others).scope(parameters, result, variables, functions)
+    return replace(first.along_with(others).scope(parameters, result, variables, functions), registers=registers)
 
 
 @lru_cache(maxsize=64)

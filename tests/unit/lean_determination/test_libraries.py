@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from appsec_review.lean.determination import vocabulary as V
+from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.component import ComponentContract, ExternalAssumption
 from appsec_review.lean.determination.describing import expand, pin_descriptions
 from appsec_review.lean.determination.identity import Cost, Dependency, DocumentRef, FileRef

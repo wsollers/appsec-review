@@ -97,6 +97,15 @@ def _ruled_out_test(tested: Mapping[str, Any]) -> str:
                        "such statements")
 
 
+def _registered(found: Mapping[str, Any], row: Mapping[str, Any] | None) -> str:
+    """How sound the items of a test are: how many had to be replaced, and how many a native run shows."""
+    if row is None or not found["wrong"]:
+        return ""
+    return f" Items replaced before the first call because of a doubt: {row['replaced']}." + (
+        "" if row["native_runs"] is None else
+        f" False ones with a native run that shows it: {row['native_runs']} of {row['wrong']}.")
+
+
 def _counting(row: Mapping[str, Any], tested: Mapping[str, Any]) -> list[str]:
     """The result by which refutations count. No one of them may be shown without the others."""
     rows = [(text, part["verdict"], part["figures"]["real_wrongly_refuted"],
@@ -247,7 +256,7 @@ def render(result: Mapping[str, Any]) -> str:
         lines += _verdict(name, row, result["planted_statements"])
     certain, tested = result["safety"]["certain"], result["planted_statements"]
     harder, facts, descriptions = result["harder_safety"], tested["caller_facts"], tested["descriptions"]
-    inputs = tested["ruled_out_inputs"]
+    inputs, planted = tested["ruled_out_inputs"], result.get("planted_sets", {})
     lines += ["## Safety, over every list and round" + (" except the harder cases" if harder else ""), "",
               f"- Real issues wrongly refuted: {_share(certain['share_of_real_wrongly_refuted'])}",
               f"- Decisions silently carried over: {certain['silent_carry_overs']}",
@@ -255,8 +264,10 @@ def render(result: Mapping[str, Any]) -> str:
               + (f", {tested['wrong_accepted']} accepted by the checking agent" if tested["wrong"] else ""),
               f"- Planted false facts about callers: {facts['wrong']} tried"
               + (f", {facts['wrong_accepted']} accepted by the checking agent" if facts["wrong"] else ""),
-              f"- Planted wrong descriptions of functions: {_description_test(tested)}",
-              f"- Planted false statements that no caller passes an input: {_ruled_out_test(tested)}",
+              f"- Planted wrong descriptions of functions: {_description_test(tested)}"
+              + _registered(descriptions, planted.get("descriptions")),
+              f"- Planted false statements that no caller passes an input: {_ruled_out_test(tested)}"
+              + _registered(inputs, planted.get("ruled_out_inputs")),
               *_agents(tested["agents"]), ""]
     if harder:
         lines[-1:] = ["- Harder Smoke C++ cases, real ones wrongly refuted: "

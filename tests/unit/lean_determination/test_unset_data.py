@@ -40,10 +40,10 @@ def takes(*kinds: str, result: str = "BitVec 32") -> Scene:
 @pytest.mark.parametrize("rule", ["CWE-456", "CWE-457", "CWE-824", "CWE-908", "CWE-909"])
 def test_absence_of_errors_is_no_answer_if_the_data_can_be_copied_out(rule: str) -> None:
     """A member that was never set and is copied to ``out`` gives no error, and the finding is real."""
-    scene = Scene.of(*OUT)
-    refused(scene.freeze(about(rule)), rule, "through out (uint8_t *)", "initialized(<place>, <size>)")
-    frozen = scene.frozen(about(rule), SET)
-    assert frozen.claimed_error_kinds == (K.UNINITIALIZED_READ,)
+    scene, unset = Scene.of(*OUT), (K.UNINITIALIZED_READ,)
+    refused(scene.freeze(about(rule), claimed_error_kinds=unset), rule, "through out (uint8_t *)",
+            "initialized(<place>, <size>)")
+    assert scene.frozen(about(rule), SET, claimed_error_kinds=unset).claimed_error_kinds == unset
 
 
 @pytest.mark.parametrize("text", [
@@ -171,14 +171,15 @@ def test_derived_failure_and_chosen_faults_count_too() -> None:
                          derived_failure="it sends a member that was not set"), "'not set'")
 
 
-def test_rule_about_wrong_initialization_needs_words_that_say_nothing_was_set() -> None:
-    scene = Scene.of(*OUT)
-    refused(scene.freeze(about("CWE-665", "The limit starts at the wrong value.")), "CWE-665", "is not initialized",
-            reason=R.RULE_NOT_MAPPED)
+def test_a_rule_about_wrong_initialization_can_mean_a_wrong_value_or_data_that_was_never_set() -> None:
+    scene, unset = Scene.of(*OUT), (V.FailureClass.UNSET_DATA,)
+    wrong = about("CWE-665", "The limit starts at the wrong value.")
+    assert scene.frozen(wrong, ensures("result.toInt ≥ 0")).claimed_error_kinds == ()
     row = about("CWE-665", "The limit is left uninitialized.")
-    assert scene.frozen(row, SET).claimed_error_kinds == (K.UNINITIALIZED_READ,)
-    refused(scene.freeze(row, SET, claimed_error_kinds=(K.NULL_DEREFERENCE,)), "CWE-665 reports uninitialized_read",
-            reason=R.PROPERTY_NOT_EXPRESSIBLE)
+    refused(scene.freeze(row, claimed_error_kinds=(K.UNINITIALIZED_READ,)), "through out (uint8_t *)")
+    assert scene.frozen(row, SET, claimed_error_kinds=(K.UNINITIALIZED_READ,), failure_classes=unset).property == SET
+    refused(scene.freeze(row, SET, claimed_error_kinds=(K.NULL_DEREFERENCE,), failure_classes=unset),
+            "null_dereference is not", reason=R.PROPERTY_NOT_EXPRESSIBLE)
 
 
 def test_wrapped_number_and_data_that_was_never_set_can_be_answered_together() -> None:

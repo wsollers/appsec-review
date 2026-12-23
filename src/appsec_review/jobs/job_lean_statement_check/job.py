@@ -19,6 +19,7 @@ from appsec_review.jobs.artifacts import (
     LEAN_COMPONENT_CONTRACT,
     LEAN_FROZEN_PROPOSITION,
     LEAN_MODEL_MANIFEST,
+    LEAN_OBJECT_ACCESS,
     LEAN_SNAPSHOT_INVENTORY,
     LEAN_STATEMENT_CHECK,
     LEAN_STATEMENT_CHECK_REQUEST,
@@ -37,9 +38,14 @@ from appsec_review.lean.determination.claims import Claim, ClaimSet
 from appsec_review.lean.determination.identity import Cost, DocumentRef
 from appsec_review.lean.determination.inventory import CODE_DEPENDENCIES, CallGraph, SnapshotInventory
 from appsec_review.lean.determination.model import ModelManifest
+from appsec_review.lean.determination.object_access import ObjectAccess
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.rounds import RoundItem
-from appsec_review.lean.determination.statement_check import CheckTask, StatementCheck, StatementCheckRequest
+from appsec_review.lean.determination.statement_check import (
+    StatementCheck,
+    StatementCheckRequest,
+    checking_agents,
+)
 from appsec_review.lean.determination.tracing import TraceStatus
 from appsec_review.lean.determination.vocabulary import (
     CheckAnswer,
@@ -60,7 +66,8 @@ from appsec_review.runtime import (
 from appsec_review.storage.atomic import canonical_json_sha256
 
 from .answers import Answers, Kept, Written, answer_all, check_file, reply_files
-from .asking import RESPONSE_SCHEMA, Checker, Reply
+from .asking import RESPONSE_SCHEMA, Checker, Reply, Task
+from .failure_classes import configured as failure_reader
 from .questions import Component as Asked, Questions, questions_for
 from .records import QuestionResult, QuestionRow, StatementCheckRoundItems, item_name
 from .settings import JOB_ID, StatementCheckSettings
@@ -70,7 +77,7 @@ ROOT = Path(__file__).resolve().parents[4]
 # The freeze job also publishes its round items and its model calls. Both hold the reasoning of the
 # agent that wrote the statements, so they must never be added here.
 CONSUMES = (LEAN_CLAIM_SET, LEAN_FROZEN_PROPOSITION, LEAN_COMPONENT_CONTRACT, LEAN_MODEL_MANIFEST,
-            LEAN_SNAPSHOT_INVENTORY)
+            LEAN_SNAPSHOT_INVENTORY, LEAN_OBJECT_ACCESS)
 PRODUCES = (LEAN_STATEMENT_CHECK, LEAN_STATEMENT_CHECK_REQUEST, LEAN_STATEMENT_CHECK_RESPONSE,
             LEAN_STATEMENT_CHECK_ROUND_ITEMS)
 TOPOLOGY = {"check": ("statement_questions",)}
@@ -122,8 +129,12 @@ def _questions(job: JobContext, settings: StatementCheckSettings, components: tu
         statements[proposition.contract.id].append(proposition)
     known = {row.claim_id: row for row in claims.claims}
     files = SourceFiles(job.target_root)
+    # Without a record for an inventory nobody looked, and the source decides what a question shows.
+    access = {row.inventory: row for row in (
+        ObjectAccess.from_mapping(item.read_json()) for item in job.inputs(LEAN_OBJECT_ACCESS))}
     questions = questions_for([Asked(
-        Code(row.contract, row.manifest, row.graph, files, settings.max_source_characters),
+        Code(row.contract, row.manifest, row.graph, files, settings.max_source_characters,
+             access.get(row.graph.inventory.ref)),
         tuple(sorted(statements[row.contract.contract_id], key=lambda item: item.proposition_id)))
         for row in components], known)
     return tuple(_Checked(row, questions[row.contract.contract_id]) for row in components)
@@ -154,15 +165,16 @@ class _SameFinding:
         return earlier.id in self._earlier.get(now.id, ())
 
 
-def _last_answer(task: CheckTask, rounds: Iterable[EarlierRound]) -> StatementCheck | None:
+def _last_answer(task: Task, rounds: Iterable[EarlierRound]) -> StatementCheck | None:
     """The newest earlier answer about the same assumption, or about a statement for the same finding.
 
-    One about a reported input has to match in both.
+    One about a reported input has to match in both, and one about the words of a finding in the words.
     """
     found = None
     for row in rounds:
         for check in row.bundle.statement_checks:
-            if check.subject is not task.subject:
+            if check.subject is not task.subject or (
+                    task.subject is CheckSubject.FAILURE_CLASS and check.subject_sha256 != task.subject_sha256):
                 continue
             same_finding = (task.claim is None or check.claim is None
                             or row.claims.get(task.claim.id) == check.claim.id)
@@ -172,7 +184,7 @@ def _last_answer(task: CheckTask, rounds: Iterable[EarlierRound]) -> StatementCh
     return found
 
 
-def _why_asked(task: CheckTask, last: StatementCheck | None) -> str:
+def _why_asked(task: Task, last: StatementCheck | None) -> str:
     if last is None:
         return "nothing was asked about this before"
     if last.subject_sha256 != task.subject_sha256:
@@ -180,7 +192,7 @@ def _why_asked(task: CheckTask, last: StatementCheck | None) -> str:
     return "the earlier answer came from another agent, model or prompt"
 
 
-def _entry(task: CheckTask, found: Kept | Reply, last: StatementCheck | None,
+def _entry(task: Task, found: Kept | Reply, last: StatementCheck | None,
            counted_under: str | None) -> tuple[RoundItem | None, QuestionRow]:
     def item(disposition: Disposition, reason: str, previous: DocumentRef | None, current: DocumentRef | None,
              cost: Cost) -> RoundItem:
@@ -209,27 +221,33 @@ def _entry(task: CheckTask, found: Kept | Reply, last: StatementCheck | None,
     return None, row
 
 
-def _round_items(job: JobContext, claims: ClaimSet, checker: Checker, checked: tuple[_Checked, ...],
-                 answers: Answers, rounds: tuple[EarlierRound, ...]) -> dict[str, StatementCheckRoundItems]:
+def _round_items(job: JobContext, claims: ClaimSet, checker: Checker, reader: Checker,
+                 checked: tuple[_Checked, ...], answers: Answers,
+                 rounds: tuple[EarlierRound, ...]) -> dict[str, StatementCheckRoundItems]:
     """One document for each component, by contract ID. A question that several need is counted once."""
-    found: dict[str, Kept | Reply] = {row.task.subject_sha256: row for row in (*answers.kept, *answers.replies)}
+    found: dict[str, list[Kept | Reply]] = {}
+    for given in (*answers.kept, *answers.replies):
+        found.setdefault(given.task.subject_sha256, []).append(given)
     counted: dict[str, str] = {}
     result = {}
     for row in checked:
         contract = row.component.contract
         earlier = tuple(item for item in rounds if item.contract_id == contract.contract_id)
-        entries = []
+        items: list[RoundItem | None] = []
+        questions: list[QuestionRow] = []
         for task in row.questions.tasks:
             digest = task.subject_sha256
-            entries.append(_entry(task, found[digest], _last_answer(task, earlier), counted.get(digest)))
+            entries = [_entry(task, given, _last_answer(task, earlier), counted.get(digest)) for given in found[digest]]
+            items.append(entries[0][0])
+            questions += [question for _, question in entries]
             counted.setdefault(digest, contract.contract_id)
         result[contract.contract_id] = StatementCheckRoundItems(
             job.run_id, claims.ref, contract.ref, row.component.manifest.ref, checker.agent,
             tuple(item.round_id for item in earlier),
-            tuple(item for item, _ in entries if item is not None),
-            (*(question for _, question in entries), *(
+            tuple(item for item in items if item is not None),
+            (*questions, *(
                 QuestionRow(item.kind, item.subject, None, QuestionResult.NOT_ASKED, None, None, "not_asked",
-                            item.reason, None, _NOTHING) for item in row.questions.unasked)))
+                            item.reason, None, _NOTHING) for item in row.questions.unasked)), reader.agent)
     return result
 
 
@@ -252,23 +270,27 @@ def _unit(repository_root: Path, infer: Infer) -> Callable[[UnitContext], Mappin
         rounds = load_rounds(job, repository_root, claims, components)
         checked = _questions(job, settings, components, claims)
         checker = Checker.configured(settings, repository_root)
-        pin_bundle(job.run_root, checker.bundle)
+        reader = failure_reader(settings, repository_root)
+        for agent in (checker, reader):
+            pin_bundle(job.run_root, agent.bundle)
 
         def write(files: Iterable[Written]) -> None:
             for name, file, document in files:
                 job.write_json(_BY_NAME[name], file, document)
 
         answers = answer_all(
-            checker, [task for row in checked for task in row.questions.tasks],
+            checker, reader, [task for row in checked for task in row.questions.tasks],
             [check for row in rounds for check in row.bundle.statement_checks], nonce=job.run_id,
             parallel=settings.parallel_questions, same_claim=_SameFinding(rounds, claims),
             on_reply=lambda reply: write(reply_files(reply)), infer=recorded(infer, unit), run_root=job.run_root)
         write(check_file(row.check) for row in answers.kept)
-        documents = [row.to_dict() for row in _round_items(job, claims, checker, checked, answers, rounds).values()]
+        documents = [row.to_dict() for row in _round_items(
+            job, claims, checker, reader, checked, answers, rounds).values()]
         for document in documents:
             job.write_json(LEAN_STATEMENT_CHECK_ROUND_ITEMS, f"{document['contract']['sha256']}.json", document)
 
         given = [row.check for row in (*answers.kept, *answers.replies) if row.check is not None]
+        judged = [row for row in given if row.subject is not CheckSubject.FAILURE_CLASS]
         # A retryable gap makes every resume of the run ask all questions again. So only a job that got no
         # answer at all, because it could not reach the model, reports one.
         no_access = not given and all(row.category in _NO_ACCESS for row in answers.replies)
@@ -284,9 +306,22 @@ def _unit(repository_root: Path, infer: Infer) -> Callable[[UnitContext], Mappin
         return {
             "terminal_status": (ProducerStatus.COMPLETED_WITH_GAPS if gaps else ProducerStatus.SUCCEEDED).value,
             "sha256": _items_digest(documents), "asked": len(answers.replies), "kept": len(answers.kept),
-            **{answer.value: sum(row.answer is answer for row in given) for answer in CheckAnswer},
+            **{answer.value: sum(row.answer is answer for row in judged) for answer in CheckAnswer},
+            "failures_named": len(given) - len(judged),
             "unanswered": len(gaps), "gaps": gaps}
     return check
+
+
+def _request_sha256(document: Mapping[str, Any]) -> str:
+    """The words of a finding are saved as they were shown, without the form of the other questions."""
+    return (StatementCheckRequest.from_mapping(document).identity_sha256 if "schema" in document
+            else canonical_json_sha256(document))
+
+
+def _says(answer: Mapping[str, Any], check: StatementCheck) -> bool:
+    if check.subject is CheckSubject.FAILURE_CLASS:
+        return set(answer["failure_classes"]) == set(check.failure_classes)
+    return answer["answer"] == check.answer
 
 
 def _validate_output(context: JobContext, result: Mapping[str, Any] | None) -> None:
@@ -313,7 +348,7 @@ def _validate_output(context: JobContext, result: Mapping[str, Any] | None) -> N
             raise ValueError(f"{name} is not named after its record")
         checks[check.ref] = check
     for name, document in requests.items():
-        if f"{StatementCheckRequest.from_mapping(document).identity_sha256}.json" != name:
+        if f"{_request_sha256(document)}.json" != name:
             raise ValueError(f"request {name} is not named after its content")
     for name, document in responses.items():
         if f"{canonical_json_sha256(document)}.json" != name or document["schema"] != RESPONSE_SCHEMA:
@@ -323,6 +358,7 @@ def _validate_output(context: JobContext, result: Mapping[str, Any] | None) -> N
         read = StatementCheckRoundItems.from_mapping(document)
         if read.run_id != context.run_id or name != f"{read.contract.sha256}.json":
             raise ValueError(f"round items {name} belong to another run or contract")
+        agents = checking_agents(read.checker, read.reader)
         for row in read.questions:
             if row.request_sha256 is not None:
                 asked.add(f"{row.request_sha256}.json")
@@ -331,12 +367,12 @@ def _validate_output(context: JobContext, result: Mapping[str, Any] | None) -> N
             check = checks.get(row.check)
             if check is None or (check.subject, check.subject_sha256) != (row.subject, row.subject_sha256):
                 raise ValueError(f"the answer about {row.subject_id} was not published")
-            if check.checker != read.checker:
-                raise ValueError(f"the answer about {row.subject_id} is not from the configured checker")
+            if check.checker != agents.get(row.subject):
+                raise ValueError(f"the answer about {row.subject_id} is not from the agent that is configured for it")
             used.add(row.check)
             response = responses.get(f"{check.response_sha256}.json")
             if row.request_sha256 is not None and (
-                    response is None or response["answer"]["answer"] != check.answer
+                    response is None or not _says(response["answer"], check)
                     or {row.request_sha256, response["request_sha256"]} != {check.request_sha256}):
                 raise ValueError(f"the answer about {row.subject_id} does not match its request and response")
     if used != set(checks) or asked != set(requests):

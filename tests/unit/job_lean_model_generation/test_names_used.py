@@ -9,9 +9,10 @@ from typing import Any
 
 import pytest
 
-from appsec_review.jobs.job_lean_model_generation.project import imported_names, open_project
+from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.describing import LIBRARIES_DIR
+from appsec_review.lean.determination.inventory import CallGraph
 from appsec_review.lean.determination.libraries import (
     LibraryDescriptions, LibraryFunction, LibraryLimit, LibrarySymbol, LibraryTerms, UnusedName,
 )
@@ -19,7 +20,7 @@ from appsec_review.lean.determination.searching import NameUse, ProgramSearch
 from appsec_review.lean.determination.vocabulary import AuthorKind
 from appsec_review.lean.extract.capture import CaptureError
 from appsec_review.lean.extract.harness import libraries as inside
-from appsec_review.lean.extract.inventory import Origins
+from appsec_review.lean.extract.inventory import Origins, Program
 from appsec_review.lean.extract.names_used import LibraryImports, LinkedFile, NamesUsed
 from appsec_review.lean.extract.uncaught import Exceptions
 from tests.unit.job_lean_model_generation import fakes
@@ -36,12 +37,18 @@ def search(folder: Path, *lines: str, own: Collection[str] = ("parse",), names: 
     """The search of the program in ``a.cpp``, each line of which is one function. ``own`` are the contract's."""
     files = {"a.cpp": "\n".join(lines) + "\n", **{f"{name}.cpp": text for name, text in more.items()}}
     program, graph = fakes.compiled(folder, files)
+    contract, code, keys = contract_of(program, graph, own, listed)
+    return NamesUsed(code, libraries or fakes.one_library(program, names)).searches(contract, names, keys)
+
+
+def contract_of(program: Program, graph: CallGraph, own: Collection[str], listed: Sequence[dict[str, Any]] | None = None,
+                ) -> tuple[ComponentContract, Exceptions, dict[str, str]]:
+    """A contract with the functions ``own`` of ``a.cpp``, the code behind it, and the inventory key of each function."""
     contract = ComponentContract.from_mapping({
         **fakes.draft(graph, set(own)), "programs": programs("a") if listed is None else listed})
-    code = Exceptions(program, graph, Origins(program.capture.source_root, {"/": fakes.IMAGE}))
     keys = {row.function_id: next(key for key, have in graph.rows.items() if have.linkage_name == row.linkage_name)
             for row in contract.functions}
-    return NamesUsed(code, libraries or fakes.one_library(program, names)).searches(contract, names, keys)
+    return contract, Exceptions(program, graph, Origins(program.capture.source_root, {"/": fakes.IMAGE})), keys
 
 
 def used(found: ProgramSearch) -> list[tuple[str, str, str | None, int | None]]:
@@ -164,6 +171,7 @@ def image(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, always: Sequence[str]
             f" 0x01 (NEEDED)  Shared library: [{name}]\n" for name in NEEDS.get(path, ()))
 
     monkeypatch.setattr(inside, "read", read)
+    monkeypatch.setattr(inside, "compiler_for", lambda triple: ["clang++"])
     monkeypatch.setattr(inside, "machine", lambda path: (2, 62) if path.endswith(".so") else None)
     monkeypatch.setattr(inside, "linked", lambda compiler: list(always))
     monkeypatch.setattr(inside, "nameable", lambda compiler: list(others))
@@ -215,6 +223,9 @@ def limited(bench: Bench) -> dict[str, Any]:  # noqa: F811
 
 
 MAIN = "main call print\n"
+MAKES = "low and 1\nnext call low\nprint call puts\nmake ir %p = call ptr @_Znwm(i64 8) ; ret i32 0\n"
+SETS = "main ir %o = call ptr @_ZSt15set_new_handlerPFvvE(ptr null) ; ret i32 0\n"
+NO_HANDLER = "limit:model/no-new-handler"
 
 
 @pytest.mark.parametrize(("source", "native", "says"), [
@@ -238,10 +249,37 @@ def test_the_job_searches_the_programs_and_says_what_is_open(
         assert says in texts[0] and "needs limit:libc-2.39/own-buffers:" in texts[0]
 
 
-def test_a_build_with_its_own_system_root_has_other_libraries(tmp_path: Path) -> None:
-    files = {"a.c": "print call puts\n"}
-    program, _ = fakes.compiled(tmp_path / "code", files)
-    project = open_project(fakes.project_in(tmp_path / "case", files), tmp_path / "tool-io")
-    assert isinstance(imported_names(FakeNative(), project, program, NAMES, tmp_path), LibraryImports)
-    other = imported_names(FakeNative(), replace(project, mounts={tmp_path: "/sysroot"}), program, NAMES, tmp_path)
-    assert other == "the build has its own system root, and its libraries are not here"
+def making(bench: Bench) -> dict[str, Any]:  # noqa: F811
+    """A contract with a function that calls ``operator new``."""
+    return {**bench.contract({"a.c": MAKES, "main.c": MAIN}, ("low", "make")), "programs": [
+        {"program_id": "main", "main_path": "main.c", "callers_checked": True, "function_ids": None}]}
+
+
+@pytest.mark.parametrize(("source", "native", "says"), [
+    pytest.param(MAIN, FakeNative(), None, id="met"),
+    pytest.param(SETS, FakeNative(), "_ZSt15set_new_handlerPFvvE is used by main in main.c:1", id="used"),
+    pytest.param(MAIN, FakeNative(imported=("_ZSt15set_new_handlerPFvvE",)),
+                 "_ZSt15set_new_handlerPFvvE is used by the library /usr/lib/libc.so.6", id="library"),
+])
+def test_what_the_rules_take_for_granted_is_searched_for_too(
+    bench: Bench, source: str, native: FakeNative, says: str | None,  # noqa: F811
+) -> None:
+    got = bench.run({NAME: making(bench)}, {"a.c": MAKES, "main.c": source}, native=native)
+    manifest = manifest_of(got)
+    [limit] = [row for row in manifest.generated_assumptions if row.assumption_id == NO_HANDLER]
+    assert [row.assumption_id for row in manifest.generated_assumptions if row.limits == (NO_HANDLER,)] == ["library:_Znwm"]
+    assert [row.name for row in limit.not_used] == ["_ZSt15set_new_handlerPFvvE"] == list(manifest.searches[0].names)
+    texts = [gap["reason"] for gap in got.result["gaps"] if "nothing can be refuted" in gap["reason"]]
+    assert len(texts) == bool(says) and (not says or f"needs {NO_HANDLER}: in program main, {says}" in texts[0])
+
+
+def test_a_description_of_the_contract_does_not_get_the_limits_of_the_rule_it_replaces(
+    bench: Bench,  # noqa: F811
+) -> None:
+    files = {"a.c": MAKES, "main.c": MAIN}
+    contract = making(bench)
+    first = manifest_of(bench.run({NAME: contract}, files))
+    [rule] = [plain(row) for row in first.generated_assumptions if row.assumption_id == "library:_Znwm"]
+    own = {key: value for key, value in rule.items() if key != "limits"} | {"statement": "The program has its own handler."}
+    second = manifest_of(bench.run({NAME: {**contract, "assumptions": [*contract["assumptions"], own]}}, files))
+    assert NO_HANDLER not in {row.assumption_id for row in second.generated_assumptions} and not second.searches
