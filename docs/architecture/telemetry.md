@@ -81,7 +81,8 @@ Lifecycle families are:
   content-policy filtering (`content_filter`, `policy_blocked`, or safety `refusal`). The central
   event carries only bounded identities, status/request IDs, byte counts, hashes, and relative paths
   under `runs/<run-id>/data/logs/cyber-filter-rejections/` (`index.jsonl`, `events/<id>.json`,
-  `events/<id>.prompt.txt`, and optional `events/<id>.system.txt`), where the exact wire prompt(s)
+  `events/<id>.prompt.txt`, and optional `events/<id>.system.txt`, which also holds a request's
+  [fixed text](bounded-worker-execution.md#fixed-text-in-the-system-part-of-a-request)), where the exact wire prompt(s)
   and scrubbed upstream diagnostic metadata are retained with private run permissions for vendor
   escalation and prompt remediation.
 - `DAGSTER_QUEUE_DELAY`, written by the Dagster adapter when it claims a job attempt, with the
