@@ -1,0 +1,29 @@
+"""The manifest lists the accesses past a part of an object that a model does not report."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from appsec_review.lean.determination.model import CallPlace, UncheckedLimit
+from appsec_review.lean.determination.vocabulary import LimitAccess
+
+from tests.unit.job_lean_model_generation.test_boundary import Code
+
+#: Writes at an index of the caller's choice through a pointer to the first of two rows.
+ROW = (
+    "%s = alloca [2 x [8 x i8]], align 1; %p = getelementptr inbounds [2 x [8 x i8]], ptr %s, i64 0, i64 0; "
+    "%q = getelementptr inbounds [8 x i8], ptr %p, i64 0, i64 0; %n = zext i32 %x to i64; "
+    "br label %more; more:; %r = getelementptr inbounds i8, ptr %q, i64 %n; store i8 0, ptr %r, align 1; ret i32 0"
+)
+
+
+def test_a_row_lists_what_the_function_and_its_callees_leave_unchecked(tmp_path: Path) -> None:
+    files = {"a.c": f"low ir {ROW}\nhigh and 1\nnext call high low low\nwait asm\n"}
+    code = Code(tmp_path, files, ("next", "high", "wait"))
+    rows = {row.linkage_name: row for row in code.manifest(code.contract()).functions}
+
+    write = ("a.c", 1, 1, LimitAccess.WRITE)
+    assert rows["low"].unchecked_limits == (UncheckedLimit(*write, None),)
+    assert rows["next"].unchecked_limits == (UncheckedLimit(*write, CallPlace("a.c", 3)),)
+    assert rows["high"].unchecked_limits == ()
+    assert not rows["wait"].modeled and rows["wait"].unchecked_limits is None
