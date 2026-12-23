@@ -10,12 +10,34 @@ from tests.integration.lean_determination.test_statements_compile import MODELS,
 from tests.unit.lean_determination.scenes import NO_UB
 
 ENTRIES = "each(i, u64(r + 40), {})"
+FINITE = "(u64({0}) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64({0}) ∧ u64({0}) < 0xfff0000000000000))"
+USERS, EACH_USER, USER, OTHER = "map(r + 88, 480)", "each(i, u64(r + 128), {})", "entry(r + 88, 480, i)", "entry(r + 88, 480, j)"
+OPTION = "entry(r + 136, 64, j)"
 STATEMENTS = {name: reader(*needs).statement(NO_UB) for name, needs in {
     # The value of each entry is at most 3.
     "SMALL": ("map(r, 8)", ENTRIES.format("u64(entry(r, 8, i)) ≤ 3")),
     "TEXTS": ("map(r, 64)", ENTRIES.format("string(entry(r, 64, i)) ∧ string(entry(r, 64, i) + 32)")),
     "THIRD": ("u64(entry(r, 8, 2)) = 3",),
     "BESIDE": ("apart(map(r, 8), r + 48, 8)",),
+    # A map from string to string in which no two entries share memory.
+    "OPTIONS": ("map(r, 64)", ENTRIES.format("string(entry(r, 64, i), 2) ∧ distinct(string(entry(r, 64, i), 2))"),
+                ENTRIES.format("apart(string(entry(r, 64, i), 2), map(r, 64))"),
+                ENTRIES.format("each(j, u64(r + 40), i ≠ j → apart(string(entry(r, 64, i), 2), string(entry(r, 64, j), 2)))")),
+    # As long as what a contract needs for a server with a map of users, each with eleven strings, and one of options.
+    "SERVER": (
+        f"{USERS} ∧ u64(r + 128) < 0x4000000000 ∧ map(r + 136, 64) ∧ apart({USERS}, map(r + 136, 64)) ∧ apart({USERS}, r, 1784)",
+        EACH_USER.format(f"string({USER}, 10) ∧ string({USER} + 448) ∧ 1 ≤ u64({USER} + 8) ∧ u64({USER} + 456) < 65535 ∧ "
+                         f"every(k, 10, u64({USER} + 32 * k + 8) < 65535)"),
+        EACH_USER.format(f"u64({USER} + 40) = 0 ∨ text({USER} + 32) = text({USER})"),
+        EACH_USER.format(f"every(k, 6, {FINITE.format(f'{USER} + 320 + 8 * k')}) ∧ {FINITE.format(f'{USER} + 392')} ∧ "
+                         f"every(k, 6, {FINITE.format(f'{USER} + 400 + 8 * k')})"),
+        EACH_USER.format(f"initialized({USER} + 368, 12) ∧ 0 ≤ i64({USER} + 384) ∧ i64({USER} + 384) ≤ 9223372036854"),
+        EACH_USER.format(f"distinct(string({USER}, 10)) ∧ apart(string({USER}, 10), string({USER} + 448)) ∧ "
+                         f"apart(string({USER}, 10), {USERS}) ∧ apart(string({USER} + 448), {USERS})"),
+        EACH_USER.format(f"each(j, u64(r + 128), i ≠ j → apart(string({USER}, 10), string({OTHER}, 10)) ∧ "
+                         f"apart(string({USER}, 10), string({OTHER} + 448)) ∧ apart(string({USER} + 448), string({OTHER} + 448)))"),
+        EACH_USER.format(f"each(j, u64(r + 176), apart(string({USER}, 10), string({OPTION}, 2)) ∧ "
+                         f"apart(string({USER} + 448), string({OPTION}, 2)))")),
 }.items()}
 VERDICTS = """
 set_option maxRecDepth 10000
@@ -64,6 +86,25 @@ example : ¬ SMALL.Allowed (two 1 (start 1) (start 2) 2) r := by unfold SMALL.Al
 example : THIRD.Allowed (three 0 3) r := by unfold THIRD.Allowed; decide +kernel
 example : ¬ THIRD.Allowed (two 0 (start 1) (start 2) 2) r := by unfold THIRD.Allowed; decide +kernel
 example : BESIDE.Allowed (three 0 3) r := by unfold BESIDE.Allowed; decide +kernel
+
+/-- A string whose text is in block `b`, and an empty one at byte `i` of block `b`. -/
+def long (b n : Nat) : List Byte := ptrBytes (.loc (.dyn b) 0) ++ num n 8 ++ num n 8 ++ gap 8
+def short (b i : Nat) : List Byte := ptrBytes (.loc (.dyn b) (i + 16)) ++ num 0 8 ++ num 0 1 ++ gap 15
+def letters (n : Nat) : Block := { kind := .new, data := (List.replicate n (.val 65#8) ++ num 0 1).toArray }
+def option (c : Nat) (up right : Ptr) (key value : List Byte) : Block :=
+  { kind := .new, data := (num c 4 ++ gap 4 ++ ptrBytes up ++ ptrBytes .null ++ ptrBytes right ++ key ++ value).toArray }
+/-- Two options. The value of the second one has its text in block `b`. -/
+def options (b : Nat) : Mem := memory [head (start 1) (start 1) (start 2) 2, option 1 h (start 2) (long 3 20) (short 1 64),
+  option 0 (start 1) .null (short 2 32) (long b 20), letters 20, letters 20]
+
+example : OPTIONS.Allowed (options 4) r := by unfold OPTIONS.Allowed; decide +kernel
+/-- Both options have the same text: erasing one leaves the other without. -/
+example : ¬ OPTIONS.Allowed (options 3) r := by unfold OPTIONS.Allowed; decide +kernel
+/-- A text in memory of the map. -/
+example : ¬ OPTIONS.Allowed (options 1) r := by unfold OPTIONS.Allowed; decide +kernel
+example : OPTIONS.Allowed empty r := by unfold OPTIONS.Allowed; decide +kernel
+/-- Lean can compute a long condition as well. -/
+example (m : Mem) : Decidable (SERVER.Allowed m r) := by infer_instance
 
 /-- A proof gets both strings of any entry from the condition, however many there are. -/
 theorem texts (m : Mem) (p : Ptr) (h : TEXTS.Allowed m p) : ∀ e ∈ entries m 64 p,
