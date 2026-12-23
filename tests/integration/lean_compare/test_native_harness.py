@@ -325,6 +325,8 @@ NULL_TEXT = ("order_string", "refuse")
 UNDECIDED = {
     **dict.fromkeys(PLACES, OTHER_PATH),
     **dict.fromkeys((*NULL_TEXT, "lower", "parsed"), UNOBSERVED["libPrecondition"]),
+    # A null text of one character. A string that needs new storage for it copies nothing.
+    "append_one": UNOBSERVED["libPrecondition"],
     "extend": "the model does not describe this step: strncat from the text that it extends",
     # A step from the end of an empty map never finishes.
     "key_after": "neither side finished within its limit",
