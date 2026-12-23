@@ -713,7 +713,11 @@ _LATER = frozenset({"library:__cxa_atexit", "library:__cxa_thread_atexit"})
 LEAVES_ERRNO = frozenset({
     "memcpy", "memmove", "memset", "memcmp", "bcmp", "strlen", "strcmp", "strcpy", "strchr", "isdigit", "crc32", "free",
     "_ZdlPv", "_ZdaPv", "_ZdlPvm", "_ZdaPvm", "abort", "_ZSt9terminatev", "__clang_call_terminate", "__cxa_guard_acquire",
-    "__cxa_guard_release", "__cxa_guard_abort", "__cxa_free_exception",
+    "__cxa_guard_release", "__cxa_guard_abort", "__cxa_free_exception", "strncmp", "strncat", "isalnum", "tolower",
+    "_ZSt18_Rb_tree_incrementPSt18_Rb_tree_node_base", "_ZSt18_Rb_tree_incrementPKSt18_Rb_tree_node_base",
+    "_ZSt18_Rb_tree_decrementPSt18_Rb_tree_node_base", "_ZSt18_Rb_tree_decrementPKSt18_Rb_tree_node_base",
+    "_ZSt29_Rb_tree_insert_and_rebalancebPSt18_Rb_tree_node_baseS0_RS_",
+    "_ZSt28_Rb_tree_rebalance_for_erasePSt18_Rb_tree_node_baseRS_",
 })
 _NEW = {"_Znwm": "operator new", "_Znam": "operator new[]"}
 _STRING = re.compile(r"_ZNK?St7__cxx1112basic_string|_ZN9__gnu_cxx12__to_xstring")
