@@ -19,6 +19,11 @@ Facts about memory are in ``FACTS`` below. In a precondition, ``guard`` or ``bou
 memory before the call. In ``ensures``, ``effect`` or ``measure`` they describe memory after it, and
 ``old(...)`` describes memory before it.
 
+``every(i, 16, C)`` says that C holds for each whole number i from 0 to 15, as in
+``every(i, 16, readable(table + 24 * i, 24))``. The count is written as a number. It is for arrays, where
+the place of an element follows from its number. It cannot describe a linked list or the entries of a
+``std::map``: there the next place is found only by following pointers, and how many there are is open.
+
 Reading a number or pointer that is not there makes the surrounding condition false, whichever way
 round the condition is written. It never yields a default value.
 """
@@ -37,6 +42,8 @@ MEM, POINTER, NULL, BYTE, BLOCK, KIND = (
 BEFORE, AFTER, RESULT = "mem'", "after'", "result'"
 
 _MAX_TERMS, _MAX_DEPTH, _MAX_CASES = 200, 40, 20_000
+MAX_REPEATS = 4096  # for ``every``, over all that are nested in each other
+_MAX_WAYS = 16
 
 
 class ExpressionError(ValueError):
@@ -56,7 +63,10 @@ C, N, P = Sort.CONDITION, Sort.NUMBER, Sort.POINTER
 
 @dataclass(frozen=True, slots=True)
 class Term:
-    """One node. ``before`` is set on a memory fact that describes memory before the call."""
+    """One node. ``before`` is set on a memory fact that describes memory before the call.
+
+    ``every`` has its index in ``name`` and the count in ``value``. Inside it, the index is a term of its own.
+    """
 
     op: str
     sort: Sort
@@ -199,6 +209,10 @@ def taken' (m a : {MEM}) (p : {POINTER}) (n : Int) : {MEM} :=
   match p with
   | .null => m
   | .loc b i => m.write b i.toNat (bytes' a p n)""", ("bytes'",)),
+    "takenIf'": (f"""\
+/-- `m` with the `n` bytes at `p` as they are in `a`, if `may` is true. -/
+def takenIf' (m a : {MEM}) (may : Bool) (p : {POINTER}) (n : Int) : {MEM} := if may then taken' m a p n else m""",
+                 ("taken'",)),
     "released'": (f"""\
 /-- `m` without the object `p` points into: it can no longer be used or released. -/
 def released' (m : {MEM}) (p : {POINTER}) : {MEM} :=
@@ -291,6 +305,10 @@ FACTS = MappingProxyType({
 })
 
 
+EVERY = ("C holds for each whole number i from 0 to n - 1. If C reads something that is not there for one of them, the "
+         "whole condition is false.")
+
+
 # Reading the text
 
 @dataclass(frozen=True, slots=True)
@@ -343,6 +361,7 @@ class _Parser:
         self.rows, self.at, self.scope = _tokens(text), 0, scope
         self.types, self.before = dict(scope.parameters), not scope.after
         self.depth = self.count = 0
+        self.indices: dict[str, Term] = {}
 
     def take(self, *wanted: str) -> str | None:
         kind, text = self.rows[self.at]
@@ -448,7 +467,7 @@ class _Parser:
             raise ExpressionError(f"expected a value but found {text!r}")
         if self.rows[self.at] == ("sign", "("):
             self.at += 1
-            return self.old() if text == "old" else self.fact(text)
+            return self.old() if text == "old" else self.every() if text == "every" else self.fact(text)
         if text == "allocations_succeed":
             raise ExpressionError("allocations_succeed has to be a whole precondition of its own")
         return self.named(text)
@@ -466,10 +485,40 @@ class _Parser:
             raise ExpressionError(f"old({show(inside)}) reads no memory; parameters never change")
         return inside
 
+    def every(self) -> Term:
+        kind, name = self.rows[self.at]
+        self.at += 1
+        if kind != "name":
+            raise ExpressionError(f"every(i, n, C) starts with a name for the index, not {name!r}")
+        if name in self.types or name in self.indices or name in FACTS or name in (*_KEYWORDS, "every"):
+            raise ExpressionError(f"{name} already has a meaning here, so every(...) needs another name for its index")
+        if not name[0].isalpha():
+            raise ExpressionError(f"the index of every(...) has to start with a letter, not {name}")
+        self.need(",")
+        count = self.total()
+        if count.op != "number" or count.value < 1:
+            raise ExpressionError(f"how often every({name}, ...) repeats has to be written as a number, and at least 1; "
+                                  f"{show(count, self.before)} is not. For fewer, write a condition on {name} inside, as in "
+                                  f"every({name}, 16, {name} < n.toNat → C)")
+        repeats = count.value
+        for row in self.indices.values():
+            repeats *= 1 + (row.high or 0)
+        if repeats > MAX_REPEATS:
+            raise ExpressionError(f"every({name}, ...) would repeat its condition {repeats} times; at most {MAX_REPEATS} "
+                                  "are possible")
+        self.need(",")
+        self.indices[name] = Term("index", N, name=name, low=0, high=count.value - 1)
+        body = self.want(self.implication(), C)
+        self.need(")")
+        index = self.indices.pop(name)
+        if index not in body.walk():
+            raise ExpressionError(f"{show(body, self.before)} does not use {name}, so it is the same condition each time")
+        return self.make("every", C, (body,), name=name, value=count.value)
+
     def fact(self, name: str) -> Term:
         fact = FACTS.get(name)
         if fact is None:
-            raise ExpressionError(f"{name}(...) is not a known fact; known are {', '.join(sorted(FACTS))}")
+            raise ExpressionError(f"{name}(...) is not a known fact; known are {', '.join(sorted((*FACTS, 'every')))}")
         if fact.after_only and self.before:
             raise ExpressionError(f"{name}(...) describes the call, so it cannot be used about memory before it")
         args: list[Term] = []
@@ -499,6 +548,8 @@ class _Parser:
     def named(self, name: str) -> Term:
         if name in _KEYWORDS and name in self.types:
             raise ExpressionError(f"{name} is also a parameter of this function, so its meaning is unclear")
+        if name in self.indices:
+            return self.read(self.make("index", N, name=name, low=0, high=self.indices[name].high), "")
         if name == "null":
             return self.make("null", P)
         if name == "result":
@@ -681,14 +732,71 @@ def has_input(term: Term, place: bool = False) -> bool:
     return any(has_input(row, place or term.op == "fact" and row.sort is P) for row in term.args)
 
 
+def indices(term: Term) -> frozenset[Term]:
+    """The indices the term uses and does not explain itself, when it was taken out of an ``every``."""
+    if term.op == "index":
+        return frozenset((term,))
+    inside = frozenset(item for row in term.args for item in indices(row))
+    return inside - {_index(term)} if term.op == "every" else inside
+
+
+def _index(every: Term) -> Term:
+    return Term("index", N, name=every.name, low=0, high=every.value - 1)
+
+
+def _for_each(every: Term, body: Term) -> Term:
+    """That the part ``body`` of ``every`` holds each time."""
+    return replace(every, args=(body,)) if _index(every) in indices(body) else body
+
+
+def _for_some(every: Term, body: Term) -> Term:
+    """That it holds at least once."""
+    return negated(_for_each(every, negated(body)))
+
+
+def _is_some(term: Term) -> bool:
+    """Whether it says that at least one of several numbered cases fails."""
+    return term.op == "¬" and term.args[0].op == "every"
+
+
+def _at(term: Term, index: Term, number: int) -> Term:
+    """The term for one value of the index."""
+    if term == index:
+        return Term("number", N, value=number, low=number, high=number)
+    args = tuple(_at(row, index, number) for row in term.args)
+    if args == term.args:
+        return term
+    term = replace(term, args=args)
+    return _arithmetic(term) if term.op in ("+", "-", "*") else term
+
+
 def parameters_of(term: Term) -> frozenset[str]:
     return frozenset(row.name for row in term.walk() if row.op == "parameter")
 
 
 def _spread(term: Term) -> Term:
-    """The same condition with ``¬`` moved inwards until only facts are negated."""
+    """The same condition with ``¬`` moved inwards until only facts are negated.
+
+    What does not depend on the index of an ``every`` is taken out of it, and one about several
+    conditions becomes several, so that ``every`` hides nothing from the checks. An ``every`` that is
+    left can be negated: at least one of its cases fails.
+    """
     if term.op in ("∧", "∨", "→"):
         return replace(term, args=tuple(_spread(row) for row in term.args))
+    if term.op == "every":
+        body = _spread(term.args[0])
+        if _index(term) not in indices(body):
+            return body
+        if body.op == "∧":
+            return both(*(_spread(_for_each(term, row)) for row in required(body)))
+        if body.op == "→" and _index(term) not in indices(body.args[0]):
+            return implies(body.args[0], _spread(_for_each(term, body.args[1])))
+        if body.op == "∨":
+            rows = _parts(body, "∨")
+            fixed = [row for row in rows if _index(term) not in indices(row)]
+            if fixed:
+                return either(*fixed, _spread(_for_each(term, either(*(row for row in rows if row not in fixed)))))
+        return replace(term, args=(body,))
     if term.op != "¬":
         return term
     inner = term.args[0]
@@ -700,6 +808,9 @@ def _spread(term: Term) -> Term:
         return Term("∧", C, tuple(_spread(negated(row)) for row in inner.args))
     if inner.op == "→":
         return Term("∧", C, (_spread(inner.args[0]), _spread(negated(inner.args[1]))))
+    if inner.op == "every":
+        inner = _spread(inner)
+        return negated(inner) if inner.op == "every" else _spread(negated(inner))
     return replace(inner, op=_OPPOSITE[inner.op]) if inner.op in _OPPOSITE else term
 
 
@@ -712,6 +823,25 @@ def required(term: Term) -> list[Term]:
     return _parts(term, "∧")
 
 
+def alternatives(term: Term) -> list[Term]:
+    """The conditions of which one has to hold for this one to hold."""
+    return _parts(term, "∨")
+
+
+def reached_through(place: Term) -> Iterator[Term]:
+    """The place, the pointer it is counted from, where that was stored, and so on to a parameter or the result."""
+    yield place
+    while place.args:
+        place = place.args[0]
+        yield place
+
+
+def required_each(term: Term) -> Iterator[Term]:
+    """The same, with what holds for each index of an ``every``. It is there at least once."""
+    for row in required(term):
+        yield from required_each(row.args[0]) if row.op == "every" else (row,)
+
+
 def pins_output(term: Term) -> Term | None:
     """A part that has to hold and compares what the call produced with an exact value."""
     term = _spread(term)
@@ -719,7 +849,9 @@ def pins_output(term: Term) -> Term | None:
         return next((row for row in map(pins_output, required(term)) if row is not None), None)
     if term.op == "∨":
         return term if has_input(term) and all(pins_output(row) for row in _parts(term, "∨")) else None
-    pinned = (pins_output(term.args[1]) is not None if term.op == "→" else
+    if _is_some(term):
+        return term if has_input(term) and pins_output(negated(term.args[0].args[0])) else None
+    pinned = (pins_output(term.args[-1]) is not None if term.op in ("→", "every") else
               has_output(term) and (term.op == "=" or term.op == "fact" and term.name == "same"))
     return term if pinned else None
 
@@ -730,8 +862,10 @@ def conclusions(term: Term) -> Iterator[Term]:
     if term.op in ("∧", "∨"):
         for row in term.args:
             yield from conclusions(row)
-    elif term.op == "→":
-        yield from conclusions(term.args[1])
+    elif term.op in ("→", "every"):
+        yield from conclusions(term.args[-1])
+    elif _is_some(term):
+        yield from conclusions(negated(term.args[0].args[0]))
     else:
         yield term
 
@@ -739,9 +873,10 @@ def conclusions(term: Term) -> Iterator[Term]:
 def openings(term: Term) -> Iterator[Term]:
     """The conditional parts and alternatives of a condition: where it can hold without saying much."""
     term = _spread(term)
-    if term.op in ("→", "∨"):
+    if term.op in ("→", "∨") or _is_some(term):
         yield term
-    for row in _parts(term, term.op) if term.op in ("∧", "∨") else term.args[1:] if term.op == "→" else ():
+    for row in (_parts(term, term.op) if term.op in ("∧", "∨") else term.args[-1:] if term.op in ("→", "every") else
+                (negated(term.args[0].args[0]),) if _is_some(term) else ()):
         yield from openings(row)
 
 
@@ -758,6 +893,14 @@ def situations(term: Term, given: tuple[Term, ...] = ()) -> tuple[Term, ...]:
         rows = [both(*given, term.args[0]), *situations(term.args[1], (*given, term.args[0]))]
     elif term.op == "∨":
         rows = [both(*given, negated(row)) for row in _parts(term, "∨")]
+    elif term.op == "every":
+        rows = [both(*given, _for_some(term, row)) for row in situations(term.args[0])]
+    elif _is_some(term):
+        every = term.args[0]
+        if every.value > _MAX_WAYS:
+            raise ExpressionError(f"{show(term, False)} can be met in {every.value} ways; a property may leave at most "
+                                  f"{_MAX_WAYS} open")
+        rows = [both(*given, _at(every.args[0], _index(every), number)) for number in range(every.value)]
     else:
         rows = []
     return tuple(dict.fromkeys(rows))
@@ -799,6 +942,13 @@ def _table(term: Term, choices: dict[object, tuple[int, ...]]) -> Callable[[dict
         if term.op == "∨":
             return lambda case: first(case) or second(case)
         return lambda case: not first(case) or second(case)
+    if term.op == "every":
+        term = _spread(term)
+        if term.op != "every":
+            return _table(term, choices)
+        always = frozenset((bool(_computed(term, {})),)) if _is_computable(term) else truth(term.args[0])
+        if len(always) == 1:
+            return lambda case: True in always
     if term.op not in _COMPARE:
         choices[term] = (0, 1)
         return lambda case: case[term] == 1
@@ -808,6 +958,29 @@ def _table(term: Term, choices: dict[object, tuple[int, ...]]) -> Callable[[dict
     choices[key] = tuple(sorted(-row if turned else row for row in _outcomes(left, right)))
     wanted = {-row if turned else row for row in _ORDER[term.op]}
     return lambda case: case[key] in wanted
+
+
+def _is_computable(term: Term) -> bool:
+    """Whether the value follows from the term alone, without an index of an ``every`` around it."""
+    return not indices(term) and all(
+        row.op in ("index", "number", "every") or row.op in _LEVEL and row.sort is not P for row in term.walk())
+
+
+def _computed(term: Term, known: dict[str, int]) -> int:
+    """The value of a term that reads nothing but indices. A condition is 0 or 1."""
+    if term.op == "number":
+        return term.value
+    if term.op == "index":
+        return known[term.name]
+    if term.op == "every":
+        return all(_computed(term.args[0], {**known, term.name: at}) for at in range(term.value))
+    if term.op == "¬":
+        return not _computed(term.args[0], known)
+    left, right = (_computed(row, known) for row in term.args)
+    if term.op in _COMPARE:
+        return (left > right) - (left < right) in _ORDER[term.op]
+    return {"∧": left and right, "∨": left or right, "→": not left or right,
+            "+": left + right, "-": left - right, "*": left * right}[term.op]
 
 
 def _outcomes(left: Term, right: Term) -> tuple[int, ...]:
@@ -838,8 +1011,10 @@ def show(term: Term, before: bool = True) -> str:
         return str(term.value)
     if term.op == "null":
         return "null"
-    if term.op == "parameter":
+    if term.op in ("parameter", "index"):
         return term.name
+    if term.op == "every":
+        return f"every({term.name}, {term.value}, {show(term.args[0], before)})"
     if term.op == "result":
         return f"result.{term.name}" if term.name else "result"
     if term.op in ("signed", "unsigned"):
@@ -865,6 +1040,10 @@ def lean(term: Term) -> str:
     if term.op in ("parameter", "result"):
         text = term.name if term.op == "parameter" else f"{RESULT}.{term.name}" if term.name else RESULT
         return f"({text} = true)" if term.sort is C else text
+    if term.op == "index":
+        return f"({term.name}'' : Int)"
+    if term.op == "every":
+        return _repeated(term, args[0])
     if term.op == "unsigned":
         return f"(BitVec.toNat {args[0]} : Int)"
     if term.op == "signed":
@@ -876,6 +1055,11 @@ def lean(term: Term) -> str:
     if term.op.startswith("move"):
         return f"(moved' {args[0]} {args[1] if term.op == 'move+' else f'(-{args[1]})'})"
     return f"({args[0]} {term.op} {args[1]})"
+
+
+def _repeated(every: Term, body: str) -> str:
+    """The Lean name of an index ends in two marks, which no parameter and no helper does."""
+    return f"(∀ {every.name}'' : Nat, {every.name}'' < {every.value} → {body})"
 
 
 def _all(*parts: str | None) -> str | None:
@@ -893,6 +1077,9 @@ def defined(term: Term) -> str | None:
                 needed = f"({lean(negated(row) if term.op == '∨' else row)} → {needed})"
             needed = _all(defined(row), needed)
         return needed
+    if term.op == "every":
+        inside = defined(term.args[0])
+        return None if inside is None else _repeated(term, inside)
     own = FACTS[term.name].defined if term.op == "fact" else ""
     return _all(*(defined(row) for row in term.args),
                 own.format(*(lean(row) for row in term.args), m=BEFORE if term.before else AFTER) if own else None)
@@ -905,11 +1092,14 @@ def lean_condition(term: Term) -> str:
     return text
 
 
-def decidable_by(long: bool) -> str:
+def decidable_by(long: bool, terms: Iterable[Term]) -> str:
     """How Lean finds out that conditions are decidable. It gives up on a long one unless it is led through its parts."""
     if not long:
         return "infer_instance"
     parts = "".join(f"    | with_reducible refine @instDecidable{row} _ _ ?_ ?_\n" for row in ("And", "Or", "Forall"))
+    if any(row.op == "every" for term in terms for row in term.walk()):
+        parts += ("    | with_reducible refine @instDecidableNot _ ?_\n"
+                  "    | with_reducible refine @Nat.decidableBallLT _ _ ?_; intro _ _\n")
     return f"repeat' first\n{parts}    | infer_instance"
 
 
@@ -931,6 +1121,12 @@ _WORDS = MappingProxyType({"=": "equals", "≠": "is different from", "<": "is l
                            ">": "is more than", "≥": "is at least"})
 
 
+def _counted(how: str, every: Term) -> str:
+    if every.value == 1:
+        return f"{every.name} = 0"
+    return f"{how} of the {every.value} values of {every.name} from 0 to {every.value - 1}"
+
+
 def say(term: Term, before: bool = True) -> str:
     """The term in plain words."""
     args = [say(row, before) for row in term.args]
@@ -940,6 +1136,10 @@ def say(term: Term, before: bool = True) -> str:
         return "null"
     if term.op == "parameter":
         return f"{term.name} is true" if term.sort is C else term.name
+    if term.op == "index":
+        return term.name
+    if term.op == "every":
+        return f"for {_counted('each', term)}, [{args[0]}]"
     if term.op == "result":
         text = {"": "the returned value", "1": "the first returned value", "2": "the second returned value"}[term.name]
         return f"{text} is true" if term.sort is C else text
@@ -950,6 +1150,8 @@ def say(term: Term, before: bool = True) -> str:
         if before or not _is_memory(term) or FACTS[term.name].after_only:
             return text
         return f"{text} ({'before' if term.before else 'after'} the call)"
+    if _is_some(term):
+        return f"for {_counted('at least one', term.args[0])}, [{say(negated(term.args[0].args[0]), before)}]"
     if term.op == "¬":
         return f"it is not true that [{args[0]}]"
     if term.op == "→":
@@ -965,6 +1167,7 @@ def say(term: Term, before: bool = True) -> str:
 
 def glossary(terms: Iterable[Term]) -> tuple[str, ...]:
     """What each fact in the terms means exactly, and each fact those meanings mention."""
+    terms = tuple(terms)
     used = {row.name for term in terms for row in term.walk() if row.op == "fact"}
     for name in reversed(FACTS):
         if name in used:
@@ -972,4 +1175,6 @@ def glossary(terms: Iterable[Term]) -> tuple[str, ...]:
     letters = {name: {4: "p, n, q, k", 3: "p, q, n", 
         2: {"aligned": "p, k", "distance": "p, q"}.get(name, "p, n"), 1: "p", 0: ""}[
         len(fact.takes)] for name, fact in FACTS.items()}
-    return tuple(f"{name}({letters[name]}): {fact.means}" for name, fact in FACTS.items() if name in used)
+    repeats = any(row.op == "every" for term in terms for row in term.walk())
+    return (*(f"{name}({letters[name]}): {fact.means}" for name, fact in FACTS.items() if name in used),
+            *((f"every(i, n, C): {EVERY}",) if repeats else ()))
