@@ -310,6 +310,7 @@ class CallReceipt:
     client_cold_start_ms: int | None = None
     provider_detail: dict[str, Any] | None = None
     model_limits: Mapping[str, Any] | None = None
+    model_answer: Mapping[str, Any] | None = None
 
 
 def _sanitize_provider_detail(error: BaseException | None) -> dict[str, Any] | None:
@@ -640,7 +641,8 @@ class Execution:
                 type(accounting_error).__name__ if accounting_error is not None else None,
                 queue_delay_ms, call_latency_ms, prompt_metrics, reused if type(reused) is bool else None,
                 token_count(getattr(connection, "client_cold_start_ms", None)),
-                provider_detail, getattr(connection, "model_limits", None))
+                provider_detail, getattr(connection, "model_limits", None),
+                getattr(connection, "model_answer", None))
             self.receipts.append(receipt)
             if self.context is not None:
                 context = self.context
@@ -663,6 +665,7 @@ class Execution:
                     failure_code=receipt.failure_code,
                     provider_detail=receipt.provider_detail,
                     model_limits=receipt.model_limits,
+                    model_answer=receipt.model_answer,
                     accounting_error_class=receipt.accounting_error_class,
                     execution_mode="replay" if usage.source == "replay" else "inference",
                     usage_source=usage.source, usage_unavailable_reason=usage.unavailable_reason, **usage.actual)

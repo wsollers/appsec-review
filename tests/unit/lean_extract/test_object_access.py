@@ -68,6 +68,15 @@ def test_a_variable_that_several_programs_define_is_a_different_one_in_each(tmp_
     assert {row.key for row in whole.functions} == {"set", "bump", "over"}, "which definition is linked is not known"
 
 
+def test_code_that_several_programs_have_is_followed_in_the_one_that_is_looked_at(tmp_path: Path) -> None:
+    library = ("image deep ir store i32 2, ptr @count ; ret i32 0\nimage wrap call deep\n"
+               "count top external global i32\nmain call ")
+    files = {"shared.c": FILES["shared.c"], "a.c": library + "set\n", "b.c": library + "set wrap\n"}
+    one, two = answers(tmp_path, files, stated(tmp_path, files, "a.c"), stated(tmp_path, files, "b.c", name="two"))
+    assert {row.key for row in one.functions} == {"set"}
+    assert {row.key: row.ways for row in two.functions} == {"set": (AccessWay.WRITE,), "main@b.c": (AccessWay.WRITE,)}
+
+
 def test_an_answer_is_only_for_the_text_and_the_functions_it_was_made_for(tmp_path: Path) -> None:
     contract = stated(tmp_path, FILES, "a.c")
     [found] = answers(tmp_path, FILES, contract)
@@ -139,3 +148,26 @@ def test_contracts_without_a_fact_need_no_answer(tmp_path: Path) -> None:
     program, graph = fakes.compiled(tmp_path / "all", FILES)
     contract = fakes.contract_for(tmp_path / "c", FILES, ("set",))
     assert object_access(program, graph, [ComponentContract.from_mapping(contract)], "access") is None
+
+
+def test_library_code_that_only_outside_code_runs_is_named_itself(tmp_path: Path) -> None:
+    files = {"a.c": ("count top global i32 0\nset ir store i32 1, ptr @count ; ret i32 0\n"
+                     "image reset ir store i32 0, ptr @count ; ret i32 0\n"
+                     "main ir call i32 @set(i32 1) ; call void @unknown(ptr @reset) ; ret i32 0\n")}
+    [found] = answers(tmp_path, files, stated(tmp_path, files, "a.c"))
+    assert {row.key: row.ways for row in found.functions} == {"set": (AccessWay.WRITE,), "reset": (AccessWay.WRITE,)}
+
+
+def test_the_real_callers_of_the_listed_functions_are_named(tmp_path: Path) -> None:
+    files = {
+        "a.c": ("count top global i32 0\nhook top global ptr null\nset ir store i32 1, ptr @count ; ret i32 0\n"
+                "main call direct keep through wraps hands\ndirect call set\nkeep ir store ptr @set, ptr @hook ; ret i32 0\n"
+                "through ir %p = load ptr, ptr @hook ; %r = call i32 %p(i32 %x) ; ret i32 %r\n"
+                "image wrap call set\nwraps call wrap\nhands ir call void @unknown(ptr @set) ; ret i32 0\n"
+                "never_run call set\n"),
+        # The same type of callback in a file that the program does not have.
+        "b.c": "other top global ptr null\nmain ir %p = load ptr, ptr @other ; %r = call i32 %p(i32 %x) ; ret i32 %r\n",
+    }
+    [found] = answers(tmp_path, files, stated(tmp_path, files, "a.c"))
+    assert found.obstacles == () and set(found.callers) == {"direct", "through", "wraps"}
+    assert found.called_outside == ("set",)
