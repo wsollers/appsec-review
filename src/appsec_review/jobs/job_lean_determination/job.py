@@ -56,7 +56,7 @@ PRODUCES = (LEAN_DETERMINATION_RESULT, LEAN_FACT_STATEMENT, LEAN_FACT_PROOF, LEA
             LEAN_DETERMINATION_ROUND_ITEMS, LEAN_DETERMINATION_TOOL_IO)
 TOPOLOGY = {"publish": ("decisions",)}
 UNIT_ID = "publish.decisions"
-_FAILED = (UndecidedReason.TOOL_FAILURE, UndecidedReason.RESOURCE_LIMIT)
+_FAILED = (UndecidedReason.TOOL_FAILURE, UndecidedReason.RESOURCE_LIMIT, UndecidedReason.NOT_REACHED)
 
 
 class Toolbox(Protocol):

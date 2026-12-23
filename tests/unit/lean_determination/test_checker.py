@@ -28,7 +28,8 @@ from appsec_review.lean.determination.identity import Cost
 from appsec_review.lean.determination.model import LeanModule, ModelManifest
 from appsec_review.lean.determination.proposition import FrozenProposition, LeanStatement, StatementModule
 from appsec_review.lean.determination.result import ProofPart, SatisfiabilityCheck
-from appsec_review.lean.extract.library import LeanBuildError
+from appsec_review.lean.extract.library import LeanBuildError, support_digest
+from appsec_review.lean.proof_library import proof_library_digest
 
 from .examples import FACT, ROOT, Target, buffered, claim, freeze, function, sha
 from .fake_lean import FROZEN, SOURCE, FakeLean, fake_checker, question
@@ -304,6 +305,46 @@ def test_a_statement_cannot_replace_a_module_that_an_earlier_one_was_compiled_wi
     (tmp_path / "again").mkdir()
     prepare(tmp_path / "again", WORDS[0], other)
     assert built == [asked.model.folder, asked.model.folder, tmp_path / "again"]
+
+
+def test_a_statement_about_no_function_needs_only_the_support_library(
+        lean: tuple[FakeLean, C.ProofChecker], monkeypatch: pytest.MonkeyPatch) -> None:
+    fake, checker = lean
+    built: list[set[str]] = []
+
+    class Build:
+        def __init__(self, _: Any, folder: Path) -> None:
+            self.add = dict
+
+        def compile(self, names: Sequence[str]) -> dict[str, str]:
+            built.append(set(names))
+            return {}
+
+    monkeypatch.setattr(C, "LeanBuild", Build)
+    statement = replace(FROZEN, modules=WORDS)
+    asked = checker.prepare_alone(statement)
+    assert built == [{*C.support_modules(), "CxxObjects", "Library.box"}] and asked.reference == reference()
+    done = checker.check(asked, THEOREM, SOURCE)
+
+    def problems(stated: LeanStatement, support: str) -> tuple[str, ...]:
+        assert done.evidence is not None, done.detail
+        return done.evidence.problems(stated.sha256_with(support), checker.tool, proof_library_digest())
+
+    assert problems(statement, support_digest()) == ()
+    for changed in (problems(replace(statement, modules=()), support_digest()), problems(statement, sha("another"))):
+        assert changed == ("the proof is not of the frozen statement",)
+    fake.exports[C.PROOF_MODULE] = _with_axiom("sorryAx").export(THEOREM)
+    assert checker.check(asked, THEOREM, SOURCE).refusal is C.Refusal.AXIOM_NOT_ALLOWED
+
+
+def test_a_statement_about_a_function_is_never_checked_without_its_model(
+        lean: tuple[FakeLean, C.ProofChecker], tmp_path: Path) -> None:
+    fake, checker = lean
+    with pytest.raises(C.UnusableQuestion, match="no model of them"):
+        checker.prepare(C.CompiledModel(None, tmp_path), question(tmp_path).proposition)
+    with pytest.raises(C.UnusableQuestion, match="under CxxModel, where Lean"):
+        checker.prepare_alone(replace(FROZEN, module="CxxModel.V1"))
+    assert not fake.compiled
 
 
 @pytest.mark.parametrize("name", ["CxxModel.Other", "CxxProof.Other", "Frozen.Other", "Model.t.other", C.PROOF_MODULE])

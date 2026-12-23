@@ -316,6 +316,9 @@ max_queries = 0
 max_turns = 2
 timeout_seconds = 360
 
+[jobs.job_lean_determination.settings]
+total_seconds = 43200
+
 [jobs.job_lean_determination.settings.models.default]
 provider = "copilot-sdk"
 model = "gemini-4-neon"

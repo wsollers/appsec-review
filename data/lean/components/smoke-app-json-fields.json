@@ -1,0 +1,638 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-app-json-fields",
+  "title": "Smoke C++ helpers for JSON fields (app/src/json_fields.hpp)",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "camera.text_field:bda5c43115",
+      "role": "entry",
+      "qualified_name": "camera::text_field",
+      "linkage_name": "_ZN6camera10text_fieldB5cxx11ERKN8nlohmann4jsonEPKcS5_",
+      "source_path": "app/src/json_fields.hpp",
+      "start_line": 25,
+      "end_line": 28,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::string.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "text-result"
+          ]
+        },
+        {
+          "precondition_id": "body-value",
+          "statement": "obj is a live JSON value.",
+          "lean_expr": "readable(obj, 136) ∧ aligned(obj, 8) ∧ initialized(obj, 4) ∧ initialized(obj + 8, 24) ∧ u32(obj) ≤ 7",
+          "assumption_ids": [
+            "body-value"
+          ]
+        },
+        {
+          "precondition_id": "field-name",
+          "statement": "key is a zero-terminated text of 1 to 11 characters.",
+          "lean_expr": "terminated(key) ∧ 1 ≤ strlen(key) ∧ strlen(key) ≤ 11",
+          "assumption_ids": [
+            "field-name"
+          ]
+        },
+        {
+          "precondition_id": "default-text",
+          "statement": "fallback is a zero-terminated text of at most 7 characters.",
+          "lean_expr": "terminated(fallback) ∧ strlen(fallback) ≤ 7",
+          "assumption_ids": [
+            "default-text"
+          ]
+        },
+        {
+          "precondition_id": "result-apart",
+          "statement": "obj, key and fallback do not overlap the result.",
+          "lean_expr": "separate(agg_result, 32, obj, 136) ∧ separate(agg_result, 32, key, strlen(key) + 1) ∧ separate(agg_result, 32, fallback, strlen(fallback) + 1)",
+          "assumption_ids": [
+            "result-apart"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "text-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.list_length:c4a114cfff",
+      "role": "entry",
+      "qualified_name": "camera::list_length",
+      "linkage_name": "_ZN6camera11list_lengthERKN8nlohmann4jsonEPKc",
+      "source_path": "app/src/json_fields.hpp",
+      "start_line": 30,
+      "end_line": 33,
+      "preconditions": [
+        {
+          "precondition_id": "body-value",
+          "statement": "obj is a live JSON value.",
+          "lean_expr": "readable(obj, 136) ∧ aligned(obj, 8) ∧ initialized(obj, 4) ∧ initialized(obj + 8, 24) ∧ u32(obj) ≤ 7",
+          "assumption_ids": [
+            "body-value"
+          ]
+        },
+        {
+          "precondition_id": "field-name",
+          "statement": "key is a zero-terminated text of 1 to 11 characters.",
+          "lean_expr": "terminated(key) ∧ 1 ≤ strlen(key) ∧ strlen(key) ≤ 11",
+          "assumption_ids": [
+            "field-name"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.clamped_item:1c6f44b3c1",
+      "role": "entry",
+      "qualified_name": "camera::clamped_item",
+      "linkage_name": "_ZN6camera12clamped_itemERKN8nlohmann4jsonEii",
+      "source_path": "app/src/json_fields.hpp",
+      "start_line": 20,
+      "end_line": 23,
+      "preconditions": [
+        {
+          "precondition_id": "list-item",
+          "statement": "item is a live JSON value.",
+          "lean_expr": "readable(item, 136) ∧ aligned(item, 8) ∧ initialized(item, 4) ∧ initialized(item + 8, 24) ∧ u32(item) ≤ 7",
+          "assumption_ids": [
+            "list-item"
+          ]
+        },
+        {
+          "precondition_id": "item-range",
+          "statement": "low and high are one of the two pairs that the callers pass.",
+          "lean_expr": "(low.toInt = -1048576 ∧ high.toInt = 1048576) ∨ (low.toInt = 0 ∧ high.toInt = 1000)",
+          "assumption_ids": [
+            "item-range"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.clamped_field:adb925b30c",
+      "role": "entry",
+      "qualified_name": "camera::clamped_field",
+      "linkage_name": "_ZN6camera13clamped_fieldERKN8nlohmann4jsonEPKciii",
+      "source_path": "app/src/json_fields.hpp",
+      "start_line": 16,
+      "end_line": 17,
+      "preconditions": [
+        {
+          "precondition_id": "body-value",
+          "statement": "obj is a live JSON value.",
+          "lean_expr": "readable(obj, 136) ∧ aligned(obj, 8) ∧ initialized(obj, 4) ∧ initialized(obj + 8, 24) ∧ u32(obj) ≤ 7",
+          "assumption_ids": [
+            "body-value"
+          ]
+        },
+        {
+          "precondition_id": "field-name",
+          "statement": "key is a zero-terminated text of 1 to 11 characters.",
+          "lean_expr": "terminated(key) ∧ 1 ≤ strlen(key) ∧ strlen(key) ≤ 11",
+          "assumption_ids": [
+            "field-name"
+          ]
+        },
+        {
+          "precondition_id": "field-range",
+          "statement": "low, fallback and high are in order, and within the constants that the callers pass.",
+          "lean_expr": "-100000 ≤ low.toInt ∧ low.toInt ≤ 1 ∧ low.toInt ≤ fallback.toInt ∧ fallback.toInt ≤ high.toInt ∧ 64 ≤ high.toInt ∧ high.toInt ≤ 999999",
+          "assumption_ids": [
+            "field-range"
+          ]
+        },
+        {
+          "precondition_id": "default-number",
+          "statement": "fallback is from 0 to 1000.",
+          "lean_expr": "0 ≤ fallback.toInt ∧ fallback.toInt ≤ 1000",
+          "assumption_ids": [
+            "default-number"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.int_field:93a67959d2",
+      "role": "internal",
+      "qualified_name": "camera::int_field",
+      "linkage_name": "_ZN6camera9int_fieldERKN8nlohmann4jsonEPKcl",
+      "source_path": "app/src/json_fields.hpp",
+      "start_line": 11,
+      "end_line": 14,
+      "preconditions": [
+        {
+          "precondition_id": "body-value",
+          "statement": "obj is a live JSON value.",
+          "lean_expr": "readable(obj, 136) ∧ aligned(obj, 8) ∧ initialized(obj, 4) ∧ initialized(obj + 8, 24) ∧ u32(obj) ≤ 7",
+          "assumption_ids": [
+            "body-value"
+          ]
+        },
+        {
+          "precondition_id": "field-name",
+          "statement": "key is a zero-terminated text of 1 to 11 characters.",
+          "lean_expr": "terminated(key) ∧ 1 ≤ strlen(key) ∧ strlen(key) ≤ 11",
+          "assumption_ids": [
+            "field-name"
+          ]
+        },
+        {
+          "precondition_id": "default-number",
+          "statement": "fallback is from 0 to 1000.",
+          "lean_expr": "0 ≤ fallback.toInt ∧ fallback.toInt ≤ 1000",
+          "assumption_ids": [
+            "default-number"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "json-body",
+      "description": "A request to POST /api/camera/path, /api/crashes/trace or /api/telemetry/digest on the server's HTTPS port 8443. The functions that handle these routes read the members of the JSON body with these helpers. The client chooses the body. No login is needed.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "text-result",
+      "kind": "caller_obligation",
+      "statement": "The returned std::string is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/json_fields.hpp: the callers of camera::text_field"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera10text_fieldB5cxx11ERKN8nlohmann4jsonEPKcS5_",
+          "sha256": "f701a567980698e8cc6d52ab40a38769e21ee3f12488c229e358d2e7a150be66"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera10text_fieldB5cxx11ERKN8nlohmann4jsonEPKcS5_",
+          "sha256": "b788674fcecbb050ddbff492e4e468a8ac172a2640c629e170e40488b694e352"
+        }
+      ]
+    },
+    {
+      "assumption_id": "body-value",
+      "kind": "caller_obligation",
+      "statement": "obj is a live JSON value of any type. The analysed build keeps a JSON value in 136 bytes, starting with its type, where 1 is an object and 2 an array. The types have the numbers 0 to 7. The callers pass the JSON object that a handler made from the request body, or an entry of an array in it. The client chooses the type and content of every entry. The test program passes constant objects to the functions that call these. The value is valid inside as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "preview_camera_path, build_crash_trace, digest_telemetry and the functions of their files",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(obj, 136) ∧ aligned(obj, 8) ∧ initialized(obj, 4) ∧ initialized(obj + 8, 24) ∧ u32(obj) ≤ 7",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: the calls of int_field, clamped_field, text_field and list_length",
+        "app/src/crash_trace.cpp: the calls of int_field, clamped_field, text_field and list_length",
+        "app/src/telemetry_digest.cpp: the calls of int_field, clamped_field, text_field and list_length",
+        "third_party/studio_compat/nlohmann/json.hpp: class json, value_t"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera10text_fieldB5cxx11ERKN8nlohmann4jsonEPKcS5_",
+          "sha256": "f701a567980698e8cc6d52ab40a38769e21ee3f12488c229e358d2e7a150be66"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera11list_lengthERKN8nlohmann4jsonEPKc",
+          "sha256": "fe568366aaaa0aa7388baccf4179c618891b3d670b906d2def6bdb2d6500eb3a"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera13clamped_fieldERKN8nlohmann4jsonEPKciii",
+          "sha256": "574950842e88ab8ca80c09e174fbb57e370b780c821f101794c59abfa15c9b15"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera9int_fieldERKN8nlohmann4jsonEPKcl",
+          "sha256": "abf34648a2c4ce04a5cc90ae85a64942059e4fec5eb4b1d4086c58a02ad3ff84"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera10text_fieldB5cxx11ERKN8nlohmann4jsonEPKcS5_",
+          "sha256": "b788674fcecbb050ddbff492e4e468a8ac172a2640c629e170e40488b694e352"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera11list_lengthERKN8nlohmann4jsonEPKc",
+          "sha256": "1298bbf45916c0bbb8df30c26882a29d5eb19b2c328d72887c46b706d4df5712"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera13clamped_fieldERKN8nlohmann4jsonEPKciii",
+          "sha256": "1ae536e380ea85c7a4dc586f9c26418e49efe699a87a29d52591da47f36c3fd2"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera9int_fieldERKN8nlohmann4jsonEPKcl",
+          "sha256": "bf2cc8fc55563b5b85f311ff6c0cb18f55e31980b77996a5f23f8b540a554321"
+        }
+      ]
+    },
+    {
+      "assumption_id": "list-item",
+      "kind": "caller_obligation",
+      "statement": "item is a live JSON value of any type. The analysed build keeps a JSON value in 136 bytes, starting with its type, where 1 is an object and 2 an array. The types have the numbers 0 to 7. run_dolly and read_frames pass each entry of an array of the request body. The client chooses the type and content of every entry. The value is valid inside as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "run_dolly and read_frames",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(item, 136) ∧ aligned(item, 8) ∧ initialized(item, 4) ∧ initialized(item + 8, 24) ∧ u32(item) ≤ 7",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: run_dolly",
+        "app/src/telemetry_digest.cpp: read_frames",
+        "third_party/studio_compat/nlohmann/json.hpp: class json, value_t"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera12clamped_itemERKN8nlohmann4jsonEii",
+          "sha256": "f840e7ab736c208fc5674780a368134a00a049f96021e3626252dfd69b0d583c"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera12clamped_itemERKN8nlohmann4jsonEii",
+          "sha256": "d8c6b2b647117c5d3b18721425286b3f7ef6e94a132fd8e7c6b8b9522ed29310"
+        }
+      ]
+    },
+    {
+      "assumption_id": "field-name",
+      "kind": "caller_obligation",
+      "statement": "key is a zero-terminated text of 1 to 11 characters. Every caller passes a constant name, and clamped_field passes its own on.",
+      "guarantor": "caller",
+      "guarantor_detail": "preview_camera_path, build_crash_trace, digest_telemetry and the functions of their files",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(key) ∧ 1 ≤ strlen(key) ∧ strlen(key) ≤ 11",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: the calls of clamped_field, text_field and list_length",
+        "app/src/crash_trace.cpp: the calls of clamped_field, text_field and list_length",
+        "app/src/telemetry_digest.cpp: the calls of clamped_field, text_field and list_length",
+        "app/src/json_fields.hpp: clamped_field"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera10text_fieldB5cxx11ERKN8nlohmann4jsonEPKcS5_",
+          "sha256": "f701a567980698e8cc6d52ab40a38769e21ee3f12488c229e358d2e7a150be66"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera11list_lengthERKN8nlohmann4jsonEPKc",
+          "sha256": "fe568366aaaa0aa7388baccf4179c618891b3d670b906d2def6bdb2d6500eb3a"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera13clamped_fieldERKN8nlohmann4jsonEPKciii",
+          "sha256": "574950842e88ab8ca80c09e174fbb57e370b780c821f101794c59abfa15c9b15"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera9int_fieldERKN8nlohmann4jsonEPKcl",
+          "sha256": "abf34648a2c4ce04a5cc90ae85a64942059e4fec5eb4b1d4086c58a02ad3ff84"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera13clamped_fieldERKN8nlohmann4jsonEPKciii",
+          "sha256": "1ae536e380ea85c7a4dc586f9c26418e49efe699a87a29d52591da47f36c3fd2"
+        }
+      ]
+    },
+    {
+      "assumption_id": "default-text",
+      "kind": "caller_obligation",
+      "statement": "fallback is a zero-terminated text of at most 7 characters. Every caller passes a constant.",
+      "guarantor": "caller",
+      "guarantor_detail": "preview_camera_path, build_crash_trace, digest_telemetry and the functions of their files",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(fallback) ∧ strlen(fallback) ≤ 7",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: the text_field calls",
+        "app/src/crash_trace.cpp: the text_field calls",
+        "app/src/telemetry_digest.cpp: the text_field calls"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera10text_fieldB5cxx11ERKN8nlohmann4jsonEPKcS5_",
+          "sha256": "f701a567980698e8cc6d52ab40a38769e21ee3f12488c229e358d2e7a150be66"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera10text_fieldB5cxx11ERKN8nlohmann4jsonEPKcS5_",
+          "sha256": "b788674fcecbb050ddbff492e4e468a8ac172a2640c629e170e40488b694e352"
+        }
+      ]
+    },
+    {
+      "assumption_id": "result-apart",
+      "kind": "caller_obligation",
+      "statement": "obj, key and fallback do not overlap the storage for the returned text, which the compiler reserves for this one call.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(agg_result, 32, obj, 136) ∧ separate(agg_result, 32, key, strlen(key) + 1) ∧ separate(agg_result, 32, fallback, strlen(fallback) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: the text_field calls",
+        "app/src/crash_trace.cpp: the text_field calls",
+        "app/src/telemetry_digest.cpp: the text_field calls"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera10text_fieldB5cxx11ERKN8nlohmann4jsonEPKcS5_",
+          "sha256": "f701a567980698e8cc6d52ab40a38769e21ee3f12488c229e358d2e7a150be66"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera10text_fieldB5cxx11ERKN8nlohmann4jsonEPKcS5_",
+          "sha256": "b788674fcecbb050ddbff492e4e468a8ac172a2640c629e170e40488b694e352"
+        }
+      ]
+    },
+    {
+      "assumption_id": "field-range",
+      "kind": "caller_obligation",
+      "statement": "Every caller passes three constants: low is from -100000 to 1, high from 64 to 999999, and fallback lies between them.",
+      "guarantor": "caller",
+      "guarantor_detail": "preview_camera_path, build_crash_trace, digest_telemetry and the functions of their files",
+      "formal_role": "hypothesis",
+      "lean_expr": "-100000 ≤ low.toInt ∧ low.toInt ≤ 1 ∧ low.toInt ≤ fallback.toInt ∧ fallback.toInt ≤ high.toInt ∧ 64 ≤ high.toInt ∧ high.toInt ≤ 999999",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: edit_keys, preview_camera_path; kMaxPathRange",
+        "app/src/telemetry_digest.cpp: place_marks, replay_captures, digest_telemetry; kMaxMarkSeconds, kMaxMarkMicros, kMaxSparklineColumns",
+        "app/src/camera_path.hpp: kMaxPathMs, kMaxPathFps",
+        "app/src/telemetry_digest.hpp: kMaxFrameMs"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera13clamped_fieldERKN8nlohmann4jsonEPKciii",
+          "sha256": "574950842e88ab8ca80c09e174fbb57e370b780c821f101794c59abfa15c9b15"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera13clamped_fieldERKN8nlohmann4jsonEPKciii",
+          "sha256": "1ae536e380ea85c7a4dc586f9c26418e49efe699a87a29d52591da47f36c3fd2"
+        }
+      ]
+    },
+    {
+      "assumption_id": "default-number",
+      "kind": "caller_obligation",
+      "statement": "fallback is from 0 to 1000. clamped_field is the only caller, and each of its callers passes a constant.",
+      "guarantor": "caller",
+      "guarantor_detail": "clamped_field and its callers",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ fallback.toInt ∧ fallback.toInt ≤ 1000",
+      "origin": "model",
+      "source_refs": [
+        "app/src/json_fields.hpp: clamped_field",
+        "app/src/camera_path.cpp: edit_keys, preview_camera_path",
+        "app/src/telemetry_digest.cpp: place_marks, replay_captures, digest_telemetry"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera13clamped_fieldERKN8nlohmann4jsonEPKciii",
+          "sha256": "574950842e88ab8ca80c09e174fbb57e370b780c821f101794c59abfa15c9b15"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera9int_fieldERKN8nlohmann4jsonEPKcl",
+          "sha256": "abf34648a2c4ce04a5cc90ae85a64942059e4fec5eb4b1d4086c58a02ad3ff84"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera13clamped_fieldERKN8nlohmann4jsonEPKciii",
+          "sha256": "1ae536e380ea85c7a4dc586f9c26418e49efe699a87a29d52591da47f36c3fd2"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera9int_fieldERKN8nlohmann4jsonEPKcl",
+          "sha256": "bf2cc8fc55563b5b85f311ff6c0cb18f55e31980b77996a5f23f8b540a554321"
+        }
+      ]
+    },
+    {
+      "assumption_id": "item-range",
+      "kind": "caller_obligation",
+      "statement": "low and high are -1048576 and 1048576 in run_dolly, and 0 and 1000 in read_frames.",
+      "guarantor": "caller",
+      "guarantor_detail": "run_dolly and read_frames",
+      "formal_role": "hypothesis",
+      "lean_expr": "(low.toInt = -1048576 ∧ high.toInt = 1048576) ∨ (low.toInt = 0 ∧ high.toInt = 1000)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: run_dolly, kMaxDollyStep",
+        "app/src/telemetry_digest.cpp: read_frames",
+        "app/src/telemetry_digest.hpp: kMaxFrameMs"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera12clamped_itemERKN8nlohmann4jsonEii",
+          "sha256": "f840e7ab736c208fc5674780a368134a00a049f96021e3626252dfd69b0d583c"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera12clamped_itemERKN8nlohmann4jsonEii",
+          "sha256": "d8c6b2b647117c5d3b18721425286b3f7ef6e94a132fd8e7c6b8b9522ed29310"
+        }
+      ]
+    },
+    {
+      "assumption_id": "text-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. text_field copies one string of a JSON body, and the HTTP server refuses a body above 3 MiB. It makes no JSON, so a call needs a few megabytes at most. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux with default overcommit, for a few megabytes",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "app/src/json_fields.hpp: text_field",
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/api.cpp: main, set_payload_max_length",
+        "app/src/media.hpp: archive_limit",
+        "deploy/k8s/backend.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera10text_fieldB5cxx11ERKN8nlohmann4jsonEPKcS5_",
+          "sha256": "f701a567980698e8cc6d52ab40a38769e21ee3f12488c229e358d2e7a150be66"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera10text_fieldB5cxx11ERKN8nlohmann4jsonEPKcS5_",
+          "sha256": "b788674fcecbb050ddbff492e4e468a8ac172a2640c629e170e40488b694e352"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:_ZNK8nlohmann4json3getIlEET_v",
+      "kind": "library_behavior",
+      "statement": "json::get<long> returns the whole number that the value at arg1 holds and changes nothing. In the analysed build type 5 is a signed number, kept at offset 8, and type 6 an unsigned one, kept at offset 16. Every caller asks is_number_integer first, so the type is one of these.",
+      "guarantor": "library",
+      "guarantor_detail": "The replacement for nlohmann-json, as compiled in image appsec-review/tool-native-cpp:1.0.0",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires readable(arg1, 136) ∧ aligned(arg1, 8) ∧ initialized(arg1, 4) ∧ initialized(arg1 + 8, 16) ∧ (u32(arg1) = 5 ∨ u32(arg1) = 6); ensures (u32(arg1) = 5 → result.toInt = i64(arg1 + 8)) ∧ (u32(arg1) = 6 → result.toNat = u64(arg1 + 16))",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/nlohmann/json.hpp: json::get, is_number_integer",
+        "app/src/json_fields.hpp: int_field, clamped_item"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "_ZNK8nlohmann4json3getIlEET_v",
+          "sha256": "4d6db535d7f3046b5b27179c26ab7148d8e7561aca028286ec233b95f8281dcf"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux. app/Dockerfile builds the server that is deployed on Debian 12 with GCC and the Release setting. A result holds for the analysed build. It does not carry over by itself to the deployed one, whose compiler, optimisation, libraries and object sizes differ."
+    },
+    {
+      "subject": "the stand-in libraries of the analysed build (third_party/studio_compat)",
+      "reason": "The analysed build uses small replacements for cpp-httplib, OpenSSL and nlohmann-json. The deployed server uses the real Debian packages. A statement about code that includes library code holds only for the replacements. This also covers every object size above, the numbers of the JSON types, the limit of 70000 bytes for headers, and the way the limit of 3 MiB for a body is enforced."
+    },
+    {
+      "subject": "HTTP clients (httplib::SSLServer in app/src/api.cpp)",
+      "reason": "The three functions that use these helpers get the body of a request, which needs no login. Everything in it comes from the client, and identical requests can arrive in any number and order. The analysed build handles one request at a time. The deployed server asks for two worker threads, so two requests can be handled at once. The functions here keep no data from one request to the next."
+    },
+    {
+      "subject": "functions that the compiler writes",
+      "reason": "The file defines no class."
+    },
+    {
+      "subject": "the JSON library (nlohmann::json)",
+      "reason": "The helpers rely on the library to find a member by its exact name, to find nothing in a value that is not an object, and to report the real type of a value. Clients choose the values. Identical calls give identical results."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "libraries",
+      "analysed": "Small replacements for cpp-httplib, OpenSSL and nlohmann-json from third_party/studio_compat. Their objects have other sizes and layouts. The HTTP server stops reading headers before 70000 bytes, enforces the limit of 3 MiB for a body itself, and starts every response with status 200.",
+      "deployed": "app/Dockerfile builds the server with the Debian 12 packages libcpp-httplib-dev, libssl-dev and nlohmann-json3-dev.",
+      "assumptions": [
+        "body-value",
+        "list-item",
+        "external:_ZNK8nlohmann4json3getIlEET_v"
+      ],
+      "source_paths": [
+        "third_party/studio_compat"
+      ]
+    },
+    {
+      "difference_id": "compiler",
+      "analysed": "Clang 18 without optimisation on x86-64 Linux.",
+      "deployed": "app/Dockerfile builds the server on Debian 12 with GCC and the Release setting.",
+      "assumptions": [],
+      "source_paths": []
+    },
+    {
+      "difference_id": "worker-threads",
+      "analysed": "The server handles one request at a time.",
+      "deployed": "The server asks for two worker threads, so two handlers can run at once.",
+      "assumptions": [
+        "model:one-thread"
+      ],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "camera-api",
+      "main_path": "app/src/api.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "libstdcxx-14.2.0",
+      "sha256": "267548ee919ecb2c2a90f349561bc0784c2b4b4f24e76cf9101ca12e7eb04f40",
+      "sizes": []
+    }
+  ]
+}
