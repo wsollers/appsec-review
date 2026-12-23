@@ -194,12 +194,15 @@ def _compare(unit: UnitContext) -> Mapping[str, Any]:
         except Exception as error:  # noqa: BLE001 - the other components are still wanted
             gaps.append(producer_gap(
                 GapCode.INPUT_UNAVAILABLE, printable(f"no correspondence records: {type(error).__name__}: {error}"),
-                unit_id=unit.unit_id, scope_id=contract.contract_id, retryable=True))
+                unit_id=unit.unit_id, scope_id=contract.contract_id))
             continue
         gaps += found
         rows.append(_summary(contract.contract_id, out))
     if not rows:
         raise RuntimeError(f"no component could be compared: {gaps[0]['reason']}")
+    if all(row["unfinished"] == row["functions"] for row in rows):
+        # There is no result to keep, and what stops every comparison, such as a missing image, can be fixed.
+        gaps = [{**gap, "retryable": gap["code"] == GapCode.PRODUCER_BLOCKED.value} for gap in gaps]
     return {
         "terminal_status": (ProducerStatus.COMPLETED_WITH_GAPS if gaps else ProducerStatus.SUCCEEDED).value,
         "components": rows,
