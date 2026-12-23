@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from appsec_review.lean.extract.library import Library
-from appsec_review.lean.extract.limits import OUTSIDE, UNKNOWN, Limits, Place, Reach, _Reader, whole
+from appsec_review.lean.extract.limits import OUTSIDE, UNKNOWN, Limits, Place, Reach, whole
 from appsec_review.lean.extract.translate import Project, Translated
 
 from .programs import project
@@ -90,6 +90,31 @@ def test_the_list_names_the_access_and_the_call_that_leads_there() -> None:
     assert [p.access for p in places("wrong_outside_result")] == ["outside_call", "write"]
 
 
+DECLARED = """
+%struct.Packet = type { [8 x i8], [8 x i8] }
+@packets = external global [0 x %struct.Packet], align 1
+define dso_local void @first(i64 noundef %i, i64 noundef %n) {
+  %data = getelementptr inbounds [0 x %struct.Packet], ptr @packets, i64 0, i64 %i, i32 0
+  call void @clear(ptr noundef %data, i64 noundef %n)
+  ret void
+}
+define dso_local void @clear(ptr noundef %p, i64 noundef %n) {
+  call void @llvm.memset.p0.i64(ptr align 1 %p, i8 0, i64 %n, i1 false)
+  ret void
+}
+declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
+"""
+DEFINED = """
+%struct.Packet = type { [8 x i8], [8 x i8] }
+@packets = dso_local global [2 x %struct.Packet] zeroinitializer, align 16
+"""
+
+
+def test_an_array_declared_without_a_length_may_be_longer_than_its_first_part() -> None:
+    limits = Limits(Library(project(DECLARED, DEFINED)))
+    assert [(p.function[1], p.access) for p in limits.places(("0.cpp", "first"))] == [("clear", "library_call")]
+
+
 FROZEN = """
 define dso_local ptr @frozen(ptr noundef %p) {
   %r = freeze ptr %p
@@ -100,7 +125,7 @@ define dso_local ptr @frozen(ptr noundef %p) {
 
 def test_an_instruction_the_analysis_does_not_know_counts_as_an_access_of_any_length() -> None:
     limits = Limits(Library(project(FROZEN)))
-    steps = _Reader(limits, limits.plain(("0.cpp", "frozen"))).read()
+    steps = limits.body(("0.cpp", "frozen"))
     assert [(s.op, s.src, s.size, s.dst) for s in steps] == [
         ("touch", (UNKNOWN,), inf, None),
         ("put", (UNKNOWN,), 0, None),

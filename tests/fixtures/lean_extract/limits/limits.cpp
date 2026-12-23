@@ -205,6 +205,21 @@ void right_constant_length(char *to) { memcpy(to, PACKET.data, 8); }
 void right_text() { outside(const_cast<char *>("text")); }
 int right_table_row(unsigned i) { return ROWS[i].last; }
 
+// -- variables that live as long as the program or a thread
+
+void wrong_thread_variable(size_t n) {
+    static thread_local Packet scratch;
+    clear(scratch.data, n);
+}
+void wrong_static_variable(size_t n) {
+    static Packet scratch;
+    clear(scratch.data, n);
+}
+void right_thread_variable(size_t n) {
+    static thread_local char scratch[16];
+    clear(scratch, n);
+}
+
 // -- fine, but listed: no length is followed into the called function
 
 void fine_length(Row *r) { clear(r->name, 8); }

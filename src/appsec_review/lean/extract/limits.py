@@ -101,17 +101,6 @@ FRESH = {"Libc.malloc": 0, "Libc.opNew": 0, "Libc.cxaAllocate": 0, "Libc.calloc"
 #: Rules that return a pointer into the text of a string, and how far from its start.
 TEXT = {"data": 0, "begin_": 0, "localData": 0, "index": 15, "end_": 15, "back": 15}
 
-#: Switches for counting.
-from collections import Counter
-INCOMPLETE = Counter()
-BASES = 1
-AMBIGUOUS = 0
-FITS = 1
-HELD = 0
-CONSTANTS = 0
-
-#: A function, and the values of its integer arguments where they are the same in every call it stands for.
-Node = tuple[Key, tuple[int | None, ...]]
 Path = tuple[tuple[str, float, float], ...]
 #: A register, or an address that is known without running the code.
 Operand = str | Reach
@@ -128,7 +117,7 @@ class Step:
     size: float = 0
     kind: str = ""
     dbg: int | None = None
-    target: Node | None = None
+    target: Key | None = None
 
 
 @dataclass(frozen=True)
@@ -157,9 +146,8 @@ def carries(lay: Layout, ty: Type | None) -> bool:
 class _Reader:
     """Turns one function into its effects on pointers."""
 
-    def __init__(self, limits: Limits, node: Node) -> None:
-        self.limits, self.library, self.key, self.types = limits, limits.library, node[0], limits.types
-        library, key, types = self.library, self.key, self.types
+    def __init__(self, library: Library, key: Key, types: Types) -> None:
+        self.library, self.key, self.types = library, key, types
         self.p: Project = library.project
         self.unit = self.p.units[key[0]]
         self.lay = self.unit.layout
@@ -170,12 +158,9 @@ class _Reader:
         self.t.g = promote(check_results(fn))
         self.t.index(self.t.g)
         self.declared = Pointees(types, self.lay, fn)
-        self.g = promote(self.declared.convert(check_results(fn))) if BASES else self.t.g
+        self.g = promote(self.declared.convert(check_results(fn)))
         self.declared.use(self.g)
         self.steps: list[Step] = []
-        self.arguments = {q.name or "": (n, c) for n, (q, c) in enumerate(zip(fn.params, node[1], strict=True))}
-        #: The parameters that decide how much an access uses, here or in a called function.
-        self.asked: set[int] = set()
 
     def add(self, op: str, *src: Operand, **more: object) -> None:
         self.steps.append(Step(op, src=src, **more))  # type: ignore[arg-type]
@@ -193,7 +178,7 @@ class _Reader:
         """``x``, the address ``v``, used as a pointer to ``target`` or for ``n`` bytes of anything.
 
         If ``target`` is a part of the object that ``v`` points to, the address is one of that part."""
-        size = self.converted(v, target, n) if BASES else None
+        size = self.converted(v, target, n)
         if size is None:
             return x
         if isinstance(x, Reach):
@@ -203,25 +188,25 @@ class _Reader:
         return name
 
     def converted(self, v: Value, target: Declared | None, n: float) -> float | None:
+        """The size of the part that ``v`` stands for when it is used that way, or None if it isn't one.
+
+        A conversion to a first member or base class leaves no instruction. Without a ``target``, an access
+        that fits into the whole object is fine. A longer one may mean any part that starts there."""
         if v.kind not in ("local", "global", "gep"):
             return None
         source = self.types.full(self.declared.of(v))
-        first = v.kind != "local"
         if target is not None and source is not None and target.identity == source.identity:
             return None
         if source is None or (source.is_object and not source.complete):
             if target is not None and target.is_object and (source is not None or self.types.can_be_part(target)):
                 return self.types.size(target)
-            if source is not None: INCOMPLETE[str(source.node.get("name"))] += 1
             return None
-        parts = [(size, t) for size, t in self.types.hidden(source, first)]
+        parts = list(self.types.hidden(source, v.kind != "local"))
         if target is not None:
             for size, t in parts:
                 if t.identity == target.identity:
                     return size
-        if not (AMBIGUOUS or first) or (FITS and n <= source.size):
-            return None
-        return min((size for size, t in parts if not (AMBIGUOUS < 2 and empty(t))), default=None)
+        return None if n <= source.size else min((size for size, t in parts if not empty(t)), default=None)
 
     # -- integers
 
@@ -231,10 +216,6 @@ class _Reader:
             return v.data, v.data
         if v.kind in ("zero", "null"):
             return 0, 0
-        if v.kind == "local" and v.data in self.arguments:
-            n, known = self.arguments[v.data]
-            self.asked.add(n)
-            return (-inf, inf) if known is None else (known, known)
         ins = self.t.defs[v.data][2] if v.kind == "local" and v.data in self.t.defs else None
         if ins is None or not ins.args or v.ty[0] != "int" or depth == 0:
             return -inf, inf
@@ -322,8 +303,10 @@ class _Reader:
         if name in m.defines or name in m.declares:
             return NOTHING
         gv = m.global_var(name)
+        if gv is None:
+            return UNKNOWN
         try:
-            return whole(self.lay.size(gv.ty)) if gv else UNKNOWN
+            return whole(self.lay.size(gv.ty) or inf)
         except IRSyntaxError:
             return whole(inf)
 
@@ -373,7 +356,7 @@ class _Reader:
             past = not self.t.accessed(ins.name or "")
             x = self.stepped(a[0], ins.info["source"])
             path = self.path(ins.info["source"], a[1:], past)
-            owner = self.declared.of(a[0]) if BASES and ins.info["source"] == ("int", 8) else None
+            owner = self.declared.of(a[0]) if ins.info["source"] == ("int", 8) else None
             if owner is not None and owner.is_object and a[1].kind == "int":
                 base = self.types.base_at(owner, a[1].data)
                 path += (("part", base[0], 0),) if base else ()
@@ -410,7 +393,7 @@ class _Reader:
     def stepped(self, v: Value, source: Type) -> Operand:
         """The address ``v`` where the code steps through it as an object of type ``source``."""
         x = self.operand(v)
-        owner = self.types.full(self.declared.of(v)) if BASES and source[0] == "named" else None
+        owner = self.types.full(self.declared.of(v)) if source[0] == "named" else None
         if owner is None or not owner.is_object:
             return x
         size = self.lay.size(source)
@@ -448,13 +431,7 @@ class _Reader:
         if target is None:
             self.add("outside", *given, dst=result, dbg=ins.dbg)
             return
-        where = self.library.canonical(target)
-        lengths = self.limits.lengths(where)
-        fixed: list[int | None] = [None] * len(types)
-        for k in sorted(lengths):
-            low, high = self.span(a[k])
-            fixed[k] = int(low) if low == high else None
-        self.add("call", *given, dst=result, dbg=ins.dbg, target=(where, tuple(fixed)))
+        self.add("call", *given, dst=result, dbg=ins.dbg, target=self.library.canonical(target))
 
     def parameters(self, target: Key) -> list[Declared | None]:
         unit = self.p.units[target[0]]
@@ -469,6 +446,9 @@ class _Reader:
             n = self.span(a[2])[1]
             for v in a[:1] if kind == "memset" else a[:2]:
                 self.library_access(v, n, ins.dbg)
+            return
+        if kind == "threadlocal":
+            self.add("join", self.operand(a[0]), dst=result)
             return
         for v in a if kind not in HARMLESS else ():
             if v.ty == ("ptr",):
@@ -549,7 +529,7 @@ class _Outcome:
     """What one function does with the pointers it gets."""
 
     result: Reach
-    calls: tuple[tuple[Node, tuple[Reach, ...]], ...]
+    calls: tuple[tuple[Key, tuple[Reach, ...]], ...]
     memory: Reach
     text: Reach
     touched: tuple[tuple[int | None, str], ...]
@@ -560,10 +540,9 @@ class Limits:
     """The unchecked places of each function of a library, with everything the function calls."""
 
     library: Library
-    steps: dict[Node, list[Step]] = field(default_factory=dict)
+    steps: dict[Key, list[Step]] = field(default_factory=dict)
     _known: dict[tuple[object, ...], _Outcome] = field(default_factory=dict)
-    _reached: dict[Node, dict[Node, None]] = field(default_factory=dict)
-    _lengths: dict[Key, frozenset[int]] = field(default_factory=dict)
+    _reached: dict[Key, dict[Key, None]] = field(default_factory=dict)
     _globals: dict[Key, Reach] = field(default_factory=dict)
 
     @cached_property
@@ -575,35 +554,22 @@ class Limits:
         assert fn is not None
         return [q.name or "" for q in fn.params]
 
-    def plain(self, key: Key) -> Node:
-        return key, (None,) * len(self.params(key))
+    def body(self, key: Key) -> list[Step]:
+        if key not in self.steps:
+            self.steps[key] = _Reader(self.library, key, self.types).read()
+        return self.steps[key]
 
-    def body(self, node: Node) -> list[Step]:
-        if node not in self.steps:
-            reader = _Reader(self, node)
-            self.steps[node] = reader.read()
-            if node == self.plain(node[0]):
-                self._lengths[node[0]] = frozenset(reader.asked)
-        return self.steps[node]
-
-    def lengths(self, key: Key) -> frozenset[int]:
-        """The parameters whose value decides how much the function, or one it calls, accesses."""
-        if not CONSTANTS or self.library.cycle(key):
-            return frozenset()
-        self.body(self.plain(key))
-        return self._lengths[key]
-
-    def reached(self, node: Node) -> dict[Node, None]:
-        """The node and everything that it calls directly or through others."""
-        if node not in self._reached:
-            found, todo = {node: None}, [node]
+    def reached(self, key: Key) -> dict[Key, None]:
+        """The function and everything that it calls directly or through others."""
+        if key not in self._reached:
+            found, todo = {key: None}, [key]
             while todo:
                 for s in self.body(todo.pop()):
                     if s.target is not None and s.target not in found:
                         found[s.target] = None
                         todo.append(s.target)
-            self._reached[node] = found
-        return self._reached[node]
+            self._reached[key] = found
+        return self._reached[key]
 
     def constants(self, key: Key) -> Reach:
         """The addresses inside the constants that a function can read."""
@@ -620,7 +586,7 @@ class Limits:
         self._globals[key] = found
         return found
 
-    def run(self, key: Node, params: tuple[Reach, ...], memory: Reach, text: Reach, results: dict[Node, _Cell]) -> _Outcome:
+    def run(self, key: Key, params: tuple[Reach, ...], memory: Reach, text: Reach, results: dict[Key, _Cell]) -> _Outcome:
         steps = self.body(key)
         used = tuple(results[s.target].value for s in steps if s.target is not None)
         known = (key, params, memory, text, used)
@@ -629,13 +595,19 @@ class Limits:
         return self._known[known]
 
     def _run(
-        self, key: Node, steps: list[Step], params: tuple[Reach, ...], memory: Reach, text: Reach, results: dict[Node, _Cell]
+        self, key: Key, steps: list[Step], params: tuple[Reach, ...], memory: Reach, text: Reach, results: dict[Key, _Cell]
     ) -> _Outcome:
-        cells: dict[str, _Cell] = {name: _Cell(x) for name, x in zip(self.params(key[0]), params, strict=True)}
+        cells: dict[str, _Cell] = {name: _Cell(x) for name, x in zip(self.params(key), params, strict=True)}
         stored, in_text = _Cell(), _Cell()
 
         def value(x: Operand) -> Reach:
             return x if isinstance(x, Reach) else cells[x].value if x in cells else NOTHING
+
+        def exposed(given: list[Reach]) -> bool:
+            """Whether a function outside the model may use a pointer into a part.
+
+            It can get one as an argument or find one in memory through any pointer it gets."""
+            return any(x.limited for x in given) or (memory.limited and any(x != NOTHING for x in given))
 
         changed = True
         while changed:
@@ -658,19 +630,18 @@ class Limits:
                     assert s.target is not None
                     new = results[s.target].value
                 elif s.op == "outside":
-                    limited = any(x.limited for x in values) or (HELD and memory.limited and any(x != NOTHING for x in values))
-                    if limited:
+                    new = UNKNOWN if exposed(values) else OUTSIDE
+                    if new == UNKNOWN:
                         stored.add(UNKNOWN)
-                    new = UNKNOWN if limited or (memory.limited and any(x != NOTHING for x in values)) else OUTSIDE
                 if s.dst is not None and new is not None:
                     changed |= cells.setdefault(s.dst, _Cell()).add(new)
-        calls: list[tuple[Node, tuple[Reach, ...]]] = []
+        calls: list[tuple[Key, tuple[Reach, ...]]] = []
         touched: list[tuple[int | None, str]] = []
         for s in steps:
             values = [value(x) for x in s.src]
             if s.op == "touch" and not values[0].covers(s.size):
                 touched.append((s.dbg, s.kind))
-            elif s.op == "outside" and (any(x.limited for x in values) or (HELD and memory.limited and any(x != NOTHING for x in values))):
+            elif s.op == "outside" and exposed(values):
                 touched.append((s.dbg, "outside_call"))
             elif s.op == "call":
                 assert s.target is not None
@@ -681,26 +652,19 @@ class Limits:
         """The unchecked accesses in ``key`` and in everything it calls."""
         key = self.library.canonical(key)
         closure = self.library.closure(key)
-        root = self.plain(key)
-        nodes = dict(self.reached(root))
-        direct = {k for k, _ in nodes}
+        nodes = dict(self.reached(key))
         # Nothing calls these by name, so nothing is known about what they get.
-        loose = {self.plain(k): None for k in closure if k not in direct}
-        for node in loose:
-            nodes |= self.reached(node)
+        loose = {k: None for k in closure if k not in nodes}
         rank = {k: n for n, k in enumerate(closure)}
-        order = sorted(nodes, key=lambda node: -rank[node[0]])
-        results = {node: _Cell() for node in order}
-        given = {node: [_Cell() for _ in node[1]] for node in order}
-        for c in given[root]:
+        order = sorted({**nodes, **loose}, key=lambda k: -rank[k])
+        results = {k: _Cell() for k in order}
+        given = {k: [_Cell(UNKNOWN if k in loose else NOTHING) for _ in self.params(k)] for k in order}
+        for c in given[key]:
             c.add(OUTSIDE)
-        for node in loose:
-            for c in given[node]:
-                c.add(UNKNOWN)
         memory, text = _Cell(OUTSIDE), _Cell(whole(inf).join(OUTSIDE.part(INLINE_TEXT)))
         for k in closure:
             memory.add(self.constants(k))
-        outcomes: dict[Node, _Outcome] = {}
+        outcomes: dict[Key, _Outcome] = {}
         changed = True
         while changed:
             changed = False
@@ -711,18 +675,17 @@ class Limits:
                 for target, values in out.calls:
                     for c, x in zip(given[target], values, strict=False):
                         changed |= c.add(x)
-        return self._collect(root, outcomes, loose)
+        return self._collect(key, outcomes, loose)
 
-    def _collect(self, root: Node, outcomes: dict[Node, _Outcome], loose: Iterable[Node]) -> list[Place]:
-        key = root[0]
-        own = [Place(key, dbg, access) for dbg, access in outcomes[root].touched]
+    def _collect(self, key: Key, outcomes: dict[Key, _Outcome], loose: Iterable[Key]) -> list[Place]:
+        own = [Place(key, dbg, access) for dbg, access in outcomes[key].touched]
         sites: dict[tuple[Key, int | None, str], dict[int | None, None]] = {}
-        for s in self.body(root):
+        for s in self.body(key):
             if s.target is None:
                 continue
-            within = set(self.library.closure(s.target[0]))
-            for node in dict.fromkeys((*self.reached(s.target), *(n for n in loose if n[0] in within))):
-                if node[0] != key:
-                    for dbg, access in outcomes[node].touched:
-                        sites.setdefault((node[0], dbg, access), {})[s.dbg] = None
+            within = set(self.library.closure(s.target))
+            for k in dict.fromkeys((*self.reached(s.target), *(n for n in loose if n in within))):
+                if k != key:
+                    for dbg, access in outcomes[k].touched:
+                        sites.setdefault((k, dbg, access), {})[s.dbg] = None
         return own + [Place(*place, tuple(calls)) for place, calls in sites.items()]
