@@ -13,9 +13,9 @@ from tests.unit.lean_determination.scenes import NO_UB, Scene, ensures
 
 @pytest.fixture
 def fresh() -> object:
-    helper_module.helper_module.cache_clear()
+    helper_module.every_module.cache_clear()
     yield
-    helper_module.helper_module.cache_clear()
+    helper_module.every_module.cache_clear()
 
 
 def names(texts: tuple[str, ...]) -> set[str]:
@@ -27,10 +27,23 @@ def test_a_changed_definition_changes_every_statement(monkeypatch: pytest.Monkey
     assert "aligned'" not in names(used_definitions(before))
     text, needs = expressions.HELPERS["aligned'"]
     monkeypatch.setattr(helper_module, "HELPERS", {**expressions.HELPERS, "aligned'": (f"{text}\n-- changed", needs)})
-    helper_module.helper_module.cache_clear()
+    helper_module.every_module.cache_clear()
     after = Scene.of("n.toNat = 1").statement(NO_UB)
     assert after.source != before.source and after.module != before.module
     assert [row.name for row in after.modules] != [row.name for row in before.modules]
+
+
+def test_a_later_definition_changes_only_the_statements_that_use_it() -> None:
+    first, later = helper_module.every_module()
+    plain, using = (Scene.of("n.toNat = 1", *more).statement(NO_UB) for more in ((), ("different_objects(p, out)",)))
+    assert [row.name for row in plain.modules] == [first[0]] and "differentObjects'" not in first[1]
+    assert [row.name for row in using.modules] == [first[0], later[0]] and f"import {later[0]}\n" in using.source
+    assert later[1].startswith(f"import {first[0]}\n") and "differentObjects'" in names(used_definitions(using))
+
+
+def test_every_definition_is_in_one_module() -> None:
+    found = [name for _, text in helper_module.every_module() for name in helper_module._DEFINED.findall(text)]
+    assert len(found) == len(set(found)) and set(expressions.HELPERS) < set(found)
 
 
 def test_reader_gets_what_a_definition_uses_and_nothing_else() -> None:

@@ -1,12 +1,12 @@
-"""The Lean definitions that statements share, as a module that each of them imports.
+"""The Lean definitions that statements share, as modules that they import.
 
-None of them depends on a function or a contract, so a lemma about one helps in every proof. The module's name has a
-digest of its text. A changed definition therefore changes the text of every statement that is rendered, and nothing
-that was checked or proved about an earlier text fits it.
+None of them depends on a function or a contract, so a lemma about one helps in every proof. A module's name has a
+digest of its text. A changed definition therefore changes the text of every statement that imports it, and nothing
+that was checked or proved about an earlier text fits it. Every statement imports the first module.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from functools import lru_cache
 import hashlib
 from itertools import product
@@ -23,6 +23,9 @@ if TYPE_CHECKING:
 ROOT = "Helpers"
 # A statement's own namespace is inside this one and finds the definitions without opening anything.
 NAMESPACE = "Determination"
+# Definitions that were added after the first module was in use. Each group is a module of its own, and only the
+# statements that need it import it. So an added definition leaves every other statement as it is.
+_LATER = (("differentObjects'",),)
 _OUTCOME = "CxxModel.Outcome"
 _ENDINGS = MappingProxyType({
     (False, False): "returned'", (True, False): "returnedOrThrew'", (False, True): "returnedOrStopped'",
@@ -56,22 +59,48 @@ def _ending(throws: bool, stops: bool) -> str:
         *(f"  | {row} => isFalse fun h => h" for row in others)))
 
 
-@lru_cache(maxsize=1)
-def helper_module() -> tuple[str, str]:
-    """The module's name and its text."""
-    blocks = (*(text for text, _ in HELPERS.values()), *(_ending(*row) for row in product((False, True), repeat=2)))
+def _module(imports: Iterable[str], blocks: Iterable[str]) -> tuple[str, str]:
     source = "\n\n".join((
-        "import CxxModel\n/-! What the statements about models share. Written by code. Do not edit. -/",
+        "".join(f"import {row}\n" for row in imports)
+        + "/-! What the statements about models share. Written by code. Do not edit. -/",
         "set_option autoImplicit false\nset_option linter.unusedVariables false", f"namespace {NAMESPACE}",
-        f"deriving instance DecidableEq for {BLOCK}", *blocks, f"end {NAMESPACE}\n"))
+        *blocks, f"end {NAMESPACE}\n"))
     return f"{ROOT}.of_{hashlib.sha256(source.encode()).hexdigest()[:16]}", source
+
+
+@lru_cache(maxsize=1)
+def every_module() -> tuple[tuple[str, str], ...]:
+    """The name and the text of each module, after those that it imports."""
+    later = {name for group in _LATER for name in group}
+    rows = [_module(("CxxModel",), (
+        f"deriving instance DecidableEq for {BLOCK}", *(text for name, (text, _) in HELPERS.items() if name not in later),
+        *(_ending(*row) for row in product((False, True), repeat=2))))]
+    for group in _LATER:
+        blocks = [HELPERS[name][0] for name in group]
+        rows.append(_module((name for name, _ in _needed(rows, blocks)), blocks))
+    return tuple(rows)
+
+
+def _needed(rows: Sequence[tuple[str, str]], texts: Iterable[str]) -> tuple[tuple[str, str], ...]:
+    """The first module, and those of the others that the texts use, directly or through another one."""
+    used, found = {name for text in texts for name in _NAME.findall(text)}, []
+    for name, source in reversed(rows[1:]):
+        if used & _definitions(source).keys():
+            found.append((name, source))
+            used.update(_NAME.findall(source))
+    return (rows[0], *reversed(found))
+
+
+def shared_modules(*texts: str) -> tuple[tuple[str, str], ...]:
+    """The name and the text of each module that a statement with these texts imports."""
+    return _needed(every_module(), texts)
 
 
 def _is_shared(module: str) -> bool:
     return module.startswith(f"{ROOT}.")
 
 
-@lru_cache(maxsize=4)
+@lru_cache(maxsize=32)
 def _definitions(module: str) -> Mapping[str, str]:
     """Each definition of a shared module with its comment and its instances."""
     return MappingProxyType({found[1]: block for block in module.split("\n\n") if (found := _DEFINED.search(block))})
@@ -97,8 +126,8 @@ def with_definitions(statement: LeanStatement) -> str:
     """
     parts = [statement.source.rstrip("\n")]
     if used := used_definitions(statement):
-        name = next(row.name for row in statement.modules if _is_shared(row.name))
-        parts += [f"/-! The definitions it uses from `{name}`. -/", f"namespace {NAMESPACE}", *used, f"end {NAMESPACE}"]
+        names = ", ".join(f"`{row.name}`" for row in statement.modules if _is_shared(row.name))
+        parts += [f"/-! The definitions it uses from {names}. -/", f"namespace {NAMESPACE}", *used, f"end {NAMESPACE}"]
     for row in statement.modules:
         if not _is_shared(row.name):
             parts += [f"/-! The module `{row.name}` that it imports. -/", row.source.strip("\n")]

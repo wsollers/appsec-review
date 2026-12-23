@@ -91,7 +91,7 @@ from .expressions import (
     value_types,
     without_result,
 )
-from .helper_module import ending, helper_module, with_definitions
+from .helper_module import ending, shared_modules, with_definitions
 from .identity import SourceLocation
 from .inventory import FunctionFingerprint
 from .library_calls import LibraryCall
@@ -634,12 +634,16 @@ def render_statement(question: Question, *others: Question) -> LeanStatement:
     namespace, ``Version0`` and so on, with the names that a file about a single one has.
     """
     questions = (question, *others)
-    text = _source(questions, "@")
+    shared = shared_modules(*_blocks(questions, "@"))
+    imports = tuple(dict.fromkeys((
+        "CxxModel", *(row for row, _ in shared), *(row.module for row in questions),
+        *(row.name for item in questions for row in item.libraries))))
+    text = _source(questions, "@", imports)
     last = re.sub(r"[^A-Za-z0-9_]", "_", question.function.qualified_name.split("::")[-1])[:40]
     name = f"Determination.of_{last}_{hashlib.sha256(text.encode()).hexdigest()[:16]}"
     try:
-        statement = LeanStatement(name, f"{name}.statement", _imports(questions), _source(questions, name),
-                                  (StatementModule(*helper_module()), *lean_modules(_libraries(questions))))
+        statement = LeanStatement(name, f"{name}.statement", imports, _source(questions, name, imports),
+                                  (*(StatementModule(*row) for row in shared), *lean_modules(_libraries(questions))))
         if len(with_definitions(statement)) > LONGEST:
             raise ValueError("it is too long to be read by the independent check")
         return statement
@@ -652,11 +656,6 @@ def _libraries(questions: Iterable[Question]) -> tuple[LibraryModule, ...]:
     return tuple({row.name: row for question in questions for row in question.libraries}.values())
 
 
-def _imports(questions: tuple[Question, ...]) -> tuple[str, ...]:
-    libraries = [row.name for question in questions for row in question.libraries]
-    return tuple(dict.fromkeys(("CxxModel", helper_module()[0], *(row.module for row in questions), *libraries)))
-
-
 def _terms(question: Question) -> tuple[Term, ...]:
     """Every condition in the Lean text about this version."""
     return (*question.allowed, *(term for _, term in question.limits),
@@ -664,23 +663,24 @@ def _terms(question: Question) -> tuple[Term, ...]:
             *(term for row in question.outside for term in row.terms))
 
 
-def _source(questions: tuple[Question, ...], name: str) -> str:
-    head = [
-        "\n".join(f"import {row}" for row in _imports(questions)),
+def _source(questions: tuple[Question, ...], name: str, imports: Iterable[str]) -> str:
+    return "\n\n".join((
+        "\n".join(f"import {row}" for row in imports),
         "/-! Written by code from a chosen property and the component contract. Do not edit. -/",
         "set_option autoImplicit false\nset_option linter.unusedVariables false\nset_option maxRecDepth 10000\n"
         "set_option synthInstance.maxSize 10000\nset_option synthInstance.maxHeartbeats 200000",
-        f"namespace {name}",
-    ]
+        f"namespace {name}", *_blocks(questions, name), f"end {name}")) + "\n"
+
+
+def _blocks(questions: tuple[Question, ...], name: str) -> tuple[str, ...]:
+    """Everything between the start and the end of the namespace."""
     if len(questions) == 1:
-        blocks = [*head, _constants(questions[0]), *_definitions(questions[0], name)]
-    else:
-        parts = [f"Version{number}" for number, _ in enumerate(questions)]
-        blocks = [*head, *(block for part, row in zip(parts, questions) for block in (
-            f"namespace {part}", _constants(row), *_definitions(row, f"{name}.{part}"), f"end {part}")),
-            "/-- The statement to decide, for every compiled version. -/\ndef statement : Prop :=\n  "
-            + " ∧ ".join(f"{part}.statement" for part in parts)]
-    return "\n\n".join((*blocks, f"end {name}")) + "\n"
+        return (_constants(questions[0]), *_definitions(questions[0], name))
+    parts = [f"Version{number}" for number, _ in enumerate(questions)]
+    return (*(block for part, row in zip(parts, questions) for block in (
+        f"namespace {part}", _constants(row), *_definitions(row, f"{name}.{part}"), f"end {part}")),
+        "/-- The statement to decide, for every compiled version. -/\ndef statement : Prop :=\n  "
+        + " ∧ ".join(f"{part}.statement" for part in parts))
 
 
 def _constants(question: Question) -> str:

@@ -239,7 +239,7 @@ def _tied(terms: Collection[Term], texts: Collection[str]) -> tuple[list[str], t
     rows = [row for term in terms for row in _said(term)]
     for leaf, holds in rows:
         links.extend(_Link(leaf, holds, *item.args) for item in leaf.walk() if item.name == "distance")
-        if leaf.name == "separate" and not holds:
+        if leaf.name in ("separate", "different_objects") and not holds:
             problems.append(f"that {show(leaf)} is false")
         if leaf.op not in ("=", "≠") or (leaf.op == "=") is not holds or leaf.args[0].sort is not Sort.POINTER:
             continue

@@ -124,8 +124,8 @@ class Fact:
     implies: tuple[str, ...] = ()
 
 
-# Lean definitions a statement may need, in the order in which ``helper_module.py`` prints them. Every
-# statement imports that one module.
+# Lean definitions a statement may need, in the order in which ``helper_module.py`` prints them. A new one also
+# belongs in its ``_LATER``, or every statement changes.
 HELPERS = MappingProxyType({
     "moved'": (f"""\
 /-- The pointer `n` bytes after `p`. -/
@@ -208,6 +208,12 @@ def same' (m : {MEM}) (p q : {POINTER}) (n : Int) : Bool := bytes' m p n == byte
 def separate' (p : {POINTER}) (n : Int) (q : {POINTER}) (k : Int) : Bool :=
   match p, q with
   | .loc b i, .loc c j => b != c || decide (n ≤ 0) || decide (k ≤ 0) || decide (i + n ≤ j) || decide (j + k ≤ i)
+  | _, _ => true""", ()),
+    "differentObjects'": (f"""\
+/-- Whether `p` and `q` lead into two objects, or one of them is null. A released object still counts. -/
+def differentObjects' (p q : {POINTER}) : Bool :=
+  match p, q with
+  | .loc b _, .loc c _ => b != c
   | _, _ => true""", ()),
     "digits'": ("""\
 /-- The decimal number at the start of a text, 0 if there is none, and what follows it. -/
@@ -392,6 +398,14 @@ FACTS = MappingProxyType({
                      "the {1} bytes at {0} and the {3} bytes at {2} do not overlap",
                      "no byte belongs to both the n bytes from p and the k bytes from q.",
                      needs=("separate'",), memory=False),
+    "different_objects": Fact((P, P), C, "(differentObjects' {0} {1} = true)",
+                              "{0} and {1} do not point into the same object in memory",
+                              "p and q point into two different heap allocations or variables, or at least one of them is "
+                              "null. A member and what it is part of, or two elements of one array, count as the same "
+                              "object. Only where each pointer comes from counts, also if that object has been released "
+                              "since. Releasing or resizing the object at p leaves the one at q as it is, which "
+                              "separate(p, n, q, k) does not say.",
+                              needs=("differentObjects'",), memory=False),
     "unchanged": Fact((P, N), C, "(unchanged' {before} {m} {0} {1} = true)",
                       "the {1} bytes at {0} are the same after the call as before it",
                       "readable(p, n) both before and after the call, with the same n bytes. The exact bits of a NaN that "
@@ -730,6 +744,9 @@ class Parser:
             raise ExpressionError("the byte that lacks(p, n) rules out has to be a number from 1 to 255")
         if name == "distance":
             self.informative(*args)
+        if name == "different_objects" and _start(args[0]) == _start(args[1]):
+            raise ExpressionError(f"both pointers in different_objects({show(args[0], self.before)}, {show(args[1], self.before)}) "
+                                  f"are counted from {show(_start(args[0]), self.before)}, so they never point into different ones")
         return self.make("fact", fact.gives, tuple(args), name=name, before=self.before or not fact.memory,
                          low=fact.low, high=fact.high)
 
@@ -1463,7 +1480,7 @@ def glossary(terms: Iterable[Term]) -> tuple[str, ...]:
         if name in used:
             used.update(re.findall(r"(\w+)\(p", _ALL_FACTS[name].means))
     letters = {name: {4: "p, n, q, k", 3: "p, q, n", 
-        2: {"aligned": "p, k", "distance": "p, q"}.get(name, "p, n"), 1: "p", 0: ""}[
+        2: {"aligned": "p, k", "distance": "p, q", "different_objects": "p, q"}.get(name, "p, n"), 1: "p", 0: ""}[
         len(fact.takes)] for name, fact in _ALL_FACTS.items()}
     repeats = {row.op for term in terms for row in term.walk()} & _REPEATED.keys()
     return (*(f"{name}({letters[name]}): {fact.means}" for name, fact in _ALL_FACTS.items() if name in used),

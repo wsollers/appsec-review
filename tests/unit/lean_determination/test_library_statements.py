@@ -15,7 +15,7 @@ from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.counterexample import NotRun, evaluate
 from appsec_review.lean.determination.dependencies import DecisionState
 from appsec_review.lean.determination.facts import misfiled_state
-from appsec_review.lean.determination.helper_module import helper_module
+from appsec_review.lean.determination.helper_module import shared_modules
 from appsec_review.lean.determination.libraries import LibraryDescriptions
 from appsec_review.lean.determination.library_module import library_module, stand_in_statement
 from appsec_review.lean.determination.member_bounds import unseen
@@ -52,7 +52,7 @@ def without_calls(*needs: str) -> Scene:
 def test_statement_is_about_every_meaning_and_behaviour_that_fit_the_descriptions() -> None:
     statement = calling("box(b)", "box(q)", "apart(box(b), box(q))", calls=("add", "empty")).statement(ensures("count(b) ≤ 9"))
     source = statement.source
-    assert statement.imports == ("CxxModel", helper_module()[0], "Model.t.parse", MODULE)
+    assert statement.imports == ("CxxModel", shared_modules()[0][0], "Model.t.parse", MODULE)
     assert definition(source, "statement").splitlines()[1:] == [
         f"  ∀ {WORLD}, Outside {LIB} ext' → ∀ (mem' : CxxModel.Mem) (b : CxxModel.Ptr) (q : CxxModel.Ptr) (n : BitVec 64), "
         f"Allowed {LIB} mem' b q n →",
@@ -84,7 +84,7 @@ def test_statement_brings_the_modules_it_needs() -> None:
     scene = calling("box(b)", "box(q)")
     frozen = scene.frozen(CLAIM)
     statement = frozen.statement
-    assert [row.name for row in statement.modules] == [helper_module()[0], "CxxObjects", MODULE]
+    assert [row.name for row in statement.modules] == [shared_modules()[0][0], "CxxObjects", MODULE]
     assert statement.modules == stand_in_statement(*box()).modules
     assert statement.sources == {**{row.name: row.source for row in statement.modules}, statement.module: statement.source}
     assert closed(frozen) == frozen

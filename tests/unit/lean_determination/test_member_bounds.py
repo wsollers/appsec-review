@@ -114,10 +114,11 @@ def test_a_model_that_nobody_looked_through_is_not_a_clean_one() -> None:
     (("readable(p, 64)", "distance(p, out) = 16"), COPY),
     (("readable(p, 64)", "readable(out, 16)", "out = p"), COPY),
     (("readable(p, 64)", "¬ separate(p, 64, out, 16)"), COPY),
+    (("readable(p, 64)", "¬ different_objects(p, out)"), COPY),
     (("writable(r, 64)", "ptr(r) = r + 24", "u64(r + 8) ≤ 40"), READER),
     (("writable(r, 64)", "ptr(r) = null ∨ ptr(r) = r + 24"), READER),
     (("writable(r, 64)", "n.toNat = 0 → ptr(r) = r + 24"), READER),
-], ids=["moved", "distance", "smaller-part", "not-separate", "stored", "one-case", "under-a-condition"])
+], ids=["moved", "distance", "smaller-part", "not-separate", "one-object", "stored", "one-case", "under-a-condition"])
 def test_a_condition_that_puts_a_pointer_inside_a_larger_object(needs: tuple[str, ...],
                                                                 parameters: tuple[tuple[str, str, str], ...]) -> None:
     (text,) = reasons(*needs, parameters=parameters)

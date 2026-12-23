@@ -123,15 +123,33 @@ def Model.t.hollow.run (p : Ptr) (n : BitVec 64) (out : Ptr) (cap : BitVec 64) :
   Libc.memcpy out reply 8#64 none none (site 1)
   pure 0#32
 """, "[]"),
+    # Gives an object a larger buffer.
+    "regrown": ("""
+def Model.t.regrown.run (r : Ptr) : M Unit := do
+  let old ← loadPtr r 1 (site 0)
+  let new ← Libc.realloc old 32#64 (site 1)
+  storePtr r new 1 (site 2)
+""", "[]"),
+    # Moves an object to the end of a new buffer of its own.
+    "nested": ("""
+def Model.t.nested.run (r : Ptr) : M Ptr := do
+  let new ← Libc.malloc 24#64 (site 0)
+  let moved ← ptrAdd new 16 (site 1)
+  storePtr moved new 1 (site 2)
+  pure moved
+""", "[]"),
     "ends": ("""
 def Model.t.ends.run (p : Ptr) (n : BitVec 64) (out : Ptr) (cap : BitVec 64) : M (BitVec 32) :=
   Libc.noreturn "assert_failed" (site 0)
 """, "[]"),
 }
+# An object of eight bytes that holds a pointer to the buffer it owns.
+BUFFER = ("writable(r, 8)", "from_malloc(ptr(r))", "writable(ptr(r), 16)", "separate(r, 8, ptr(r), 16)")
+APART = (*BUFFER, "different_objects(r, ptr(r))")
 EVERY_FACT = " ∧ ".join((
     "readable(p, 1)", "writable(p, 1)", "initialized(p, 1)", "plain(p, 1)", "aligned(p, 4)", "terminated(p)",
     "strlen(p) < 9", *(f"{kind}{size}(p) > 0" for kind in "ui" for size in (8, 16, 32, 64)), "ptr(p) ≠ null",
-    "same(p, out, 4)", "separate(p, 1, out, 1)", "distance(ptr(p), out) = 0", "from_malloc(p)", "from_new(p)",
+    "same(p, out, 4)", "separate(p, 1, out, 1)", "different_objects(ptr(p), p)", "distance(ptr(p), out) = 0", "from_malloc(p)", "from_new(p)",
     "lacks(p, 0x25)", "from_heap(p)", "from_new_array(out + 4 - n.toInt)"))
 TWO = (("token", "const void *", "Ptr"), ("want", "const void *", "Ptr"))
 FUELED = (("fuel", "", "Nat"), *COPY)
@@ -140,12 +158,14 @@ REJECTS = Scene.of("n.toNat > 0 → plain(p, n.toNat)", "writable(out, 1)", para
 STOPS = Property(T.NO_UNDEFINED_BEHAVIOR, may_abort=True)
 ASSERTS = Scene.of("n.toNat > 0 → plain(p, n.toNat)", "writable(out, 1)", model="Model.t.asserts").ending("assert_failed")
 MARKS = Scene.of("n.toNat > 0", "plain(p, n.toNat)", "writable(out, 1)", model="Model.t.marks").ending("assert_failed")
+NESTS = Scene.of("readable(r, 1)", "allocations_succeed", parameters=(("r", "reader *", "Ptr"),), result="Ptr",
+                 model="Model.t.nested")
 HOLLOW = Scene.of("writable(out, 8)", model="Model.t.hollow")
 LEFT = "distance(ptr(r), ptr(r + 8))"
 
 
-def reader(*needs: str) -> Scene:
-    return Scene.of(*needs, parameters=(("r", "reader *", "Ptr"),), result="Unit", model="Model.t.next")
+def reader(*needs: str, model: str = "Model.t.next") -> Scene:
+    return Scene.of(*needs, parameters=(("r", "reader *", "Ptr"),), result="Unit", model=model)
 
 
 def unseen(apart: str) -> LeanStatement:
@@ -241,6 +261,10 @@ STATEMENTS = {
         needs=(), model_symbol="Model.t.unchecked.run").statement(NO_UB),
     "UNSEEN": unseen("separate(object, 4, out, 1)"),
     "TOUCHED": unseen("object ≠ out"),
+    "REGROWN": reader(*APART, "allocations_succeed", model="Model.t.regrown").statement(ensures(" ∧ ".join(APART))),
+    "OVERLOOKED": reader(*BUFFER, "allocations_succeed", model="Model.t.regrown").statement(ensures(" ∧ ".join(BUFFER))),
+    "NESTED": NESTS.statement(ensures(" ∧ ".join(APART).replace("(r", "(result"))),
+    "NESTEDTOO": NESTS.statement(ensures(" ∧ ".join(BUFFER).replace("(r", "(result"))),
     "MIXED": ASSERTS.compiled_twice(needs=NEEDS, model_symbol="Model.t.checked.run", assumption_ids=()).statement(STOPS),
 }
 VERDICTS = """
@@ -339,6 +363,26 @@ example : ¬ NOTNEG.Allowed (ends (P 1 1) (P 1 4)) (P 0) := by decide
 example : ¬ NOTNEG.Allowed (ends (P 1 (-1)) (P 1 1)) (P 0) := by decide
 example : ¬ NOTNEG.Allowed (ends .null (P 1 1)) (P 0) := by decide
 example : ¬ NOTNEG.Allowed (ends .null .null) (P 0) := by decide
+
+-- An object can lie behind the part of its buffer that it uses. Then a larger buffer releases the object too.
+def within : Mem := mem [{ kind := .malloc, data := (List.replicate 16 .undef ++ ptrBytes (P 0)).toArray }]
+def nextTo : Mem := mem [bytes (List.replicate 16 7), { kind := .new, data := (ptrBytes (P 0)).toArray }]
+example : ¬ OVERLOOKED.statement := by
+  intro h
+  obtain ⟨f, h⟩ := h within (P 0 16) (by decide)
+  exact absurd h (by simp only [OVERLOOKED.Holds, OVERLOOKED.outcome]; decide)
+example : ¬ REGROWN.Allowed within (P 0 16) := by decide
+example : REGROWN.Allowed nextTo (P 1) := by decide
+example : REGROWN.Holds 0 nextTo (P 1) := by decide
+
+-- A function that puts an object into its own buffer keeps the ranges apart, but not the objects.
+example : NESTED.Allowed nextTo (P 1) := by decide
+example : NESTEDTOO.Holds 0 nextTo (P 1) := by decide
+example : ¬ NESTED.Holds 0 nextTo (P 1) := by decide
+
+-- A null pointer points into no object. A released one keeps the object it came from.
+example : differentObjects' .null (P 0) = true ∧ differentObjects' (P 0) .null = true := by decide
+example : differentObjects' (P 0) (P 0 8) = false ∧ differentObjects' (P 0) (P 1) = true := by decide
 
 -- A string lacks a byte only if it ends, and what follows its end does not count.
 example : LACKS.Allowed (mem [bytes [36, 38, 0, 37]]) (P 0) := by decide

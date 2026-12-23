@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 from appsec_review.lean.determination.expressions import BLOCK
-from appsec_review.lean.determination.helper_module import helper_module, used_definitions
+from appsec_review.lean.determination.helper_module import every_module, used_definitions
 from appsec_review.lean.determination.proposition import LeanStatement
 from tests.integration.lean_determination import test_outside_compile as outside
 from tests.integration.lean_determination.test_statements_compile import MODELS, STATEMENTS, compiled
@@ -20,22 +20,24 @@ OUTSIDE = ("TAKEN", "SHUT", "NOTED", "SCANNED")
 
 def written_out(statement: LeanStatement) -> LeanStatement:
     """The statement with a copy of each shared definition in its own namespace, and no import of them."""
-    name, _ = helper_module()
+    names = [name for name, _ in every_module()]
     module = f"{statement.module}_written_out"
-    source = statement.source.replace(f"import {name}\n", "").replace(statement.module, module)
+    source = statement.source.replace(statement.module, module)
+    for name in names:
+        source = source.replace(f"import {name}\n", "")
     space = f"\nnamespace {module}\n"
-    assert name not in source and source.count(space) == 1
+    assert "import Helpers." not in source and source.count(space) == 1
     copies = "\n\n".join((f"deriving instance DecidableEq for {BLOCK}", *used_definitions(statement)))
     return replace(statement, module=module, constant=f"{module}.{statement.constant.removeprefix(f'{statement.module}.')}",
                    source=source.replace(space, f"{space}\n{copies}\n"),
-                   modules=tuple(row for row in statement.modules if row.name != name))
+                   modules=tuple(row for row in statement.modules if row.name not in names))
 
 
 def test_shared_and_written_out_definitions_give_the_same_statement(tmp_path: Path) -> None:
     chosen = {**{name: STATEMENTS[name] for name in (*TEMPLATES, *MORE)}, **{name: outside.STATEMENTS[name] for name in OUTSIDE}}
     assert set(TEMPLATES.values()) == set(T)
     assert {text for row in chosen.values() for text in used_definitions(row)} == {
-        block for block in helper_module()[1].split("\n\n") if re.search("^def ", block, re.MULTILINE)}
+        block for _, text in every_module() for block in text.split("\n\n") if re.search("^def ", block, re.MULTILINE)}
     equal = []
     for name, row in chosen.items():
         space = ""
