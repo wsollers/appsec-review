@@ -353,11 +353,16 @@ def fact_question(fact: ExternalAssumption, function: ModelFunction, contract: C
 
     A wording can also name an object that the function does not receive. The statement is then about
     every pointer for which ``given`` holds. An address where there is no such object adds nothing to
-    prove, because no condition holds that reads memory which is not there.
+    prove, because no condition holds that reads memory which is not there. Such a function can only keep
+    the fact. It can't make it true of every such pointer.
     """
     assert fact.keepers is not None
     wording = fact.keepers.worded(function.function_id)
     named = wording.object if wording is not None else None
+    if named is not None and function.function_id in fact.keepers.established_by:
+        raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+                          f"{function.qualified_name} does not receive {named}, so it cannot make the fact true of every "
+                          "object that may be meant. What a variable holds when the program starts is not covered yet")
     claimed = wording.lean_expr if wording is not None else fact.lean_expr
     question = read_question(
         Property(PropertyTemplate.POSTCONDITION, ensures=claimed, may_throw=True), function, contract, manifest,
