@@ -612,7 +612,7 @@ class _Runs:
     def context(self, cid: str) -> Case:
         case = self.cases[cid]
         private = frozenset(n for n, b in enumerate(case.buffers) if b.private)
-        return Case(len(case.buffers), private, self.comparer.library.contracts(self.start.key), self.locate,
+        return Case(len(case.buffers), private, self.comparer.library.replaced(self.start.key), self.locate,
                     self.comparer.unwatched([self.plan]))
 
     def locate(self, site: tuple[str, int]) -> tuple[str, int] | None:

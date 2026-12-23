@@ -138,13 +138,15 @@ def test_a_sufficient_bound_holds_and_fails_on_a_variant(item: Question) -> None
     assert seeded.check is not None, [(a.edit.what, a.result) for a in seeded.attempts]
 
 
-def test_a_statement_about_two_compiled_versions(items: Question) -> None:
+def test_a_failure_in_the_second_compiled_version_is_confirmed(items: Question) -> None:
     result = search(about_both(items, "plain(row, n.toNat + 1)"), FEW)
     example = result.counterexample
     assert result.as_claimed and not result.disagreements and example is not None and example.native is not None
     assert (example.version, example.native.started_at, example.satisfies_preconditions) == ("other_item", "other_item", True)
     assert result.satisfiability is not None and result.satisfiability.exercised
 
+
+def test_two_compiled_versions_hold_and_each_fails_on_a_variant(items: Question) -> None:
     asked = about_both(items, "plain(row, n.toNat + 2)")
     found, seeded = search(asked, FEW), sensitivity(asked, FEW)
     assert not found.reason and not found.failing and not found.disagreements
