@@ -86,6 +86,7 @@ YES, NO, UNSURE = V.CheckAnswer.YES, V.CheckAnswer.NO, V.CheckAnswer.CANNOT_TELL
 KEPT, REDONE = V.DecisionBasis.CARRIED_OVER, V.DecisionBasis.REDONE
 ASKED = {"provider": CHECKER.provider, "model": CHECKER.model, "prompt_sha256": CHECKER.prompt_sha256}
 CONTRACTS = {"target": "demo", "contracts_dir": "contracts/demo"}
+COMPARED = sha("contracts")
 
 
 def says_refuted(key: str = "F", **changes: Any) -> Answer:
@@ -981,7 +982,7 @@ def attempt(run: Path, job_id: str, number: int, status: str | None, *, error: s
     """The folder of one job attempt, as the runtime leaves it. Without a status the process was killed."""
     started_with(run)
     folder = run / "jobs" / job_id / "base" / f"attempt_{number:04d}"
-    write(folder / "claim.json", {"upstream_attempts": {
+    write(folder / "claim.json", {"input_identity": COMPARED, "upstream_attempts": {
         name: {"base": f"attempt_{used:04d}"} for name, used in upstream.items()}})
     if status:
         write(folder / "status.json", {"terminal_status": status, "duration_ms": 60_000 * number,
@@ -1005,7 +1006,8 @@ def saved_in(folder: Path, made: Run) -> dict[str, str]:
 
 def named(made: Run) -> dict[str, Any]:
     return {"list_sha256": sha("list-1"), "runs": [
-        {"run_id": made.saved.record.run_id, "pipeline_commit": "c0ffee123456", **CONTRACTS}]}
+        {"run_id": made.saved.record.run_id, "pipeline_commit": "c0ffee123456",
+         "contracts_sha256": COMPARED, **CONTRACTS}]}
 
 
 def scored_on(found: Answers) -> dict[str, Any]:
@@ -1066,6 +1068,13 @@ def test_run_that_did_not_use_its_registered_contracts_is_no_result(tmp_path: Pa
 
     write(tried / "out/lean_model_generation_tool_io/summary.json", {"components": [{"contract_id": "packets"}]})
     assert read_runs("list-1", named(made), claims, tmp_path).rows
+    killed = attempt(run, "job_lean_model_generation", 2, None)
+    write(killed / "claim.json", {"input_identity": sha("changed contracts")})
+    assert read_runs("list-1", named(made), claims, tmp_path).rows
+    write(killed / "status.json", {"terminal_status": "SUCCEEDED", "duration_ms": 1})
+    with pytest.raises(ValueError, match="not the ones compared with the entry list"):
+        read_runs("list-1", named(made), claims, tmp_path)
+    write(killed / "claim.json", {"input_identity": COMPARED})
     started_with(run, target="")
     with pytest.raises(ValueError, match="started with target ''"):
         read_runs("list-1", named(made), claims, tmp_path)
@@ -1316,6 +1325,19 @@ def test_findings_that_were_not_tested_must_be_the_registered_ones(files: Path) 
     write(path, registry)
     sets, _ = load_sets(listed, files / "private", files / "root", ())
     assert sets[0].cases[0].answers["esbmc"].outcome == "not_tested"
+
+
+def test_a_named_run_needs_an_entry_list_that_still_counts(files: Path) -> None:
+    path, manifest = files / "root/data/lean/evaluation/registry.json", files / "private/manifest.json"
+    registry, listed = (json.loads(item.read_text(encoding="utf-8")) for item in (path, manifest))
+    registry["rounds"][0]["runs"] = [{"run_id": "run-0", "snapshot_id": "v1", "entries_sha256": sha("entries")}]
+    registry["entry_lists"] = [{"list_id": "L-r0", "snapshot_id": "v1", "sha256": sha("entries")}]
+    write(path, registry)
+    assert load_sets(listed, files / "private", files / "root", ())
+    registry["entry_lists"][0]["replaced"] = "It was extended."
+    write(path, registry)
+    with pytest.raises(ValueError, match="run-0 was not compared with the registered entry list"):
+        load_sets(listed, files / "private", files / "root", ())
 
 
 @pytest.fixture

@@ -40,14 +40,15 @@ from appsec_review.lean.determination.vocabulary import FactPart, ModelErrorKind
 from appsec_review.lean.extract.capture import CompileUnit, capture
 from appsec_review.lean.extract.debuginfo import parameters
 from appsec_review.lean.extract.library import LeanBuild, Library
-from appsec_review.lean.extract.translate import Project, Translated
+from appsec_review.lean.extract.translate import Project
 from appsec_review.lean.runner import LeanContainerRunner
 from tests.unit.lean_determination.examples import ROOT
 from tests.unit.lean_determination.scenes import NO_UB, Scene, ensures
-from tests.unit.lean_determination.test_counterexample import IR, SECOND, SOURCE, UNIT, question
+from tests.unit.lean_determination.test_counterexample import IR, SECOND, SOURCE, UNIT, about_an_object, question
 from tests.unit.lean_determination.test_repair import CONDITIONS, PARAMETERS
 
 ROW = (("row", "const char *", "Ptr"), ("n", "unsigned int", "BitVec 32"))
+FUEL = ("fuel", "", "Nat")
 NATIVE_IMAGE = "appsec-review/tool-native-cpp"
 FEW = Budget(rounds=1, cases=120, edits=4)
 FRAME = """#include <cstddef>
@@ -104,17 +105,18 @@ def items(tmp_path: Path) -> Question:
     return replace(question(tmp_path / "records", other=IR), comparer=comparer)
 
 
-def about(asked: Question, need: str, limit: str = "", said: Property = NO_UB) -> Question:
+def about(asked: Question, need: str, limit: str = "", said: Property = NO_UB, *,
+          parameters: tuple[tuple[str, str, str], ...] = ROW, result: str = "BitVec 8") -> Question:
     """The question with a rendered statement: ``said`` is true when ``need`` holds.
 
     ``limit`` is what else the contract says about an input that confirms a finding.
     """
     library = asked.comparer.library
-    model = library.translated(asked.key)
-    assert isinstance(model, Translated)
-    held = tuple(ModelVariable(row.name, row.symbol, "unsigned int", row.size, row.constant) for row in model.state.values())
-    scene = Scene.of(need, *([limit] if limit else []), parameters=ROW, result="BitVec 8",
-                     model=library.module(asked.key).name, variables=held)
+    model = library.entry(asked.key)
+    held = tuple(ModelVariable(row.name, row.symbol, "unsigned int", row.size, row.constant)
+                 for row in library.state(asked.key).values())
+    scene = Scene.of(need, *([limit] if limit else []), parameters=(*((FUEL,) if model.needs_fuel else ()), *parameters),
+                     result=result, model=model.name, variables=held)
     parse = scene.contract.function("parse")
     assert parse is not None
     needs = tuple(replace(row, confirms_only=row.lean_expr == limit) for row in parse.preconditions)
@@ -195,6 +197,17 @@ def test_lean_and_the_search_read_a_condition_alike(tmp_path: Path) -> None:
     assert sum(changed) > 0.6 * len(changed) and sum(others) < 0.5 * len(others)
 
 
+def test_a_fact_about_an_object_that_no_function_receives(item: Question) -> None:
+    """``item`` writes nothing, so what is said about any object stays true."""
+    comparer, key = item.comparer, item.start.key
+    fact = about_an_object("u32(object + 8) = 4242", "separate(object, 12, row, 8)", "plain(row, n.toNat + 1)",
+                           model=comparer.library.module(key).name)
+    result = allowed_input(comparer, key, fact, FEW)
+    assert result.satisfiability is not None and result.satisfiability.satisfiable
+    assert (result.failing, result.reason) == (None, None)
+    assert "object" in {row.name for row in result.satisfiability.inputs}
+
+
 def test_padding_that_nobody_writes_is_no_failure(tmp_path: Path) -> None:
     """No value can be read from the padding before or after the call, so the statement is false there."""
     text = SOURCE.replace("char item", "struct pair { char one; int two; }; char item").replace("row[n]", "row[n].one").replace(
@@ -241,6 +254,42 @@ def test_a_sufficient_bound_holds_and_fails_on_a_variant(item: Question) -> None
 
     seeded = sensitivity(asked, FEW)
     assert seeded.check is not None, [(a.edit.what, a.result) for a in seeded.attempts]
+
+
+def test_a_missing_bound_after_a_call_through_a_pointer_is_confirmed(tmp_path: Path) -> None:
+    """The call needs the form of the model that knows where ``call`` leads. ``mark`` has bytes that no member uses."""
+    text = SOURCE.replace("char item(const char *row, unsigned n)", "struct mark { _Bool on; int at; }; void hook(void) {} "
+                          "struct mark item(const char *row, unsigned n, void (*call)(void), struct mark mark)", 1).replace(
+        "  return row[n];", "  (call ? call : hook)(); if (mark.on) mark.at = row[n]; return mark;", 1).replace(
+        "return item(row, n);", "return item(row, n, hook, (struct mark){1, 0}).at;", 1)
+    assert text.count("mark.at = row[n]") == text.count("hook, (struct") == text.count("struct mark item(") == 1
+    comparer = compile_and_model(tmp_path, {UNIT: text}, (UNIT, ()))
+    asked = replace(question(tmp_path / "records"), comparer=comparer)
+    parameters = (*ROW, ("call", "void (*)(void)", "Ptr"), ("mark", "struct mark", "BitVec 64"))
+    assert comparer.library.entry(asked.key).name != comparer.library.module(asked.key).name
+    asked = about(asked, "plain(row, n.toNat)", parameters=parameters, result="BitVec 64")
+    # A contract cannot name the type of such a structure yet.
+    statement = asked.proposition.statement
+    statement = replace(statement, source=statement.source.replace("BitVec 64", "CxxModel.Held 8"))
+    result = search(replace(asked, proposition=replace(asked.proposition, statement=statement)), FEW)
+    example = result.counterexample
+    assert not result.reason and not result.disagreements and result.as_claimed and example is not None, result
+    given = {row.name: row.value for row in example.inputs}
+    assert given["call"] in ("function hook", "null") and given["mark"].startswith("bytes 01 ")
+
+
+def test_a_loop_that_ends_goes_on_in_a_variant(tmp_path: Path) -> None:
+    """The loop only reads, so without its step an optimizer may delete it. The native build is one that would."""
+    text = SOURCE.replace("  return row[n];", "  while (n > 3 && row[n] != 7) n--; return row[n];")
+    assert text != SOURCE
+    asked = about(replace(question(tmp_path / "records", kind=None),
+                          comparer=compile_and_model(tmp_path, {UNIT: text}, (UNIT, ("-O2",)))), "plain(row, n.toNat + 1)")
+    result, seeded = search(asked, FEW), sensitivity(asked, FEW)
+    assert not result.reason and not result.failing and not result.unanswered and not result.disagreements
+    assert result.assumptions is Assumptions.SATISFIED
+    assert seeded.check is not None and seeded.check.native is not None, [(a.edit.what, a.result) for a in seeded.attempts]
+    assert seeded.check.model_error is None and seeded.check.description.endswith("`--` removed")
+    assert seeded.check.native.observation.startswith("The model was still running after 500 rounds")
 
 
 def test_a_failure_in_the_second_compiled_version_is_confirmed(items: Question) -> None:

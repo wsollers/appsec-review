@@ -51,6 +51,7 @@ class Ground(StrEnum):
     """What kind of thing a decision rests on."""
 
     PROVED = "proved"
+    SEARCHED = "searched"
     JUDGED = "judged"
     DESCRIBED = "described"
     LIBRARY = "library"
@@ -303,6 +304,8 @@ class _View:
         """
         if use.support is AssumptionSupport.PROVED:
             return Ground.PROVED
+        if use.support is AssumptionSupport.SEARCHED or text is not None and text.searched:
+            return Ground.SEARCHED
         if self.manifest is not None and any(
                 body.outside is None and self._bundled(body.key) is None
                 for row in self.manifest.boundary_functions if use.assumption_id in row.assumption_ids

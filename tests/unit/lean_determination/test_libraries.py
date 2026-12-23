@@ -13,8 +13,10 @@ from appsec_review.lean.determination.describing import expand, pin_descriptions
 from appsec_review.lean.determination.identity import Cost, Dependency, DocumentRef, FileRef
 from appsec_review.lean.determination.libraries import (
     BundledLibrary,
+    InspectedUse,
     LibraryDescriptions,
     LibraryFunction,
+    LibraryLimit,
     LibraryQuestion,
     LibrarySymbol,
     LibraryTerms,
@@ -23,6 +25,7 @@ from appsec_review.lean.determination.libraries import (
     QuestionParameter,
     StandIn,
     TypeSize,
+    UnusedName,
 )
 from appsec_review.lean.determination.model import (
     Contradiction,
@@ -141,6 +144,103 @@ def test_a_description_is_pinned_to_the_code_that_is_called_and_dropped_when_not
 def test_a_description_of_another_compiled_type_is_refused(row: ExternalAssumption):
     with pytest.raises(ValueError, match="but the build calls it as"):
         pin_descriptions(described(), replace(Target().manifest, generated_assumptions=(row,)))
+
+
+HOOK = LibraryLimit("no-hook", "The program sets no parser hook.", "api/hooks", (
+    UnusedName("json_set_hook", (InspectedUse("libshop.so.2", sha("libshop"), "It sets one for its own values."),)),))
+PLAIN = LibraryLimit("plain-build", "The library was built without its debug mode.", "api/build", ())
+LIMITED = replace(JSON, limits=(HOOK, PLAIN), functions=(
+    replace(CONTAINS, limits=("no-hook",)), replace(JSON.functions[1], limits=("no-hook", "plain-build"))))
+HOOK_ID, PLAIN_ID = "limit:nlohmann-json-3.11.3/no-hook", "limit:nlohmann-json-3.11.3/plain-build"
+
+
+def limited() -> ComponentContract:
+    use = replace(USE, sha256=LIMITED.identity_sha256)
+    return closed(expand(replace(Target().contract, libraries=(use,)), {LIMITED.library_id: LIMITED}))
+
+
+def test_a_limit_of_a_library_becomes_an_assumption_that_its_descriptions_name():
+    assert closed(LIMITED) == LIMITED
+    rows = {row.assumption_id: row for row in limited().assumptions}
+    assert rows["external:json_contains_a"].limits == (HOOK_ID,)
+    assert rows["external:json_at"].limits == (HOOK_ID, PLAIN_ID)
+    assert [(rows[name].kind, rows[name].not_used) for name in (HOOK_ID, PLAIN_ID)] == [
+        (V.AssumptionKind.PROGRAM_CODE, HOOK.not_used), (V.AssumptionKind.ENVIRONMENT, ())]
+    assert limited().always_used == described().always_used
+
+
+def test_a_limit_stays_only_while_a_description_that_names_it_is_used():
+    manifest = replace(Target().manifest, generated_assumptions=(generated("external:json_contains_a", "first"),))
+    contract = pin_descriptions(limited(), manifest)
+    assert sorted(row.assumption_id for row in contract.assumptions) == [
+        "caller-length", "external:json_contains_a", HOOK_ID]
+    manifest = replace(manifest, generated_assumptions=(
+        generated("external:json_at", "second", "{ptr, i8} (ptr)"),))
+    contract = pin_descriptions(limited(), manifest)
+    # A question about the installation is asked again when the code of what needs it changes.
+    assert {name: [item.sha256 for item in contract.assumption(name).describes] for name in (HOOK_ID, PLAIN_ID)} == {
+        HOOK_ID: [], PLAIN_ID: [sha("second")]}
+
+
+@pytest.mark.parametrize("change", [
+    {"statement": "The program sets no hook."}, {"not_used": (UnusedName("json_set_hook"),)},
+    {"not_used": (*HOOK.not_used, UnusedName("json_hook"))}, {"documentation": "a blog"},
+], ids=["words", "exception", "name", "source"])
+def test_a_judgement_covers_the_limits_that_the_description_names(change: dict[str, Any]):
+    changed = replace(LIMITED, limits=(replace(HOOK, **change), PLAIN))
+    assert all(changed.entry_sha256(row) != LIMITED.entry_sha256(row) for row in LIMITED.functions)
+    other = replace(LIMITED, limits=(HOOK, replace(PLAIN, statement="It was built in release mode.")))
+    assert [other.entry_sha256(row) == LIMITED.entry_sha256(row) for row in LIMITED.functions] == [True, False]
+    copied = {("source_refs" if key == "documentation" else key): ((value,) if key == "documentation" else value)
+              for key, value in change.items()}
+    rows = tuple(replace(row, **copied) if row.assumption_id == HOOK_ID else row for row in limited().assumptions)
+    with pytest.raises(ValueError, match="is not what nlohmann-json-3.11.3 says"):
+        ComponentContract.from_mapping(replace(limited(), assumptions=rows).to_dict())
+
+
+def test_a_judgement_from_before_a_file_had_limits_still_counts():
+    assert [JSON.entry_sha256(row) for row in JSON.functions] == [
+        replace(LIMITED, limits=()).entry_sha256(replace(row, limits=())) for row in LIMITED.functions]
+
+
+def renamed(row: ExternalAssumption) -> ExternalAssumption:
+    return replace(row, assumption_id="limit:own") if row.assumption_id == "caller-length" else row
+
+
+@pytest.mark.parametrize("change, text", [
+    (lambda row: replace(row, limits=()), "no description names it"),
+    (lambda row: replace(row, kind=V.AssumptionKind.TOOLCHAIN_BEHAVIOR, guarantor=V.Guarantor.TOOLCHAIN)
+     if row.assumption_id == PLAIN_ID else row,
+     "must be an ambient program_code or environment"),
+    (lambda row: replace(row, not_used=()), "requires not_used exactly when it is a program_code"),
+    (lambda row: replace(row, not_used=HOOK.not_used) if row.assumption_id == PLAIN_ID else row,
+     "requires not_used exactly when it is a program_code"),
+    (lambda row: replace(row, limits=(HOOK_ID,)) if row.assumption_id == "caller-length" else row,
+     "must be a library_behavior"),
+], ids=["unnamed", "wrong-kind", "no-names", "names-nobody-searches", "limit-of-a-caller"])
+def test_a_limit_that_nothing_would_decide_is_refused(
+        change: Callable[[ExternalAssumption], ExternalAssumption], text: str):
+    contract = limited()
+    with pytest.raises(ValueError, match=text):
+        ComponentContract.from_mapping(replace(contract, assumptions=tuple(map(change, contract.assumptions))).to_dict())
+
+
+def test_a_contract_cannot_take_the_id_of_a_limit():
+    contract = replace(Target().contract, libraries=(USE,))
+    own = replace(contract, assumptions=tuple(map(renamed, contract.assumptions)))
+    with pytest.raises(ValueError, match="such IDs are for the limits of libraries"):
+        expand(own, {JSON.library_id: JSON})
+
+
+@pytest.mark.parametrize(("change", "text"), [
+    ({"limits": (HOOK,)}, "only in its limits or only in the entries"),
+    ({"limits": (HOOK, PLAIN, replace(PLAIN, limit_id="spare"))}, "only in its limits or only in the entries"),
+    ({"limits": (HOOK, PLAIN, PLAIN)}, "duplicate"),
+    ({"limits": (replace(HOOK, not_used=HOOK.not_used * 2), PLAIN)}, "duplicate"),
+], ids=["unknown", "unused", "twice", "name-twice"])
+def test_a_library_file_whose_limits_and_entries_do_not_fit_is_refused(change: dict[str, Any], text: str):
+    with pytest.raises(ValueError, match=text):
+        LibraryDescriptions.from_mapping(replace(LIMITED, **change).to_dict())
 
 
 @pytest.mark.parametrize(("change", "text"), [
