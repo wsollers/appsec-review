@@ -11,6 +11,7 @@ import pytest
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.acceptance import undecided
 from appsec_review.lean.determination.claims import ExcludedRecord
+from appsec_review.lean.determination.inventory import IncompleteUnit
 from appsec_review.lean.determination.result import ProofPart
 from appsec_review.lean.determination.source_lists import SourceList
 from appsec_review.reporting.lean_marks import LeanMarks, LeanReportError, marked_view, notice_lines
@@ -32,6 +33,14 @@ def decisions(run: Run) -> LeanDecisions:
 def page(found: LeanDecisions) -> str:
     folders = {row.contract.id: f"../rounds/{row.contract.id}" for row in found.record.rounds}
     return render_markdown(decision_page(found, Places("../run", folders)))
+
+
+def partly_compiled(missing: int) -> Run:
+    """One undecided finding, in a build of four files."""
+    target = Target(files=4, incomplete=tuple(IncompleteUnit(f"src/{at}.cpp", "no such header") for at in range(missing)))
+    row = claim(target)
+    result = undecided(row, V.UndecidedReason.CORRESPONDENCE_MISSING, "No comparison ran.", contract=target.contract.ref)
+    return make_run(target, (row,), (Decided(target, (result,)),))
 
 
 def section(text: str, title: str) -> str:
@@ -319,6 +328,33 @@ def test_a_job_without_a_status_may_never_have_run_unless_it_left_gaps() -> None
     assert "`job_lean_fact_proof` did not run or did not finish." in top
     assert "| `job_lean_correspondence` | did not finish |" in ended
     assert "| `job_lean_fact_proof` | did not run or did not finish |" in ended
+
+
+@pytest.mark.parametrize(("missing", "means"), [
+    (1, ". No finding of this build can be refuted while a file is missing."),
+    (3, ", so the Lean run says little about the findings of this build.")], ids=["one", "most"])
+def test_files_that_did_not_compile_are_named_as_a_cause(missing: int, means: str) -> None:
+    found = decisions(partly_compiled(missing))
+    text, said = page(found), f"{missing} of 4 files of build profile release did not compile{means}"
+    assert found.missing_files == (said,)
+    record = f"[{missing}](../run/documents/{found.inventories['release'].sha256}.json)"
+    assert f"| `release` | 4 | {record} |" in section(text, "Summary")
+    assert "did not compile" in section(text, "Why findings are undecided")
+    assert (said in text.split("\n## ")[0]) is not found.record.complete
+    marks = make_marks(found, {}, {}, False)
+    assert LeanMarks.from_json(marks.as_json()) == marks and marks.notice(())[0] == said
+
+
+def test_a_build_without_missing_files_is_no_cause() -> None:
+    found = decisions(partly_compiled(0))
+    text = page(found)
+    assert "| `release` | 4 | 0 |" in section(text, "Summary")
+    assert "did not compile" not in text.replace("Did not compile", "") and found.missing_files == ()
+
+
+def test_a_record_without_numbers_of_files_says_nothing_about_them() -> None:
+    text = page(decisions(small_run()))
+    assert "Files that could be read" not in text and "did not compile" not in text
 
 
 def test_the_words_never_make_an_agent_a_reviewer() -> None:
