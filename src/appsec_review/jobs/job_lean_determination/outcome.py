@@ -18,6 +18,7 @@ from appsec_review.lean.determination.acceptance import (
     counterexample_matches,
     derived,
     result_id,
+    shared_classes,
     undecided,
     why_no_program_ends,
 )
@@ -192,18 +193,19 @@ def confirm(case: Case) -> None:
 def _why_not_confirmed(case: Case, example: Counterexample, checks: Iterable[CheckUse]
                        ) -> tuple[UndecidedReason, str | None]:
     """The first thing in the way, from the failure itself outwards to how the program gets there."""
-    native, contract = example.native, case.ground.state.contract
+    native, state = example.native, case.ground.state
+    refused = {row.subject: row for row in checks if row.answer is not CheckAnswer.YES}
     if native is None or not native.reproduced:
         return UndecidedReason.COUNTEREXAMPLE_NOT_REPRODUCED, None
-    if not counterexample_matches(case.claim, case.statement, example):
+    if CheckSubject.FAILURE_CLASS in refused:
+        return UndecidedReason.FAILURE_CLASS_NOT_CONFIRMED, refused[CheckSubject.FAILURE_CLASS].subject_id
+    if not counterexample_matches(case.claim, case.statement, example, shared_classes(case.claim, case.statement, state)):
         return UndecidedReason.COUNTEREXAMPLE_OUTSIDE_CLAIM, None
-    if start_problem(native, contract):
+    if start_problem(native, state.contract):
         return UndecidedReason.COUNTEREXAMPLE_NOT_FROM_ENTRY, native.started_at
-    if why_no_program_ends(example, case.statement, case.ground.state):
+    if why_no_program_ends(example, case.statement, state):
         return UndecidedReason.EXCEPTION_MAY_BE_CAUGHT, native.started_at
-    refused = {row.subject: row for row in checks if row.answer is not CheckAnswer.YES}
     for kind, reason in ((CheckSubject.LEAN_STATEMENT, UndecidedReason.STATEMENT_NOT_ACCEPTED),
-                         (CheckSubject.FAILURE_CLASS, UndecidedReason.FAILURE_CLASS_NOT_CONFIRMED),
                          (CheckSubject.INPUT_LIMITS, UndecidedReason.INPUT_LIMITS_NOT_ACCEPTED),
                          (CheckSubject.OUTSIDE_ANSWER, UndecidedReason.OUTSIDE_ANSWER_NOT_SUPPORTED)):
         if kind in refused:

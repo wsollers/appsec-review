@@ -36,7 +36,6 @@ from .blind_spots import (
     ABOUT_EXCEPTIONS,
     ENDS,
     EXCEPTION,
-    MAYBE_UNSET,
     STACK_ASSUMPTION,
     THROWS_NOT,
     about_a_stop,
@@ -90,7 +89,7 @@ from .render import (
 )
 from .result import DeterminationResult
 from .tracing import functions_at, may_be_generated
-from .unmodeled import NOT_NAMED, may_wait, names_fault, never_ends, not_modeled, why_may_wait
+from .unmodeled import may_wait, never_ends, not_modeled, why_may_wait
 from .vocabulary import (
     DependencyKind,
     FailureClass,
@@ -173,8 +172,7 @@ def templates_for(claim: Claim) -> tuple[PropertyTemplate, ...]:
     _check_shown(claim)
     rows, unset = _by_rule(claim), why_unset(claim) is not None
     if not rows and not unset:
-        raise NotRendered(UndecidedReason.RULE_NOT_MAPPED, f"{rule} has no template" + (
-            " unless the claim says that something is not initialized" if rule == MAYBE_UNSET else ""), rule)
+        raise NotRendered(UndecidedReason.RULE_NOT_MAPPED, f"{rule} has no template", rule)
     return _with_postcondition(rows) if unset or why_left_over(claim) is not None else rows
 
 
@@ -196,10 +194,10 @@ def _check_waiting(claim: Claim, choice: Choice, question: Question) -> None:
 
 
 def _by_rule(claim: Claim) -> tuple[PropertyTemplate, ...]:
-    """The templates that answer the rule of the claim, or all of them if it has no rule."""
+    """The templates that answer the rule of the claim, or all of them if no rule says what it reports."""
     hint = hint_of(claim)
     if hint is None:
-        return tuple(PropertyTemplate) if rule_of(claim) is None else ()
+        return tuple(PropertyTemplate) if needs_classes(claim) else ()
     if PropertyTemplate.POSTCONDITION in hint.templates:
         return tuple(row for row in hint.templates if row is not PropertyTemplate.NO_UNDEFINED_BEHAVIOR)
     return hint.templates
@@ -476,13 +474,15 @@ def _same_snapshot(claim: Claim, contract: ComponentContract, manifest: ModelMan
 
 
 def _claimed_kinds(claim: Claim, choice: Choice) -> tuple[ModelErrorKind, ...]:
-    """The faults that confirm the claim. A rule that names them leaves nothing to choose.
+    """The faults that confirm the claim. A rule that says what goes wrong leaves nothing to choose.
 
     Another way for a call to end than by returning is no fault of the model. ``endings_of`` names those.
     """
     hint, rule = hint_of(claim), rule_of(claim)
     chosen = tuple(sorted(set(choice.claimed_error_kinds)))
-    if hint is not None or rule is not None:
+    if needs_classes(claim):
+        chosen = tuple(sorted({*chosen, *(() if hint is None else hint.error_kinds)}))
+    elif hint is not None or rule is not None:
         # A rule without an entry gets here only if the claim is about data that was never set.
         fixed = hint.error_kinds if hint is not None else (ModelErrorKind.UNINITIALIZED_READ,)
         if chosen and set(chosen) != set(fixed):
@@ -491,12 +491,9 @@ def _claimed_kinds(claim: Claim, choice: Choice) -> tuple[ModelErrorKind, ...]:
                               f"{', '.join(fixed) or 'no fault of the model'}, not {', '.join(chosen)}")
         chosen = tuple(sorted(set(fixed)))
     if not chosen and choice.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR and not (
-            choice.failure_classes or never_ends(claim, choice.derived_failure)):
+            choice.failure_classes or endings_of(claim, ()) or never_ends(claim, choice.derived_failure)):
         raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
                           "claimed_error_kinds has to name the fault that the claim reports")
-    if chosen and choice.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR and not names_fault(
-            claim, chosen, choice.derived_failure):
-        raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, f"{NOT_NAMED}: {', '.join(chosen)}")
     return chosen
 
 

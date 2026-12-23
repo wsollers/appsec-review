@@ -4700,6 +4700,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "schema",
+      "path": "docs/schemas/lean/lean-object-access.schema.json",
+      "reason": "Closed JSON Schema contract (lean-object-access.schema.json) for the functions that can change what a fact says about an object.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
       "path": "docs/schemas/lean/lean-obligation-proposal.schema.json",
       "reason": "Closed JSON Schema contract (lean-obligation-proposal.schema.json) for Lean formalization and finding verification.",
       "subsystem": "scanners and evidence collection"

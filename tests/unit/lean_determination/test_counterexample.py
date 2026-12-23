@@ -39,6 +39,7 @@ from appsec_review.lean.determination.render import fact_question, render_statem
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
     FactPart,
+    FailureClass,
     FunctionRole,
     ModelErrorKind,
     PropertyTemplate,
@@ -463,6 +464,19 @@ def test_a_failure_the_native_code_does_not_show_is_not_as_claimed(tmp_path: Pat
     assert result.counterexample is not None and result.counterexample.native is not None
     assert (result.as_claimed, result.counterexample.native.reproduced) == (False, False)
     assert result.disagreements
+
+
+@pytest.mark.parametrize(("shared", "shown"), (
+    ((), False), ((FailureClass.OUT_OF_BOUNDS,), False), ((FailureClass.OUT_OF_BOUNDS, FailureClass.WRONG_VALUE), True)),
+    ids=("no answer", "only a fault", "a wrong result"))
+def test_a_wrong_result_is_as_claimed_only_if_both_agents_read_one(
+        tmp_path: Path, shared: tuple[FailureClass, ...], shown: bool) -> None:
+    asked = question(tmp_path, lean=lambda *_: (True, False, "ok i 0"), native=lambda *_: Run("ok", values=[("i", 0)]))
+    result = search(replace(
+        asked, claim=replace(asked.claim, cwe="CWE-20", hint=None), shared=frozenset(shared), proposition=replace(
+            asked.proposition, property=Property(PropertyTemplate.POSTCONDITION, ensures="result.toInt > 0"))), FEW)
+    assert result.counterexample is not None and result.counterexample.native is not None
+    assert (result.counterexample.native.reproduced, result.as_claimed) == (True, shown)
 
 
 def test_a_read_no_build_can_check_is_not_counted_as_a_disagreement(tmp_path: Path) -> None:

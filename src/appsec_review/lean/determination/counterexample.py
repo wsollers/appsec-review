@@ -52,6 +52,7 @@ from .code_edits import Edit, candidate_edits
 from .component import ComponentContract
 from .expressions import ERRNO, ERRNO_STORAGE
 from .facts import FactStatement
+from .failures import confirmed_by_result
 from .identity import NamedValue, SourceLocation, lines_sha256
 from .library_module import about_contents
 from .model import ModelFunction
@@ -60,6 +61,7 @@ from .repair import Types, repaired
 from .result import Counterexample, NativeReproduction, SatisfiabilityCheck, SensitivityCheck, VersionEvidence
 from .vocabulary import (
     AssumptionKind,
+    FailureClass,
     FunctionRole,
     ModelErrorKind,
     PropertyTemplate,
@@ -586,7 +588,8 @@ class Question:
 
     ``functions`` are the manifest's rows for the functions the statement covers. ``entries`` are
     the component's entry functions to replay a failure through when the function is internal.
-    ``version`` is set only in the questions that ``versions`` makes.
+    ``version`` is set only in the questions that ``versions`` makes. ``shared`` are the kinds of failure
+    that both agents read in the finding, where no rule says what it reports.
     """
 
     comparer: Comparer
@@ -597,6 +600,7 @@ class Question:
     contract: ComponentContract
     entries: tuple[Entry, ...] = ()
     version: str | None = None
+    shared: frozenset[FailureClass] = frozenset()
 
     @property
     def start(self) -> Entry:
@@ -1043,7 +1047,8 @@ class _Runs(_Asked):
             return not answer.refused
         if status != "ub":
             # Nothing says where an exception or a wrong result came from, so only this function's own count.
-            plain = self.question.proposition.property.template is not PropertyTemplate.NO_UNDEFINED_BEHAVIOR
+            plain = (self.question.proposition.property.template is not PropertyTemplate.NO_UNDEFINED_BEHAVIOR
+                     and confirmed_by_result(self.question.claim, self.question.shared))
             counts = {"ok": plain, "threw": RunEnding.THROWS in endings}.get(status, False)
             return counts and not answer.refused and self.start == self.question.start
         runs = [r for r in (answer.run, answer.relaxed) if r is not None and r.status == "ub"]
@@ -1259,7 +1264,7 @@ def _best(runs: _Runs, failures: Mapping[str, Failure], log_sha256: str) -> tupl
         example = Counterexample(question.proposition.ref.sha256, runs.values(cid), True, failure.kind,
                                  runs.site(failure), log_sha256, runs.reproduction(failure), version=question.version,
                                  satisfies_limits=runs.answers[cid].within, ending=failure.ending)
-        matches = counterexample_matches(question.claim, question.proposition, example)
+        matches = counterexample_matches(question.claim, question.proposition, example, question.shared)
         rows.append(((not (failure.reproduced and matches), not failure.reproduced, not matches,
                       runs.answers[cid].within is False, runs.size(cid), cid), example))
     if not rows:
@@ -1335,7 +1340,7 @@ def _outside(runs: _Runs, log_sha256: str) -> Counterexample | None:
         site = runs.location(here and in_target(*here))
         example = Counterexample(question.proposition.ref.sha256, runs.values(cid), False, kind, site, log_sha256, None,
                                  version=question.version)
-        if kind is not None and counterexample_matches(question.claim, question.proposition, example):
+        if kind is not None and counterexample_matches(question.claim, question.proposition, example, question.shared):
             return example
     return None
 
