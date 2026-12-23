@@ -835,6 +835,8 @@ parameter, a variable, or memory that the code creates itself. When in doubt it 
 
 - a pointer that the code kept in memory itself and reads back, unless the compiler's `mem2reg` step removes that
 - text of a `std::string`, except when the string is only built, measured or released
+- the text of a `std::runtime_error` or `std::out_of_range` that is destroyed, and the end of any `catch` block, because
+  the library counts the owners of that text in front of it
 - any call out of the model that gets a pointer, and any function that a pointer can lead to
 - a function with an entry in `unchecked_limits`
 
