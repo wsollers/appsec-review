@@ -19,6 +19,7 @@ PAD = "bad: ; %p = landingpad { ptr, i32 } cleanup ; "
 CATCH = "bad: ; %p = landingpad { ptr, i32 } catch ptr null ; "
 RESUME = "resume { ptr, i32 } %p"
 HANDLER = "call void %h(i32 %x) ; "
+ASSUMED = "It gets to a point that the compiler only assumes is never reached."
 LOAD = "%h = load ptr, ptr @table, align 8 ; "
 
 
@@ -46,8 +47,8 @@ def test_a_failed_assertion_ends_the_program_unless_its_handler_throws(tmp_path:
 
 
 @pytest.mark.parametrize("code, kind, detail", [
-    ("call i32 @puts(ptr null) ; unreachable", "runs_off_end", "It runs off its end."),
-    ("unreachable", "runs_off_end", "It runs off its end."),
+    ("call i32 @puts(ptr null) ; unreachable", "runs_off_end", ASSUMED),
+    ("unreachable", "runs_off_end", ASSUMED),
     ("call void @llvm.ubsantrap(i8 11) ; unreachable", "runs_off_end", "It runs off its end."),
     ("%r = call i32 @once(i32 %x) ; unreachable", "runs_off_end",
      "It goes on after the call of once, which can return."),
@@ -86,6 +87,35 @@ def test_every_way_ends_the_program(tmp_path: Path, code: str) -> None:
     assert found.never_returns and found.reasons == () and found.exceptions == ()
 
 
+@pytest.mark.parametrize("first, second, between, last, proven", [
+    (0, 1, "", "", True),
+    (0, 2, "", "", False),  # the number of a way that this switch does not list
+    (0, 1, "call i32 @puts(ptr %way) ; ", "", False),  # something else can write the slot
+    (0, 1, "", "store i32 1, ptr %way, align 4 ; ", False),  # the slot no longer has the number that was read
+])
+def test_the_impossible_way_out_of_a_scope_does_not_count(
+        tmp_path: Path, first: int, second: int, between: str, last: str, proven: bool) -> None:
+    """clang numbers the ways out of a scope and writes ``unreachable`` for any other number."""
+    scope = (f"%way = alloca i32, align 4 ; {between}{BRANCH}store i32 {first}, ptr %way, align 4 ; br label %out ; "
+             f"no: ; store i32 {second}, ptr %way, align 4 ; br label %out ; "
+             f"out: ; %n = load i32, ptr %way, align 4 ; {last}"
+             "switch i32 %n, label %never [ i32 0, label %one i32 1, label %two ] ; "
+             f"one: ; {TRAP} ; two: ; {TRAP} ; never: ; unreachable")
+    found = read(tmp_path, f"never f ir {scope}")["f"]
+
+    assert (found.never_returns, [row.detail for row in found.reasons]) == (proven, [] if proven else [ASSUMED])
+
+
+def test_one_slot_can_number_the_ways_out_of_several_scopes(tmp_path: Path) -> None:
+    code = ("%way = alloca i32, align 4 ; store i32 5, ptr %way, align 4 ; %a = load i32, ptr %way, align 4 ; "
+            "switch i32 %a, label %never [ i32 5, label %next i32 6, label %outer ] ; "
+            f"next: ; {BRANCH}store i32 0, ptr %way, align 4 ; br label %outer ; no: ; {TRAP} ; "
+            "outer: ; %b = load i32, ptr %way, align 4 ; switch i32 %b, label %never [ i32 0, label %end ] ; "
+            f"end: ; {TRAP} ; never: ; unreachable")
+
+    assert read(tmp_path, f"never f ir {code}")["f"].never_returns
+
+
 def test_an_ending_name_that_the_target_defines_itself_is_read(tmp_path: Path) -> None:
     found = read(tmp_path, f"never stop ir {ABORT.replace('void', 'i32').replace('()', '(i32 %x)')}", "abort ir ret i32 0")
     assert kinds(found["stop"]) == ["runs_off_end"]
@@ -114,7 +144,7 @@ def test_every_compiled_version_has_to_end_the_program(tmp_path: Path) -> None:
     assert [body.never_returns for body in row.bodies] == [True, False]
     assert not row.never_returns and row.contradicted
     assert doubt(row) == ("Contradiction: external:stop says that stop never returns, but its compiled code can return. "
-                          "It runs off its end. (b.cpp:1)")
+                          f"{ASSUMED} (b.cpp:1)")
 
 
 def test_a_loop_is_doubt_and_no_contradiction(tmp_path: Path) -> None:

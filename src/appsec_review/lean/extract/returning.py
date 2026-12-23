@@ -14,7 +14,8 @@ empty list only says that none of the calls was found to let one through.
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import re
 
 from appsec_review.lean.determination.inventory import CallGraph
 from appsec_review.lean.determination.model import BoundaryBody, BoundaryFunction, ExceptionExit, ReturnReason
@@ -22,7 +23,7 @@ from appsec_review.lean.determination.vocabulary import ReturnKind
 
 from .contracts import UBSAN_TRAPS
 from .inventory import Key, Origins, Program
-from .llir import Instr
+from .llir import Function, Instr
 from .outcomes import short_name
 from .ssa import callee_name, successors
 from .translate import JUMPS
@@ -137,6 +138,8 @@ class Returning:
         try:
             fn = self.program.digests[key[0]].m.function(key[1])
             blocks = {b.name: self._block(key[0], b.instrs) for b in fn.blocks} if fn else {}
+            for name in _complete_switches(fn) if fn else ():
+                blocks[name] = replace(blocks[name], next=blocks[name].next[:-1])
         except (KeyError, ValueError):
             return None
         checks = {name for name, b in blocks.items() if b.calls and self._check(b.calls[0])}
@@ -247,7 +250,7 @@ class Returning:
                 elif end == "unreachable":
                     yield ReturnKind.RUNS_OFF_END, way.block.dbg, last if last and last.noreturn else None
             elif call.symbol == _RUNS_OFF:
-                yield ReturnKind.RUNS_OFF_END, call.dbg, None
+                yield ReturnKind.RUNS_OFF_END, call.dbg, call
             elif call.bodies:
                 if not self.ends.issuperset(call.bodies):
                     yield self._kind(call, {key}), call.dbg, call
@@ -306,9 +309,11 @@ class Returning:
     def _detail(self, kind: ReturnKind, call: _Call | None, key: Key) -> str:
         if call is None:
             return {ReturnKind.RETURNS: "It returns to its caller.",
-                    ReturnKind.RUNS_OFF_END: "It runs off its end.",
+                    ReturnKind.RUNS_OFF_END: "It gets to a point that the compiler only assumes is never reached.",
                     ReturnKind.ENDLESS_LOOP: "It has a loop with no way out."}.get(kind, _UNREAD)
         name = self._name(call)
+        if call.symbol == _RUNS_OFF:
+            return "It runs off its end."
         if kind is ReturnKind.RUNS_OFF_END:
             return f"It goes on after the call of {name}, which can return."
         if call.asm:
@@ -359,6 +364,68 @@ def doubt(row: BoundaryFunction) -> str | None:
     text = [reason.detail + (f" ({place})" if place else "") for (reason, _), place in zip(found, places, strict=True)]
     more = [f"And {len(text) - 5} more reasons."] * (len(text) > 5)
     return " ".join([start, *text[:5], *more])
+
+
+def _complete_switches(fn: Function) -> Iterator[str]:
+    """The blocks that end in a ``switch`` whose default is never taken.
+
+    clang writes one where a scope can be left in several ways: it stores the number of the way in a slot
+    of its own, and the default is ``unreachable``. One slot serves the whole function, so what counts is
+    which numbers can be in it at this ``switch``.
+    """
+    named = {ins.name: ins for b in fn.blocks for ins in b.instrs if ins.name}
+    slots = dict[str, dict[str, set[int | None]]]()
+    for block in fn.blocks:
+        end = block.instrs[-1]
+        load = named.get(end.args[0].data) if end.op == "switch" and end.args and end.args[0].kind == "local" else None
+        if load is None or load.op != "load" or not load.args or load.args[0].kind != "local":
+            continue
+        slot = load.args[0].data
+        if slot in named and named[slot].op == "alloca" and re.fullmatch(r"[-\w$.]+", slot):
+            if slot not in slots:
+                slots[slot] = _stored(fn, slot)
+            if slots[slot].get(block.name, {None}) <= {n for n, _ in end.info["cases"]}:
+                yield block.name
+
+
+def _stored(fn: Function, slot: str) -> dict[str, set[int | None]]:
+    """The numbers that ``slot`` can hold in each block that ends in a ``switch`` over it.
+
+    None is anything else, or nothing yet. Empty if something other than a load or a store uses the slot.
+    """
+    use = re.compile(rf"%{re.escape(slot)}(?![-\w$.])")
+    last, picks = dict[str, int | None](), set[str]()
+    for block in fn.blocks:
+        loaded: str | None = None
+        for ins in block.instrs:
+            if not use.search(ins.text):
+                continue
+            if ins.op == "load":
+                loaded = ins.name
+            elif ins.op == "store" and ins.args and ins.args[1].kind == "local" and ins.args[1].data == slot:
+                last[block.name] = ins.args[0].data if ins.args[0].kind == "int" else None
+                loaded = None
+            else:
+                return {}
+        end = block.instrs[-1]
+        if loaded is not None and end.op == "switch" and end.args and end.args[0].data == loaded:
+            picks.add(block.name)
+    ends = {block.name: block.instrs[-1] for block in fn.blocks}
+    held: dict[str, set[int | None]] = {fn.blocks[0].name: {None}}
+    pending = [fn.blocks[0].name]
+    while pending:
+        name = pending.pop()
+        end = ends[name]
+        now = {last[name]} if name in last else held[name]
+        ways = [(target, now) for target in successors(end)]
+        if name in picks:
+            cases = dict(end.info["cases"])
+            ways = [*((target, now & {n}) for n, target in cases.items()), (end.info["default"], now - cases.keys())]
+        for target, numbers in ways:
+            if numbers and not numbers <= held.get(target, set()):
+                held[target] = held.get(target, set()) | numbers
+                pending.append(target)
+    return {name: {last[name]} if name in last else held[name] for name in picks & held.keys()}
 
 
 def _short(name: str) -> str:
