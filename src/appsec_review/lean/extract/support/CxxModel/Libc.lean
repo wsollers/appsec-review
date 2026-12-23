@@ -239,6 +239,12 @@ def atMost : Nat → List Byte → Except Mem.Fault (List (BitVec 8))
   | _ + 1, .frag _ _ :: _ => .error (.stuck "pointer representation read as text")
   | _ + 1, .nan _ _ :: _ => .error (.stuck "bits of a NaN read as text")
 
+/-- The first `n` characters at `p`, or those before its NUL. It needs a NUL only if it has fewer. -/
+def counted (p : Ptr) (n : Nat) (lim : Option Nat) (s : Site) : M (List (BitVec 8)) := do
+  let r ← liftFault (atMost n (← tail p s)) s
+  region p (min n (r.length + 1)) lim false s
+  pure r
+
 /-- `src` needs a NUL only if it has fewer than `n` characters. The NUL that is added does not count
 towards `n`. C forbids an overlap of the characters that are read with the bytes that are written.
 AddressSanitizer looks for it only if there is a character to add, and also reports a source inside the
@@ -246,9 +252,8 @@ old text, about which the model says nothing. -/
 def strncat (d src : Ptr) (n : BitVec 64) (dlim slim : Option Nat) (s : Site) : M Ptr := do
   nonnull d s
   nonnull src s
-  let new ← liftFault (atMost n.toNat (← tail src s)) s
+  let new ← counted src n.toNat slim s
   let used := min n.toNat (new.length + 1)
-  region src used slim false s
   let old ← cstring d dlim s
   region d (old.length + new.length + 1) dlim true s
   let to ← ptrAdd d old.length s
@@ -272,6 +277,14 @@ def strcmp (a b : Ptr) (alim blim : Option Nat) (s : Site) : M (BitVec 32) := do
   let y ← cstring b blim s
   signed (strcmpList x y)
 
+/-- Both texts must have `n` characters or a NUL in bounds, wherever they differ. -/
+def strncmp (a b : Ptr) (n : BitVec 64) (alim blim : Option Nat) (s : Site) : M (BitVec 32) := do
+  nonnull a s
+  nonnull b s
+  let x ← counted a n.toNat alim s
+  let y ← counted b n.toNat blim s
+  signed (strcmpList x y)
+
 def strchr (p : Ptr) (c : BitVec 32) (lim : Option Nat) (s : Site) : M Ptr := do
   let r ← cstring p lim s
   let ch : BitVec 8 := c.setWidth 8
@@ -280,10 +293,41 @@ def strchr (p : Ptr) (c : BitVec 32) (lim : Option Nat) (s : Site) : M Ptr := do
     | some i => ptrAdd p i s
     | none => pure .null
 
+/-- C defines the functions for characters only for an `unsigned char` or `EOF`. -/
+def character (c : BitVec 32) (s : Site) : M Unit := do
+  if (← M.getMem).strict && !(c == -1#32 || c.ult 256#32) then M.ub .libPrecondition s else pure ()
+
+def between (low high : Nat) (c : BitVec 32) : Bool := low ≤ c.toNat && c.toNat ≤ high
+
 def isdigit (c : BitVec 32) (s : Site) : M (BitVec 32) := do
-  if (← M.getMem).strict && !(c == -1#32 || c.ult 256#32) then M.ub .libPrecondition s
-  else if 48 ≤ c.toNat ∧ c.toNat ≤ 57 then pure (nonzeroOf (← choose))
-  else pure 0#32
+  character c s
+  if between 48 57 c then pure (nonzeroOf (← choose)) else pure 0#32
+
+def isalnum (c : BitVec 32) (s : Site) : M (BitVec 32) := do
+  character c s
+  if between 48 57 c || between 65 90 c || between 97 122 c then pure (nonzeroOf (← choose)) else pure 0#32
+
+/-- The installed library also takes a `char` that is negative, and returns it as an `unsigned char`. -/
+def tolower (c : BitVec 32) (s : Site) : M (BitVec 32) := do
+  character c s
+  if between 65 90 c then pure (c + 32#32)
+  else if -128 ≤ c.toInt && c.toInt < -1 then pure (c + 256#32)
+  else pure c
+
+/-- The number that `strtol` reads at the start of a text: white space, a sign and digits. -/
+def number (l : List (BitVec 8)) : Int :=
+  let l := l.dropWhile fun c => c == 32#8 || (9#8).ule c && c.ule 13#8
+  let digits (l : List (BitVec 8)) : Nat :=
+    (l.takeWhile fun c => (48#8).ule c && c.ule 57#8).foldl (fun n c => 10 * n + (c.toNat - 48)) 0
+  match l with
+  | [] => 0
+  | c :: r => if c == 45#8 then -digits r else if c == 43#8 then digits r else digits (c :: r)
+
+/-- C leaves a number open that does not fit an `int`. The installed library cuts off a `long`. -/
+def atoi (p : Ptr) (lim : Option Nat) (s : Site) : M (BitVec 32) := do
+  let n := number (← cstring p lim s)
+  if (← M.getMem).strict && !(-2 ^ 31 ≤ n && n < 2 ^ 31) then M.ub .libPrecondition s
+  else pure (BitVec.ofInt 32 (max (-2 ^ 63) (min (2 ^ 63 - 1) n)))
 
 /-! ## Allocation -/
 

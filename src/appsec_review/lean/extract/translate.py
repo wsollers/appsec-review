@@ -28,7 +28,7 @@ RESERVED = {
     *"namespace nomatch notation obtain of open opaque or partial postfix prefix private protected".split(),
     *"return section set_option show sorry structure suffices syntax termination_by then theorem this".split(),
     *"try unless unsafe universe using variable where while with catch finally true false not pure".split(),
-    *"run site fuel ext globals M Model CxxModel Ptr Site UB Mem Libc StdString Zlib BitVec Int Nat".split(),
+    *"run site fuel ext globals M Model CxxModel Ptr Site UB Mem Libc StdString StdTree Zlib BitVec Int Nat".split(),
     *"addS subS mulS addU subU mulU udivC uremC sdivC sremC sdivExact shlC lshrC ashrC b2i Val".split(),
     *"loadInt storeInt loadPtr storePtr ptrAdd ptrIndex ptrField ptrAddRaw checkIndex checkRef".split(),
     *"Type Sort Prop Unit Bool List String Option Except break continue repeat assert matches nofun local".split(),

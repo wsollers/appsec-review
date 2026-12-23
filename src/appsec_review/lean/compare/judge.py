@@ -408,14 +408,22 @@ def native_kind(run: Run) -> str:
     return f"{kind} ({report['access']})" if "access" in report else kind
 
 
+def whole(name: str) -> str:
+    """``name``, or if it constructs or destroys a part of an object, the name of its twin for whole ones."""
+    return re.sub(r"(?<=[CD])2(?=E)", "1", name)
+
+
 def report_location(report: dict, contracts: Set[str]) -> tuple[str, int] | None:
     """The source line a report blames. Frames of code that a contract stands in for are skipped.
 
-    The harness has a ``main`` of its own below every frame of the target, which may also have one."""
+    The harness has a ``main`` of its own below every frame of the target, which may also have one.
+    The memory build has other copies of the constructors and destructors of ``std::string``, for parts of
+    objects, where the address build calls those for whole ones."""
+    contracts = {whole(name) for name in contracts}
     if report.get("file"):
         return report["file"], int(report["line"])
     frames = [f for f in report.get("frames", []) if not f[1].endswith(HARNESS)]
-    inner = max((i + 1 for i, f in enumerate(frames) if f[0] in contracts), default=0)
+    inner = max((i + 1 for i, f in enumerate(frames) if whole(f[0]) in contracts), default=0)
     for _, file, line in frames[inner:]:
         if file and line and "compiler-rt" not in file and file != "??":
             return file, line

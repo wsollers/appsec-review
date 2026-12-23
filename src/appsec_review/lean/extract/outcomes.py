@@ -193,7 +193,7 @@ CONSTRUCTOR = re.compile(r"(?:(?<![\w')])|\bUB)\.(\w+)\b")
 OPEN = re.compile(r"^open +([\w. ]+)$", re.M)
 FIELD = re.compile(r"\.([A-Za-z_][\w']*)")
 #: Namespaces that hold rules rather than operations of a type, so ``x.f`` never means one of them.
-RULE_SETS = {"Libc", "StdString", "Zlib", "Harness", "Wrong"}
+RULE_SETS = {"Libc", "StdString", "StdTree", "Zlib", "Harness", "Wrong"}
 COMMENT = re.compile(r"/-.*?-/|--[^\n]*", re.S)
 ROOT = "CxxModel."
 

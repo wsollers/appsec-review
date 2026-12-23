@@ -50,6 +50,12 @@ AddressSanitizer binary. A `tested` record therefore says that the model does wh
 does. That an optimized program does the same is the separate assumption `model:front-end-ir`, and this job
 does not test it.
 
+The shared C++ library has no checks of its own, so the sanitizers miss errors inside it. For the trees under
+`std::map` and `std::set` the harness therefore has its own copy of each step in `native_tree.h`, which reports
+null, misaligned, freed and uninitialized nodes. The build with AddressSanitizer runs the library's function on
+the same nodes as well, and a difference between the two is an error of the harness. For `strcpy`, `strncat` and
+`atoi` the MemorySanitizer build checks the characters that they read before it calls them.
+
 Where C and C++ fix only the sign of a result, or only whether it is zero, as for `memcmp` and `isdigit`,
 the model allows every such value. The model runs with -1, 0 or 1, and the native functions are made to
 return the same.

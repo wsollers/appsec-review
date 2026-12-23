@@ -136,7 +136,9 @@ LX_RANGE(int, bcmp, const void *, lx_signs ? out != 0 : out)
     return value;                             \
   }
 LX_SIGN(strcmp, sign(out), (const char *a, const char *b), a, b)
+LX_SIGN(strncmp, sign(out), (const char *a, const char *b, size_t n), a, b, n)
 LX_SIGN(isdigit, lx_signs ? out != 0 : out, (int c), c)
+LX_SIGN(isalnum, lx_signs ? out != 0 : out, (int c), c)
 
 // std::string::compare(string), (const char *), (at, n, string) and (at, n, const char *)
 #define LX_COMPARE(tail, parameters, ...) \
@@ -145,6 +147,35 @@ LX_COMPARE(ERKS4_, (const void *s, const void *t), s, t)
 LX_COMPARE(EPKc, (const void *s, const char *t), s, t)
 LX_COMPARE(EmmRKS4_, (const void *s, size_t at, size_t n, const void *t), s, at, n, t)
 LX_COMPARE(EmmPKc, (const void *s, size_t at, size_t n, const char *t), s, at, n, t)
+
+// ---- texts that MemorySanitizer does not check
+//
+// It carries unset bytes along through strcpy and strncat, and does not know atoi. Each decides by the
+// bytes of a text where it ends, so an unset one is an error there.
+#if LX_MEMORY
+RAW static void set_text(const char *p, size_t n) {
+  for (; n; n--, p++) {
+    __msan_check_mem_is_initialized(p, 1);
+    if (!*p) return;
+  }
+}
+extern "C" char *__real_strcpy(char *, const char *);
+extern "C" char *__wrap_strcpy(char *to, const char *from) {
+  set_text(from, SIZE_MAX);
+  return __real_strcpy(to, from);
+}
+extern "C" char *__real_strncat(char *, const char *, size_t);
+extern "C" char *__wrap_strncat(char *to, const char *from, size_t n) {
+  set_text(from, n);
+  set_text(to, SIZE_MAX);
+  return __real_strncat(to, from, n);
+}
+extern "C" int __real_atoi(const char *);
+extern "C" int __wrap_atoi(const char *p) {
+  set_text(p, SIZE_MAX);
+  return __real_atoi(p);
+}
+#endif
 
 // ---- functions that nothing else provides
 //

@@ -361,6 +361,19 @@ These also follow the compiled code exactly. Any other form leaves the function 
 | `__builtin_clz`, `__builtin_ctz` and `std::countl_zero` | The count. For zero, which has no defined count, undefined behavior `libPrecondition`. | The form of the instruction that has a result for zero |
 | `abs` | The absolute value. For the smallest number, undefined behavior `signedOverflow`. | The form of the instruction that wraps around |
 
+## Library functions with a rule
+
+`extract/contracts.py` lists the functions of the C and C++ libraries that a written rule replaces. Each rule
+adds a `library:` assumption that says what it takes for granted. A rule checks what the standard demands of
+the caller and gives only results that the standard or the named version of the library fixes.
+
+| Functions | What the rule says | What it leaves out |
+| --- | --- | --- |
+| The steps of the tree under `std::map` and `std::set`: next, previous, insert and erase | The same reads and writes of the nodes, in the same order, as libstdc++ 14.2. A missing link is `nullDeref`, a link without a value `uninitRead`. | Links that form a circle never end. The model runs out of steps, which is never read as safe. |
+| `strncmp`, `strncat` | A text needs its terminator only if it is shorter than the limit. `strncmp` gives only the sign. | `strncat` with a source inside the text that it extends: the model stops |
+| `isalnum`, `isdigit`, `tolower` | The argument must be `EOF` or an `unsigned char`, otherwise undefined behavior `libPrecondition` | Any locale but the C locale |
+| `atoi` | White space, a sign and digits. A number that does not fit an `int` is undefined behavior `libPrecondition`. | Any locale but the C locale |
+
 ## What is kept from an earlier round
 
 `previous_rounds` names the saved round of each contract. `model-round-items.json` then has one row

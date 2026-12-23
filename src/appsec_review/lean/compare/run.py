@@ -44,7 +44,7 @@ RUNTIME = ("native_runtime.cpp", "native_case.h", "native_tree.h")
 CALLS = "native_calls.cpp"
 #: Functions of which C++ only fixes the sign of the result, or only whether it is zero.
 SIGNS = [
-    *("memcmp", "bcmp", "strcmp", "isdigit"),
+    *("memcmp", "bcmp", "strcmp", "strncmp", "isdigit", "isalnum"),
     *(f"_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7compareE{p}" for p in ("RKS4_", "PKc", "mmRKS4_", "mmPKc")),
 ]
 #: Functions that walk and change the tree under ``std::map``. The library has no instrumented code of them.
@@ -53,10 +53,12 @@ TREES = [
     "_ZSt29_Rb_tree_insert_and_rebalancebPSt18_Rb_tree_node_baseS0_RS_",
     "_ZSt28_Rb_tree_rebalance_for_erasePSt18_Rb_tree_node_baseRS_",
 ]
+#: Functions that read text without a check for bytes that were never set.
+UNSEEN = ["strcpy", "strncat", "atoi"]
 #: Functions that each build calls through the runtime, which corrects what the sanitizer does with them.
 WRAPPED = {
     "address": ["malloc", "calloc", *SIGNS, *TREES, "__asan_memcpy", "__asan_memmove", "__asan_memset"],
-    "memory": ["_Znwm", "_Znam", *SIGNS, *TREES, "__msan_memcpy", "__msan_memmove", "__msan_memset"],
+    "memory": ["_Znwm", "_Znam", *SIGNS, *TREES, *UNSEEN, "__msan_memcpy", "__msan_memmove", "__msan_memset"],
 }
 #: The standard library asks for some functions to be compiled into their callers only. Without that
 #: request they get code of their own, from the same source, and can be called. ``native_runtime.cpp``

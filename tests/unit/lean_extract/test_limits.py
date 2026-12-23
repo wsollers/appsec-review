@@ -231,3 +231,45 @@ declare void @send(ptr noundef {how})
 def test_an_outside_function_that_gets_a_copy_cannot_leave_the_part(how: str, listed: list[str]) -> None:
     limits = Limits(Library(project(SENT.format(how=how))))
     assert [p.access for p in limits.places(("0.cpp", "f"))] == listed
+
+
+WALKED = """
+%struct.Parts = type {{ [{size} x i8], [40 x i8] }}
+define dso_local i8 @f() {{
+  %x = alloca %struct.Parts, align 8
+  %p = getelementptr inbounds %struct.Parts, ptr %x, i32 0, i32 0
+  %next = call ptr @_ZSt18_Rb_tree_incrementPSt18_Rb_tree_node_base(ptr noundef %p)
+  %q = getelementptr inbounds i8, ptr %next, i64 {offset}
+  %v = load i8, ptr %q, align 1
+  ret i8 %v
+}}
+declare ptr @_ZSt18_Rb_tree_incrementPSt18_Rb_tree_node_base(ptr noundef)
+"""
+
+
+@pytest.mark.parametrize(
+    ("size", "offset", "listed"),
+    [(32, 31, []), (24, 0, ["library_call"]), (32, 32, ["read"])],
+    ids=["a-node", "less-than-a-node", "behind-the-node"],
+)
+def test_a_step_in_a_tree_uses_whole_nodes(size: int, offset: int, listed: list[str]) -> None:
+    limits = Limits(Library(project(WALKED.format(size=size, offset=offset))))
+    assert [p.access for p in limits.places(("0.cpp", "f"))] == listed
+
+
+COMPARED = """
+%struct.Name = type {{ [8 x i8], [8 x i8] }}
+define dso_local i32 @f(ptr noundef %q) {{
+  %x = alloca %struct.Name, align 8
+  %p = getelementptr inbounds %struct.Name, ptr %x, i32 0, i32 0
+  %r = call i32 @strncmp(ptr noundef %p, ptr noundef %q, i64 noundef {n})
+  ret i32 %r
+}}
+declare i32 @strncmp(ptr noundef, ptr noundef, i64 noundef)
+"""
+
+
+@pytest.mark.parametrize(("n", "listed"), [(8, []), (9, ["library_call"])])
+def test_a_comparison_of_texts_ends_at_its_limit(n: int, listed: list[str]) -> None:
+    limits = Limits(Library(project(COMPARED.format(n=n))))
+    assert [p.access for p in limits.places(("0.cpp", "f"))] == listed

@@ -76,6 +76,12 @@ def test_a_report_never_blames_the_harness(file: str) -> None:
     assert report_location({"frames": frames}, set()) == ("/target/a.cpp", 4)
 
 
+def test_code_for_a_part_of_a_string_belongs_to_the_library_too() -> None:
+    frames = [["_ZN3BoxC2ERKS_", "/usr/include/box.h", 3], ["_ZN3TopC2ERKS_", "/target/a.cpp", 4]]
+    assert report_location({"frames": frames}, {"_ZN3BoxC1ERKS_"}) == ("/target/a.cpp", 4)
+    assert report_location({"frames": frames}, set()) == ("/usr/include/box.h", 3)
+
+
 def test_a_target_with_a_main_function_does_not_hide_every_frame() -> None:
     frames = [["fail", "/target/a.c", 3], ["main", f"/work/{run.RUNTIME[0]}", 9]]
     assert report_location({"frames": frames}, {"main"}) == ("/target/a.c", 3)

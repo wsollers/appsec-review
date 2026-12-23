@@ -87,6 +87,7 @@ LENGTHS = {
     "Libc.bcmp": {0: 2, 1: 2},
     "Libc.snprintf": {0: 1},
     "Libc.strncat": {1: 2},
+    "Libc.strncmp": {0: 2, 1: 2},
     "Zlib.crc32": {1: 2},
     "StdString.appendN": {1: 2},
     "StdString.assignN": {1: 2},
@@ -95,6 +96,8 @@ LENGTHS = {
 }
 #: Bytes that a rule for std::string uses at the pointer to its object.
 OBJECTS = {"setData": 8, "createAt": 8}
+#: The bytes of a tree node that the rules for std::map use, in front of its value.
+NODE = 32
 #: Intrinsics that access nothing through their arguments.
 HARMLESS = {"lifetime", "dbg", "objectsize", "assume", "is", "ubsantrap", "trap", "expect"}
 UNREAD = {"Libc.free", "Libc.opDelete", "Libc.opDeleteSized", "Libc.realloc", "Libc.cxaFree"}
@@ -492,9 +495,28 @@ class _Reader:
         n = n if left is None else min(n, left)
         self.add("touch", self.seen_as(v, self.operand(v), None, n), size=n, kind="library_call", dbg=dbg)
 
+    def tree(self, ins: Instr, a: list[Value], result: str | None) -> None:
+        """A rule for the tree under std::map. It reads and writes the nodes that it is given and those that
+        they lead to, may store the address of each, and returns one of them."""
+        nodes: list[Operand] = []
+        for v in (v for v in a if v.ty == ("ptr",)):
+            self.library_access(v, NODE, ins.dbg)
+            nodes.append(name := f"node{len(self.steps)}")
+            self.add("move", self.operand(v), dst=name, path=(("part", NODE, 0),))
+        near = f"node{len(self.steps)}"
+        self.add("take", dst=near, kind="memory")
+        self.add("touch", near, size=NODE, kind="library_call", dbg=ins.dbg)
+        for x in nodes:
+            self.add("put", x, kind="memory")
+        if result is not None:
+            self.add("join", *nodes, near, dst=result)
+
     def rule(self, rule: contracts.Contract, ins: Instr, a: list[Value], result: str | None) -> None:
         op = rule.op
         kind, _, short = op.partition(".")
+        if kind == "StdTree":
+            self.tree(ins, a, result)
+            return
         lengths = LENGTHS.get(op, {})
         for i, v in enumerate(a):
             code = rule.args[i] if i < len(rule.args) else "f" if rule.args.endswith("f") else "-"
