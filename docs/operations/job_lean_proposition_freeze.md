@@ -71,6 +71,67 @@ It answers in a fixed format and never writes Lean. If no source line could be r
 generated Lean instead. It is not called for a claim that keeps its earlier statement or that ends
 before step 4.
 
+## How well the model chooses
+
+This was measured once, on 17 made-up findings about functions of the Smoke C++ target. What a
+correct statement must say was written down for each before a model saw it. The author was
+`gemini-4-neon` and the statement check `claude-sonnet-5.5`, as in the profile `copilot-prod-neon`.
+
+| Result | Findings |
+| --- | --- |
+| Correct statement, accepted by the check | 10 |
+| Correct statement, rejected by the check | 4 |
+| Correctly undecided | 2 |
+| Needlessly undecided | 1 |
+| Wrong statement, caught by the check | 0 |
+| Wrong statement, not caught | 0 |
+
+No wrong statement appeared, so these findings do not show how well the check catches one. A planted
+wrong statement, which accepts an exception although the finding is about that exception, was
+rejected in 3 of 3 checks. Its description already says that an exception satisfies the statement,
+which makes that an easy case.
+
+What the numbers do not show by themselves:
+
+- **Rejected statements.** Three of the four dispute a contract assumption, because the finding is
+  about input or threads which that assumption rules out. Such a statement cannot clear the finding,
+  so little is lost. The fourth, about a size in `checked_tile_bytes`, is different. The only caller
+  never passes values with which the function succeeds, so the reported failure cannot happen. The
+  check rejected the statement because its preconditions leave out the reported input. A false
+  positive of this kind therefore stays undecided.
+- **Needlessly undecided.** The finding about `base64url_encode` can be read as being about more
+  input than the contract allows. The author read it that way and disputed the assumption, and the
+  check rejected the statement. The finding was worded unclearly, so another reader could count this
+  one as correct.
+- **Correctly undecided.** One of the two, about `hex_decode`, was expected to get a statement. The
+  author pointed out that the contract makes one byte behind the text readable, so
+  `no_undefined_behavior` would be true even if the reported read happened. That is right, and the
+  expected answer was wrong.
+- **Stability.** Five findings were asked three times. Each time all three answers gave the same
+  statement.
+
+| Cost for each finding | Median | Lowest | Highest |
+| --- | --- | --- | --- |
+| Author, time in the model | 74 s | 20 s | 643 s |
+| Author, tokens in | 10,743 | 9,810 | 21,936 |
+| Author, tokens out | 8,794 | 1,166 | 39,976 |
+| Statement check, time | 10.6 s | 6.6 s | 22.8 s |
+| Statement check, tokens in | 22,124 | 16,490 | 28,630 |
+| Statement check, tokens out | 1,201 | 744 | 2,440 |
+
+The author was called 36 times, repeats included. Three calls ran into the limit of 360 seconds and
+were repeated; their tokens are unknown and not counted. The provider does not enforce
+`max_output_tokens`, so some answers were longer than the 32,768 tokens it sets.
+
+**Repeated mistake.** In all four runs that had to compare a whole name, the first answer compared
+it byte by byte and was refused for its length. The guidance now names the limit and shows how to
+compare up to eight bytes at once. On a finding written for this test, the first answer was refused
+with the old guidance and accepted in both runs with the new one.
+
+Limits of this measurement: one target, few findings, and the same agent wrote both the findings and
+the expected answers. The check was asked only whether each statement answers its finding, not
+whether the contract's assumptions hold. Identical statements were checked once.
+
 ## Settings
 
 | Setting | Meaning |

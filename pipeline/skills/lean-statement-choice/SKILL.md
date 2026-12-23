@@ -30,6 +30,8 @@ Use only a name listed in `templates`. Set every expression that the template do
 - Use `= ≠ < ≤ > ≥`, `+ - *`, `¬ ∧ ∨ →`, whole numbers, `null`, and `p + n` for the pointer n bytes after p.
 - `memory_facts` lists everything that can be said about memory. Facts in `guard` and `bound` describe memory before the call. In `ensures`, `effect` and `measure` they describe memory after it, and `old(...)` describes memory before it.
 - There is no division, remainder, quantifier, function call or name from the program.
+- One expression may have at most 200 parts. Every name, number and sign counts, so a comparison byte by byte is refused after about 25 bytes. Compare 8, 4 or 2 bytes at once with `u64`, `u32` and `u16`. The first byte is the lowest one: the text `ping` is `u32(p) = 1735289200`.
+- A condition that reads bytes that are not there is false, also when it says `≠` or starts with `¬`. Compare the length first: `¬(strlen(p) = 4 ∧ u32(p) = 1735289200)` is true for a shorter text, but `u32(p) ≠ 1735289200` may be false for it.
 - `A → B` says nothing when A is false. Use a condition only if the finding does not concern the other cases.
 
 ## Error kinds and assumptions
