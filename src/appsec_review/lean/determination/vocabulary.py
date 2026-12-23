@@ -99,6 +99,13 @@ class FunctionRole(StrEnum):
     INTERNAL = "internal"
 
 
+class BoundarySource(StrEnum):
+    """What says that an assumption describes a compiled function instead of a model."""
+
+    CONTRACT = "contract"
+    SETTING = "setting"
+
+
 class ModelGeneration(StrEnum):
     MECHANICAL = "mechanical"
     AUTHORED = "authored"

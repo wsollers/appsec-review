@@ -603,6 +603,7 @@
     },
     "job_lean_model_generation": {
       "unit": [
+        "tests/unit/job_lean_model_generation/test_boundary.py",
         "tests/unit/job_lean_model_generation/test_contract.py",
         "tests/unit/job_lean_model_generation/test_job.py",
         "tests/unit/job_lean_model_generation/test_project.py"

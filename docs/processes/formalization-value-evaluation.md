@@ -224,7 +224,8 @@ The evaluator is an agent, and no person reviews its labels before scoring. Thes
 judgement:
 
 - **Running the code comes first.** Each label records whether it rests on a native run or only on
-  reading the source. Results are reported for the two groups separately.
+  reading the source. Results are reported for the two groups separately. The harder cases have no such
+  breakdown, because their rules already fix which labels need a run.
 - **A second agent labels what was only read.** It sees the published list and the source, and nothing
   the evaluator wrote. A label based on reading is certain only if both agree. If they disagree and a
   run cannot settle it, the label is a judgment call. The number of disagreements is reported.
@@ -930,3 +931,4 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | Labelled refutations that rest on judged callers apart from those that rest on no other thread interfering. Every generated model assumes the second, so one shared label would have marked every refutation. Outcomes and thresholds are unchanged | As above |
 | 2026-12-23 | Checked which files at `944563f` CBMC and ESBMC can read. ESBMC reads 8 of the 13 game server files by themselves, so corrected the limit that said it could read none of the game server. Rules and thresholds are unchanged | As above. The source-reading model was answering the harder cases |
 | 2026-12-23 | Registered the hash of the source-reading model's answers on the 36 harder cases, before comparing them with the labels. Two model sessions read 18 cases each, in list order, from source without history, `openapi.yaml` or `design.md`. Their tool calls were checked afterwards: each read only its own folder and ran no command | As above |
+| 2026-12-23 | The report no longer splits the harder cases by whether a label rests on a run. Their second-label file says how the second agent decided, and the scorer had shown that as what the label rests on. No verdict or count uses the split | The source-reading model's answers had been scored on all three lists, in private. Nothing else |
