@@ -159,6 +159,11 @@ def short_name(name: str) -> str:
     return re.sub(r"std::(__cxx11::)?basic_string<char>", "std::string", name).replace("std::__cxx11::", "std::")
 
 
+def clipped(name: str) -> str:
+    """A name for a sentence. Names of templates can be longer than all the rest of it."""
+    return name if len(name) <= 120 else f"{name[:58]}...{name[-59:]}"
+
+
 def plain(construct: str, detail: str) -> str:
     """What a refused function does, as the rest of a sentence that starts with its name."""
     if construct in PLAIN:

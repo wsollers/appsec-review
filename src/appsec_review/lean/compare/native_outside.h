@@ -7,7 +7,8 @@
 //   <id>@<n>= answer <what the call did>                                in the form of lean/compare/answers.py
 //   <id>@<n>= lost <why its answer can't be written down>
 //
-// The second line is missing if the call never came back.
+// The second line is missing if the call never came back. A function that no run may call does not run: the
+// case brings its answers along, and the wrapper does what they say.
 //
 // Nothing here may allocate, and memory is read with volatile loads: the compiler could turn a loop into
 // memcpy, which the sanitizer checks even when it is called from here.
@@ -16,9 +17,183 @@
 static Shared *g_calls;
 static const char *g_id;
 static int g_function;
+static int g_nobject;
+
+// ---- answers that a case brings along
+//
+// They stand in for functions that no run may call. All objects that they name were made here, so the number
+// of an object is its place in g_given, in both builds.
+
+static uint64_t g_answers;  // how many are left at g_cur
+static const uint64_t *g_arguments;
+
+struct Given {
+  uint8_t *base;
+  char kind;
+};
+static Given g_given[MAX_REGIONS];
+
+/// A place that an answer names. A new object only gets its address when the answer is carried out.
+struct To {
+  uint8_t *at;
+  int object;  // or -1
+  int64_t off;
+};
+struct Value {
+  char how;  // 'i' for a number, 'n' for null, or a place
+  uint64_t number;
+  To to;
+};
+struct Stored {
+  size_t at;
+  Value v;
+};
+static const int MAX_STORED = 4096;
+static Stored g_stored[MAX_STORED];
+static int g_nstored;
+
+/// Bytes to set from a place on, and the pointers among them.
+struct Part {
+  To to;
+  const char *data;
+  int first, end;
+};
+
+static uint8_t *address(const To &t) { return t.object < 0 ? t.at : g_given[t.object].base + t.off; }
+static uint64_t bits(const Value &v) {
+  return v.how == 'i' ? v.number : v.how == 'n' ? 0 : reinterpret_cast<uint64_t>(address(v.to));
+}
+
+/// Read a list's length.
+static int several(int most) {
+  uint64_t n = number();
+  if (n > uint64_t(most)) bad("an answer is too long");
+  return int(n);
+}
+
+RAW static To place_of(const char *kind) {
+  if (*kind == 'd') {
+    int64_t off = integer();
+    To from = place_of(word());
+    return {*reinterpret_cast<uint8_t *const volatile *>(address(from)) + off, -1, 0};
+  }
+  uint64_t n = number();
+  int64_t off = integer();
+  if (*kind == 'a') return {reinterpret_cast<uint8_t *>(g_arguments[n]) + off, -1, 0};
+  if (*kind == 'p' && n < uint64_t(g_nbuf)) return {g_buf[n].base + off, -1, 0};
+  if (*kind != 'o' || n >= MAX_REGIONS) bad("an answer names an unknown place");
+  return {nullptr, int(n), off};
+}
+
+static Value value_of() {
+  const char *kind = word();
+  if (*kind == 'i') return {'i', number(16), {}};
+  if (*kind == 'n') return {'n', 0, {}};
+  return {'p', 0, place_of(kind)};
+}
+
+static Part part_of(const To &to) {
+  Part p = {to, word(), g_nstored, g_nstored};
+  for (int left = several(MAX_STORED - g_nstored); left; left--) {
+    size_t at = number();
+    g_stored[g_nstored++] = {at, value_of()};
+  }
+  p.end = g_nstored;
+  return p;
+}
+
+RAW static void fill(const Part &p) {
+  uint8_t *to = address(p.to);
+  if (*p.data != '-')
+    for (const char *t = p.data; *t; t += 2, to++) {
+      if (*t == '=') continue;
+      bool set = *t != '?' && *t != '*';
+      *(volatile uint8_t *)to = set ? uint8_t(nibble(t[0]) << 4 | nibble(t[1])) : 0xbe;
+#if LX_MEMORY
+      if (!set) __msan_poison(to, 1);
+#endif
+    }
+  for (int i = p.first; i < p.end; i++)
+    *reinterpret_cast<volatile uint64_t *>(address(p.to) + g_stored[i].at) = bits(g_stored[i].v);
+}
+
+static void release(uint8_t *p) {
+  char kind = 'm';
+  for (int i = 0; i < g_nbuf; i++)
+    if (g_buf[i].base == p) kind = g_buf[i].kind;
+  for (int i = 0; i < g_nobject; i++)
+    if (g_given[i].base == p) kind = g_given[i].kind;
+  if (kind == 'n') ::operator delete(p);
+  else if (kind == 'a') ::operator delete[](p);
+  else free(p);
+}
+
+RAW void lx_give(int row, const uint64_t *arguments, uint64_t *results) {
+  int error = errno;
+  g_active = g_log = false;
+  const LxOutside &f = lx_outside[row];
+  const char *symbol = "", *types = "";
+  if (g_answers) {
+    g_answers--;
+    symbol = word();
+    types = word();
+  }
+  size_t n = strlen(f.arguments);
+  if (strcmp(symbol, f.name) || strncmp(types, f.arguments, n) || types[n] != '>' || strcmp(types + n + 1, f.results)) {
+    put("unanswered %s", f.name);
+    finish();
+  }
+  char ending = *word();
+  if (ending != 'r' && ending != 'e') bad("a stand-in can only return or end the program");
+  g_arguments = arguments;
+  g_nstored = 0;
+  static Part part[MAX_REGIONS];
+  static To gone[MAX_REGIONS];
+  Value value[2];
+  int values = several(2), parts = 0;
+  for (int i = 0; i < values; i++) value[i] = value_of();
+  if (number()) bad("a stand-in reads nothing");
+  // The places are those before the call, so all of them are looked up before anything changes.
+  int writes = several(MAX_REGIONS / 2);
+  for (int i = 0; i < writes; i++) {
+    To to = place_of(word());
+    part[parts++] = part_of(to);
+  }
+  for (int made = several(MAX_REGIONS / 2); made; made--) {
+    char kind = *word();
+    size_t align = number(), size = number();
+    if (g_nobject == MAX_REGIONS || g_nregion == MAX_REGIONS) bad("too many objects");
+    auto base = static_cast<uint8_t *>(allocate(kind, align, size));
+    if (!base) bad("allocation");
+    g_given[g_nobject] = {base, kind};
+    if (!LX_MEMORY) g_region[g_nregion++] = {base, size, 'h', g_nobject, kind};
+    part[parts++] = part_of({nullptr, g_nobject++, 0});
+  }
+  int released = several(MAX_REGIONS);
+  for (int i = 0; i < released; i++) gone[i] = place_of(word());
+
+  // One of the changes may be to errno.
+  errno = error;
+  for (int i = writes; i < parts; i++) fill(part[i]);
+  for (int i = 0; i < writes; i++) fill(part[i]);
+  error = errno;
+  for (int i = 0; i < values; i++) results[i] = bits(value[i]);
+  for (int i = 0; i < released; i++) release(address(gone[i]));
+  errno = error;
+  g_active = true;
+  if (ending == 'r') return;
+  lx_after(row, nullptr);
+  abort();
+}
 
 #if LX_MEMORY
-int lx_counts(int, const void *) { return -1; }
+// This build records nothing, so it only has to know the calls that the case answers.
+int lx_counts(int wrapper, const void *) {
+  if (!g_active) return -1;
+  for (const int *row = lx_callers[g_function].outside; *row >= 0; row++)
+    if (lx_outside[*row].wrapper == wrapper && lx_outside[*row].chosen) return *row;
+  return -1;
+}
 void lx_before(int, const uint64_t *) {}
 void lx_after(int, const uint64_t *) {}
 void lx_threw(int) {}
@@ -30,7 +205,7 @@ static const int MAX_CALLS = 64;
 static const size_t ARENA = size_t(1) << 26;
 static uint8_t *g_arena;
 static size_t g_arena_used;
-static int g_call, g_nobject;
+static int g_call;
 static const char *g_lost;
 
 static void lose(const char *why) {
@@ -324,9 +499,19 @@ RAW static void answer(int row, const uint64_t *result, const char *thrown) {
   leave_call();
 }
 
+/// The case already has this answer, so only note that the call got one.
+static void given(int row) {
+  const LxOutside &f = lx_outside[row];
+  put("%s@%d= answer %s %s>%s given\n", g_id, g_call, f.name, f.arguments, f.results);
+  if (!g_out->overflow) g_calls->done = g_calls->used;
+  g_call++;
+  leave_call();
+}
+
 void lx_after(int row, const uint64_t *result) {
   recording(true);
-  answer(row, result, nullptr);
+  if (lx_outside[row].chosen) given(row);
+  else answer(row, result, nullptr);
   recording(false);
 }
 

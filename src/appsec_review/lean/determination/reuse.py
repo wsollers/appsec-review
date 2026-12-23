@@ -145,7 +145,7 @@ def carry_forward(previous: DeterminationResult, claim: Claim, proposition: Froz
         return CarryDecision(None, "nobody tried to prove a fact that it needs")
     if claim.content_sha256 in repeated:
         return CarryDecision(None, "several claims are identical, so the earlier one cannot be identified")
-    current = decision_dependencies(claim, proposition, state, previous.run_use)
+    current = decision_dependencies(claim, proposition, state, previous.run_use, previous.outcome)
     changes = compare_dependencies(previous.depends_on, current)
     if changes:
         return CarryDecision(None, "something the decision depended on changed or is unknown", changes)

@@ -15,6 +15,7 @@ import posixpath
 import re
 
 from appsec_review.jobs.job_lean_statement_check.signatures import Signatures
+from appsec_review.jobs.job_lean_statement_check.thread_notes import RUNS_FIRST, STARTS, thread_notes
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.component import ComponentContract, ExternalAssumption, split_name
 from appsec_review.lean.determination.expressions import function_names
@@ -25,11 +26,14 @@ from appsec_review.lean.determination.model import ModelManifest, check_manifest
 from appsec_review.lean.determination.object_access import AccessWay, FactAccess, FunctionAccess, ObjectAccess
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.render import version_of
+from appsec_review.lean.determination.source_lists import SourceList
 from appsec_review.lean.determination.statement_check import Excerpt, HarnessReading
+from appsec_review.lean.determination.thread_access import ThreadAccess
 from appsec_review.lean.determination.tracing import functions_at
-from appsec_review.lean.determination.vocabulary import AssumptionKind, DependencyKind
+from appsec_review.lean.determination.vocabulary import AssumptionKind, DependencyKind, SourceListKind
 
-Selection = tuple[tuple[Excerpt, ...], tuple[str, ...]]
+#: The lines to show, what the agent is told about the rest, and for the record what each list lacks.
+Selection = tuple[tuple[Excerpt, ...], tuple[str, ...], tuple[SourceList, ...]]
 
 _AROUND = 5
 _NAMED = 100
@@ -37,12 +41,14 @@ _STARTS_NAMED = 20
 _CALLERS_NAMED = 10
 _LONGEST_LIST = 1900
 _LISTS_IN_FULL = 10
+_ONE_THREAD = "model:one-thread:"
 _CAN_CHANGE = "NOT SHOWN, BUT THEY MAY CHANGE IT"
 _ALL_THAT_CHANGE = "THE ONLY FUNCTIONS THAT CAN CHANGE IT"
 _WAYS = {AccessWay.CREATE: "makes", AccessWay.WRITE: "changes", AccessWay.RELEASE: "frees"}
 _CAN_CALL = "NOT SHOWN, BUT THEY CAN CALL THE FUNCTION"
 _ALL_AROUND = "THE ONLY FUNCTIONS IN WHICH THE ORDER MATTERS"
 _IS_CALLED = "NOT SHOWN, BUT SHOWN CODE CALLS THEM"
+_CALLS_CALLER = "NOT SHOWN, BUT THEY CALL ONE OF THE CALLERS"
 _INCLUDE = re.compile(r'\s*#\s*(?:include|import)\s*(?:"([^"]+)"|<([^>]*/[^>]+)>)')
 _REFERENCE = re.compile(r"(.+?):([1-9]\d{0,8})(?:-([1-9]\d{0,8}))?")
 _NAMES_IN = re.compile(r"([^\s:]+\.\w+)(?::\s*|\s+)(\S.*)", re.DOTALL)
@@ -105,7 +111,7 @@ class Code:
     """One model's contract and manifest, with the functions and files of the same snapshot.
 
     ``limit`` is the number of source characters one request may show. ``access`` says which compiled
-    functions can change the objects that a fact is about.
+    functions can change the objects that a fact is about, and ``threads`` what other threads can write.
     """
 
     contract: ComponentContract
@@ -114,6 +120,7 @@ class Code:
     files: SourceFiles
     limit: int
     access: ObjectAccess | None = None
+    threads: ThreadAccess | None = None
     _callees: dict[str, tuple[str, ...]] = field(init=False)
     _written: dict[str, set[int]] = field(init=False)
     _signatures: Signatures | None = field(init=False, default=None)
@@ -131,6 +138,8 @@ class Code:
         if self.access is not None and not {key for fact in self.access.facts for key in (
                 *fact.listed, *fact.around, *(row.key for row in fact.functions))} <= self.graph.rows.keys():
             raise ValueError("what can change the objects names a function that the inventory does not have")
+        if self.threads is not None and self.threads.inventory != inventory.ref:
+            raise ValueError("what other threads can write was worked out for a different inventory")
         keys = {row.function_id: row.key for row in self.manifest.functions}
         self._callees = {row.key: tuple(keys[name] for name in row.callees if name in keys)
                          for row in self.manifest.functions}
@@ -240,6 +249,20 @@ def _nearest_first(start: Iterable[str], step: Callable[[str], Iterable[str]]) -
         level = sorted({item for key in level for item in step(key)} - seen)
         seen.update(level)
         yield from level
+
+
+@dataclass(frozen=True, slots=True)
+class _Group:
+    """Functions that the question depends on. Those that are not shown are named under the heading.
+
+    ``also`` names what else is missing from the list and has already been said in a note.
+    """
+
+    kind: SourceListKind
+    heading: str
+    belongs: Callable[[str], bool]
+    settled: bool = False
+    also: tuple[str, ...] = ()
 
 
 class _Shown:
@@ -422,33 +445,44 @@ class _Shown:
             pending = {key for key in new if not graph.rows[key].in_target or graph.rows[key].compiler_generated}
         return found
 
-    def _is_missing(self, key: str) -> bool:
+    def is_missing(self, key: str) -> bool:
         row = self._code.graph.rows.get(key)
         return row is not None and row.in_target and not row.compiler_generated and not self._whole(key)
 
-    def _name_missing(self, groups: Iterable[tuple[str, Callable[[str], bool]]]) -> Iterator[str]:
-        """For each group the functions in it that are not shown, those nearest first.
+    def is_named(self, key: str) -> bool:
+        """Whether something else already says that this function is missing."""
+        return key in self._tried or key in self._deeper
+
+    def _name_missing(self, groups: Iterable[_Group]) -> Iterator[tuple[_Group, list[str], list[str]]]:
+        """For each group the functions in it that are not shown, those nearest first, and the lines that say so.
 
         A direct caller, or a function that one of them passes on, is named however long the list gets.
         """
         rows = self._code.graph.rows
-        missing = {key: rows[key] for key in (*self._tried, *self._deeper) if self._is_missing(key)}
-        for heading, belongs in groups:
-            found = {key: row for key, row in missing.items() if belongs(key)}
-            for key, row in found.items():
+        missing = {key: rows[key] for key in (*self._tried, *self._deeper) if self.is_missing(key)}
+        for group in groups:
+            certain, others = list[str](), list[str]()
+            for key, row in tuple(missing.items()):
+                if not group.belongs(key):
+                    continue
                 del missing[key]
                 self._deeper.pop(key, None)
                 if row.source_path is not None and row.start_line is not None:
                     self._left.pop((row.source_path, row.start_line, row.end_line or row.start_line), None)
-            certain = {key: row for key, row in found.items() if key in self.sure or key in self.passed_on}
-            for some, listed in ((certain, _listings), (found, lambda heading, names: (_listing(heading, names),))):
-                if names := [f"{_name(row)[:300]} ({row.source_path}:{row.start_line})" if row.source_path
-                             else _name(row)[:300] for key, row in some.items() if some is certain or key not in certain]:
-                    yield from listed(heading, names)
+                (certain if key in self.sure or key in self.passed_on else others).append(_place_of(row))
+            lines = [*(_listings(group.heading, certain) if certain else ()),
+                     *((_listing(group.heading, others),) if others else ())]
+            yield group, [*certain, *others], lines
 
-    def result(self, *groups: tuple[str, Callable[[str], bool]]) -> Selection:
-        """The lines, and what is missing. The missing functions of each group are named first, under its heading."""
-        named = tuple(self._name_missing(groups))
+    def result(self, *groups: _Group, lists: Iterable[SourceList] = ()) -> Selection:
+        """The lines, and what is missing. The missing functions of each group are named first, under its heading.
+
+        ``lists`` are recorded as they are. Whatever is in no group is recorded as other code.
+        """
+        named, missing = list[str](), dict[SourceListKind, list[str]]()
+        for group, names, said in self._name_missing(groups):
+            named += said
+            missing.setdefault(group.kind, []).extend((*names, *group.also))
         excerpts = []
         for path, numbers in sorted(self._lines.items()):
             text = self._code.files.lines(path) or ()
@@ -463,11 +497,17 @@ class _Shown:
                 if said:
                     excerpts.append(Excerpt(path, said[0], said[-1], "\n".join(text[said[0] - 1:said[-1]])))
         left = list(self._left.values())
+        deeper = [key for key in self._deeper if key not in self._tried and self.is_missing(key)]
+        recorded = (
+            *(SourceList.of(kind, names, all(row.settled for row in groups if row.kind is kind))
+              for kind, names in missing.items()),
+            *lists,
+            SourceList.of(SourceListKind.OTHER, (*left, *(_place_of(self._code.graph.rows[key]) for key in deeper))))
         if len(left) > _NAMED:
             left = [*left[:_NAMED], f"{len(left) - _NAMED} more parts of the source did not fit."]
-        if deeper := sum(map(self._is_missing, self._deeper.keys() - self._tried.keys())):
-            left.insert(0, f"{deeper} of the functions that are called only further down did not fit.")
-        return tuple(excerpts), (*named, *self._notes, *left)
+        if deeper:
+            left.insert(0, f"{len(deeper)} of the functions that are called only further down did not fit.")
+        return tuple(excerpts), (*named, *self._notes, *left), recorded
 
 
 def for_statement(code: Code, claim: Claim, proposition: FrozenProposition) -> Selection:
@@ -567,6 +607,8 @@ def for_assumption(code: Code, assumption: ExternalAssumption, others: Mapping[s
     Nothing here depends on a finding. For a fact that several contracts state, ``others`` has the other
     contracts by ID, and the functions they list for it are shown as well.
     """
+    if (found := _with_threads(code, assumption)) is not None:
+        return found
     shown, kind = _Shown(code), DependencyKind
     about = [row for row in assumption.describes if row.kind in CODE_DEPENDENCIES]
     compiled = tuple(row.subject for row in assumption.describes
@@ -587,15 +629,16 @@ def for_assumption(code: Code, assumption: ExternalAssumption, others: Mapping[s
     if not named:
         shown.functions(relying, "which relies on this")
     shown.declarations()
-    groups: list[tuple[str, Callable[[str], bool]]] = []
+    groups = list[_Group]()
     if keepers is not None:
         having = _having(code, shown, assumption, listed)
         shown.below(having, "which code that has the object calls, and may hand it to")
         groups += _may_change(code, shown, having)
     direct, every = subjects(kind.DIRECT_CALLERS), subjects(kind.TRANSITIVE_CALLERS)
+    of_callers = assumption.kind is AssumptionKind.CALLER_OBLIGATION and bool(direct or every)
     shown.callers(direct, all_of_them=False)
     shown.callers(every, all_of_them=True)
-    if assumption.kind is AssumptionKind.CALLER_OBLIGATION and (direct or every):
+    if of_callers:
         rows = code.graph.rows
         callers = {row for key in direct if key in rows for row in code.graph.callers(key)}
         callers.update(_nearest_first((key for key in every if key in rows), code.graph.callers))
@@ -615,7 +658,42 @@ def for_assumption(code: Code, assumption: ExternalAssumption, others: Mapping[s
                        "what can reach them were chosen to be shown.")
     shown.functions(relying, "which relies on this")
     shown.declarations()
-    return shown.result(*groups)
+    return shown.result(*groups, lists=(_further_up(code, shown, direct),) if of_callers else ())
+
+
+def _with_threads(code: Code, assumption: ExternalAssumption) -> Selection | None:
+    """The same for the assumption that no other thread interferes with one function, if the threads were followed.
+
+    Without that, the functions of other threads have to be shown, and in a large program they do not fit.
+    """
+    relying = _relying(code, assumption.assumption_id)
+    if code.threads is None or not assumption.assumption_id.startswith(_ONE_THREAD) or len(relying) != 1:
+        return None
+    ids = {row.function_id for row in code.manifest.functions if row.key == relying[0]}
+    where = [row.main_path for row in code.contract.programs if row.function_ids is None or ids & set(row.function_ids)]
+    notes = thread_notes(code.threads, code.graph.rows, relying[0], where)
+    if notes is None:
+        return None
+    shown = _Shown(code)
+    for text in notes.say:
+        shown.note(text)
+    shown.functions(relying, "which relies on this")
+    shown.below(relying, "which the function in question calls", all_of_them=notes.settled)
+    for key, why in notes.show.items():
+        if key in code.graph.rows:
+            shown.function(key, why)
+    if not notes.settled:
+        starting = {split_name(code.graph.rows[key].qualified_name)[0] for key, why in notes.show.items()
+                    if why in (STARTS, RUNS_FIRST) and key in code.graph.rows}
+        shown.functions(_members(code, starting - {""}), "a member of a class that starts or runs a thread")
+        shown.below(relying, "which the function in question calls")
+        shown.declarations()  # before the callers, because these can take all the room that is left
+        shown.callers(relying, all_of_them=True)
+    shown.declarations()
+    unseen = [_place_of(code.graph.rows[key]) for key in notes.writers if shown.is_missing(key)]
+    return shown.result(lists=(
+        SourceList.of(SourceListKind.OTHER_WRITES, (*unseen, *notes.unlisted), settled=True),
+        SourceList.of(SourceListKind.OTHER_THREADS, notes.unknown, settled=True)))
 
 
 def _names_in(code: Code, assumption: ExternalAssumption, others: Mapping[str, Code]) -> Iterator[str]:
@@ -682,24 +760,49 @@ def _settled(code: Code, shown: _Shown, found: FactAccess, members: list[str]) -
     return {*found.listed, *keys}
 
 
-def _may_change(code: Code, shown: _Shown, having: set[str]) -> tuple[tuple[str, Callable[[str], bool]], ...]:
+def _may_change(code: Code, shown: _Shown, having: set[str]) -> tuple[_Group, ...]:
     """Of the functions not shown, those that can break a fact.
 
     If the compiled code does not settle which ones can, that is all but those that clearly handle plain values.
     If it does, some can still run the listed functions in the wrong order.
     """
+    kind = SourceListKind
     if shown.access is None:
-        return ((_CAN_CHANGE, lambda key: key in having or not code.signatures().clear(key)),)
+        return (_Group(kind.MAY_CHANGE, _CAN_CHANGE, lambda key: key in having or not code.signatures().clear(key),
+                       also=_not_compiled(code)),)
     changing = {row.key for row in shown.access.functions}
-    return (_CAN_CHANGE, changing.__contains__), (_CAN_CALL, set(shown.access.around).__contains__)
+    return (_Group(kind.MAY_CHANGE, _CAN_CHANGE, changing.__contains__, settled=True),
+            _Group(kind.CAN_CALL, _CAN_CALL, set(shown.access.around).__contains__, settled=True))
 
 
-def _brings(code: Code, shown: _Shown, called: Iterable[str]) -> tuple[tuple[str, Callable[[str], bool]], ...]:
+def _brings(code: Code, shown: _Shown, called: Iterable[str]) -> tuple[_Group, ...]:
     """Of the functions not shown, those that can reach ``called``, and those that shown code calls."""
     called = tuple(called)
     callers = {*_nearest_first(called, code.graph.callers), *shown.sure}
     below = {*shown.called(but=called), *shown.passed_on}
-    return (_CAN_CALL, callers.__contains__), (_IS_CALLED, below.__contains__)
+    return (_Group(SourceListKind.CAN_CALL, _CAN_CALL, callers.__contains__, also=_not_compiled(code)),
+            _Group(SourceListKind.IS_CALLED, _IS_CALLED, below.__contains__))
+
+
+def _further_up(code: Code, shown: _Shown, called: Iterable[str]) -> SourceList:
+    """Who calls the direct callers of ``called``, for a condition that is only about these callers.
+
+    They are named and not shown, because an answer must not rest on code that the condition does not record.
+    They matter when a caller only hands on what it was given.
+    """
+    graph = code.graph
+    callers = {row for key in called if key in graph.rows for row in graph.callers(key)}
+    above = sorted({row for key in callers for row in graph.callers(key)} - callers)
+    names = [_place_of(graph.rows[key]) for key in above if shown.is_missing(key) and not shown.is_named(key)]
+    if names:
+        shown.note(_listing(_CALLS_CALLER, names))
+    return SourceList.of(SourceListKind.CALLS_CALLER, names)
+
+
+def _not_compiled(code: Code) -> tuple[str, ...]:
+    """Files whose functions are not known, so that one of them can be such a function."""
+    return tuple(f"whatever is in {unit.path}, which could not be compiled"
+                 for unit in code.graph.inventory.incomplete_units)
 
 
 def _members(code: Code, classes: Iterable[str]) -> list[str]:
@@ -837,4 +940,4 @@ def for_harness(code: Code, claim: Claim, reading: HarnessReading) -> Selection:
     shown.functions(_nearest_first((key for key in keys if key in rows), lambda key: rows[key].callees),
                     "which the tested function calls")
     shown.callers(keys, all_of_them=True)
-    return shown.result()
+    return shown.result(*_brings(code, shown, (key for key in keys if key in rows)))

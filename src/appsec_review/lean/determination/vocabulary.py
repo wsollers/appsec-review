@@ -54,6 +54,18 @@ class CheckSubject(StrEnum):
     FAILURE_CLASS = "failure_class"
 
 
+class SourceListKind(StrEnum):
+    """Which part of the source a question needs to show. The first two have to be complete for a yes."""
+
+    MAY_CHANGE = "may_change"
+    CAN_CALL = "can_call"
+    IS_CALLED = "is_called"
+    CALLS_CALLER = "calls_caller"
+    OTHER_WRITES = "other_writes"
+    OTHER_THREADS = "other_threads"
+    OTHER = "other"
+
+
 class FactPart(StrEnum):
     """What a function does for a fact about an object: makes it true, or leaves it true."""
 
@@ -380,6 +392,8 @@ class UndecidedReason(StrEnum):
     STATEMENT_NOT_ACCEPTED = "statement_not_accepted"
     ASSUMPTION_NOT_SUPPORTED = "assumption_not_supported"
     ASSUMPTION_UNCONFIRMED = "assumption_unconfirmed"
+    DESCRIPTION_CONTRADICTED = "description_contradicted"
+    DESCRIPTION_TESTS_MISSING = "description_tests_missing"
     OBJECT_STATE_ASSUMED = "object_state_assumed"
     INTERNAL_FACT_NOT_PROVED = "internal_fact_not_proved"
     CALLERS_NOT_COVERED = "callers_not_covered"
@@ -390,6 +404,7 @@ class UndecidedReason(StrEnum):
     SENSITIVITY_NOT_SHOWN = "sensitivity_not_shown"
     COUNTEREXAMPLE_NOT_REPRODUCED = "counterexample_not_reproduced"
     COUNTEREXAMPLE_NOT_FROM_ENTRY = "counterexample_not_from_entry"
+    MAP_ORDER_NOT_CHECKED = "map_order_not_checked"
     EXCEPTION_MAY_BE_CAUGHT = "exception_may_be_caught"
     INPUT_LIMITS_NOT_ACCEPTED = "input_limits_not_accepted"
     COUNTEREXAMPLE_OUTSIDE_CLAIM = "counterexample_outside_claim"
@@ -430,6 +445,7 @@ class DependencyKind(StrEnum):
     CALLER_COVERAGE = "caller_coverage"
     UNCAUGHT_EXCEPTIONS = "uncaught_exceptions"
     OTHER_BUILDS = "other_builds"
+    DESCRIPTION_TESTS = "description_tests"
     SHARED_FACTS = "shared_facts"
     CHECKER = "checker"
     SETTINGS = "settings"
@@ -524,6 +540,7 @@ class ClaimGap(StrEnum):
     NO_STATEMENT = "no_statement"
     LOCATION_NOT_IN_SNAPSHOT = "location_not_in_snapshot"
     RULE_NOT_MAPPED = "rule_not_mapped"
+    SOURCE_VERSION_NOT_CONFIRMED = "source_version_not_confirmed"  # only a remark: it stops no decision
 
 
 class ExclusionReason(StrEnum):

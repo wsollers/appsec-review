@@ -144,9 +144,19 @@ Some missing functions are listed by name, because the answer can depend on them
 | `NOT SHOWN, BUT THEY MAY CHANGE IT` | For a fact about an object: functions that can get the object, or for which the source doesn't clearly show that they can't | `yes` is ruled out |
 | `NOT SHOWN, BUT THEY CAN CALL THE FUNCTION` | Callers | `yes` is ruled out |
 | `NOT SHOWN, BUT SHOWN CODE CALLS THEM` | Functions that shown code calls | `yes` is ruled out if one of them makes or changes the value in question |
+| `NOT SHOWN, BUT THEY CALL ONE OF THE CALLERS` | For a condition about the direct callers only: who calls these. They are named and never shown | `yes` is ruled out if a direct caller only hands on a value that the condition depends on |
 
 A long list ends in "and N more". An answer that is ruled out is `cannot_tell`, and the refutations that rest on it
 stay undecided. Raising `max_source_characters` shows more.
+
+The job doesn't rely on the model for the first two lists. If one of them has an entry, or if a file that belongs to
+the program couldn't be compiled, a `yes` is saved as `cannot_tell`, and `said` keeps the model's `yes`. A `no` stays.
+For the other lists, and for writes by other threads that aren't shown, the model's answer counts. Each saved answer
+has `lists`: every list its question had, how many entries were missing and up to 50 of their names. The decision
+repeats what was missing for each answer it rests on, and the report shows it next to the answer.
+
+An answer without `lists`, from a version before this rule, doesn't count and the question is asked again. A question
+is also asked again when source that was missing can now be shown, for example after raising the limit.
 
 For a fact about an object, the source alone rarely shows who can get at the object. The model generation job
 works that out by following every pointer in the compiled code of each program, and publishes it as
@@ -160,6 +170,20 @@ works that out by following every pointer in the compiled code of each program, 
 A function of these lists that did not fit still rules out `yes`. The record is used only for the exact text, code
 and listed functions it was made for, and only if nothing stopped the analysis. In every other case, and when
 there is no record, the question is asked as without one.
+
+The question whether another thread or a signal handler interferes with a function has the same problem: in a
+large program, a second thread can run thousands of functions. The model generation job publishes what it found
+as `lean_thread_access`, and the request says it in `omitted`:
+
+| Entry | What it says |
+| --- | --- |
+| `THREADS AND SIGNAL HANDLERS` | Which programs were followed, and what the entries take for granted. More entries name every thread and handler and the ways to the function |
+| `NO WRITE BY OTHERS` | Nothing else writes memory that the function, or anything it calls, uses |
+| `WRITE BY OTHERS` | One object that something else can write, with the lines on both sides. Whether a lock or the order of the threads prevents it is for the model to decide from the source shown |
+| `NOT KNOWN ABOUT OTHER THREADS` | What could not be followed, so that a write could be missing |
+
+The functions that these entries name are shown first. If one of the programs that contain the function could not be
+followed, or there is no record, the request shows what every thread runs, as far as it fits.
 
 The request never contains the finding's ID or where it came from, an earlier decision, another tool's
 output, or the reasoning of the model that wrote the statement. The job does not read
@@ -268,6 +292,8 @@ appsec-review --profile copilot-prod-neon lean check-statement \
   be asked. Statements are checked against the component they name, harnesses against the first one.
 - `--object-access` takes the `object-access.json` that belongs to the inventory. Without it, questions about
   facts are asked as in a run without that record.
+- `--thread-access` takes the `thread-access.json` that belongs to the inventory. Without it, questions about
+  threads are asked as in a run without that record.
 - `--earlier` takes the output of an earlier run and keeps the answers that still hold. An interrupted
   run can be continued this way.
 - `--requests-only` writes the requests without calling a model.
@@ -296,7 +322,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `check` | `check.statement_questions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_statement_check/job.py#L259) |
+| `check` | `check.statement_questions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_statement_check/job.py#L269) |
 
 ### Accepted input declarations
 
@@ -308,6 +334,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_lean_model_generation` | `lean_model_manifest` | `appsec-review/lean-model-manifest/1` | current_out | optional | gap |
 | `job_lean_model_generation` | `lean_snapshot_inventory` | `appsec-review/lean-snapshot-inventory/1` | current_out | optional | gap |
 | `job_lean_model_generation` | `lean_object_access` | `appsec-review/lean-object-access/1` | current_out | optional | gap |
+| `job_lean_model_generation` | `lean_thread_access` | `appsec-review/lean-thread-access/1` | current_out | optional | gap |
 
 ### Published dataset declarations
 
@@ -404,6 +431,11 @@ flowchart LR
   input_schema5["appsec-review/lean-object-access/1"]
   producer5 --> input5 --> job
   input5 -. schema .-> input_schema5
+  producer6["job_lean_model_generation"]
+  input6["lean_thread_access"]
+  input_schema6["appsec-review/lean-thread-access/1"]
+  producer6 --> input6 --> job
+  input6 -. schema .-> input_schema6
   output0["lean_statement_check"]
   output_schema0["appsec-review/lean-statement-check/1"]
   job --> output0

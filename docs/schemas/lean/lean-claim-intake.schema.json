@@ -172,6 +172,68 @@
     }
   },
   "$defs": {
+    "source_check": {
+      "type": "object",
+      "description": "How a scan's finding was matched to the source under review.",
+      "additionalProperties": false,
+      "required": [
+        "basis",
+        "differs"
+      ],
+      "properties": {
+        "basis": {
+          "type": "string",
+          "enum": [
+            "commit",
+            "file_hash",
+            "text",
+            "text_in_changed_file",
+            "nothing_to_compare",
+            "differs"
+          ],
+          "description": "The weakest basis among the finding's places. commit: the scan names this commit, so nothing was compared. text_in_changed_file: the text is the same but the file's hash is not."
+        },
+        "differs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "start_line",
+              "in_data_flow",
+              "what"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              },
+              "start_line": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 1
+              },
+              "in_data_flow": {
+                "type": "boolean"
+              },
+              "what": {
+                "type": "string",
+                "enum": [
+                  "text",
+                  "file_hash",
+                  "no_such_place"
+                ]
+              }
+            }
+          },
+          "description": "The places where the scan had other source than the source under review."
+        }
+      }
+    },
     "snapshot": {
       "type": "object",
       "description": "One source state. snapshot_id is a label; a content hash with its algorithm, or a full Git object ID, is required.",
@@ -428,7 +490,8 @@
                 "claim_id",
                 "source_finding_id",
                 "upstream_state",
-                "locations"
+                "locations",
+                "source_check"
               ],
               "properties": {
                 "claim_id": {
@@ -455,6 +518,17 @@
                   "items": {
                     "$ref": "#/$defs/location"
                   }
+                },
+                "source_check": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/$defs/source_check"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Null for a finding that is not from a scan, or that is about another source."
                 }
               }
             },

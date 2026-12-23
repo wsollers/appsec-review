@@ -103,6 +103,7 @@ class Sort(StrEnum):
     CHOICE = "a named answer"
     LIBRARY = "a value of a library's type"
     STRUCTURE = "a structure in a register"
+    MEMORY = "a piece of memory"
 
 
 C, N, P = Sort.CONDITION, Sort.NUMBER, Sort.POINTER
@@ -118,6 +119,8 @@ class Term:
     So has ``total``, whose ``args`` are the number to add up and, if there is one, the condition for it.
     ``each`` is the same with a count that is not written as a number. It has the count as its first argument,
     only a library's words can make one, and it may be about nothing at all.
+    ``family`` has a piece of memory for each index, for the fact ``disjoint``. Its arguments are the count, the memory and,
+    if there is one, the condition for it. A count that is written as a number is its value too.
     ``meaning`` is set on a fact that is not in ``FACTS`` but comes from ``Scope.words`` or ``Scope.registers``.
     One about a structure in a register has a bit in ``value`` for each byte it is about.
     """
@@ -331,6 +334,45 @@ def format' (m : {MEM}) (p : {POINTER}) (vs : List {VALUE}) (changed : List ({PO
       match extent' m q limit with
       | none => false
       | some k => changed.all fun (r, j) => separate' q k r j""", ("bytes'", "length'", "strings'", "extent'", "separate'")),
+    "stores'": (f"""\
+/-- Where a `scanf` format stores and how many bytes, in this order, if the arguments fit it. Of all conversions only
+`%lg` is known. -/
+def stores' : List Char → List {VALUE} → Option (List ({POINTER} × Int))
+  | [], _ => some []
+  | '%' :: 'l' :: 'g' :: t, .ptr p :: vs => (stores' t vs).map fun rest => (p, 8) :: rest
+  | c :: t, vs => if c = '%' ∨ 128 ≤ c.toNat then none else stores' t vs""", ()),
+    "places'": (f"""\
+/-- The same for the format at `p`. Nothing if the text there has no end. -/
+def places' (m : {MEM}) (p : {POINTER}) (vs : List {VALUE}) : Option (List ({POINTER} × Int)) :=
+  match length' m p with
+  | none => none
+  | some n => stores' ((bytes' m p n).map fun | .val v => Char.ofNat v.toNat | _ => '%') vs""",
+                ("bytes'", "length'", "stores'")),
+    "disjoint'": (f"""\
+/-- Whether no two of these ranges share a byte. -/
+def disjoint' : List ({POINTER} × Int) → Bool
+  | [] => true
+  | (p, n) :: rest => rest.all (fun (q, k) => separate' p n q k) && disjoint' rest""", ("separate'",)),
+    "scan'": (f"""\
+/-- Whether the text at `p` is a constant and a `scanf` format that the arguments `vs` fit, the text at `s` ends in a
+zero byte, and every place that the format stores to can be written, is aligned and shares no byte with another one or
+with the text at `s`. -/
+def scan' (m : {MEM}) (p s : {POINTER}) (vs : List {VALUE}) : Bool :=
+  match object' m p, length' m s, places' m p vs with
+  | some (o, _), some n, some l =>
+    !o.kind.writable && disjoint' ((s, (n : Int) + 1) :: l) && l.all fun (q, k) => writable' m q k && aligned' m q k
+  | _, _, _ => false""", ("object'", "length'", "places'", "disjoint'", "writable'", "aligned'")),
+    "takenFirst'": (f"""\
+/-- `m` with those of these places as they are in `a` that a function like `sscanf` can have changed if it returned `n`:
+the first `n`. With -1 it can have stopped after any of them, so then it is all from the first on that are set in `a`. -/
+def takenFirst' (m a : {MEM}) (n : Int) (l : List ({POINTER} × Int)) : {MEM} :=
+  (if n < 0 then l.takeWhile fun (p, k) => plain' a p k else l.take n.toNat).foldl (fun m (p, k) => taken' m a p k) m""",
+                    ("plain'", "taken'")),
+    "assigned'": (f"""\
+/-- Whether a function like `sscanf` can have returned `n` and left `a`, if its format stores to these places: `n` is
+-1 or a number of places, and the first `n` of them are set. -/
+def assigned' (a : {MEM}) (n : Int) (l : List ({POINTER} × Int)) : Bool :=
+  decide (-1 ≤ n) && decide (n ≤ l.length) && (l.take n.toNat).all fun (p, k) => plain' a p k""", ("plain'",)),
     "unchanged'": (f"""\
 def unchanged' (m a : {MEM}) (p : {POINTER}) (n : Int) : Bool :=
   readable' m p n && readable' a p n && bytes' m p n == bytes' a p n""", ("readable'", "bytes'")),
@@ -545,7 +587,19 @@ _FORMAT = Fact((P,), C, "(format' {m} {0} [{passed}] [{changed}] = true)",
                "numbered arguments never fit. Arguments that the format does not use are allowed. Nothing checks whether "
                "an integer is signed, or what the pointer for a %p points to.",
                needs=("format'",))
-_ALL_FACTS = MappingProxyType({**FACTS, "format": _FORMAT})
+# The same for ``scan F, S``.
+_SCAN = Fact((P, P), C, "(scan' {m} {0} {1} [{passed}] = true)",
+             "the text at {0} is a constant and a scanf format that fits {passed}, and the text at {1} ends in a zero byte",
+             "the bytes from p up to the first zero byte are a format for scanf, and the arguments of the call after p and q "
+             "fit it. They are a constant of the compiled code, so a text that the program could have made never fits. The "
+             "only conversion that fits is %lg, with a pointer to 8 bytes that can be written and are aligned to 8. The "
+             "other characters of the format are ASCII. No two of these places share a byte, and none shares one with the "
+             "text at q or its zero byte. It counts what is in memory when the call is made. Arguments that the format does "
+             "not use are allowed. Nothing checks that the pointers have the type double *. C leaves the behaviour undefined "
+             "if the number in the text is too large for a double. The manual of glibc does not say what happens then. The "
+             "statement takes it that the call returns and that the 8 bytes hold some number.",
+             needs=("scan'",))
+_ALL_FACTS = MappingProxyType({**FACTS, "format": _FORMAT, "scan": _SCAN})
 EVERY = ("C holds for each whole number i from 0 to n - 1. If C reads something that is not there for one of them, the "
          "whole condition is false.")
 TOTAL = ("The sum of the number E over each whole number i from 0 to n - 1, or with 'if C' over those for which C holds. It "
@@ -641,7 +695,7 @@ _MEMBER, IS_SET = "a member", "is_set"
 _NO_NUMBER = re.compile(r"[*&]|\b(?:float|double)\b")
 _REPEATED = MappingProxyType({"every": "C", "total": "E"})  # with what is said for each index
 _INDEXED = MappingProxyType({**{name: f"i, n, {what}" for name, what in _REPEATED.items()}, "chained": "i, n, k, E, C"})
-_OPEN = ("each", "chained")  # how often these repeat something is not written in the condition
+_OPEN = ("each", "chained", "family")  # how often these repeat something need not be written in the condition
 
 
 def _tokens(text: str) -> list[tuple[str, str]]:
@@ -835,12 +889,15 @@ class Parser:
         self.need(",")
         return name
 
-    def index(self, what: str) -> tuple[Term, int]:
-        """The index of ``every`` or ``total``, which can be used until it is taken out of ``indices``, and the count."""
+    def index(self, what: str, fewer: str = "") -> tuple[Term, int]:
+        """The index of ``every`` or ``total``, which can be used until it is taken out of ``indices``, and the count.
+
+        ``fewer`` shows how something is said for fewer indices, if not in the usual way.
+        """
         name = self.index_name(what)
         count = self.sum()
         if count.op != "number" or count.value < 1:
-            inside = f"{name} < n.toNat → C" if what == "every" else f"E if {name} < n.toNat"
+            inside = fewer.format(name) or (f"{name} < n.toNat → C" if what == "every" else f"E if {name} < n.toNat")
             raise ExpressionError(f"how often {what}({name}, ...) repeats has to be written as a number, and at least 1; "
                                   f"{show(count, self.before)} is not. For fewer, write a condition on {name} inside, as in "
                                   f"{what}({name}, 16, {inside})")
@@ -913,16 +970,19 @@ class Parser:
                                   "nothing about the entries")
         return self.make("chained", C, (end, *parts), name=name, value=low.value)
 
-    def counted(self, when: Term, index: Term, count: int) -> Term:
-        """The condition for a number to count. It decides about values, so it hides no question about memory."""
+    def counted(self, when: Term, index: Term, count: int, what: str = "total") -> Term:
+        """The condition for a number to count. It decides about values, so it hides no question about memory.
+
+        ``count`` is 0 if it is not written in the condition.
+        """
         for row in when.walk():
             if row.op == "fact" and row.sort is C or row.op in _COMPARE and row.args[0].sort is P and not (
                     any(side.op == "null" for side in row.args) or all(_is_read(side) for side in row.args)):
-                raise ExpressionError(f"{show(row, self.before)} is about memory. After 'if', total(...) can only compare "
+                raise ExpressionError(f"{show(row, self.before)} is about memory. After 'if', {what}(...) can only compare "
                                       "numbers, test truth values and compare a pointer with null or two pointers that "
                                       "ptr(...) reads")
         for said, row in (("always", when), ("never", negated(when))):
-            if truth(Term("every", C, (row,), name=index.name, value=count)) == {True}:
+            if truth(Term("every", C, (row,), name=index.name, value=count) if count else row) == {True}:
                 raise ExpressionError(f"{show(when, self.before)} is {said} true, so it is no condition")
         return when
 
@@ -1182,6 +1242,17 @@ def region(text: str, scope: Scope) -> tuple[Term, Term]:
     return start, size
 
 
+def two_places(text: str, scope: Scope) -> tuple[Term, Term]:
+    """The two pointers that ``P, Q`` stands for."""
+    parser = Parser(text, scope)
+    first = parser.want(parser.implication(), P)
+    parser.need(",")
+    second = parser.want(parser.implication(), P)
+    if parser.rows[parser.at][0] != "end":
+        raise ExpressionError(f"did not expect {parser.rows[parser.at][1]!r}")
+    return first, second
+
+
 def _arithmetic(term: Term) -> Term:
     """The term with the range its value can have."""
     (a, b), low, high = term.args, None, None
@@ -1237,10 +1308,17 @@ def format_of(start: Term, passed: Iterable[tuple[str, str]],
 
     What the call reads must not be in a range it changes. The caller says that those ranges are there.
     """
-    return Term("fact", C, (
-        start, *(Term("passed", _TYPES[kind], (Term("parameter", _TYPES[kind], name=name),), name=kind)
-                 for name, kind in passed),
-        *(Term("range", P, tuple(row for row in span if row is not None)) for span in changed)), name="format")
+    return Term("fact", C, (start, *_passed(passed), *(
+        Term("range", P, tuple(row for row in span if row is not None)) for span in changed)), name="format")
+
+
+def scan_of(start: Term, text: Term, passed: Iterable[tuple[str, str]]) -> Term:
+    """That the text at ``start`` is a scan format for the arguments ``passed``, and the one at ``text`` can be scanned."""
+    return Term("fact", C, (start, text, *_passed(passed)), name="scan")
+
+
+def _passed(rows: Iterable[tuple[str, str]]) -> Iterator[Term]:
+    return (Term("passed", _TYPES[kind], (Term("parameter", _TYPES[kind], name=name),), name=kind) for name, kind in rows)
 
 
 def at_most(left: Term, right: Term) -> Term:
@@ -1342,8 +1420,9 @@ def indices(term: Term) -> frozenset[Term]:
 
 
 def _index(term: Term) -> Term:
-    """The index of an ``every``, an ``each``, a ``total`` or a ``chained``."""
-    return Term("index", N, name=term.name, low=0, high=None if term.op in _OPEN else term.value - 1)
+    """The index of an ``every``, an ``each``, a ``total``, a ``chained`` or a ``family``."""
+    return Term("index", N, name=term.name, low=0, high=None if term.op in ("each", "chained") or not term.value else
+                term.value - 1)
 
 
 def _for_each(every: Term, body: Term) -> Term:
@@ -1650,6 +1729,9 @@ def show(term: Term, before: bool = True) -> str:
         return f"each({term.name}, {show(term.args[0], before)}, {show(term.args[1], before)})"
     if term.op == "total":
         return f"total({term.name}, {term.value}, {' if '.join(show(row, before) for row in term.args)})"
+    if term.op == "family":
+        count, *rest = (show(row, before) for row in term.args)
+        return f"{'every' if term.value else 'each'}({term.name}, {count}, {' if '.join(rest)})"
     if term.op == "chained":
         end, *rest = (show(row, before) for row in term.args)
         return f"chained({', '.join((term.name, end, str(term.value), *rest))})"
@@ -1662,7 +1744,7 @@ def show(term: Term, before: bool = True) -> str:
     if term.op == "fact":
         if _is_memory(term) and term.before and not before:
             return f"old({show(term, True)})"
-        args = [show(row, before) for row in (term.args[:1] if term.name == "format" else term.args)]
+        args = [show(row, before) for row in term.args if row.op not in ("passed", "range")]
         return _fact(term).shown.format(*args) if _fact(term).shown else f"{term.name}({', '.join(args)})"
     if term.op == "¬":
         return f"¬{part(term.args[0], 6 if term.args[0].op in _COMPARE else 4)}"
@@ -1692,6 +1774,9 @@ def lean(term: Term) -> str:
     if term.op == "total":
         number = args[0] if len(args) == 1 else f"if {args[1]} then {args[0]} else 0"
         return f"(total' {term.value} fun {term.name}'' => {number})"
+    if term.op == "family":
+        inside = args[1] if len(args) == 2 else f"if {args[2]} then {args[1]} else []"
+        return f"((List.range ({_times(term)})).flatMap fun {term.name}'' => ({inside} : List CxxObjects.Thing))"
     if term.op == "chained":
         when = f"decide {args[2]}" if len(args) == 3 else "true"
         return f"(chained' {_entries(term)} ({_function(term, term.args[2:], when)}) = true)"
@@ -1715,6 +1800,12 @@ def lean(term: Term) -> str:
     return f"({args[0]} {term.op} {args[1]})"
 
 
+def scanned_places(scan: Term) -> str:
+    """The places that a call with this ``scan_of`` can store to, in the order of the conversions, in Lean."""
+    start, _, *passed = map(lean, scan.args)
+    return f"((places' {BEFORE} {start} [{', '.join(passed)}]).getD [])"
+
+
 def encoded(kind: str, name: str) -> str:
     """A value of a Lean type as an argument or a result of a function outside the model."""
     if " × " in kind:
@@ -1726,8 +1817,12 @@ def encoded(kind: str, name: str) -> str:
 
 def _repeated(term: Term, body: str) -> str:
     """The Lean name of an index ends in two marks, which no parameter and no helper does."""
-    count = f"Int.toNat {lean(term.args[0])}" if term.op == "each" else term.value
-    return f"(∀ {term.name}'' : Nat, {term.name}'' < {count} → {body})"
+    return f"(∀ {term.name}'' : Nat, {term.name}'' < {_times(term)} → {body})"
+
+
+def _times(term: Term) -> str:
+    """How often an ``every``, an ``each``, a ``total`` or a ``family`` repeats something."""
+    return f"Int.toNat {lean(term.args[0])}" if term.op == "each" or not term.value else str(term.value)
 
 
 def _function(term: Term, uses: Iterable[Term], body: str) -> str:
@@ -1762,9 +1857,10 @@ def defined(term: Term, known: frozenset[str] = frozenset()) -> str | None:
                 needed = f"({lean(negated(row) if term.op == '∨' else row)} → {needed})"
             needed = _all(own, needed)
         return needed
-    if term.op == "each":
-        inside = defined(term.args[1], known)
-        return _all(defined(term.args[0], known), None if inside is None else _repeated(term, inside))
+    if term.op in ("each", "family"):
+        count, body, *when = term.args
+        inside = defined(implies(*when, body) if when else body, known)
+        return _all(defined(count, known), None if inside is None else _repeated(term, inside))
     if term.op == "chained":
         end, *rest = term.args
         inside = _all(*(defined(row, known) for row in rest))
@@ -1820,7 +1916,7 @@ def is_long(terms: Iterable[Term]) -> bool:
     """Whether Lean has to be led through the parts of these conditions to see that they are decidable."""
     rows = tuple(terms)
     return _size(rows) > _LONG or any(
-        _size((row,)) > _LONG_REPEATED for term in rows for row in term.walk() if row.op in _REPEATED)
+        _size((row,)) > _LONG_REPEATED for term in rows for row in term.walk() if row.op in (*_REPEATED, "family"))
 
 
 def _size(terms: Iterable[Term]) -> int:
@@ -1832,7 +1928,7 @@ def decidable_by(long: bool, terms: Iterable[Term]) -> str:
     if not long:
         return "infer_instance"
     parts = "".join(f"    | with_reducible refine @instDecidable{row} _ _ ?_ ?_\n" for row in ("And", "Or", "Forall"))
-    if any(row.op in ("each", *_REPEATED) for term in terms for row in term.walk()):
+    if any(row.op in ("each", "family", *_REPEATED) for term in terms for row in term.walk()):
         parts += ("    | with_reducible refine @instDecidableNot _ ?_\n"
                   "    | with_reducible refine @Nat.decidableBallLT _ _ ?_; intro _ _\n")
     return f"repeat' first\n{parts}    | infer_instance"
@@ -1882,6 +1978,11 @@ def say(term: Term, before: bool = True) -> str:
         return f"for {_counted('each', term)}, [{args[0]}]"
     if term.op == "each":
         return f"for each whole number {term.name} from 0 to one less than [{args[0]}], [{args[1]}]"
+    if term.op == "family":
+        count, body, *when = args
+        times = (_counted("each", term) if term.value else
+                 f"each whole number {term.name} from 0 to one less than [{count}]")
+        return f"for {times}{f' for which [{when[0]}]' if when else ''}, {body}"
     if term.op == "total":
         return f"(the sum of {args[0]} over {_counted('all', term)}{f' for which [{args[1]}]' if len(args) == 2 else ''})"
     if term.op == "chained":
@@ -1904,7 +2005,7 @@ def say(term: Term, before: bool = True) -> str:
             changed=f", and nothing it reads is in {' or '.join(spans)}" if spans else "",
             named=f"the function {args[-1]}" if len(args) == 2 else f"one of the functions {', '.join(args[1:])}",
         ).replace("the the ", "the ")
-        if before or not _is_memory(term) or _fact(term).after_only:
+        if before or not _is_memory(term) or _fact(term).after_only or term.sort is Sort.MEMORY:
             return text
         return f"{text} ({'before' if term.before else 'after'} the call)"
     if _is_some(term):
@@ -1932,7 +2033,7 @@ def glossary(terms: Iterable[Term]) -> tuple[str, ...]:
         if name in used:
             used.update(re.findall(r"(\w+)\([px]", _ALL_FACTS[name].means))
     letters = {name: {4: "p, n, q, k", 3: "p, q, n", 
-        2: {"aligned": "p, k", "distance": "p, q", "different_objects": "p, q"}.get(name, "p, n"),
+        2: {"aligned": "p, k", "distance": "p, q", "different_objects": "p, q", "scan": "p, q"}.get(name, "p, n"),
         1: "x" if fact.takes == (Sort.REAL,) else "p", 0: ""}[
         len(fact.takes)] for name, fact in _ALL_FACTS.items()} | {"is_function": 'p, "f", "g"'}
     repeats = {row.op for term in terms for row in term.walk()} & _INDEXED.keys()

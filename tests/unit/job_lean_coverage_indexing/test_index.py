@@ -97,6 +97,15 @@ def test_the_level_comes_from_a_comparison_of_this_model_only(tmp_path: Path) ->
     assert "correspondence_for_other_model" in outcome.codes
 
 
+def test_a_finding_whose_code_is_not_in_the_source_is_at_no_function(tmp_path: Path) -> None:
+    """Its line number is that of another version, so the function there now is not the one it is about."""
+    target = Target()
+    other = claim(target).with_gaps(V.ClaimGap.LOCATION_NOT_IN_SNAPSHOT)
+    outcome = run(tmp_path, [*lean(target), *findings(target, (other,))])
+    assert [row["claim_id"] for row in outcome.rows("findings")] == ["V-1"]
+    assert not outcome.one("function", function="parse")["findings"]
+
+
 def test_findings_name_their_statement_or_why_there_is_none(tmp_path: Path) -> None:
     target = Target()
     stated, unstated, waiting = claim(target), claim(target, claim_id="V-2", source_finding_id="V-2"), claim(

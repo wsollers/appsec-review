@@ -456,6 +456,8 @@ def _component_files(place: Target) -> dict[Artifact, dict[str, Any]]:
         A.LEAN_MODEL_PACKAGE: {f"{folder}/{row.path}": _module(place, row.module) for row in manifest.modules},
         A.LEAN_FUNCTION_CORRESPONDENCE: {f"{folder}/{row.function_id}.json": row.to_dict()
                                          for row in state.correspondences.values()},
+        A.LEAN_DESCRIPTION_TESTS: {f"{folder}/{key.split(':')[-1][:20]}.json": row
+                                   for key, row in _named(place.documents).items()},
         A.LEAN_CORRESPONDENCE_ROUND_ITEMS: {f"{folder}/{PurePosixPath(A.LEAN_CORRESPONDENCE_ROUND_ITEMS.pattern).name}": {
             "manifest": {"id": manifest.manifest_id, "sha256": manifest.ref.sha256},
             "native_environment_sha256": state.native_environment_sha256}},
@@ -577,12 +579,13 @@ class Ran:
             f"round-{place.name}-{place.component}", "demo", before and before.snapshot, place.snapshot, state.contract.ref,
             before and before.ref, inventory.ref, previous.claims.ref if previous else None, claims.ref, 0, (), items,
             count_items(items), total_cost(items), RefutationCount.of(results))
+        others = (row for other in self.given.places if other is not place for row in other.documents)
         return complete_bundle(RoundBundle(
             record, state.contract, inventory, state.manifest, claims, tuple(state.correspondences.values()),
             self.given.statements if mine else (), results, statement_checks=self.given.checks,
             fact_statements=tuple(row for row in self._records(A.LEAN_FACT_STATEMENT, FactStatement) if row.ref in named),
-            fact_proofs=tuple(proofs), sources={name: data for name, data in self.sources.items() if name in used}),
-            previous)
+            fact_proofs=tuple(proofs), sources={name: data for name, data in self.sources.items() if name in used},
+            description_tests=place.documents), previous, compared=others)
 
     def as_run(self) -> dict[str, Any]:
         """The same for every contract, with the record of the whole run, as arguments of the next ``run``."""
