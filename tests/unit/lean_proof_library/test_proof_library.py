@@ -92,7 +92,9 @@ def test_every_module_is_listed_within_the_limit_and_every_name_once() -> None:
 def test_the_lemmas_about_maps_are_listed_and_come_in_the_order_of_their_imports() -> None:
     text = map_lemma_statements()
 
-    assert len(text) <= PROOF_LIBRARY_STATEMENTS_LIMIT and "\nwp_first (h : nodes m size p = some ns)" in text
+    assert len(text) <= PROOF_LIBRARY_STATEMENTS_LIMIT
+    for offered in ("wp_first (h : nodes m size (.loc c i) = some ns)", "wp_insert (h", "wp_erase (h"):
+        assert f"\n{offered}" in text
     names = list(MAP_TEXTS)
     assert names[-1] == MAP_LEMMAS
     for place, name in enumerate(names):

@@ -11,6 +11,7 @@ and the functions of the library that walk and insert. `nodes_keep` carries it o
 namespace CxxMaps
 open CxxModel CxxObjects
 open CxxProof (wp wp_of_ok Ends Blk)
+open scoped CxxProof
 open StdTree (Side)
 
 /-- A precondition `(CxxMaps.map m size p).isSome = true` gives the nodes. -/
@@ -38,16 +39,25 @@ theorem number_of {ns : List Nat} {b : Nat} (h : b ∈ ns) : ∃ i : Nat, i < ns
   obtain ⟨i, hi, e⟩ := List.mem_iff_getElem.mp h
   exact ⟨i, hi, by rw [List.getElem?_eq_getElem hi, e]⟩
 
-/-- What holds for every number holds for the entry in the node `b`. -/
+/-- What the container says its size is. -/
+theorem count_of {m : Mem} {size : Nat} {p : Ptr} {ns : List Nat} (h : nodes m size p = some ns) :
+    number m (moved p 40) 8 = some ns.length := (nodes_iff.mp h).2
+
+/-- A precondition `each(i, u64(p + 40), C)` about `entry(p, size, i)`, for the entry in the node `b`. Give `C` by name. -/
 theorem in_node {m : Mem} {size b : Nat} {p : Ptr} {ns : List Nat} {C : Ptr → Prop} (h : nodes m size p = some ns)
-    (all : ∀ i : Nat, i < ns.length → C (entry m size p i)) (hb : b ∈ ns) : C (.loc (.dyn b) 32) := by
+    (all : ∀ i : Nat, i < Int.toNat (((number m (moved p 40) 8).getD 0 : Nat) : Int) → C (entry m size p i)) (hb : b ∈ ns) :
+    C (.loc (.dyn b) 32) := by
   obtain ⟨i, hi, e⟩ := number_of hb
-  have := all i hi
+  have := all i (by rw [count_of h]; simpa using hi)
   rwa [(entry_of h e).2] at this
 
 /-! ### Members -/
 
-/-- A pointer that is known, for example from `wp_child`. -/
+/-- `x` leads down to the nodes `ns`. This is what holds in a search, and while a container is destroyed or copied. -/
+def Sub (m : Mem) (size : Nat) (x : Ptr) (ns : List Nat) : Prop := ∃ f up k c, below m (nodeSize size) f up x = some (ns, k, c)
+
+
+/-- A pointer that is known. -/
 theorem wp_pointer {m : Mem} {p v : Ptr} {s : Site} {Q : Ptr → Mem → Prop} {E : Ends} (h : pointer m p = some v)
     (ha : aligned m p 8 = true) (q : Q v m) : wp (loadPtr p 8 s) Q E m := wp_of_ok ((pointer_loads h).2 ha s) q
 
@@ -76,58 +86,163 @@ theorem header_aligned (h : nodes m size p = some ns) {o : Int} (ho : o % 8 = 0)
   simp only [room, Bool.and_eq_true] at hr
   exact aligned_moved hr.2 ho
 
+/-- The memory of the container is not that of a node. Use this first: the rules below are about a container at `.loc c i`. -/
+theorem map_block (h : nodes m size p = some ns) : ∃ c i K A n, p = .loc c i ∧ Blk m c K A n ∧ 0 ≤ i ∧ i + 48 ≤ n ∧
+    A % 8 = 0 ∧ i % 8 = 0 ∧ K.writable = true ∧ ∀ b ∈ ns, c ≠ .dyn b := by
+  obtain ⟨_, _, _, _, _, _, _, _, hr, _, ho⟩ := nodes_parts h
+  simp only [room, writable, Bool.and_eq_true] at hr
+  obtain ⟨⟨hr, hw⟩, ha⟩ := hr
+  obtain ⟨c, i, y, rfl, hy, hl, _, hi, hz⟩ := readable_block hr
+  simp only [object, hy, hl, ite_true] at hw
+  simp only [aligned, object, hy, hl, ite_true, Bool.and_eq_true, beq_iff_eq] at ha
+  refine ⟨c, i, y.kind, y.align, y.data.size, rfl, Blk.of hy hl, hi, by omega, by omega, by omega, hw, ?_⟩
+  rintro b hb rfl
+  simp [Owns.has, hb] at ho
+
+/-- The memory of a node. If `size` is a number, so is `nodeSize size`: `have : Blk m (.dyn b) .new 16 48 := node_block h hb`. -/
+theorem node_block (h : nodes m size p = some ns) {b : Nat} (hb : b ∈ ns) : Blk m (.dyn b) .new 16 (nodeSize size) :=
+  nodes_live h b hb
+
+end
+
+section
+variable {m : Mem} {size : Nat} {ns : List Nat} {s : Site} {E : Ends} {c : BlockId} {i o : Int}
+
 /-- `begin()`. -/
-theorem wp_first {Q : Ptr → Mem → Prop} (h : nodes m size p = some ns) (q : Q (startOr (moved p 8) ns.head?) m) :
-    wp (loadPtr (moved p 24) 8 s) Q E m := by
+theorem wp_first {Q : Ptr → Mem → Prop} (h : nodes m size (.loc c i) = some ns) (q : Q (startOr (.loc c (i + 8)) ns.head?) m)
+    (e : o = i + 24 := by cxx_side) : wp (loadPtr (.loc c o) 8 s) Q E m := by
+  subst e
   obtain ⟨_, _, _, _, h2, _⟩ := nodes_parts h
   exact wp_pointer h2 (header_aligned h (by decide)) q
 
 /-- The last node (`--end()` without a call), or the header if there is none. -/
-theorem wp_last {Q : Ptr → Mem → Prop} (h : nodes m size p = some ns) (q : Q (startOr (moved p 8) ns.getLast?) m) :
-    wp (loadPtr (moved p 32) 8 s) Q E m := by
+theorem wp_last {Q : Ptr → Mem → Prop} (h : nodes m size (.loc c i) = some ns) (q : Q (startOr (.loc c (i + 8)) ns.getLast?) m)
+    (e : o = i + 32 := by cxx_side) : wp (loadPtr (.loc c o) 8 s) Q E m := by
+  subst e
   obtain ⟨_, _, _, _, _, h3, _⟩ := nodes_parts h
   exact wp_pointer h3 (header_aligned h (by decide)) q
 
-/-- The root is a node, or null in an empty container. -/
-theorem wp_root {Q : Ptr → Mem → Prop} (h : nodes m size p = some ns)
-    (q : ∀ x, x = .null ∧ ns = [] ∨ (∃ b ∈ ns, x = start b) → Q x m) : wp (loadPtr (moved p 16) 8 s) Q E m := by
+/-- The root. Go down from it with `Sub.cases` and `wp_child`. -/
+theorem wp_root {Q : Ptr → Mem → Prop} (h : nodes m size (.loc c i) = some ns) (q : ∀ x, Sub m size x ns → Q x m)
+    (e : o = i + 16 := by cxx_side) : wp (loadPtr (.loc c o) 8 s) Q E m := by
+  subst e
   obtain ⟨root, k, _, h1, _, _, _, hb, _⟩ := nodes_parts h
-  refine wp_pointer h1 (header_aligned h (by decide)) (q root ?_)
-  rcases below_cases hb with ⟨e, e', _⟩ | ⟨_, b, _, _, ls, rs, _, _, _, _, e, _, _, _, e', _⟩
-  · exact .inl ⟨e, e'⟩
-  · exact .inr ⟨b, by rw [e']; simp, e⟩
+  exact wp_pointer h1 (header_aligned h (by decide)) (q root ⟨_, _, _, _, hb⟩)
 
 /-- `size()`. -/
-theorem wp_count {Q : BitVec (8 * 8) → Mem → Prop} (h : nodes m size p = some ns) (q : Q (BitVec.ofNat 64 ns.length) m) :
-    wp (loadInt 8 (moved p 40) 8 s) Q E m := by
+theorem wp_count {Q : BitVec (8 * 8) → Mem → Prop} (h : nodes m size (.loc c i) = some ns) (q : Q (BitVec.ofNat 64 ns.length) m)
+    (e : o = i + 40 := by cxx_side) : wp (loadInt 8 (.loc c o) 8 s) Q E m := by
+  subst e
   obtain ⟨_, _, _, _, _, _, h4, _⟩ := nodes_parts h
   exact wp_number h4 (header_aligned h (by decide)) q
 
-/-- The memory of a node. -/
-theorem node_block (h : nodes m size p = some ns) {b : Nat} (hb : b ∈ ns) : Blk m (.dyn b) .new 16 (nodeSize size) :=
-  nodes_live h b hb
+end
 
-theorem node_aligned (h : nodes m size p = some ns) {b : Nat} (hb : b ∈ ns) {o : Int} (ho : o % 8 = 0) :
-    aligned m (.loc (.dyn b) o) 8 = true := by
-  obtain ⟨x, hx, hl, _, ha, _⟩ := nodes_live h b hb
-  simp [aligned, object, Mem.block?, hx, hl, ha, ho]
+/-! ### Going down the tree -/
 
-/-- The child on a side is null or another node. This is the step of `find`, `lower_bound` and `upper_bound`. -/
-theorem wp_child {Q : Ptr → Mem → Prop} (h : nodes m size p = some ns) {b : Nat} (hb : b ∈ ns) (d : Side)
-    (q : ∀ x, x = .null ∨ (∃ c ∈ ns, x = start c) → pointer m (.loc (.dyn b) d.offset) = some x → Q x m) :
-    wp (loadPtr (.loc (.dyn b) d.offset) 8 s) Q E m := by
-  obtain ⟨_, _, _, _, _, _, _, below, _⟩ := nodes_parts h
-  obtain ⟨c, u, l, r, hn, _, hl, hr⟩ := below_links below b hb
-  obtain ⟨_, _, up, kid⟩ := (node_holds (by unfold nodeSize; omega) hn).1
-  have k : pointer m (.loc (.dyn b) d.offset) = some (kids l r d) := by
-    have := kid d
-    simpa [start, moved] using this
-  refine wp_pointer k (node_aligned h hb (by cases d <;> decide)) (q _ ?_ k)
-  cases d
-  · exact hl
-  · exact hr
+/-- Nothing, or a node with a part on each side. -/
+theorem Sub.cases {m : Mem} {size : Nat} {x : Ptr} {ns : List Nat} (h : Sub m size x ns) : x = .null ∧ ns = [] ∨
+    ∃ b l r ls rs, x = start b ∧ ns = ls ++ b :: rs ∧ Blk m (.dyn b) .new 16 (nodeSize size) ∧
+      pointer m (.loc (.dyn b) 16) = some l ∧ pointer m (.loc (.dyn b) 24) = some r ∧ Sub m size l ls ∧ Sub m size r rs := by
+  obtain ⟨f, up, k, c, h⟩ := h
+  rcases below_cases h with ⟨e, e', _⟩ | ⟨g, b, l, r, ls, rs, kl, lc, rc, _, e, hn, hl, hr, e', _⟩
+  · exact .inl ⟨e, e'⟩
+  · obtain ⟨_, _, _, kid⟩ := (node_holds (by unfold nodeSize; omega) hn).1
+    have k1 := kid .left
+    have k2 := kid .right
+    exact .inr ⟨b, l, r, ls, rs, e, e', node_live hn, by simpa [start, moved, Side.offset, kids] using k1,
+      by simpa [start, moved, Side.offset, kids] using k2, ⟨_, _, _, _, hl⟩, ⟨_, _, _, _, hr⟩⟩
+
+/-- Reads a child that is known from `Sub.cases`. -/
+theorem wp_child {m : Mem} {s : Site} {E : Ends} {Q : Ptr → Mem → Prop} {b n : Nat} {o : Int} {x : Ptr}
+    (hb : Blk m (.dyn b) .new 16 n) (hx : pointer m (.loc (.dyn b) o) = some x) (q : Q x m) (ho : o % 8 = 0 := by decide) :
+    wp (loadPtr (.loc (.dyn b) o) 8 s) Q E m := by
+  obtain ⟨y, hy, hl, _, ha, _⟩ := hb
+  exact wp_pointer hx (by simp [aligned, object, hy, hl, ha, ho]) q
+
+/-! ### Comparing iterators -/
+
+/-- Pointers into two live objects, neither to the end of one, are different. -/
+theorem wp_ptrEq_ne {m : Mem} {b c : BlockId} {K K' : Kind} {A A' n n' : Nat} {i j : Int} {s : Site} {E : Ends} {Q : Bool → Mem → Prop}
+    (hb : Blk m b K A n) (hc : Blk m c K' A' n') (q : Q false m) (ne : b ≠ c := by cxx_side) (hi : 0 ≤ i ∧ i < n := by cxx_side)
+    (hj : 0 ≤ j ∧ j < n' := by cxx_side) (kind : K.writable = true ∨ K'.writable = true := by first | exact .inl rfl | exact .inr rfl | simp [*]) :
+    wp (ptrEq (.loc b i) (.loc c j) s) Q E m := by
+  obtain ⟨x, hx, lx, rfl, _, rfl⟩ := hb
+  obtain ⟨y, hy, ly, rfl, _, rfl⟩ := hc
+  have ext : ∀ {b : BlockId} {x : Block}, m.block? b = some x → ∃ k : Nat, m.extent? b = some k ∧ x.data.size ≤ k := by
+    intro b x hx
+    have go : ∃ k : Nat, (match x.kind with | .malloc | .new | .newArray => max 1 x.data.size | _ => x.data.size) = k ∧ x.data.size ≤ k :=
+      ⟨_, rfl, by split <;> omega⟩
+    obtain ⟨k, e, hk⟩ := go
+    refine ⟨k, ?_, hk⟩
+    cases b with
+    | code _ => simp [Mem.block?] at hx
+    | _ => rw [← e]; simp only [Mem.extent?, hx, Option.map_some]; cases x.kind <;> rfl
+  obtain ⟨k, ek, hk⟩ := ext hx
+  obtain ⟨k', ek', hk'⟩ := ext hy
+  have open' : m.mayMeet b i k c j k' = false := by
+    have const : (x.kind == .const && y.kind == .const) = false := by
+      rcases kind with kind | kind
+      · cases h : x.kind <;> simp_all [Kind.writable]
+      · cases h : y.kind <;> simp_all [Kind.writable]
+    have h1 : (i == (k : Int)) = false := by simp; omega
+    have h2 : (j == (k' : Int)) = false := by simp; omega
+    have h3 : decide (i < 0 ∨ (k : Int) < i ∨ j < 0 ∨ (k' : Int) < j) = false := by simp; omega
+    simp only [Mem.mayMeet, hx, hy, Option.any_some, lx, ly, const, h1, h2, h3]
+    rfl
+  refine wp_of_ok (a := false) ?_ q
+  simp only [CxxModel.ptrEq, beq_false_of_ne ne, ek, ek', open']
+  rfl
+
+section
+variable {m : Mem} {size : Nat} {ns : List Nat} {s : Site} {E : Ends} {c : BlockId} {i o : Int} {Q : Bool → Mem → Prop} {a b : Nat}
+
+/-- No node is `end()`. -/
+theorem wp_node_end (h : nodes m size (.loc c i) = some ns) (ha : a ∈ ns) (q : Q false m) (e : o = i + 8 := by cxx_side) :
+    wp (ptrEq (start a) (.loc c o) s) Q E m := by
+  subst e
+  obtain ⟨_, _, _, _, _, e, hB, h0, h1, _, _, _, ne⟩ := map_block h
+  cases e
+  exact wp_ptrEq_ne (node_block h ha) hB q (ne a ha).symm (by unfold nodeSize; omega) (by omega) (.inl rfl)
+
+@[inherit_doc wp_node_end]
+theorem wp_end_node (h : nodes m size (.loc c i) = some ns) (ha : a ∈ ns) (q : Q false m) (e : o = i + 8 := by cxx_side) :
+    wp (ptrEq (.loc c o) (start a) s) Q E m := by
+  subst e
+  obtain ⟨_, _, _, _, _, e, hB, h0, h1, _, _, _, ne⟩ := map_block h
+  cases e
+  exact wp_ptrEq_ne hB (node_block h ha) q (ne a ha) (by omega) (by unfold nodeSize; omega) (.inr rfl)
+
+/-- Two iterators to entries. -/
+theorem wp_node_node {p : Ptr} (h : nodes m size p = some ns) (ha : a ∈ ns) (hb : b ∈ ns) (q : Q (a == b) m) :
+    wp (ptrEq (start a) (start b) s) Q E m := by
+  by_cases e : a = b
+  · subst e
+    exact CxxProof.wp_ptrEq (by simpa using q)
+  · rw [beq_false_of_ne e] at q
+    exact wp_ptrEq_ne (node_block h ha) (node_block h hb) q (by simpa using e) (by unfold nodeSize; omega) (by unfold nodeSize; omega) (.inl rfl)
 
 end
+
+/-! ### Bytes a precondition is about -/
+
+/-- From `plain(q, n)`: the bytes at `q` are numbers. -/
+theorem plain_nums {m : Mem} {b : BlockId} {i n : Int}
+    (h : (readable m (.loc b i) n && (bytes m (.loc b i) n).all fun | .val _ => true | _ => false) = true) :
+    CxxProof.Nums m b i n.toNat := by
+  simp only [Bool.and_eq_true, List.all_eq_true] at h
+  obtain ⟨hr, hv⟩ := h
+  obtain ⟨b', i', y, e, hy, hl, hn, hi, hz⟩ := readable_block hr
+  cases e
+  refine ⟨fun _ => CxxProof.old_of hy, fun j hj => ?_⟩
+  have hb : bytes m (.loc b i) n = (List.range n.toNat).map fun k => y.data.getD (i.toNat + k) .undef := by
+    simp [bytes, object, hy, hl]
+  have hv := hv (y.data.getD (i.toNat + j) .undef) (by rw [hb]; exact List.mem_map.mpr ⟨j, List.mem_range.mpr hj, rfl⟩)
+  rw [CxxProof.byteAt_of hy (by omega), show (i + (j : Int)).toNat = i.toNat + j by omega]
+  revert hv
+  cases y.data.getD (i.toNat + j) .undef with
+  | val v => exact fun _ => ⟨v, rfl⟩
+  | _ => intro hv; cases hv
 
 /-! ### Changes elsewhere -/
 
@@ -158,6 +273,14 @@ theorem nodes_keep {P : BlockId → Int → Prop} {m m' : Mem} {size : Nat} {p :
   · rw [e4, number_keep s (part (by decide) (by decide)) (by decide) e4]
   · obtain ⟨_, _, _, _, hn, _⟩ := below_links hb b hm
     exact node_keep s hn (links b hm)
+
+/-- For a call that changes nothing that was there. -/
+theorem nodes_quiet {m m' : Mem} {size : Nat} {p : Ptr} {ns : List Nat} (h : nodes m size p = some ns) (s : CxxProof.Quiet m m') :
+    nodes m' size p = some ns := nodes_keep h s (fun _ _ _ _ _ _ => trivial) fun _ _ _ _ _ => trivial
+
+/-- A pointer that a call did not change, for `wp_child`. -/
+theorem pointer_quiet {m m' : Mem} {b : BlockId} {o : Int} {x : Ptr} (h : pointer m (.loc b o) = some x) (s : CxxProof.Quiet m m') :
+    pointer m' (.loc b o) = some x := pointer_keep s (fun _ _ _ _ _ _ => trivial) h
 
 /- One write of whole words. -/
 theorem store_ok {m : Mem} {x : Ptr} {xs : List Byte} (hx : room m x xs.length 8 = true) (s : Site) : ∃ m' b i,
@@ -211,8 +334,8 @@ theorem around_of {p : Ptr} {ns : List Nat} {c : BlockId} {j : Int} (h1 : ∀ i,
     have := h2 b hb e1.symm
     omega
 
-/-- The write of the new count, after which the container is valid again. -/
-theorem wp_set_count {m : Mem} {size : Nat} {p : Ptr} {ns : List Nat} {s : Site} {E : Ends} {Q : Unit → Mem → Prop}
+/- The write of the new count. -/
+theorem set_count {m : Mem} {size : Nat} {p : Ptr} {ns : List Nat} {s : Site} {E : Ends} {Q : Unit → Mem → Prop}
     {v : BitVec (8 * 8)} (t : Tree m size p ns) (hv : v.toNat = ns.length)
     (q : ∀ m', nodes m' size p = some ns → (∀ b i, p = .loc b i → CxxProof.Same (CxxProof.outside b (i + 40) 8) m m') → Q () m') :
     wp (storeInt 8 (moved p 40) v 8 s) Q E m := by
@@ -256,6 +379,14 @@ theorem wp_set_count {m : Mem} {size : Nat} {p : Ptr} {ns : List Nat} {s : Site}
   have : k + 40 = i := by omega
   rwa [this]
 
+/-- The write of the new count, after which the container is valid again. -/
+theorem wp_set_count {m : Mem} {size : Nat} {c : BlockId} {i o : Int} {ns : List Nat} {s : Site} {E : Ends} {Q : Unit → Mem → Prop}
+    {v : BitVec (8 * 8)} (t : Tree m size (.loc c i) ns)
+    (q : ∀ m', nodes m' size (.loc c i) = some ns → CxxProof.Same (CxxProof.outside c (i + 40) 8) m m' → Q () m')
+    (hv : v.toNat = ns.length := by cxx_num) (e : o = i + 40 := by cxx_side) : wp (storeInt 8 (.loc c o) v 8 s) Q E m := by
+  subst e
+  exact set_count t hv fun m' h s => q m' h (s c i rfl)
+
 /-! ### Functions of the library -/
 
 section
@@ -274,13 +405,19 @@ theorem wp_decrement_end {Q : Ptr → Mem → Prop} {a : Nat} (h : nodes m size 
     (q : Q (start a) m) : wp (StdTree.decrement (moved p 8) s) Q E m := wp_of_ok (decrement_end h ha s) q
 
 /-- Links a new node between `l1` and `l2`. The caller raises the count next (`wp_set_count`). -/
-theorem wp_insert {Q : Unit → Mem → Prop} {q' : Ptr} {left : Bool} {l1 l2 : List Nat} {b : Nat}
-    (h : nodes m size p = some (l1 ++ l2)) (plot : Blk m (.dyn b) .new 16 (nodeSize size)) (new : b ∉ l1 ++ l2)
-    (own : Owns.has ⟨[b], []⟩ p = false) (slot : Slot m (moved p 8) left l1 l2 q')
-    (q : ∀ m', Tree m' size p (l1 ++ b :: l2) → number m' (moved p 40) 8 = some (l1 ++ l2).length →
-      CxxProof.Same (around (moved p 8 :: (l1 ++ b :: l2).map start)) m m' → Q () m') :
-    wp (StdTree.insertAndRebalance left (start b) q' (moved p 8) s) Q E m := by
+theorem wp_insert {Q : Unit → Mem → Prop} {q' : Ptr} {left : Bool} {l1 l2 : List Nat} {b : Nat} {c : BlockId} {i o : Int}
+    (h : nodes m size (.loc c i) = some (l1 ++ l2)) (plot : Blk m (.dyn b) .new 16 (nodeSize size))
+    (slot : Slot m (.loc c (i + 8)) left l1 l2 q')
+    (q : ∀ m', Tree m' size (.loc c i) (l1 ++ b :: l2) → number m' (.loc c (i + 40)) 8 = some (l1 ++ l2).length →
+      CxxProof.Same (around (.loc c (i + 8) :: (l1 ++ b :: l2).map start)) m m' → Q () m')
+    (new : b ∉ l1 ++ l2 := by assumption) (own : c ≠ .dyn b := by cxx_side) (e : o = i + 8 := by cxx_side) :
+    wp (StdTree.insertAndRebalance left (start b) q' (.loc c o) s) Q E m := by
+  subst e
   obtain ⟨t, count⟩ := nodes_iff.mp h
+  have own : Owns.has ⟨[b], []⟩ (.loc c i) = false := by
+    cases c with
+    | dyn n => simpa [Owns.has, eq_comm] using own
+    | _ => rfl
   obtain ⟨m', e, t', keep, same⟩ := insert_ok t plot new own slot s
   exact wp_of_ok e (q m' t' (keep _ count) same)
 
@@ -383,17 +520,17 @@ theorem free_iff (h : nodes m size p = some ns) {b : Nat} (hb : b ∈ ns) (d : S
   · exact fun e => ⟨_, _, _, _, hn, Option.some.inj e⟩
 
 /-- A node without a child on one side is a place for a new one there: before it (left) or after it (right). -/
-theorem slot_left {b : Nat} {l1 l2 : List Nat}
-    (free : pointer m (.loc (.dyn b) 16) = some .null) : Slot m (moved p 8) true l1 (b :: l2) (start b) :=
+theorem slot_left {h : Ptr} {b : Nat} {l1 l2 : List Nat}
+    (free : pointer m (.loc (.dyn b) 16) = some .null) : Slot m h true l1 (b :: l2) (start b) :=
   .inr (.inl ⟨rfl, b, l2, rfl, rfl, by simpa [start, moved] using free⟩)
 
 @[inherit_doc slot_left]
-theorem slot_right {b : Nat} {l1 l2 : List Nat}
-    (free : pointer m (.loc (.dyn b) 24) = some .null) : Slot m (moved p 8) false (l1 ++ [b]) l2 (start b) :=
+theorem slot_right {h : Ptr} {b : Nat} {l1 l2 : List Nat}
+    (free : pointer m (.loc (.dyn b) 24) = some .null) : Slot m h false (l1 ++ [b]) l2 (start b) :=
   .inl ⟨rfl, l1, b, rfl, rfl, by simpa [start, moved] using free⟩
 
 /-- An empty container takes the new node below its header. -/
-theorem slot_empty : Slot m (moved p 8) true [] [] (moved p 8) := .inr (.inr ⟨rfl, rfl, rfl, rfl⟩)
+theorem slot_empty {h : Ptr} : Slot m h true [] [] h := .inr (.inr ⟨rfl, rfl, rfl, rfl⟩)
 
 /-- `begin()` has no left child, and the last node no right one. -/
 theorem first_free (h : nodes m size p = some ns) {b : Nat} {l2 : List Nat} (e : ns = b :: l2) :
@@ -416,28 +553,6 @@ theorem gap_free (h : nodes m size p = some ns) {a b : Nat} {l1 l2 : List Nat} (
 end
 
 /-! ### Part of the tree -/
-
-/-- `x` leads down to the nodes `ns`. This is what holds while a container is destroyed or copied. -/
-def Sub (m : Mem) (size : Nat) (x : Ptr) (ns : List Nat) : Prop := ∃ f up k c, below m (nodeSize size) f up x = some (ns, k, c)
-
-/-- The root leads to all nodes. -/
-theorem Sub.root {m : Mem} {size : Nat} {p : Ptr} {ns : List Nat} (h : nodes m size p = some ns) :
-    ∃ x, pointer m (moved p 16) = some x ∧ Sub m size x ns := by
-  obtain ⟨root, k, _, h1, _, _, _, hb, _⟩ := nodes_parts h
-  exact ⟨root, h1, _, _, _, _, hb⟩
-
-/-- Nothing, or a node with a part on each side. -/
-theorem Sub.cases {m : Mem} {size : Nat} {x : Ptr} {ns : List Nat} (h : Sub m size x ns) : x = .null ∧ ns = [] ∨
-    ∃ b l r ls rs, x = start b ∧ ns = ls ++ b :: rs ∧ Blk m (.dyn b) .new 16 (nodeSize size) ∧
-      pointer m (.loc (.dyn b) 16) = some l ∧ pointer m (.loc (.dyn b) 24) = some r ∧ Sub m size l ls ∧ Sub m size r rs := by
-  obtain ⟨f, up, k, c, h⟩ := h
-  rcases below_cases h with ⟨e, e', _⟩ | ⟨g, b, l, r, ls, rs, kl, lc, rc, _, e, hn, hl, hr, e', _⟩
-  · exact .inl ⟨e, e'⟩
-  · obtain ⟨_, _, _, kid⟩ := (node_holds (by unfold nodeSize; omega) hn).1
-    have k1 := kid .left
-    have k2 := kid .right
-    exact .inr ⟨b, l, r, ls, rs, e, e', node_live hn, by simpa [start, moved, Side.offset, kids] using k1,
-      by simpa [start, moved, Side.offset, kids] using k2, ⟨_, _, _, _, hl⟩, ⟨_, _, _, _, hr⟩⟩
 
 /-- Freeing one part leaves the other as it is. -/
 theorem Sub.keep {P : BlockId → Int → Prop} {m m' : Mem} {size : Nat} {x : Ptr} {ns : List Nat} (h : Sub m size x ns)

@@ -124,6 +124,95 @@ structure Turned (V W : Ptr → Cell) (hdr u x y : Ptr) (d : Side) : Prop where
   top : u = hdr → (W u).kid = (V u).kid
   node : u ≠ hdr → (W u).up = (V u).up ∧ ∀ e, (W u).kid e = if (V u).kid e = x then y else (V u).kid e
 
+/-- `replace` below a node, where nothing has to be known about the rest of the tree. -/
+theorem Runs.replace_in {hdr : Ptr} {cs : List Ptr} {V : Ptr → Cell} {u x y : Ptr} {e : Side} (hh : hdr ∈ cs) (hxc : x ∈ cs)
+    (huc : u ∈ cs) (hu : (V x).up = u) (hr : (V hdr).up ∈ cs) (rx : x ≠ (V hdr).up) (uh : u ≠ hdr) (hk : (V u).kid e = x)
+    (hs : (V u).kid e.other = .null ∨ (V u).kid e.other ∈ cs) (sx : (V u).kid e.other ≠ x) (d : Side) (s : Site) :
+    Runs cs V (StdTree.replace d x y hdr s) fun _ W => Swap V W hdr u x y := by
+  have fin : Swap V (put' V u { V u with kid := fun f => if f = e then y else (V u).kid f }) hdr u x y := by
+    refine ⟨fun z hz => put_other hz, by rw [put_self], fun e' => absurd e' uh, fun _ => ?_⟩
+    rw [put_self]
+    refine ⟨rfl, fun f => ?_⟩
+    rcases side_or e f with rfl | rfl
+    · simp [hk]
+    · simp [sx]
+  unfold StdTree.replace
+  step .parent hh
+  step .eq (.inr hxc) (.inr hr)
+  simp only [decide_eq_false rx, Bool.false_eq_true, ite_false]
+  step .parent hxc
+  rw [hu]
+  step .child huc
+  rcases side_or e d with rfl | rfl
+  · rw [hk]
+    step .eq (.inr hxc) (.inr hxc)
+    simp only [decide_true, ite_true]
+    exact .setChild huc fin
+  · step .eq (.inr hxc) hs
+    simp only [decide_eq_false sx.symm, Bool.false_eq_true, ite_false, other_other]
+    exact .setChild huc fin
+
+/-- `rotate`, given what its call of `replace` does. -/
+theorem Runs.turn {hdr : Ptr} {cs : List Ptr} {V : Ptr → Cell} {u x y : Ptr} {d : Side} {R : (Ptr → Cell) → Prop} {s : Site}
+    {Q : Unit → (Ptr → Cell) → Prop} (hxc : x ∈ cs) (hyc : y ∈ cs) (hBc : (V y).kid d = .null ∨ (V y).kid d ∈ cs)
+    (hxy : x ≠ y) (xB : x ≠ (V y).kid d) (yB : y ≠ (V y).kid d) (ux : u ≠ x) (uy : u ≠ y) (uB : u ≠ (V y).kid d)
+    (hu : (V x).up = u) (hk : (V x).kid d.other = y)
+    (rep : ∀ V3 : Ptr → Cell, (∀ z, z ≠ x → z ≠ y → z ≠ (V y).kid d → V3 z = V z) → (V3 x).up = u →
+      Runs cs V3 (StdTree.replace d x y hdr s) fun _ V4 => Swap V3 V4 hdr u x y ∧ R V4)
+    (q : ∀ V4 W : Ptr → Cell, R V4 → (∀ z, z ≠ x → z ≠ y → W z = V4 z) → Turned V W hdr u x y d → Q () W) :
+    Runs cs V (StdTree.rotate d x hdr s) Q := by
+  generalize hB : (V y).kid d = B at hBc xB yB uB rep
+  rw [rotate_eq]
+  step .child hxc
+  rw [hk]
+  step .child hyc
+  rw [hB]
+  step .setChild hxc
+  step .child hyc
+  rw [put_other hxy.symm, hB]
+  refine .bind (.link hBc fun V2 l1 l2 => ?_)
+  have f1 : V2 x = { V x with kid := fun e => if e = d.other then B else (V x).kid e } := by rw [l2 x xB, put_self]
+  have f2 : V2 y = V y := by rw [l2 y yB, put_other hxy.symm]
+  have f3 : B ≠ .null → V2 B = { V B with up := x } := fun h => by rw [l1 h, put_other xB.symm]
+  have f4 : ∀ z, z ≠ x → z ≠ B → V2 z = V z := fun z h1 h2 => by rw [l2 z h2, put_other h1]
+  clear l1 l2
+  step .parent hxc
+  have e1 : (V2 x).up = u := by rw [f1]; exact hu
+  rw [e1]
+  step .setParent hyc
+  have g1 := put_other (V := V2) (c := { V2 y with up := u }) hxy
+  have g2 := put_self V2 y { V2 y with up := u }
+  have g3 := put_other (V := V2) (c := { V2 y with up := u }) yB.symm
+  have g4 : ∀ z, z ≠ y → put' V2 y { V2 y with up := u } z = V2 z := fun z hz => put_other hz
+  generalize put' V2 y { V2 y with up := u } = V3 at g1 g2 g3 g4 ⊢
+  rw [f1] at g1
+  rw [f2] at g2
+  refine .bind ((rep V3 (fun z h1 h2 h3 => by rw [g4 z h2, f4 z h1 h3]) (by rw [g1]; exact hu)).mono fun _ V4 o => ?_)
+  obtain ⟨sw, r4⟩ := o
+  try dsimp only
+  have k1 : V4 x = V3 x := sw.other x ux.symm
+  have k2 : V4 y = V3 y := sw.other y uy.symm
+  have k3 : V4 B = V3 B := sw.other B uB.symm
+  have k4 : V3 u = V u := by rw [g4 u uy, f4 u ux uB]
+  step .setChild hyc
+  refine .setParent hxc (q V4 _ r4 (fun z h1 h2 => by rw [put_other h1, put_other h2]) ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩)
+  · intro z h1 h2 h3 h4
+    rw [hB] at h3
+    rw [put_other h1, put_other h2, sw.other z h4, g4 z h2, f4 z h1 h3]
+  · simp only [put_other hxy.symm, put_self, k2, g2]
+  · simp only [put_other hxy, put_self, k1, g1, hB]
+  · intro h0
+    rw [hB] at h0 ⊢
+    simp only [put_other xB.symm, put_other yB.symm, k3, g3, f3 h0]
+  · simp only [put_other ux, put_other uy, sw.dark, k4]
+  · intro e
+    simp only [put_other ux, put_other uy, (sw.top e).2, k4]
+  · intro e
+    have n := sw.node e
+    rw [k4] at n
+    simp only [put_other ux, put_other uy]
+    exact n
+
 theorem Runs.rotate {hdr : Ptr} {cs : List Ptr} {all pre post bs : List Nat} {V : Ptr → Cell} {u x y : Ptr} {a b h hb : Nat}
     {pd cb : Bool} (E : Env hdr cs all) (t : Ctx V hdr u x pre post h pd) (hx : x = start a) (hy : y = start b)
     (hu : (V x).up = u) {d : Side} (hk : (V x).kid d.other = y) (tb : T V y ((V y).kid d) bs hb cb)
@@ -144,7 +233,7 @@ theorem Runs.rotate {hdr : Ptr} {cs : List Ptr} {all pre post bs : List Nat} {V 
   have hyc : y ∈ cs := hy ▸ E.node b (hall b (by simp))
   have huc := t.up_in E hallc
   have hxy : x ≠ y := fun e => hab (start_inj (hx.symm.trans (e.trans hy)))
-  generalize hB : (V y).kid d = B at tb q
+  generalize hB : (V y).kid d = B at tb
   have rB := tb.root
   have hBc : B = .null ∨ B ∈ cs := rB.imp id fun ⟨z, hz, e⟩ => e ▸ E.node z (hallb z hz)
   have xB : x ≠ B := by
@@ -182,57 +271,11 @@ theorem Runs.rotate {hdr : Ptr} {cs : List Ptr} {all pre post bs : List Nat} {V 
     rcases rB with e | ⟨w, hw, e⟩
     · rw [e]; exact start_ne z
     · rw [e]; exact fun e => hrest'.2.2 w hw z hz (start_inj e).symm
-  rw [rotate_eq]
-  step .child hxc
-  rw [hk]
-  step .child hyc
-  rw [hB]
-  step .setChild hxc
-  step .child hyc
-  rw [put_other hxy.symm, hB]
-  refine .bind (.link hBc fun V2 l1 l2 => ?_)
-  have f1 : V2 x = { V x with kid := fun e => if e = d.other then B else (V x).kid e } := by rw [l2 x xB, put_self]
-  have f2 : V2 y = V y := by rw [l2 y yB, put_other hxy.symm]
-  have f3 : B ≠ .null → V2 B = { V B with up := x } := fun h => by rw [l1 h, put_other xB.symm]
-  have f4 : ∀ z, z ≠ x → z ≠ B → V2 z = V z := fun z h1 h2 => by rw [l2 z h2, put_other h1]
-  clear l1 l2
-  step .parent hxc
-  have e1 : (V2 x).up = u := by rw [f1]; exact hu
-  rw [e1]
-  step .setParent hyc
-  have t3 : Ctx (put' V2 y { V2 y with up := u }) hdr u x pre post h pd :=
-    t.same (fun z hz => by rw [put_other (zy z hz), f4 _ (zx z hz) (zB z hz)]) (by rw [put_other hdy, f4 _ hdx hdB])
-  have g1 := put_other (V := V2) (c := { V2 y with up := u }) hxy
-  have g2 := put_self V2 y { V2 y with up := u }
-  have g3 := put_other (V := V2) (c := { V2 y with up := u }) yB.symm
-  have g4 : ∀ z, z ≠ y → put' V2 y { V2 y with up := u } z = V2 z := fun z hz => put_other hz
-  generalize put' V2 y { V2 y with up := u } = V3 at t3 g1 g2 g3 g4 ⊢
-  rw [f1] at g1
-  rw [f2] at g2
-  refine .bind (.replace E t3 hx hxc ha hallc hrest'.2.1 (by rw [g1]; exact hu) d s fun V4 t4 sw => ?_)
-  try dsimp only
-  have k1 : V4 x = V3 x := sw.other x ux.symm
-  have k2 : V4 y = V3 y := sw.other y uy.symm
-  have k3 : V4 B = V3 B := sw.other B uB.symm
-  have k4 : V3 u = V u := by rw [g4 u uy, f4 u ux uB]
-  step .setChild hyc
-  refine .setParent hxc (q _ (t4.same (fun z hz => by rw [put_other (zx z hz), put_other (zy z hz)])
-    (by rw [put_other hdx, put_other hdy])) ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩)
-  · intro z h1 h2 h3 h4
-    rw [hB] at h3
-    rw [put_other h1, put_other h2, sw.other z h4, g4 z h2, f4 z h1 h3]
-  · simp only [put_other hxy.symm, put_self, k2, g2]
-  · simp only [put_other hxy, put_self, k1, g1, hB]
-  · intro h0
-    rw [hB] at h0 ⊢
-    simp only [put_other xB.symm, put_other yB.symm, k3, g3, f3 h0]
-  · simp only [put_other ux, put_other uy, sw.dark, k4]
-  · intro e
-    simp only [put_other ux, put_other uy, (sw.top e).2, k4]
-  · intro e
-    have n := sw.node e
-    rw [k4] at n
-    simp only [put_other ux, put_other uy]
-    exact n
+  subst hB
+  refine .turn (R := fun V4 => Ctx V4 hdr u y pre post h pd) hxc hyc hBc hxy xB yB ux uy uB hu hk (fun V3 h1 h2 => ?_)
+    fun V4 W t4 same tu =>
+      q W (t4.same (fun z hz => same _ (zx z hz) (zy z hz)) (by rw [same _ hdx hdy])) tu
+  exact .replace E (t.same (fun z hz => h1 _ (zx z hz) (zy z hz) (zB z hz)) (by rw [h1 _ hdx hdy hdB])) hx hxc ha hallc
+    hrest'.2.1 h2 d s fun W t4 sw => ⟨sw, t4⟩
 
 end CxxMaps
