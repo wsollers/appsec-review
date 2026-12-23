@@ -52,7 +52,7 @@ the inventory and the correspondence records, and does not check the rest of the
 | Setting | Meaning |
 | --- | --- |
 | `enabled` | Off by default. |
-| `total_seconds` | Time for all comparisons of the run, split over the components. The smallest component goes first, and time it does not use passes on to the larger ones. Nothing new starts after it. A comparison that has started finishes, so the job can take longer by one group. |
+| `total_seconds` | Time for all comparisons of the run, split over the components. The smallest component goes first, and time it does not use passes on to the larger ones. Nothing new starts after it. Preparing a component and comparing a group are not interrupted, so the job can take longer by one of them, which is several minutes on a busy host. |
 | `group_size` | How many functions of one source file are compared together. A smaller group loses less time when a function fails. |
 | `cases` | Inputs for each function. |
 | `seed` | Start value of the input generator. |
@@ -65,8 +65,9 @@ limits come from the settings of `job_lean_model_generation`.
 
 On Smoke C++, with the default settings and 2 CPUs, comparing took about 10 to 20 seconds for each
 function and wrote about 80 KiB of transcripts and receipts. The 103 modeled functions of `smoke-core`,
-`smoke-udp` and `smoke-app` took about 30 minutes, well within the default `total_seconds`. A round in
-which nothing changed took 10 seconds for the first two, started no container and wrote no transcript.
+`smoke-udp` and `smoke-app` took about 30 minutes, well within the default `total_seconds`. While other
+work kept the host busy, a function took 40 to 55 seconds, so allow for that when lowering the limit. A
+round in which nothing changed took 10 seconds for the first two, started no container and wrote no transcript.
 
 ## When something fails
 
