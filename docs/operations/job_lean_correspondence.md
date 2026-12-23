@@ -215,8 +215,9 @@ same ones.
 
 On Smoke C++, with groups of six and 2 CPUs on a busy host, a measured run took 77 seconds for each function that ran.
 About 65% of this was waiting, mostly for the turn to run Lean. Each function writes about 80 KiB of transcripts and
-receipts. Larger groups wait less often, but how much time this saves has not been measured in a whole run. A round in
-which nothing changed took 10 seconds for two components, started no container and wrote no transcript.
+receipts. Larger groups wait less often, but how much time this saves has not been measured in a whole run. Compiling
+and running the models of a group share one turn, unless that takes longer than nine minutes. Then the job gives the
+turn back and waits for the next one. A round in which nothing changed took 10 seconds for two components, started no container and wrote no transcript.
 
 The default `total_seconds` is meant for a run on top of a saved round. It is far too short for a first run
 over all contracts. In a measured run on a busy host, 128 of 1,428 modeled functions had a result after two

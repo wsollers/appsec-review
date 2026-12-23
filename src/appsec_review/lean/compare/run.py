@@ -798,14 +798,16 @@ class Comparer:
         shutil.rmtree(folder, ignore_errors=True)
         folder.mkdir(parents=True)
         start = time.monotonic()
-        self.choose(plans)
+        with self.build.one_turn():
+            self.choose(plans)
         lines = [c.line(f"{n}.{i}", n) for n, p in enumerate(plans) for i, c in enumerate(p.cases)]
         native, coverage = self.native(unit, plans, folder, lines, signs=True)
         for n, p in enumerate(plans):
             if p.chosen:
                 continue
             p.cases = [replace(c, answers=recorded(native[f"{n}.{i}"])) for i, c in enumerate(p.cases)]
-        model, rejected = self.model(plans, folder)
+        with self.build.one_turn():
+            model, rejected = self.model(plans, folder)
         seconds = (time.monotonic() - start) / len(plans)
         binaries = binary_digests(folder)
         locate, blind = self.locate(plans), (self.unwatched(plans), self.prints(plans))
