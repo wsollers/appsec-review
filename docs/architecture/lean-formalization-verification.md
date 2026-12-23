@@ -3,7 +3,7 @@ title: "Lean formalization and forked finding verification"
 kind: "architecture"
 subsystem: "scanners and evidence collection"
 status: "current"
-jobs: ["job_lean_claim_intake", "job_lean_determination", "job_lean_finding_verification", "job_lean_formalization", "job_lean_history", "job_lean_model_generation", "job_lean_proposition_freeze", "job_lean_round_record", "job_lean_statement_check"]
+jobs: ["job_lean_claim_intake", "job_lean_coverage_indexing", "job_lean_determination", "job_lean_finding_verification", "job_lean_formalization", "job_lean_history", "job_lean_model_generation", "job_lean_proposition_freeze", "job_lean_round_record", "job_lean_statement_check"]
 last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Lean formalization and forked finding verification
@@ -135,6 +135,22 @@ Neither runs Lean or a model. The work is split so that each part can be tested 
   itself, and with it the JSON and SARIF, is never changed.
 - `jobs/lean_decisions.py` connects these to the inputs of the two jobs.
 
+## Optional coverage index (`job_lean_coverage_indexing`)
+
+[The index job](../operations/job_lean_coverage_indexing.md) is off by default. It runs after the other
+Lean jobs and writes one SQLite lookup of what they published, next to what the shipped programs
+contain. It proves nothing, and nothing that decides or reviews findings can read it.
+
+- `src/appsec_review/private_index.py` says who may read it, answers everyone else as if it did not
+  exist, and logs their requests.
+- `src/appsec_review/lean/coverage/records.py` reads the Lean artifacts. `binaries.py` and `placement.py`
+  find each function in the built files.
+- `functions.py` builds the rows about functions, and `findings.py` and `decisions.py` the rows about
+  findings.
+- `query.py` answers `query_lean_coverage`, and `report.py` writes the separate file of each report job.
+
+To index another artifact, add it to `CONSUMES` in the job and read it in `records.py` or `decisions.py`.
+
 ## Optional metadata branch (`job_lean_history`)
 
 [Declaration history](../operations/job_lean_history.md) is a separate, disabled-by-default
@@ -216,6 +232,9 @@ flowchart LR
   determine --> decisions["One result for each claim"]
   decisions --> saved["job_lean_round_record (opt-in)"]
   saved -. "Settings of a later run" .-> models
+  decisions --> coverage["job_lean_coverage_indexing (opt-in)"]
+  models -. "Models and assumptions" .-> coverage
+  comparison -. "Model comparison" .-> coverage
   form --> fork
   isr --> rem["job_remediation_planning -> job_remediation_validation"]
   isr --> poc["job_poc_generation"]
@@ -229,6 +248,8 @@ flowchart LR
   gate --> dfr["job_detailed_finding_report"]
   fork -. "optional=True formal context" .-> rep
   fork -. "optional=True formal context" .-> dfr
+  coverage -. "Separate file, not in the report" .-> rep
+  coverage -. "Separate file, not in the report" .-> dfr
 ```
 
 - **Zero critical-path stall on indexing:** `job_lean_formalization` depends on `job_target_catalog`

@@ -13,7 +13,8 @@ Units:
 - ``report.render_pdf`` renders ``detailed-finding-report.tex`` (vector TikZ diagrams) and compiles
   ``detailed-finding-report.pdf`` through ``appsec-review/tool-report-latex:1.0.0``.
 - ``acceptance.publish_handoff`` re-proves all upstream bindings and output bytes and publishes the
-  schema-validated handoff with ``strict_gaps=True``.
+  schema-validated handoff with ``strict_gaps=True``. What the Lean coverage index says about the reported
+  findings goes into a separate ``lean-coverage.json``, never into the report.
 
 If the run has Lean decisions, the Markdown, HTML and PDF reports show the decision of each defect. The JSON
 report has none.
@@ -47,7 +48,10 @@ from appsec_review.jobs.artifacts import (
     ALTERNATE_CPG,
     CODE_GRAPH_SUMMARY,
     DETAILED_FINDING_REPORTS,
+    DETAILED_REPORT_LEAN_COVERAGE,
     LANGUAGE_BUILD_RECEIPTS,
+    LEAN_COVERAGE_INDEX,
+    LEAN_COVERAGE_MANIFEST,
     PUBLICATION_GATE_DECISIONS,
 )
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound, read_bound_json, resolve_bound
@@ -72,6 +76,7 @@ from appsec_review.jobs.job_final_report_publication.pdf import (
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.jobs.lean_decisions import INPUTS, read_decisions, with_decisions
 from appsec_review.lean.consumer import load_lean_verification_context
+from appsec_review.lean.coverage.report import write_defects
 from appsec_review.reporting.detailed_finding_report import (
     CpgSliceIndex,
     _extract_primary_location,
@@ -106,13 +111,15 @@ GATE_JOB = "job_final_publication_gate"
 CODE_GRAPH_JOB = "job_code_graph_index"
 LANGUAGE_BUILD_JOB = "job_language_build"
 EXE_VIEWER_TOOL_ID = "tool-exe-viewer"
-PRODUCES = (DETAILED_FINDING_REPORTS,)
+PRODUCES = (DETAILED_FINDING_REPORTS, DETAILED_REPORT_LEAN_COVERAGE)
 CONSUMES = dedup_artifacts(
     PUBLICATION_GATE_DECISIONS,
     CODE_GRAPH_SUMMARY,
     ALTERNATE_CPG,
     LANGUAGE_BUILD_RECEIPTS,
     *INPUTS,
+    LEAN_COVERAGE_INDEX,
+    LEAN_COVERAGE_MANIFEST,
 )
 ALTERNATE_CPG_SCHEMA = "appsec-review/alternate-cpg/1"
 _NATIVE_BIN_MAGICS = (
@@ -1516,6 +1523,7 @@ def build_job(
                 pdf=receipt["status"],
                 terminal_status=terminal_status,
             )
+            write_defects(unit.job, DETAILED_REPORT_LEAN_COVERAGE, [*report["defects"], *report["backlog_defects"]])
             return handoff
 
     units = (

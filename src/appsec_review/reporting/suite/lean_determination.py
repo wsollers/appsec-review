@@ -351,7 +351,8 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
     _R.PROPERTY_NOT_EXPRESSIBLE: ReasonText(
         "The failure cannot be stated", "No statement about the model says what the finding claims."),
     _R.STOP_NOT_ACCEPTED: ReasonText(
-        "A stop would count as safe", "The statement would have accepted that the program stops, with no reason for it."),
+        "A stop would count as safe",
+        "The statement, or a description it uses, accepts that the program stops. That does not answer this finding."),
     _R.STACK_USE_NOT_MODELED: ReasonText(
         "The models do not measure the stack",
         "The finding is or may be about running out of stack space, and no proof here would notice that."),
@@ -375,6 +376,10 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
         "The check did not accept the statement", "The checking agent did not agree that the statement answers the finding."),
     _R.ASSUMPTION_NOT_SUPPORTED: ReasonText(
         "The check did not accept an assumption", "The checking agent did not find support for it in the source."),
+    _R.ASSUMPTION_UNCONFIRMED: ReasonText(
+        "An exception may not end the program",
+        "A description leaves out exceptions because they end the program. Nothing shows this for every program that "
+        "has the code."),
     _R.OBJECT_STATE_ASSUMED: ReasonText(
         "The state of an object was assumed", "The component's own code decides it, so it has to be proved."),
     _R.INTERNAL_FACT_NOT_PROVED: ReasonText(

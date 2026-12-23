@@ -19,6 +19,10 @@ offline `tool-exe-viewer` `peelf_viewer --graph fanout,cfg`), and **3c** (intra-
 rendered across JSON, Markdown, HTML, LaTeX and PDF without re-adjudicating findings, reading the
 live target tree or upgrading assurance.
 
+With the [Lean coverage index](job_lean_coverage_indexing.md) switched on, the job also writes
+`lean-coverage.json` with what the index has on the functions of each reported defect. This file is
+not part of the report or of any export.
+
 <!-- generated:begin job=job_detailed_finding_report -->
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 ## Declared job contract
@@ -32,11 +36,11 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1391) |
-| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1103) |
-| `report` | `report.assemble` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1164) |
-| `report` | `report.render` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1262) |
-| `report` | `report.render_pdf` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1323) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1398) |
+| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1110) |
+| `report` | `report.assemble` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1171) |
+| `report` | `report.render` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1269) |
+| `report` | `report.render_pdf` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1330) |
 
 ### Accepted input declarations
 
@@ -46,12 +50,15 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_code_graph_index` | `code_graph_summary` | `appsec-review/code-graph-index/1` | current_out | required | reject |
 | `job_code_graph_index` | `alternate_cpg` | `appsec-review/alternate-cpg/1` | current_out | optional | gap |
 | `job_language_build` | `language_build_receipts` | `appsec-review/language-build-handoff/2` | current_out | required | reject |
+| `job_lean_coverage_indexing` | `lean_coverage_index` | `appsec-review/artifact-file/1` | current_out | optional | gap |
+| `job_lean_coverage_indexing` | `lean_coverage_manifest` | `appsec-review/lean-coverage-index/1` | current_out | optional | gap |
 
 ### Published dataset declarations
 
 | Dataset | Step | Schema | Stage | Indexes | MCP route |
 | --- | --- | --- | --- | --- | --- |
 | `detailed_finding_reports` | `acceptance` | `appsec-review/detailed-finding-report/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
+| `lean_coverage` | `acceptance` | `appsec-review/lean-coverage-report/1` | artifact_only | Not indexed | Undeclared ([T-147](../TODO.md)) |
 
 Protected and artifact-only routes expose sanitized metadata, not payload access.
 
@@ -72,7 +79,7 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 
 Dispatch: `review_graph`. Review graph member: **true**. Enabled graph member: **true**.
 
-Declared predecessors: `job_final_publication_gate`.
+Declared predecessors: `job_final_publication_gate`, `job_lean_coverage_indexing`.
 
 ### Declared dataflow
 
@@ -99,10 +106,24 @@ flowchart LR
   input_schema3["appsec-review/language-build-handoff/2"]
   producer3 --> input3 --> job
   input3 -. schema .-> input_schema3
+  producer4["job_lean_coverage_indexing"]
+  input4["lean_coverage_index"]
+  input_schema4["appsec-review/artifact-file/1"]
+  producer4 --> input4 --> job
+  input4 -. schema .-> input_schema4
+  producer5["job_lean_coverage_indexing"]
+  input5["lean_coverage_manifest"]
+  input_schema5["appsec-review/lean-coverage-index/1"]
+  producer5 --> input5 --> job
+  input5 -. schema .-> input_schema5
   output0["detailed_finding_reports"]
   output_schema0["appsec-review/detailed-finding-report/1"]
   job --> output0
   output0 -. schema .-> output_schema0
+  output1["lean_coverage"]
+  output_schema1["appsec-review/lean-coverage-report/1"]
+  job --> output1
+  output1 -. schema .-> output_schema1
 ```
 
 <!-- generated:end -->

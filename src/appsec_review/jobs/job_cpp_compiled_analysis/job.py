@@ -52,7 +52,13 @@ from appsec_review.jobs.artifacts import (
     TARGET_ARTIFACT_INPUTS,
     TARGET_DOCUMENTS,
 )
-from appsec_review.jobs.compiler_options import may_carry_macros_or_includes, split_code_loading_options
+from appsec_review.jobs.compiler_options import (
+    PATH_FLAGS,
+    may_carry_macros_or_includes,
+    split_code_loading_options,
+    split_compiler,
+    split_replayed_options,
+)
 from appsec_review.jobs.cpp_index_scopes import container_compile_database, project_prefix, workspace_root
 from appsec_review.jobs.build_bookkeeping import bookkeeping_reason
 from appsec_review.jobs.build_outcome import build_succeeded
@@ -2179,54 +2185,32 @@ def _rewrite_sysroot_include(flag: str, path_value: str, has_sysroot: bool) -> t
 
 def _sanitize_arguments(row: Mapping[str, Any], case_root: Path, source_path: str,
                         target_root: str = "", *, mapping: Mapping[str, Any] | None = None,
-                        dropped: list[str] | None = None) -> list[str]:
-    raw, code_loading = split_code_loading_options(_raw_arguments(row)[1:])
+                        dropped: list[str] | None = None, left_out: list[str] | None = None) -> list[str]:
+    build_compiler, raw = split_compiler(_raw_arguments(row))
+    raw, code_loading = split_code_loading_options(raw)
+    kept, not_kept = split_replayed_options(raw)
     if dropped is not None:
         dropped.extend(code_loading)
-    compiler = "clang++-18" if PurePosixPath(source_path).suffix.lower() in {".cc", ".cpp", ".cxx", ".c++", ".mm"} else "clang-18"
-    result = [compiler]
-    skip_next = False
+    if left_out is not None:
+        left_out.extend(shlex.join(option) for option in not_kept)
+    cxx = "++" in build_compiler or PurePosixPath(source_path).suffix.lower() in {".cc", ".cpp", ".cxx", ".c++", ".mm"}
+    result = ["clang++-18" if cxx else "clang-18"]
     context = mapping or {"root": target_root}
     has_sysroot = (case_root / "sysroot" / "usr").is_dir()
-    path_flags = ("-isystem", "-iquote", "-idirafter", "-include", "-imacros", "-I", "--sysroot")
-    paired = {*path_flags, "-x", "--target"}
-    drop_paired = {"-o", "-MF", "-MT", "-MQ", "-MJ"}
-    color_flags = {"-fcolor-diagnostics", "-fno-color-diagnostics", "-fdiagnostics-color", "-fno-diagnostics-color"}
-    for value in raw:
-        if skip_next:
-            skip_next = False
+    for option in kept:
+        flag = next((flag for flag in PATH_FLAGS if option[0].startswith(flag)), None)
+        if flag is None:
+            result.extend(option)
             continue
-        if value in drop_paired:
-            skip_next = True
-            continue
-        if value in {"-c", "-M", "-MM", "-MD", "-MMD", "-MP"}:
-            continue
-        if value in color_flags or value.startswith("-fdiagnostics-color="):
-            continue
-        if value in paired:
-            result.append(value)
-            continue
-        if result[-1] in paired:
-            if result[-1] in path_flags:
-                mapped = _compile_path(value, case_root, context, directory=str(row.get("directory", "")))
-                new_flag, mapped = _rewrite_sysroot_include(result[-1], mapped, has_sysroot)
-                result[-1] = new_flag
-                result.append(mapped)
-            else:
-                result.append(value)
-            continue
-        flag = next((flag for flag in path_flags if value.startswith(flag) and len(value) > len(flag)), None)
-        if flag:
-            separator = "=" if value[len(flag):].startswith("=") else ""
-            mapped = _compile_path(value[len(flag) + len(separator):],
-                                   case_root, context, directory=str(row.get("directory", "")))
-            new_flag, mapped = _rewrite_sysroot_include(flag, mapped, has_sysroot)
-            if new_flag != flag:
-                separator = ""
-            result.append(new_flag + separator + mapped)
-            continue
-        if value.startswith(("-D", "-U", "-std=", "-f", "-m", "-W", "--target=")):
-            result.append(value)
+        joined = option[0][len(flag):]
+        separator = "=" if joined.startswith("=") else ""
+        path = option[1] if len(option) > 1 else joined[len(separator):]
+        mapped = _compile_path(path, case_root, context, directory=str(row.get("directory", "")))
+        new_flag, mapped = _rewrite_sysroot_include(flag, mapped, has_sysroot)
+        if len(option) > 1:
+            result.extend((new_flag, mapped))
+        else:
+            result.append(new_flag + (separator if new_flag == flag else "") + mapped)
     if has_sysroot and (case_root / "sysroot" / "usr" / "include").is_dir():
         sysroot_inc = case_root / "sysroot" / "usr" / "include"
         for child in sorted(sysroot_inc.iterdir(), key=lambda p: p.name):
@@ -2329,10 +2313,12 @@ def _is_generated_build_source(raw_file: str, scratch_any: str, root: Path,
 
 
 def _normalize_compile_db(root: Path, mapping: Mapping[str, Any], *,
-                          dropped_options: Counter[str] | None = None) -> tuple[list[dict[str, Any]], list[str]]:
+                          dropped_options: Counter[str] | None = None,
+                          left_out_options: Counter[str] | None = None) -> tuple[list[dict[str, Any]], list[str]]:
     """Return the replay commands and the skipped generated sources.
 
-    ``dropped_options`` receives each dropped code-loading option with the number of commands that had it.
+    ``dropped_options`` receives each dropped code-loading option with the number of commands that had it,
+    and ``left_out_options`` the same for every other option that is not repeated and may matter.
     """
     raw_path = _raw_compile_db(root)
     if raw_path.stat().st_size > 512 * 1024 * 1024:
@@ -2377,9 +2363,13 @@ def _normalize_compile_db(root: Path, mapping: Mapping[str, Any], *,
         source_record = matches[0]
         target_path = source_record["target_path"]
         dropped: list[str] = []
-        arguments = _sanitize_arguments(row, root, scratch_source, target_root, mapping=mapping, dropped=dropped)
+        left_out: list[str] = []
+        arguments = _sanitize_arguments(row, root, scratch_source, target_root, mapping=mapping, dropped=dropped,
+                                        left_out=left_out)
         if dropped_options is not None:
             dropped_options.update(set(dropped))
+        if left_out_options is not None:
+            left_out_options.update(set(left_out))
         result.append({"project_key": mapping["project_key"], "index": index, "directory": directory,
                        "file": scratch_source, "target_path": target_path, "arguments": arguments,
                        "source_sha256": source_record["sha256"],
@@ -2387,8 +2377,11 @@ def _normalize_compile_db(root: Path, mapping: Mapping[str, Any], *,
                        "command_sha256": hashlib.sha256(canonical_json({
                            "arguments": arguments, "directory": directory})).hexdigest()})
         result[-1]["compile_unit_id"] = _tu_identity(mapping, result[-1])
+        result[-1]["build_compiler"] = split_compiler(_raw_arguments(row))[0]
         if dropped:
             result[-1]["dropped_options"] = sorted(set(dropped))
+        if left_out:
+            result[-1]["left_out_options"] = left_out
     return (
         sorted(result, key=lambda item: (item["target_path"], item["command_sha256"])),
         sorted(set(skipped_generated)),
@@ -2406,7 +2399,8 @@ def _dropped_options_record(options: Counter[str]) -> dict[str, Any]:
 def lost_context_gaps(commands: Iterable[Mapping[str, Any]]) -> list[str]:
     """The gap for commands whose replay may lack macros or include paths, because of what was dropped."""
     rows = list(commands)
-    affected = sum(any(map(may_carry_macros_or_includes, row.get("dropped_options", ()))) for row in rows)
+    affected = sum(any(map(may_carry_macros_or_includes, (*row.get("dropped_options", ()),
+                                                          *row.get("left_out_options", ())))) for row in rows)
     return [f"{affected} of {len(rows)} compile command(s) are replayed without an option that can set macros or "
             "include paths, so their analysis may lack them"] if affected else []
 
@@ -3989,7 +3983,7 @@ def build_job(*, executor_factory=None) -> Job:
                                              "sysroot": compiled.get("sysroot_sha256") or _sysroot_digest(root),
                                              "accepted_compile": compiled["build_receipt"].get("native_compile_database"),
                                              "accepted_links": compiled["build_receipt"].get("link_database"),
-                                             "normalizer": "native-compile-link-normalizer/9"})
+                                             "normalizer": "native-compile-link-normalizer/10"})
             reused = _load_checkpoint(unit, case_id, "catalog", identity)
             if reused is not None:
                 _restore_replay_commands(unit, case_id, reused)
@@ -3997,7 +3991,9 @@ def build_job(*, executor_factory=None) -> Job:
                 continue
             try:
                 dropped_options: Counter[str] = Counter()
-                commands, skipped_generated = _normalize_compile_db(root, mapping, dropped_options=dropped_options)
+                left_out_options: Counter[str] = Counter()
+                commands, skipped_generated = _normalize_compile_db(
+                    root, mapping, dropped_options=dropped_options, left_out_options=left_out_options)
                 # tool-native-cpp reads this as the application uid for the AST and IR replays.
                 normalized = root / "normalized-compile-commands.json"
                 tool_input_json(normalized, commands)
@@ -4052,6 +4048,9 @@ def build_job(*, executor_factory=None) -> Job:
             result = {"project_key": case_id, "mapping": mapping, "compile_commands": commands,
                       **({"skipped_generated_sources": skipped_generated} if skipped_generated else {}),
                       **({"dropped_compiler_options": dropped_record} if dropped_record else {}),
+                      **({"left_out_compiler_options": _dropped_options_record(left_out_options)}
+                         if left_out_options else {}),
+                      "build_compilers": dict(sorted(Counter(row["build_compiler"] for row in commands).items())),
                       "compile_database": compile_artifact, "artifact_catalog": output_artifact,
                       "link_database": link_artifact, "link_commands": link_commands,
                       "outputs": outputs, "image_id": compiled["build_receipt"]["image"]["image_id"],
@@ -4265,11 +4264,11 @@ def build_job(*, executor_factory=None) -> Job:
                    "physical_shard_count": len(identities), "gaps": unique_gaps,
                    "dispositions": dispositions, "branch_dispositions": handoff_dispositions,
                    "completion_status": completion_status}
-        dropped_options = {case_id: project["dropped_compiler_options"]
-                           for case_id, project in unit.output("catalog.projects")["projects"].items()
-                           if project.get("dropped_compiler_options")}
-        if dropped_options:
-            summary["dropped_compiler_options"] = dropped_options
+        for name in ("dropped_compiler_options", "left_out_compiler_options", "build_compilers"):
+            recorded = {case_id: project[name] for case_id, project in unit.output("catalog.projects")["projects"].items()
+                        if project.get(name)}
+            if recorded:
+                summary[name] = recorded
         summary_artifact = _json_artifact(
             unit,
             _job_output_file(unit.job, CPP_PLAN_AND_SUMMARY, "cpp-compiled-summary.json"),

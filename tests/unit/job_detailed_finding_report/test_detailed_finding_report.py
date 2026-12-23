@@ -29,6 +29,8 @@ from appsec_review.jobs.artifacts import (
     LEAN_CLAIM_INTAKE,
     LEAN_ROUND_BUNDLE,
     LEAN_RUN_RECORD,
+    LEAN_COVERAGE_INDEX,
+    LEAN_COVERAGE_MANIFEST,
     PUBLICATION_GATE_DECISIONS,
 )
 from appsec_review.jobs.job_detailed_finding_report import JOB_ID, build_job
@@ -595,6 +597,8 @@ def test_end_to_end_detailed_finding_report_publishes_3a_3b_3c_svg_md_html_tex_p
             (LANGUAGE_BUILD_JOB, "language_build", (LANGUAGE_BUILD_RECEIPTS,)),
             (LEAN_RUN_RECORD.job, "lean_round_record", (LEAN_RUN_RECORD, LEAN_ROUND_BUNDLE)),
             (LEAN_CLAIM_INTAKE.job, "lean_claim_intake", (LEAN_CLAIM_INTAKE,)),
+            ("job_lean_coverage_indexing", "lean_coverage_indexing",
+             (LEAN_COVERAGE_INDEX, LEAN_COVERAGE_MANIFEST)),
         )
     ]
     planner = ResumePlanner(config, run_root, (ctx["gate_job"], ctx["cpg_job"], *stubs, job), "none")

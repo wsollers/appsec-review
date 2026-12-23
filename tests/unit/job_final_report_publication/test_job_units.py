@@ -409,7 +409,7 @@ def test_units_execute_clean_and_gapped_flows_and_claim_every_written_file(
     tex = (fx.root / files["latex"]["path"]).read_text(encoding="utf-8")
     assert "Application security review" in tex and "Synthetic finding 0" in tex
 
-    for art in report_job.PRODUCES:
+    for art in (item for item in report_job.PRODUCES if not item.optional):
         art_dir = fx.root / ATTEMPT / "out" / art.name
         assert art_dir.is_dir() and any(art_dir.iterdir())
 
@@ -441,7 +441,7 @@ def test_units_execute_clean_and_gapped_flows_and_claim_every_written_file(
     gap_dir = fx_gap.root / ATTEMPT / "out/final_report_publications"
     assert not (gap_dir / "final-report.pdf").exists() and (gap_dir / "final-report.tex").is_file()
     assert (gap_dir / "report.log").is_file() and not (gap_dir / "scratch").exists()
-    for art in report_job.PRODUCES:
+    for art in (item for item in report_job.PRODUCES if not item.optional):
         art_dir = fx_gap.root / ATTEMPT / "out" / art.name
         assert art_dir.is_dir() and any(art_dir.iterdir())
 

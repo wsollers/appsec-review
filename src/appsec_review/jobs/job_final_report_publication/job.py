@@ -7,10 +7,11 @@ format references, and
 ``final-report.html`` from that JSON plus gate-bound dossier summaries. ``report.render_pdf``
 renders the executive ``final-report.pdf`` (with its ``final-report.tex``
 and a receipt) from that JSON plus the gate-bound dossier documents, and ``acceptance.publish_handoff``
-re-proves every file and publishes the hash-pinned handoff. The job calls no model and reads nothing
-the gate does not bind, except the Lean decisions of the run if there are any. Those mark findings in the
-Markdown, HTML and PDF reports and have a page of their own, ``lean-decisions``. They change nothing in
-``final-report.json``, the SARIF export, the executive candidates or the issue trackers.
+re-proves every file and publishes the hash-pinned handoff. The job calls no model, and the report
+holds nothing the gate does not bind, except the Lean decisions of the run if there are any. Those mark
+findings in the Markdown, HTML and PDF reports and have a page of their own, ``lean-decisions``. They change
+nothing in ``final-report.json``, the SARIF export, the executive candidates or the issue trackers. What the
+Lean coverage index says about the whole target goes into a separate ``lean-coverage.json``.
 """
 from __future__ import annotations
 
@@ -27,9 +28,12 @@ from appsec_review.applicability import resolved_configuration_identity
 from appsec_review.container_runtime.executor import ContainerExecutor
 from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.jobs.artifacts import (
+    FINAL_REPORT_LEAN_COVERAGE,
     FINAL_REPORT_PUBLICATIONS,
     FINAL_REPORT_SARIF,
     FINAL_REPORT_SARIF_ACCOUNTING,
+    LEAN_COVERAGE_INDEX,
+    LEAN_COVERAGE_MANIFEST,
     PUBLICATION_GATE_DECISIONS,
 )
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound, read_bound_json
@@ -48,7 +52,9 @@ from appsec_review.jobs.lean_decisions import (
     write_page,
 )
 from appsec_review.lean.consumer import LeanVerificationView, load_lean_verification_context
+from appsec_review.lean.coverage.report import write_run_summary
 from appsec_review.observability.funnel import is_non_scanner_tool_id, scanner_owner_job
+from appsec_review.private_index import PRIVATE_JOBS
 from appsec_review.reporting.dimensions import radar_telemetry
 from appsec_review.reporting.executive_candidates import (
     CANDIDATE_IDS,
@@ -101,11 +107,14 @@ PRODUCES: tuple[Artifact, ...] = (
     FINAL_REPORT_PUBLICATIONS,
     FINAL_REPORT_SARIF,
     FINAL_REPORT_SARIF_ACCOUNTING,
+    FINAL_REPORT_LEAN_COVERAGE,
 )
 
 CONSUMES: tuple[Artifact, ...] = (
     PUBLICATION_GATE_DECISIONS,
     *PAGE_INPUTS,
+    LEAN_COVERAGE_INDEX,
+    LEAN_COVERAGE_MANIFEST,
 )
 
 
@@ -655,6 +664,7 @@ def _deterministic_tracker_observed_at(run_root: Path) -> str:
             "job_detailed_finding_report",
             "job_threat_model_report",
             "job_openvex_export",
+            *PRIVATE_JOBS,
         }
         for job_dir in sorted(jobs_dir.iterdir()):
             if not job_dir.is_dir() or job_dir.name in _parallel_leaf_jobs:
@@ -1220,6 +1230,7 @@ def build_job(*, repository_root: Path | None = None,
             release_readiness=posture.get("release_readiness", "UNKNOWN"),
             pdf=receipt["status"],
         )
+        write_run_summary(unit.job, FINAL_REPORT_LEAN_COVERAGE)
         return {
             "schema": FINAL_REPORT_HANDOFF_SCHEMA,
             "report_schema": FINAL_REPORT_SCHEMA,

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from appsec_review.interchange import ProducerStatus
-from appsec_review.jobs.artifacts import LEAN_CLAIM_INTAKE, LEAN_RUN_RECORD
+from appsec_review.jobs.artifacts import LEAN_CLAIM_INTAKE, LEAN_COVERAGE_INDEX, LEAN_RUN_RECORD
 from appsec_review.jobs.job_final_report_publication import build_job
 from appsec_review.jobs.job_final_report_publication import job as report_job
 from appsec_review.jobs.lean_decisions import PAGE_INPUTS, read_decisions
@@ -61,8 +61,10 @@ def written(root: Path, monkeypatch: pytest.MonkeyPatch, *, lean: bool = True, s
 
 @pytest.mark.parametrize("name", ["job_detailed_finding_report", report_job.JOB_ID])
 def test_the_report_waits_for_the_lean_run_when_it_is_on(name: str) -> None:
-    waits_for = wave1_dependencies(set(builtin_registry().job_ids()))[name]
-    assert waits_for == ("job_final_publication_gate", LEAN_RUN_RECORD.job)
+    jobs = set(builtin_registry().job_ids())
+    assert LEAN_RUN_RECORD.job in wave1_dependencies(jobs - {LEAN_COVERAGE_INDEX.job})[name]
+    waits_for = wave1_dependencies(jobs)
+    assert LEAN_COVERAGE_INDEX.job in waits_for[name] and LEAN_RUN_RECORD.job in waits_for[LEAN_COVERAGE_INDEX.job]
 
 
 def test_the_decisions_change_only_what_people_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

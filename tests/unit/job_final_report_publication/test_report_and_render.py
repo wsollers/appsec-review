@@ -909,7 +909,7 @@ def test_final_report_job_publishes_executive_candidates_and_claims_all_datasets
             assert "SECRET_SOURCE_EXCERPT" not in body
             assert "<redacted:" not in body.lower()
 
-    for art in PRODUCES:
+    for art in (item for item in PRODUCES if not item.optional):
         art_dir = fx.root / fx.attempt / "out" / art.name
         assert art_dir.is_dir() and any(art_dir.iterdir())
 

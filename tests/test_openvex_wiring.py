@@ -19,8 +19,9 @@ GATE = "job_final_publication_gate"
 REVIEW = "job_inference_security_review"
 REPORT = "job_final_report_publication"
 POC = "job_poc_generation"
-# The gate decides what the report publishes. The other three only add the Lean decisions and what they rest on.
-REPORT_READS = {GATE, "job_lean_round_record", "job_lean_claim_intake", "job_dependency_intelligence"}
+# The gate decides what the report publishes. The others only add files and marks about Lean.
+REPORT_READS = {GATE, "job_lean_round_record", "job_lean_claim_intake", "job_dependency_intelligence",
+                "job_lean_coverage_indexing"}
 
 
 def settings_text(text: str, table: str, changes: dict[str, str]) -> str:

@@ -145,3 +145,11 @@ def test_a_contract_that_fits_no_project_or_two_equally_is_refused(tmp_path: Pat
         choose_scope([other], contract)
     with pytest.raises(ValueError, match="fits several"):
         choose_scope([right, replace(right, scope_id="cpp-scope-copy")], contract)
+
+
+def test_what_the_build_has_and_the_replay_does_not_is_kept_with_the_command(tmp_path: Path) -> None:
+    scope = project_in(tmp_path / "case", {"a.c": "low and 1\n"}, ("-O3",), left_out={"a.c": ["-nostdinc"]})
+    (command,) = open_project(scope, tmp_path / "tool-io").commands["a.c"]
+
+    assert command.compiler == "clang" and command.left_out == ("-nostdinc", "-O3")
+    assert command.unit.argv[-1] == "-O0"

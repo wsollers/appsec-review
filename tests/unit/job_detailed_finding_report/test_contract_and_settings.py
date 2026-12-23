@@ -14,7 +14,10 @@ from appsec_review.jobs.artifacts import (
     ALTERNATE_CPG,
     CODE_GRAPH_SUMMARY,
     DETAILED_FINDING_REPORTS,
+    DETAILED_REPORT_LEAN_COVERAGE,
     LANGUAGE_BUILD_RECEIPTS,
+    LEAN_COVERAGE_INDEX,
+    LEAN_COVERAGE_MANIFEST,
     PUBLICATION_GATE_DECISIONS,
 )
 from appsec_review.jobs.engineering_contracts import DETAILED_FINDING_REPORT_HANDOFF_SCHEMA
@@ -148,7 +151,7 @@ def test_contract_datasets_registry_operational_and_topology_parity() -> None:
     assert job.schema_identity == DETAILED_FINDING_REPORT_HANDOFF_SCHEMA
     validate_job_artifacts(job)
     assert job.strict_gaps is True
-    assert job.produces == PRODUCES == (DETAILED_FINDING_REPORTS,)
+    assert job.produces == PRODUCES == (DETAILED_FINDING_REPORTS, DETAILED_REPORT_LEAN_COVERAGE)
     assert job.consumes == CONSUMES
     assert set(job.consumes) == {
         PUBLICATION_GATE_DECISIONS,
@@ -156,6 +159,8 @@ def test_contract_datasets_registry_operational_and_topology_parity() -> None:
         ALTERNATE_CPG,
         LANGUAGE_BUILD_RECEIPTS,
         *INPUTS,
+        LEAN_COVERAGE_INDEX,
+        LEAN_COVERAGE_MANIFEST,
     }
     assert job.upstream_jobs == (
         "job_final_publication_gate",
@@ -163,6 +168,7 @@ def test_contract_datasets_registry_operational_and_topology_parity() -> None:
         "job_language_build",
         "job_lean_round_record",
         "job_lean_claim_intake",
+        "job_lean_coverage_indexing",
     )
     assert job.schedule_after == ("job_final_publication_gate",)
     assert job.dispatch == DispatchClass.REVIEW_GRAPH
@@ -204,6 +210,7 @@ def test_contract_datasets_registry_operational_and_topology_parity() -> None:
         "job_language_build",
         "job_lean_round_record",
         "job_lean_claim_intake",
+        "job_lean_coverage_indexing",
     }
 
 def test_input_validator_enforces_step_topology_and_enabled_flag() -> None:
