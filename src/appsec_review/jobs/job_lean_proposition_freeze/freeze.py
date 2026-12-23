@@ -44,7 +44,8 @@ from .source import Shown
 R = UndecidedReason
 _FREE = Cost(cost_microusd=0)
 # The other reasons say something about the claim or its code, so no other choice can answer it.
-_ANOTHER_CHOICE = frozenset({R.PROPERTY_NOT_EXPRESSIBLE, R.STOP_NOT_ACCEPTED, R.NO_CLAIMED_FAILURE,
+_ANOTHER_CHOICE = frozenset({R.PROPERTY_NOT_EXPRESSIBLE, R.STOP_NOT_ACCEPTED, R.UNSET_DATA_NOT_COVERED,
+                             R.NO_CLAIMED_FAILURE,
                              R.FUNCTION_NOT_IN_SCOPE})
 _NEEDS_A_MODEL = frozenset({R.NO_COMPONENT_CONTRACT, R.SNAPSHOT_MISMATCH, R.FUNCTION_NOT_IN_SCOPE,
                             R.FUNCTION_NOT_MODELED})
