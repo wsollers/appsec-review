@@ -17,8 +17,9 @@ It is written like the description of any other function outside the model (``ou
 ``thrown C``       what is true once the call has thrown an exception. Without it, nothing is known about the
                    objects it makes, alters or ends.
 
-Such a call changes the bytes of these objects and their private memory, and may allocate. Everything else stays as
-it was. ``changes P, N`` and ``creates`` keep their meaning; ``releases`` cannot be combined with this.
+Such a call changes the bytes of these objects and their private memory, and may allocate. It can also change ``errno``
+and variables, like every call (``frame.py``). Everything else stays as it was. ``changes P, N``, ``changes variables``
+and ``creates`` keep their meaning; ``releases`` cannot be combined with this.
 
 These conditions are added to what the description requires, because no library promises anything without them:
 memory to build an object in, no object given twice, and no memory in common between what the call changes and what
@@ -26,17 +27,20 @@ else it uses. What is added to what it ensures: an object owns only memory that 
 the call altered or ended, and no two objects own the same.
 
 Other functions outside the model may do anything when no return could answer as assumed. Here a call is always
-answered as described, because the stand-in of the library shows that this is possible (``library_module.py``).
+answered as described, because the stand-in of the library shows that this is possible (``library_module.py``). It
+knows no variables and leaves them alone, which is always one of the answers.
 """
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
+from typing import TYPE_CHECKING
 
 from .expressions import (
     AFTER,
     BEFORE,
+    FACTS,
     MEM,
     RESULT,
     ExpressionError,
@@ -50,6 +54,7 @@ from .expressions import (
     lean_condition,
     parameters_of,
     pins_output,
+    reads_memory_after,
     region,
     required,
     say,
@@ -57,9 +62,13 @@ from .expressions import (
     truth,
     writable,
 )
-from .library_words import LibraryWords, Thing, number, under
+from .frame import Code, Frame
+from .library_words import LibraryWords, Thing, number, renamed, under
 from .outside import BROKEN, EXT, READS_SET, Outside, Signature, clause, decidable, encoded, lean_type, only_written
 from .vocabulary import ModelErrorKind
+
+if TYPE_CHECKING:
+    from .model import ModelVariable
 
 _FIRST = ("returns", "returns or throws", "returns or ends")
 _MANY, _ONCE = ("changes", "makes", "alters", "ends"), ("requires", "ensures", "thrown", "creates")
@@ -87,14 +96,16 @@ class LibraryCall:
     creates: bool
     ensures: Term | None
     thrown: Term | None
+    frame: Frame = Frame()
 
     releases = None
     unstated = Outside.unstated
 
     @classmethod
     def read(cls, assumption_id: str, signature: Signature, callers: tuple[str, ...], text: str,
-             words: LibraryWords) -> LibraryCall:
-        """Raises ``ExpressionError`` if the text has no exact meaning."""
+             words: LibraryWords, variables: Iterable[ModelVariable] = (), code: Code = Code()) -> LibraryCall:
+        """Raises ``ExpressionError`` if the text has no exact meaning. The rest is as for ``Outside``."""
+        variables = tuple(variables)
         rows = [" ".join(row.split()) for row in text.split(";")]
         some: list[tuple[str, str]] = []
         while found := _SOME.fullmatch(rows[0]):
@@ -111,10 +122,14 @@ class LibraryCall:
         if first not in _FIRST:
             raise ExpressionError(f"after 'for some T o' it has to continue with {' or '.join(map(repr, _FIRST))}, not {first!r}")
         parameters = (*signature.parameters, *((name, "Ptr") for name, _ in some))
-        before, after = words.scope(parameters), words.scope(parameters, signature.result)
+        known = tuple(row.name for row in variables)
+        before, after, failed = (words.scope(parameters, kind, known) for kind in (None, signature.result, "Unit"))
+        calls_back = "changes variables" in rows
         many: dict[str, list[str]] = {word: [] for word in _MANY}
         once: dict[str, str] = {}
         for row in rows:
+            if row == "changes variables":
+                continue
             word, _, rest = row.partition(" ")
             if word == "releases":
                 raise ExpressionError("releases: a function of a library with objects says which object it ends or alters")
@@ -146,7 +161,7 @@ class LibraryCall:
         if covered is not None and truth(covered) == {False}:
             raise ExpressionError(f"no call can meet {show(covered)}")
         ensures = clause("ensures", condition, once["ensures"], after) if "ensures" in once else None
-        thrown = (clause("thrown", condition, once["thrown"], words.scope(parameters, "Unit")) if "thrown" in once else None)
+        thrown = clause("thrown", condition, once["thrown"], failed) if "thrown" in once else None
         if thrown is not None and first != "returns or throws":
             raise ExpressionError("thrown: only a function that 'returns or throws' throws an exception")
         creates = "creates" in once or bool(made or altered)
@@ -171,7 +186,12 @@ class LibraryCall:
         if kept:
             ensures = _joined(words, always, kept, () if ensures is None else tuple(_told(ensures)))
         return cls(assumption_id, signature, callers, first == "returns or throws", first == "returns or ends", words,
-                   tuple(some), covered, changes, made, altered, ended, creates, ensures, thrown)
+                   tuple(some), covered, changes, made, altered, ended, creates, ensures, thrown,
+                   Frame.of(signature.parameters, variables, code, calls_back=calls_back))
+
+    def with_errno(self) -> LibraryCall:
+        """The same for a statement that needs to know what may happen to ``errno``."""
+        return replace(self, frame=replace(self.frame, errno=True))
 
     @property
     def symbol(self) -> str:
@@ -187,7 +207,7 @@ class LibraryCall:
     def helpers(self) -> tuple[str, ...]:
         changed = (*("taken'" for _ in (*self.made, *self.altered, *self.ended)),
                    *("taken'" if when is None else "takenIf'" for _, _, when in self.changes))
-        return (*dict.fromkeys(changed), *(("grown'",) if self.creates or self.throws else ()))
+        return (*dict.fromkeys(changed), *self.frame.helpers, *(("grown'",) if self.creates or self.throws else ()))
 
     @property
     def unclear(self) -> tuple[str, ...]:
@@ -257,6 +277,41 @@ class LibraryCall:
             f"    Answer{number}{on} (ext' {named} [{values}] {BEFORE})",
         )
 
+    def possible(self, number: int) -> tuple[tuple[str, str], ...]:
+        """Name and Lean text of what a stand-in has to show besides ``Outside<number>``, after ``definitions``.
+
+        A function that returns or throws meets a description that contradicts itself about the return, by never
+        returning. A statement would then hold for code that is wrong after the return. So every covered call must be
+        able to end either way, unless a condition on the call itself rules that out, such as ``old(kind(arg1)) = array``.
+        """
+        if not (self.throws or self.ends):
+            return ()
+        words = self.words
+        taken = "".join(f" ({name} : {lean_type(kind)})" for name, kind in self.signature.parameters)
+        pointer = lean_type("Ptr")
+        some = f" ∀{''.join(f' ({name} : {pointer})' for name, _ in self.some)}," if self.some else ""
+        on = f" {words.variable} {BEFORE}" + "".join(f" {name}" for name, _ in (*self.signature.parameters, *self.some))
+        value, free = ("value'", "(value' : CxxModel.Val) ") if self.signature.result != "Unit" else (".unit", "")
+        rows = []
+        for name, term, way, left, answer in (
+                ("Returns", self.ensures, "return", f"{free}({AFTER} : {MEM})", f".ok {value} {AFTER}"),
+                ("Throws", self.thrown, "throw", f"(place' : {pointer}) ({AFTER} : {MEM})", f".threw place' {AFTER}")):
+            if term is None:
+                continue
+            known = self._about_the_call(term)
+            rows.append((f"{name}{number}", (
+                f"/-- Each covered call can {way}{', if what the description says about the call itself is true' if known else ''}. -/\n"
+                f"def {name}{number} ({words.variable} : {words.module}.Meaning) : Prop :=\n"
+                f"  ∀ ({BEFORE} : {MEM}){taken}, ∃ {left},{some}\n    Covered{number}{on} →"
+                + (f" {lean_condition(both(*known))} →" if known else "") + f"\n    Answer{number}{on} ({answer})")))
+        return tuple(rows)
+
+    def _about_the_call(self, term: Term) -> tuple[Term, ...]:
+        """The parts of a condition that the call cannot influence, as conditions on the memory before it."""
+        keeps = not (self.changes or self.made or self.altered or self.ended)
+        return tuple(under(tuple(renamed(item, True) for item in given), renamed(row, True)) for given, row in _told(term)
+                     if not any(_needs_the_call(item) or reads_memory_after(item) and not keeps for item in (*given, row)))
+
     def _memory(self, creates: bool) -> str:
         """The memory before the call, with everything the call may change taken from the memory after it."""
         memory = BEFORE
@@ -267,6 +322,7 @@ class LibraryCall:
             memory = f"(taken' {memory} {AFTER} {lean(row.args[0])} {self.words.extent(row)})"
         for row in (*self.altered, *self.ended):
             memory = f"(CxxObjects.privately {memory} {AFTER} {self.words.owned(row)})"
+        memory = self.frame.around(memory)
         return f"(grown' {memory} {AFTER})" if creates else memory
 
     # What it says
@@ -289,6 +345,8 @@ class LibraryCall:
         ranges += [f"the memory for a new {row.kind} at {say(row.args[0])}" for row in self.made]
         ranges += [f"{self.words.said(row)} with {'their' if row.several else 'its'} private memory"
                    for row in (*self.altered, *self.ended)]
+        listed = bool(ranges)
+        ranges += filter(None, (self.frame.words,))
         changed = f"may change {', '.join(ranges)}, to anything, and nothing else" if ranges else "changes no memory"
         way = " or throws an exception" if self.throws else " or ends the program there" if self.ends else ""
         yield (f"A covered call to {name} returns{way}, without undefined behaviour. It "
@@ -296,6 +354,8 @@ class LibraryCall:
                f"It {'may create' if self.creates else 'creates no'} new objects"
                + (" and releases nothing outside that private memory. How much it allocates is not known"
                   if self.creates else "") + ".")
+        if (spared := self.frame.spared(name, listed)) is not None:
+            yield spared
         for row in self.ended:
             yield f"Once {name} has returned there is no {row.kind} at {say(row.args[0])} any more. Any use of it is not covered."
         if self.ends:
@@ -381,6 +441,11 @@ def _told(term: Term, given: tuple[Term, ...] = ()) -> Iterator[tuple[tuple[Term
             yield from _told(row.args[1], (*given, *required(row.args[0])))
         else:
             yield given, row
+
+
+def _needs_the_call(term: Term) -> bool:
+    """Whether it is about the result, or compares memory before and after the call."""
+    return any(row.op == "result" or row.op == "fact" and (row.meaning or FACTS[row.name]).after_only for row in term.walk())
 
 
 def _joined(words: LibraryWords, there: Mapping[Thing, tuple[Term, ...]], kept: tuple[Term, ...],

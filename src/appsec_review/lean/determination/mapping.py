@@ -20,6 +20,7 @@ returns the proposition. It refuses a choice whose proof would leave room for th
   about how long a call takes and how much it uses
 * a function that calls one outside the model which could wait forever, for a claim that a call never ends
 * a proof of no undefined behaviour for a claim that no rule explains and whose words name none of the chosen faults
+* a statement that leaves out a kind of failure which the author reads in a claim that no rule explains
 
 An explanation says what to change, so it can be given back to whoever chose.
 """
@@ -51,6 +52,7 @@ from .claims import Claim, PropertyHint
 from .component import ComponentContract
 from .dependencies import proposition_dependencies
 from .expressions import Sort, Term, alternatives, has_input, has_output, reached_through, required, show
+from .failures import NOT_COVERED, NOT_HONEST, check_classes, faults_of, needs_classes, why_not_covered
 from .identity import Agent
 from .inventory import CallGraph
 from .model import ModelFunction, ModelManifest, assumption_index, check_manifest
@@ -70,21 +72,13 @@ from .tracing import functions_at, may_be_generated
 from .unmodeled import NOT_NAMED, may_wait, names_fault, never_ends, not_modeled, why_may_wait
 from .vocabulary import (
     DependencyKind,
+    FailureClass,
     FunctionRole,
     ModelErrorKind,
     PropertyTemplate,
     UndecidedReason,
 )
 
-_POLICY = "whether an access should have been allowed is a policy that the code does not state"
-_ONE_CALL = "a statement covers what one call does, and this is about what many calls add up to"
-_NOT_HONEST = MappingProxyType({
-    **dict.fromkeys(("CWE-284", "CWE-285", "CWE-639", "CWE-862", "CWE-863"), _POLICY),
-    "CWE-306": "a missing check has no expression in the code, and which operations need one is a policy",
-    "CWE-294": "a replay takes two calls, and a statement covers one",
-    "CWE-400": _ONE_CALL,
-    "CWE-770": _ONE_CALL,
-})
 
 # How a returned or stored number has to relate to the exact one for a wrapped value to be excluded.
 _WRAPAROUND = MappingProxyType({
@@ -133,6 +127,7 @@ class Choice:
     claimed_error_kinds: tuple[ModelErrorKind, ...] = ()
     derived_failure: str | None = None
     disputed_assumption_ids: tuple[str, ...] = ()
+    failure_classes: tuple[FailureClass, ...] = ()
 
 
 def freeze(claim: Claim, choice: Choice, contract: ComponentContract, manifest: ModelManifest,
@@ -149,8 +144,11 @@ def templates_for(claim: Claim) -> tuple[PropertyTemplate, ...]:
     """The templates that can answer the claim. Raises ``NotRendered`` when none can."""
     rule = rule_of(claim)
     _check_stack(claim)
-    if rule is not None and rule in _NOT_HONEST:
-        raise NotRendered(UndecidedReason.RULE_NOT_MAPPED, f"{rule} has no template: {_NOT_HONEST[rule]}", rule)
+    if rule is not None and rule in NOT_HONEST:
+        raise NotRendered(UndecidedReason.RULE_NOT_MAPPED, f"{rule} has no template: {NOT_HONEST[rule]}", rule)
+    if rule is not None and rule in NOT_COVERED:
+        raise NotRendered(UndecidedReason.FAILURE_NOT_COVERED,
+                          f"{rule} is about {NOT_COVERED[rule].value}, and no statement covers that", rule)
     _check_shown(claim)
     rows, unset = _by_rule(claim), why_unset(claim) is not None
     if not rows and not unset:
@@ -172,7 +170,7 @@ def _check_shown(claim: Claim, derived_failure: str | None = None) -> None:
 def _check_waiting(claim: Claim, choice: Choice, question: Question) -> None:
     """The statement says that every call ends, but only if every function outside the model returns."""
     if waits := next((row for row in question.outside if may_wait(row.symbol)), None):
-        if never_ends(claim, choice.derived_failure):
+        if FailureClass.ENDLESS_LOOP in choice.failure_classes or never_ends(claim, choice.derived_failure):
             raise NotRendered(UndecidedReason.CONCURRENCY_NOT_MODELED, why_may_wait(waits.symbol), waits.assumption_id)
 
 
@@ -204,6 +202,11 @@ def _freeze(claim: Claim, choice: Choice, contract: ComponentContract, manifest:
     if claim.statement is not None and choice.derived_failure is not None:
         raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
                           "the claim names its own failure, so derived_failure has to be left out")
+    named = choice.failure_classes
+    if named and not needs_classes(claim):
+        raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+                          f"{rule_of(claim)} says what kind of failure is claimed, so failure_classes has to be left out")
+    check_classes(claim, named)
     if choice.property.template not in allowed:
         wrapped = rule_of(claim) in _WRAPAROUND
         raise NotRendered(
@@ -215,15 +218,18 @@ def _freeze(claim: Claim, choice: Choice, contract: ComponentContract, manifest:
     if choice.property.may_throw:
         _check_may_throw(claim, choice)
     kinds = _claimed_kinds(claim, choice)
+    if named and (misfit := why_not_covered(claim, choice.property, kinds, named)):
+        raise NotRendered(misfit.reason, misfit.text)
+    reported = tuple(sorted({*kinds, *faults_of(named)}))
     if choice.property.may_abort:
-        _check_may_abort(claim, choice, kinds)
+        _check_may_abort(claim, choice, reported)
     function = _function(choice.function_id, contract, manifest, graph)
     versions = read_versions(choice.property, function, contract, manifest)
     questions, others = versions.questions, versions.function_ids[1:]
     for question in questions:
         _check_started(claim, choice, question)
-        _check_origin(claim, choice, kinds, question)
-        _check_unset(claim, choice, kinds, question)
+        _check_origin(claim, choice, reported, question)
+        _check_unset(claim, choice, reported, question)
         _check_waiting(claim, choice, question)
     claimed = _claimed_functions(claim, graph)
     covered = {row.key: row for item in versions.function_ids for row in manifest.closure(item)}
@@ -396,7 +402,7 @@ def _says_set(term: Term, ways: set[str], also: Callable[[Term], bool]) -> bool:
 
 def _is_handed_on(place: Term, ways: set[str]) -> bool:
     *_, start = reached_through(place)
-    return start.op == "result" or start.name in ways
+    return start.op == "result" or show(start) in ways
 
 
 def _excuses(row: Term, sign: str, what: Term, ways: set[str]) -> bool:
@@ -451,8 +457,8 @@ def _claimed_kinds(claim: Claim, choice: Choice) -> tuple[ModelErrorKind, ...]:
                               f"{hint.basis if hint is not None else rule} reports "
                               f"{', '.join(fixed) or 'no fault of the model'}, not {', '.join(chosen)}")
         chosen = tuple(sorted(set(fixed)))
-    if not chosen and choice.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR and not never_ends(
-            claim, choice.derived_failure):
+    if not chosen and choice.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR and not (
+            choice.failure_classes or never_ends(claim, choice.derived_failure)):
         raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
                           "claimed_error_kinds has to name the fault that the claim reports")
     if chosen and choice.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR and not names_fault(

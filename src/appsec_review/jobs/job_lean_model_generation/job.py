@@ -20,6 +20,7 @@ from appsec_review.interchange import GapCode, ProducerStatus
 from appsec_review.jobs.artifacts import (
     CPP_CASE_MATERIAL,
     CPP_PLAN_AND_SUMMARY,
+    HISTORY_DOCUMENTS,
     LEAN_COMPONENT_CONTRACT,
     LEAN_CONTRACT_CHOICE,
     LEAN_MODEL_GENERATION_TOOL_IO,
@@ -75,6 +76,7 @@ from .project import (
     beginnings,
     choose_scope,
     compile_project,
+    files_all_missing,
     folder_identity,
     library_files,
     open_project,
@@ -87,7 +89,7 @@ from .project import (
 from .rounds import outside_digests, round_items
 from .settings import JOB_ID, ModelGenerationSettings
 
-CONSUMES = (REVIEW_INTAKE, CPP_PLAN_AND_SUMMARY, CPP_CASE_MATERIAL)
+CONSUMES = (REVIEW_INTAKE, HISTORY_DOCUMENTS, CPP_PLAN_AND_SUMMARY, CPP_CASE_MATERIAL)
 PRODUCES = (
     LEAN_COMPONENT_CONTRACT,
     LEAN_CONTRACT_CHOICE,
@@ -159,6 +161,7 @@ class _Generation:
     lean_factory: LeanFactory
     scope_loader: ScopeLoader
     components: dict[str, dict[str, Any]] = field(default_factory=dict)
+    not_applicable: list[dict[str, Any]] = field(default_factory=list)
     gaps: list[dict[str, Any]] = field(default_factory=list)
     folders: dict[tuple[str, str], str] = field(default_factory=dict)
     lean: LeanTools | None = None
@@ -214,6 +217,13 @@ class _Generation:
         self.components[contract.contract_id].update(status="failed", reason=reason[:4000])
         self.gap(f"component {contract.contract_id} has no model: {reason}", contract.contract_id, code)
 
+    def leave_out(self, contract: ComponentContract, missing: Sequence[str]) -> None:
+        """Later jobs report every component without a model, so a contract about other code is not one."""
+        del self.components[contract.contract_id]
+        self.not_applicable.append({
+            "contract_id": contract.contract_id, "configured_contract": plain(contract.ref),
+            "reason": f"the source of this run has none of its files: {', '.join(missing)}"[:4000]})
+
     def blame(self, error: Exception, what: str) -> None:
         if isinstance(error, FIXED_BY_OPERATOR):
             self.host_failures.append(what)
@@ -227,22 +237,14 @@ class _Generation:
     def publish_choice(self, choice: ContractChoice) -> None:
         """Publish who answers for functions that several contracts list, with a gap where none of them does."""
         self.job.write_json(LEAN_CONTRACT_CHOICE, "contract-choice.json", choice.to_dict())
-        commits = {row.contract_id: row.git_sha for row in choice.contracts}
         unanswered: dict[tuple[str, ...], list[str]] = defaultdict(list)
         for row in choice.shared_functions:
             if row.answered_by is None:
                 unanswered[tuple(item.contract_id for item in row.listed_by)].append(row.qualified_name)
         for contracts, functions in sorted(unanswered.items()):
-            if choice.commit is None:
-                reason = "the commit of this run is unknown"
-            else:
-                several = any(commits[name] == choice.commit for name in contracts)
-                reason = (f"{'more than one' if several else 'none'} of them is for the commit of this run, "
-                          f"{choice.commit[:12]}")
-            named = ", ".join(f"{name} ({(commits[name] or 'no commit')[:12]})" for name in contracts)
             more = f" and {len(functions) - 3} more" * (len(functions) > 3)
             self.gap(f"no contract answers for {len(functions)} function{'s' * (len(functions) > 1)} that several "
-                     f"contracts list, because {reason}. Contracts: {named}. Functions: {', '.join(functions[:3])}{more}")
+                     f"contracts list, because {choice.no_answer(contracts)}. Functions: {', '.join(functions[:3])}{more}")
 
     # Build profiles
 
@@ -262,6 +264,9 @@ class _Generation:
             self.gap(f"C++ project {case} was not built: {reason}", case, GapCode.INPUT_UNAVAILABLE)
         profiles: dict[str, list[tuple[IndexScope, ComponentContract]]] = defaultdict(list)
         for contract in contracts:
+            if missing := files_all_missing(scopes, contract):
+                self.leave_out(contract, missing)
+                continue
             try:
                 profiles[contract.build_profile].append((choose_scope(scopes, contract), contract))
             except ValueError as error:
@@ -506,19 +511,20 @@ def _generate(unit: UnitContext, native_factory: NativeFactory, lean_factory: Le
             run.gap(f"no usable contract is for target {' or '.join(names)}, but there are contracts for {' and '.join(close)}. "
                     f"If this is the same target, set `target = \"{close[-1]}\"` for this job",
                     code=GapCode.INPUT_UNAVAILABLE)
-    status = (ProducerStatus.COMPLETED_WITH_GAPS if run.gaps else ProducerStatus.COMPLETED if selection.contracts
+    status = (ProducerStatus.COMPLETED_WITH_GAPS if run.gaps else ProducerStatus.COMPLETED if run.components
               else ProducerStatus.NOT_APPLICABLE)
-    known = {contract.contract_id for contract in selection.contracts}
     result = {
         "terminal_status": status.value,
         "run_target_names": list(names),
         "contract_target_names": contract_targets,
         "no_contract": no_contract,
         "components": [run.components[key] for key in sorted(run.components)],
+        "not_applicable": run.not_applicable,
         "contracts_for_other_targets": [{"contract_id": key, "target": target} for key, target in selection.others],
-        "unused_previous_rounds": [row.contract_id for row in settings.previous_rounds if row.contract_id not in known],
+        "unused_previous_rounds": [row.contract_id for row in settings.previous_rounds
+                                   if row.contract_id not in run.components],
         "unused_boundary_functions": [row.contract_id for row in settings.boundary_functions
-                                      if row.contract_id not in known],
+                                      if row.contract_id not in run.components],
         "contract_choice": None if choice is None else choice.to_dict(),
         "gaps": run.gaps,
     }
@@ -528,7 +534,7 @@ def _generate(unit: UnitContext, native_factory: NativeFactory, lean_factory: Le
 
 def _lost(_unit: UnitContext, _reason: str) -> Mapping[str, Any]:
     return {"run_target_names": [], "contract_target_names": [], "no_contract": None,
-            "components": [], "contracts_for_other_targets": [], "unused_previous_rounds": [],
+            "components": [], "not_applicable": [], "contracts_for_other_targets": [], "unused_previous_rounds": [],
             "unused_boundary_functions": [], "contract_choice": None}
 
 

@@ -1,0 +1,16 @@
+{
+  "sources": [
+    "app/src/json_fields.hpp"
+  ],
+  "parameters": {
+    "camera::text_field": "agg_result:Ptr obj:Ptr key:Ptr fallback:Ptr",
+    "camera::list_length": "obj:Ptr key:Ptr",
+    "camera::clamped_item": "item:Ptr low:32 high:32",
+    "camera::clamped_field": "obj:Ptr key:Ptr fallback:32 low:32 high:32",
+    "camera::int_field": "obj:Ptr key:Ptr fallback:64"
+  },
+  "outside": {
+    "_ZNK8nlohmann4json3getIlEET_v": "i64 (ptr)",
+    "_ZNSt13runtime_errorC1EPKc": "void (ptr, ptr)"
+  }
+}

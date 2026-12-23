@@ -39,13 +39,13 @@ sys.path[:0] = [item for item in (str(ROOT / "src"), str(ROOT / "tools/ddnet")) 
 
 import ddnet  # noqa: E402
 
-from appsec_review.lean.determination import expressions, outside  # noqa: E402
+from appsec_review.lean.determination import describing, expressions, outside  # noqa: E402
 from appsec_review.lean.determination._fields import plain  # noqa: E402
 from appsec_review.lean.determination.component import (  # noqa: E402
     ComponentContract, ExternalAssumption, constructed_class, split_name)
 from appsec_review.lean.determination.identity import Dependency, OutsideSource, SnapshotRef, Tool  # noqa: E402
 from appsec_review.lean.determination.inventory import CallGraph, FunctionFingerprint  # noqa: E402
-from appsec_review.lean.determination.libraries import outside_id  # noqa: E402
+from appsec_review.lean.determination.libraries import LibraryUse, outside_id  # noqa: E402
 from appsec_review.lean.determination.vocabulary import DependencyKind, FunctionRole  # noqa: E402
 from appsec_review.lean.extract import debuginfo  # noqa: E402
 from appsec_review.lean.extract.capture import (  # noqa: E402
@@ -56,6 +56,7 @@ from appsec_review.lean.extract.capture import (  # noqa: E402
     capture,
     read_compile_commands,
 )
+from appsec_review.lean.extract.held import Registers  # noqa: E402
 from appsec_review.lean.extract.inventory import (  # noqa: E402
     Origins,
     Program,
@@ -117,8 +118,26 @@ def settings() -> dict[str, Any]:
     symbols = [row["symbol"] for row in document["outside"]]
     if repeated := {symbol for symbol in symbols if symbols.count(symbol) > 1}:
         raise SystemExit(f"more than one [[outside]] row for {sorted(repeated)}")
+    read_libraries(document)
     share_facts(document)
     return document
+
+
+def read_libraries(document: dict[str, Any]) -> None:
+    """Replace the names under `libraries` by the files. They describe library functions for every project."""
+    found, problems = describing.load_libraries(ROOT / describing.LIBRARIES_DIR)
+    names = document.get("libraries", ())
+    if missing := sorted(set(names) - found.keys()):
+        raise SystemExit("\n".join((f"no usable library file for {missing}", *problems)))
+    document["libraries"] = {name: found[name] for name in names}
+    if twice := sorted(library_symbols(document).keys() & {row["symbol"] for row in document["outside"]}):
+        raise SystemExit(f"a library file describes {twice}, so they need no [[outside]] row")
+
+
+def library_symbols(config: Mapping[str, Any]) -> dict[str, str]:
+    """The functions that a library file describes, and the ID of that library."""
+    return {item.symbol: name for name, library in config.get("libraries", {}).items()
+            for entry in library.functions for item in entry.symbols}
 
 
 #: What a component says itself about a fact that several of them keep.
@@ -286,6 +305,7 @@ class Function:
     key: tuple[str, str]
     code: Compiled
     result: Translated | Refused
+    registers: Registers
 
     @property
     def id(self) -> str:
@@ -304,13 +324,13 @@ class Function:
         """
         names: list[str] = []
         rows = []
-        for parameter in self.code.params:
+        for parameter, held in zip(self.code.params, self.registers.params, strict=True):
             base = ident((parameter.name or "arg").removesuffix(".coerce"))
             base += "_" * (base in RESERVED)
             name = next(item for item in (base, *(f"{base}_{n}" for n in range(2, 99))) if item not in names)
             names.append(name)
             try:
-                rows.append((name, lean_type(scalar(parameter.ty)), parameter))
+                rows.append((name, lean_type(held.ty if held else scalar(parameter.ty)), parameter))
             except Refuse:
                 continue
         if isinstance(self.result, Translated):
@@ -320,7 +340,10 @@ class Function:
     @property
     def returns(self) -> str:
         """The Lean type of the result, whether or not there is a model yet."""
-        return lean_type(self.result.program.ret if isinstance(self.result, Translated) else scalar(self.code.ret))
+        held = self.registers.result
+        if isinstance(self.result, Translated):
+            return lean_type(self.result.program.ret)
+        return lean_type(held.ty if held else scalar(self.code.ret))
 
 
 @dataclass(frozen=True)
@@ -480,7 +503,8 @@ class Description:
             where = self.program.by_key[key]
             code = self.program.project.units[where[0]].module.function(where[1])
             assert code is not None
-            out.append(Function(row, component, role, where, code, self.library.translated(where)))
+            found = self.program.project.registers(*where)
+            out.append(Function(row, component, role, where, code, self.library.translated(where), found))
         unknown = {(component, name) for component, names in entries.items() for name in names} - used
         if unknown:
             raise SystemExit(f"entries that this build does not compile: {sorted(unknown)}")
@@ -511,7 +535,7 @@ class Description:
     def outside_calls(self, key: str) -> dict[str, set[str]]:
         """The outside functions that a compiled function calls itself, and the types of those calls."""
         where, found = self.program.by_key.get(key), dict[str, set[str]]()
-        symbols = {row["symbol"] for row in self.config["outside"]}
+        symbols = {row["symbol"] for row in self.config["outside"]} | library_symbols(self.config).keys()
         if where is None or symbols.isdisjoint(self.program.bodies[where].definition.calls):
             return found
         code = self.program.project.units[where[0]].module.function(where[1])
@@ -1086,10 +1110,12 @@ class ContractWriter:
         Each has the ID that the generator gives the function, so the statement about a caller finds it.
         A function of DDNet that ends the process is stated too, without a formal text: the contract then
         names every compiled function that gets no model. Library functions that do so are the generator's.
+        A function that a library file describes gets no row. The contract names the library instead.
         """
-        reached = self.d.outside_types(self.functions)
+        described = library_symbols(self.d.config)
+        reached = {name: types for name, types in self.d.outside_types(self.functions).items() if name not in described}
         rows = {row["symbol"]: row for row in self.d.config["outside"]}
-        if unknown := set().union(*(self.d.externals(f) for f in self.functions)) - set(rows):
+        if unknown := set().union(*(self.d.externals(f) for f in self.functions)) - {*rows, *described}:
             raise SystemExit(f"{self.component['id']} calls functions that no assumption describes: {sorted(unknown)}")
         for symbol in sorted(reached):
             item = rows[symbol]
@@ -1141,6 +1167,12 @@ class ContractWriter:
         return (f"In this build, only these functions write {', '.join(item['state'])} through a pointer, reference or object of "
                 f"the class: {shown}.")
 
+    def libraries(self) -> list[dict[str, Any]]:
+        """The library files that describe a function which the component reaches."""
+        described = library_symbols(self.d.config)
+        used = {described[name] for name in self.d.outside_types(self.functions) if name in described}
+        return [plain(LibraryUse(name, self.d.config["libraries"][name].identity_sha256, ())) for name in sorted(used)]
+
     def contract(self) -> ComponentContract:
         functions = []
         for f in self.functions:
@@ -1155,9 +1187,10 @@ class ContractWriter:
                            for row in (*self.d.config["exclusion"], *self.component.get("exclusion", ()), *self.unstated())
                            if not (row.get("server_only") and self.component.get("every_program"))],
             "differences": [*self.d.config.get("difference", ()), *self.component.get("difference", ())],
-            "interfaces": self.interfaces(), "programs": self.programs()}
+            "interfaces": self.interfaces(), "programs": self.programs(), "libraries": self.libraries()}
         contract = ComponentContract.from_mapping(document)
         package = model_package(self.d, contract, self.component["id"])
+        add_libraries(self.d, contract, package)
         document["assumptions"] += other_types(contract.assumptions, package.manifest.generated_assumptions)
         return ComponentContract.from_mapping(document)
 
@@ -1210,6 +1243,14 @@ def model_package(d: Description, contract: ComponentContract, name: str) -> Mod
     unknown = sha256(b"only used to check that statements compile")
     chain = Toolchain(Tool("clang", "18", unknown), Tool("lean", "4", unknown), OutsideSource("compile image", unknown))
     return build_manifest(d.program, d.graph, contract, chain, d.origins, name, library=d.library)
+
+
+def add_libraries(d: Description, contract: ComponentContract, package: ModelPackage) -> ComponentContract:
+    """The contract with the library descriptions that its models use, as the model generation job adds them."""
+    try:
+        return describing.pin_descriptions(describing.expand(contract, d.config.get("libraries", {})), package.manifest)
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
 
 
 def contract_id(component: str) -> str:
@@ -1293,6 +1334,9 @@ def lean(name: str, config: Mapping[str, Any]) -> int:
     for component in written(config):
         contract = ContractWriter(d, component).contract()
         package = model_package(d, contract, component["id"])
+        if contract.libraries:
+            contract = add_libraries(d, contract, package)
+            package = model_package(d, contract, component["id"])
         texts |= package.modules
         for row in package.manifest.functions:
             if contract.function(row.function_id) is None or not row.modeled:

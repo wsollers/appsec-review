@@ -182,6 +182,22 @@ class _Spent(_Stop):
         super().__init__(StepResult.SPENT, detail)
 
 
+def known_texts(statement: Provable, model: Mapping[str, str]) -> dict[str, str]:
+    """The modules that a proof of the statement can rest on: those of the model, its library and its statement."""
+    return {**model, **support_modules(), **{row.name: row.source for row in statement.statement.modules}}
+
+
+def reached(texts: Mapping[str, str], start: Iterable[str]) -> list[str]:
+    """The modules of ``texts`` that these modules use, themselves included."""
+    found, waiting = [], list(start)
+    while waiting:
+        name = waiting.pop()
+        if name in texts and name not in found:
+            found.append(name)
+            waiting.extend(IMPORT.findall(texts[name]))
+    return sorted(found)
+
+
 @dataclass
 class _Work:
     """One statement being proved. ``cost`` and ``lean`` are what the next step still has to account for.
@@ -220,16 +236,6 @@ class _Work:
     def kept(self) -> tuple[Piece, ...]:
         """Each piece comes after those it uses, because a shared one never uses one about the statement."""
         return *self.shelf.pieces, *self.pieces
-
-    def reached(self, start: Iterable[str]) -> list[str]:
-        """The modules of the models and their library that these modules use, themselves included."""
-        found, waiting = [], list(start)
-        while waiting:
-            name = waiting.pop()
-            if name in self.texts and name not in found:
-                found.append(name)
-                waiting.extend(IMPORT.findall(self.texts[name]))
-        return sorted(found)
 
 
 @dataclass
@@ -300,10 +306,9 @@ class ProofSearch:
                  deadline: float) -> Attempt:
         with self._turns.setdefault(statement.statement_sha256, threading.Lock()):
             own = time.monotonic() + self.limits.seconds
-            texts = {**ground.component.modules, **support_modules(),
-                     **{row.name: row.source for row in statement.statement.modules}}
             work = _Work(ground, statement, folder, self._shelves.setdefault(ground.contract_id, Shelf()),
-                         min(own, deadline), "statement" if own < deadline else "job", texts)
+                         min(own, deadline), "statement" if own < deadline else "job",
+                         known_texts(statement, ground.component.modules))
             steps = self._steps(work, known)
         return Attempt(work.checked, tuple(steps))
 
@@ -465,7 +470,7 @@ class ProofSearch:
         return {
             **goal, "model": {name: work.model[name] for name in group.functions},
             "called": _called({name: work.model[name] for name in called}),
-            "library": {name: work.texts[name] for name in work.reached(start) if name in support},
+            "library": {name: work.texts[name] for name in reached(work.texts, start) if name in support},
             "general_lemmas": self._library, "lemmas": lemmas, "answers": group.answers,
             "attempts": _shown(group.attempts), "tries_left": self.limits.tries - group.refused,
             **({"earlier_proof": _earlier(group.known)} if group.known is not None else {}),

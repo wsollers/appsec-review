@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+import re
 from typing import Any, ClassVar
 
 from ..contracts import ALLOWED_STANDARD_AXIOMS
@@ -42,6 +43,8 @@ from .vocabulary import (
 MODEL_MANIFEST_SCHEMA = "appsec-review/lean-model-manifest/1"
 FUNCTION_CORRESPONDENCE_SCHEMA = "appsec-review/lean-function-correspondence/1"
 DESCRIPTION_TESTS_SCHEMA = "appsec-review/lean-description-tests/1"
+NOT_EXAMINED = "nothing has looked at that code"
+_HELD_RE = re.compile(r"Held [0-9]+")
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,7 +113,9 @@ class ModelVariable:
     """Storage that exists for the whole run and that a model uses without knowing what it holds.
 
     ``name`` is the model's own name for it. ``constant`` storage is never written, but another file
-    says what is in it.
+    says what is in it. ``declared_const`` is whether C++ calls it ``const``, or None if the build does not
+    record that. Such storage is not ``constant`` if the program sets it up while it runs, and then the model
+    does not report a later write to it.
     """
 
     name: str
@@ -118,12 +123,13 @@ class ModelVariable:
     source_type: str
     size: int
     constant: bool
+    declared_const: bool | None = False
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> ModelVariable:
         read = Fields(raw, where)
         result = cls(read.text("name", 5000), read.text("qualified_name", 5000), read.text("source_type", 5000),
-                     read.integer("size", 1), read.boolean("constant"))
+                     read.integer("size", 1), read.boolean("constant"), read.optional("declared_const", read.boolean))
         read.done()
         return result
 
@@ -175,6 +181,52 @@ class UncheckedLimit:
 
 
 @dataclass(frozen=True, slots=True)
+class RegisterMember:
+    """A member that can be read on its own, at a byte ``offset`` in its register.
+
+    ``variant`` marks a part of a union. Such a part need not have a value, because another one may be in use.
+    """
+
+    name: str
+    source_type: str
+    offset: int
+    size: int
+    variant: bool
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> RegisterMember:
+        read = Fields(raw, where)
+        result = cls(read.text("name", 1000), read.text("source_type", 5000), read.integer("offset", 0),
+                     read.integer("size", 1), read.boolean("variant"))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class RegisterLayout:
+    """The members of a structure that a parameter of the Lean type ``Held size`` receives in a register.
+
+    ``parameter`` is null for the result. Bytes that no member uses have no value.
+    """
+
+    parameter: str | None
+    size: int
+    members: tuple[RegisterMember, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> RegisterLayout:
+        read = Fields(raw, where)
+        result = cls(read.optional("parameter", read.identifier), read.integer("size", 1),
+                     read.items("members", RegisterMember.from_mapping, minimum=1))
+        read.done()
+        if any(member.offset + member.size > result.size for member in result.members):
+            raise read.fail("members", "must lie inside the register")
+        if len(set(result.members)) != len(result.members):
+            raise read.fail("members", "must not contain duplicates")
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class ModelFunction:
     """One compiled function and either its Lean definition or the reason there is none.
 
@@ -183,7 +235,8 @@ class ModelFunction:
     they do in ``FunctionFingerprint``. ``variables`` includes those of everything it calls.
 
     ``unchecked_limits`` covers the function and everything it calls. It is empty when no such place
-    was found, and null when nobody looked.
+    was found, and null when nobody looked. ``registers`` has one entry for each parameter or result of
+    the Lean type ``Held n``.
     """
 
     function_id: str
@@ -208,6 +261,7 @@ class ModelFunction:
     not_modeled_detail: str | None
     depends_on: tuple[Dependency, ...]
     unchecked_limits: tuple[UncheckedLimit, ...] | None = optional_field(None)
+    registers: tuple[RegisterLayout, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> ModelFunction:
@@ -224,8 +278,13 @@ class ModelFunction:
             read.optional("not_modeled_reason", lambda name: read.enum(name, NotModeledReason)),
             read.optional("not_modeled_detail", read.text), read_dependencies(read, "depends_on", 1),
             read.optional("unchecked_limits", lambda name: read.items(name, UncheckedLimit.from_mapping, limit=10_000)),
+            read.optional("registers", lambda name: read.items(name, RegisterLayout.from_mapping, minimum=1)) or (),
         )
         read.done()
+        types = {**{item.name: item.lean_type for item in result.parameters}, None: result.result_type}
+        expected = [(name, kind) for name, kind in types.items() if kind is not None and _HELD_RE.fullmatch(kind)]
+        if sorted(expected, key=str) != sorted(((row.parameter, f"Held {row.size}") for row in result.registers), key=str):
+            raise read.fail("registers", "must describe each parameter and result of type Held once, and nothing else")
         unique_by(result.variables, lambda row: row.name, f"{where}.variables")
         if result.unchecked_limits is not None:
             if not result.modeled:
@@ -359,7 +418,9 @@ class BoundaryFunction:
     the code declares it so or the models stop at its calls. ``contradicted`` says that a compiled
     version can return all the same, so nothing may rest on them. ``unit`` is set only for a
     function that is not exported: only code of that unit can call it, and nothing can take its place when
-    the native code is linked.
+    the native code is linked. ``changed_variables`` are the variables of the models, without the constant ones,
+    that the compiled versions can write, themselves or through what they call. Any other keeps its contents. They are
+    None if the code does not show that, and ``changed_reason`` then says why.
     """
 
     symbol: str
@@ -370,14 +431,17 @@ class BoundaryFunction:
     never_returns: bool
     said_to_end: tuple[str, ...]
     contradicted: bool
+    changed_variables: tuple[str, ...] | None
+    changed_reason: str | None
 
     @classmethod
     def of(cls, symbol: str, source: BoundarySource, assumption_ids: tuple[str, ...],
-           bodies: tuple[BoundaryBody, ...], said_to_end: tuple[str, ...] = (),
-           unit: str | None = None) -> BoundaryFunction:
+           bodies: tuple[BoundaryBody, ...], said_to_end: tuple[str, ...] = (), unit: str | None = None,
+           changed: tuple[str, ...] | None = None, reason: str | None = NOT_EXAMINED) -> BoundaryFunction:
         """With the answers that follow from the compiled versions."""
         return cls(symbol, unit, source, assumption_ids, bodies, bool(bodies) and all(row.never_returns for row in bodies),
-                   said_to_end, bool(said_to_end) and any(row.can_return for row in bodies))
+                   said_to_end, bool(said_to_end) and any(row.can_return for row in bodies), changed,
+                   reason if changed is None else None)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> BoundaryFunction:
@@ -385,13 +449,18 @@ class BoundaryFunction:
         result = cls(read.symbol("symbol"), read.optional("unit", read.path), read.enum("source", BoundarySource),
                      read.scalars("assumption_ids", "identifier"),
                      read.items("bodies", BoundaryBody.from_mapping, minimum=1), read.boolean("never_returns"),
-                     read.scalars("said_to_end", "identifier"), read.boolean("contradicted"))
+                     read.scalars("said_to_end", "identifier"), read.boolean("contradicted"),
+                     read.optional("changed_variables", lambda name: read.items(
+                         name, lambda item, where: Fields({"value": item}, where).text("value", 5000), limit=1024)),
+                     read.optional("changed_reason", lambda name: read.text(name, 5000)))
         read.done()
+        if (result.changed_variables is None) == (result.changed_reason is None):
+            raise read.fail("changed_reason", "is given exactly if changed_variables is null")
         unique_by(result.bodies, lambda row: row.key, f"{where}.bodies")
         if not set(result.said_to_end) <= set(result.assumption_ids):
             raise read.fail("said_to_end", "names an assumption that is not one of assumption_ids")
         if result != cls.of(result.symbol, result.source, result.assumption_ids, result.bodies, result.said_to_end,
-                            result.unit):
+                            result.unit, result.changed_variables, result.changed_reason):
             raise read.fail("never_returns", "or contradicted does not follow from the bodies")
         return result
 

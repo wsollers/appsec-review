@@ -1,0 +1,29 @@
+schema = "appsec-review/tool/1"
+id = "tool-klee"
+name = "klee"
+version = "3.3"
+license = "NCSA AND LGPL-2.1-or-later AND Apache-2.0 WITH LLVM-exception AND MIT"
+project = "https://github.com/klee/klee"
+purpose = "Symbolic execution of LLVM 18 bitcode for C and C++ harnesses; test inputs and path errors, not Lean proofs or pipeline verdicts."
+architecture = "linux/amd64"
+network = "none"
+user = "10001:10001"
+root_filesystem = "read-only"
+target_mount = "read-only"
+scratch_mount = "read-write"
+capabilities = "drop-all"
+security_opt = "no-new-privileges"
+# Central packaging baseline values below match containers/runtime-policy.toml. Real sources need
+# more memory than this; a caller sets its own limit for each invocation.
+memory = "1g"
+cpus = "2"
+pids_limit = 256
+timeout_seconds = 600
+output_bytes = 16777216
+executable = "/opt/klee/bin/klee"
+additional_executables = ["/opt/klee/bin/ktest-tool", "/opt/klee/bin/klee-stats", "/usr/bin/clang-18", "/usr/bin/clang++-18", "/usr/bin/llvm-link-18", "/usr/bin/timeout"]
+version_argv = ["/opt/klee/bin/klee", "--version"]
+version_expect = "KLEE {version}"
+dependency = "ubuntu:24.04@sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3"
+static_adapter = false
+update = "Select an upstream KLEE release and the LLVM version it supports, keep libc++ at the LLVM version of the pinned Ubuntu packages, refresh assets.lock.json, acquire the dependency closure, record its hash/size and packages.manifest, then validate/build and explicitly smoke tool-klee."

@@ -192,8 +192,11 @@ The job ends with gaps that name each claim and fact that a failure or a limit l
 - **A model call, a proof check or a container fails:** Only that claim or fact is affected. The claim
   is undecided because of `tool_failure` and the job goes on. A claim that rests on an unproved fact is
   undecided because of `internal_fact_not_proved`.
-- **`total_seconds` is over:** Claims and facts that have not started are undecided because of
-  `resource_limit`.
+- **`total_seconds` is over:** The job stops asking, keeps everything that is finished and publishes. A
+  claim for which no proof was tried yet is undecided because of `not_reached`, and one whose proof was
+  cut off because of `resource_limit`. The next run continues with both. The order in which claims get
+  their turn depends only on their IDs, not on the tool or list that reported them. The facts that most
+  claims need come first.
 - **The Lean image cannot be started at all:** The job fails.
 
 An `undecided` result alone is not a gap. The result names its reasons.
@@ -206,8 +209,8 @@ An `undecided` result alone is not a gap. The result names its reasons.
    exactly one. For each `refuted` result, find the modules of its proof in `lean_proof_source`
    and check them again, in the listed order, with the Lean image. For each `confirmed` result, run its
    input in the native build again.
-3. **C. Gaps:** Compare the gaps with the claims that ended with `tool_failure` or `resource_limit`,
-   and with the facts whose record says `unfinished`.
+3. **C. Gaps:** Compare the gaps with the claims that ended with `tool_failure`, `resource_limit` or
+   `not_reached`, and with the facts whose record says `unfinished`.
 4. **D. Baseline:** Keep the results and `lean-determination-round-items.json` of the accepted run.
    Compare outcomes, reasons, time and model use with the next run.
 

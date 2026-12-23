@@ -7,7 +7,9 @@ that objects can have every combination of answers.
 
 The statement about the stand-in then is: some meaning and some behaviour of the library's functions are lawful, meet
 every description in the file, and are rich. Descriptions that contradict each other, even if only for some contents,
-make it false. A decision may rest on the descriptions only if it is proved, for exactly this text.
+make it false. For a function that returns or throws, each of the two has to be possible, so that it cannot meet a
+contradiction about one by always doing the other. A decision may rest on the descriptions only if the statement is
+proved, for exactly this text.
 """
 from __future__ import annotations
 
@@ -72,12 +74,12 @@ def lean_modules(libraries: Iterable[LibraryModule]) -> tuple[StatementModule, .
 
 
 def scope_with(libraries: tuple[LibraryModule, ...], parameters: tuple[tuple[str, str], ...],
-               result: str | None = None) -> Scope:
+               result: str | None = None, *, variables: tuple[str, ...] = ()) -> Scope:
     """What a condition can name. Raises ``ExpressionError`` if two libraries share a word."""
     if not libraries:
-        return Scope(parameters, result)
+        return Scope(parameters, result, variables=variables)
     first, *others = (row.words for row in libraries)
-    return first.along_with(others).scope(parameters, result)
+    return first.along_with(others).scope(parameters, result, variables)
 
 
 @lru_cache(maxsize=64)
@@ -119,12 +121,15 @@ def stand_in_statement(library: LibraryDescriptions, use: LibraryUse) -> LeanSta
     words, imports = module.words, ("CxxModel", module.name)
     parts = [f"deriving instance DecidableEq for {BLOCK}",
              *helpers((term for call, _ in calls for term in call.terms), (row for call, _ in calls for row in call.helpers))]
+    met = [f"Outside{number} {words.variable} ext'" for number in range(len(calls))]
     for number, (call, symbols) in enumerate(calls):
         parts.extend(call.definitions(number, sum(1 for term in call.terms for _ in term.walk()) > LONG, symbols))
-    met = " ∧\n    ".join(f"Outside{number} {words.variable} ext'" for number in range(len(calls)))
+        for name, text in call.possible(number):
+            parts.append(text)
+            met.append(f"{name} {words.variable}")
     parts.append(f"/-- Something meets all of these descriptions together, whatever the objects hold. -/\n"
                  f"def statement : Prop :=\n  ∃ ({words.variable} : {module.name}.Meaning) (ext' : {EXT}),\n"
-                 f"    {module.name}.Lawful {words.variable} ∧ {module.name}.Rich {words.variable} ∧\n    {met}")
+                 f"    {module.name}.Lawful {words.variable} ∧ {module.name}.Rich {words.variable} ∧\n    " + " ∧\n    ".join(met))
     body = "\n\n".join(parts)
     head = "".join(f"import {row}\n" for row in imports)
     name = f"StandIn.{module.name.partition('.')[2]}_{hashlib.sha256(body.encode()).hexdigest()[:16]}"
