@@ -143,6 +143,9 @@ _OTHER = _table(
     ("_ZNSt12out_of_rangeC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE", _FIRST),
     ("_ZNSt12length_errorC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE", _FIRST),
     ("_ZNSt16invalid_argumentC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE", _FIRST),
+    # These do not come back: a failed check of the library itself, and what it throws.
+    ("_ZSt21__glibcxx_assert_failPKciS0_S0_ _ZSt20__throw_system_errori _ZSt16__throw_bad_castv", _KEEPS),
+    ("_ZSt24__throw_out_of_range_fmtPKcz _ZSt21__throw_runtime_errorPKc _ZSt20__throw_future_errori", _KEEPS),
     ("_ZNSt6chrono3_V212steady_clock3nowEv _ZNSt6chrono3_V212system_clock3nowEv", _KEEPS),
     ("crc32 adler32", _KEEPS),
 )  # fmt: skip

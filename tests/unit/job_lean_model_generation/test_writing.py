@@ -136,9 +136,10 @@ def test_a_static_variable_belongs_to_its_file(tmp_path: Path) -> None:
     (f"_ZN{STRING}6appendEPKcm", (0,)), (f"_ZN{STRING}C1EOS4_", (0, 1)), (f"_ZN{STRING}4swapERS4_", (0, 1)),
     (f"_ZN{STRING}9_M_createERmm", (0, 1)), (f"_ZNK{STRING}4sizeEv", ()), (f"_ZNK{STRING}6substrEmm", (0,)),
     (f"_ZNK{STRING}4copyEPcmm", (1,)), ("_ZSt20__throw_length_errorPKc", ()),
-    ("_ZNSt6chrono3_V212steady_clock3nowEv", ()),
+    ("_ZNSt6chrono3_V212steady_clock3nowEv", ()), ("_ZSt20__throw_system_errori", ()),
+    ("_ZSt21__glibcxx_assert_failPKciS0_S0_", ()),
 ])
-def test_members_of_a_string_write_the_strings_they_may_change(name: str, writes: tuple[int, ...]) -> None:
+def test_library_functions_write_only_what_they_may_change(name: str, writes: tuple[int, ...]) -> None:
     found = rule(name)
     assert isinstance(found, Rule) and found.writes == writes
 

@@ -198,7 +198,8 @@ class Writing:
                 out.update(self._named(unit).get(name, "").split())
         for key in self.program.by_key.values():
             unit, name = key
-            if any(True for _ in self._mentioned(unit, self.program.digests[unit].m.defines[name])):
+            # Reading a body can be slow, so ask first whether its unit has one of the variables.
+            if self._named(unit) and any(True for _ in self._mentioned(unit, self.program.digests[unit].m.defines[name])):
                 out |= self._writes(key).escaped
         return frozenset(out)
 
