@@ -4,10 +4,12 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+import json
 import threading
 import time
 from typing import Any, Literal
 
+from appsec_review.lean.contracts import LEAN_TOOL_ID
 from appsec_review.lean.determination.identity import Cost
 
 from .records import LeanUse
@@ -72,11 +74,19 @@ class Meter:
             try:
                 return execute(*args, **kwargs)
             finally:
-                use = getattr(self._local, "use", None)
-                if use is not None:
-                    setattr(use, kind, getattr(use, kind) + time.monotonic() - started)
-                    setattr(use, f"{kind}_runs", getattr(use, f"{kind}_runs") + 1)
+                self._count(kind, time.monotonic() - started)
         return timed
+
+    def receipt(self, data: bytes) -> None:
+        """Count a container from the receipt it left, where its runner cannot be watched."""
+        found = json.loads(data)
+        self._count("lean" if found.get("tool_id") == LEAN_TOOL_ID else "native", found.get("duration_ms", 0) / 1000)
+
+    def _count(self, kind: str, seconds: float) -> None:
+        use = getattr(self._local, "use", None)
+        if use is not None:
+            setattr(use, kind, getattr(use, kind) + seconds)
+            setattr(use, f"{kind}_runs", getattr(use, f"{kind}_runs") + 1)
 
     @contextmanager
     def measure(self) -> Iterator[Use]:
