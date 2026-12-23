@@ -50,3 +50,37 @@ extern const LxVariable lx_variables[];
 extern const bool lx_signs;
 
 [[noreturn]] void lx_bad(const char *why);
+/// End the case because it calls `symbol`, which no run may do. Nothing happens while no case runs.
+void lx_refuse(const char *symbol);
+
+// ---- functions that the models leave outside
+
+/// Such a function with the types that a modeled function calls it with. A type is a letter: p, or
+/// b c s i l for an integer of 1, 8, 16, 32 or 64 bits.
+struct LxOutside {
+  int wrapper;
+  const char *name;  // as the models name it
+  const char *arguments, *results;
+  int keeps;  // 0, or a result can point to memory the library keeps: this many bytes, or -1 for a text
+};
+
+/// For the row of lx_functions with the same number: the functions its model covers, and the rows of
+/// lx_outside that they call. The lists end with null and -1.
+struct LxCaller {
+  const char *const *scope;
+  const int *outside;
+};
+
+extern const LxOutside lx_outside[];
+extern const LxCaller lx_callers[];
+
+/// Any integers and pointers a function returns, as the two registers that hold them.
+struct LxRegisters {
+  uint64_t r[2];
+};
+
+/// The row of lx_outside for a call of wrapper `n` that returns to `from`, or -1 if no model makes it.
+int lx_counts(int n, const void *from);
+void lx_before(int row, const uint64_t *arguments);
+void lx_after(int row, const uint64_t *results);
+void lx_threw(int row);

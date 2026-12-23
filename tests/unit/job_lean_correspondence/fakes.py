@@ -72,7 +72,7 @@ def state_of(target: Target) -> DecisionState:
 
 def saved(target: Target, done: ComponentRound) -> CorrespondencePart:
     return CorrespondencePart(f"round-{target.name}", target.contract, target.graph.inventory,
-                              tuple(done.records.values()), ())
+                              tuple(done.records.values()), (), tuple(done.described.values()))
 
 
 def run(target: Target, fake: Fake, previous: CorrespondencePart | None = None, *, total: int = 1000,
