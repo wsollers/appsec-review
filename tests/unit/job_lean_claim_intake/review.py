@@ -31,6 +31,7 @@ from appsec_review.lean.determination.inventory import FunctionFingerprint
 from appsec_review.lean.determination.run_record import save_run
 from appsec_review.runtime import Artifact, Job, JobContext, JobRunner, TargetAccess
 from appsec_review.runtime.artifacts import current_link_path
+from appsec_review.runtime.resume import ResumePlanner
 from tests.capture_fakes import build_capture_toml
 from tests.unit.lean_determination.examples import PATH, Target, finished, function
 from tests.unit.lean_determination.runs import Run
@@ -93,6 +94,7 @@ def toml(value: object) -> str:
 
 @dataclass(frozen=True)
 class Intake:
+    run_id: str
     status: Mapping[str, Any]
     claims: ClaimSet
     document: Mapping[str, Any]
@@ -148,6 +150,18 @@ class Review:
         return [self.save(row) for row in run.bundles], {
             "path": str(folder.relative_to(self.root)), "sha256": ref.sha256}
 
+    def republish(self, found: Intake, artifact: Artifact, name: str, content: bytes) -> None:
+        """Publish an input of the job once more in the same run, after its claims were made."""
+        JobRunner(load_config(self.root / "appsec-review.toml")).run(
+            producer(artifact.job, [(artifact, name, content)]), run_id=found.run_id)
+
+    def out_of_date(self, found: Intake, target: Checkout) -> tuple[str, ...]:
+        """Why the run would make its claims again instead of reusing them."""
+        config = load_config(self.root / "appsec-review.toml")
+        planner = ResumePlanner(config, config.runtime.runs_dir / found.run_id, [build_job()],
+                                source_fingerprint=target.snapshot.content_sha256 or "", target_root=target.root)
+        return planner.accepted(build_job())[0]
+
     def decide(self, target: Checkout, claims: Sequence[Claim]) -> dict[str, str]:
         """Save a round in which none of the claims could be decided."""
         return self.save(undecided_round(target, claims))
@@ -155,12 +169,12 @@ class Review:
     def run(self, target: Checkout, *, inventories: Sequence[Mapping[str, Any]] | None = None,
             record: Mapping[str, Any] | None = None, ledger: Sequence[Mapping[str, Any]] = (),
             rounds: Sequence[Mapping[str, str]] = (), before: Any = None,
-            previous_run: Mapping[str, str] | None = None, **settings: Any) -> Intake:
+            previous_run: Mapping[str, str] | None = None, review_index: bool = True, **settings: Any) -> Intake:
         intake = {"schema": REVIEW_INTAKE.schema, "fingerprint": {
             "algorithm": target.snapshot.content_algorithm, "sha256": target.snapshot.content_sha256,
             "acquisition": acquired(target) if record is None else record}}
         inputs: list[tuple[Artifact, str, bytes]] = [
-            (REVIEW_INDEX_MANIFEST, "retrieval-manifest.json", b"{}"),
+            *([(REVIEW_INDEX_MANIFEST, "retrieval-manifest.json", b"{}")] if review_index else []),
             (REVIEW_INTAKE, "review-intake.json", json.dumps(intake).encode())]
         for index, row in enumerate([published(target)] if inventories is None else inventories):
             inputs.append((LEAN_SNAPSHOT_INVENTORY, f"part-{index}/snapshot-inventory.json", json.dumps(row).encode()))
@@ -180,7 +194,7 @@ class Review:
             settings_of[CLAIM_LEDGER.job] = tomllib.loads((REPOSITORY / "appsec-review.toml").read_text("utf-8"))[
                 "jobs"][CLAIM_LEDGER.job]["settings"]
         lines = ["[runtime]", 'runs_dir = "runs"', 'data_dir = "data"']
-        for job_id in sorted({*by_job, JOB_ID, "job_lean_model_generation"}):
+        for job_id in sorted({*by_job, REVIEW_INDEX_MANIFEST.job, JOB_ID, "job_lean_model_generation"}):
             values = settings_of.get(job_id, {"enabled": True})
             lines += [f"[jobs.{job_id}]", f'name = "{job_id.removeprefix("job_")}"', f"[jobs.{job_id}.settings]",
                       *(f"{name} = {toml(value)}" for name, value in values.items())]
@@ -190,13 +204,7 @@ class Review:
         loaded = load_config(config)
         runner, run_id = JobRunner(loaded), None
         for job_id, rows in by_job.items():
-            def publish(context: JobContext, rows: list[tuple[Artifact, str, bytes]] = rows) -> dict[str, Any]:
-                for artifact, name, content in rows:
-                    context.write_bytes(artifact, name, content)
-                return {"terminal_status": "SUCCEEDED"}
-
-            run_id = runner.run(Job(job_id, job_id.removeprefix("job_"), publish, target_access=TargetAccess.NONE,
-                                    produces=tuple(dict.fromkeys(row[0] for row in rows))), run_id=run_id)["run_id"]
+            run_id = runner.run(producer(job_id, rows), run_id=run_id)["run_id"]
         if before is not None:
             before()
         outcome = runner.run(build_job(), run_id=run_id, target_root=target.root,
@@ -205,10 +213,21 @@ class Review:
         files = {row.name: (current / "out" / row.name / row.pattern).read_text("utf-8")
                  for row in (LEAN_CLAIM_SET, LEAN_CLAIM_INTAKE)}
         gaps = current / "gaps.jsonl"
-        return Intake(outcome["status"], ClaimSet.from_mapping(json.loads(files[LEAN_CLAIM_SET.name])),
+        return Intake(outcome["run_id"], outcome["status"], ClaimSet.from_mapping(json.loads(files[LEAN_CLAIM_SET.name])),
                       json.loads(files[LEAN_CLAIM_INTAKE.name]), "".join(files.values()),
                       tuple(json.loads(row)["reason"] for row in gaps.read_text("utf-8").splitlines())
                       if gaps.exists() else ())
+
+
+def producer(job_id: str, rows: Sequence[tuple[Artifact, str, bytes]]) -> Job:
+    """A job that publishes the given files."""
+    def publish(context: JobContext) -> dict[str, Any]:
+        for artifact, name, content in rows:
+            context.write_bytes(artifact, name, content)
+        return {"terminal_status": "SUCCEEDED"}
+
+    return Job(job_id, job_id.removeprefix("job_"), publish, target_access=TargetAccess.NONE,
+               produces=tuple(dict.fromkeys(row[0] for row in rows)))
 
 
 def undecided_round(target: Checkout, claims: Sequence[Claim]) -> RoundBundle:

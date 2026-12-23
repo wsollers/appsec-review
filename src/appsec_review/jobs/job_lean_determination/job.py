@@ -21,6 +21,7 @@ from appsec_review.jobs.artifacts import (
 )
 from appsec_review.lean.determination.acceptance import check_complete
 from appsec_review.lean.determination.identity import Cost
+from appsec_review.lean.determination.disagreements import Unfound
 from appsec_review.lean.determination.model import ModelDisagreement
 from appsec_review.lean.determination.result import DeterminationResult
 from appsec_review.lean.determination.reuse import count_undecided
@@ -30,9 +31,10 @@ from appsec_review.runtime import DispatchClass, Job, JobContext, TargetAccess, 
 
 from . import inputs as shared
 from .decide import Decider
-from .inputs import Inputs, published_documents, with_facts
+from .inputs import Inputs, modeled_parts, with_facts
 from .lemmas import FactLemmas
 from .outcome import Case
+from .reading import Lost, Reader
 from .records import ClaimRow, DeterminationRoundItems, FactRoundItems, LeanUse, ObstacleRow, Route
 from .settings import JOB_ID, DeterminationSettings
 from .stage import (
@@ -87,11 +89,22 @@ def _needs_facts(inputs: Inputs) -> bool:
                for part in inputs.grounds[row.contract.id].state.facts_needed(row.assumption_ids).values())
 
 
+def _few(names: Sequence[str]) -> str:
+    more = f" and {len(names) - 2} more" if len(names) > 2 else ""
+    return ", ".join(name if len(name) <= 80 else f"{name[:77]}..." for name in names[:2]) + more
+
+
+def _unfound(row: Unfound) -> str:
+    held = (f"{_few(row.instead)} has the same name or code and counts as the same" if row.instead else
+            "Nothing modeled has the same name or code, so a changed copy under a new name is not held back")
+    return (f"an earlier round saw a wrong model where {_few([gone.key for gone in row.gone])} "
+            f"{'ran' if row.item.traced else 'can have run'}, and no build has it any more. {held}")
+
+
 def _gaps(stage: Stage, cases: Sequence[Case], facts: FactRoundItems | None) -> list[Any]:
     """What this run could not examine because something was missing or broke."""
     inputs = stage.inputs
-    rows = [(GapCode.INPUT_UNAVAILABLE, row.contract_id, f"no model of {row.contract_id} was published")
-            for row in inputs.unmodeled]
+    rows = stage.lost()
     rows += [(GapCode.INPUT_UNAVAILABLE, row.round_id,
               f"this run has no model of {row.contract_id}, so its earlier decisions were not reused")
              for row in inputs.rounds if row.plan is None and row.contract_id is not None]
@@ -99,10 +112,12 @@ def _gaps(stage: Stage, cases: Sequence[Case], facts: FactRoundItems | None) -> 
     lost = Counter(contract_id for row in recorded.values() for contract_id, _ in row.missing)
     rows += [(GapCode.INPUT_UNAVAILABLE, contract_id,
               f"{contract_id}: {count} record(s) of whether real calls fit the description of an outside function are "
-              "missing or can't be read, so no claim that rests on one of these descriptions can be refuted") for contract_id, count in sorted(lost.items())]
-    if facts is None and _needs_facts(inputs):
-        rows.append((GapCode.INPUT_UNAVAILABLE, inputs.claims.ref.sha256,
-                     "no facts about objects were published, so no claim that rests on one can be refuted"))
+              "missing or can't be read, so no claim that rests on one of these descriptions can be refuted")
+             for contract_id, count in sorted(lost.items())]
+    known = next((row.state.disagreements for row in inputs.grounds.values()), None)
+    if known is not None:
+        rows += [(GapCode.INPUT_UNAVAILABLE, row.item.disagreement_id, _unfound(row))
+                 for row in known.unfound(inputs.builds.values(), modeled_parts(inputs.grounds))]
     if (facts is not None and facts.settings_sha256 != stage.settings_sha256
             and any(row.problem is not None for row in facts.facts)):
         rows.append((GapCode.INPUT_UNAVAILABLE, inputs.claims.ref.sha256,
@@ -114,9 +129,17 @@ def _gaps(stage: Stage, cases: Sequence[Case], facts: FactRoundItems | None) -> 
 
 
 def _decide(stage: Stage) -> tuple[Mapping[str, Any], Sequence[Any], Mapping[str, Any]]:
-    inputs, facts = with_facts(stage.job, stage.inputs)
+    reader, helpful = Reader(stage.job), Reader(stage.job)
+    inputs, facts = with_facts(reader, stage.inputs)
+    known = helpful.records(LEAN_FACT_LEMMAS, FactLemmas.from_mapping,
+                            "The proof search starts without them.")[0] if facts else ()
+    if facts is None and not reader.lost:
+        reader.lost.append(Lost(LEAN_FACT_ROUND_ITEMS.name, "no facts about objects were published, so no claim that rests "
+                                "on one can be refuted"))
+    needed = reader.lost if _needs_facts(inputs) else ()
+    inputs = replace(inputs, lost=(*inputs.lost, *needed, *helpful.lost))
     stage = replace(stage, inputs=inputs)
-    for lemmas in map(FactLemmas.from_mapping, published_documents(stage.job, LEAN_FACT_LEMMAS) if facts else ()):
+    for _, lemmas in known:
         if lemmas.contract_id in inputs.grounds:
             lemmas.put_on(stage.search.shelf(lemmas.contract_id), inputs.grounds[lemmas.contract_id])
     decider = Decider(inputs, stage.tools, stage.search, stage.store, stage.meter, stage.preparation,

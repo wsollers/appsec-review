@@ -57,6 +57,9 @@ def _gaps(run: SavedRun, unanswered: int) -> list[dict[str, Any]]:
     record = run.record
     found = [_gap(GapCode.INPUT_UNAVAILABLE, f"{row.contract.id} has no round in this run: {row.explanation}",
                   row.contract.id) for row in record.without_round]
+    found += [_gap(GapCode.INPUT_UNAVAILABLE, f"{row.unread_files} of {row.files} files of build profile "
+                   f"{row.build_profile} did not compile, so this run says little about the claims",
+                   row.build_profile) for row in record.builds if row.mostly_unread]
     found += [_gap(GapCode.INPUT_UNAVAILABLE, f"{row.job_id} did not finish" if row.status is None else
                    f"{row.job_id} ended {row.status.value} with {sum(item.count for item in row.gaps)} gaps", row.job_id)
               for row in record.jobs if not row.finished]

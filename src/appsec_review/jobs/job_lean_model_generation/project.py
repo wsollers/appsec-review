@@ -395,6 +395,13 @@ def library_image(project: Project, executor: ContainerExecutor) -> Ask:
     return partial(native_request, executor, project.source_root)
 
 
+def linked_from(project: Project, tool_image: OutsideSource) -> OutsideSource | None:
+    """The image that ``library_image`` asks, or None if nobody recorded it."""
+    if project.image is not None:
+        return OutsideSource("the project's build image", str(project.image["image_id"]).removeprefix("sha256:"))
+    return None if SYSROOT in project.mounts.values() else tool_image
+
+
 def library_record(project: Project, tool_image: OutsideSource, libraries: Collection[LinkedLibrary],
                    imports: LibraryImports | str | None,
                    built: Mapping[str, tuple[BuiltFile, ...]] | None = None) -> dict[str, Any]:

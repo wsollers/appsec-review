@@ -385,6 +385,74 @@ def test_the_order_matters_where_an_object_exists_and_a_listed_function_can_run(
     assert changes.order(listed, ("fill", "drop"), found.things) == WITHIN | more
 
 
+#: ``kept`` has an object with a count, a list behind it and one more field after the list.
+LIST = """define void @kept(ptr %p) {
+  ret void
+}
+define void @first(ptr %p) {
+  %at = getelementptr inbounds i8, ptr %p, i64 8
+  store i8 1, ptr %at, align 1
+  ret void
+}
+define void @later(ptr %p) {
+  %at = getelementptr inbounds i8, ptr %p, i64 20
+  store i8 1, ptr %at, align 1
+  ret void
+}
+define i32 @main() {
+  %object = alloca [32 x i8], align 8
+  call void @kept(ptr %object)
+  call void @first(ptr %object)
+  call void @later(ptr %object)
+  ret i32 0
+}
+"""
+
+
+@pytest.mark.parametrize(("text", "writers"), [
+    ("chained(i, u64(p), 4, u8(p + 8 + i), u8(p + 8 + i) \u2264 244)", {"first", "later"}),
+    ("every(i, 16, u8(p + 8 + i) \u2264 244)", {"first", "later"}),
+    ("every(i, 1, u8(p + 8 + i) \u2264 244)", {"first"}),
+    ("every(i, 4, u8(p + 8 + 8 * i) \u2264 244)", {"first"}),
+], ids=["chained", "every", "one-entry", "steps"])
+def test_a_condition_about_each_entry_speaks_of_all_of_them(tmp_path: Path, text: str, writers: set[str]) -> None:
+    changes = Changes(objects(tmp_path, TARGET + of_the_target(LIST), ["kept"]))
+    assert {name for name, ways in changes.about([Listed("kept", text)]).changes.items() if "write" in ways} == writers
+
+
+#: ``kept`` has a list of three entries. The first eight bytes of each are the address of the next one, a number follows.
+LINKED = """declare ptr @malloc(i64)
+define void @kept(ptr %p) {
+  ret void
+}
+define void @other(ptr %p) {
+  store i32 1, ptr %p
+  ret void
+}
+define i32 @main() {
+  %object = alloca [16 x i8], align 8
+  %a = call ptr @malloc(i64 16)
+  %b = call ptr @malloc(i64 16)
+  %c = call ptr @malloc(i64 16)
+  store ptr %a, ptr %object
+  store ptr %b, ptr %a
+  store ptr %c, ptr %b
+  store ptr null, ptr %c
+  %at = getelementptr inbounds i8, ptr ENTRY, i64 8
+  call void @kept(ptr %object)
+  call void @other(ptr %at)
+  ret i32 0
+}
+"""
+
+
+@pytest.mark.parametrize(("entry", "changed"), [("%a", True), ("%b", True), ("%c", True), ("%object", False)])
+def test_a_condition_about_a_list_speaks_of_every_entry(tmp_path: Path, entry: str, changed: bool) -> None:
+    changes = Changes(objects(tmp_path, TARGET + of_the_target(LINKED.replace("ENTRY", entry)), ["kept"]))
+    text = "linked(x, ptr(p), ptr(x), from_malloc(x) \u2227 plain(x + 8, 4))"
+    assert ("other" in changes.about([Listed("kept", text)]).changes) is changed
+
+
 PARAMETERS = """define void @f(ptr %this, i32 %s.coerce, i64 %s.coerce1, i32 %0, ptr %fuel, i1 %a.b, double %x) {
 entry:
   ret void

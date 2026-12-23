@@ -144,8 +144,13 @@ def out_of_stack(claim: Claim, derived_failure: str | None = None) -> str | None
             "failure nor rule it out")
 
 
-def why_unset(claim: Claim, derived_failure: str | None = None) -> str | None:
-    """What makes the claim one about data that was never set, or None."""
+def why_unset(claim: Claim, derived_failure: str | None = None, kinds: Iterable[ModelErrorKind] = ()) -> str | None:
+    """What makes the claim one about data that was never set, or None. ``kinds`` are the faults it is taken to report."""
+    return _why_unset(claim, derived_failure) or (
+        "the claim is taken to report data that was never set" if ModelErrorKind.UNINITIALIZED_READ in kinds else None)
+
+
+def _why_unset(claim: Claim, derived_failure: str | None) -> str | None:
     rule = rule_of(claim)
     if claim.alert is not None and hint_of(claim) is None and rule not in _ABOUT_UNSET:
         return None

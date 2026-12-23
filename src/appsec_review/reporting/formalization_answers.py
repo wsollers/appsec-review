@@ -26,10 +26,11 @@ from appsec_review.lean.determination.claims import Claim, ClaimSet
 from appsec_review.lean.determination.component import ExternalAssumption
 from appsec_review.lean.determination.dependencies import DecisionState
 from appsec_review.lean.determination.description_tests import DescriptionRecord
+from appsec_review.lean.determination.disagreements import KnownDisagreements, ModeledPart
 from appsec_review.lean.determination.facts import NOT_ATTEMPTED, index_facts
 from appsec_review.lean.determination.identity import Agent, Cost, SnapshotRef, Tool
 from appsec_review.lean.determination.inventory import CallGraph, FunctionFingerprint
-from appsec_review.lean.determination.model import ModelDisagreement, assumption_index
+from appsec_review.lean.determination.model import assumption_index
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.result import AssumptionUse, DeterminationResult, SharedPart
 from appsec_review.lean.determination.rounds import RoundItem
@@ -136,7 +137,8 @@ class Answer:
     rests on a fact about an object, which leaves aside writes from memory errors elsewhere. ``modelled`` says that the
     finding got a Lean statement, or that a tool could compile the code its harness needs. The outcome
     ``not_tested`` is for a tool whose harness nobody could write, because the writing session was blocked or never
-    started. It says nothing about the tool, unlike ``undecided``.
+    started. It says nothing about the tool, unlike ``undecided``. ``harness_by`` is the model that wrote the harness or
+    native test, or that gave a reason for leaving it out.
     """
 
     finding_id: str
@@ -159,6 +161,7 @@ class Answer:
     stops_only: tuple[str, ...] = ()
     third_party: tuple[str, ...] = ()
     object_facts: bool = False
+    harness_by: str | None = None
     cost: Cost = Cost()
 
     @classmethod
@@ -184,12 +187,14 @@ class Answer:
             judged_threads=raw.get("judged_threads", False),
             callers_rule_out_input=raw.get("callers_rule_out_input", False), described=tuple(raw.get("described", ())),
             stops_only=tuple(raw.get("stops_only", ())), third_party=tuple(raw.get("third_party", ())),
-            object_facts=raw.get("object_facts", False),
+            object_facts=raw.get("object_facts", False), harness_by=raw.get("harness_by"),
             cost=Cost.from_mapping(raw["cost"], "answer.cost") if "cost" in raw else Cost(), **asked)
         if extra := sorted(set(result.stops_only) - set(result.described)):
             raise ValueError(f"stops_only names {extra[0]}, which is not in described")
         if result.callers_rule_out_input and not result.judged_callers:
             raise ValueError("callers_rule_out_input is set without judged_callers")
+        if result.harness_by and (method not in TOOLS or result.outcome == NOT_TESTED):
+            raise ValueError("harness_by is only for a tool that tested the finding")
         if method == "sanitizers" and result.outcome == REFUTED:
             return replace(result, problems=(*result.problems, "sanitizers cannot show that a failure is impossible"))
         return result
@@ -200,7 +205,8 @@ class Answers:
     """All answers of one method for one list.
 
     ``total`` counts work shared by several findings once, and ``build`` is what the models cost before
-    any finding was judged. ``upkeep`` says what the pipeline reused or made again in a round, and ``runs``
+    any finding was judged. ``refused`` is what models used up in sessions that they refused to finish, which
+    ``total`` leaves out. ``upkeep`` says what the pipeline reused or made again in a round, and ``runs``
     whether each run it was read from finished, with the attempts of its jobs. ``second`` has the answers of a
     second attempt after a broad failure. They count only for the findings in ``stopped``.
     """
@@ -211,6 +217,7 @@ class Answers:
     upkeep: tuple[Mapping[str, Any], ...] = ()
     total: Cost | None = None
     build: Cost | None = None
+    refused: Cost | None = None
     runs: tuple[Mapping[str, Any], ...] = ()
     second: Mapping[str, Answer] = field(default_factory=dict)
     stopped: frozenset[str] = frozenset()
@@ -220,9 +227,9 @@ class Answers:
         require_schema(raw, ANSWERS_SCHEMA)
         method = one_of(raw["method"], (PIPELINE, *TOOLS, *READINGS), "method")
         rows = unique_by_finding((Answer.from_mapping(row, method) for row in raw["answers"]), "answers")
-        total, build = (Cost.from_mapping(raw[name], f"answers.{name}") if raw.get(name) is not None else None
-                        for name in ("total_cost", "build_cost"))
-        return cls(raw["list_id"], method, rows, tuple(raw.get("upkeep", ())), total, build)
+        total, build, refused = (Cost.from_mapping(raw[name], f"answers.{name}") if raw.get(name) is not None else None
+                                 for name in ("total_cost", "build_cost", "refused_cost"))
+        return cls(raw["list_id"], method, rows, tuple(raw.get("upkeep", ())), total, build, refused)
 
 
 # -- pipeline runs ---------------------------------------------------------------------------------------
@@ -287,7 +294,7 @@ class _Run:
     checks: Mapping[str, Mapping[str, StatementCheck]]
     failures: Mapping[str, Mapping[str, tuple[StatementCheck, ...]]]
     tested: Mapping[str, DescriptionRecord]
-    disagreements: tuple[ModelDisagreement, ...]
+    disagreements: KnownDisagreements
     problems: tuple[str, ...]
 
     @classmethod
@@ -303,10 +310,13 @@ class _Run:
                 raise ValueError(f"{parts[0].round_id} and its run mix the answers of {len(found)} checking agents")
         checkers = {subject: agent for subject in CheckSubject for agent in agents[
             subject is CheckSubject.FAILURE_CLASS]} or None
-        return cls(tuple(parts), bundles, {name: CallGraph(part.inventory) for name, part in bundles.items()},
+        graphs = {name: CallGraph(part.inventory) for name, part in bundles.items()}
+        return cls(tuple(parts), bundles, graphs,
                    {name: index_checks(part.statement_checks, checkers) for name, part in bundles.items()},
                    {name: index_failures(part.statement_checks, checkers) for name, part in bundles.items()},
-                   recorded_tests(bundles.values()), recorded_disagreements(bundles.values()),
+                   recorded_tests(bundles.values()), KnownDisagreements.of(
+                       recorded_disagreements(bundles.values()), (ModeledPart(
+                           part.manifest, graphs[name], part.correspondences) for name, part in bundles.items())),
                    shared_problems(bundles.values()))
 
     def state(self, contract_id: str, result: DeterminationResult) -> DecisionState:

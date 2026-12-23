@@ -19,6 +19,7 @@ MODEL_ROOTS = ("/esbmc-vfs/",)
 OBJECT_MODES = ("constructed", "arbitrary")
 BASE_ASSUMPTIONS = (
     "Global and static variables hold their initial values when the function is called.",
+    "A variable that another file defines holds any value, but a static class member defined there is zero.",
     "Allocation of the harness inputs succeeds, and no pointer argument is null except callbacks.",
     "The function is called once.",
 )
@@ -33,17 +34,21 @@ _NAMED_RETURN = re.compile(r"return_value\$_(.+?)\$\d+=")
 _CALLEE = re.compile(r"(?:[^=(]*=)?(~?[A-Za-z_]\w*|operator[^\s\w(]+|operator\(\)|operator \w+)\(")
 _SYMBOL = re.compile(
     r"^Symbol\.+: (.*)\nModule\.+: .*\nBase name\.+: (.*)\nMode\.+: .*\nType\.+: (.*)$", re.M)
+_EXTERNAL = re.compile(
+    r"^Symbol\.+: .*\nModule\.+: .*\nBase name\.+: (\w+)\n(?:(?!Symbol\.+: ).*\n)*?"
+    r"Flags\.+: .*\bstatic_lifetime extern\b", re.M)
 _PARAMETER = re.compile(r"^(.*)::(\d+)$")
 _IDENTIFIER = re.compile(r"[A-Za-z_]\w*|operator[^\s\w]+")
-_INTEGER = re.compile(r"(?:const )?(?:(?:un)?signed )?(?:long long int|long int|short int|int|short|long|char)")
-_SCALAR = re.compile(
-    r"(?:(?:un)?signed )?(?:long long int|long int|short int|int|short|long|char)|_Bool|float|double|long double")
+#: ESBMC prints ``unsigned int`` as ``unsigned``.
+_WHOLE = r"(?:(?:un)?signed|(?:(?:un)?signed )?(?:long long int|long int|short int|int|short|long|char))"
+_INTEGER = re.compile(rf"(?:const )?{_WHOLE}")
+_SCALAR = re.compile(rf"{_WHOLE}|_Bool|float|double|long double")
 _CHARACTER = frozenset({"char", "signed char", "unsigned char", "void"})
 _LENGTH_NAME = re.compile(
     r"(size|len|length|count|num|bytes|cap|capacity|avail|max|limit)|^n$|^sz$|cb$", re.I)
 _END_NAME = re.compile(r"(end|last|limit|stop)$", re.I)
 _SETUP_NAME = re.compile(r"(reset|init|initialize|initialise|open|load|start|setup|create)", re.I)
-_VECTOR = re.compile(r"\bstd::vector<((?:(?:un)?signed )?(?:long int|int|short int|char))[,>]")
+_VECTOR = re.compile(r"\bstd::vector<(unsigned|(?:(?:un)?signed )?(?:long int|int|short int|char))[,>]")
 
 
 class HarnessUnavailable(ValueError):
@@ -71,6 +76,8 @@ class Function:
     spans: Mapping[str, tuple[int, int]]
     #: Two-way branches in ``file``, counted per line and column.
     branches: Mapping[tuple[int, int], int] = field(default_factory=dict)
+    #: Variables the body names that this translation unit declares but does not define.
+    externals: frozenset[str] = frozenset()
 
     @property
     def path(self) -> tuple[str, ...] | None:
@@ -106,6 +113,8 @@ class Listing:
             "stubbed": sorted(name for name in called if name not in self.by_name),
             "modelled": sorted({function.name for function in reached
                                 if function.file is not None and function.file.startswith(MODEL_ROOTS)}),
+            "external_variables": sorted({name for function in reached for name in function.externals
+                                          if not (function.file or "").startswith(MODEL_ROOTS)}),
             "indirect_calls": sum(function.indirect_calls for function in reached),
         }
 
@@ -243,10 +252,12 @@ def _c_parameters(symbols: str) -> dict[str, tuple[Parameter, ...]]:
 def parse_listing(symbols: str, goto: str, *, language: str) -> Listing:
     """Join the symbol table (types) with the GOTO listing (bodies, calls and source spans)."""
     parameters, receivers = _cpp_parameters(symbols) if language == "c++" else (_c_parameters(symbols), {})
+    externals = frozenset(_EXTERNAL.findall(symbols))
     functions: dict[str, Function] = {}
     header: tuple[str, str] | None = None
     spans: dict[str, tuple[int, int]] = {}
     calls: set[str] = set()
+    words: set[str] = set()
     branches: dict[tuple[str, int, int], int] = {}
     place = ("", 0, 0)
     indirect = instructions = 0
@@ -260,12 +271,13 @@ def parse_listing(symbols: str, goto: str, *, language: str) -> Listing:
         functions[symbol] = Function(
             symbol, name, file, start, end, parameters.get(_without_unit(symbol), ()),
             receivers.get(symbol), frozenset(calls), indirect, instructions, dict(spans),
-            {(line, column): count for (path, line, column), count in branches.items() if path == file})
+            {(line, column): count for (path, line, column), count in branches.items() if path == file},
+            externals & words)
 
     for line in goto.splitlines():
         if line == _SEPARATOR:
             close()
-            header, spans, calls, branches, indirect, instructions = None, {}, set(), {}, 0, 0
+            header, spans, calls, words, branches, indirect, instructions = None, {}, set(), set(), {}, 0, 0
         elif header is None:
             match = _HEADER.match(line)
             header = (match.group(1), match.group(2)) if match is not None else None
@@ -275,7 +287,10 @@ def parse_listing(symbols: str, goto: str, *, language: str) -> Listing:
             low, high = spans.get(path, (number, number))
             spans[path] = (min(low, number), max(high, number))
             place = (path, number, int(location.group(3) or 0))
-        elif _BRANCH.match(line) is not None:
+            continue
+        if externals and header is not None:
+            words.update(re.findall(r"\w+", line))
+        if _BRANCH.match(line) is not None:
             branches[place] = branches.get(place, 0) + 1
         elif (call := _CALL.match(line)) is not None:
             name = _callee(call.group(1))

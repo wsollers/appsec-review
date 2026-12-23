@@ -98,6 +98,7 @@
         "statement_not_bound",
         "statement_not_accepted",
         "assumption_not_supported",
+        "caller_without_source",
         "assumption_unconfirmed",
         "model_contradicted",
         "native_result_not_modeled",
@@ -502,6 +503,7 @@
             "caller_coverage",
             "uncaught_exceptions",
             "other_builds",
+            "callbacks",
             "description_tests",
             "model_disagreement",
             "shared_facts",
@@ -854,7 +856,7 @@
             "no",
             "cannot_tell"
           ],
-          "description": "The agent's answer whether a direct caller hands on something that the condition depends on. Only when code above the direct callers was missing. A yes in answer needs no here."
+          "description": "The agent's answer whether a direct caller hands on something that the condition depends on. Only for a condition about the direct callers. A yes in answer needs no here."
         }
       }
     },
@@ -1625,6 +1627,7 @@
           "enum": [
             "may_change",
             "can_call",
+            "caller_without_source",
             "is_called",
             "calls_caller",
             "other_writes",

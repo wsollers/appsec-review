@@ -53,8 +53,8 @@
         },
         {
           "precondition_id": "unpacker",
-          "statement": "`pUnpacker` was just reset: its position is the start of its data and its error flag is 0. The data is 0 to 1395 initialized, writable bytes with any values. None of the five objects is part of it.",
-          "lean_expr": "writable(pUnpacker, 32) ∧ aligned(pUnpacker, 8) ∧ u8(pUnpacker + 24) = 0 ∧ ptr(pUnpacker) = ptr(pUnpacker + 8) ∧ 0 ≤ distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)) ∧ distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)) ≤ 1395 ∧ plain(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ writable(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pUnpacker, 32, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pId, 4, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pSys, 1, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pUuid, 16, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pPacker, 2096, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)))",
+          "statement": "`pUnpacker` was just reset: its position is the start of its data and its error flag is 0. The data is at most 64 KiB of initialized, writable bytes with any values. None of the five objects is part of it.",
+          "lean_expr": "writable(pUnpacker, 32) ∧ aligned(pUnpacker, 8) ∧ u8(pUnpacker + 24) = 0 ∧ ptr(pUnpacker) = ptr(pUnpacker + 8) ∧ 0 ≤ distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)) ∧ distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)) ≤ 65536 ∧ plain(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ writable(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pUnpacker, 32, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pId, 4, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pSys, 1, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pUuid, 16, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pPacker, 2096, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)))",
           "assumption_ids": [
             "MESSAGE-UNPACKER",
             "NO-ANTIBOT-MODULE"
@@ -364,7 +364,7 @@
           "assumption_ids": [
             "INDEX-TO-ID"
           ],
-          "confirms_only": false
+          "confirms_only": true
         }
       ]
     },
@@ -674,10 +674,20 @@
         },
         {
           "precondition_id": "unpacker",
-          "statement": "`pUnpacker` was reset. Its position is between the start and the end of its live buffer. The bytes from there to the end are initialized and writable, have any values and do not contain the unpacker.",
-          "lean_expr": "writable(pUnpacker, 32) ∧ aligned(pUnpacker, 8) ∧ initialized(pUnpacker, 24 + 1) ∧ u8(pUnpacker + 24) ≤ 1 ∧ 0 ≤ distance(ptr(pUnpacker), ptr(pUnpacker + 8)) ∧ 0 ≤ distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)) ∧ distance(ptr(pUnpacker), ptr(pUnpacker + 16)) ≤ 2147483647 ∧ plain(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ writable(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pUnpacker, 32, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)))",
+          "statement": "`pUnpacker` points to a live, writable CUnpacker.",
+          "lean_expr": "writable(pUnpacker, 32) ∧ aligned(pUnpacker, 8)",
           "assumption_ids": [
-            "UNPACKER-IN-USE"
+            "UUID-UNPACKER"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "unpacker-state",
+          "statement": "`pUnpacker` was reset, and its buffer is still alive and unchanged. So all four fields are set, and the bytes from the current position to the end can be unpacked. They have any values.",
+          "lean_expr": "initialized(pUnpacker, 24 + 1) ∧ u8(pUnpacker + 24) ≤ 1 ∧ 0 ≤ distance(ptr(pUnpacker), ptr(pUnpacker + 8)) ∧ 0 - 2147483648 ≤ distance(ptr(pUnpacker), ptr(pUnpacker + 16)) ∧ distance(ptr(pUnpacker), ptr(pUnpacker + 16)) ≤ 2147483647 ∧ (0 ≤ distance(ptr(pUnpacker), ptr(pUnpacker + 16)) → 0 ≤ distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ (distance(ptr(pUnpacker), ptr(pUnpacker + 16)) < 0 → ptr(pUnpacker + 8) = ptr(pUnpacker)) ∧ (0 < distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)) → plain(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ writable(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pUnpacker, 32, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))))",
+          "assumption_ids": [
+            "UNPACKER-STATE",
+            "UNPACKER-USE"
           ],
           "confirms_only": false
         },
@@ -731,10 +741,20 @@
         },
         {
           "precondition_id": "unpacker",
-          "statement": "`pUnpacker` was reset. Its position is between the start and the end of its live buffer. The bytes from there to the end are initialized and writable, have any values and do not contain the unpacker.",
-          "lean_expr": "writable(pUnpacker, 32) ∧ aligned(pUnpacker, 8) ∧ initialized(pUnpacker, 24 + 1) ∧ u8(pUnpacker + 24) ≤ 1 ∧ 0 ≤ distance(ptr(pUnpacker), ptr(pUnpacker + 8)) ∧ 0 ≤ distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)) ∧ distance(ptr(pUnpacker), ptr(pUnpacker + 16)) ≤ 2147483647 ∧ plain(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ writable(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pUnpacker, 32, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)))",
+          "statement": "`pUnpacker` points to a live, writable CUnpacker.",
+          "lean_expr": "writable(pUnpacker, 32) ∧ aligned(pUnpacker, 8)",
           "assumption_ids": [
-            "UNPACKER-IN-USE"
+            "UUID-UNPACKER"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "unpacker-state",
+          "statement": "`pUnpacker` was reset, and its buffer is still alive and unchanged. So all four fields are set, and the bytes from the current position to the end can be unpacked. They have any values.",
+          "lean_expr": "initialized(pUnpacker, 24 + 1) ∧ u8(pUnpacker + 24) ≤ 1 ∧ 0 ≤ distance(ptr(pUnpacker), ptr(pUnpacker + 8)) ∧ 0 - 2147483648 ≤ distance(ptr(pUnpacker), ptr(pUnpacker + 16)) ∧ distance(ptr(pUnpacker), ptr(pUnpacker + 16)) ≤ 2147483647 ∧ (0 ≤ distance(ptr(pUnpacker), ptr(pUnpacker + 16)) → 0 ≤ distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ (distance(ptr(pUnpacker), ptr(pUnpacker + 16)) < 0 → ptr(pUnpacker + 8) = ptr(pUnpacker)) ∧ (0 < distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)) → plain(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ writable(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pUnpacker, 32, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))))",
+          "assumption_ids": [
+            "UNPACKER-STATE",
+            "UNPACKER-USE"
           ],
           "confirms_only": false
         },
@@ -797,10 +817,30 @@
         },
         {
           "precondition_id": "packer",
-          "statement": "`pPacker` was reset. Its buffer has the recorded size, is writable and does not overlap the packer's other fields. The current position is in the buffer or at its end.",
-          "lean_expr": "writable(pPacker, 2088) ∧ aligned(pPacker, 8) ∧ initialized(pPacker + 16, 32 + 1 - 16) ∧ u64(pPacker + 8) ≤ 2147483647 ∧ writable(ptr(pPacker), u64(pPacker + 8)) ∧ separate(pPacker, 32 + 1, ptr(pPacker), u64(pPacker + 8)) ∧ u8(pPacker + 32) ≤ 1 ∧ ptr(pPacker + 24) = ptr(pPacker) + u64(pPacker + 8) ∧ 0 ≤ distance(ptr(pPacker), ptr(pPacker + 16)) ∧ 0 ≤ distance(ptr(pPacker + 16), ptr(pPacker + 24))",
+          "statement": "`pPacker` points to a live, writable CPacker.",
+          "lean_expr": "writable(pPacker, 2088) ∧ aligned(pPacker, 8)",
           "assumption_ids": [
-            "PACKER-IN-USE"
+            "UUID-PACKER"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "packer-buffer",
+          "statement": "The buffer of `pPacker` has the recorded size, is writable and does not overlap the packer's own fields.",
+          "lean_expr": "u64(pPacker + 8) ≤ 2147483647 ∧ writable(ptr(pPacker), u64(pPacker + 8)) ∧ separate(pPacker, 32 + 1, ptr(pPacker), u64(pPacker + 8))",
+          "assumption_ids": [
+            "PACKER-MEMORY",
+            "PACKER-USE"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "packer-position",
+          "statement": "`pPacker` was reset, so its current position, its end and its error flag are set. The end is the buffer plus its size, and the current position is in the buffer or at its end. The error flag is 0 or 1.",
+          "lean_expr": "initialized(pPacker + 16, 32 + 1 - 16) ∧ u8(pPacker + 32) ≤ 1 ∧ ptr(pPacker + 24) = ptr(pPacker) + u64(pPacker + 8) ∧ 0 ≤ distance(ptr(pPacker), ptr(pPacker + 16)) ∧ 0 ≤ distance(ptr(pPacker + 16), ptr(pPacker + 24))",
+          "assumption_ids": [
+            "PACKER-STATE",
+            "PACKER-USE"
           ],
           "confirms_only": false
         },
@@ -1011,12 +1051,12 @@
   "interfaces": [
     {
       "interface_id": "datagrams",
-      "description": "UDP datagrams from connected clients. The server reads the number or the UUID of each message in them here.",
+      "description": "UDP datagrams. The server reads the number or the UUID of each message from a client here, and the game client those of each message from a server.",
       "calls": []
     },
     {
       "interface_id": "map-and-demo-files",
-      "description": "Map files that the server loads and copies, and demo files that it reads back. Both name item types by UUID.",
+      "description": "Map files and demo files that the server, the game client and the tools read. Both name item types by UUID, and demo files also hold messages.",
       "calls": []
     },
     {
@@ -1029,17 +1069,21 @@
     {
       "assumption_id": "MESSAGE-UNPACKER",
       "kind": "caller_obligation",
-      "statement": "UnpackMessageId gets an unpacker that was just reset with the data of one received message and not used since. The data is at most 1395 initialized bytes that may be written. The unpacker, the packer and the three results are not part of it. The values of the bytes are not limited in any way, and there may be none.",
+      "statement": "UnpackMessageId gets an unpacker that was just reset with the data of one message and not used since. The data is at most 64 KiB of initialized bytes that may be written. The unpacker, the packer and the three results are not part of it. The values of the bytes are not limited in any way, and there may be none.",
       "guarantor": "caller",
-      "guarantor_detail": "The only caller resets a local unpacker with the packet's data and size right before (server.cpp:1759-1767). The data is a chunk inside m_aChunkData, which has 1397 bytes (network.h:186), behind a chunk header of at least 2 bytes (network.cpp:57-127).",
+      "guarantor_detail": "All four callers reset a local unpacker right before. The data is a chunk of a received packet, at most 1395 bytes in m_aChunkData (server.cpp:1759-1767, client.cpp:1640-1649, network.h:186), or a message from a demo file. That one lies in a member of 64 KiB and has the size that CVariableInt::Decompress returned (demo.cpp:675-682, demo.h:133).",
       "formal_role": "hypothesis",
-      "lean_expr": "writable(pUnpacker, 32) ∧ aligned(pUnpacker, 8) ∧ u8(pUnpacker + 24) = 0 ∧ ptr(pUnpacker) = ptr(pUnpacker + 8) ∧ 0 ≤ distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)) ∧ distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)) ≤ 1395 ∧ plain(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ writable(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pUnpacker, 32, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pId, 4, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pSys, 1, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pUuid, 16, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pPacker, 2096, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)))",
+      "lean_expr": "writable(pUnpacker, 32) ∧ aligned(pUnpacker, 8) ∧ u8(pUnpacker + 24) = 0 ∧ ptr(pUnpacker) = ptr(pUnpacker + 8) ∧ 0 ≤ distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)) ∧ distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)) ≤ 65536 ∧ plain(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ writable(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pUnpacker, 32, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pId, 4, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pSys, 1, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pUuid, 16, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pPacker, 2096, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)))",
       "origin": "model",
       "source_refs": [
         "src/engine/server/server.cpp:1756-1772",
-        "src/engine/server/server.cpp:3116-3136",
-        "src/engine/shared/network.h:179-188",
-        "src/engine/shared/network.cpp:57-127"
+        "src/engine/client/client.cpp:1638-1656",
+        "src/engine/client/client.cpp:2794-2808",
+        "src/tools/demo_extract_chat.cpp:147-160",
+        "src/engine/shared/demo.cpp:666-688",
+        "src/engine/shared/demo.cpp:745-750",
+        "src/engine/shared/demo.h:128-133",
+        "src/engine/shared/network.h:179-188"
       ],
       "describes": [
         {
@@ -1049,8 +1093,18 @@
         },
         {
           "kind": "function_closure",
+          "subject": "_ZN10CNetClient4RecvEP9CNetChunkPib",
+          "sha256": "91b1de6c348f795c90dbd6687b7c2ba9874b849ebeeca8775e170892c86368a8"
+        },
+        {
+          "kind": "function_closure",
           "subject": "_ZN10CNetServer4RecvEP9CNetChunkPi",
           "sha256": "f95938496249f1e79f6a31759404581d386cc19b6a78fd3b605b531969232ccc"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN11CDemoPlayer6DoTickEv",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         }
       ],
       "keepers": null
@@ -1062,7 +1116,7 @@
       "guarantor": "deployment",
       "guarantor_detail": "CMakeLists.txt:123 turns the ANTIBOT option off by default, and then CAntibot::OnEngineSimulateClientMessage always returns false (antibot.cpp:266). It is the only other source of messages (server.cpp:3140-3153).",
       "formal_role": "hypothesis",
-      "lean_expr": "writable(pUnpacker, 32) ∧ aligned(pUnpacker, 8) ∧ u8(pUnpacker + 24) = 0 ∧ ptr(pUnpacker) = ptr(pUnpacker + 8) ∧ 0 ≤ distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)) ∧ distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)) ≤ 1395 ∧ plain(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ writable(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pUnpacker, 32, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pId, 4, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pSys, 1, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pUuid, 16, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pPacker, 2096, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)))",
+      "lean_expr": "writable(pUnpacker, 32) ∧ aligned(pUnpacker, 8) ∧ u8(pUnpacker + 24) = 0 ∧ ptr(pUnpacker) = ptr(pUnpacker + 8) ∧ 0 ≤ distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)) ∧ distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)) ≤ 65536 ∧ plain(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ writable(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pUnpacker, 32, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pId, 4, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pSys, 1, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pUuid, 16, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pPacker, 2096, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)))",
       "origin": "model",
       "source_refs": [
         "CMakeLists.txt:123",
@@ -1083,12 +1137,15 @@
       "kind": "caller_obligation",
       "statement": "UnpackMessageId gets pointers to an `int`, a `bool` and a UUID for its results. These three, the unpacker and the packer are five separate live objects. The results need not be initialized.",
       "guarantor": "caller",
-      "guarantor_detail": "The only caller passes the addresses of five local variables (server.cpp:1759-1768).",
+      "guarantor_detail": "Each of the four callers passes the addresses of five local variables (server.cpp:1759-1768, client.cpp:1640-1649 and 2796-2805, demo_extract_chat.cpp:149-157).",
       "formal_role": "hypothesis",
       "lean_expr": "writable(pId, 4) ∧ aligned(pId, 4) ∧ writable(pSys, 1) ∧ writable(pUuid, 16) ∧ separate(pId, 4, pSys, 1) ∧ separate(pId, 4, pUuid, 16) ∧ separate(pSys, 1, pUuid, 16) ∧ separate(pId, 4, pUnpacker, 32) ∧ separate(pSys, 1, pUnpacker, 32) ∧ separate(pUuid, 16, pUnpacker, 32) ∧ separate(pId, 4, pPacker, 2096) ∧ separate(pSys, 1, pPacker, 2096) ∧ separate(pUuid, 16, pPacker, 2096) ∧ separate(pUnpacker, 32, pPacker, 2096)",
       "origin": "model",
       "source_refs": [
-        "src/engine/server/server.cpp:1756-1772"
+        "src/engine/server/server.cpp:1756-1772",
+        "src/engine/client/client.cpp:1638-1656",
+        "src/engine/client/client.cpp:2794-2808",
+        "src/tools/demo_extract_chat.cpp:147-160"
       ],
       "describes": [
         {
@@ -1104,14 +1161,17 @@
       "kind": "caller_obligation",
       "statement": "The packer given to UnpackMessageId is a live, writable CMsgPacker. Its contents do not matter: before UnpackMessageId adds anything, it constructs the packer anew in the same place.",
       "guarantor": "caller",
-      "guarantor_detail": "The only caller passes a local CMsgPacker (server.cpp:1761). protocol_ex.cpp:67 and 72 construct it anew with placement new, and nothing reads it before that.",
+      "guarantor_detail": "Each caller passes a local CMsgPacker (server.cpp:1761, client.cpp:1642 and 2798, demo_extract_chat.cpp:151). protocol_ex.cpp:67 and 72 construct it anew with placement new, and nothing reads it before that.",
       "formal_role": "hypothesis",
       "lean_expr": "writable(pPacker, 2096) ∧ aligned(pPacker, 8)",
       "origin": "model",
       "source_refs": [
         "src/engine/server/server.cpp:1756-1772",
+        "src/engine/client/client.cpp:1638-1656",
+        "src/engine/client/client.cpp:2794-2808",
+        "src/tools/demo_extract_chat.cpp:147-160",
         "src/engine/shared/protocol_ex.cpp:57-77",
-        "src/engine/message.h:9-31"
+        "src/engine/message.h:9-26"
       ],
       "describes": [
         {
@@ -1123,19 +1183,25 @@
       "keepers": null
     },
     {
-      "assumption_id": "UNPACKER-IN-USE",
+      "assumption_id": "UUID-UNPACKER",
       "kind": "caller_obligation",
-      "statement": "UnpackUuid gets a live unpacker that was reset. Its position is where the `codec` component leaves it: between the start and the end of its live buffer. The bytes from there to the end are initialized, have any values, may be written and do not contain the unpacker.",
+      "statement": "UnpackUuid gets a live unpacker that it may change.",
       "guarantor": "caller",
-      "guarantor_detail": "All calls are in UnpackMessageId (protocol_ex.cpp:46, 60, 82, 94), which passes on the unpacker it got. In between it only calls GetInt, UnpackUuid and Error. The contract of `codec` states what these keep.",
+      "guarantor_detail": "All calls are in UnpackMessageId (protocol_ex.cpp:46, 60, 82, 94), which passes on the unpacker it got. That is a local variable of its caller.",
       "formal_role": "hypothesis",
-      "lean_expr": "writable(pUnpacker, 32) ∧ aligned(pUnpacker, 8) ∧ initialized(pUnpacker, 24 + 1) ∧ u8(pUnpacker + 24) ≤ 1 ∧ 0 ≤ distance(ptr(pUnpacker), ptr(pUnpacker + 8)) ∧ 0 ≤ distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)) ∧ distance(ptr(pUnpacker), ptr(pUnpacker + 16)) ≤ 2147483647 ∧ plain(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ writable(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pUnpacker, 32, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)))",
+      "lean_expr": "writable(pUnpacker, 32) ∧ aligned(pUnpacker, 8)",
       "origin": "model",
       "source_refs": [
         "src/engine/shared/protocol_ex.cpp:20-106",
-        "src/engine/shared/packer.cpp:96-222"
+        "src/engine/server/server.cpp:1756-1772",
+        "src/engine/client/client.cpp:1638-1656"
       ],
       "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z15UnpackMessageIdPiPbP5CUuidP9CUnpackerP10CMsgPacker",
+          "sha256": "d4ca9cc6439876c7847dcb8040212419800ea10cba011b70a1e06d13b082d98f"
+        },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager10UnpackUuidEP9CUnpacker",
@@ -1145,19 +1211,95 @@
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager10UnpackUuidEP9CUnpackerP5CUuid",
           "sha256": "2f6d7751e87e4278019e1d94465106ae6dbe791ec07c8c9bdb09bb1f2ef2c791"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN9CUnpacker6GetIntEv",
-          "sha256": "50b91f323bc7fde941804bd03b131d5b3b8d2af00f714e42f96c7da541d588ce"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN9CUnpacker6GetRawEi",
-          "sha256": "cfa088014126af5e9cd9a2d4c958caac39615849fc8fe6e1dda949bef87272d1"
         }
       ],
       "keepers": null
+    },
+    {
+      "assumption_id": "UNPACKER-USE",
+      "kind": "caller_obligation",
+      "statement": "The unpacker given to UnpackUuid was reset before. The buffer given to Reset is still alive, and nobody but the unpacker's methods changed it since.",
+      "guarantor": "caller",
+      "guarantor_detail": "The four callers of UnpackMessageId reset the unpacker right before (server.cpp:1759, client.cpp:1640 and 2797, demo_extract_chat.cpp:150). UnpackMessageId then only calls GetInt, UnpackUuid and Error on it (protocol_ex.cpp:20-106).",
+      "formal_role": "ambient",
+      "lean_expr": null,
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/protocol_ex.cpp:20-106",
+        "src/engine/server/server.cpp:1756-1772",
+        "src/engine/client/client.cpp:1638-1656",
+        "src/engine/client/client.cpp:2794-2808",
+        "src/tools/demo_extract_chat.cpp:147-160"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z15UnpackMessageIdPiPbP5CUuidP9CUnpackerP10CMsgPacker",
+          "sha256": "d4ca9cc6439876c7847dcb8040212419800ea10cba011b70a1e06d13b082d98f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12CUuidManager10UnpackUuidEP9CUnpacker",
+          "sha256": "79cbc0452583404cd21dd25445677c7c3c9d05ab7ef42a1cbe96a87a4acca824"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12CUuidManager10UnpackUuidEP9CUnpackerP5CUuid",
+          "sha256": "2f6d7751e87e4278019e1d94465106ae6dbe791ec07c8c9bdb09bb1f2ef2c791"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "UNPACKER-STATE",
+      "kind": "data_invariant",
+      "statement": "The class keeps this fact: all four fields are set, and the error flag is 0 or 1. The start, the current position and the end point into one live buffer or just past its end, and the current position is not before the start. If the end is not before the start, the current position is not behind the end. Otherwise it is still at the start. The bytes from the current position to the end are initialized, may be written and are not part of the unpacker. This holds when Reset returns. Every other method keeps it, and so does `CUuidManager::UnpackUuid`, which reads a UUID with GetRaw. In this build, only these functions write CUnpacker.m_pStart, CUnpacker.m_pCurrent, CUnpacker.m_pEnd, CUnpacker.m_Error through a pointer, reference or object of the class: CUnpacker::Reset (packer.cpp:96), CUnpacker::GetInt (packer.cpp:104), CUnpacker::GetUncompressedInt (packer.cpp:139), CUnpacker::GetString (packer.cpp:169), CUnpacker::GetRaw (packer.cpp:206).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "Reset stores the buffer's start, the start plus an `int`, and a cleared flag (packer.cpp:96-102). The getters only move the current position, forward and no further than the end, and only set the flag (packer.cpp:104-222). The four fields are private, and the class has no friend and no subclass (packer.h:53-79).",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_, 24 + 1) ∧ u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ 0 - 2147483648 ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ distance(ptr(this_), ptr(this_ + 16)) ≤ 2147483647 ∧ (0 ≤ distance(ptr(this_), ptr(this_ + 16)) → 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ (distance(ptr(this_), ptr(this_ + 16)) < 0 → ptr(this_ + 8) = ptr(this_)) ∧ (0 < distance(ptr(this_ + 8), ptr(this_ + 16)) → plain(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ writable(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ separate(this_, 32, ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/packer.h:53-79",
+        "src/engine/shared/packer.cpp:96-222",
+        "src/engine/shared/uuid_manager.cpp:180-198"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "CUnpacker"
+        ],
+        "established_by": [],
+        "kept_by": [
+          "CUuidManager.UnpackUuid:2f26967b67",
+          "CUuidManager.UnpackUuid:ebf3bb8e2b"
+        ],
+        "ended_by": [],
+        "wordings": [
+          {
+            "function_id": "CUuidManager.UnpackUuid:2f26967b67",
+            "lean_expr": "initialized(pUnpacker, 24 + 1) ∧ u8(pUnpacker + 24) ≤ 1 ∧ 0 ≤ distance(ptr(pUnpacker), ptr(pUnpacker + 8)) ∧ 0 - 2147483648 ≤ distance(ptr(pUnpacker), ptr(pUnpacker + 16)) ∧ distance(ptr(pUnpacker), ptr(pUnpacker + 16)) ≤ 2147483647 ∧ (0 ≤ distance(ptr(pUnpacker), ptr(pUnpacker + 16)) → 0 ≤ distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ (distance(ptr(pUnpacker), ptr(pUnpacker + 16)) < 0 → ptr(pUnpacker + 8) = ptr(pUnpacker)) ∧ (0 < distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)) → plain(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ writable(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pUnpacker, 32, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))))",
+            "object": null,
+            "apart_by": null
+          },
+          {
+            "function_id": "CUuidManager.UnpackUuid:ebf3bb8e2b",
+            "lean_expr": "initialized(pUnpacker, 24 + 1) ∧ u8(pUnpacker + 24) ≤ 1 ∧ 0 ≤ distance(ptr(pUnpacker), ptr(pUnpacker + 8)) ∧ 0 - 2147483648 ≤ distance(ptr(pUnpacker), ptr(pUnpacker + 16)) ∧ distance(ptr(pUnpacker), ptr(pUnpacker + 16)) ≤ 2147483647 ∧ (0 ≤ distance(ptr(pUnpacker), ptr(pUnpacker + 16)) → 0 ≤ distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ (distance(ptr(pUnpacker), ptr(pUnpacker + 16)) < 0 → ptr(pUnpacker + 8) = ptr(pUnpacker)) ∧ (0 < distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)) → plain(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ writable(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pUnpacker, 32, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))))",
+            "object": null,
+            "apart_by": null
+          }
+        ],
+        "contracts": [
+          "ddnet-udp.codec"
+        ],
+        "starts_by": null
+      }
     },
     {
       "assumption_id": "UUID-RESULT",
@@ -1187,39 +1329,144 @@
       "keepers": null
     },
     {
-      "assumption_id": "PACKER-IN-USE",
+      "assumption_id": "UUID-PACKER",
       "kind": "caller_obligation",
-      "statement": "PackUuid gets a live CPacker that was reset. Its buffer and position are as the `codec` component leaves them: the buffer is writable and apart from the packer's other fields, and the position is in it or at its end.",
+      "statement": "PackUuid gets a live CPacker that it may change.",
       "guarantor": "caller",
-      "guarantor_detail": "The only caller resets the packer and adds one integer before the call (server.cpp:881-923).",
+      "guarantor_detail": "The two callers, one in the server and one in the client, pass a local variable (server.cpp:881-923, client.cpp:141-187).",
       "formal_role": "hypothesis",
-      "lean_expr": "writable(pPacker, 2088) ∧ aligned(pPacker, 8) ∧ initialized(pPacker + 16, 32 + 1 - 16) ∧ u64(pPacker + 8) ≤ 2147483647 ∧ writable(ptr(pPacker), u64(pPacker + 8)) ∧ separate(pPacker, 32 + 1, ptr(pPacker), u64(pPacker + 8)) ∧ u8(pPacker + 32) ≤ 1 ∧ ptr(pPacker + 24) = ptr(pPacker) + u64(pPacker + 8) ∧ 0 ≤ distance(ptr(pPacker), ptr(pPacker + 16)) ∧ 0 ≤ distance(ptr(pPacker + 16), ptr(pPacker + 24))",
+      "lean_expr": "writable(pPacker, 2088) ∧ aligned(pPacker, 8)",
       "origin": "model",
       "source_refs": [
         "src/engine/server/server.cpp:879-928",
-        "src/engine/shared/packer.h:11-51",
-        "src/engine/shared/packer.cpp:10-94"
+        "src/engine/client/client.cpp:139-193"
       ],
       "describes": [
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager8PackUuidEiP7CPacker",
           "sha256": "bdca0872b84382ab051e1c3e72f4e68b85ca38aac5354a136db6cfdfc015468f"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN15CAbstractPacker6AddIntEi",
-          "sha256": "8eef369bdc03f30aee6b42a5c49a50838682fdfc571e1e568b1c00308f917f86"
         }
       ],
       "keepers": null
+    },
+    {
+      "assumption_id": "PACKER-USE",
+      "kind": "caller_obligation",
+      "statement": "The packer given to PackUuid was reset before, and it is not a copy of another packer.",
+      "guarantor": "caller",
+      "guarantor_detail": "Both callers construct a CPacker, call Reset and add one integer before the call (server.cpp:881-923, client.cpp:141-187). A CPacker holds its own buffer (packer.h:37-51).",
+      "formal_role": "ambient",
+      "lean_expr": null,
+      "origin": "model",
+      "source_refs": [
+        "src/engine/server/server.cpp:879-928",
+        "src/engine/client/client.cpp:139-193",
+        "src/engine/shared/packer.h:11-51"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12CUuidManager8PackUuidEiP7CPacker",
+          "sha256": "bdca0872b84382ab051e1c3e72f4e68b85ca38aac5354a136db6cfdfc015468f"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "PACKER-MEMORY",
+      "kind": "data_invariant",
+      "statement": "The class keeps this fact: a packer has a live, writable buffer of the size it recorded, smaller than 2 GiB, and its own fields are not part of the buffer. This holds when the constructor returns. Every other method keeps it, and so does `CUuidManager::PackUuid`, which adds a UUID with AddRaw. In this build, only these functions write CAbstractPacker.m_pBuffer, CAbstractPacker.m_BufferSize through a pointer, reference or object of the class: CAbstractPacker::CAbstractPacker (packer.cpp:10).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The constructor stores the buffer and its size (packer.cpp:10-14). Both fields are const, and they are private, so nothing else can write them (packer.h:11-32).",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(this_ + 8) ≤ 2147483647 ∧ writable(ptr(this_), u64(this_ + 8)) ∧ separate(this_, 32 + 1, ptr(this_), u64(this_ + 8))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/packer.h:11-51",
+        "src/engine/shared/packer.cpp:10-94"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "CAbstractPacker",
+          "CPacker"
+        ],
+        "established_by": [],
+        "kept_by": [
+          "CUuidManager.PackUuid:5acfa45d23"
+        ],
+        "ended_by": [],
+        "wordings": [
+          {
+            "function_id": "CUuidManager.PackUuid:5acfa45d23",
+            "lean_expr": "u64(pPacker + 8) ≤ 2147483647 ∧ writable(ptr(pPacker), u64(pPacker + 8)) ∧ separate(pPacker, 32 + 1, ptr(pPacker), u64(pPacker + 8))",
+            "object": null,
+            "apart_by": null
+          }
+        ],
+        "contracts": [
+          "ddnet-udp.codec"
+        ],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "PACKER-STATE",
+      "kind": "data_invariant",
+      "statement": "The class keeps this fact: the current position, the end and the error flag are set, buffer ≤ current ≤ end, the end is the buffer plus its size, and the error flag is 0 or 1. It holds when Reset returns, and AddInt keeps it. AddRaw keeps it if `Size` is not negative, and so does `CUuidManager::PackUuid`, which adds 16 bytes with AddRaw. AddString keeps it if at least one byte of the buffer is free when it is called. In this build, only these functions write CAbstractPacker.m_pCurrent, CAbstractPacker.m_pEnd, CAbstractPacker.m_Error through a pointer, reference or object of the class: CAbstractPacker::Reset (packer.cpp:16), CAbstractPacker::AddInt (packer.cpp:23), CAbstractPacker::AddString (packer.cpp:37), CAbstractPacker::AddRaw (packer.cpp:81).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "Reset sets the three fields (packer.cpp:16-21). The Add methods compare with the end before they move the position forward (packer.cpp:23-94). All fields are private, so the two subclasses cannot write them either (packer.h:11-32).",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 16, 32 + 1 - 16) ∧ u8(this_ + 32) ≤ 1 ∧ ptr(this_ + 24) = ptr(this_) + u64(this_ + 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ 0 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/packer.h:11-51",
+        "src/engine/shared/packer.cpp:10-94"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "CAbstractPacker",
+          "CPacker"
+        ],
+        "established_by": [],
+        "kept_by": [
+          "CUuidManager.PackUuid:5acfa45d23"
+        ],
+        "ended_by": [],
+        "wordings": [
+          {
+            "function_id": "CUuidManager.PackUuid:5acfa45d23",
+            "lean_expr": "initialized(pPacker + 16, 32 + 1 - 16) ∧ u8(pPacker + 32) ≤ 1 ∧ ptr(pPacker + 24) = ptr(pPacker) + u64(pPacker + 8) ∧ 0 ≤ distance(ptr(pPacker), ptr(pPacker + 16)) ∧ 0 ≤ distance(ptr(pPacker + 16), ptr(pPacker + 24))",
+            "object": null,
+            "apart_by": null
+          }
+        ],
+        "contracts": [
+          "ddnet-udp.codec"
+        ],
+        "starts_by": null
+      }
     },
     {
       "assumption_id": "REGISTERED-ID",
       "kind": "caller_obligation",
       "statement": "GetUuid, GetName and PackUuid only get IDs that are registered in the manager: 65536 plus the position of one of its names.",
       "guarantor": "caller",
-      "guarantor_detail": "Types of messages, snapshot items and map items are constants of enums that start at OFFSET_UUID and are registered in order before main (global_uuid_manager.cpp:7-16), or results of LookupUuid other than -1. Callers check for smaller values first (server.cpp:916, snapshot.cpp:79, datafile.cpp:888). teehistorian.cpp:219-225 counts up to NumUuids.",
+      "guarantor_detail": "Types of messages, snapshot items and map items are constants of enums that start at OFFSET_UUID and are registered in order before main (global_uuid_manager.cpp:7-16), or results of LookupUuid other than -1. Callers check for smaller values first (server.cpp:916, client.cpp:180, snapshot.cpp:79, datafile.cpp:888 and 1096). The client looks for snapshot items by constants only (gameclient.cpp, items.cpp). teehistorian.cpp:219-225 counts up to NumUuids.",
       "formal_role": "hypothesis",
       "lean_expr": "65536 ≤ Id.toInt ∧ 24 * (Id.toInt - 65536) < distance(ptr(this_), ptr(this_ + 8))",
       "origin": "model",
@@ -1228,8 +1475,11 @@
         "src/engine/shared/protocol_ex.h:10-23",
         "src/engine/shared/protocol_ex.cpp:57-77",
         "src/engine/server/server.cpp:879-928",
+        "src/engine/client/client.cpp:139-193",
         "src/engine/shared/snapshot.cpp:76-103",
         "src/engine/shared/snapshot.cpp:826-900",
+        "src/engine/client/client.cpp:2433-2475",
+        "src/game/client/sixup_translate_snapshot.cpp:30-60",
         "src/engine/shared/datafile.cpp:855-910",
         "src/engine/shared/datafile.cpp:1068-1120",
         "src/game/server/teehistorian.cpp:215-230"
@@ -1259,6 +1509,11 @@
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager8PackUuidEiP7CPacker",
           "sha256": "bdca0872b84382ab051e1c3e72f4e68b85ca38aac5354a136db6cfdfc015468f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK7CClient12SnapFindItemEiii",
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
         }
       ],
       "keepers": null
@@ -1296,7 +1551,7 @@
       "kind": "caller_obligation",
       "statement": "GetId only gets the position of a registered name, which is not negative and far below 2 billion.",
       "guarantor": "caller",
-      "guarantor_detail": "LookupUuid passes the m_Id of an index entry (uuid_manager.cpp:176). RegisterName stores the position there (line 154), and the names are a short list in the source.",
+      "guarantor_detail": "LookupUuid passes the m_Id of an index entry (uuid_manager.cpp:176). RegisterName stored the position there (line 154), and the names are a short list in the source. No condition can speak about every entry of the index, so this limit only counts for confirming a finding.",
       "formal_role": "hypothesis",
       "lean_expr": "0 ≤ Index.toInt ∧ Index.toInt ≤ 2147483647 - 65536",
       "origin": "model",
@@ -1375,7 +1630,7 @@
       "kind": "caller_obligation",
       "statement": "The name given to RegisterName and CalculateUuid is a zero-terminated string of less than 2 GiB.",
       "guarantor": "caller",
-      "guarantor_detail": "All names are literals: those of the registration lists, and those in teehistorian.cpp:29-33 and save.cpp:446. RegisterName passes its own on.",
+      "guarantor_detail": "All names but one are literals: those of the registration lists, and those in teehistorian.cpp:29-33 and save.cpp:446. RegisterName passes its own on. The tool uuid passes its first command-line argument after it checked that there is one (uuid.cpp:13-19). The operating system ends each argument with a zero byte.",
       "formal_role": "hypothesis",
       "lean_expr": "terminated(pName) ∧ strlen(pName) < 2147483647",
       "origin": "model",
@@ -1384,7 +1639,8 @@
         "src/engine/shared/teehistorian_ex.cpp:5-10",
         "src/game/mapitems_ex.cpp:5-10",
         "src/game/server/teehistorian.cpp:27-36",
-        "src/game/server/save.cpp:440-450"
+        "src/game/server/save.cpp:440-450",
+        "src/tools/uuid.cpp:8-24"
       ],
       "describes": [
         {
@@ -1411,6 +1667,8 @@
       "origin": "model",
       "source_refs": [
         "src/engine/shared/uuid_manager.h:31-32",
+        "src/tools/uuid.cpp:19-21",
+        "src/tools/map_test.cpp:41-42",
         "src/engine/server/register.cpp:142-144",
         "src/engine/server/register.cpp:530-540",
         "src/engine/shared/protocol_ex.cpp:79-104",
@@ -1505,7 +1763,7 @@
       "kind": "caller_obligation",
       "statement": "UuidToInts reads a UUID whose 16 bytes are all initialized and writes four aligned integers that are not part of it.",
       "guarantor": "caller",
-      "guarantor_detail": "The callers pass a UUID that GetUuid returned or that a map file held, and a local array, a member, or an item of 16 bytes in the snapshot builder's aligned buffer (snapshot.cpp:81-83, 831-839, datafile.cpp:55-60).",
+      "guarantor_detail": "The callers pass a UUID that GetUuid returned or that a map file held, and a local array (snapshot.cpp:81-83), a member (datafile.cpp:55-60), or an item of 16 bytes in the snapshot builder's aligned buffer (snapshot.cpp:831-839).",
       "formal_role": "hypothesis",
       "lean_expr": "plain(Uuid, 16) ∧ writable(pInts, 16) ∧ aligned(pInts, 4) ∧ separate(Uuid, 16, pInts, 16)",
       "origin": "model",
@@ -1534,7 +1792,7 @@
       "kind": "caller_obligation",
       "statement": "Both UUIDs of a comparison are complete: all 16 bytes of each were set. They may be the same object.",
       "guarantor": "caller",
-      "guarantor_detail": "The callers compare constants, registered UUIDs, UUIDs that a complete read from a file returned (datafile.cpp:868, 899, demo.cpp:1294), results of ParseUuid that it reported as valid, and team IDs from the database.",
+      "guarantor_detail": "The callers compare constants, registered UUIDs, UUIDs that a complete read from a file returned (datafile.cpp:868, 899, demo.cpp:1294), results of ParseUuid that it reported as valid, and team IDs from the database. The client compares 16 received bytes, after it tested the unpacker's error flag, with a member that starts as zero and that RandomUuid sets (client.cpp:1945-1950, client.h:230).",
       "formal_role": "hypothesis",
       "lean_expr": "plain(this_, 16) ∧ plain(Other, 16)",
       "origin": "model",
@@ -1542,6 +1800,8 @@
         "src/engine/shared/datafile.cpp:886-910",
         "src/engine/shared/datafile.cpp:1068-1105",
         "src/engine/shared/demo.cpp:1290-1300",
+        "src/engine/client/client.cpp:1943-1951",
+        "src/engine/client/client.h:230",
         "src/game/server/scoreworker.cpp:66-100",
         "src/game/server/scoreworker.cpp:1880-1890"
       ],
@@ -1619,7 +1879,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "ed868e46cd466bdec5af443d7818066bb453de80aef94760cdff9c6c6936b1eb"
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
         }
       ],
       "keepers": {
@@ -1665,7 +1925,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "ed868e46cd466bdec5af443d7818066bb453de80aef94760cdff9c6c6936b1eb"
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
         }
       ],
       "keepers": {
@@ -1711,7 +1971,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "ed868e46cd466bdec5af443d7818066bb453de80aef94760cdff9c6c6936b1eb"
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
         }
       ],
       "keepers": {
@@ -1757,7 +2017,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "ed868e46cd466bdec5af443d7818066bb453de80aef94760cdff9c6c6936b1eb"
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
         }
       ],
       "keepers": {
@@ -1887,7 +2147,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12CUuidManagerD2Ev",
-          "sha256": "ed868e46cd466bdec5af443d7818066bb453de80aef94760cdff9c6c6936b1eb"
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
         },
         {
           "kind": "direct_callers",
@@ -2036,11 +2296,11 @@
     {
       "assumption_id": "external:_Z10str_formatPciPKcz",
       "kind": "library_behavior",
-      "statement": "`str_format` writes to the first `buffer_size` bytes of the buffer and nowhere else, leaves a zero-terminated text there and returns its length. The size has to be positive. The format string and every pointer after it have to be zero-terminated strings. Calls with the same arguments and the same memory behind them always have the same result.",
+      "statement": "`str_format` writes to the first `buffer_size` bytes of the buffer and nowhere else, leaves a zero-terminated text there and returns its length. The size has to be positive. The arguments after the format string have to fit it in number and type. Every text it prints has to be zero-terminated and must not lie in the buffer. Calls with the same arguments and the same memory behind them always have the same result.",
       "guarantor": "library",
       "guarantor_detail": "src/base/str.cpp:57-87 passes the size to vsnprintf and then shortens a cut-off UTF-8 character at the end.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires 0 < arg2.toInt ∧ terminated(arg3); changes arg1, arg2.toInt; ensures terminated(arg1) ∧ strlen(arg1) < arg2.toInt ∧ result.toInt = strlen(arg1)",
+      "lean_expr": "returns; requires 0 < arg2.toInt; format arg3; changes arg1, arg2.toInt; ensures terminated(arg1) ∧ strlen(arg1) < arg2.toInt ∧ result.toInt = strlen(arg1)",
       "origin": "model",
       "source_refs": [
         "src/base/str.cpp:57-87"
@@ -2062,11 +2322,11 @@
     {
       "assumption_id": "external:_Z18secure_random_fillPvj",
       "kind": "library_behavior",
-      "statement": "`secure_random_fill` fills exactly `length` bytes with random values and changes nothing else. Nobody outside the process can predict the values. This covers calls for which the operating system delivers the bytes. If it does not, DDNet stops the process. Two calls with the same arguments and the same memory behind them can have different results.",
+      "statement": "`secure_random_fill` fills exactly `length` bytes with random values and changes nothing else. Nobody outside the process can predict the values. If the operating system does not deliver the bytes, DDNet stops the process instead. Two calls with the same arguments and the same memory behind them can have different results.",
       "guarantor": "operating_system",
       "guarantor_detail": "src/base/secure.cpp:83-95 reads /dev/urandom and asserts that the read was complete.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; changes arg1, arg2.toNat; ensures plain(arg1, arg2.toNat)",
+      "lean_expr": "returns or ends; changes arg1, arg2.toNat; ensures plain(arg1, arg2.toNat)",
       "origin": "model",
       "source_refs": [
         "src/base/secure.cpp:83-95"
@@ -2088,21 +2348,33 @@
     {
       "assumption_id": "external:_Z7dbg_msgPKcS0_z",
       "kind": "library_behavior",
-      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name, the format string and every pointer after them have to be zero-terminated strings. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code. The formal text covers only the pointers that every call in this component passes at the same place, because the calls have different argument lists.",
+      "statement": "`dbg_msg` returns nothing. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. The function hands the line to the installed logger. No memory of the UDP code changes except through that logger. In the game client, two loggers store the line in their own ring buffers. On the server, the logger sends the line to administrators, to a client whose command is running, and to console clients during the call. That can change m_Construct, m_Sequence, m_LastSendTime and m_Buffer with its blocks in a client's CNetConnection, m_State and m_aErrorString of a console connection, the socket's flag `broken`, and what the open files of the network log hold. Which files are open stays the same, and so do g_UuidManager and the Huffman coder CNetBase::ms_Huffman. A formal text can only name memory that an argument or a variable leads to, so this one treats the rest as unchanged. This makes no difference to a function whose result and memory use do not depend on it after the call. No statement may claim that this memory stays the same. The functions of this contract read none of that memory after a log line. `UnpackMessageId` returns right after it. `CUuidManager::DebugDump` goes on with the manager's list of names, which a log line does not change.",
       "guarantor": "library",
-      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
+      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing. No logger writes the four variables that the formal text names.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2) ∧ terminated(arg3)",
+      "lean_expr": "returns; requires terminated(arg1); format arg2; ensures unchanged(variable(_ZN8CNetBase14ms_DataLogSentE), 8) ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogRecvE), 8) ∧ unchanged(variable(_ZN8CNetBase10ms_HuffmanE), 16416) ∧ unchanged(variable(g_UuidManager), 48)",
       "origin": "model",
       "source_refs": [
         "src/base/dbg.cpp:57-63",
         "src/base/log.cpp:76-140",
+        "src/engine/shared/network.cpp:490-547",
+        "src/engine/shared/global_uuid_manager.cpp:7-16",
         "src/engine/server/server_logger.cpp:14-42",
         "src/engine/server/server.cpp:660-670",
         "src/engine/server/server.cpp:1496-1515",
+        "src/engine/shared/network_server.cpp:770-803",
+        "src/engine/shared/network_conn.cpp:121-212",
         "src/game/client/components/console.cpp:54-72",
         "src/game/client/components/console.cpp:767-778",
-        "src/engine/shared/assertion_logger.cpp:35-44"
+        "src/engine/shared/assertion_logger.cpp:35-44",
+        "src/engine/shared/engine.cpp:33-53",
+        "src/engine/shared/engine.cpp:72-93",
+        "src/engine/shared/econ.cpp:152-169",
+        "src/engine/shared/network_console_conn.cpp:171-203",
+        "src/engine/server/server.cpp:214-221",
+        "src/game/server/gamecontext.cpp:68-82",
+        "src/engine/shared/protocol_ex.cpp:78-106",
+        "src/engine/shared/uuid_manager.cpp:208-217"
       ],
       "describes": [
         {
@@ -2136,7 +2408,7 @@
     {
       "assumption_id": "external:dbg_assert_imp",
       "kind": "library_behavior",
-      "statement": "It logs the failed condition, calls the registered handler if there is one, and stops the process. It never returns.",
+      "statement": "It logs the failed condition and stops the process. In between, it calls the registered handler if there is one and no assertion has failed before. It never returns.",
       "guarantor": "library",
       "guarantor_detail": "src/base/dbg.cpp:21-50 ends with `__builtin_trap`. `dbg_assert` is active in every build type (src/base/dbg.h:27), so a failed check is an intended stop. Only an exception from the logger or from the handler could leave the function before that (dbg.cpp:32-39).",
       "formal_role": "ambient",
@@ -2161,20 +2433,88 @@
       "keepers": null
     },
     {
-      "assumption_id": "external:strncat",
+      "assumption_id": "external:_Z7dbg_msgPKcS0_z/6c89e07554",
       "kind": "library_behavior",
-      "statement": "`strncat` appends at most `n` bytes of the source string and a zero byte to the destination string, returns the destination, and changes nothing else. Both have to be zero-terminated strings that do not overlap, with `n` + 1 writable bytes from the end of the destination string. Calls with the same arguments and the same memory behind them always have the same result.",
+      "statement": "`dbg_msg` returns nothing. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. The function hands the line to the installed logger. No memory of the UDP code changes except through that logger. In the game client, two loggers store the line in their own ring buffers. On the server, the logger sends the line to administrators, to a client whose command is running, and to console clients during the call. That can change m_Construct, m_Sequence, m_LastSendTime and m_Buffer with its blocks in a client's CNetConnection, m_State and m_aErrorString of a console connection, the socket's flag `broken`, and what the open files of the network log hold. Which files are open stays the same, and so do g_UuidManager and the Huffman coder CNetBase::ms_Huffman. A formal text can only name memory that an argument or a variable leads to, so this one treats the rest as unchanged. This makes no difference to a function whose result and memory use do not depend on it after the call. No statement may claim that this memory stays the same. The functions of this contract read none of that memory after a log line. `UnpackMessageId` returns right after it. `CUuidManager::DebugDump` goes on with the manager's list of names, which a log line does not change.",
       "guarantor": "library",
-      "guarantor_detail": "C standard library. str_copy and str_append of the headers call it with the size of the destination.",
+      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing. No logger writes the four variables that the formal text names.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2) ∧ separate(arg1, strlen(arg1) + arg3.toNat + 1, arg2, strlen(arg2) + 1); changes arg1 + strlen(arg1), arg3.toNat + 1; ensures result = arg1 ∧ terminated(arg1) ∧ strlen(arg1) ≤ old(strlen(arg1)) + arg3.toNat",
+      "lean_expr": "returns; requires terminated(arg1); format arg2; ensures unchanged(variable(_ZN8CNetBase14ms_DataLogSentE), 8) ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogRecvE), 8) ∧ unchanged(variable(_ZN8CNetBase10ms_HuffmanE), 16416) ∧ unchanged(variable(g_UuidManager), 48)",
       "origin": "model",
-      "source_refs": [],
+      "source_refs": [
+        "src/base/dbg.cpp:57-63",
+        "src/base/log.cpp:76-140",
+        "src/engine/shared/network.cpp:490-547",
+        "src/engine/shared/global_uuid_manager.cpp:7-16",
+        "src/engine/server/server_logger.cpp:14-42",
+        "src/engine/server/server.cpp:660-670",
+        "src/engine/server/server.cpp:1496-1515",
+        "src/engine/shared/network_server.cpp:770-803",
+        "src/engine/shared/network_conn.cpp:121-212",
+        "src/game/client/components/console.cpp:54-72",
+        "src/game/client/components/console.cpp:767-778",
+        "src/engine/shared/assertion_logger.cpp:35-44",
+        "src/engine/shared/engine.cpp:33-53",
+        "src/engine/shared/engine.cpp:72-93",
+        "src/engine/shared/econ.cpp:152-169",
+        "src/engine/shared/network_console_conn.cpp:171-203",
+        "src/engine/server/server.cpp:214-221",
+        "src/game/server/gamecontext.cpp:68-82",
+        "src/engine/shared/protocol_ex.cpp:78-106",
+        "src/engine/shared/uuid_manager.cpp:208-217"
+      ],
       "describes": [
         {
+          "kind": "function_closure",
+          "subject": "_Z7dbg_msgPKcS0_z",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN14CConsoleLogger3LogEPK11CLogMessage",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN16CAssertionLogger3LogEPK11CLogMessage",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
           "kind": "library",
-          "subject": "strncat",
-          "sha256": "f769d2ff6d102a44d965fd01bed6dbcaf990ff194c2ff1dc022b241eb65b347c"
+          "subject": "_Z7dbg_msgPKcS0_z",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "external:dbg_assert_imp/b755d15de4",
+      "kind": "library_behavior",
+      "statement": "It logs the failed condition and stops the process. In between, it calls the registered handler if there is one and no assertion has failed before. It never returns.",
+      "guarantor": "library",
+      "guarantor_detail": "src/base/dbg.cpp:21-50 ends with `__builtin_trap`. `dbg_assert` is active in every build type (src/base/dbg.h:27), so a failed check is an intended stop. Only an exception from the logger or from the handler could leave the function before that (dbg.cpp:32-39).",
+      "formal_role": "ambient",
+      "lean_expr": null,
+      "origin": "model",
+      "source_refs": [
+        "src/base/dbg.cpp:21-50",
+        "src/base/dbg.h:27-34"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "dbg_assert_imp",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "library",
+          "subject": "dbg_assert_imp",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         }
       ],
       "keepers": null
@@ -2182,16 +2522,16 @@
   ],
   "exclusions": [
     {
-      "subject": "Callers in the game client and in the tools",
-      "reason": "Dedicated server only: what this contract says about callers was checked for the dedicated server and for no other program. The game client and the tools of DDNet also use the UDP code."
-    },
-    {
       "subject": "Rust code and the tool map_render",
       "reason": "Neither is compiled here, so neither is in the call graph. The bindings of the Rust code reach only IConsole and dbg_assert_imp, and none of map_render's own files refers to a function of the UDP code."
     },
     {
       "subject": "Limits on arguments that no condition states",
       "reason": "The conditions state only what was checked in the source. An argument, or a part of one, that no condition mentions may have any value."
+    },
+    {
+      "subject": "What the global variables hold that these functions read",
+      "reason": "No condition says yet which values the configuration (g_Config) has or whether the two files of the network log are open. What depends on them stays undecided."
     },
     {
       "subject": "Inline functions of the UDP headers that no compiled file calls",
@@ -2202,8 +2542,8 @@
       "reason": "The compiled code comes from one x86-64 Linux build without websockets."
     },
     {
-      "subject": "What the global objects hold when UnpackMessageId runs",
-      "reason": "A condition can only name what an argument leads to. g_UuidManager is filled before main (global_uuid_manager.cpp:16), and g_Config.m_Debug, which decides whether some messages are logged, has any value the operator set."
+      "subject": "What g_UuidManager holds when UnpackMessageId runs",
+      "reason": "It is a global variable, which the program fills before main (global_uuid_manager.cpp:16)."
     },
     {
       "subject": "What single entries of the list of names and of the sorted index hold",
@@ -2215,7 +2555,7 @@
     },
     {
       "subject": "Whether two registered names have the same UUID",
-      "reason": "This depends on the MD5 values of the names. RegisterName checks it and stops the server before main if so."
+      "reason": "This depends on the MD5 values of the names. RegisterName checks it and stops the program before main if so."
     },
     {
       "subject": "Calls of UnpackUuid without a result argument",
@@ -2243,13 +2583,22 @@
       "deployed": "A build can switch each of them on, which adds or replaces code around the UDP code.",
       "assumptions": [],
       "source_paths": []
+    },
+    {
+      "difference_id": "antibot-module",
+      "analysed": "The option ANTIBOT is off, so the server has no antibot module.",
+      "deployed": "An operator can build the server with a module of its own. DDNet does not publish one.",
+      "assumptions": [
+        "NO-ANTIBOT-MODULE"
+      ],
+      "source_paths": []
     }
   ],
   "programs": [
     {
       "program_id": "DDNet",
       "main_path": "src/engine/client/client.cpp",
-      "callers_checked": false,
+      "callers_checked": true,
       "function_ids": null
     },
     {
@@ -2261,121 +2610,121 @@
     {
       "program_id": "config_retrieve",
       "main_path": "src/tools/config_retrieve.cpp",
-      "callers_checked": false,
+      "callers_checked": true,
       "function_ids": null
     },
     {
       "program_id": "config_store",
       "main_path": "src/tools/config_store.cpp",
-      "callers_checked": false,
+      "callers_checked": true,
       "function_ids": null
     },
     {
       "program_id": "crapnet",
       "main_path": "src/tools/crapnet.cpp",
-      "callers_checked": false,
+      "callers_checked": true,
       "function_ids": null
     },
     {
       "program_id": "demo_extract_chat",
       "main_path": "src/tools/demo_extract_chat.cpp",
-      "callers_checked": false,
+      "callers_checked": true,
       "function_ids": null
     },
     {
       "program_id": "dilate",
       "main_path": "src/tools/dilate.cpp",
-      "callers_checked": false,
+      "callers_checked": true,
       "function_ids": null
     },
     {
       "program_id": "dummy_map",
       "main_path": "src/tools/dummy_map.cpp",
-      "callers_checked": false,
+      "callers_checked": true,
       "function_ids": null
     },
     {
       "program_id": "map_convert_07",
       "main_path": "src/tools/map_convert_07.cpp",
-      "callers_checked": false,
+      "callers_checked": true,
       "function_ids": null
     },
     {
       "program_id": "map_diff",
       "main_path": "src/tools/map_diff.cpp",
-      "callers_checked": false,
+      "callers_checked": true,
       "function_ids": null
     },
     {
       "program_id": "map_extract",
       "main_path": "src/tools/map_extract.cpp",
-      "callers_checked": false,
+      "callers_checked": true,
       "function_ids": null
     },
     {
       "program_id": "map_find_env",
       "main_path": "src/tools/map_find_env.cpp",
-      "callers_checked": false,
+      "callers_checked": true,
       "function_ids": null
     },
     {
       "program_id": "map_optimize",
       "main_path": "src/tools/map_optimize.cpp",
-      "callers_checked": false,
+      "callers_checked": true,
       "function_ids": null
     },
     {
       "program_id": "map_replace_area",
       "main_path": "src/tools/map_replace_area.cpp",
-      "callers_checked": false,
+      "callers_checked": true,
       "function_ids": null
     },
     {
       "program_id": "map_replace_image",
       "main_path": "src/tools/map_replace_image.cpp",
-      "callers_checked": false,
+      "callers_checked": true,
       "function_ids": null
     },
     {
       "program_id": "map_resave",
       "main_path": "src/tools/map_resave.cpp",
-      "callers_checked": false,
+      "callers_checked": true,
       "function_ids": null
     },
     {
       "program_id": "map_test",
       "main_path": "src/tools/map_test.cpp",
-      "callers_checked": false,
+      "callers_checked": true,
       "function_ids": null
     },
     {
       "program_id": "packetgen",
       "main_path": "src/tools/packetgen.cpp",
-      "callers_checked": false,
+      "callers_checked": true,
       "function_ids": null
     },
     {
       "program_id": "stun",
       "main_path": "src/tools/stun.cpp",
-      "callers_checked": false,
+      "callers_checked": true,
       "function_ids": null
     },
     {
       "program_id": "twping",
       "main_path": "src/tools/twping.cpp",
-      "callers_checked": false,
+      "callers_checked": true,
       "function_ids": null
     },
     {
       "program_id": "unicode_confusables",
       "main_path": "src/tools/unicode_confusables.cpp",
-      "callers_checked": false,
+      "callers_checked": true,
       "function_ids": null
     },
     {
       "program_id": "uuid",
       "main_path": "src/tools/uuid.cpp",
-      "callers_checked": false,
+      "callers_checked": true,
       "function_ids": null
     }
   ]

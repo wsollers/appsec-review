@@ -25,13 +25,15 @@ from appsec_review.lean.determination import mapping
 from appsec_review.lean.determination.answering import choose_contracts
 from appsec_review.lean.determination.claims import Alert, Claim
 from appsec_review.lean.determination.identity import DocumentRef, NamedValue, SourceLocation
-from appsec_review.lean.determination.model import RegisterLayout, RegisterMember
-from appsec_review.lean.determination.render import NotRendered, describe
+from appsec_review.lean.determination.model import ModelManifest, RegisterLayout, RegisterMember
+from appsec_review.lean.determination.proposition import Property
+from appsec_review.lean.determination.render import NotRendered, describe, read_question
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
     ClaimSourceKind,
     FailureClass,
     FormalRole,
+    PropertyTemplate,
     RunEnding,
 )
 from tests.unit.lean_determination.examples import FACT, FUNCTIONS, PATH, claim, lead, sha
@@ -227,6 +229,24 @@ def test_the_author_sees_the_members_of_a_structure_in_a_register(repository: Be
     assert question["memory_facts"][:len(plain["memory_facts"])] == plain["memory_facts"]
 
 
+@pytest.mark.parametrize("result, named", [("Fp 64", "result"), ("(Bool × Fp 64)", "result.2")])
+def test_the_author_learns_what_can_be_said_about_a_returned_double(repository: Bench, result: str, named: str) -> None:
+    target = repository.target()
+    manifest = replace(target.manifest, functions=tuple(
+        replace(row, result_type=result) if row.function_id == "parse" else row for row in target.manifest.functions))
+
+    def offered(shown: ModelManifest) -> dict[str, list[str]]:
+        component = Component(target.contract, shown, target.graph, target.modules)
+        question = describe_question(claim(target), component, {"parse": ("parse",)}, (), Shown((), ()))
+        return {row["write"]: row["x"] for row in question["memory_facts"] if "x" in row}
+
+    assert offered(target.manifest) == {}
+    assert offered(manifest) == {"finite(x)": [named], "nan(x)": [named], "trunc(x)": [named]}
+    stated = Property(PropertyTemplate.POSTCONDITION, f"¬nan({named}) ∧ (finite({named}) → trunc({named}) ≤ 100)")
+    parse = manifest.function("parse")
+    assert parse is not None and read_question(stated, parse, target.contract, manifest).result == result
+
+
 def test_after_lean_rejects_a_statement_the_same_conditions_exclude_the_finding(repository: Bench) -> None:
     target, model = repository.target(), Model([
         ensures("result.toNat = n.toNat * 2", assumptions=said({"caller-length": True})),
@@ -280,7 +300,8 @@ def test_a_finding_about_unset_data_is_asked_again_only_when_another_statement_c
     row = claim(target, cwe="CWE-457", hint=None, title="Bytes that were never set are sent",
                 statement="parse leaves bytes of out uninitialized.")
     both = said({"caller-length": False, "external:send": False})
-    model = Model([answer(assumptions=both), ensures("result.toNat = 0 → initialized(out, 8)", assumptions=both)])
+    model = Model([ensures(text, assumptions=both) for text in (
+        "result.toNat = n.toNat", "result.toNat = 0 → initialized(out, 8)")])
     outcome = repository.freeze(target, [row], model)
     first = outcome.row().tries[0]
     assert ([item.result for item in outcome.row().tries], first.refusal) == (results, "unset_data_not_covered")

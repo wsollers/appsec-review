@@ -402,6 +402,8 @@ class Job:
     always_execute: bool = False
     propagate_handoff: bool = True
     strict_gaps: bool = True
+    index_optional: bool = False
+    """Start even when the run has no review data index. The job checks for itself whether it needs it."""
     input_validators: tuple[JobValidator, ...] = ()
     output_validators: tuple[JobValidator, ...] = ()
     schema_identity: str = "appsec-review/job-result/1"
