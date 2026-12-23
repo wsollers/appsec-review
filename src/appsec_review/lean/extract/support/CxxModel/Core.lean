@@ -64,7 +64,9 @@ deriving Repr, Inhabited
 /-- `strict := false` disables only the checks that sanitizers cannot observe, so the comparison
 can continue past them. Every claim is made with the default, `true`.
 `oom i n` decides whether the `i`-th heap request, of `n` bytes, fails.
-`calls` counts calls to external functions, so that two equal calls can have different answers. -/
+`calls` counts calls to external functions, so that two equal calls can have different answers.
+`pick i` settles the `i`-th question that C or C++ leaves open, such as the value of a `memcmp` that is
+not zero, and `picks` counts them. Nothing is known about `pick`, so a claim has to hold for each one. -/
 structure Mem where
   dyn : Array Block := #[]
   glob : List (String × Block) := []
@@ -72,6 +74,8 @@ structure Mem where
   allocs : Nat := 0
   oom : Nat → Nat → Bool := fun _ _ => false
   calls : Nat := 0
+  pick : Nat → Nat := fun _ => 0
+  picks : Nat := 0
 deriving Inhabited
 
 inductive Outcome (α : Type) where
@@ -244,10 +248,22 @@ def modifyBlock (m : Mem) (b : BlockId) (f : Block → Block) : Mem :=
   | .code _ => m
 
 /-- The size of what `b` names, if this library or the memory describes it. A function counts as one
-object that is not empty, so two functions have different addresses. -/
+object that is not empty, so two functions have different addresses. So does a heap block of no bytes,
+because the allocators return a different address for each. -/
 def extent? (m : Mem) : BlockId → Option Nat
   | .code _ => some 1
-  | b => (m.block? b).map (·.data.size)
+  | b => (m.block? b).map fun bl => match bl.kind with
+    | .malloc | .new | .newArray => max 1 bl.data.size
+    | _ => bl.data.size
+
+/-- Whether pointers to offset `i` of `b` and to offset `j` of `c` may be equal although the blocks differ.
+Storage whose lifetime is over can be used again, constants may share storage, and an address outside a
+block or just past it may be that of another. -/
+def mayMeet (m : Mem) (b : BlockId) (i : Int) (n : Nat) (c : BlockId) (j : Int) (k : Nat) : Bool :=
+  let ended (x : BlockId) := (m.block? x).any (!·.live)
+  let const (x : BlockId) := (m.block? x).any (·.kind == .const)
+  ended b || ended c || (const b && const c) || (i == n && j == 0) || (j == k && i == 0)
+    || decide (i < 0 ∨ n < i ∨ j < 0 ∨ k < j)
 
 /-- Append a block and return its pointer. -/
 def push (m : Mem) (bl : Block) : Ptr × Mem :=
@@ -292,6 +308,12 @@ def popFrame (m : Mem) (base : Nat) : Mem :=
       d.modify (base + i) fun b => if b.kind == .stack then { b with live := false } else b) m.dyn }
 
 end Mem
+
+/-- An answer that C or C++ leaves open. -/
+def choose : M Nat := fun m => .ok (m.pick m.picks) { m with picks := m.picks + 1 }
+
+@[simp] theorem choose_apply (m : Mem) :
+    choose m = .ok (m.pick m.picks) { m with picks := m.picks + 1 } := rfl
 
 @[inline] def liftFault (e : Except Mem.Fault α) (s : Site) : M α :=
   match e with
@@ -409,6 +431,8 @@ def ptrRel (r : Int → Int → Bool) (p q : Ptr) (s : Site) : M Bool :=
   | .loc b i, .loc c j => if b == c then pure (r i j) else M.ub .ptrCompare s
   | _, _ => M.ub .ptrCompare s
 
+/-- Pointers into one block are equal when their offsets are. Pointers into two blocks differ, except
+where the language leaves the answer open. -/
 def ptrEq (p q : Ptr) (s : Site) : M Bool := fun m =>
   match p, q with
   | .null, .null => .ok true m
@@ -416,8 +440,7 @@ def ptrEq (p q : Ptr) (s : Site) : M Bool := fun m =>
     if b == c then .ok (i == j) m
     else match m.extent? b, m.extent? c with
       | some n, some k =>
-        if (i == n && j == 0) || (j == k && i == 0) then
-          .stuck "equality of one-past-the-end and unrelated pointers is unspecified" s
+        if m.mayMeet b i n c j k then (do pure ((← choose) % 2 == 1) : M Bool) m
         else .ok false m
       | _, _ => .stuck "comparison with storage the initial memory does not describe" s
   | _, _ => .ok false m
