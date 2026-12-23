@@ -21,7 +21,7 @@ class CorrespondenceSettings:
 
     enabled: bool = False
     total_seconds: int = 7_200
-    group_size: int = 6
+    group_size: int = 18
     cases: int = 500
     seed: int = 1
     controls: int = 12
