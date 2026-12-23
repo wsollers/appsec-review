@@ -283,6 +283,7 @@ def test_the_github_scan_runs_only_the_named_suite(ddnet, monkeypatch, suite, ex
 
     analyses = [line for line in containers[0][-1].splitlines() if "codeql database analyze" in line]
     assert [re.search(r"codeql-suites/(\S+)", line)[1] for line in analyses] == expected
+    assert all("--sarif-add-snippets" in line for line in analyses)
 
 
 def test_only_the_pinned_base_is_built_on_when_the_shared_tag_moves(ddnet, monkeypatch):

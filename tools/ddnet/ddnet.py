@@ -441,8 +441,9 @@ def github_scan(name: str, document: Mapping[str, Any], build_only: bool, suite:
         "codeql resolve packs --format=json > /work/codeql-packs.json",
         " ".join(["codeql database create /work/database --overwrite --language=cpp --source-root=/work/source",
                   *limits, "--command='bash /work/build.sh'"]),
+        # CodeQL does not name the scanned commit in its results. The snippets let a reader compare them with a source.
         *(" ".join(["codeql database analyze /work/database", f"codeql/cpp-queries:codeql-suites/{query_suite}", *limits,
-                    f"--format=sarif-latest --output=/work/{label}.sarif --rerun"])
+                    f"--format=sarif-latest --sarif-add-snippets --output=/work/{label}.sarif --rerun"])
           for label, query_suite in scan["suites"].items() if suite in (None, label))]
     # The fixed container name stops a second scan of this snapshot before it touches the build folder.
     run("docker", "run", "--rm", "--name", f"ddnet-github-scan-{name}", "--network", "none",
