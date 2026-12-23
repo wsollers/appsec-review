@@ -20,7 +20,7 @@ from appsec_review.jobs.artifacts import (
     LEAN_MODEL_MANIFEST,
     LEAN_SNAPSHOT_INVENTORY,
 )
-from appsec_review.jobs.job_lean_correspondence import job as correspondence_job
+from appsec_review.jobs.job_lean_correspondence import job as correspondence_job, saved
 from appsec_review.jobs.job_lean_correspondence.job import JOB_ID, UNIT_ID, ROUND_ITEMS_NAME, record_name
 from appsec_review.jobs.job_lean_model_generation import JOB_ID as MODEL_JOB_ID
 from appsec_review.lean.determination.model import FunctionCorrespondence
@@ -99,7 +99,7 @@ def execute(job: JobContext) -> dict[str, Any]:
 
 
 def install(monkeypatch: pytest.MonkeyPatch, fake: Fake) -> None:
-    monkeypatch.setattr(correspondence_job, "Program", lambda capture, project: None)
+    monkeypatch.setattr(saved, "Program", lambda capture, project: None)
     monkeypatch.setattr(correspondence_job, "start_comparisons", lambda *_: fake)
     fake.comparer = type("Notes", (), {"notes": []})()  # type: ignore[attr-defined]
 
@@ -175,7 +175,7 @@ def test_each_component_is_compared_with_the_boundary_its_models_were_made_with(
         boundaries.append((state.contract.contract_id, sorted(project.boundary)))
         return fake
 
-    monkeypatch.setattr(correspondence_job, "Program", lambda _capture, project: project)
+    monkeypatch.setattr(saved, "Program", lambda _capture, project: project)
     monkeypatch.setattr(correspondence_job, "start_comparisons", start)
     outputs = {**published(target, "a", "another"), **published(target, "p")}
 
