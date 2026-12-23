@@ -97,7 +97,7 @@ extern "C" int use_half(bool ok, signed char n) { return half_answer(ok, n).n; }
 extern "C" Answer relay(Answer a) { return a; }
 extern "C" int take_answer(Answer a) { return a.ok ? a.n : 0; }
 extern "C" int leading(unsigned x) { return __builtin_clz(x); }
-extern "C" int trailing(unsigned long x) { return __builtin_ctzl(x); }
+extern "C" int trailing(unsigned long x) { return __builtin_ctzl(x % 8); }
 extern "C" long distance(long x) { return labs(x); }
 struct Digest { unsigned char data[16]; };
 extern "C" Digest digest(unsigned char n) {
@@ -178,6 +178,13 @@ def results(comparer: Comparer) -> dict[str, Comparison]:
 
 
 @pytest.fixture(scope="module")
+def caught(comparer: Comparer) -> dict[str, set[str]]:
+    """The wrong models that are noticed when a function gets all that fit it, not only the first four."""
+    found = comparer.compare(UNIT, ["half_answer", "unchanged"], count=60, seed=1, controls=20)
+    return {r.key[1]: {c.name for c in r.controls if c.detected} for r in found}
+
+
+@pytest.fixture(scope="module")
 def native(comparer: Comparer) -> dict[str, list[Run]]:
     """The native half on its own. It does not wait for Lean."""
     plans = [comparer.plan((UNIT, name), 60, 1, 1) for name in NAMES]
@@ -250,11 +257,12 @@ def test_a_member_without_a_value_is_reported_where_it_is_used(results: dict[str
     assert results[name].errors["uninitRead"] > 0
 
 
-def test_returning_a_member_without_a_value_is_no_error_but_is_seen(results: dict[str, Comparison]) -> None:
-    r = results["half_answer"]
-    assert r.errors["uninitRead"] == 0
-    caught = {c.name for c in r.controls if c.detected}
-    assert {"a member without a value gets one in a register", "an unused byte gets a value in a register"} <= caught
+def test_returning_a_member_without_a_value_is_no_error_but_is_seen(
+    results: dict[str, Comparison], caught: dict[str, set[str]]
+) -> None:
+    assert results["half_answer"].errors["uninitRead"] == 0
+    wrong = {"a member without a value gets one in a register", "an unused byte gets a value in a register"}
+    assert wrong <= caught["half_answer"]
 
 
 @pytest.mark.parametrize(
@@ -266,8 +274,8 @@ def test_an_input_without_a_result_is_an_error_on_both_sides(results: dict[str, 
     assert results[name].tested and results[name].errors[error] > 0
 
 
-def test_the_copy_of_a_structure_is_the_callees_own(results: dict[str, Comparison]) -> None:
-    assert "a structure passed by value is not copied" in {c.name for c in results["unchanged"].controls if c.detected}
+def test_the_copy_of_a_structure_is_the_callees_own(caught: dict[str, set[str]]) -> None:
+    assert "a structure passed by value is not copied" in caught["unchanged"]
 
 
 def test_strings_get_storage_and_move_as_in_a_cpp20_unit(comparer: Comparer) -> None:
