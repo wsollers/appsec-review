@@ -13,7 +13,8 @@ from appsec_review.lean.determination.acceptance import (
     refutation_obstacles,
 )
 from appsec_review.lean.determination.claims import Alert, Claim
-from appsec_review.lean.determination.mapping import _NOT_HONEST, templates_for
+from appsec_review.lean.determination.failures import NOT_HONEST
+from appsec_review.lean.determination.mapping import templates_for
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.render import NotRendered, describe
 from appsec_review.lean.determination.rules import CODEQL_RULES, CWE_HINTS
@@ -308,7 +309,7 @@ def test_a_rule_alone_is_enough(rule: str, reason: V.UndecidedReason) -> None:
 
 
 def test_every_other_rule_keeps_its_templates() -> None:
-    for rule in sorted({*CWE_HINTS} - {*_NOT_HONEST} - {"CWE-674"}):
+    for rule in sorted({*CWE_HINTS} - {*NOT_HONEST} - {"CWE-674"}):
         assert not_modeled(about("parse has a problem.", rule)) is None, rule
     for rule in sorted(CODEQL_RULES):
         alert = Alert("CodeQL", "2", None, (), None, rule, None, "warning", (), None, False, ())
