@@ -21,7 +21,7 @@ from functools import cache
 from math import gcd
 from typing import NamedTuple
 
-from .llir import TOKEN, Function, Instr, IRSyntaxError, Layout, Module, Type, Value, unquote
+from .llir import PTR, TOKEN, Function, Instr, IRSyntaxError, Layout, Module, Type, Value, unquote
 from .ssa import callee_name, promote
 
 
@@ -74,14 +74,15 @@ class Effect:
     ======== =====================================================================
     new      ``dst`` is the address of a new object of ``size`` bytes
     join     ``dst`` is one of ``src``
-    move     ``dst`` is ``src[0]`` moved by ``shift``
+    move     ``dst`` is ``src[0]`` moved by ``shift``; with ``what`` "bucket", ``src[0]`` has the buckets of a
+             hash table: an array that begins its object, or else a single one that is not moved
     load     ``dst`` is what is stored at ``src[0]``, ``size`` bytes
     text     like load for the text of a ``std::string``, without its inline buffer
     store    ``src[1]`` is stored at ``src[0]``, ``size`` bytes
     inline   the string at ``src[0]`` uses its inline buffer: the address of that is stored in it
     copy     ``size`` bytes are copied from ``src[1]`` to ``src[0]``
     read     ``size`` bytes are read at ``src[0]``
-    write    ``size`` bytes without addresses are written at ``src[0]``
+    write    ``size`` bytes without addresses are written at ``src[0]``; with ``what`` "bucket", all buckets
     free     the object at ``src[0]`` is released
     call     ``dst`` is the result of ``callee`` with the arguments ``src``
     keep     a library remembers ``src[0]``; ``what`` names the memory
@@ -127,19 +128,36 @@ WITHOUT_ADDRESS = {
     "icmp", "fcmp", "fence", "br", "switch", "unreachable", "resume", "fneg", "fadd", "fsub", "fmul", "fdiv", "frem",
     "sitofp", "uitofp", "fptosi", "fptoui", "fpext", "fptrunc",
 }  # fmt: skip
+#: Members of the library's hash table. Its buckets are an array of its own or, if there is only one, a field.
+HASH_TABLE = re.compile(r"_ZNK?St10_HashtableI")
 #: Bytes of a ``va_list``, and where it points at the arguments.
 VA_LIST, VA_AREAS = 24, (8, 16)
+
+
+class Sizes(Layout):
+    """The data layout with vectors, which the model does not have."""
+
+    def size_align(self, ty: Type) -> tuple[int, int]:
+        if ty[0] != "vector":
+            return super().size_align(ty)
+        element = self.m.expand(ty[2])
+        bits = ty[1] * (element[1] if element[0] == "int" else 8 * self.size(element))
+        size = 1
+        while size * 8 < bits:
+            size *= 2
+        return size, size
 
 
 class Reader:
     """The effects of one function of a compiled unit."""
 
-    def __init__(self, module: Module, layout: Layout, fn: Function) -> None:
+    def __init__(self, module: Module, layout: Sizes, fn: Function) -> None:
         self.m, self.lay, self.fn = module, layout, fn
         self.out = Effects(
             tuple(p.name if p.name is not None else f" {k}" for k, p in enumerate(fn.params)), vararg=fn.vararg
         )
         self.temps = 0
+        self.table = bool(HASH_TABLE.match(fn.name))
         #: Registers with an address as a number.
         self.numbers: set[str] = set()
 
@@ -307,7 +325,9 @@ class Reader:
         elif op == "store":
             self.store(ins, a[1], a[0])
         elif op == "getelementptr":
-            self.add("move", ins.name, src=(self.operand(a[0]),), shift=self.distance(ins.info["source"], a[1:]), ins=ins)
+            what = "bucket" if self.table and ins.info["source"] == PTR and a[1].kind == "local" else ""
+            by = self.distance(ins.info["source"], a[1:])
+            self.add("move", ins.name, src=(self.operand(a[0]),), shift=by, what=what, ins=ins)
         elif op in ARITHMETIC:
             if self.carries(ins.ty):
                 self.arithmetic(ins, a)
@@ -409,7 +429,8 @@ class Reader:
         if kind in ("memcpy", "memmove", "memset"):
             n = a[2].data if a[2].kind == "int" else None
             if kind == "memset":
-                self.add("write", src=(self.operand(a[0]),), size=n, length=a[2], what="library", ins=ins)
+                what = "bucket" if self.table and n is None else "library"
+                self.add("write", src=(self.operand(a[0]),), size=n, length=a[2], what=what, ins=ins)
             else:
                 self.add(
                     "copy", src=(self.operand(a[0]), self.operand(a[1])), size=n, length=a[2], what="library", ins=ins
