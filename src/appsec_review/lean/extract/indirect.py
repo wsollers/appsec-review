@@ -167,7 +167,7 @@ def build_table(library: Library, targets: Targets, key: Key) -> Table | None:
             if not target.signature or target.signature not in types:
                 continue
             todo = True
-            entry = _entry(library, name, target)
+            entry = leads_to(library, name, target)
             if entry is None:
                 outside[name] = (target.unit, target.symbol, target.signature)
                 continue
@@ -185,7 +185,7 @@ def _translated(library: Library, key: Key) -> Translated:
     return t
 
 
-def _entry(library: Library, name: str, target: _Target) -> Entry | None:
+def leads_to(library: Library, name: str, target: _Target) -> Entry | None:
     """What a pointer to ``target`` leads to, or None if it leads out of the model."""
     f, module = target.function, library.project.units[target.unit].module
     assert f is not None
@@ -232,10 +232,12 @@ def contract_text(symbol: str, f: Function) -> str:
     return f"fun {binders} => {term}" if binders else term
 
 
-def print_closed(library: Library, key: Key, table: Table) -> LeanModule:
-    """The model of ``key`` together with the functions its pointers can lead to."""
-    module, t = library.module(key), _translated(library, key)
-    name = f"{module.name}.Closed"
+def print_closed(library: Library, key: Key, table: Table, module: LeanModule | None = None, suffix: str = "Closed") -> LeanModule:
+    """The model of ``key`` together with the functions its pointers can lead to.
+
+    ``module`` stands in for the function's own module where a variant of it is compared."""
+    module, t = module or library.module(key), _translated(library, key)
+    name = f"{module.name}.{suffix}"
     open_calls = bool(table.outside or library.direct_externals(key))
     rows, imports = [], {module.name}
     for e in table.entries:

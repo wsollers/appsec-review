@@ -39,23 +39,33 @@ def decodeBytes : List Char → List Byte
   | a :: b :: rest => .val (BitVec.ofNat 8 (16 * hexDigit a + hexDigit b)) :: decodeBytes rest
   | _ => []
 
+/-- What a pointer points into: the number of a buffer, or `@` and the name of a constant or function. -/
+def target : P BlockId := do
+  let t ← tok
+  match t.toList with
+  | '@' :: 'f' :: ':' :: name => pure (.code (String.ofList name))
+  | '@' :: 'g' :: ':' :: name => pure (.glob (String.ofList name))
+  | _ => match t.toNat? with
+    | some n => pure (.dyn n)
+    | none => throw s!"not a buffer: {t}"
+
 def buffer : P Block := do
   let k ← tok
   let align ← nat
   let size ← nat
   let text ← tok
-  let links ← many (← nat) (do pure (← nat, ← nat, ← int))
+  let links ← many (← nat) (do pure (← nat, ← target, ← int))
   let data := if text == "-" then Array.replicate size .undef else (decodeBytes text.toList).toArray
   if data.size ≠ size then throw "buffer content does not match its size"
-  let data := links.foldl (fun d (l : Nat × Nat × Int) =>
-    Mem.writeAt d l.1 (ptrBytes (.loc (.dyn l.2.1) l.2.2))) data
+  let data := links.foldl (fun d (l : Nat × BlockId × Int) =>
+    Mem.writeAt d l.1 (ptrBytes (.loc l.2.1 l.2.2))) data
   let kind := if k == "n" then Kind.new else if k == "a" then .newArray else .malloc
   pure { kind, align := max align 16, data }
 
 def argument : P Val := do
   match ← tok with
   | "i" => pure (.int 64 (BitVec.ofNat 64 (hexNat (← tok))))
-  | "p" => let b ← nat; pure (.ptr (.loc (.dyn b) (← int)))
+  | "p" => let b ← target; pure (.ptr (.loc b (← int)))
   | "n" => pure (.ptr .null)
   | t => throw s!"unknown argument kind {t}"
 

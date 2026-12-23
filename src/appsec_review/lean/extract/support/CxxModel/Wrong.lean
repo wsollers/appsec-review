@@ -54,6 +54,19 @@ def copyLess (d src : Ptr) (n : BitVec 64) (dlim slim : Option Nat) (s : Site) :
 def fillLess (d : Ptr) (c : BitVec 8) (n : BitVec 64) (dlim : Option Nat) (s : Site) : M Unit :=
   Libc.memset d c (n - 1) dlim s
 
+/-- Calls through pointers that ignore a null pointer, never happen, or pass neighbouring arguments. -/
+def throughNull (e : Ext) (α : Type) [Word α] [Inhabited α] (p : Ptr) (args : List Val) (s : Site) : M α :=
+  if p.isNull then pure default else e.through α p args s
+
+def throughNothing (_ : Ext) (α : Type) [Word α] [Inhabited α] (_ : Ptr) (_ : List Val) (_ : Site) : M α :=
+  pure default
+
+def throughShifted (e : Ext) (α : Type) [Word α] (p : Ptr) (args : List Val) (s : Site) : M α :=
+  e.through α p (args.map fun
+    | .int w v => .int w (v + 1)
+    | .ptr (.loc b off) => .ptr (.loc b (off + 1))
+    | v => v) s
+
 def ptrEqNegated (p q : Ptr) (s : Site) : M Bool := do pure (!(← ptrEq p q s))
 
 def strlenPlusOne (p : Ptr) (s : Site) : M (BitVec 64) := do pure ((← Libc.strlen p s) + 1)

@@ -21,6 +21,7 @@ from pathlib import Path
 
 from appsec_review.container_runtime.executor import ContainerExecutor, Mount
 from appsec_review.lean.extract.capture import Capture, native_request
+from appsec_review.lean.extract.indirect import Table, print_closed
 from appsec_review.lean.extract.leanprint import LeanModule
 from appsec_review.lean.extract.library import Key, LeanBuild, Library
 from appsec_review.lean.extract.translate import Refused, Translated
@@ -31,6 +32,7 @@ from .controls import choose, counting_printer
 from .inputs import Case as Input
 from .inputs import Generator, NoGenerator
 from .judge import Case, Run, Verdict, judge, native_kind, parse, same_outcome
+from .pointees import Pointees
 
 #: A constant or function in the text of a model. Names of other shapes are not compared by address.
 NAMED = re.compile(r'\.(glob|code) "([\w.$@%/+-]+)"')
@@ -115,6 +117,9 @@ class Comparison:
     #: Command line of the native build that decides agreement, and the digest of each native binary.
     arguments: tuple[str, ...] = ()
     binaries: dict[str, str] = field(default_factory=dict)
+    #: Functions and constants that the inputs refer to and that the published model does not list
+    #: behind its pointers. The compared model lists them too and is otherwise the same.
+    given: tuple[str, ...] = ()
 
     @property
     def agreed(self) -> int:
@@ -169,6 +174,10 @@ class _Plan:
     module: LeanModule
     cases: list[Input]
     variants: list[tuple[str, LeanModule]]
+    #: The library with the functions that these inputs refer to.
+    library: Library
+    #: The function's own module in each variant. ``variants`` holds the closed form of it, if it has one.
+    raws: list[LeanModule] = field(default_factory=list)
 
 
 class Comparer:
@@ -181,6 +190,7 @@ class Comparer:
         self.build, self.work = build, work
         #: Problems that made the evidence weaker without preventing a comparison.
         self.notes: list[str] = []
+        self.pointees = Pointees(library)
 
     # -- preparation
 
@@ -195,7 +205,8 @@ class Comparer:
         if isinstance(t, Refused):
             result.reason = f"not modeled: {t.reasons[0].construct}"
             return result
-        externals = self.library.externals(key)
+        # Those behind a pointer do not count: a case that calls one stays inconclusive.
+        externals = {s for k in self.library.direct(key) for s in self._translated(k).externals}
         if externals:
             result.reason = f"calls {', '.join(sorted(externals)[:3])}, which only an assumption describes"
             return result
@@ -207,20 +218,48 @@ class Comparer:
             if isinstance(other, Translated) and k[0] == t.unit:
                 related.append(other.function)
         try:
-            cases = Generator(unit.module, unit.layout, t.function, related, self.heap(key), seed).generate(count)
+            generator = Generator(unit.module, unit.layout, t.function, related, self.heap(key), seed, self.pointees, t.unit)
+            cases = generator.generate(count)
             native_shims([(t.function, unit.layout)])
         except NoGenerator as e:
             result.reason = f"no input generator: {e}"
             return result
-        module = self.library.module(key)
+        names = {x[2:] for c in cases for x in c.names}
+        library, module, table = self.with_given(key, names)
+        if library is not self.library:
+            result.given = tuple(sorted(names - set(self.library.given(key))))
         counted = counting_printer()
         self.library.variant(key, "", counted)
-        variants = []
-        for n, (name, printer) in enumerate(choose(counted, controls)):
+        variants, raws = [], []
+        other = swapped(library, table, names) if table and controls > 0 else None
+        if table and other:
+            variants.append(("a pointer leads to another function", print_closed(library, key, other, suffix="Swapped")))
+        for n, (name, printer) in enumerate(choose(counted, controls - len(variants))):
             m = self.library.variant(key, f"_control{n}", printer)
             text = m.text.replace("import CxxModel\n", "import CxxModel\nimport CxxModel.Wrong\n", 1)
-            variants.append((name, replace(m, text=text)))
-        return _Plan(result, t, module, cases, variants)
+            raws.append(replace(m, text=text))
+            variants.append((name, print_closed(library, key, table, raws[-1]) if table else raws[-1]))
+        return _Plan(result, t, module, cases, variants, library, raws)
+
+    def _translated(self, key: Key) -> Translated:
+        t = self.library.translated(key)
+        assert isinstance(t, Translated)
+        return t
+
+    def with_given(self, key: Key, names: Iterable[str]) -> tuple[Library, LeanModule, Table | None]:
+        """The library, the model of ``key`` and its table once its pointers can also lead to ``names``.
+
+        A model with a longer table than the published one also gets another name, because both can be
+        in use at the same time."""
+        known = set(self.library.given(key))
+        if set(names) <= known or self.library.table(key) is None:
+            return self.library, self.library.entry(key), self.library.table(key)
+        wider = sorted(known | set(names))
+        library = replace(self.library, given=lambda _: wider, tables={}, closed={})
+        table = library.table(key)
+        assert table is not None
+        library.closed[library.canonical(key)] = print_closed(library, key, table, suffix="Compared")
+        return library, library.entry(key), table
 
     # -- the two runs
 
@@ -291,9 +330,11 @@ class Comparer:
     def named(self, plans: Sequence[_Plan]) -> dict[str, tuple[str, str]]:
         """The constants and functions that the models name, with the unit and symbol of each."""
         statics = self.library.project.statics
-        found = {m for p in plans for k in self.library.closure(p.result.key)
-                 for m in NAMED.findall(self.library.module(k).text)}
-        return {("f:" if kind == "code" else "g:") + name: statics.home(name) for kind, name in sorted(found)}
+        texts = [p.library.module(k).text for p in plans for k in p.library.closure(p.result.key)]
+        found = {("f:" if kind == "code" else "g:") + name
+                 for text in (*texts, *(p.module.text for p in plans)) for kind, name in NAMED.findall(text)}
+        found |= {name for p in plans for c in p.cases for name in c.names}
+        return {name: statics.home(name[2:]) for name in sorted(found, key=lambda n: (n[0] != "f", n[2:]))}
 
     def symbols(self, unit: str, extra: Sequence[str], plans: Sequence[_Plan]) -> dict[str, str]:
         """The linker symbols to look up, by the name in the model.
@@ -314,11 +355,12 @@ class Comparer:
         out = {home for home, _ in self.named(plans).values() if home}
         replaced: list[Key] = []
         for p in plans:
-            for k in self.library.closure(p.result.key):
-                t = self.library.translated(k)
-                assert isinstance(t, Translated)
+            for k in p.library.closure(p.result.key):
+                t = self._translated(k)
                 out.add(k[0])
                 replaced += [(k[0], symbol) for symbol in (*t.contracts, *t.endings)]
+            table = p.library.table(p.result.key)
+            replaced += table.contracts if table else ()
         return sorted((out | self.library.project.reached(replaced)) - {unit})
 
     def model(self, plans: Sequence[_Plan], folder: Path) -> tuple[dict[str, Run], dict[str, str]]:
@@ -328,8 +370,8 @@ class Comparer:
         deps: list[str] = []
         lines: list[str] = []
         for n, p in enumerate(plans):
-            closure = [self.library.module(k) for k in self.library.closure(p.result.key)]
-            modules |= {m.name: m.text for m in closure}
+            closure = [p.library.module(k) for k in p.library.closure(p.result.key)]
+            modules |= {m.name: m.text for m in (*closure, *p.raws)}
             deps += [m.name for m in closure]
             for k, m in enumerate([p.module, *(m for _, m in p.variants)]):
                 modules[m.name] = m.text
@@ -374,10 +416,10 @@ class Comparer:
         """Every module that can blame a site, by the name it uses, with its unit."""
         table: dict[str, tuple[str, LeanModule]] = {}
         for p in plans:
-            for k in self.library.closure(p.result.key):
-                m = self.library.module(k)
-                table[m.name.removeprefix("Model.")] = (self.library.canonical(k)[0], m)
-            for _, m in p.variants:
+            for k in p.library.closure(p.result.key):
+                m = p.library.module(k)
+                table[m.name.removeprefix("Model.")] = (p.library.canonical(k)[0], m)
+            for m in p.raws:
                 table[m.name.removeprefix("Model.")] = (p.translated.unit, m)
         return table
 
@@ -440,7 +482,9 @@ class Comparer:
         r = p.result
         missing = Run("harness", "no result line")
         transcript = [{"function": list(r.key), "seed": r.seed, "native": r.binaries}]
-        contracts = self.library.replaced(r.key)
+        if r.given:
+            transcript[0]["given"] = list(r.given)
+        contracts = p.library.replaced(r.key)
         differs: set[int] = set()
         unseen: set[int] = set()
         detected: dict[int, str] = {}
@@ -499,6 +543,21 @@ class Comparer:
         r.transcript_sha256 = hashlib.sha256(r.transcript.encode()).hexdigest()
 
 
+def swapped(library: Library, table: Table, names: Iterable[str]) -> Table | None:
+    """The table with two functions of the same type exchanged, or None if no two can be.
+
+    Functions that the inputs name directly come first, because the cases call them."""
+    direct = set(names)
+    rows = [e for e in table.entries if e.key]
+    rows.sort(key=lambda e: (e.name not in direct, e.name))
+    for n, a in enumerate(rows):
+        for b in rows[n + 1 :]:
+            if a.key != b.key and library.targets[a.name].signature == library.targets[b.name].signature:
+                other = {a.name: b.key, b.name: a.key}
+                return replace(table, entries=tuple(replace(e, key=other.get(e.name, e.key)) for e in table.entries))
+    return None
+
+
 def describe(r: Comparison) -> dict:
     """A JSON form of a comparison for logs and coverage tables."""
     return {
@@ -506,6 +565,7 @@ def describe(r: Comparison) -> dict:
         "symbol": r.key[1],
         "tested": r.tested,
         "reason": r.reason,
+        **({"given": list(r.given)} if r.given else {}),
         "cases": r.cases,
         "values": r.values,
         "errors": dict(sorted(r.errors.items())),

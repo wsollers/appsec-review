@@ -221,9 +221,19 @@ static void *allocate(char kind, size_t align, size_t n) {
 
 static int nibble(char c) { return c <= '9' ? c - '0' : c - 'a' + 10; }
 
-static void *reference(uint64_t b, int64_t off) {
-  if (b >= uint64_t(g_nbuf)) bad("reference to a missing buffer");
-  return reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(g_buf[b].base) + off);
+/// `to` is the number of a buffer, or `@` and the name a model uses for a constant or function.
+static void *reference(const char *to, int64_t off) {
+  uintptr_t base = 0;
+  if (*to == '@') {
+    for (const LxSymbol *s = lx_symbols; s->name; s++)
+      if (!strcmp(s->name, to + 1)) base = reinterpret_cast<uintptr_t>(s->at);
+    if (!base) bad("reference to a symbol that the build lacks");
+  } else {
+    uint64_t b = strtoull(to, nullptr, 10);
+    if (b >= uint64_t(g_nbuf)) bad("reference to a missing buffer");
+    base = reinterpret_cast<uintptr_t>(g_buf[b].base);
+  }
+  return reinterpret_cast<void *>(base + off);
 }
 
 /// Index of the region that holds `v`, or -1 when it is not the address of an object.
@@ -307,7 +317,7 @@ static void run_case() {
   struct Link {
     int buf;
     size_t at;
-    uint64_t to;
+    const char *to;
     int64_t off;
   };
   static Link links[4096];
@@ -325,7 +335,7 @@ static void run_case() {
       Link &l = links[nlinks++];
       l.buf = i;
       l.at = number();
-      l.to = number();
+      l.to = word();
       l.off = integer();
     }
   }
@@ -358,8 +368,8 @@ static void run_case() {
     char kind = *word();
     if (kind == 'i') args[i].i = number(16);
     else if (kind == 'p') {
-      uint64_t b = number();
-      args[i].p = reference(b, integer());
+      const char *to = word();
+      args[i].p = reference(to, integer());
     }
   }
 

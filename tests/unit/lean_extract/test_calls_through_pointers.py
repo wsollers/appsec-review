@@ -1,0 +1,233 @@
+"""Calls through pointers: which functions the model lists behind them, and what it refuses."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable
+
+import pytest
+
+from appsec_review.lean.extract.indirect import Table
+from appsec_review.lean.extract.library import Library
+from appsec_review.lean.extract.manifest import model_digest
+
+from .programs import project, refusals
+
+PROGRAM = """
+@table = dso_local constant { ptr, ptr, ptr } { ptr @twice, ptr @halt, ptr @outer }, align 8
+@pure = dso_local constant { ptr, ptr } { ptr @__cxa_pure_virtual, ptr @nothing }, align 8
+declare void @free(ptr noundef)
+declare void @outer(i32 noundef)
+declare void @halt() #0
+declare void @__cxa_pure_virtual()
+define dso_local i32 @twice(i32 noundef %n) {
+  %r = shl i32 %n, 1
+  ret i32 %r
+}
+define dso_local i32 @wide(i64 noundef %n) {
+  ret i32 0
+}
+define dso_local i32 @odd(i32 noundef %n) {
+  %f = fadd double 1.0, 2.0
+  %x = call i32 asm "nop", "=r"()
+  ret i32 %x
+}
+define dso_local void @nothing() {
+  ret void
+}
+define dso_local i32 @pick(i32 noundef %k, i32 noundef %n) {
+  %a = icmp eq i32 %k, 0
+  %b = icmp eq i32 %k, 1
+  %f = select i1 %a, ptr @twice, ptr @odd
+  %g = select i1 %b, ptr @wide, ptr %f
+  %r = call i32 %g(i32 noundef %n)
+  ret i32 %r
+}
+define dso_local void @given(ptr noundef %f) {
+  call void %f()
+  ret void
+}
+define dso_local void @drop(ptr noundef %x, i1 zeroext %b) {
+  %f = select i1 %b, ptr @free, ptr null
+  call void %f(ptr noundef %x)
+  ret void
+}
+define dso_local void @leaves(i1 zeroext %b) {
+  %f = select i1 %b, ptr @outer, ptr null
+  call void %f(i32 noundef 3)
+  ret void
+}
+define dso_local void @above(i1 zeroext %b) {
+  call void @leaves(i1 zeroext %b)
+  ret void
+}
+define dso_local void @ends(i1 zeroext %b) {
+  %f = select i1 %b, ptr @halt, ptr null
+  call void %f()
+  ret void
+}
+attributes #0 = { noreturn }
+"""
+
+
+def library(*units: str, given: Iterable[str] = (), boundary: tuple[str, ...] = ()) -> Library:
+    names = sorted(given)
+    return Library(project(*(units or (PROGRAM,)), boundary=boundary), given=lambda _: names)
+
+
+def table(lib: Library, symbol: str) -> Table:
+    found = lib.table(("0.cpp", symbol))
+    assert found is not None
+    return found
+
+
+def listed(lib: Library, symbol: str) -> dict[str, str]:
+    return {e.name: "model" if e.key else "rule" if e.contract else e.why for e in table(lib, symbol).entries}
+
+
+def test_only_functions_whose_address_is_taken_and_whose_type_fits_are_listed() -> None:
+    lib = library()
+    found = listed(lib, "pick")
+    assert list(found) == ["odd", "twice"]  # ``wide`` takes 64 bits; ``nothing`` is nowhere in this code.
+    assert found["twice"] == "model"
+    assert found["odd"].startswith("which is not modeled (")
+    text = lib.entry(("0.cpp", "pick")).text
+    assert '("twice", Callable.apply Model.' in text
+    assert '("odd", fun _ => M.stuck "call through a pointer to odd, which is not modeled' in text
+
+
+def test_a_function_that_the_code_does_not_name_is_listed_only_if_it_is_given() -> None:
+    assert listed(library(), "given") == {}
+    assert listed(library(given=["nothing", "twice"]), "given") == {"nothing": "model"}
+
+
+def test_a_given_constant_brings_the_functions_it_holds() -> None:
+    lib = library(given=["pure"])
+    found = listed(lib, "given")
+    assert list(found) == ["__cxa_pure_virtual", "nothing"]
+    assert found["nothing"] == "model"
+    assert found["__cxa_pure_virtual"] == "which stands for a virtual function without a body"
+    assert list(table(lib, "given").constants) == ["pure"]
+    assert '("pure", ' in lib.entry(("0.cpp", "given")).text
+
+
+def test_a_library_function_behind_a_pointer_keeps_its_rule() -> None:
+    lib = library()
+    assert listed(lib, "drop") == {"free": "rule"}
+    assert "Libc.free" in lib.entry(("0.cpp", "drop")).text
+    assert "free" in lib.contracts(("0.cpp", "drop"))
+
+
+@pytest.mark.parametrize("symbol", ["leaves", "above"])
+def test_a_function_outside_the_model_becomes_a_named_assumption(symbol: str) -> None:
+    lib = library()
+    key = ("0.cpp", symbol)
+    assert listed(lib, symbol) == {}
+    assert lib.externals(key) == {"outer": ("void (i32)",)}
+    assert lib.direct_externals(key) == {}
+    module = lib.entry(key)
+    assert module.needs_ext and "(Ext.table (functions' fuel) ext fuel)" in module.text
+
+
+def test_a_boundary_function_behind_a_pointer_is_outside_too() -> None:
+    lib = library(boundary=("nothing",), given=["nothing"])
+    assert listed(lib, "given") == {}
+    assert lib.externals(("0.cpp", "given")) == {"nothing": ("void ()",)}
+
+
+def test_a_function_that_never_returns_is_not_an_assumption() -> None:
+    lib = library()
+    assert listed(lib, "ends") == {"halt": "which does not return and is not modeled"}
+    assert lib.externals(("0.cpp", "ends")) == {}
+
+
+def test_a_caller_lists_what_its_callee_can_reach() -> None:
+    lib = library(PROGRAM + """
+define dso_local i32 @start(i32 noundef %n) {
+  %r = call i32 @pick(i32 0, i32 noundef %n)
+  ret i32 %r
+}
+""")
+    assert table(lib, "start").entries == table(lib, "pick").entries
+    assert lib.entry(("0.cpp", "start")).name.endswith(".Closed")
+
+
+CHAIN = """
+define dso_local ptr @first() {
+  ret ptr @second
+}
+define dso_local ptr @second() {
+  ret ptr @third
+}
+define dso_local ptr @third() {
+  ret ptr null
+}
+define dso_local ptr @start() {
+  %f = call ptr @first()
+  %g = call ptr %f()
+  %h = call ptr %g()
+  ret ptr %h
+}
+"""
+
+
+def test_functions_behind_a_pointer_can_hand_out_more_functions() -> None:
+    assert list(listed(library(CHAIN), "start")) == ["second", "third"]
+
+
+def test_a_circle_through_a_pointer_counts_down() -> None:
+    lib = library("""
+define dso_local void @again(ptr noundef %f) {
+  call void %f(ptr noundef @again)
+  ret void
+}
+""")
+    assert listed(lib, "again") == {"again": "model"}
+    text = lib.entry(("0.cpp", "again")).text
+    assert "functions' (fuel : Nat) (ext : Ext)" in text
+    assert "def run (fuel : Nat) (f : Ptr) : M Unit" in text
+
+
+REFUSED: list[tuple[str, str, str]] = [
+    ("varargs", "%r = call i32 (i32, ...) %f(i32 1, i32 2)", "with a variable number of arguments"),
+    ("byval", "call void %f(ptr noundef byval(i64) align 8 %f)", "that passes a struct on the stack"),
+    ("struct-result", "%r = call { i64, i64 } %f()", "that returns a struct in registers"),
+]
+
+
+@pytest.mark.parametrize(("line", "detail"), [r[1:] for r in REFUSED], ids=[r[0] for r in REFUSED])
+def test_calls_that_the_model_cannot_pass_on_are_refused(line: str, detail: str) -> None:
+    p = project(f"define dso_local void @f(ptr noundef %f) {{\n  {line}\n  ret void\n}}\n")
+    assert refusals(p, "f") == [("indirect call", detail)]
+
+
+def test_a_type_that_two_files_declare_differently_is_never_listed() -> None:
+    user = """
+declare void @outer({0})
+define dso_local void @{1}(ptr %p) {{
+  store ptr @outer, ptr %p, align 8
+  %f = load ptr, ptr %p, align 8
+  call void %f({0} 0)
+  ret void
+}}
+"""
+    lib = library(user.format("i32", "a"), user.format("i64", "b"))
+    assert listed(lib, "a") == {} and lib.externals(("0.cpp", "a")) == {}
+
+
+def test_the_digest_covers_the_functions_behind_the_pointers() -> None:
+    key = ("0.cpp", "pick")
+
+    def of(text: str) -> str:
+        return model_digest(library(text), key, "support")
+
+    same: Callable[[str], bool] = lambda text: of(text) == of(PROGRAM)
+    assert same(PROGRAM)
+    assert not same(PROGRAM.replace("shl i32 %n, 1", "shl i32 %n, 2"))
+    assert same(PROGRAM.replace("ret i32 0", "ret i32 7"))  # ``wide`` is not listed.
+
+
+def test_a_model_without_such_a_call_stays_as_it_is() -> None:
+    lib = library(given=["nothing", "pure"])
+    key = ("0.cpp", "twice")
+    assert lib.table(key) is None and lib.entry(key) is lib.module(key)
+    assert list(lib.texts(key)) == [lib.module(key).name]
