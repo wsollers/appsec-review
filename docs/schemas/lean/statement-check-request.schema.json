@@ -25,6 +25,7 @@
         "lean_statement",
         "assumption",
         "assumption_kind",
+        "reported_input",
         "outside_answer",
         "harness",
         "harness_condition",

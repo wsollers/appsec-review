@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -20,15 +19,17 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 @pytest.fixture(scope="session", autouse=True)
 def _waiting_for_the_lean_container_is_not_charged() -> Iterator[None]:
-    """One Lean container runs at a time on a machine, so a test may have to wait for other sessions."""
+    """Few Lean containers run at once on a machine, so a test may have to wait for other sessions."""
     from appsec_review.lean.extract import library
 
-    def flock(handle: Any, operation: int) -> None:
+    take_slot = library.take_slot
+
+    def waiting(*files: Any) -> None:
         with time_budgets.not_charged():
-            fcntl.flock(handle, operation)
+            take_slot(*files)
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(library, "fcntl", SimpleNamespace(flock=flock, LOCK_EX=fcntl.LOCK_EX))
+        patch.setattr(library, "take_slot", waiting)
         yield
 
 
