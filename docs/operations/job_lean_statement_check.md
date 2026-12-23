@@ -56,6 +56,13 @@ Only `yes` counts, and the job succeeds whatever the answers are. What each answ
 | Kind of assumption | Yes | No |
 | Input limits | No | Yes, for the entry where the native run started. Not when the whole program was run |
 | Disputed condition | Yes, for every condition that the statement's author marked as disputed | No |
+| Kinds of failure in the finding's text | At least one named, if the statement's author had to name them | The same |
+
+**The kinds of failure are not asked about yet.** `failure_classes.py` has the question, and the answers have a
+record, but this job does not ask it. Until it does, a finding whose author named kinds of failure stays
+undecided with `failure_class_not_confirmed`. The question has an agent of its own, which sees only the finding's
+text and names what it reports. It must not be the statement's author. If one text has several answers, all
+names in them count, and an answer that names nothing makes the finding undecided.
 
 The check of the statement itself accepts that a marked condition leaves out what the finding describes, because
 that is asked separately. It still answers `no` if an unmarked condition or a limit of the author does so, and

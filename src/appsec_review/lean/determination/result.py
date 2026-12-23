@@ -8,7 +8,7 @@ from typing import Any, ClassVar
 from appsec_review.storage.atomic import canonical_json_sha256
 
 from ..contracts import ALLOWED_STANDARD_AXIOMS
-from ._fields import Document, Fields, optional_field, plain, unique_by
+from ._fields import MODEL_DEPENDENCY_LIMIT, MODEL_LIST_LIMIT, Document, Fields, optional_field, plain, unique_by
 from .component import BuildDifference
 from .identity import (
     Cost,
@@ -566,9 +566,10 @@ class SharedPart:
         result = cls(
             read_ref(read, "contract"), read_ref(read, "model"),
             read.items("facts", FactUse.from_mapping, limit=10_000),
-            read.items("assumptions", AssumptionUse.from_mapping),
+            read.items("assumptions", AssumptionUse.from_mapping, limit=MODEL_LIST_LIMIT),
             read.items("correspondence", CorrespondenceUse.from_mapping, limit=100_000),
-            read.items("checks", CheckUse.from_mapping), read.scalars("rests_on", "identifier"))
+            read.items("checks", CheckUse.from_mapping, limit=MODEL_LIST_LIMIT),
+            read.scalars("rests_on", "identifier"))
         read.done()
         _check_uses(result, where)
         return result
@@ -675,13 +676,14 @@ class DeterminationResult(Document):
             read.optional("undecided_reason", lambda name: read.enum(name, UndecidedReason)),
             read.optional("undecided_subject", lambda name: read.text(name, 5000)),
             read.text("explanation", 20_000), part("contract", DocumentRef), part("model", DocumentRef),
-            part("proposition", DocumentRef), read.items("assumptions", AssumptionUse.from_mapping),
+            part("proposition", DocumentRef),
+            read.items("assumptions", AssumptionUse.from_mapping, limit=MODEL_LIST_LIMIT),
             read.items("correspondence", CorrespondenceUse.from_mapping, limit=100_000),
-            read.items("checks", CheckUse.from_mapping),
+            read.items("checks", CheckUse.from_mapping, limit=MODEL_LIST_LIMIT),
             part("satisfiability", SatisfiabilityCheck), part("proof", ProofEvidence),
             part("sensitivity", SensitivityCheck), part("counterexample", Counterexample),
             part("removal", RemovalEvidence),
-            read_dependencies(read, "depends_on", 1), read.enum("basis", DecisionBasis),
+            read_dependencies(read, "depends_on", 1, limit=MODEL_DEPENDENCY_LIMIT), read.enum("basis", DecisionBasis),
             read.text("basis_reason"), part("previous", EarlierDecision), part("evidence_from", EarlierDecision),
             read_cost(read), read.items("facts", FactUse.from_mapping, limit=10_000), part("build", BuildUse),
             read.enums("remaining_effects", RemainingEffect),

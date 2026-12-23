@@ -17,6 +17,7 @@ from appsec_review.lean.determination.statement_check import (
     CheckTask,
     StatementCheck,
     assumption_task,
+    checking_agents,
     harness_can_confirm,
     harness_can_refute,
     harness_tasks,
@@ -143,8 +144,8 @@ def test_asking_again_does_not_turn_a_no_into_a_yes() -> None:
     other = agent("statement-checker", "model-b", "a new prompt")
     again = ask(task, YES, other)
     assert index_checks((no, again)) == {task.subject_sha256: no}
-    assert index_checks((no, again), other) == {task.subject_sha256: again}
-    assert index_checks((no,), other) == {}
+    assert index_checks((no, again), checking_agents(other)) == {task.subject_sha256: again}
+    assert index_checks((no,), checking_agents(other)) == {}
 
 
 def test_a_request_shows_the_finding_and_nothing_about_its_source_author_or_outcome() -> None:
@@ -185,7 +186,7 @@ def test_answers_hold_through_a_change_and_back_only_for_unchanged_content() -> 
     def unanswered(target: Target, **changes: Any) -> list[str]:
         proposition = freeze(target, claim(target), **changes)
         return [f"{use.subject.value}:{use.subject_id}" for use in check_uses(
-            proposition, replace(target.state, checks=checks)) if use.answer is None]
+            claim(target), proposition, replace(target.state, checks=checks)) if use.answer is None]
 
     unrelated = first.changed("two", function("other", 41, "other"))
     caller = unrelated.changed("three", function("serve", 21, "serve differently", ("parse",)))

@@ -1,15 +1,18 @@
 """What happens to a statement of an earlier round when the target changed."""
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from functools import cached_property
 import json
+from types import MappingProxyType
 from typing import Any
 
 import pytest
 
+from appsec_review.jobs.job_lean_proposition_freeze import freeze as freezing
 from appsec_review.jobs.job_lean_proposition_freeze.inputs import Component, earlier_rounds
+from appsec_review.lean.determination import mapping
 from appsec_review.lean.determination.claims import Claim, SourceLocation
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.inventory import CallGraph
@@ -28,12 +31,14 @@ CHANGED = code("parse", "n = n + 1;", "return read_u16(p, n);")
 class Earlier:
     """A round in which the statements the job wrote were all proved."""
 
-    def __init__(self, repository: Bench, place: SourceLocation = CLAIM_PLACE, *, rows: int = 1, **changes: Any) -> None:
+    def __init__(self, repository: Bench, place: SourceLocation = CLAIM_PLACE, *, rows: int = 1,
+                 chosen: dict[str, Any] | None = None, finding: Mapping[str, Any] = MappingProxyType({}),
+                 **changes: Any) -> None:
         self.repository, target = repository, repository.target(**changes)
         self.claims = [claim(target, claim_id=f"V-{number}", source_finding_id=f"V-{number}", title=f"number {number}",
-                             locations=(place,))
+                             locations=(place,), **finding)
                        for number in range(1, rows + 1)]
-        self.outcome = repository.freeze(target, self.claims, Model([answer()]))
+        self.outcome = repository.freeze(target, self.claims, Model([chosen or answer()]))
         self.bundle = finished(target, tuple(self.claims), tuple(self.outcome.frozen.values()), tuple(
             refuted(target, row, self.outcome.frozen[row.claim_id]) for row in self.claims))
         self.saved = repository.save(self.bundle)
@@ -103,6 +108,25 @@ def test_a_library_update_reopens_the_assumption_but_not_the_statement(
     (memcpy,) = [row for row in loaded.plan.items if row.subject == "library:memcpy"]
     assert memcpy.kept is same
     assert earlier.next(target, claims, model).frozen == earlier.outcome.frozen and model.asked == []
+
+
+def test_a_statement_whose_author_was_not_asked_for_the_failures_is_written_again(
+        repository: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    named = answer(error_kinds=["out_of_bounds_read"], failure_classes=["out_of_bounds"])
+    finding = {"cwe": None, "hint": None, "statement": "parse reads past the end of a short packet."}
+    for stored, kept in ((True, True), (False, False)):
+        with monkeypatch.context() as before:
+            if not stored:
+                before.setattr(freezing, "freeze", lambda *given: replace(made := mapping.freeze(*given), mapping=replace(
+                    made.mapping, failure_classes=())))
+            earlier = Earlier(repository, chosen=named, finding=finding)
+        assert bool(earlier.outcome.frozen["V-1"].mapping.failure_classes) is stored
+        model = Model([named])
+        outcome = earlier.next(repository.target("// one line more\n" + READ + PARSE + SERVE), model=model)
+        assert outcome.frozen["V-1"].mapping.failure_classes == ("out_of_bounds",)
+        item = only(outcome)
+        assert (item.disposition, bool(model.asked)) == (("reused", False) if kept else ("regenerated", True))
+        assert ("did not say which kinds of failure" in item.reason) is not kept
 
 
 def test_a_kept_statement_is_compiled_again_when_a_module_changed(repository: Bench) -> None:

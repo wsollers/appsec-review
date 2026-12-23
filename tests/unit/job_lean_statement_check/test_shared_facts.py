@@ -32,7 +32,7 @@ def test_everything_a_decision_waits_for_in_another_contract_is_asked(tmp_path: 
     frozen = freeze(scene, finding())
     found = asked(scene, tmp_path, frozen)
     (part,) = Grounds.of(frozen, scene.state).parts
-    awaited = {"packet": dependencies.questions(frozen, scene.state), "buffers": ground_questions(part.ground, part.state)}
+    awaited = {"packet": dependencies.questions(finding(), frozen, scene.state), "buffers": ground_questions(part.ground, part.state)}
     for name, rows in found.items():
         assert rows.unasked == ()
         assert {(row.subject, row.subject_sha256) for row in rows.tasks} == {

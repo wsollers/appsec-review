@@ -51,6 +51,7 @@ class CheckSubject(StrEnum):
     HARNESS_LIMITS = "harness_limits"
     HARNESS_SETUP = "harness_setup"
     OUTSIDE_ANSWER = "outside_answer"
+    FAILURE_CLASS = "failure_class"
 
 
 class FactPart(StrEnum):
