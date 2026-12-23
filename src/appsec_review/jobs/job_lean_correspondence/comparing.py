@@ -21,6 +21,7 @@ from appsec_review.lean.runner import LeanContainerRunner
 from appsec_review.lean.saved_capture import SavedCapture
 
 from .correspond import ModelMismatch
+from .described import descriptions, readable
 
 KeepReceipt = Callable[[Path], None]
 
@@ -94,5 +95,7 @@ def start_comparisons(state: DecisionState, harness: Harness, saved: SavedCaptur
     build = LeanBuild(runner, work / "lean")
     if rejected := build.compile(["CxxModel.Harness"]):
         raise LeanBuildError(f"Lean rejected the support library: {next(iter(rejected.values()))[:600]}")
-    comparer = Comparer(Library(program.project, program.canonical), saved.capture, executor, build, work / "native")
+    known, silent = readable(descriptions(state).values())
+    comparer = Comparer(Library(program.project, program.canonical), saved.capture, executor, build, work / "native",
+                        known, silent)
     return LibraryComparisons(state, harness, program, comparer)

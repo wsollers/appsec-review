@@ -3588,6 +3588,22 @@ LEAN_FUNCTION_CORRESPONDENCE = Artifact(
     query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
     description='How well each model matches its native code: one record for each modeled function, one folder for each component.',
 )
+LEAN_DESCRIPTION_TESTS = Artifact(
+    job='job_lean_correspondence',
+    name='lean_description_tests',
+    pattern='*/*.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/lean-description-tests/1',
+    step='publish',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='How recorded calls of functions outside the model fit what is assumed about them: one record for each description and calling function, one folder for each component.',
+)
 LEAN_CORRESPONDENCE_ROUND_ITEMS = Artifact(
     job='job_lean_correspondence',
     name='lean_correspondence_round_items',
@@ -4617,6 +4633,7 @@ ARTIFACTS_BY_JOB: Mapping[str, tuple[Artifact, ...]] = MappingProxyType({
     ),
     "job_lean_correspondence": (
         LEAN_FUNCTION_CORRESPONDENCE,
+        LEAN_DESCRIPTION_TESTS,
         LEAN_CORRESPONDENCE_ROUND_ITEMS,
         LEAN_CORRESPONDENCE_TOOL_IO,
     ),

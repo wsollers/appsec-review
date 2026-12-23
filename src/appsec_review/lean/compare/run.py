@@ -15,7 +15,7 @@ import re
 import shutil
 import time
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Container, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -246,12 +246,14 @@ class Comparer:
 
     def __init__(
         self, library: Library, capture: Capture, executor: ContainerExecutor, build: LeanBuild, work: Path,
-        descriptions: Sequence[Description] = (),
+        descriptions: Sequence[Description] = (), leaving_out_throws: Container[str] = (),
     ) -> None:
         self.library, self.capture, self.executor = library, capture, executor
         self.build, self.work = build, work
         #: What assumptions say about functions outside the models.
         self.descriptions = tuple(descriptions)
+        #: The assumption IDs of those that say nothing about calls that throw.
+        self.leaving_out_throws = leaving_out_throws
         #: Problems that made the evidence weaker without preventing a comparison.
         self.notes: list[str] = []
 
@@ -284,7 +286,7 @@ class Comparer:
         if externals and not answers:
             result.reason = f"calls {', '.join(sorted(externals)[:3])}, which only an assumption describes"
             return result
-        result.described = {self.descriptions[n].assumption_id: CallChecks() for n in self.applying(key)}
+        result.described = {d.assumption_id: CallChecks(d.symbol) for d in map(self.descriptions.__getitem__, self.applying(key))}
         try:
             outside = outside_calls(self.library, key)
         except NotRecorded as e:
@@ -464,7 +466,8 @@ class Comparer:
                 entries.append(Entry(p.translated, m, fuel, p.module if k else None))
                 lines += [c.line(f"{n}.{i}.{k}", fn) for i, c in enumerate(p.cases)]
         used = [n for n, d in enumerate(self.descriptions) if any(d.assumption_id in p.result.described for p in plans)]
-        modules |= {module_name(n): lean_module(n, self.descriptions[n]) for n in used}
+        modules |= {module_name(n): lean_module(
+            n, self.descriptions[n], self.descriptions[n].assumption_id in self.leaving_out_throws) for n in used}
         self.build.add(modules)
         rejected = self.build.compile([*sorted(modules), "CxxModel.Answers"])
         good = [e if e.module.name not in rejected else None for e in entries]

@@ -16,6 +16,9 @@ compiled C or C++ function on the same inputs and compares the results. It publi
 each modeled function. It reads no claims, propositions or results, and decides nothing about a
 finding.
 
+It also checks what the assumptions say about functions outside the model against the calls that the
+compiled code really made.
+
 It is off by default and needs `job_lean_model_generation` enabled. It publishes `NOT_APPLICABLE`
 when no component contract is about the target.
 
@@ -32,6 +35,34 @@ that evidence is.
 
 `unfinished` is true when the comparison did not run to its end: it failed, the time ran out, or it
 could not start. Such a record says nothing about the function, and the next round compares it again.
+
+### Functions that call code outside the model
+
+A model has no code for a function outside it. The compiled program runs the real function, and the
+comparison records what each call read, wrote, created, released and returned. The model gets these answers in
+the same order. A different call, or a different number of calls, is a disagreement. `replaced` in the
+record lists the functions that answered and how often.
+
+Some functions are never run, because they use the network, start programs or end the process. A function
+that can call one of them stays at `none` with that reason.
+
+### Whether a description fits
+
+An assumption `external:...` can say in Lean what such a function does. Every recorded call is checked against it:
+the return value, the memory it may change, the objects it creates or releases, and whether it returns.
+`lean_description_tests` has one record for each assumption and each modeled function whose code can make the call.
+
+| Field | Meaning |
+| --- | --- |
+| `checked` | Calls the description covers. |
+| `not_covered` | Calls it says nothing about, because `requires` does not hold or it leaves out exceptions. |
+| `undecided` | Calls that reach bytes whose value the model does not know. They count neither for nor against it. |
+| `contradictions` | Up to 20 calls that broke a clause, with the function, the input, the clause and what was seen. |
+| `not_run` | Why no call was checked. |
+
+One contradiction means that the assumption is wrong, and no decision may rest on it. Calls that all fit
+are evidence from tests and not a proof. A record with `not_run`, or with undecided calls only, says nothing.
+The function keeps its level in every case, because its model got the real answers and not those of the assumption.
 
 ### Which build is compared
 
@@ -100,17 +131,19 @@ runs both sides and judges the results. No AI model is used.
 2. For each component, load the contract, the inventory, the manifest and the saved round, and share the
    remaining time between the components that are left.
 3. Keep every earlier record that still holds (see [Resume and invalidation](#resume-and-invalidation)).
-4. Give `none` with a reason to each function that cannot be compared, for example because it calls code
-   outside the model.
+4. Give `none` with a reason to each function that cannot be compared, for example because it takes a
+   value the input generator cannot make.
 5. Translate the saved compiler output again and check that the models are the ones the manifest names.
 6. Compare the other functions in groups of one source file, those of the contract first. For each group:
    1. Generate the inputs, and choose deliberately wrong models.
    2. Build the native code twice, once for each group of sanitizers, and run every input in both builds.
-   3. Run the model and the wrong models on the same inputs in the Lean container.
+      Record the answers of functions outside the model.
+   3. Run the model and the wrong models on the same inputs and answers in the Lean container.
    4. Compare returned values, exceptions, memory, and the kind and place of every reported error.
+   5. Check each recorded call against the assumptions about the called function.
 7. When a group fails, compare its functions one at a time, so that one failure does not lose the others.
-8. Write one record for each function, the transcripts and the receipts. Check that all of them are there
-   and unchanged.
+8. Write one record for each function, those about the assumptions, the transcripts and the receipts. Check
+   that all of them are there and unchanged.
 
 ## Dataflow
 
@@ -123,10 +156,12 @@ flowchart TD
   holds -- no --> inputs["Generated inputs and wrong models"]
   inputs --> native["Native code: address and memory sanitizer builds"]
   inputs --> lean["Lean container: model and wrong models"]
+  native -- answers of outside functions --> lean
   native --> judge["Compare results, memory and errors"]
   lean --> judge
   judge --> records["lean_function_correspondence: one record per function"]
   kept --> records
+  judge --> described["lean_description_tests: do the calls fit the assumptions?"]
   judge --> io["lean_correspondence_tool_io: transcripts and receipts"]
   holds --> items["lean_correspondence_round_items: what happened to each record"]
 ```
@@ -139,11 +174,11 @@ flowchart TD
 | `TRUNCATED` | Functions were not reached in time. The functions the contract names go first. | Raise `total_seconds`, or run another round. |
 | `PRODUCER_BLOCKED` | No comparison could start for a component, for example because an image is missing or another Lean version made the models. | Fix the cause and rerun the job. |
 | `PROVENANCE_UNAVAILABLE` | The model that would be tested is not the one the manifest names. | Rerun `job_lean_model_generation`. |
-| `PRODUCER_REPORTED_GAP` | The library cannot compare some functions, or a part of the evidence is missing, such as the memory sanitizer build. | Each record says why. |
+| `PRODUCER_REPORTED_GAP` | The library cannot compare some functions, a part of the evidence is missing, such as the memory sanitizer build, or an assumption could not be checked against any call. | Each record says why. |
 | `INPUT_UNAVAILABLE` | The inputs or the earlier round of one component could not be read. | Fix the named input. The other components are not affected. |
 
-A disagreement is a result and not a gap. It can be a fault of the model or of the comparison, so the
-reason gives one example, and the transcript lists every input that disagreed. A `tested` record can
+A disagreement or a contradicted assumption is a result and not a gap. A disagreement can be a fault of the model or of the
+comparison, so the reason gives one example, and the transcript lists every input that disagreed. A `tested` record can
 also rest on few inputs when the rest could not be judged: compare `compared` with `inconclusive`.
 
 The job fails only when contracts exist and none of them could be handled.
@@ -179,11 +214,17 @@ depends on, the Lean toolchain, the compiler, the image and the three comparison
 Anything else is compared again, and the new record has a new identity. A later job then has to decide
 again everything that used the old one.
 
+A new or changed assumption does not change a record. For a kept record, the job also keeps what its calls said
+about the same assumption. If that is missing from the saved round, the function is compared again, because a
+missing result does not mean that the calls fit. The record stays as it was, unless this time the model and
+the code disagree.
+
 `correspondence-round-items.json` lists what happened to every record and why. The transcript behind a
 kept record stays with the run that made it.
 
 The saved round holds claim IDs and earlier outcomes for other jobs. This job loads only the contract,
-the inventory and the correspondence records, and does not check the rest of the round.
+the inventory, the correspondence records and the results about assumptions, and does not check the rest of the
+round.
 
 Within one run, the job is repeated as a whole. A repeated job still keeps the records of the earlier round.
 
@@ -192,6 +233,7 @@ Within one run, the job is repeated as a whole. A repeated job still keeps the r
 | Artifact | Files |
 | --- | --- |
 | `lean_function_correspondence` | `<component>/<hash of the function ID>.json` |
+| `lean_description_tests` | `<component>/<hash of tests_id>.json` |
 | `lean_correspondence_round_items` | `<component>/correspondence-round-items.json` |
 | `lean_correspondence_tool_io` | `<component>/transcripts/<transcript hash>.jsonl`, `<component>/receipts/`, and `<component>/notes.json` |
 
@@ -210,7 +252,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `compare` | `compare.function_correspondence` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_correspondence/job.py#L180) |
+| `compare` | `compare.function_correspondence` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_correspondence/job.py#L187) |
 
 ### Accepted input declarations
 
@@ -227,6 +269,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | --- | --- | --- | --- | --- | --- |
 | `lean_correspondence_round_items` | `publish` | `appsec-review/lean-correspondence-round-items/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_correspondence_tool_io` | `state` | `appsec-review/container-execution/1` | protected | Not indexed | `coverage`, `query_dataset_inventory` |
+| `lean_description_tests` | `publish` | `appsec-review/lean-description-tests/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_function_correspondence` | `publish` | `appsec-review/lean-function-correspondence/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 
 Protected and artifact-only routes expose sanitized metadata, not payload access.
@@ -242,7 +285,7 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 | acceptance | None declared |
 | integration | None declared |
 | live | None declared |
-| unit | `tests/unit/job_lean_correspondence/test_comparing.py`<br>`tests/unit/job_lean_correspondence/test_contract.py`<br>`tests/unit/job_lean_correspondence/test_correspond.py`<br>`tests/unit/job_lean_correspondence/test_job.py` |
+| unit | `tests/unit/job_lean_correspondence/test_comparing.py`<br>`tests/unit/job_lean_correspondence/test_contract.py`<br>`tests/unit/job_lean_correspondence/test_correspond.py`<br>`tests/unit/job_lean_correspondence/test_described.py`<br>`tests/unit/job_lean_correspondence/test_job.py` |
 
 ### Dagster placement
 
@@ -283,10 +326,14 @@ flowchart LR
   output_schema1["appsec-review/container-execution/1"]
   job --> output1
   output1 -. schema .-> output_schema1
-  output2["lean_function_correspondence"]
-  output_schema2["appsec-review/lean-function-correspondence/1"]
+  output2["lean_description_tests"]
+  output_schema2["appsec-review/lean-description-tests/1"]
   job --> output2
   output2 -. schema .-> output_schema2
+  output3["lean_function_correspondence"]
+  output_schema3["appsec-review/lean-function-correspondence/1"]
+  job --> output3
+  output3 -. schema .-> output_schema3
 ```
 
 <!-- generated:end -->

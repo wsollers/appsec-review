@@ -10,7 +10,7 @@ from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 
-from appsec_review.lean.determination.expressions import helpers
+from appsec_review.lean.determination.expressions import helpers, value_types
 from appsec_review.lean.determination.outside import Outside as Description
 
 from .judge import (
@@ -54,6 +54,8 @@ class Contradiction:
 class CallChecks:
     """How the calls made by one function fit one description. ``checked`` counts the covered ones."""
 
+    #: The function that the description is about, as the models name it.
+    symbol: str = ""
     checked: int = 0
     not_covered: int = 0
     undecided: Counter[str] = field(default_factory=Counter)
@@ -101,21 +103,25 @@ def module_name(number: int) -> str:
     return f"Described{number}"
 
 
-def lean_module(number: int, d: Description) -> str:
+def _result(d: Description) -> tuple[str, str]:
+    """The pattern that takes a result apart, and the result as the texts of ``outside.py`` take it."""
+    kinds = value_types(d.signature.result)
+    names = [RESULT] if len(kinds) == 1 else [f"{RESULT}{n}" for n in range(1, len(kinds) + 1)]
+    values = [f"({name} == 1#1)" if kind == "Bool" else name for name, kind in zip(names, kinds)]
+    parts = [_pattern(kind, name) for name, kind in zip(names, kinds)]
+    if len(kinds) < 2:
+        return (parts[0], f" {values[0]}") if kinds else ("_", "")
+    return f".pair ({parts[0]}) ({parts[1]})", f" ({', '.join(values)})"
+
+
+def lean_module(number: int, d: Description, leaves_out_throws: bool = False) -> str:
     """A Lean module whose ``description`` is what ``Answers.Description.check`` needs to know."""
     size = sum(1 for term in d.terms for _ in term.walk())
     bools = [name for name, kind in d.signature.parameters if kind == "Bool"]
     given = "".join(f"let {name} := {name} == 1#1; " for name in bools)
     taken = f"[{', '.join(_pattern(kind, name) for name, kind in d.signature.parameters)}]"
     names = " ".join([BEFORE, *(name for name, _ in d.signature.parameters)])
-    result = d.signature.result
-    if result == "Unit":
-        back, shown = "_", ""
-    else:
-        back, shown = (
-            f"{_pattern(result, RESULT)}",
-            f" {'(' + RESULT + ' == 1#1)' if result == 'Bool' else RESULT}",
-        )
+    back, shown = _result(d)
     text = [
         "import CxxModel\nimport CxxModel.Answers",
         "/-! Written by code from an assumption of the component contract. Do not edit. -/",
@@ -128,6 +134,7 @@ def lean_module(number: int, d: Description) -> str:
   symbol := "{d.symbol}"
   arguments := "{_arguments(d)}"
   throws := {str(d.throws).lower()}
+  leavesOutThrows := {str(leaves_out_throws).lower()}
   ends := {str(d.ends).lower()}
   covered := fun
     | {taken}, {BEFORE} => {given}decide (Covered0 {names})

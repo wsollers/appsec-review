@@ -126,6 +126,12 @@ DESCRIBED = {
         "returns or throws; ensures result.toNat = arg1.toNat",
         ("returns; ensures result.toNat = arg1.toNat", "returns"),
     ),
+    "find": (
+        "{ptr, i8} (ptr, i32)",
+        "returns; requires readable(arg1, 4); ensures result.1 = null ∧ result.2.toNat = 0"
+        " ∨ result.1 = arg1 ∧ result.2.toNat = 1",
+        ("returns; requires readable(arg1, 4); ensures result.1 = arg1", "ensures"),
+    ),
     "atoi": ("i32 (ptr)", "returns; requires terminated(arg1)", None),
     "getenv": (
         "ptr (ptr)",
@@ -140,6 +146,8 @@ def descriptions() -> list[Outside]:
     for symbol, (compiled, right, wrong) in DESCRIBED.items():
         signature = Signature.read(f"{symbol}, compiled as {compiled}, is not modeled.")
         texts = {"right": right, **({"wrong": wrong[0]} if wrong else {})}
+        if symbol == "refuse":
+            texts["silent"] = "returns or ends; ensures result.toNat = arg1.toNat"
         out += [Outside.read(f"{kind}:{symbol}", signature, (), text) for kind, text in texts.items()]
     return out
 
@@ -168,7 +176,7 @@ def comparer(tmp_path_factory: pytest.TempPathFactory) -> Comparer:
     project = Project(BOUNDARY)
     project.add_unit(UNIT, captured.units[UNIT].text())
     build = LeanBuild(LeanContainerRunner(repository_root=ROOT, run_root=folder), folder / "lean")
-    return Comparer(Library(project), captured, executor, build, folder / "work", descriptions())
+    return Comparer(Library(project), captured, executor, build, folder / "work", descriptions(), {"silent:refuse"})
 
 
 @pytest.fixture(scope="module")
@@ -247,6 +255,12 @@ def test_a_call_that_the_description_leaves_out_counts_neither_way(results: dict
     """The buffer of ``fill`` is often too short, and ``atoi`` gets texts that never end."""
     assert results["use_fill"].described["right:fill"].not_covered > 0
     assert results["use_atoi"].described["right:atoi"].not_covered > 0
+
+
+def test_a_description_that_leaves_out_exceptions_is_neither_kept_nor_broken_by_one(results: dict[str, Comparison]) -> None:
+    checks = results["use_refuse"].described["silent:refuse"]
+    assert (checks.not_run, checks.contradictions) == ("", [])
+    assert checks.checked > 0 and checks.not_covered > 0
 
 
 def test_a_function_that_must_not_run_is_refused(results: dict[str, Comparison]) -> None:

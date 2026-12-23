@@ -119,6 +119,18 @@ def test_a_description_applies_to_calls_with_its_own_types() -> None:
     assert applying(texts, {"fill": {"i32 (ptr, i32)", "double (ptr)"}, "other": {"i32 (ptr)"}}) == [1]
 
 
+def test_two_returned_values_are_passed_on_as_a_pair() -> None:
+    text = lean_module(0, described("{ptr, i1} (ptr)", "returns; ensures result.1 = arg1 ∧ result.2"))
+    assert "mem', .pair (.ptr result'1) (.int 1 result'2), after' =>" in text
+    assert "Returned0 mem' arg1 (result'1, (result'2 == 1#1)) after'" in text
+
+
+@pytest.mark.parametrize("silent", [True, False])
+def test_a_description_says_whether_it_leaves_out_exceptions(silent: bool) -> None:
+    text = lean_module(0, described("void ()", "returns or ends"), silent)
+    assert f"leavesOutThrows := {str(silent).lower()}\n" in text
+
+
 def test_a_truth_value_is_passed_on_as_one() -> None:
     text = lean_module(3, described("i1 (i1, i8)", "returns; ensures result → arg1"))
     assert "| [.int 1 arg1, .int 8 arg2], mem', .int 1 result', after' => let arg1 := arg1 == 1#1; " in text

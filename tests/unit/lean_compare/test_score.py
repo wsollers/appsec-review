@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from appsec_review.lean.compare import record
+from appsec_review.lean.compare.descriptions import CallChecks
 from appsec_review.lean.compare.judge import parse
 from appsec_review.lean.compare.run import Comparer, Comparison, Coverage, _Plan
 
@@ -42,6 +43,16 @@ def test_agreement_and_a_caught_wrong_model_are_evidence() -> None:
     assert result.tested
     assert record.tested_evidence(result).passed
     assert (result.covered, result.regions, result.lines_missed) == (1, 2, [11])
+
+
+def test_the_evidence_names_the_functions_whose_answers_were_recorded() -> None:
+    result = score([RETURNS_1], [RETURNS_1], [RETURNS_2])
+    result.recorded.update({"send": 3, "print": 2, "clock": 1})
+    result.described = {"external:send": CallChecks("send"), "external:print": CallChecks("print"),
+                        "external:print/ab": CallChecks("print")}
+    rows = record.tested_evidence(result).replaced
+    assert [(row.symbol, row.assumption_id, row.recorded, row.chosen) for row in rows] == [
+        ("clock", None, 1, 0), ("print", None, 2, 0), ("send", "external:send", 3, 0)]
 
 
 def test_one_mismatch_blocks_the_function() -> None:

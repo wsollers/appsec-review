@@ -625,6 +625,7 @@
         "tests/unit/job_lean_correspondence/test_comparing.py",
         "tests/unit/job_lean_correspondence/test_contract.py",
         "tests/unit/job_lean_correspondence/test_correspond.py",
+        "tests/unit/job_lean_correspondence/test_described.py",
         "tests/unit/job_lean_correspondence/test_job.py"
       ],
       "integration": [],

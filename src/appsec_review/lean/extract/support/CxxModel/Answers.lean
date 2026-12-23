@@ -258,6 +258,8 @@ structure Description where
   symbol : String
   arguments : String
   throws : Bool
+  /-- It says nothing about calls that throw. -/
+  leavesOutThrows : Bool
   ends : Bool
   covered : List Val → Mem → Bool
   kept : List Val → Bool → Mem → Mem → Mem
@@ -333,6 +335,10 @@ def Description.check (d : Description) (args : List Val) (before : Mem) (ending
     else if unknown before args || unknown after (result :: args) then .undecided "ensures needs bytes that are not known"
     else .contradicted "ensures" s!"returns {showVal result}")
 
+def Ending.thrown : Ending → Bool
+  | .throws _ => true
+  | _ => false
+
 /-- One line for a call with these arguments. `answer` is null if the native run has none, which says
 that the call did not come back, and then the native report has to tell why. -/
 def Description.line (d : Description) (answer : Option Answer) (objects : Objects) (buffer : Nat → BlockId)
@@ -351,7 +357,9 @@ def Description.line (d : Description) (answer : Option Answer) (objects : Objec
       if unknown before args then "undecided requires needs bytes that are not known" else "uncovered"
     else match ended with
       | none => if d.ends then "open ends" else "open"
-      | some (ending, v, after) => match d.check args before ending v after with
+      | some (ending, v, after) =>
+        if d.leavesOutThrows && ending.thrown then "uncovered"
+        else match d.check args before ending v after with
         | .kept => "kept"
         | .undecided w => s!"undecided {w}"
         | .contradicted c w => s!"contradicted {c} {w}"
