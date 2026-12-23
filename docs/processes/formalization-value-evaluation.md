@@ -1185,15 +1185,15 @@ for each finding.
   | `f655733e26b224ffeeb12730b955296003aadb9f` | Nothing searched the programs for names that a library description rules out, so no refutation could rest on a description with such a limit |
   | `4df6a29d717ac1440d019e63bad185157646278e` | A contract that needs more than 1,024 assumptions was refused as a whole. That affected ten Smoke C++ contracts and possibly some for DDNet |
   | `64c4ccbaa8afc068c8dab73a016c99681aeee656` | A finding without a usable rule or CWE could be decided on the author's word alone about what failure it reports |
+  | `f1a0605ccfdb3aa98688c17e15538888e4bd6ad6` | The second agent was never asked which failures a finding reports, so every finding without a usable rule or CWE ended undecided with `failure_class_not_confirmed` |
   | `fd89b5e7387bb9f1f19a900f71da7ea06f22deb6`, `6b2312ad014a0ab107da12355f0e32572e4797a2`, `d31c2bb7a3e1e4e1d4fae4186377d580d3cf912d`, `4ee1b70cf7fa6146514384fcd56b789f9259dd3b` | Only for DDNet: its C++ build was refused, or most of its files had no syntax tree or no compiler output, so no model could be made |
 
   More fixes are still to come. Their commits are added here before the first run that needs them. Until then the
   script refuses every such run.
-  - **Every run:** two more parts for findings whose rule and CWE don't say what failure they report. The author of the
-    statement names the kinds of failure, and a second agent has to name them too. `job_lean_statement_check` doesn't
-    ask that agent yet, so until then all these findings end undecided with `failure_class_not_confirmed`. A run
-    started now would make the pipeline look worse than it is. After that, both lists have to be compared with what
-    the statement claims.
+  - **Every run:** one more part for findings whose rule and CWE don't say what failure they report. The author of the
+    statement names the kinds of failure, and a second agent names them too. Both lists have to be compared with what
+    the statement claims. Until then any answer of the second agent that names a failure is enough, even if it names
+    another one than the author did, so such a finding could be decided about the wrong failure.
   - **Every run:** the fix so that a wrong result confirms only a finding that reports one. Without it, a finding that
     reports only a memory error could be confirmed by a run that returned a wrong result without any memory error.
     The same check decides whether a broken variant fails as claimed, so refutations depend on it too. It may come
@@ -1437,3 +1437,5 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | At the coordinator's request: the fix that makes the limits on prompt and answer length reach the model is published and now required by commit. Every run needs one more fix that is still to come, a higher limit on the number of assumptions in a contract. For DDNet, ESBMC now gets the build image's headers for every file, not only after a file failed, because the parallel job always did so. No DDNet session has started. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | At the coordinator's request: the search for names that library descriptions rule out is published and now required by commit. Whether it is enough is open until it has run on the real code, so no run can be named before that. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | At the coordinator's request: the higher limit on assumptions and the record of the failures that a second agent reads in a finding are published and now required by commit. Two parts for those failures are still to come. The agent that names them no longer counts as another version of the checking agent, because every planted test would then have counted as not run. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | At the coordinator's request: the question to a second agent about which failures a finding reports is published and now required by commit. The comparison of its answer with the author's is still to come. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | Registered the hashes for the test about ruled-out inputs, before the draw: two conditions for each of 45 functions, one that every caller keeps and one that a caller breaks, and the script that draws. There are nine functions for each of the five ways, so each way has one spare. Blind agents had checked every condition against the source. After that check, two conditions or their findings were rewritten and read again by another blind agent, and line ranges were made exact. Outcomes, thresholds and the mark are unchanged | As above. The checking agent has seen none of the items |
