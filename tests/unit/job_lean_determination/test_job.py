@@ -16,9 +16,10 @@ from appsec_review.jobs import artifacts as A
 from appsec_review.jobs.job_lean_determination import decide
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.claims import Claim
-from appsec_review.lean.determination.component import Precondition
+from appsec_review.lean.determination.component import Precondition, Program
 from appsec_review.lean.determination.counterexample import Assumptions, SearchResult, SensitivityResult
 from appsec_review.lean.determination.identity import SourceLocation
+from appsec_review.lean.determination.model import ProgramExceptions, UncaughtException, UncaughtReason
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.observability.events import PipelineLog
 from tests.unit.job_lean_determination.run import (
@@ -118,6 +119,23 @@ def test_a_failure_in_an_internal_function_has_to_be_reached_from_an_entry_funct
         statement, native(start), site=replace(CLAIM_PLACE, start_line=4, function="read_u16")))
     assert done.bench.entries == {"V-1": ("parse",)}
     assert done.decided == {"V-1": decided}
+
+
+@pytest.mark.parametrize("ends, decided", [(True, ("confirmed", None)), (False, ("undecided", "exception_may_be_caught"))],
+                         ids=["ends-the-program", "caught"])
+def test_an_exception_that_a_program_may_catch_confirms_nothing(tmp_path: Path, ends: bool,
+                                                                decided: tuple[str, str | None]) -> None:
+    caught = UncaughtReason(V.UncaughtKind.HANDLER, "main catches every exception from parse.", PATH, 205)
+    answer = UncaughtException("parse", (), ends, () if ends else (caught,))
+    place = target(programs=(Program("server", PATH, True, None),),
+                   uncaught=(ProgramExceptions("server", PATH, (answer,)),))
+    given = Given.of(place, finding(place, locations=(CLAIM_PLACE,)), freezes=partial(
+        freeze, claimed_error_kinds=(), claimed_endings=(V.RunEnding.THROWS,)))
+    done = run(tmp_path, given, searched=lambda _, statement: fails(
+        statement, model_error=None, ending=V.RunEnding.THROWS,
+        site=replace(CLAIM_PLACE, start_line=11, end_line=20)))
+    assert done.decided == {"V-1": decided} and not done.writer.requests
+    assert ends or caught.detail in done.results["V-1"].explanation
 
 
 def test_an_assumption_that_was_rejected_does_not_hide_a_failure(tmp_path: Path) -> None:

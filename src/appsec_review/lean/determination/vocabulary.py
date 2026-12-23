@@ -185,6 +185,14 @@ class RepresentationKind(StrEnum):
     GOTO_PROGRAM = "goto_program"
 
 
+class RunEnding(StrEnum):
+    """How a call can end without undefined behaviour and without returning."""
+
+    NEVER_ENDS = "never_ends"
+    ABORTS = "aborts"
+    THROWS = "throws"
+
+
 class ModelErrorKind(StrEnum):
     """Undefined behaviour the generated model returns explicitly."""
 
@@ -380,6 +388,7 @@ class UndecidedReason(StrEnum):
     SENSITIVITY_NOT_SHOWN = "sensitivity_not_shown"
     COUNTEREXAMPLE_NOT_REPRODUCED = "counterexample_not_reproduced"
     COUNTEREXAMPLE_NOT_FROM_ENTRY = "counterexample_not_from_entry"
+    EXCEPTION_MAY_BE_CAUGHT = "exception_may_be_caught"
     INPUT_LIMITS_NOT_ACCEPTED = "input_limits_not_accepted"
     COUNTEREXAMPLE_OUTSIDE_CLAIM = "counterexample_outside_claim"
     CONFLICTING_EVIDENCE = "conflicting_evidence"

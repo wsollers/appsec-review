@@ -52,7 +52,15 @@ from .claims import Claim, PropertyHint
 from .component import ComponentContract
 from .dependencies import proposition_dependencies
 from .expressions import Sort, Term, alternatives, has_input, has_output, reached_through, required, show
-from .failures import NOT_COVERED, NOT_HONEST, check_classes, faults_of, needs_classes, why_not_covered
+from .failures import (
+    NOT_COVERED,
+    NOT_HONEST,
+    check_classes,
+    endings_of,
+    faults_of,
+    needs_classes,
+    why_not_covered,
+)
 from .identity import Agent
 from .inventory import CallGraph
 from .model import ModelFunction, ModelManifest, assumption_index, check_manifest
@@ -247,7 +255,8 @@ def _freeze(claim: Claim, choice: Choice, contract: ComponentContract, manifest:
             used_assumptions(function.function_id, contract, manifest, others), _disputed(choice, kinds, questions),
             render_statement(*questions), (),
             ClaimMapping(choice.author, choice.rationale, choice.derived_failure),
-            proposition_dependencies(claim, function.function_id, contract, manifest, graph, others), others)
+            proposition_dependencies(claim, function.function_id, contract, manifest, graph, others), others,
+            endings_of(claim, named))
         result = FrozenProposition.from_mapping(
             replace(draft, reading=describe(draft, claim, contract, manifest).lines).to_dict())
     except NotRendered:
@@ -445,7 +454,7 @@ def _same_snapshot(claim: Claim, contract: ComponentContract, manifest: ModelMan
 def _claimed_kinds(claim: Claim, choice: Choice) -> tuple[ModelErrorKind, ...]:
     """The faults that confirm the claim. A rule that names them leaves nothing to choose.
 
-    A call that never ends is no fault of the model. A proof rules it out, but no counterexample can show it.
+    Another way for a call to end than by returning is no fault of the model. ``endings_of`` names those.
     """
     hint, rule = hint_of(claim), rule_of(claim)
     chosen = tuple(sorted(set(choice.claimed_error_kinds)))
