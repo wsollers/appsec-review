@@ -39,6 +39,7 @@ def test_the_author_sees_what_only_another_version_relies_on(repository: Bench) 
     repository.freeze(target, [claim(target)], model)
     (request,) = model.asked
     assert request.summary["functions"][0]["preconditions"] == []
+    assert request.summary["functions"][0]["answer_for"] == ["caller-length"]
     assert "caller-length" in [row["assumption_id"] for row in request.summary["assumptions"]]
 
 
