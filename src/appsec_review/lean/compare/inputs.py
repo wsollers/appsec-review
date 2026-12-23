@@ -233,7 +233,7 @@ class Generator:
 
     def scramble(self) -> None:
         """Leave a few bytes indeterminate."""
-        full = [b for b in self.case.buffers if b.data and not variables.is_guard(b)]
+        full = [b for b in self.case.buffers if b.data and not variables.always_set(b)]
         for b in self.rng.sample(full, min(len(full), 1)):
             for _ in range(self.rng.randint(1, 4)):
                 k = self.rng.randrange(len(b.data))

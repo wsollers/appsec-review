@@ -708,7 +708,7 @@ _COPIES = frozenset({"fork", "vfork", "_Fork"})
 _LONG = 200
 _LATER = frozenset({"library:__cxa_atexit", "library:__cxa_thread_atexit"})
 # Functions with a rule in the model whose real code leaves errno alone. glibc's free restores it.
-_LEAVES_ERRNO = frozenset({
+LEAVES_ERRNO = frozenset({
     "memcpy", "memmove", "memset", "memcmp", "bcmp", "strlen", "strcmp", "strcpy", "strchr", "isdigit", "crc32", "free",
     "_ZdlPv", "_ZdaPv", "_ZdlPvm", "_ZdaPvm", "abort", "_ZSt9terminatev", "__clang_call_terminate", "__cxa_guard_acquire",
     "__cxa_guard_release", "__cxa_guard_abort", "__cxa_free_exception",
@@ -1330,7 +1330,7 @@ def _sets_errno(function_id: str, manifest: ModelManifest) -> list[str]:
     ids = {without_type(item) for row in manifest.closure(function_id) for item in row.assumption_ids}
     found = sorted(item.removeprefix("library:") for item in ids if item.startswith("library:"))
     return [*dict.fromkeys("functions of std::string" if _STRING.match(name) else _NEW.get(name, name)
-                           for name in found if name not in _LEAVES_ERRNO)]
+                           for name in found if name not in LEAVES_ERRNO)]
 
 
 def _warnings(question: Question, proposition: FrozenProposition, unset: bool, leaves_array: bool,

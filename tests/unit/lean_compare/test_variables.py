@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from types import MappingProxyType
 
 import pytest
@@ -170,3 +171,31 @@ def test_the_table_of_addresses_leaves_variables_out() -> None:
     assert isinstance(plan, _Plan) and isinstance(plan.result, Comparison)
     assert list(comparer.variables([plan])) == ["v"]
     assert comparer.symbols("0.cpp", [], [plan]) == {}
+
+
+ASKING = project(
+    "declare ptr @__errno_location()\ndefine dso_local i32 @f() {\n  %p = call ptr @__errno_location()\n"
+    "  %a = load i32, ptr %p, align 4\n  ret i32 %a\n}\ndefine dso_local i32 @g() {\n  ret i32 0\n}\n",
+    boundary=("__errno_location",),
+)
+
+
+def test_errno_is_a_variable_of_a_function_that_asks_for_it() -> None:
+    comparer = Comparer(Library(ASKING), None, None, None, None)  # type: ignore[arg-type]
+    plan = comparer.plan(("0.cpp", "f"), 40, 1, 0, answers=True)
+    assert isinstance(plan, _Plan)
+    last = [case.buffers[-1] for case in plan.cases]
+    assert {b.kind for b in last} == {"g:(errno)"}
+    assert {(len(b.data), tuple(b.data[1:]), None in b.data) for b in last} == {(4, (0, 0, 0), False)}
+    assert len({b.data[0] for b in last}) > 4
+    assert "return &errno;" in variables.native_variables(comparer.variables([plan]))
+    assert comparer.symbols("0.cpp", [], [plan]) == {}
+    other = comparer.plan(("0.cpp", "g"), 1, 1, 0, answers=True)
+    assert isinstance(other, _Plan) and comparer.variables([other]) == {}
+
+
+@pytest.mark.parametrize(("private", "result"), [(frozenset({0}), "value"), (frozenset(), "mismatch")], ids=["skipped", "compared"])
+def test_the_last_value_of_a_variable_can_be_left_out(private: frozenset[int], result: str) -> None:
+    run = native("1.0 ok i 1 R 0 v 4 1 07000000 ]")
+    mine = parse("1.0.0 ok i 1 R g:v v 4 1 08000000 ]")[1]
+    assert judge(run, mine, None, replace(CASE, private=private)).result == result

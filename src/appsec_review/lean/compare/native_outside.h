@@ -97,8 +97,10 @@ int lx_counts(int wrapper, const void *from) {
 }
 
 static Shared *g_result;
+static int g_errno;
 static void recording(bool on) {
   if (on) {
+    g_errno = errno;
     g_active = false;
     g_log = false;
     g_stack = true;
@@ -110,6 +112,7 @@ static void recording(bool on) {
     g_out = g_result;
     g_stack = false;
     g_active = true;
+    errno = g_errno;
   }
 }
 

@@ -44,7 +44,12 @@ the same order. A different call, or a different number of calls, is a disagreem
 record lists the functions that answered and how often.
 
 Some functions are never run, because they use the network, start programs or end the process. A function
-that can call one of them stays at `none` with that reason.
+that calls one of them by name stays at `none` with that reason. If only a pointer can lead there, the function
+is compared, and an input that takes it there says nothing.
+
+If the function asks for `errno`, every input sets it first, and both sides must leave the same value. That
+last value is not compared if the function also calls a library function whose real code may set `errno`,
+because the model does not describe that.
 
 ### Whether a description fits
 
@@ -58,7 +63,7 @@ the return value, the memory it may change, the objects it creates or releases, 
 | `not_covered` | Calls it says nothing about, because `requires` does not hold or it leaves out exceptions. |
 | `undecided` | Calls that reach bytes whose value the model does not know. They count neither for nor against it. |
 | `contradictions` | Up to 20 calls that broke a clause, with the function, the input, the clause and what was seen. |
-| `not_run` | Why no call was checked. |
+| `not_run` | Why no call was checked, for example because the description names a program variable that the function's model does not use. |
 
 One contradiction means that the assumption is wrong, and no decision may rest on it. Calls that all fit
 are evidence from tests and not a proof. A record with `not_run`, or with undecided calls only, says nothing.

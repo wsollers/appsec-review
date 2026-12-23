@@ -330,7 +330,7 @@ def same_memory(
     while at < len(queue):
         name = queue[at]
         at += 1
-        if name.isdigit() and int(name) in private:
+        if (name.isdigit() or name in variables) and int(pair[name]) in private:
             continue
         m, n = model.regions.get(name), native.regions.get(pair[name])
         if m is None and name in variables:

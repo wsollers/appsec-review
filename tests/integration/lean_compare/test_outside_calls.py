@@ -28,7 +28,8 @@ from appsec_review.lean.runner import LeanContainerRunner
 
 ROOT = Path(__file__).resolve().parents[3]
 UNIT = "a.cpp"
-SOURCE = """#include <cstdlib>
+SOURCE = """#include <cerrno>
+#include <cstdlib>
 #include <stdexcept>
 struct Node {
   int value;
@@ -91,6 +92,16 @@ int use_note(short v) {
   note(v);
   return seen + (v > 3);
 }
+int attempt(int v) {
+  if (v % 2 == 0) return v;
+  errno = v % 3 ? EAGAIN : EINTR;
+  return -1;
+}
+int use_errno(short v) {
+  errno = 0;
+  int got = attempt(v);
+  return errno == EINTR ? -2 : got;
+}
 int use_system(const char *p) { return system(p); }
 int use_pointer(const char *p, unsigned char n) {
   int (*f)(const char *) = n % 4 ? atoi : system;
@@ -98,10 +109,10 @@ int use_pointer(const char *p, unsigned char n) {
 }
 }
 """
-BOUNDARY = ("fill", "make", "drop", "join", "half", "find", "refuse", "note")
+BOUNDARY = ("fill", "make", "drop", "join", "half", "find", "refuse", "note", "attempt")
 NAMES = (
     *("use_fill", "use_node", "use_join", "use_half", "use_find"),
-    *("use_refuse", "use_atoi", "use_getenv", "use_note"),
+    *("use_refuse", "use_atoi", "use_getenv", "use_note", "use_errno"),
 )
 
 #: Each function as it is compiled, what it really does, and a wrong description with the clause that shows it.
@@ -140,6 +151,9 @@ DESCRIBED = {
     ),
     # The wrong one says the same, but about code that can't write the variable.
     "note": ("void (i32)", "returns", ("returns", "changes")),
+    # The wrong one doesn't say that the call may change errno.
+    "attempt": ("i32 (i32)", "returns; ensures result.toInt = -1 ∨ result.toNat = arg1.toNat", ("returns", "changes")),
+    "__errno_location": ("ptr ()", "returns; ensures result = errno ∧ unchanged(errno, 4)", None),
     "atoi": ("i32 (ptr)", "returns; requires terminated(arg1)", None),
     "getenv": (
         "ptr (ptr)",
@@ -159,10 +173,10 @@ def descriptions() -> list[Outside]:
         texts = {"right": right, **({"wrong": wrong[0]} if wrong else {})}
         if symbol == "refuse":
             texts["silent"] = "returns or ends; ensures result.toNat = arg1.toNat"
-        out += [
-            Outside.read(f"{kind}:{symbol}", signature, (), text, [SEEN], Code(written=() if kind == "wrong" else ("seen",)))
-            for kind, text in texts.items()
-        ]
+        for kind, text in texts.items():
+            code = Code(written=() if kind == "wrong" else ("seen",))
+            row = Outside.read(f"{kind}:{symbol}", signature, (), text, [SEEN], code)
+            out.append(row if (kind, symbol) == ("wrong", "attempt") else row.with_errno())
     return out
 
 
@@ -221,6 +235,13 @@ def test_a_variable_that_outside_code_sets_is_part_of_its_answer(native: dict[st
     assert {w.place for w in writes} == {At("p", 0)}
 
 
+def test_errno_is_a_variable_that_outside_code_sets(native: dict[str, list[Run]]) -> None:
+    calls = [read_answers(recorded(run)) for run in native["use_errno"]]
+    assert {tuple(c.symbol for c in row) for row in calls} == {("__errno_location", "attempt", "__errno_location")}
+    assert {v for row in calls for c in (row[0], row[2]) for v in c.values} == {At("p", 0)}
+    assert {w.data[0] for row in calls for w in row[1].writes} == {4, 11}
+
+
 def test_code_outside_the_model_may_load_the_unused_bytes_of_a_struct(native: dict[str, list[Run]]) -> None:
     """``find`` returns a struct with seven bytes that nobody sets."""
     found = [run.memory for run in native["use_find"] if run.memory]
@@ -263,7 +284,7 @@ def test_a_value_that_outside_code_never_sets_is_reported(results: dict[str, Com
 
 
 def caller(symbol: str) -> str:
-    return {"make": "use_node", "drop": "use_node"}.get(symbol, f"use_{symbol}")
+    return {"make": "use_node", "drop": "use_node", "attempt": "use_errno", "__errno_location": "use_errno"}.get(symbol, f"use_{symbol}")
 
 
 @pytest.mark.parametrize("symbol", DESCRIBED)

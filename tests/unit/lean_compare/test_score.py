@@ -29,7 +29,7 @@ def score(native: list[str], model: list[str], *wrong: list[str], ran: list[int]
     module = SimpleNamespace(name="M")
     result = Comparison(("a.c", "f"))
     project = SimpleNamespace(registers=lambda unit, symbol: SimpleNamespace(result=None))
-    library = SimpleNamespace(replaced=lambda key: frozenset(), project=project)
+    library = SimpleNamespace(replaced=lambda key: frozenset(), contracts=lambda key: set(), project=project)
     plan = _Plan(result, SimpleNamespace(unit="a.c", symbol="f"), module, cases, [(f"wrong {k}", module) for k in range(len(wrong))], library)
     comparer = Comparer(library, None, None, None, Path())  # type: ignore[arg-type]
     here = {f"0.{i}.{k}": parse(line)[1] for k, runs in enumerate((model, *wrong)) for i, line in enumerate(runs)}

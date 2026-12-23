@@ -633,6 +633,7 @@ static void run_case() {
     g_region[i] = {b.base, b.size, name[i] ? 'v' : 'b', -1, 0};
   }
   g_nregion = g_nbuf;
+  int error = errno;  // One of the variables may be errno.
   for (int i = 0; i < nlinks; i++) {
     void *p = reference(links[i].to, links[i].off);
     memcpy(g_buf[links[i].buf].base + links[i].at, &p, 8);
@@ -671,8 +672,10 @@ static void run_case() {
   g_bottom = static_cast<const uintptr_t *>(__builtin_frame_address(0));
 #endif
   g_active = true;
+  errno = error;
   try {
     f.call(args, result);
+    error = errno;
     g_active = false;
     put("ok");
 #if LX_MEMORY
@@ -697,13 +700,16 @@ static void run_case() {
       else put(" f %d %llx", f.result[k] == 'd' ? 64 : 32, static_cast<unsigned long long>(result[k].i));
     }
   } catch (...) {
+    error = errno;
     g_active = false;
     char *name = thrown_type();
     put("threw %s", name ? name : "unknown");
     if (LX_MEMORY) finish();
+    errno = error;
     dump_state();
     finish();
   }
+  errno = error;
   dump_state();
   finish();
 }

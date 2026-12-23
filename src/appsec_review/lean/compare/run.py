@@ -21,6 +21,8 @@ from pathlib import Path
 from typing import Any
 
 from appsec_review.container_runtime.executor import ContainerExecutor, Mount
+from appsec_review.lean.determination.expressions import ERRNO
+from appsec_review.lean.determination.render import LEAVES_ERRNO
 from appsec_review.lean.extract.capture import Capture, native_request
 from appsec_review.lean.extract.indirect import Table, print_closed
 from appsec_review.lean.extract.leanprint import LeanModule
@@ -292,7 +294,7 @@ class Comparer:
         """The calls of a function that real functions answer, and in ``result`` what assumptions say about
         them. None if one that it needs has no answer."""
         rows = [self.descriptions[n] for n in applying(self.descriptions, library.externals(result.key))]
-        state = library.state(result.key)
+        state = self.state(library, result.key)
         result.described = {d.assumption_id: CallChecks(d.symbol, not_run=without_place(d, state)) for d in rows}
         try:
             return outside_calls(library, result.key)
@@ -328,7 +330,7 @@ class Comparer:
             if isinstance(other, Translated) and k[0] == t.unit:
                 related.append(other.function)
         try:
-            used = variables.variables(project.statics, self.library.state(key))
+            used = variables.variables(project.statics, self.state(self.library, key))
             generator = Generator(
                 unit.module, unit.layout, t.function, related, self.heap(key), seed, used, self.pointees, t.unit, registers
             )
@@ -503,8 +505,13 @@ class Comparer:
     def variables(self, plans: Sequence[_Plan]) -> dict[str, Storage]:
         out: dict[str, Storage] = {}
         for p in plans:
-            out |= p.library.state(p.result.key)
+            out |= self.state(p.library, p.result.key)
         return out
+
+    @staticmethod
+    def state(library: Library, key: Key) -> Mapping[str, Storage]:
+        """The variables that a case of the function sets."""
+        return variables.with_errno(library.state(key), key[0], library.externals(key))
 
     def symbols(self, unit: str, extra: Sequence[str], plans: Sequence[_Plan]) -> dict[str, str]:
         """The linker symbols to look up, by the name in the model.
@@ -696,6 +703,8 @@ class Comparer:
         result = self.library.project.registers(p.translated.unit, p.translated.symbol).result
         used = frozenset(i for at, size in (result.ranges if result else ()) for i in range(at, at + size))
         outside = frozenset(c.symbol for c in p.outside)
+        #: No rule for a library function changes errno, but the real function may, so its last value says nothing.
+        sets_errno = not p.library.contracts(r.key) <= LEAVES_ERRNO
         differs: set[int] = set()
         unseen: set[int] = set()
         detected: dict[int, str] = {}
@@ -704,6 +713,8 @@ class Comparer:
             there = native.get(f"{n}.{i}", missing)
             private = frozenset(b for b, x in enumerate(case.buffers) if x.private)
             at = variables.places(case)
+            if sets_errno:
+                private |= {b for name, b in at.items() if name == variables.PREFIX + ERRNO}
             context = Case(len(case.buffers) - len(at), private, contracts, locate, at, *blind, used, outside)
 
             def verdict(k: int, there: Run = there, i: int = i, context: Case = context) -> Verdict:
