@@ -15,6 +15,7 @@ from appsec_review.lean.extract.boundary import bounded_program, missing_assumpt
 from appsec_review.lean.extract.inventory import Origins, Program
 from appsec_review.lean.extract.manifest import ManifestError, Toolchain, build_manifest
 from tests.unit.job_lean_model_generation import fakes
+from tests.unit.lean_determination.examples import closed
 
 LONG = "x" * 300
 
@@ -61,7 +62,7 @@ def test_the_contract_decides_and_the_setting_only_adds(tmp_path: Path) -> None:
     assert manifest.boundary_functions == (BoundaryFunction("high", BoundarySource.SETTING),
                                            BoundaryFunction("low", BoundarySource.CONTRACT)), "the build lacks puts"
     assert check_manifest(manifest, code.contract("low", "puts")) == ()
-    assert ModelManifest.from_mapping(manifest.to_dict()) == manifest
+    assert closed(manifest) == manifest, "read back through the published schema"
 
 
 def test_a_manifest_without_boundary_functions_does_not_mention_them(tmp_path: Path) -> None:
