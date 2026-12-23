@@ -481,6 +481,8 @@ def _variable(place: Term) -> str | None:
 
 def _is_errno(row: Term) -> bool:
     return row.op == "=" and {side.op for side in row.args} == {"result", "variable"} and variables_of(row) == {ERRNO}
+
+
 def only_written(name: str, ranges: Iterable[tuple[Term, Term, Term | None]]) -> str:
     """The warning about ranges that a function changes and may read first."""
     return (f"{name} may change {_ranges(ranges)}. The contract does not say that these bytes are set before the call, and "

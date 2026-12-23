@@ -81,6 +81,24 @@ def test_only_a_statement_that_names_errno_lets_calls_change_it() -> None:
     assert left(asked) == "(errnoFrom' mem' after')"
 
 
+def test_reading_warns_of_errno_only_where_a_rule_of_the_model_leaves_it_out() -> None:
+    """The real ``malloc`` sets it when it fails, and the model's does not."""
+    def warned(needs: str, *symbols: str) -> list[str]:
+        scene = Scene.of(needs)
+        made = [replace(left_open(symbol, None), assumption_id=f"library:{symbol}") for symbol in symbols]
+        scene = replace(scene, manifest=replace(
+            scene.manifest, generated_assumptions=(*scene.manifest.generated_assumptions, *made),
+            functions=tuple(replace(row, assumption_ids=(*row.assumption_ids, *(new.assumption_id for new in made)))
+                            for row in scene.manifest.functions)))
+        row = claim(Target())
+        return [text for text in scene.reading(row, scene.frozen(row)).warnings if "set errno" in text or "sets errno" in text]
+
+    named = "i32(errno) = 0"
+    assert warned(named) == warned(named, "memcpy", "free") == warned("n.toNat = n.toNat", "malloc") == []
+    (line,) = warned(named, "free", "malloc", "_Znwm")
+    assert "takes it that operator new and malloc never set errno" in line and "free" not in line
+
+
 @pytest.mark.parametrize("text", ["returns", "returns; creates; ensures writable(result, 4) ∧ initialized(result, 4)",
                                   "returns; ensures result ≠ null → result = errno"])
 def test_place_of_errno_has_to_be_errno(text: str) -> None:

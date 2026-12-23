@@ -84,8 +84,10 @@ class Frame:
         unless = (f", unless {' or '.join(self.pointers)} is the address of a function, which {name} may call"
                   if self.pointers else "")
         return (f"{name} belongs to an installed library. So the statement takes it that {name} does not change the "
-                f"program's own variables{', except in the ranges above' if ranges else ''}{unless}. If it can call back into "
-                "the program in another way, its description needs the clause 'changes variables'.")
+                f"program's own variables{', except in the ranges above' if ranges else ''}{unless}. If it can change them in "
+                "another way, its description needs the clause 'changes variables'. It can if it calls back into the program "
+                "through a pointer in a structure or one registered earlier, or if it still has a pointer into a variable from "
+                "an earlier call or gets one inside a structure.")
 
 
 def _in_library(row: ModelVariable) -> bool:

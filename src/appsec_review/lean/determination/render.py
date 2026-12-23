@@ -97,7 +97,7 @@ from .expressions import (
 )
 from .identity import SourceLocation
 from .inventory import FunctionFingerprint
-from .libraries import outside_id
+from .libraries import outside_id, without_type
 from .library_calls import LibraryCall
 from .library_module import LibraryModule, described_libraries, lean_modules, scope_with
 from .library_words import shared_glossary
@@ -703,6 +703,14 @@ _COPIES = frozenset({"fork", "vfork", "_Fork"})
 
 # With more parts than this in all its conditions, a statement helps Lean to see that they are decidable.
 _LONG = 200
+# Functions with a rule in the model whose real code leaves errno alone. glibc's free restores it.
+_LEAVES_ERRNO = frozenset({
+    "memcpy", "memmove", "memset", "memcmp", "bcmp", "strlen", "strcmp", "strcpy", "strchr", "isdigit", "crc32", "free",
+    "_ZdlPv", "_ZdaPv", "_ZdlPvm", "_ZdaPvm", "abort", "_ZSt9terminatev", "__clang_call_terminate", "__cxa_guard_acquire",
+    "__cxa_guard_release", "__cxa_guard_abort", "__cxa_free_exception",
+})
+_NEW = {"_Znwm": "operator new", "_Znam": "operator new[]"}
+_STRING = re.compile(r"_ZNK?St7__cxx1112basic_string|_ZN9__gnu_cxx12__to_xstring")
 
 
 def render_statement(question: Question, *others: Question) -> LeanStatement:
@@ -986,7 +994,7 @@ def describe(proposition: FrozenProposition, claim: Claim, contract: ComponentCo
          f"At least one input is allowed{fitting}. In the Lean text: satisfiable.", *each(_must_occur)),
         (*_not_covered(versions), *each(lambda row: _unseen_accesses(row, leaves_array, past_end)),
          *each(lambda row: _left_out(row, proposition, claim, contract, manifest))),
-        each(lambda row: _warnings(row, proposition, unset, leaves_array)),
+        each(lambda row: _warnings(row, proposition, unset, leaves_array, manifest)),
         each(lambda row: _gaps(row, proposition, contract, manifest)),
         (*glossary(terms), *(line for row in libraries for line in row.glossary(terms)), *shared_glossary(terms)))
 
@@ -1187,8 +1195,7 @@ def _assumed(question: Question, proposition: FrozenProposition, contract: Compo
                f"wherever no precondition rules it out: {shown}.")
     if question.errno:
         yield ("errno is 4 bytes that hold some number and are separate from every variable and constant. Every function "
-               "outside the model may change it. The functions that the model has rules for itself, such as malloc, are "
-               "taken to leave it alone.")
+               "outside the model may change it. No function that the model has a rule for changes it there.")
     for library in question.libraries:
         yield library.reading()
     for outside in question.outside:
@@ -1303,7 +1310,16 @@ _UNSIGNED = re.compile(r"\b(unsigned|size_t|uint\w*_t|uintptr_t|u?char8_t|u8|u16
 _SIGNED = re.compile(r"\b(signed|int|short|long|ssize_t|ptrdiff_t|int\w*_t|i8|i16|i32|i64)\b")
 
 
-def _warnings(question: Question, proposition: FrozenProposition, unset: bool, leaves_array: bool) -> Iterator[str]:
+def _sets_errno(function_id: str, manifest: ModelManifest) -> list[str]:
+    """The functions with a rule in the model that may set ``errno`` when they run, although no rule does."""
+    ids = {without_type(item) for row in manifest.closure(function_id) for item in row.assumption_ids}
+    found = sorted(item.removeprefix("library:") for item in ids if item.startswith("library:"))
+    return [*dict.fromkeys("functions of std::string" if _STRING.match(name) else _NEW.get(name, name)
+                           for name in found if name not in _LEAVES_ERRNO)]
+
+
+def _warnings(question: Question, proposition: FrozenProposition, unset: bool, leaves_array: bool,
+              manifest: ModelManifest) -> Iterator[str]:
     claimed = question.claimed
     sources = {row.name: row.source_type for row in question.inputs}
     terms = [*question.allowed, *(term for _, term in question.terms)]
@@ -1331,6 +1347,10 @@ def _warnings(question: Question, proposition: FrozenProposition, unset: bool, l
                "access there, and the statement could be true although the finding is.")
     for outside in question.outside:
         yield from outside.warnings(unset)
+    if question.errno and (setting := _sets_errno(question.function.function_id, manifest)):
+        yield (f"The model takes it that {_and(setting)} never set{'s' * (len(setting) == 1)} errno. The real code can, for "
+               "example when there is no memory left. If errno is read after such a call, the statement could be true although "
+               "the finding is.")
     if question.allocations_succeed:
         yield "Failures that need memory to run out are assumed away."
     if question.may_throw:
