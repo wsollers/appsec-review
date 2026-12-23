@@ -206,10 +206,6 @@
     },
     {
       "commit": null,
-      "still_missing": "the coordinator's check of 957f7d37e and 5096e7270, about functions said never to return and contradicted descriptions, with files that were not compiled"
-    },
-    {
-      "commit": null,
       "still_missing": "the fix so that a yes of a model that stepped in for the checking agent supports no refutation"
     },
     {
