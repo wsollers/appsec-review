@@ -365,6 +365,15 @@ class ClaimEndReason(StrEnum):
     MERGED = "merged"
 
 
+class MoveReason(StrEnum):
+    """Why a claim is with another component contract than in the previous run, or with none."""
+
+    CONTRACT_ADDED = "contract_added"
+    CONTRACT_REMOVED = "contract_removed"
+    NO_MODEL = "no_model"
+    COVERAGE_CHANGED = "coverage_changed"
+
+
 class ClaimSourceKind(StrEnum):
     VULNERABILITY_LIST = "vulnerability_list"
     REVIEW_RUN = "review_run"

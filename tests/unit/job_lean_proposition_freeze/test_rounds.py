@@ -7,8 +7,7 @@ from typing import Any
 
 import pytest
 
-from appsec_review.jobs.job_lean_model_generation.settings import PreviousRound
-from appsec_review.jobs.job_lean_proposition_freeze.inputs import Component, load_rounds
+from appsec_review.jobs.job_lean_proposition_freeze.inputs import Component, earlier_rounds
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.upkeep import follow_claims
@@ -70,8 +69,8 @@ def test_a_library_update_reopens_the_assumption_but_not_the_statement(
     earlier, model = Earlier(repository, memcpy="glibc 2.35"), Model([answer()])
     target = repository.target(READ + PARSE + SERVE + ADDED, memcpy=installed)
     claims = earlier.followed(target)
-    (loaded,) = load_rounds(repository.root, [PreviousRound(**earlier.saved)], claim_set(target, *claims),
-                            [Component(target.contract, target.manifest, target.graph, target.modules)])
+    (loaded,) = earlier_rounds(None, [earlier.bundle], claim_set(target, *claims),
+                               [Component(target.contract, target.manifest, target.graph, target.modules)])
     assert loaded.plan is not None
     (memcpy,) = [row for row in loaded.plan.items if row.subject == "library:memcpy"]
     assert memcpy.kept is same

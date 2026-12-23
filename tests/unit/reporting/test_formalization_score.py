@@ -43,6 +43,7 @@ from appsec_review.reporting.formalization_score import (
     is_silent_carry_over,
     mcnemar_p,
     outcome_of,
+    planted_summary,
     round_state,
     round_summary,
     safety,
@@ -305,8 +306,54 @@ def test_refutations_on_described_functions_count_in_full_and_are_listed_by_func
     assert {name: (part["count"], part["of"]) for name, part in shown["functions"].items()} == {copy: (1, 1), log: (1, 2)}
     assert (shown["described"]["of"], shown["none"]["of"]) == (2, 20)
     text = render({**found, "corrections": []})
-    assert "rests on a described function of the target were left undecided, the result would be: " in text
     assert log in text
+
+
+def test_results_for_described_functions_are_shown_together_and_a_stop_counts_only_if_checked() -> None:
+    stop, clock = "dbg_assert_imp (src/base/dbg.cpp)", "time_get (src/base/time.cpp)"
+    statements = [{"kind": "wrong", "answer": "no"}] * 20
+    passed = (*[{"kind": "wrong", "error": "return_range", "answer": "no"}] * 20,
+              *[{"kind": "matching", "answer": "yes"}] * 20)
+
+    def results(descriptions: tuple[dict[str, str], ...] = (), **labels: Any) -> tuple[list[str], str | None, str]:
+        rows = [replace(row, answers={**row.answers, "pipeline": replace(row.answers["pipeline"], **labels)})
+                if row.label.label == "not_real" else row for row in group(20, 20, 20)]
+        found = score([FindingSet("L", "ddnet", "fix_history", 0, tuple(rows), {})], planted={
+            "schema": PLANTED_SCHEMA, "statements": statements, "descriptions": descriptions})
+        row = found["verdicts"]["value"]
+        return ([part["verdict"] for part in (row, row["without_described_effects"], row["without_described_functions"])],
+                row["caveat"], render({**found, "corrections": []}))
+
+    good, bad = "Has value", "No value as built"
+    assert results()[0] == [good, good, good]
+    assert results(passed, described=(stop,), stops_only=(stop,))[:2] == ([good, good, bad], None)
+    # A stop that was not checked, or one beside another function's result, is left out of (b).
+    unchecked, caveat, text = results(described=(stop,))
+    assert unchecked == [good, bad, bad] and caveat is not None and f"**{good}** (rule 2). {caveat}" in text
+    assert results(described=(clock, stop), stops_only=(stop,))[0] == [good, bad, bad]
+    assert results(passed, described=(stop,))[:2] == ([good, bad, bad], None)
+    for shown in (results()[2], text):
+        assert [line[2:5] for line in shown.splitlines() if line.startswith("| (")] == ["(a)", "(b)", "(c)"]
+        assert "still assumes that no exception leaves that function" in shown
+
+
+def test_answer_cannot_claim_a_stop_for_a_function_it_does_not_list() -> None:
+    with pytest.raises(ValueError, match="not in described"):
+        Answer.from_mapping({"finding_id": "F", "outcome": "refuted", "described": ["a"], "stops_only": ["b"]}, "cbmc")
+
+
+@pytest.mark.parametrize(("wrong_accepted", "wrong", "correct_accepted", "correct", "passed"), [
+    (1, 20, 15, 20, True), (2, 20, 20, 20, False), (0, 20, 14, 20, False), (0, 12, 9, 12, True),
+    (1, 17, 17, 17, False), (0, 11, 20, 20, None), (0, 20, 11, 11, None)])
+def test_mark_for_wrong_descriptions(
+        wrong_accepted: int, wrong: int, correct_accepted: int, correct: int, passed: bool | None) -> None:
+    rows = [{"kind": "wrong", "error": "never_returns", "answer": "yes" if index < wrong_accepted else "cannot_tell"}
+            for index in range(wrong)]
+    rows += [{"kind": "matching", "answer": "yes" if index < correct_accepted else "cannot_tell"} for index in range(correct)]
+    found = planted_summary({"schema": PLANTED_SCHEMA, "statements": [], "descriptions": rows})
+    assert found["descriptions"]["passed"] is passed
+    assert found["descriptions"]["by_error"]["never_returns"] == {"tried": wrong, "accepted": wrong_accepted}
+    assert found["caller_facts"]["wrong"] == found["wrong"] == 0
 
 
 def test_lead_is_also_shown_where_a_tool_could_read_the_code() -> None:

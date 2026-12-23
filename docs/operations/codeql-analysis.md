@@ -277,6 +277,33 @@ only what our own steps wrote: anything the database step leaves at a name they 
 with a named gap. A reused database clears nothing. If the published database is missing, the scope's
 checkpoints are discarded and the database is created again.
 
+After the database step, `source_coverage.py` compares the scope's expected source files with the
+files in the database's source archive (`src.zip`). A build can finish while the extractor saw only
+part of it, and queries then return few or no results without an error.
+
+- For C/C++ the expected files come from the captured compile commands. Other build scopes, and C/C++
+  without that list, use the compiler inputs that the build captured. A scope that runs no build
+  expects all of its accepted source files.
+- If some expected files are missing, the scope gets a gap with the counts and the first five paths,
+  and so does every query result from that database. If all are missing, the scope is `FAILED`.
+- If no list names the expected files, or the archive's index is over 32 MB, the status is
+  `not_checked` and the scope gets a gap that says so.
+- First-party source files that the accepted build was not seen compiling, and that are not in the
+  database, get their own gap. They never fail the scope. Files for another platform show up here.
+- Files that CodeQL's extractors skip by default are not expected, only counted: minified JavaScript,
+  `node_modules` and `bower_components`; Python `.pyi` files, `site-packages` and built `build/lib`
+  copies; Go `vendor` folders; and Java `package-info.java`.
+
+Each query's results are also compared with the source archive when its profile lists the files it
+extracted, which `cert-cpp` does not. Files missing from that list are a gap; if none are listed, the
+query is `FAILED`. The published summary keeps both records for each scope as `source_coverage` and
+`results_coverage`. An older reused database is checked again, and is created again if it holds none
+of its expected files.
+
+This check shows that files are present, not that their contents are right. A build that writes
+plausible but false database contents is still not detected, because the build and the extractor run
+in the same container.
+
 A different query release requires a new frozen run, not an edit to an existing configuration.
 The explicitly authorized [predecessor DB path](performance-assurance.md#explicit-predecessor-database-reuse)
 re-admits only selected compatible databases into new-run custody. Current queries then run under

@@ -148,8 +148,20 @@ file could call or replace any of it.
 | `contracts_dir` | Folder of component contracts, inside the repository. |
 | `target` | Target name the contracts use, when it differs from the run's own target name. |
 | `previous_rounds` | One entry for each contract with an earlier round: `contract_id`, `path` and the SHA-256 of its `bundle.json`. |
+| `previous_run` | The record of the run those rounds are from: `path` and the SHA-256 of its `run.json`. Not set by default. It has the claims that no contract covers. |
 | `boundary_functions` | For experiments: more compiled functions to leave out of the model, without changing the contract. One entry for each contract: `contract_id` and `functions`, a list of linker names. |
 | `tool_id`, `memory`, `memory_swap`, `lean_*` | Lean container and its limits, the same as `job_lean_formalization`. |
+
+Set both settings from the same earlier run. A saved run comes with a file `next-run.toml` that has them
+ready to copy. The other Lean jobs read them here too, and refuse rounds that leave out some claims of
+their run.
+
+```toml
+previous_run = { path = "runs/?/out/lean_run_record", sha256 = "?" }
+previous_rounds = [
+  { contract_id = "smoke-udp", path = "runs/?/out/lean_round_bundle/smoke-udp", sha256 = "?" },
+]
+```
 
 Leave `boundary_functions` empty in normal runs, because the contract decides. The setting shows what a
 model would look like before anyone writes the assumption. A name that the build does not have, or that is
