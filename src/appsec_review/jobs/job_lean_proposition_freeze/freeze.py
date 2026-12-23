@@ -426,6 +426,10 @@ class Freezer:
         except NotRendered as error:
             return _Verdict(TryResult.REFUSED if answer.property else TryResult.NO_PROPERTY,
                             printable(error.explanation), error.reason, error.subject)
+        if failure_classes.needs_classes(work.claim) and not session.failure_classes:
+            return _Verdict(TryResult.REFUSED if answer.property else TryResult.NO_PROPERTY,
+                            printable(f"the author finds no failure in the text of the finding: {answer.rationale}"),
+                            R.NO_CLAIMED_FAILURE)
         if answer.property is None or answer.function_id is None:
             return _Verdict(TryResult.NO_PROPERTY, printable(f"no template fits the finding: {answer.rationale}"),
                             R.PROPERTY_NOT_EXPRESSIBLE)
@@ -460,7 +464,7 @@ class Freezer:
         assert answer.property is not None and answer.function_id is not None
         found = freeze(work.claim, Choice(answer.function_id, answer.property, answer.rationale, reply.agent,
                                           answer.error_kinds, answer.claimed_failure,
-                                          answer.disputed_assumption_ids, session.failure_classes),
+                                          answer.disputed_assumption_ids, failure_classes=session.failure_classes),
                        component.contract, component.manifest, component.graph)
         if isinstance(found, DeterminationResult):
             assert found.undecided_reason is not None

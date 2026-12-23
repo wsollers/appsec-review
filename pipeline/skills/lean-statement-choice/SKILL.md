@@ -60,6 +60,7 @@ This applies only when the task has `failure_classes`. Then no rule or CWE says 
 
 - Name every kind that the finding reports in `failure_classes`, also when you answer `no_property`. `how_to_name` in the task says how.
 - Some kinds are covered by no statement. Naming one is a correct answer. The finding then stays undecided, which is better than a statement about something else.
+- If the text reports no failure at all, leave the list empty and answer `no_property`. The finding then stays undecided too.
 - Never leave out a kind to get a statement. Another agent names the kinds without seeing your answer, and every kind that either of you names has to be covered.
 - The statement has to be about the kinds you named. If only a statement about something else is possible, answer `no_property`.
 

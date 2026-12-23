@@ -157,8 +157,8 @@ def _wrong_classes(raw: Mapping[str, Any], summary: Mapping[str, Any]) -> str | 
         return "failure_classes must be left out, because the task does not ask for it" if named else None
     if unknown := sorted(set(named) - {row.value for row in FailureClass}):
         return f"failure_classes names {', '.join(unknown)}, which the task does not list"
-    if not named and not summary.get("fixed", {}).get("failure_classes"):
-        return "failure_classes must name every kind of failure that the finding reports"
+    if "failure_classes" not in raw and not summary.get("fixed", {}).get("failure_classes"):
+        return "failure_classes must list every kind of failure that the finding reports, or be empty if it reports none"
     return None
 
 
