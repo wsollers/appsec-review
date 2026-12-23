@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 
 from appsec_review.lean.extract import contracts
-from appsec_review.lean.extract.llir import Layout, Module
-from appsec_review.lean.extract.pointers import RESULT, Address, Effect, Effects, Reader, Shift, by_rule, outside
+from appsec_review.lean.extract.llir import Module
+from appsec_review.lean.extract.pointers import RESULT, Address, Effect, Effects, Reader, Shift, Sizes, by_rule, outside
 
 from .programs import TARGET
 
@@ -21,7 +21,7 @@ declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
 
 def effects(body: str, head: str = "ptr %p, ptr %q, i64 %n") -> list[Effect]:
     m = Module(TARGET + DECLARED + f"define ptr @f({head}) {{\nentry:\n  {body}\n}}\n")
-    return Reader(m, Layout(m), m.function("f")).read().steps
+    return Reader(m, Sizes(m), m.function("f")).read().steps
 
 
 def shown(found: list[Effect]) -> list[str]:
@@ -54,6 +54,12 @@ def show(x: object) -> str:
 ], ids=["load", "store", "number", "field", "element", "select", "atomic"])
 def test_instructions_become_effects(body: str, expected: list[str]) -> None:
     assert [line for line in shown(effects(body)) if line != "join result = None"] == expected
+
+
+@pytest.mark.parametrize("kind,size", [("float", 16), ("double", 32), ("i8", 4), ("i1", 1)])
+def test_a_vector_is_as_large_as_the_next_power_of_two(kind: str, size: int) -> None:
+    [move] = [e for e in effects(f"%x = getelementptr <3 x {kind}>, ptr %p, i64 1\n  ret ptr %x") if e.op == "move"]
+    assert move.shift == Shift(size)
 
 
 def test_an_address_kept_as_a_number_is_followed_but_a_distance_is_not() -> None:
