@@ -175,7 +175,7 @@
   "program": {
     "units": 343,
     "incomplete_units": 0,
-    "functions": 56141,
+    "functions": 56144,
     "boundary_functions": [
       "_Z10str_formatPciPKcz",
       "_Z12net_addr_strPK7NETADDRPcib",
@@ -203,7 +203,7 @@
       "dbg_assert_imp"
     ],
     "normalization": "clang-front-end-ir/1",
-    "sha256": "ed868e46cd466bdec5af443d7818066bb453de80aef94760cdff9c6c6936b1eb"
+    "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
   },
   "generated_files": [
     {"path": "src/generated/checksum.cpp", "sha256": "eb5f89dc577b91b69420f09e02589d1f446f294d48b35546682828235c2c2844"},
@@ -503,7 +503,7 @@
     {"path": "src/base/hash_bundled.cpp", "command": "command-1", "modeled": false, "source_sha256": "f4383abf8aeab2875cf81ae48fdeb827862ff515e8ff59e8ed7020425cbdafaa", "representation_sha256": "7dbe15d582099d3147cb765d5dc59ee54734cc862c6aa7b998ac320a3de0cd67"},
     {"path": "src/base/hash_libtomcrypt.cpp", "command": "command-1", "modeled": false, "source_sha256": "a7d46312dfe175efa789715a9f3478353de4afa124d73cfeb2a276961fa3b793", "representation_sha256": "057a99bec6231459e78f4c895e6e80e6f75f3023d9d1c56caf08e6eb1c092e29"},
     {"path": "src/base/hash_openssl.cpp", "command": "command-1", "modeled": true, "source_sha256": "3d9a62e5e08999e24185ecff005f1d772e08caf3e7964e920c5f4d94764c8218", "representation_sha256": "6cd2716d01ae800022b8a0c4c929c863205d3b9c482f5dcb00af3ebfa7bf178e"},
-    {"path": "src/base/io.cpp", "command": "command-1", "modeled": false, "source_sha256": "0088a4fe426013b38a7253a06b6d51321d06909baf42fe1b833014bfc7b6a0fc", "representation_sha256": "0296e73a064e61749300497ae9ba86bcf393b0e36c1b42bfb9af9cead6346ed9"},
+    {"path": "src/base/io.cpp", "command": "command-1", "modeled": true, "source_sha256": "0088a4fe426013b38a7253a06b6d51321d06909baf42fe1b833014bfc7b6a0fc", "representation_sha256": "0296e73a064e61749300497ae9ba86bcf393b0e36c1b42bfb9af9cead6346ed9"},
     {"path": "src/base/log.cpp", "command": "command-1", "modeled": true, "source_sha256": "0bb2750a0830883ce80b9641823237df7d16c962e9514222cb89b3014d5c9d2a", "representation_sha256": "860ffef2f17780d136c49610e173ff7f971c184424985cd6ac99bfd86d90aa82"},
     {"path": "src/base/mem.cpp", "command": "command-1", "modeled": true, "source_sha256": "678e3b5e4502c315d002c3e9dfe5a72cfd6b5f6d820a84cec3f3cf4b57ec0b59", "representation_sha256": "bd6a5a01eae7c75b1f9aa5a28e1dd9998c1c1ff0860443e448f4bf6067d20ed7"},
     {"path": "src/base/net.cpp", "command": "command-1", "modeled": true, "source_sha256": "abf03bf11f12d2386e5a2022072950ab464d0120359a6c0d3b2fedeee2bf5770", "representation_sha256": "882450a24d1020d2cdb8db3e3477049d2f41e7f3ce2c58cd95aa44424a8410a4"},
@@ -568,7 +568,7 @@
     {"path": "src/engine/graphics.cpp", "command": "command-1", "modeled": false, "source_sha256": "3b2c29f46dcb806a36afd68b21e78cf85961c1dd65b56ab59759bd50b87d0f20", "representation_sha256": "f8b8c8006280753740e07391f22787780971b62c1934334a9d7654c023ec9832"},
     {"path": "src/engine/http.cpp", "command": "command-1", "modeled": false, "source_sha256": "8d2b4969d365ba4c642d6593d579b1a6b73485840a8bf15080e80f4afbceedae", "representation_sha256": "2d4e4fd122cad34c594bd239c736e254c9a62cbcbccf12de9bf33eeb6ef878e2"},
     {"path": "src/engine/server/antibot.cpp", "command": "command-1", "modeled": false, "source_sha256": "d04240ef160eef9343b1cc710594a4916bbd13de384cff6307bc597e45541138", "representation_sha256": "ec977a844b5fac4610a8032bd6690c93023a55d85ddada036c349ae782c147db"},
-    {"path": "src/engine/server/authmanager.cpp", "command": "command-1", "modeled": false, "source_sha256": "f677bd4ec9a413d7cf9b2cc08fa6cb16bcda75077a3020c2d2c07d9ff03d780f", "representation_sha256": "256b9d0b9b45bc4a1c666a472d144a4a812aa4137757367e88a0105467294a14"},
+    {"path": "src/engine/server/authmanager.cpp", "command": "command-1", "modeled": true, "source_sha256": "f677bd4ec9a413d7cf9b2cc08fa6cb16bcda75077a3020c2d2c07d9ff03d780f", "representation_sha256": "256b9d0b9b45bc4a1c666a472d144a4a812aa4137757367e88a0105467294a14"},
     {"path": "src/engine/server/databases/connection.cpp", "command": "command-1", "modeled": false, "source_sha256": "d21e6f56aa2edc2d709ee73faa750418cf04180ab57bc127d4ad90d1be521700", "representation_sha256": "afff221df878c0fe5430141a6d4ef1e26cf22ff7484b009d15619ef97a638e3c"},
     {"path": "src/engine/server/databases/connection_pool.cpp", "command": "command-1", "modeled": false, "source_sha256": "75af2021ef3db3a2e6d8b4f58a326b098b8acdedc687cf89d0c06bc7805c2858", "representation_sha256": "5ed2638858b9b5706fdc8015b36a070880917555a4340733491a5d51d52c10fc"},
     {"path": "src/engine/server/databases/mysql.cpp", "command": "command-1", "modeled": false, "source_sha256": "c2804222d139e442471b48e6d9eb5bd607ba55a7b23ac5ed9ca1fcd194b24370", "representation_sha256": "461203bca34a811ced3de4207c72af1e980fd5bcde0785f7deb840d78a5e7b9f"},
@@ -614,7 +614,7 @@
     {"path": "src/engine/shared/network_server.cpp", "command": "command-1", "modeled": true, "source_sha256": "3d691bc85d56a891aaa8534887fd0e8fbea13737ed76fb1015b5ccc25a92cd28", "representation_sha256": "f235c1a9ed2d9dc3e693008a13f089e8ee372e6a4e6641586ada0bc168b904f8"},
     {"path": "src/engine/shared/network_stun.cpp", "command": "command-1", "modeled": true, "source_sha256": "2ba5a63e13eead4bdd2b13243baa766bdb6e1aca4a89126fe9461eca5e8c415e", "representation_sha256": "b48d14cda0022d3cf2f0cde4cf241d79905af49c9323c1fe0dfed10a6d2a4f68"},
     {"path": "src/engine/shared/packer.cpp", "command": "command-1", "modeled": true, "source_sha256": "8d310d80444c97e8a94dbaa5e3ac96f01a146946f4f178a64a7e41eb048d4539", "representation_sha256": "8e5f27884fa22aa1f9fcbc1f1d2c0f3a4814ad8e0a0c886877fcc4d8cc5459f5"},
-    {"path": "src/engine/shared/protocol_ex.cpp", "command": "command-1", "modeled": false, "source_sha256": "73f33a97178d400deeba5e5209cf601097a1c7337b563a1348642e65fd70cc2a", "representation_sha256": "acb50bbe62735830b5caadb99975f430835481119b793c6b37903bd92a771f70"},
+    {"path": "src/engine/shared/protocol_ex.cpp", "command": "command-1", "modeled": true, "source_sha256": "73f33a97178d400deeba5e5209cf601097a1c7337b563a1348642e65fd70cc2a", "representation_sha256": "acb50bbe62735830b5caadb99975f430835481119b793c6b37903bd92a771f70"},
     {"path": "src/engine/shared/protocolglue.cpp", "command": "command-1", "modeled": true, "source_sha256": "02fc3aec4f840506aba643ed4db8ac730060ef86c0492cc2d36acc576c55c933", "representation_sha256": "f5187d243652696b9722e5b05a91fda1b3a871a70fe998196cb278ff987fe40a"},
     {"path": "src/engine/shared/ringbuffer.cpp", "command": "command-1", "modeled": true, "source_sha256": "223c602465e124b50606a9042d12151e1c77c3bcfd056169d797b33b5d4838b3", "representation_sha256": "9f5989826643c58d5a590ac2485bd3afe1db9cacb7a10c0fba6b92453525bed1"},
     {"path": "src/engine/shared/serverinfo.cpp", "command": "command-1", "modeled": false, "source_sha256": "96a351a96410a5cb60fd45d48da47ce0f975ff785971cec2a01aefd0c80a1161", "representation_sha256": "34656564b7c43061b434068ea98cdf2de1ce48ef57876aea370095fb5d1ec576"},
