@@ -102,7 +102,7 @@ def support_sha256() -> str:
 
 def stand_in_statement(library: LibraryDescriptions, use: LibraryUse) -> LeanStatement:
     """Raises ``ExpressionError`` if a description has no exact meaning for the types its functions are compiled with."""
-    if use.sha256 != library.identity_sha256 or use.terms != library.terms:
+    if use.sha256 != library.identity_sha256 or use.terms != library.terms.pinned:
         raise ExpressionError(f"the contract does not use this version of library {library.library_id}")
     module = library_module(use)
     # There is no other library here, and a short name keeps the statement of a large library within its limit.
