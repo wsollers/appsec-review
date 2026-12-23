@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 from pathlib import Path
@@ -13,6 +13,7 @@ import pytest
 from appsec_review.config import load_config
 from appsec_review.jobs.job_lean_model_generation import job as job_module
 from appsec_review.jobs.job_lean_model_generation.rounds import outside_digests
+from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.identity import OutsideSource
 from appsec_review.lean.determination.model import ModelManifest
@@ -81,6 +82,18 @@ def test_first_round_publishes_every_document_and_the_build_the_models_came_from
     assert manifest_of(got).lean_toolchain == fakes.LEAN
 
 
+def test_nested_calls_are_named_and_need_enough_stack(bench: Bench) -> None:
+    files = {"a.c": "even call odd\nodd call even\nlow and 1\nstart call even\n"}
+    got = bench.run({NAME: bench.contract(files, ("start", "low"))}, files)
+
+    rows, said = functions_of(got), {a.assumption_id: a.statement for a in manifest_of(got).generated_assumptions}
+    asked = {name: [said[a] for a in row.assumption_ids if a.startswith("model:nested-calls:")] for name, row in rows.items()}
+    assert asked["low"] == [] and all(len(asked[name]) == 1 for name in ("start", "even", "odd"))
+    assert asked["start"][0].startswith("While start runs, the thread has enough stack") and "even, odd" in asked["start"][0]
+    assert [p.source_type for p in rows["start"].parameters if p.name == "fuel"] == [
+        "limit on loop iterations and on how deep calls nest"]
+
+
 def test_unchanged_code_keeps_every_record_of_the_previous_round(bench: Bench) -> None:
     contract = bench.contract()
     first = bench.run({NAME: contract})
@@ -97,6 +110,16 @@ def test_an_edit_replaces_only_the_models_that_rest_on_it(bench: Bench) -> None:
     got = bench.run({NAME: contract}, {**FILES, "a.c": A.replace("low and 1", "low and 3")}, settings, commit="b" * 40)
 
     assert by_name(got.dispositions(NAME)) == {"low": "regenerated", "next": "regenerated", "print": "reused"}
+
+
+def test_describing_a_function_of_one_file_replaces_only_the_models_that_call_it(bench: Bench) -> None:
+    files = {"a.c": "local low and 1\nnext call low\n", "b.c": "local low and 2\nlast call low\n"}
+    contract = bench.contract(files, ("next", "last"))
+    settings = save_round(bench.run({NAME: contract}, files), NAME, bench.folder)
+    got = bench.run({NAME: fakes.describing(contract, "low@a.c")}, files, settings)
+
+    assert {row.key: got.dispositions(NAME)[row.function_id] for row in manifest_of(got).functions} == {
+        "next": "regenerated", "last": "reused", "low@b.c": "reused"}
 
 
 def test_moved_code_keeps_its_model_and_the_contract_gets_the_new_lines(bench: Bench) -> None:
@@ -195,15 +218,16 @@ def test_the_code_that_alone_stops_a_model_is_reported_with_its_file(bench: Benc
     got = bench.run({NAME: bench.contract(files, ("next", "wait"))}, files)
 
     rows = {row["function_id"].split(":")[0]: row for row in got.component(NAME)["not_modeled"]}
-    assert rows["next"]["blocked_by"] == [
-        {"symbol": "low", "name": "low", "bodies": [{"key": "low", "source_path": "a.c", "outside": None}]}]
+    assert rows["next"]["blocked_by"] == [{
+        "symbol": "low", "assumption_id": "external:low", "name": "low",
+        "bodies": [{"key": "low", "source_path": "a.c", "outside": None}]}]
     assert "low (a.c) is compiled from the target" in rows["next"]["detail"]
     assert rows["wait"]["blocked_by"] == [] and "outside its contract: low (a.c)" in got.messages
 
 
 @pytest.mark.parametrize("code, expected", [
     ("unreachable", f"Component {NAME}: Contradiction: external:stop says that stop never returns, "
-                    "but its compiled code can return. It runs off its end. (a.c:1)"),
+                    "but its compiled code can return. It gets to a point that the compiler only assumes is never reached. (a.c:1)"),
     ("br label %again ; again: ; br label %again", f"Component {NAME}: Nothing confirms that stop ends the program, as "
                                                    "external:stop says. It has a loop with no way out. (a.c:1)"),
     ("call void @abort() ; unreachable", ""),
@@ -264,6 +288,20 @@ def test_a_unit_that_does_not_compile_is_named_and_the_others_are_still_modeled(
     assert got.read("lean_source_regions", f"{fakes.PROFILE}/source-regions.json")["incomplete_units"] == ["b.c"]
 
 
+def test_a_unit_whose_command_lost_an_option_is_named_and_the_others_are_still_modeled(bench: Bench) -> None:
+    def scopes(run_root: Path) -> Any:
+        store, [scope], unavailable = fakes.scopes(FILES)(run_root)
+        a, b = scope.compile_commands
+        return store, [replace(scope, compile_commands=(a, {**b, "dropped_options": ["@flags.rsp"]}))], unavailable
+
+    got = bench.run({NAME: bench.contract()}, scopes=scopes)
+
+    assert "b.c did not compile" in got.messages and "@flags.rsp" in got.messages
+    assert got.result["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert got.component(NAME)["status"] == "generated"
+    assert got.read("lean_source_regions", f"{fakes.PROFILE}/source-regions.json")["incomplete_units"] == ["b.c"]
+
+
 def test_a_build_without_any_compiled_unit_still_leaves_its_evidence(bench: Bench) -> None:
     got = bench.run({NAME: bench.contract()}, {name: "error no such header" for name in FILES})
 
@@ -311,6 +349,8 @@ def test_a_failing_component_leaves_the_others(bench: Bench) -> None:
     got = bench.run(contracts, files, settings)
 
     assert got.component(NAME)["status"] == "failed" and got.component("second")["status"] == "generated"
+    assert {name: got.component(name)["configured_contract"] for name in contracts} == {
+        name: plain(ComponentContract.from_mapping(row).ref) for name, row in contracts.items()}
     assert set(functions_of(got, "second")) == {"other", "last"}
 
 

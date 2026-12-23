@@ -58,6 +58,9 @@ def Model.t.launch.run (ext : Ext) (p : Ptr) : M (BitVec 32) := do
   let failed ← ext.int 32 "execv" [.ptr p] (site 0)
   pure (failed + 1#32)
 """, "[]"),
+    "scan": ("""
+def Model.t.scan.run (ext : Ext) (p q : Ptr) : M (BitVec 64) := ext.int 64 "strtol" [.ptr p, .ptr q, .int 32 10#32] (site 0)
+""", "[]"),
     "passes": ("""
 def Model.t.passes.run (ext : Ext) (p : Ptr) : M Unit := ext.unit "drop" [.ptr p] (site 0)
 """, "[]"),
@@ -101,6 +104,9 @@ STATEMENTS = {
     "STRICT": LAUNCHING.statement(NO_UB),
     "PASSED": Scene.of("from_heap(p)", parameters=(("p", "void *", "Ptr"),), result="Unit", model="Model.t.passes",
                        outside={"drop": ("void (ptr)", "returns; releases arg1")}).statement(NO_UB),
+    "SCANNED": Scene.of("q = null ∨ writable(q, 8)", parameters=(("p", "char *", "Ptr"), ("q", "char **", "Ptr")),
+                        result="BitVec 64", model="Model.t.scan", outside={
+        "strtol": ("i64 (ptr, ptr, i32)", "returns; changes arg2, 8 if arg2 ≠ null")}).statement(NO_UB),
     "MIXED": Scene.of(parameters=(("loud", "bool", "Bool"),), result="Bool", model="Model.t.mixed", outside={
         "make": ("ptr (i64)", "returns; creates; ensures result = null ∨ writable(result, arg1.toNat)"),
         "note": ("void (ptr, i1)", "returns or throws; requires arg2 → writable(arg1, 4)"),
@@ -119,6 +125,24 @@ example : HALTED.Holds halt 0 {} := by decide
 example : ¬ HALTED.Outside halt := by
   intro h
   exact h {} trivial
+
+-- A range that changes only under a condition has to be writable only then, and stays as it was otherwise.
+example : SCANNED.statement := by
+  intro e he m p q ha
+  have h := he m p q 10#32 fun hq => ha.2.2.resolve_left hq
+  refine ⟨0, ?_⟩
+  simp only [SCANNED.Holds, SCANNED.outcome, Model.t.scan.run, Ext.int, M.bind_apply, Ext.call]
+  revert h
+  cases e "strtol" [.ptr p, .ptr q, .int 32 10#32] m <;> intro h <;> try exact h.elim
+  obtain ⟨_, r, rfl, _⟩ := h
+  trivial
+example : SCANNED.Covered0 room P .null 10#32 := by decide
+example : SCANNED.Covered0 { dyn := #[block .malloc (List.replicate 8 .undef)] } .null P 10#32 := by decide
+example : ¬ SCANNED.Covered0 room .null P 10#32 := by decide
+example (m a : Mem) (p : Ptr) (b : BitVec 32) (v : Val) (h : SCANNED.Answer0 m p .null b (.ok v a)) :
+    a = { m with calls := a.calls } := h.1
+example (m a : Mem) (p : Ptr) (b : BitVec 32) (v : Val) (h : SCANNED.Answer0 m p P b (.ok v a)) :
+    a = { SCANNED.taken' m a P 8 with calls := a.calls } := h.1
 
 -- Each list of arguments has its own assumption, and the statement needs both.
 example : TWICE.statement := by

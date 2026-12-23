@@ -7,13 +7,14 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
+import re
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from appsec_review.lean.compare.judge import Case, Run
-from appsec_review.lean.compare.run import Comparer
+from appsec_review.lean.compare.run import Comparer, Comparison
 from appsec_review.lean.determination import counterexample as C
 from appsec_review.lean.determination.component import ContractFunction, Precondition
 from appsec_review.lean.determination.counterexample import (
@@ -23,15 +24,19 @@ from appsec_review.lean.determination.counterexample import (
     Failure,
     Question,
     SearchResult,
+    allowed_input,
     examine,
     search,
     sensitivity,
+    version_evidence,
 )
+from appsec_review.lean.determination.facts import FactStatement
 from appsec_review.lean.determination.identity import SourceLocation
 from appsec_review.lean.determination.model import ModelFunction
 from appsec_review.lean.determination.proposition import LeanStatement
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
+    FactPart,
     FunctionRole,
     ModelErrorKind,
     ReproductionLevel,
@@ -44,6 +49,8 @@ from tests.unit.lean_determination.examples import Target, claim, freeze
 
 K = ModelErrorKind
 UNIT = "src/row.c"
+#: Another file that compiles the same lines, as if they were in a header.
+SECOND = "src/other.c"
 SOURCE = """char item(const char *row, unsigned n) {
   return row[n];
 }
@@ -170,15 +177,23 @@ class Build:
 
     def answer(self, line: str) -> str:
         cid, room, n = read(line)
-        entered = "last" in (self.folder / "CounterexampleDriver.lean").read_text().split("import Determination")[0]
-        far = "1024" in next(t for name, t in self.texts.items() if name.startswith("Model.") and "last" not in name)
+        driver = (self.folder / "CounterexampleDriver.lean").read_text()
+        used = [name for name in re.findall(r"^import (Model\S+)", driver, re.M)]
+        entered = any("last" in name for name in used)
+        module = next(name for name in used if "last" not in name)
+        far = "1024" in self.texts[module]
         allowed, holds, outcome = self.runner.lean(far, room, n)
+        within = f"{self.runner.within(n):d}" if ".Limits " in driver else ""
         if entered and n == 0:
             allowed, holds, outcome = True, True, "ok i 0"
-        tag, site = self.runner.site
+        tag, site = self.runner.sites[module]
         occurs = self.runner.occurs if outcome.startswith("ok") else "0" * len(self.runner.occurs)
-        text = f"{cid} {allowed:d} {holds:d} {occurs}- {outcome.format(tag=tag, site=site)}\n"
-        return text + (f"{cid}~ 0 0 - {outcome.format(tag=tag, site=site)}\n" if outcome.startswith("ub") else "")
+        text = f"{cid} {allowed:d}{within} {holds:d} {occurs}- {outcome.format(tag=tag, site=site)}\n"
+        text += f"{cid}~ 0 0 - {outcome.format(tag=tag, site=site)}\n" if outcome.startswith("ub") else ""
+        if self.runner.other is not None and not entered:
+            allowed, holds, outcome = self.runner.other(far, room, n)
+            text += f"{cid}?255 {allowed:d}{within} {holds:d} {occurs}- {outcome.format(tag=tag, site=site)}\n"
+        return text
 
 
 class Runs(Comparer):
@@ -188,7 +203,8 @@ class Runs(Comparer):
         rows = {}
         for line in lines:
             cid, room, n = read(line)
-            rows[cid] = self.build.runner.native(plans[0].translated.symbol, room, n)  # type: ignore[attr-defined]
+            asked = plans[0].translated.symbol if unit == UNIT else "other"
+            rows[cid] = self.build.runner.native(asked, room, n)  # type: ignore[attr-defined]
         # The real build raises unless its output has every case of the plan under these numbers.
         if list(rows) != [f"0.{i}" for i in range(len(plans[0].cases))]:
             raise RuntimeError("the native address build stopped early")
@@ -198,39 +214,62 @@ class Runs(Comparer):
 
 
 def comparer(tmp: Path, *, lean: Lean = lean, native: Native = native, occurs: str = "1",
-             rejected: Mapping[str, str] | None = None) -> Comparer:
+             rejected: Mapping[str, str] | None = None, within: Callable[[int], bool] = bool,
+             other: str = "", another_pick: Lean | None = None) -> Comparer:
+    """``other`` is what the second file compiles to. The native function sees its ``item`` as ``other``.
+
+    ``another_pick`` answers for the runs in which open results are something else.
+    """
     (tmp / "source/src").mkdir(parents=True)
     (tmp / "source" / UNIT).write_text(SOURCE)
-    (tmp / "row.ll").write_text(IR)
     (tmp / "lean").mkdir()
-    project = Project()
-    project.add_unit(UNIT, IR)
-    runner = SimpleNamespace(lean=lean, native=native, occurs=occurs, site=("", 0))
-    unit = CapturedUnit(UNIT, ("cc", "-c", UNIT), "/target", "0" * 64, tmp / "row.ll")
+    project, units = Project(), {}
+    for n, (unit, ir) in enumerate(((UNIT, IR), (SECOND, other))):
+        if ir:
+            (tmp / f"{n}.ll").write_text(ir)
+            project.add_unit(unit, ir)
+            units[unit] = CapturedUnit(unit, ("cc", "-c", unit), "/target", "0" * 64, tmp / f"{n}.ll")
+    runner = SimpleNamespace(lean=lean, native=native, occurs=occurs, within=within, sites={},
+                             other=another_pick)
     build = Build(tmp / "lean", runner, rejected or {}, {})
-    result = Runs(Library(project), Capture(tmp / "source", {}, {UNIT: unit}), None, build, tmp / "work")  # type: ignore[arg-type]
-    module = result.library.module((UNIT, "item"))
-    tag, locate = module.name.removeprefix("Model."), result.locate([result.plan((UNIT, "item"), 1, 1, 1)])  # type: ignore[list-item]
-    runner.site = next((tag, k) for k in range(len(module.sites)) if locate((tag, k)) == ("/target/src/row.c", 2))
+    result = Runs(Library(project), Capture(tmp / "source", {}, units), None, build, tmp / "work")  # type: ignore[arg-type]
+    for unit in units:
+        plan = result.plan((unit, "item"), 1, 1, 1)
+        if isinstance(plan, Comparison):
+            continue
+        module, locate = result.library.module((unit, "item")), result.locate([plan])
+        tag = module.name.removeprefix("Model.")
+        runner.sites[module.name] = next(
+            (tag, k) for k in range(len(module.sites)) if locate((tag, k)) == ("/target/src/row.c", 2))
     return result
 
 
 def question(tmp: Path, *, role: FunctionRole = FunctionRole.INTERNAL, kind: K = K.OUT_OF_BOUNDS_READ, line: int = 2,
-             entry: bool = False, **settings: Any) -> Question:
+             entry: bool = False, limited: str = "", other: str = "", other_role: FunctionRole = FunctionRole.INTERNAL,
+             **settings: Any) -> Question:
+    """``limited`` names a function for which the contract has a limit that only a confirmation has to keep.
+
+    With ``other``, the statement also covers the ``item`` that the second file compiles to.
+    """
     target = Target()
     row = claim(target, locations=(SourceLocation(UNIT, line),))
     frozen = replace(freeze(target, row), function_id="item", model_functions=("item",), claimed_error_kinds=(kind,),
                      statement=STATEMENT)
     base: ModelFunction = target.manifest.functions[0]
-    functions = tuple(replace(base, function_id=name, linkage_name=name, qualified_name=name, unit=UNIT,
-                              source_path=UNIT, start_line=start, end_line=end)
-                      for name, start, end in (("item", 1, 3), ("last_item", 5, 8)))
-    contract = replace(target.contract, functions=(
-        ContractFunction("item", role, "item", "item", None, UNIT, 1, 3, ()),
-        ContractFunction("last_item", FunctionRole.ENTRY, "last_item", "last_item", None, UNIT, 5, 8, ())))
+    functions = tuple(replace(base, function_id=name, linkage_name="item", qualified_name="item", unit=unit,
+                              source_path=UNIT, start_line=1, end_line=3)
+                      for name, unit in (("item", UNIT), *([("other_item", SECOND)] if other else [])))
+    if other:
+        frozen = replace(frozen, other_versions=("other_item",), model_functions=("item", "other_item"))
+    limit = (Precondition("order", "It was opened first.", "1 < n", ("length",), confirms_only=True),)
+    contract = replace(target.contract, functions=tuple(
+        ContractFunction(name, kind_of, symbol, symbol, None, UNIT, start, end, limit if name == limited else ())
+        for name, symbol, kind_of, start, end in (
+            ("item", "item", role, 1, 3), ("last_item", "last_item", FunctionRole.ENTRY, 5, 8),
+            ("other_item", "item", other_role, 1, 3))))
     entries = (Entry("last_item", (UNIT, "last_item"), replace(STATEMENT, module="Determination.L",
                                                                constant="Determination.L.statement")),) if entry else ()
-    return Question(comparer(tmp, **settings), (UNIT, "item"), row, frozen, functions[:1], contract, entries)
+    return Question(comparer(tmp, other=other, **settings), (UNIT, "item"), row, frozen, functions, contract, entries)
 
 
 FEW = Budget(rounds=1, cases=120)
@@ -357,11 +396,34 @@ def test_another_real_failure_is_recorded_but_not_as_claimed(tmp_path: Path, cha
     assert (result.as_claimed, example.model_error) == (False, K.OUT_OF_BOUNDS_READ)
 
 
+def test_a_failure_that_needs_another_open_result_is_found_and_native_code_decides(tmp_path: Path) -> None:
+    def fine(far: bool, room: int, n: int) -> tuple[bool, bool, str]:
+        return lean(far, room, n)[0], True, "ok i 0"
+
+    for name, code, reproduced in (("shown", native, True), ("not shown", lambda *_: Run("ok", values=[("i", 0)]), False)):
+        result = search(question(tmp_path / name, lean=fine, another_pick=lean, native=code), FEW)
+        example = result.counterexample
+        assert example is not None and example.native is not None
+        assert (result.as_claimed, example.native.reproduced) == (reproduced, reproduced)
+        assert "Mem.pick returns 255" in next(v.value for v in example.inputs if v.name == "open results")
+        # Each input counts once. What the native code does with it is one of the possible results.
+        assert result.cases <= FEW.cases and not result.disagreements
+
+
 def test_an_input_outside_the_assumptions_is_never_a_confirmation(tmp_path: Path) -> None:
     result = search(question(tmp_path, lean=careful), FEW)
     example = result.counterexample
     assert example is not None and not result.as_claimed
     assert (example.satisfies_preconditions, example.native, result.failing) == (False, None, 0)
+
+
+@pytest.mark.parametrize("limited, least, kept", (("", 9, None), ("item", 3, True), ("item", 10**10, False)),
+                         ids=("no limits", "kept", "broken"))
+def test_an_input_within_the_limits_is_preferred(tmp_path: Path, limited: str, least: int, kept: bool | None) -> None:
+    result = search(question(tmp_path, limited=limited, within=lambda n: n >= least), FEW)
+    example = result.counterexample
+    assert result.as_claimed and example is not None and example.satisfies_limits is kept
+    assert kept is not True or int(next(v.value for v in example.inputs if v.name == "n"), 16) >= least
 
 
 def test_finding_nothing_gives_no_evidence(tmp_path: Path) -> None:
@@ -480,21 +542,122 @@ def test_an_entry_that_does_not_fail_leaves_the_function_level_result(tmp_path: 
     assert len(notes) == 1 and notes[0].startswith("last_item: none of ")
 
 
+@pytest.mark.parametrize("limited, least, kept", (("item", 10**10, None), ("last_item", 3, True), ("last_item", 10**10, False)),
+                         ids=("only the function", "kept", "broken"))
+def test_the_limits_are_those_of_the_function_the_run_started_in(tmp_path: Path, limited: str, least: int,
+                                                                kept: bool | None) -> None:
+    result = search(question(tmp_path, entry=True, limited=limited, within=lambda n: n >= least), FEW)
+    example = result.counterexample
+    assert example is not None and example.native is not None and example.native.started_at == "last_item"
+    assert example.satisfies_limits is kept
+    assert [note.partition(" break ")[0] for note in result.entry_notes] == (
+        ["last_item: only inputs that"] if kept is False else [])
+
+
+# -- a statement about several compiled versions
+
+
+def second_fails(symbol: str, room: int, n: int) -> Run:
+    return OVERREAD if symbol == "other" else Run("ok", values=[("i", 0)])
+
+
+def test_a_failure_in_another_compiled_version_names_that_version(tmp_path: Path) -> None:
+    result = search(question(tmp_path, lean=careful, native=second_fails, other=FAR), FEW)
+    example = result.counterexample
+    assert result.as_claimed and example is not None and example.native is not None
+    assert (example.version, example.native.started_at, example.satisfies_preconditions) == ("other_item", "other_item", True)
+    assert result.versions["other_item"].counterexample == example
+    assert result.satisfiability is not None and result.satisfiability.exercised
+    assert {example.log_sha256, example.native.log_sha256} <= {C._digest(file) for file in result.files}
+
+
+def test_each_compiled_version_is_run_with_its_own_definitions_and_model(tmp_path: Path) -> None:
+    asked = question(tmp_path, lean=careful, other=IR)
+    drivers = []
+    for one in asked.versions:
+        search(replace(asked, comparer=one.comparer), FEW)
+        C.evaluate(one.comparer, one.start, {"0": one.comparer.plan(one.key, 1, 1, 1).cases[0]})
+        drivers.append((one.comparer.build.folder / "CounterexampleDriver.lean").read_text())
+    texts, names = asked.comparer.build.texts, [one.comparer.library.module(one.key).name for one in asked.versions]
+    assert len(set(names)) == 2 and set(names) <= set(texts)
+    for n, (text, name) in enumerate(zip(drivers, names, strict=True)):
+        assert set(re.findall(r"Determination\.T\.(\w+)\.", text)) == {f"Version{n}"}
+        assert re.findall(r"^import (Model\S+)", text, re.M) == [name]
+
+
+def test_the_version_that_can_confirm_the_finding_is_preferred(tmp_path: Path) -> None:
+    second = search(question(tmp_path / "a", other=IR, other_role=FunctionRole.ENTRY), FEW).counterexample
+    assert second is not None and second.native is not None
+    assert (second.version, second.native.level) == ("other_item", ReproductionLevel.COMPONENT_ENTRY)
+    first = search(question(tmp_path / "b", role=FunctionRole.ENTRY, other=IR), FEW)
+    assert first.counterexample is not None and (first.counterexample.version, first.versions) == (None, {})
+
+
+@pytest.mark.parametrize("sound", (True, False), ids=("nothing fails", "the first one fails"))
+def test_a_version_that_cannot_be_run_is_named_unless_the_failure_was_found(tmp_path: Path, sound: bool) -> None:
+    result = search(question(tmp_path, lean=careful if sound else lean, other=PEER), FEW)
+    assert result.as_claimed is not sound
+    assert result.reason.startswith("other_item: ") is sound and bool(result.reason) is sound
+    assert "calls peer" in result.versions["other_item"].reason
+    assert result.assumptions is Assumptions.NOT_FOUND
+
+
 # -- variants
 
 
+# -- facts about objects
+
+FACT = FactStatement("fact:sized:item", "sized", FactPart.ESTABLISHED, "item", ("item",), (), STATEMENT,
+                     ("item makes the size right.",), ())
+
+
+def model_only(*_: Any) -> Run:
+    raise AssertionError("a fact is only asked of the model")
+
+
+def test_an_allowed_input_shows_that_a_fact_says_something(tmp_path: Path) -> None:
+    result = allowed_input(comparer(tmp_path, lean=careful, native=model_only), (UNIT, "item"), FACT, FEW)
+    check = result.satisfiability
+    assert check is not None and (check.satisfiable, check.proposition_sha256) == (True, FACT.ref.sha256)
+    assert {"row", "n"} <= {value.name for value in check.inputs}
+    assert (result.failing, result.reason) == (None, None)
+    assert [C.left_file_sha256(file) for file in result.files] == [check.log_sha256]
+
+
+def test_an_allowed_input_that_breaks_a_fact_is_described(tmp_path: Path) -> None:
+    result = allowed_input(comparer(tmp_path, native=model_only), (UNIT, "item"), FACT, FEW)
+    assert result.satisfiability is not None and result.satisfiability.satisfiable
+    assert result.failing is not None
+    assert "undefined behaviour (oobRead) at src/row.c:2" in result.failing and "n = 0x" in result.failing
+
+
+def test_a_fact_without_an_allowed_input_is_told_from_one_that_cannot_run(tmp_path: Path) -> None:
+    broken = comparer(tmp_path / "a", lean=lambda *_: (False, False, "ub oobRead {tag} {site}"), native=model_only)
+    none = allowed_input(broken, (UNIT, "item"), FACT, FEW)
+    assert none.satisfiability is not None and not none.satisfiability.satisfiable
+    assert (none.failing, none.reason) == (None, None)
+    unmodeled = allowed_input(comparer(tmp_path / "b", other=PEER), (SECOND, "item"), FACT, FEW)
+    assert unmodeled.satisfiability is None and (unmodeled.reason or "").startswith("not modeled")
+
+
 @pytest.fixture
-def compiled(monkeypatch: pytest.MonkeyPatch) -> Callable[[str], list[Build]]:
-    """Makes every edited copy compile to the given IR and collects the Lean builds of the variants."""
-    def use(ir: str) -> list[Build]:
+def compiled(monkeypatch: pytest.MonkeyPatch) -> Callable[..., list[Build]]:
+    """Makes the edited copies compile to the given IR, in turn, and collects the Lean builds of the variants."""
+    def use(*copies: str | Mapping[str, str]) -> list[Build]:
         builds: list[Build] = []
+        captures: list[Path] = []
 
         def capture(_: Any, root: Path, units: Any, folder: Path, __: Any, mounts: Mapping[Path, str]) -> Capture:
             assert mounts[next(iter(mounts))] == f"/target/{UNIT}"
             folder.mkdir(parents=True)
-            (folder / "row.ll").write_text(ir)
-            return Capture(root, {}, {u.path: CapturedUnit(u.path, u.argv, u.directory, "1" * 64, folder / "row.ll")
-                                      for u in units})
+            copy = copies[min(len(captures), len(copies) - 1)]
+            captures.append(folder)
+            made = {}
+            for u in units:
+                file = folder / f"{Path(u.path).stem}.ll"
+                file.write_text(copy if isinstance(copy, str) else copy[u.path])
+                made[u.path] = CapturedUnit(u.path, u.argv, u.directory, "1" * 64, file)
+            return Capture(root, {}, made)
 
         def build(runner: Any, folder: Path) -> Build:
             folder.mkdir(exist_ok=True)
@@ -548,6 +711,48 @@ def test_a_function_that_calls_code_outside_the_model_gives_only_reasons(tmp_pat
     assert "calls peer" in found.reason
     assert (found.counterexample, found.as_claimed, found.satisfiability, varied.check) == (None, False, None, None)
     assert varied.attempts and all("calls peer" in a.detail for a in varied.attempts)
+
+
+@pytest.mark.parametrize("rule", ("boundary", "local", "ambiguous"))
+def test_a_variant_leaves_the_same_calls_outside_the_model(tmp_path: Path, compiled: Any, rule: str) -> None:
+    compiled(PEER)
+    asked = question(tmp_path, lean=careful, native=lambda *_: OVERREAD)
+    project = asked.comparer.library.project
+    project.add_unit("src/peer.c", IR.partition("define")[0] + "define i32 @peer(ptr %row, i32 %n) {\nentry:\n  ret i32 %n\n}\n")
+    if rule == "boundary":
+        project.boundary = frozenset({"peer"})
+    elif rule == "local":
+        project.boundary = frozenset({"peer@src/peer.c"})
+        project.know(project.ambiguous, {("src/peer.c", "peer"): "peer@src/peer.c"})
+    else:
+        project.ambiguous = lambda _, symbol: symbol == "peer"
+    result = sensitivity(asked, replace(FEW, edits=1))
+    assert [a.result for a in result.attempts] == ["not modeled"], result.attempts[0].detail
+
+
+def test_each_compiled_version_needs_a_variant_that_fails(tmp_path: Path, compiled: Any) -> None:
+    builds = compiled({UNIT: FAR, SECOND: IR}, FAR)  # the first edit changes only one of them
+    asked = question(tmp_path, lean=careful, native=lambda *_: OVERREAD, other=IR)
+    found, varied = search(asked, FEW), sensitivity(asked, FEW)
+    assert [(a.version, a.result) for a in varied.attempts] == [
+        (None, "fails as claimed"), ("other_item", "same model"), ("other_item", "fails as claimed")]
+    (row,) = version_evidence(found, varied)
+    assert row.function_id == "other_item" and row.satisfiability is not None and row.satisfiability.exercised
+    logs = {C._digest(file) for file in varied.files}
+    for check, one in zip((varied.check, row.sensitivity), asked.versions, strict=True):
+        assert check is not None and check.native is not None and check.statement_fails
+        assert {check.log_sha256, check.native.binary_sha256, check.native.log_sha256} <= logs
+        assert check.variant_model_sha256 != C.model_digest(asked.comparer.library, one.key)
+    assert {build.texts["Determination.T"] for build in builds} == {STATEMENT.source}
+
+
+def test_a_version_without_a_failing_variant_has_no_check(tmp_path: Path, compiled: Any) -> None:
+    compiled({UNIT: FAR, SECOND: IR})
+    asked = question(tmp_path, lean=careful, native=lambda *_: OVERREAD, other=IR)
+    varied = sensitivity(asked, replace(FEW, edits=3))
+    assert varied.check is not None and varied.versions == {"other_item": None}
+    assert len([a for a in varied.attempts if a.version is None]) == 1
+    assert [row.sensitivity for row in version_evidence(search(asked, FEW), varied)] == [None]
 
 
 # -- edits

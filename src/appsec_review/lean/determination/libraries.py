@@ -1,0 +1,343 @@
+"""What one version of a library documents, stated once for every contract whose code calls it.
+
+A project does not prove what third-party code does. It assumes that the code works as documented, and
+a fault in it is handled by an upgrade or a workaround. These records hold that assumption in one place
+for each library and version, so that it is judged once and an upgrade reopens what rests on it.
+"""
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+import hashlib
+import re
+from typing import Any, ClassVar
+
+from appsec_review.storage.atomic import canonical_json_sha256
+
+from ._fields import Document, Fields, optional_field, plain, unique_by
+from .identity import DocumentRef, FileRef
+from .vocabulary import AnswerKind, AuthorKind, TypeForm
+
+LIBRARY_DESCRIPTIONS_SCHEMA = "appsec-review/lean-library-descriptions/1"
+
+# What a question can be asked about besides the library's own types.
+PLAIN_PARAMETERS = frozenset({"text", "number", "pointer"})
+_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_'!?]*")
+
+
+def outside_id(prefix: str, symbol: str) -> str:
+    """The ID of the assumption that stands for the function with this linkage name."""
+    if len(symbol) > 150 or re.search(r"[^A-Za-z0-9._:@/+-]", symbol):
+        symbol = f"{re.sub(r'[^A-Za-z0-9_]+', '-', symbol)[:120]}-{hashlib.sha256(symbol.encode()).hexdigest()[:10]}"
+    return f"{prefix}:{symbol}"
+
+
+def without_type(assumption_id: str) -> str:
+    """The ID without the ending that tells two compiled types of one symbol apart."""
+    return re.sub(r"/[0-9a-f]{10}$", "", assumption_id)
+
+
+def _word(read: Fields, name: str) -> str:
+    value = read.lean_name(name)
+    if "." in value or len(value) > 100:
+        raise read.fail(name, "must be one name of at most 100 characters")
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class LibraryType:
+    """A type of the library. An ``object`` is made and destroyed. A ``value`` is only its bytes."""
+
+    name: str
+    cxx: str
+    form: TypeForm
+    meaning: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> LibraryType:
+        read = Fields(raw, where)
+        result = cls(_word(read, "name"), read.text("cxx", 1000), read.enum("form", TypeForm), read.text("meaning"))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class QuestionParameter:
+    name: str
+    type: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> QuestionParameter:
+        read = Fields(raw, where)
+        result = cls(_word(read, "name"), _word(read, "type"))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class LibraryQuestion:
+    """Something that can be asked of an object without knowing how it is stored, such as ``has(json, text)``.
+
+    The answer is one of the names in ``values``, or otherwise what ``result`` says.
+    """
+
+    name: str
+    parameters: tuple[QuestionParameter, ...]
+    result: AnswerKind | None
+    values: tuple[str, ...] | None
+    meaning: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> LibraryQuestion:
+        read = Fields(raw, where)
+        result = cls(
+            _word(read, "name"), read.items("parameters", QuestionParameter.from_mapping, limit=16, minimum=1),
+            read.optional("result", lambda name: read.enum(name, AnswerKind)),
+            read.optional("values", lambda name: read.scalars(name, "lean_name", limit=256, minimum=2)),
+            read.text("meaning"))
+        read.done()
+        unique_by(result.parameters, lambda row: row.name, f"{where}.parameters")
+        if (result.result is None) != (result.values is not None):
+            raise ValueError(f"{where} requires either result or values")
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class LibraryFunction:
+    """What the documentation says about one function, or about several that differ only in a type argument."""
+
+    entry_id: str
+    symbols: tuple[str, ...]
+    statement: str
+    lean_expr: str
+    documentation: str
+    ends_by_exception: bool = optional_field(False)
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> LibraryFunction:
+        read = Fields(raw, where)
+        result = cls(
+            read.identifier("entry_id"), read.scalars("symbols", "symbol", minimum=1), read.text("statement"),
+            read.text("lean_expr"), read.text("documentation"),
+            read.optional("ends_by_exception", read.boolean) or False)
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class StandIn:
+    """A Lean file whose ``theorem`` shows that something satisfies all of the descriptions together."""
+
+    path: str
+    sha256: str
+    theorem: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> StandIn:
+        read = Fields(raw, where)
+        result = cls(read.path("path"), read.sha256("sha256"), read.lean_name("theorem"))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class LibraryTerms:
+    """The words that the descriptions of one library use. A contract that is in use carries a copy."""
+
+    name: str
+    version: str
+    types: tuple[LibraryType, ...]
+    questions: tuple[LibraryQuestion, ...]
+    stand_in: StandIn | None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> LibraryTerms:
+        read = Fields(raw, where)
+        result = cls(
+            read.text("name", 200), read.text("version", 100), read.items("types", LibraryType.from_mapping, limit=256),
+            read.items("questions", LibraryQuestion.from_mapping),
+            read.optional("stand_in", lambda name: StandIn.from_mapping(read.take(name), f"{where}.{name}")))
+        read.done()
+        words = [*(row.name for row in result.types), *(row.name for row in result.questions)]
+        if len(set(words)) != len(words) or not PLAIN_PARAMETERS.isdisjoint(words):
+            raise ValueError(f"{where} gives a type or question the name of another one")
+        known = {*PLAIN_PARAMETERS, *(row.name for row in result.types)}
+        for row in result.questions:
+            if unknown := sorted({item.type for item in row.parameters} - known):
+                raise ValueError(f"{where} question {row.name} is about unknown types {unknown}")
+        return result
+
+    @property
+    def title(self) -> str:
+        return f"{self.name} {self.version}"
+
+    def used_in(self, expression: str) -> tuple[LibraryType | LibraryQuestion, ...]:
+        """The types and questions that an expression names, and those which explaining them needs."""
+        rows = {row.name: row for row in (*self.types, *self.questions)}
+        found: set[str] = set()
+        more = rows.keys() & set(_WORD.findall(expression))
+        while more:
+            found |= more
+            more = {word for name in more for word in _WORD.findall(
+                " ".join((rows[name].meaning, *(item.type for item in getattr(rows[name], "parameters", ())))))
+                    if word in rows} - found
+        return tuple(rows[name] for name in rows if name in found)
+
+    def entry_sha256(self, entry_id: str, statement: str, lean_expr: str, documentation: str,
+                     ends_by_exception: bool) -> str:
+        """What a judgement about one entry is for.
+
+        The functions it stands for are not part of it, and neither is anything that it does not use.
+        """
+        return canonical_json_sha256({
+            "library": self.name, "version": self.version, "entry_id": entry_id, "statement": statement,
+            "lean_expr": lean_expr, "documentation": documentation, "ends_by_exception": ends_by_exception,
+            "terms": [plain(row) for row in self.used_in(f"{statement} {lean_expr}")]})
+
+
+@dataclass(frozen=True, slots=True)
+class LibraryDescriptions(Document):
+    """What the documentation of one library version says about the functions that analysed code calls.
+
+    ``headers`` are the files that the descriptions were written from. No statement may rest on them
+    without ``stand_in``, because descriptions that contradict each other would prove anything.
+    """
+
+    SCHEMA: ClassVar[str] = LIBRARY_DESCRIPTIONS_SCHEMA
+
+    library_id: str
+    documentation: str
+    origin: AuthorKind
+    headers: tuple[FileRef, ...]
+    terms: LibraryTerms
+    functions: tuple[LibraryFunction, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: Mapping[str, Any]) -> LibraryDescriptions:
+        read = Fields(raw, "library")
+        read.schema(cls.SCHEMA)
+        result = cls(
+            read.identifier("library_id"), read.text("documentation"), read.enum("origin", AuthorKind),
+            read.items("headers", FileRef.from_mapping), LibraryTerms.from_mapping(read.take("terms"), "library.terms"),
+            read.items("functions", LibraryFunction.from_mapping, minimum=1))
+        read.done()
+        unique_by(result.headers, lambda row: row.path, "library.headers")
+        unique_by(result.functions, lambda row: row.entry_id, "library.functions")
+        symbols = [item for row in result.functions for item in row.symbols]
+        if repeated := sorted({item for item in symbols if symbols.count(item) > 1}):
+            raise ValueError(f"library describes {repeated[:5]} more than once")
+        return result
+
+    @property
+    def ref(self) -> DocumentRef:
+        return DocumentRef.of(self.library_id, self)
+
+
+@dataclass(frozen=True, slots=True)
+class TypeSize:
+    """How many bytes of a type carry meaning in the analysed build, and where such a value may start."""
+
+    type: str
+    bytes: int
+    align: int
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> TypeSize:
+        read = Fields(raw, where)
+        result = cls(_word(read, "type"), read.integer("bytes", 1, 2**32), read.integer("align", 1, 4096))
+        read.done()
+        if result.align & (result.align - 1):
+            raise ValueError(f"{where}.align must be a power of two")
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class LibraryUse:
+    """The descriptions a contract relies on, by ID and ``identity_sha256``.
+
+    ``terms`` is null in the file an author writes. The contract that belongs to a model has them, so
+    nothing that reads it needs the library's own file.
+    """
+
+    library_id: str
+    sha256: str
+    sizes: tuple[TypeSize, ...]
+    terms: LibraryTerms | None = optional_field(None)
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> LibraryUse:
+        read = Fields(raw, where)
+        result = cls(
+            read.identifier("library_id"), read.sha256("sha256"), read.items("sizes", TypeSize.from_mapping, limit=256),
+            read.optional("terms", lambda name: LibraryTerms.from_mapping(read.take(name), f"{where}.{name}")))
+        read.done()
+        unique_by(result.sizes, lambda row: row.type, f"{where}.sizes")
+        if result.terms is not None:
+            result.check_sizes(result.terms)
+        return result
+
+    def check_sizes(self, terms: LibraryTerms) -> None:
+        if unknown := sorted({row.type for row in self.sizes} - {row.name for row in terms.types}):
+            raise ValueError(f"library {self.library_id} has no types {unknown}, whose sizes the contract gives")
+
+    @property
+    def stand_in_sha256(self) -> str:
+        """What a proof about the stand-in is for. The proved statement contains the sizes of this build."""
+        return canonical_json_sha256({"library": self.library_id, "sha256": self.sha256, "sizes": plain(
+            tuple(sorted(self.sizes, key=lambda row: row.type)))})
+
+
+@dataclass(frozen=True, slots=True)
+class LibrarySource:
+    """The entry of a library's descriptions that an assumption was copied from."""
+
+    library_id: str
+    entry_id: str
+    sha256: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> LibrarySource:
+        read = Fields(raw, where)
+        result = cls(read.identifier("library_id"), read.identifier("entry_id"), read.sha256("sha256"))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class BundledLibrary:
+    """A copy of a library in the target's own repository that was compared with its releases.
+
+    ``compared_with`` names those releases. ``changed`` lists the qualified names of the functions
+    that differ from all of them, and these are the project's own code. So is a copy that nobody
+    compared, and a folder's name alone says nothing: neither belongs in this list.
+    """
+
+    name: str
+    version: str
+    path: str
+    compared_with: tuple[str, ...]
+    changed: tuple[str, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> BundledLibrary:
+        read = Fields(raw, where)
+        result = cls(read.text("name", 200), read.text("version", 100), read.path("path"),
+                     read.scalars("compared_with", "text", limit=64, minimum=1), read.scalars("changed", "text"))
+        read.done()
+        return result
+
+    @property
+    def title(self) -> str:
+        return f"{self.name} {self.version}"
+
+    def has_file(self, path: str) -> bool:
+        return path.startswith(f"{self.path}/")
+
+    def owns(self, path: str | None, qualified_name: str) -> bool:
+        """Whether this function is the library's code, not the project's."""
+        return path is not None and self.has_file(path) and qualified_name not in self.changed
+
+
+def bundled_library(path: str | None, qualified_name: str, bundled: Iterable[BundledLibrary]) -> BundledLibrary | None:
+    """The library that a function in the target's repository belongs to, if it is not the project's own."""
+    return next((row for row in bundled if row.owns(path, qualified_name)), None)

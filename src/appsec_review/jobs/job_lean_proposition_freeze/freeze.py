@@ -12,7 +12,7 @@ from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.dependencies import DependencyChange
 from appsec_review.lean.determination.identity import Cost, DocumentRef
 from appsec_review.lean.determination.mapping import Choice, freeze, templates_for
-from appsec_review.lean.determination.model import ModelFunction
+from appsec_review.lean.determination.model import ModelFunction, assumption_index
 from appsec_review.lean.determination.proposition import (
     FrozenProposition,
     Property,
@@ -44,7 +44,8 @@ from .source import Shown
 R = UndecidedReason
 _FREE = Cost(cost_microusd=0)
 # The other reasons say something about the claim or its code, so no other choice can answer it.
-_ANOTHER_CHOICE = frozenset({R.PROPERTY_NOT_EXPRESSIBLE, R.STOP_NOT_ACCEPTED, R.NO_CLAIMED_FAILURE,
+_ANOTHER_CHOICE = frozenset({R.PROPERTY_NOT_EXPRESSIBLE, R.STOP_NOT_ACCEPTED, R.UNSET_DATA_NOT_COVERED,
+                             R.NO_CLAIMED_FAILURE,
                              R.FUNCTION_NOT_IN_SCOPE})
 _NEEDS_A_MODEL = frozenset({R.NO_COMPONENT_CONTRACT, R.SNAPSHOT_MISMATCH, R.FUNCTION_NOT_IN_SCOPE,
                             R.FUNCTION_NOT_MODELED})
@@ -368,8 +369,10 @@ class Freezer:
             refused = found.explanation.partition(":")[0]
             if refused in ("may_throw", "may_abort"):
                 session.fixed[refused] = False
-            another = found.undecided_reason in _ANOTHER_CHOICE and (
-                found.undecided_reason is not R.FUNCTION_NOT_IN_SCOPE or len(usable) > 1)
+            # An assumption as the subject means that the contract says too little about an outside function.
+            of_the_function = (found.undecided_reason is R.FUNCTION_NOT_IN_SCOPE
+                               or found.undecided_subject in assumption_index(component.contract, component.manifest))
+            another = found.undecided_reason in _ANOTHER_CHOICE and (not of_the_function or len(usable) > 1)
             return _Verdict(TryResult.REFUSED, found.explanation, found.undecided_reason, found.undecided_subject,
                             another)
         compiled = self.compiler(component).check(found.statement)
