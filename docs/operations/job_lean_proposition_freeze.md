@@ -129,8 +129,10 @@ compare up to eight bytes at once. On a finding written for this test, the first
 with the old guidance and accepted in both runs with the new one.
 
 Limits of this measurement: one target, few findings, and the same agent wrote both the findings and
-the expected answers. The check was asked only whether each statement answers its finding, not
-whether the contract's assumptions hold. Identical statements were checked once.
+the expected answers. It was made before `every(i, n, C)` and the rule for data that was never set
+were added, so the author has not used either yet. The check was asked only whether each statement
+answers its finding, not whether the contract's assumptions hold. Identical statements were checked
+once.
 
 ## Settings
 

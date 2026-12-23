@@ -21,6 +21,7 @@ Use only a name listed in `templates`. Set every expression that the template do
 
 - With `no_undefined_behavior`, the call never does anything undefined. Use it for invalid memory access, invalid release, signed overflow and other undefined operations. It takes no expression. An unsigned number that wraps around is defined, so this template does not cover it.
 - With `postcondition`, when the call returns, `ensures` is true. Use it when the finding says that the result or the memory left behind is wrong. For wraparound, relate the output to the exact value computed from the input, with input that is read from memory inside `old(...)`. Arithmetic here never wraps.
+- For data that was never set, `no_undefined_behavior` covers only its use, not a copy that is handed on. If the function can hand memory to its caller, use `postcondition` and say that the bytes in question are set, as in `result.toInt = 0 → initialized(out, 16)`.
 - With `guarded_effect`, if `effect` is true after the call, `guard` was true before it. Use it when something is granted or done without a required check. `effect` has to include every way in which this function can grant it.
 - With `bounded_output`, `measure` is at most `bound`. Use it when one call can return, write or allocate too much. A `bound` that the input controls limits nothing.
 
@@ -29,7 +30,8 @@ Use only a name listed in `templates`. Set every expression that the template do
 - Read an integer parameter as `n.toNat` (unsigned) or `n.toInt` (signed), and the returned value as `result`, `result.toNat` or `result.toInt`. Parts of a pair are `result.1` and `result.2`. A `Bool` parameter is a condition by itself.
 - Use `= ≠ < ≤ > ≥`, `+ - *`, `¬ ∧ ∨ →`, whole numbers, `null`, and `p + n` for the pointer n bytes after p.
 - `memory_facts` lists everything that can be said about memory. Facts in `guard` and `bound` describe memory before the call. In `ensures`, `effect` and `measure` they describe memory after it, and `old(...)` describes memory before it.
-- There is no division, remainder, quantifier, function call or name from the program.
+- `every(i, n, C)` says that C holds for each `i` from 0 to n - 1, for example for each element of an array. `n` is a written number of at least 1, C has to use `i`, and nested ones repeat C at most 4096 times in all. When the call decides how many elements there are, write a number that it cannot exceed and put the condition inside: `every(i, 16, i < n.toNat → u8(p + i) = 0)`. It cannot follow a linked list.
+- There is no division, remainder, function call or name from the program.
 - One expression may have at most 200 parts. Every name, number and sign counts, so a comparison byte by byte is refused after about 25 bytes. Compare 8, 4 or 2 bytes at once with `u64`, `u32` and `u16`. The first byte is the lowest one: the text `ping` is `u32(p) = 1735289200`.
 - A condition that reads bytes that are not there is false, also when it says `≠` or starts with `¬`. Compare the length first: `¬(strlen(p) = 4 ∧ u32(p) = 1735289200)` is true for a shorter text, but `u32(p) ≠ 1735289200` may be false for it.
 - `A → B` says nothing when A is false. Use a condition only if the finding does not concern the other cases.
