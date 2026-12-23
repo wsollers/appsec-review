@@ -155,13 +155,19 @@ class _SameFinding:
 
 
 def _last_answer(task: CheckTask, rounds: Iterable[EarlierRound]) -> StatementCheck | None:
-    """The newest earlier answer about the same assumption, or about a statement for the same finding."""
+    """The newest earlier answer about the same assumption, or about a statement for the same finding.
+
+    One about a reported input has to match in both.
+    """
     found = None
     for row in rounds:
         for check in row.bundle.statement_checks:
-            if check.subject is task.subject and (
-                    check.subject_id == task.subject_id if task.claim is None or check.claim is None
-                    else row.claims.get(task.claim.id) == check.claim.id):
+            if check.subject is not task.subject:
+                continue
+            same_finding = (task.claim is None or check.claim is None
+                            or row.claims.get(task.claim.id) == check.claim.id)
+            by_name = task.claim is None or check.claim is None or task.subject is CheckSubject.REPORTED_INPUT
+            if same_finding and (check.subject_id == task.subject_id or not by_name):
                 found = check
     return found
 
@@ -178,8 +184,8 @@ def _entry(task: CheckTask, found: Kept | Reply, last: StatementCheck | None,
            counted_under: str | None) -> tuple[RoundItem | None, QuestionRow]:
     def item(disposition: Disposition, reason: str, previous: DocumentRef | None, current: DocumentRef | None,
              cost: Cost) -> RoundItem:
-        return RoundItem(ItemKind.STATEMENT_CHECK, item_name(task.subject, task.subject_id, task.subject_sha256), disposition, reason,
-                         (), None, None, previous, current, cost)
+        return RoundItem(ItemKind.STATEMENT_CHECK, item_name(task.subject, task.subject_id, task.subject_sha256),
+                         disposition, reason, (), None, None, previous, current, cost)
 
     if isinstance(found, Kept):
         ref = found.check.ref
