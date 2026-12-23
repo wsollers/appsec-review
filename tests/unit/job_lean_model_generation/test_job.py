@@ -182,19 +182,22 @@ def test_the_contract_and_the_setting_name_the_functions_left_to_an_assumption(b
 
     assert set(functions_of(got)) == {"next", "last"} and got.messages == ""
     assert got.component(NAME)["boundary_functions"] == [
-        {"symbol": "low", "source": "contract"}, {"symbol": "other", "source": "setting"}]
+        {"symbol": name, "source": source, "assumption_ids": [f"external:{name}"],
+         "bodies": [{"key": name, "source_path": "b.c" if name == "other" else "a.c", "outside": None}]}
+        for name, source in (("low", "contract"), ("other", "setting"))]
     assert {row.symbol for row in manifest_of(got).boundary_functions} == {"low", "other"}
     assert set(functions_of(bench.run({NAME: contract}, CALLS))) == {"next", "last", "other"}
 
 
-def test_a_model_that_only_needs_an_assumption_is_reported_with_its_id(bench: Bench) -> None:
+def test_the_code_that_alone_stops_a_model_is_reported_with_its_file(bench: Bench) -> None:
     files = {"a.c": "low asm\nnext call low\nwait asm\n"}
     got = bench.run({NAME: bench.contract(files, ("next", "wait"))}, files)
 
     rows = {row["function_id"].split(":")[0]: row for row in got.component(NAME)["not_modeled"]}
-    assert rows["next"]["missing_assumptions"] == [{"assumption_id": "external:low", "symbol": "low"}]
-    assert "With the assumption external:low (a.c), it would have a model." in rows["next"]["detail"]
-    assert rows["wait"]["missing_assumptions"] == [] and "external:low" in got.messages
+    assert rows["next"]["blocked_by"] == [
+        {"symbol": "low", "name": "low", "bodies": [{"key": "low", "source_path": "a.c", "outside": None}]}]
+    assert "low (a.c) is compiled from the target" in rows["next"]["detail"]
+    assert rows["wait"]["blocked_by"] == [] and "outside its contract: low (a.c)" in got.messages
 
 
 def test_a_contract_that_describes_its_own_function_is_refused(bench: Bench) -> None:

@@ -167,18 +167,56 @@ class ModelFunction:
 
 
 @dataclass(frozen=True, slots=True)
+class CompiledBody:
+    """One compiled version of a function: its key in the inventory, and the file it was written in.
+
+    ``outside`` is null when the file is part of the target, whoever wrote it. ``source_path`` is
+    null only when the compiler made the function up and names no file.
+    """
+
+    key: str
+    source_path: str | None
+    outside: OutsideSource | None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> CompiledBody:
+        read = Fields(raw, where)
+        result = cls(read.text("key", 5000), read.optional("source_path", read.path), read.optional(
+            "outside", lambda name: OutsideSource.from_mapping(read.take(name), f"{where}.{name}")))
+        if result.source_path is None and result.outside is not None:
+            raise read.fail("source_path", "is required with outside")
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class BoundaryFunction:
-    """A function the build compiles and the models leave to an assumption."""
+    """A function the build compiles and the models leave to an assumption.
+
+    ``assumption_ids`` are all assumptions about what it does, in the contract or generated. There are
+    none only when the setting names a function that no model calls. ``bodies`` shows whose code they
+    replace.
+    """
 
     symbol: str
     source: BoundarySource
+    assumption_ids: tuple[str, ...]
+    bodies: tuple[CompiledBody, ...]
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> BoundaryFunction:
         read = Fields(raw, where)
-        result = cls(read.symbol("symbol"), read.enum("source", BoundarySource))
+        result = cls(read.symbol("symbol"), read.enum("source", BoundarySource),
+                     read.scalars("assumption_ids", "identifier"),
+                     read.items("bodies", CompiledBody.from_mapping, minimum=1))
         read.done()
+        unique_by(result.bodies, lambda row: row.key, f"{where}.bodies")
         return result
+
+    @property
+    def in_target(self) -> bool:
+        """Whether the assumption replaces code of the target itself."""
+        return any(body.outside is None for body in self.bodies)
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,6 +339,8 @@ def check_manifest(manifest: ModelManifest, contract: ComponentContract) -> tupl
     known = assumption_index(contract, manifest)
     problems.extend(f"function {row.function_id} uses unknown assumption {item}"
                     for row in manifest.functions for item in row.assumption_ids if item not in known)
+    problems.extend(f"boundary function {row.symbol} names unknown assumption {item}"
+                    for row in manifest.boundary_functions for item in row.assumption_ids if item not in known)
     return tuple(problems)
 
 
