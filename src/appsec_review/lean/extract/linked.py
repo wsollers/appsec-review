@@ -1,9 +1,10 @@
 """Which library file of an image has each function that the program calls and doesn't define, and what those
 files import.
 
-The code is compiled but never linked, so this isn't read from the target's own build. It is what a build in that
-image would link without further options. ``ask`` runs ``harness/libraries.py`` in the image: in the one the project
-was built in (``build_image_request``), or in the tool image (``native_request``) if no other is recorded.
+The code is compiled but never linked, so this is what a build in that image would link without further options.
+Only the search for definitions also takes the libraries that the project's finished programs ask for. ``ask`` runs
+``harness/libraries.py`` in the image: in the one the project was built in (``build_image_request``), or in the tool
+image (``native_request``) if no other is recorded.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from appsec_review.lean.determination.model import LinkedLibrary
+from appsec_review.lean.determination.searching import WantedNames
 
 from .inventory import Program
 from .manifest import exports
@@ -42,18 +44,24 @@ def _triple(program: Program) -> str | None:
     return next(iter(triples)) if len(triples) == 1 else None
 
 
-def library_imports(ask: Ask, program: Program, names: Collection[str], work: Path) -> LibraryImports | str:
-    """What the libraries of any program of this build import, or why that isn't known."""
+def library_imports(ask: Ask, program: Program, names: WantedNames, work: Path,
+                    sonames: Collection[str] = ()) -> LibraryImports | str:
+    """What the libraries of any program of this build import and define, or why that isn't known.
+
+    ``sonames`` are the libraries that the finished programs ask for.
+    """
     triple = _triple(program)
     if not triple:
         return "its files are not all compiled for the same machine"
     work.mkdir(parents=True, exist_ok=True)
     result = ask(work, {
-        "operation": "imports", "triple": triple, "symbols": undefined_symbols(program), "names": sorted(names)})
+        "operation": "imports", "triple": triple, "symbols": undefined_symbols(program), "names": names.used,
+        "defined": names.defined, "sonames": sorted(sonames)})
     return LibraryImports(
-        frozenset(names), tuple(result["always"]), {name: tuple(rows) for name, rows in result["homes"].items()},
-        {name: LinkedFile(row["sha256"], frozenset(row["imports"]), tuple(row["needs"]), tuple(row["missing"]))
-         for name, row in result["files"].items()})
+        frozenset(names.used), tuple(result["always"]), {name: tuple(rows) for name, rows in result["homes"].items()},
+        {name: LinkedFile(row["sha256"], frozenset(row["imports"]), tuple(row["needs"]), tuple(row["missing"]),
+                          frozenset(row["defines"]))
+         for name, row in result["files"].items()}, frozenset(names.defined), result["sonames"])
 
 
 def linked_libraries(ask: Ask, program: Program, work: Path) -> tuple[LinkedLibrary, ...]:

@@ -25,6 +25,7 @@ from appsec_review.lean.determination.model import (
     InconclusiveCases,
     ModelFunction,
     NativeBuild,
+    ReplacedCalls,
     TestedEvidence,
 )
 from appsec_review.lean.determination.vocabulary import CorrespondenceLevel, ModelErrorKind, ModelLimitKind
@@ -119,6 +120,16 @@ def _agreed_errors(result: Comparison) -> tuple[AgreedErrors, ...]:
     return tuple(AgreedErrors(kind, n) for kind, n in sorted(rows.items()))
 
 
+def _replaced(result: Comparison) -> tuple[ReplacedCalls, ...]:
+    """The answers that stood in for functions outside the model, with the assumption if only one is about them."""
+    about: dict[str, list[str]] = {}
+    for name, checks in result.described.items():
+        about.setdefault(checks.symbol, []).append(name)
+    only = {symbol: names[0] for symbol, names in about.items() if len(names) == 1}
+    return tuple(ReplacedCalls(symbol, only.get(symbol), result.recorded[symbol], result.chosen[symbol])
+                 for symbol in sorted({*result.recorded, *result.chosen}))
+
+
 def tested_evidence(result: Comparison) -> TestedEvidence:
     """The evidence of a comparison that ran."""
     wrong = result.wrong_models
@@ -140,6 +151,7 @@ def tested_evidence(result: Comparison) -> TestedEvidence:
         undetected_controls=tuple(c.name for c in wrong if not c.detected),
         unexercised_controls=tuple(result.unexercised),
         transcript_sha256=result.transcript_sha256,
+        replaced=_replaced(result),
     )
 
 

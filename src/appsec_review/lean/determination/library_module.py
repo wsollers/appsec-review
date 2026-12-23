@@ -31,7 +31,7 @@ from .proposition import StatementModule, LeanStatement
 from .vocabulary import AnswerKind
 
 SUPPORT = Path(__file__).resolve().parent / "support"
-OBJECTS = "CxxObjects"
+OBJECTS, MAPS = "CxxObjects", "CxxMaps"
 _ROOT = "Library"
 _MEMORY, _POINTER, _OWNS = "CxxModel.Mem", "CxxModel.Ptr", "CxxObjects.Owns"
 _PLAIN = {"text": "List (BitVec 8)", "number": "Int", "pointer": _POINTER}
@@ -74,9 +74,16 @@ def about_contents(statement: LeanStatement) -> bool:
     return any(row.name.startswith(f"{_ROOT}.") for row in statement.modules)
 
 
-def lean_modules(libraries: Iterable[LibraryModule], *, shared: bool = False) -> tuple[StatementModule, ...]:
-    """What a statement about these libraries has to be compiled with. With ``shared`` it uses ``OBJECTS`` in any case."""
-    rows = tuple(StatementModule(row.name, row.source) for row in libraries)
+def shared_imports(shared: bool, *texts: str) -> tuple[str, ...]:
+    """Which of ``OBJECTS`` and ``MAPS`` such Lean text has to import itself. A module of a library brings ``OBJECTS``."""
+    return (*((OBJECTS,) if shared else ()), *((MAPS,) if any(f"{MAPS}." in text for text in texts) else ()))
+
+
+def lean_modules(libraries: Iterable[LibraryModule], *, shared: bool = False, maps: bool = False) -> tuple[StatementModule, ...]:
+    """What a statement about these libraries has to be compiled with.
+
+    With ``shared`` it uses ``OBJECTS`` in any case, and with ``maps`` also ``MAPS``."""
+    rows = (*((StatementModule(MAPS, _text(MAPS)),) if maps else ()), *(StatementModule(row.name, row.source) for row in libraries))
     return (StatementModule(OBJECTS, _objects()), *rows) if rows or shared else ()
 
 
@@ -98,8 +105,12 @@ def library_module(use: LibraryUse) -> LibraryModule:
     return LibraryModule(words, _source(words))
 
 
+def _text(module: str) -> str:
+    return (SUPPORT / f"{module}.lean").read_text(encoding="utf-8")
+
+
 def _objects() -> str:
-    return (SUPPORT / f"{OBJECTS}.lean").read_text(encoding="utf-8")
+    return _text(OBJECTS)
 
 
 def support_sha256() -> str:
@@ -138,14 +149,15 @@ def stand_in_statement(library: LibraryDescriptions, use: LibraryUse) -> LeanSta
                  f"    {module.name}.Lawful {words.variable} ∧ {module.name}.Rich {words.variable} ∧\n    " + " ∧\n    ".join(met))
     body = "\n\n".join(parts)
     shared = shared_modules(body)
-    imports = ("CxxModel", *(row for row, _ in shared), module.name)
+    own = shared_imports(False, body)
+    imports = ("CxxModel", *(row for row, _ in shared), *own, module.name)
     head = "".join(f"import {row}\n" for row in imports)
     name = f"StandIn.{module.name.partition('.')[2]}_{hashlib.sha256((head + body).encode()).hexdigest()[:16]}"
     return LeanStatement(name, f"{name}.statement", imports,
                          f"{head}\nset_option autoImplicit false\nset_option linter.unusedVariables false\n"
                          "set_option maxRecDepth 10000\nset_option synthInstance.maxSize 10000\n"
                          f"set_option synthInstance.maxHeartbeats 200000\n\nnamespace {name}\n\n{body}\n\nend {name}\n",
-                         (*(StatementModule(*row) for row in shared), *lean_modules((module,))))
+                         (*(StatementModule(*row) for row in shared), *lean_modules((module,), maps=MAPS in own)))
 
 
 def _source(words: LibraryWords) -> str:

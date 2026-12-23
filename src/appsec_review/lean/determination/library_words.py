@@ -12,16 +12,23 @@ The descriptions of a library name its types and the questions that can be asked
                           with everything it owns
 ``apart(json(p), json(q))``    neither has a byte or private memory in common with the other. One side can
                           also be a range ``q, n``, ``text(q)`` or ``c_text(q)``.
+``apart(owned(json(p)), X)``   what the object at p owns is apart from X. The object itself need not be, so this
+                          can be said of an object that lies in X.
 ``distinct(json(p, n))``  so do any two of the n objects
 ``text(p)``, ``c_text(p)``  the text in the ``std::string``, or the C string, at p. ``has_text(p)`` and
                           ``has_c_text(p)`` say that there is one.
 ``string(p)``             a valid ``std::string`` is at p, with its text. It can stand wherever ``json(p)`` can, so a
                           function of the library can make, change or end one.
+``map(p, 64)``            a valid ``std::map`` or ``std::set`` is at p, and each entry has 64 bytes. It owns the
+                          blocks its entries are in, but not what the entries own. It can stand wherever
+                          ``json(p)`` can. The number is no count: there is no word for several maps in a row.
+``entry(p, 64, i)``       the address of entry i of that map, counted from 0 in the order of the map. The number of
+                          entries is ``u64(p + 40)``, so ``each(i, u64(p + 40), C)`` is about every entry.
 ``size(json)``            how many bytes an object of the type has in the analysed build
 ``each(i, count(p), C)``  C holds for each whole number i from 0 to one less than the count
 
-``text``, ``c_text``, ``string``, ``apart``, ``distinct``, ``size`` and ``each`` also work in a contract that uses no
-library. Lean can compute all of them.
+``text``, ``c_text``, ``string``, ``map``, ``entry``, ``apart``, ``owned``, ``distinct``, ``size`` and ``each`` also
+work in a contract that uses no library. Lean can compute all of them.
 
 What is in a library's private memory, and what makes an object valid, stays unknown. In Lean both are a
 value of the type ``Meaning`` in the library's own module (``library_module.py``), and a statement is about
@@ -38,12 +45,14 @@ from .libraries import LibraryQuestion, LibraryTerms, LibraryType, LibraryUse, T
 from .vocabulary import AnswerKind, TypeForm
 
 C, N, P = Sort.CONDITION, Sort.NUMBER, Sort.POINTER
-_OBJECTS = "CxxObjects"
+_OBJECTS, _MAPS = "CxxObjects", "CxxMaps"
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _TAKEN = frozenset({*FACTS, *KEYWORDS, IS_SET, "every", "total", "chained", "if", "format"})
-_OWN = ("at", "inside", "apart", "distinct", "text", "c_text", "has_text", "has_c_text", "string", "size", "each")
-# The one type of objects that every library has. The compiled code of the target lays it out in this way.
-_STRING = TypeSize("string", 32, 8)
+_OWN = ("at", "inside", "apart", "owned", "distinct", "text", "c_text", "has_text", "has_c_text", "string", "map", "entry", "size",
+        "each")
+# The types of objects that every library has. The compiled code of the target lays them out in this way.
+_STRING, _MAP = TypeSize("string", 32, 8), TypeSize("map", 48, 8)
+_SHARED = {row.type: row for row in (_STRING, _MAP)}
 # The bytes a value has when the compiled code passes it in registers.
 _REGISTER = {"Ptr": (8, "CxxModel.ptrBytes {0}"),
              **{f"BitVec {8 * size}": (size, f"CxxModel.leBytes {size} {{0}}") for size in (1, 2, 4, 8)}}
@@ -51,6 +60,7 @@ _MEANS = {
     "inside": "the second object is valid and lies in private memory of the first, which must be valid too. What the "
               "second one owns belongs to the first as well.",
     "apart": "no byte is in both, and neither touches or shares private memory of the other.",
+    "owned": "Of an object in owned(...), only its private memory counts, and not the bytes of the object itself.",
     "distinct": "no two of the objects have a byte or private memory in common.",
     "text": "p points to a std::string. The text is the number of characters it counts, from where it says they are. It "
             "has no value if one of them is missing or was never set.",
@@ -60,6 +70,12 @@ _MEANS = {
               "characters, or in a block of its own from operator new with exactly capacity + 1 bytes, which the string "
               "owns. All characters are set, and a zero byte follows them.",
     "has_c_text": "c_text(p) has a value.",
+    "map": "a std::map or std::set as libstdc++ lays it out in 48 bytes. Each entry is in a live block of its own from "
+           "operator new with exactly 32 bytes for the links and then the entry, rounded up to 8. The links of all nodes and "
+           "of the header fit together as a red-black tree, and the map counts as many entries as there are. It owns "
+           "these blocks. What the entries hold, and whether the keys are in order, is not part of it.",
+    "entry": "the address of entry i of the map at p, counted from 0 in the order of the map. It has no value if the map is "
+             "not valid or has no such entry.",
     "each": "C holds for each whole number i from 0 to n - 1. If C reads something that is not there for one of them, the "
             "whole condition is false. It holds if n is 0.",
     "at": "the bytes that a value of the library's type has at p. It has no value unless all of them are set.",
@@ -72,6 +88,13 @@ class Thing:
 
     kind: str
     args: tuple[Term, ...]
+    entry: int = 0  # the bytes of an entry, for a map
+    private: bool = False  # only what the objects own, without their own bytes
+
+    @classmethod
+    def of(cls, fact: Term) -> Thing:
+        """What a fact such as ``json(p)`` is about."""
+        return cls(fact.name, fact.args, fact.value)
 
     @property
     def several(self) -> bool:
@@ -137,11 +160,11 @@ class LibraryWords:
         return next((row for row in (self, *self.beside) if any(item.name == kind for item in row.objects)), None)
 
     def is_object(self, name: str) -> bool:
-        return name == _STRING.type or self._home(name) is not None
+        return name in _SHARED or self._home(name) is not None
 
     def layout(self, name: str) -> TypeSize:
         """Size and alignment of a type of objects, or of one of this library's types of values."""
-        return _STRING if name == _STRING.type else (self._home(name) or self).sizes[name]
+        return _SHARED.get(name) or (self._home(name) or self).sizes[name]
 
     def size(self, name: str) -> int:
         return self.layout(name).bytes
@@ -158,7 +181,9 @@ class LibraryWords:
         for asked in self.terms.questions:
             rows[asked.name] = lambda parser, asked=asked: self._question(parser, asked)
         rows["string"] = lambda parser: self._object(parser, "string")
+        rows["map"], rows["entry"] = self._map, _entry
         rows["apart"], rows["distinct"] = self._apart, self._distinct
+        rows["owned"] = lambda parser: _refuse("owned(...) is a side of apart(...), as in apart(owned(string(p)), map(q, 64))")
         for name in ("text", "c_text", "has_text", "has_c_text"):
             rows[name] = lambda parser, name=name: _text(parser, name)
         rows["size"], rows["each"] = self._size, _each
@@ -181,13 +206,29 @@ class LibraryWords:
         parser.need(")")
         return self.valid(Thing(name, tuple(args)), parser.before)
 
+    def _map(self, parser: Parser) -> Term:
+        start = parser.want(parser.implication(), P)
+        size = _entry_size(parser, "map(p, SIZE)")
+        parser.need(")")
+        return self.valid(Thing("map", (start,), size), parser.before)
+
+    def _side(self, parser: Parser) -> Thing:
+        """An argument of ``apart``: an object, what an object owns, a text or a range."""
+        if parser.rows[parser.at] != ("name", "owned"):
+            return self._thing(parser, "apart(...)")
+        parser.at += 1
+        parser.need("(")
+        row = self._named_object(parser, "owned(...)")
+        parser.need(")")
+        return replace(row, private=True)
+
     def _thing(self, parser: Parser, what: str) -> Thing:
-        """An object, a text or a range, as an argument of ``apart``."""
+        """An object, a text or a range."""
         term = parser.implication()
         if term.op == "fact" and (self.is_object(term.name) or term.name in ("text", "c_text")):
             if term.before is not parser.before:
                 raise ExpressionError(f"{what}: write old(...) around the whole fact")
-            return Thing(term.name, term.args)
+            return Thing.of(term)
         start = parser.want(term, P)
         parser.need(",")
         return Thing("", (start, parser.want(parser.implication(), N)))
@@ -209,9 +250,9 @@ class LibraryWords:
         return self.inside(outer, inner, parser.before)
 
     def _apart(self, parser: Parser) -> Term:
-        left = self._thing(parser, "apart(...)")
+        left = self._side(parser)
         parser.need(",")
-        right = self._thing(parser, "apart(...)")
+        right = self._side(parser)
         parser.need(")")
         if not self.is_object(left.kind) and not self.is_object(right.kind):
             raise ExpressionError("apart(...) is about at least one object; for two ranges use separate(p, n, q, k)")
@@ -220,6 +261,9 @@ class LibraryWords:
     def _distinct(self, parser: Parser) -> Term:
         row = self._named_object(parser, "distinct(...)")
         parser.need(")")
+        if row.kind == _MAP.type:
+            raise ExpressionError("distinct(...) is about several objects in a row, and map(p, SIZE) is one; say of each two "
+                                  "maps that they are apart(...)")
         if not row.several:
             raise ExpressionError(f"distinct(...) is about several objects, as in distinct({row.kind}(p, n))")
         return self.distinct(row, parser.before)
@@ -276,6 +320,8 @@ class LibraryWords:
     def _own(self, thing: Thing, at: str = "{m}") -> str:
         if thing.kind == _STRING.type:
             return f"{_OBJECTS}.string {at}"
+        if thing.kind == _MAP.type:
+            return f"{_MAPS}.map {at} {thing.entry}"
         return f"{(self._home(thing.kind) or self).variable}.{thing.kind}' {at}"
 
     def _list(self, thing: Thing, first: int, at: str = "{m}") -> str:
@@ -286,31 +332,36 @@ class LibraryWords:
         if not thing.kind:
             return f"[({start}, {{{first + 1}}}, {{{{}}}})]"
         if thing.several:
-            return f"({_OBJECTS}.row {start} {{{first + 1}}} {self.size(thing.kind)} ({self._own(thing, at)}))"
-        return f"[({start}, {self.size(thing.kind)}, {_OBJECTS}.owns ({self._own(thing, at)} {start}))]"
+            row = f"({_OBJECTS}.row {start} {{{first + 1}}} {self.size(thing.kind)} ({self._own(thing, at)}))"
+            return f"({row}.map fun x' => (CxxModel.Ptr.null, 0, x'.2.2))" if thing.private else row
+        place = "CxxModel.Ptr.null, 0" if thing.private else f"{start}, {self.size(thing.kind)}"
+        return f"[({place}, {_OBJECTS}.owns ({self._own(thing, at)} {start}))]"
 
     @staticmethod
     def _shown(thing: Thing, first: int) -> str:
         inner = ", ".join(f"{{{number}}}" for number in range(first, first + len(thing.args)))
-        return f"{thing.kind}({inner})" if thing.kind else inner
+        text = f"{thing.kind}({inner}{f', {thing.entry}' if thing.entry else ''})" if thing.kind else inner
+        return f"owned({text})" if thing.private else text
 
     @staticmethod
     def _said(thing: Thing, first: int) -> str:
-        return (f"the {{{first + 1}}} bytes at {{{first}}}" if not thing.kind else
+        text = (f"the {{{first + 1}}} bytes at {{{first}}}" if not thing.kind else
                 f"the string at {{{first}}}" if thing.kind in ("text", "c_text") else
                 f"the {{{first + 1}}} {thing.kind} objects at {{{first}}}" if thing.several else
                 f"the {thing.kind} at {{{first}}}")
+        return f"the private memory of {text}" if thing.private else text
 
     def valid(self, thing: Thing, before: bool = True) -> Term:
         home = self._home(thing.kind)
-        means = _MEANS["string"] if home is None else next(row.meaning for row in home.objects if row.name == thing.kind)
+        means = _MEANS[thing.kind] if home is None else next(row.meaning for row in home.objects if row.name == thing.kind)
         if thing.several:
             text = f"({_OBJECTS}.valid {{0}} {{1}} {self.size(thing.kind)} ({self._own(thing)}) = true)"
             words = f"{{0}} points to {{1}} valid {thing.kind} objects in a row"
         else:
             text, words = f"(({self._own(thing)} {{0}}).isSome = true)", f"{{0}} points to a valid {thing.kind}"
-        return Term("fact", C, thing.args, name=thing.kind, before=before, meaning=Fact(
-            (P, N)[:len(thing.args)], C, text, words, means))
+            words += f" with entries of {thing.entry} bytes" if thing.entry else ""
+        return Term("fact", C, thing.args, name=thing.kind, value=thing.entry, before=before, meaning=Fact(
+            (P, N)[:len(thing.args)], C, text, words, means, shown=self._shown(thing, 0) if thing.entry else ""))
 
     def inside(self, outer: Thing, inner: Thing, before: bool = True) -> Term:
         return Term("fact", C, (*outer.args, *inner.args), name="inside", before=before, meaning=Fact(
@@ -429,6 +480,8 @@ class LibraryWords:
             for argument, row in zip(args, asked.parameters):
                 if self.is_object(row.type):
                     yield self._whole(row.type, argument, given)
+        elif term.meaning is not None and name in ("map", "entry"):
+            yield Thing(_MAP.type, args[:1], term.value), given
         elif term.meaning is not None and self.is_object(name):
             yield self._whole(name, args[0], given) if len(args) == 1 else (Thing(name, args), given)
         elif term.meaning is not None and name in ("text", "c_text", "has_text", "has_c_text"):
@@ -487,14 +540,17 @@ def meanings(term: Term) -> Iterator[Fact]:
 
 def needs_objects(terms: Iterable[Term]) -> bool:
     """Whether the Lean text of a condition uses the definitions that every library shares."""
-    return any(f"{_OBJECTS}." in text for term in terms for row in meanings(term) for text in (row.lean, row.defined))
+    return any(f"{module}." in text for term in terms for row in meanings(term) for text in (row.lean, row.defined)
+               for module in (_OBJECTS, _MAPS))
 
 
 def shared_glossary(terms: Iterable[Term]) -> tuple[str, ...]:
     """The same for the words that every library has."""
+    terms = tuple(terms)
     used = {row.op if row.op == "each" else row.name for term in terms for row in term.walk()
             if row.meaning is not None or row.op == "each"}
     used |= {name.removeprefix("has_") for name in used}
+    used |= {"owned" for term in terms for row in meanings(term) if "owned(" in row.shown}
     return tuple(f"{'each(i, n, C)' if name == 'each' else name}: {_MEANS[name]}" for name in _MEANS if name in used)
 
 
@@ -533,6 +589,26 @@ def _text(parser: Parser, name: str) -> Term:
     return Term("fact", C if of != name else Sort.TEXT, (start,), name=name, before=parser.before, meaning=Fact(
         (P,), C, there, f"{{0}} points to a {what} with a text", _MEANS[name]) if of != name else Fact(
         (P,), Sort.TEXT, f"({read}.getD [])", f"the text of the {what} at {{0}}", _MEANS[name], there))
+
+
+def _entry_size(parser: Parser, what: str) -> int:
+    parser.need(",")
+    size = parser.want(parser.implication(), N)
+    if size.op != "number" or size.value < 1:
+        raise ExpressionError(f"{what}: the size of an entry has to be written as a number, and at least 1; "
+                              f"{show(size, parser.before)} is not")
+    return size.value
+
+
+def _entry(parser: Parser) -> Term:
+    start = parser.want(parser.implication(), P)
+    size = _entry_size(parser, "entry(p, SIZE, i)")
+    parser.need(",")
+    index = parser.want(parser.implication(), N)
+    parser.need(")")
+    return Term("fact", P, (start, index), name="entry", value=size, before=parser.before, meaning=Fact(
+        (P, N), P, f"({_MAPS}.entry {{m}} {size} {{0}} {{1}})", "the address of entry {1} of the map at {0}", _MEANS["entry"],
+        f"({_MAPS}.hasEntry {{m}} {size} {{0}} {{1}} = true)", shown=f"entry({{0}}, {size}, {{1}})"))
 
 
 def _each(parser: Parser) -> Term:

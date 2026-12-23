@@ -34,6 +34,7 @@ SOURCE = """#include <algorithm>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <unistd.h>
 struct StopsAtStart { StopsAtStart() { __builtin_trap(); } };
 StopsAtStart with_the_program, before_others __attribute__((init_priority(101)));
 extern "C" char *by_malloc(unsigned char n) { return static_cast<char *>(malloc(n % 4)); }
@@ -61,6 +62,7 @@ extern "C" int order_string(const char *p, const char *q) {
   return s.compare(q);
 }
 extern "C" unsigned long length(const std::string &s) { return s.size(); }
+extern "C" void append_one(std::string &s, const char *p) { s.append(p, 1); }
 extern "C" unsigned long ends_with(const std::string &s) {
   std::string_view v = s;
   return v.size() * 256 + (v.empty() ? 0 : (unsigned char)v[v.size() - 1]);
@@ -97,6 +99,10 @@ extern "C" bool two_tables(unsigned char n) {
   return p + n % 2 == q + n % 2;
 }
 extern "C" int is_known(int x) { return __builtin_constant_p(x) ? 1 : 2; }
+extern "C" int traps(unsigned char n) {
+  if (n % 2) __builtin_trap();
+  return n;
+}
 extern "C" void refuse(const char *message) { std::__throw_length_error(message); }
 struct Low { int code; };
 struct High : Low { int more; };
@@ -231,6 +237,10 @@ struct Above {
 };
 static bool ask(int, int, int, int, int, int x, Above above) { return above(x); }
 extern "C" bool ask_last(const int *limit, int x) { return ask(1, 2, 3, 4, 5, x, Above{limit}); }
+extern "C" const char *as_given(const char *p) { return p; }
+extern "C" void nothing(const char *) {}
+static unsigned next(unsigned *n) { return ++*n; }
+extern "C" void step_on(unsigned *n) { next(n); }
 extern "C" int lower(signed char c) { return tolower(c > 0 && c < 32 ? c + 64 : c); }
 extern "C" char *copy_text(char *to, const char *from) { return strcpy(to, from); }
 extern "C" char *extend(char *to, const char *from, unsigned char n) { return strncat(to, from, n % 8); }
@@ -301,6 +311,13 @@ extern "C" int step_once(const char *name, signed char n, bool up) {
   s.step = up ? &Stepper::up : &Stepper::length;
   return (s.*s.step)();
 }
+extern "C" void leave(unsigned char *p, unsigned char n) {
+  p[0] = n;
+  if (n % 4 == 0) _exit(n);
+  if (n % 4 == 1) _Exit(n);
+  if (n % 4 == 2) quick_exit(n);
+  p[0] = 0;
+}
 """
 #: C passes the structure itself and leaves the copy to the call. C++ passes a temporary, which nobody else sees.
 PLAIN = "c.c"
@@ -333,6 +350,8 @@ NULL_TEXT = ("order_string", "refuse")
 UNDECIDED = {
     **dict.fromkeys(PLACES, OTHER_PATH),
     **dict.fromkeys((*NULL_TEXT, "lower", "parsed"), UNOBSERVED["libPrecondition"]),
+    # A null text of one character. A string that needs new storage for it copies nothing.
+    "append_one": UNOBSERVED["libPrecondition"],
     "extend": "the model does not describe this step: strncat from the text that it extends",
     # A step from the end of an empty map never finishes.
     "key_after": "neither side finished within its limit",
@@ -347,10 +366,12 @@ MEMBERS = ("step_once",)
 TEXTS = ("lower", "copy_text", "extend", "parsed", "ends_with")
 #: The functions of the shared library that walk and change the tree under std::map.
 TREE = ("grow_tree", "key_after", "key_before", "leads_on")
-NAMES = ("by_malloc", "by_new", "too_much", "first_of_new", "far_read", "far_write", *SIGNS, *OPEN, "refuse", MIN, NEXT,
-         *HELD, *SMALL, *TEXTS, *TREE, *MEMBERS, *CAUGHT)
-IDS = ("malloc", "new", "refused", "access", "read", "write", *SIGNS, *OPEN, "refuse", "min", "inline", *HELD, *SMALL,
-       *TEXTS, *TREE, *MEMBERS, *CAUGHT)
+#: The three functions that end the program without running its handlers.
+ENDS = ("leave",)
+NAMES = ("by_malloc", "by_new", "too_much", "first_of_new", "far_read", "far_write", *SIGNS, *OPEN, "traps", "refuse", MIN, NEXT,
+         "append_one", *HELD, *SMALL, *TEXTS, *TREE, *MEMBERS, *CAUGHT, *ENDS)
+IDS = ("malloc", "new", "refused", "access", "read", "write", *SIGNS, *OPEN, "traps", "refuse", "min", "inline", "append",
+       *HELD, *SMALL, *TEXTS, *TREE, *MEMBERS, *CAUGHT, *ENDS)
 
 
 @pytest.fixture(scope="module")
@@ -427,6 +448,17 @@ def test_both_sides_agree(results: dict[str, Comparison], name: str) -> None:
     assert r.agreed + sum(r.inconclusive.values()) == 60
 
 
+def test_the_one_character_that_std_string_copies_past_the_end_is_seen(native: dict[str, list[Run]]) -> None:
+    """The library copies one character without memcpy, and its precompiled code has no checks."""
+    found = [r.report for r in native["append_one"] if r.status == "report"]
+    assert [r for r in found if r["access"] == "read" and any("_S_copy" in f[0] for f in r["frames"])]
+
+
+def test_the_model_reports_one_copied_character_that_is_missing_or_unset(results: dict[str, Comparison]) -> None:
+    errors = results["append_one"].errors
+    assert errors["oobRead"] > 0 and errors["uninitRead"] > 0
+
+
 def test_an_access_to_an_empty_block_is_caught(results: dict[str, Comparison]) -> None:
     assert results["first_of_new"].errors["oobWrite"] > 0
 
@@ -434,6 +466,10 @@ def test_an_access_to_an_empty_block_is_caught(results: dict[str, Comparison]) -
 def test_a_range_of_many_gigabytes_is_reported_in_time(results: dict[str, Comparison]) -> None:
     assert results["far_read"].errors["oobRead"] > 0
     assert results["far_write"].errors["oobWrite"] > 0
+
+
+def test_both_sides_stop_at_a_trap(results: dict[str, Comparison]) -> None:
+    assert results["traps"].errors["trap"] > 0
 
 
 def test_a_function_compiled_into_its_callers_only_is_compared(results: dict[str, Comparison]) -> None:
@@ -501,6 +537,14 @@ def test_the_copy_of_a_structure_is_the_callees_own(comparer: Comparer) -> None:
     assert "a structure passed by value is not copied" in {c.name for c in r.controls if c.detected}
 
 
+def test_a_function_without_a_rule_to_replace_still_gets_wrong_models(comparer: Comparer) -> None:
+    result, changed = "the result is another one", "an object changes as well"
+    wanted = {"as_given": {result, changed}, "nothing": {changed}, "step_on": {"a call that returns something is left out"}}
+    for r in comparer.compare(UNIT, [*wanted], count=60, seed=1, controls=4):
+        assert (r.reason, r.mismatches, dict(r.failed), r.tested) == ("", [], {}, True)
+        assert {c.name for c in r.controls if c.detected} == wanted[r.key[1]]
+
+
 def test_a_character_without_a_value_ends_a_copy(comparer: Comparer) -> None:
     for r in comparer.compare(UNIT, ["copy_text", "extend"], count=300, seed=1, controls=0):
         assert r.mismatches == [] and r.errors["uninitRead"] > 0
@@ -512,6 +556,14 @@ def test_a_wrong_text_function_is_caught(comparer: Comparer) -> None:
     wrong = ["a comparison of texts ignores its limit", "a digit is not alphanumeric", "a capital letter stays one",
              "one character too many is added to a text", "a number in a text loses its sign"]
     assert [w for w, c in zip(wrong, caught, strict=True) if w not in c] == []
+
+
+def test_the_memory_of_a_program_that_ends_at_once_is_compared(comparer: Comparer) -> None:
+    """Without the memory, a wrong value written before the end would go unnoticed."""
+    [r] = comparer.compare(UNIT, ["leave"], count=60, seed=1, controls=20)
+    assert (r.reason, r.mismatches, dict(r.failed), dict(r.inconclusive), r.tested) == ("", [], {}, {}, True)
+    assert r.errors[""] > 0 and r.lines_missed == []
+    assert {"a stored value is off by one", "a store is dropped"} <= {c.name for c in r.controls if c.detected}
 
 
 def test_a_wrong_step_in_a_tree_is_caught(comparer: Comparer) -> None:
