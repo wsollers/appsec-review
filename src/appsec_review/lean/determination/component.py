@@ -113,7 +113,7 @@ class FactWording:
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> FactWording:
         read = Fields(raw, where)
-        result = cls(read.identifier("function_id"), read.text("lean_expr"),
+        result = cls(read.identifier("function_id"), read.expression("lean_expr"),
                      read.optional("object", read.lean_name), read.optional("apart_by", read.identifier))
         read.done()
         if (result.object is None) != (result.apart_by is None):
@@ -225,7 +225,7 @@ class ExternalAssumption:
             read.identifier("assumption_id"), read.enum("kind", AssumptionKind),
             read.text("statement"), read.enum("guarantor", Guarantor),
             read.text("guarantor_detail", 500), read.enum("formal_role", FormalRole),
-            read.optional("lean_expr", read.text), read.enum("origin", AuthorKind),
+            read.optional("lean_expr", read.expression), read.enum("origin", AuthorKind),
             read.scalars("source_refs", "text", limit=64), read_dependencies(read, "describes"),
             read.optional("keepers", lambda name: FactKeepers.from_mapping(read.take(name), f"{where}.{name}")),
             read.optional("library", lambda name: LibrarySource.from_mapping(read.take(name), f"{where}.{name}")),
@@ -329,7 +329,7 @@ class Precondition:
     def from_mapping(cls, raw: object, where: str) -> Precondition:
         read = Fields(raw, where)
         result = cls(read.identifier("precondition_id"), read.text("statement"),
-                     read.optional("lean_expr", read.text),
+                     read.optional("lean_expr", read.expression),
                      read.scalars("assumption_ids", "identifier", limit=64, minimum=1),
                      read.optional("confirms_only", read.boolean) or False)
         read.done()

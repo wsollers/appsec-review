@@ -63,3 +63,14 @@ def test_a_wrong_model_that_never_ends_is_exposed(right: str, exposed: bool) -> 
     comparer.score(0, p, native, answers, lambda site: None, (), {}, coverage)  # type: ignore[arg-type]
     assert [c.detected for c in p.result.controls] == [exposed]
     assert p.result.tested is exposed
+
+
+def test_a_wrong_model_is_exposed_when_it_never_ends_after_a_stop_that_native_code_does_not_make() -> None:
+    comparer, p = plan()
+    texts = {"0.0.0": "ub oobRead m 4", "0.0.1": "ub ptrArith m 3", "0.0.1~": "fuel"}
+    report = '{"tool": "asan", "message": "heap-buffer-overflow READ", "frames": [["f", "a.c", 9]]}'
+    native = {"0.0": parse(f"0.0 report {report}")[1]}
+    answers = {cid: parse(f"{cid} {text}")[1] for cid, text in texts.items()}
+    coverage = SimpleNamespace(of=lambda symbol, counted: (1, 1, []))
+    comparer.score(0, p, native, answers, lambda site: ("a.c", 9), (set(), set()), {}, coverage)  # type: ignore[arg-type]
+    assert [c.detected for c in p.result.controls] == [True] and not p.result.mismatches

@@ -72,6 +72,44 @@ def ptrEqNegated (p q : Ptr) (s : Site) : M Bool := do pure (!(← ptrEq p q s))
 def strlenPlusOne (p : Ptr) (lim : Option Nat) (s : Site) : M (BitVec 64) := do
   pure ((← Libc.strlen p lim s) + 1)
 
+def strncatPlusOne (d src : Ptr) (n : BitVec 64) (dlim slim : Option Nat) (s : Site) : M Ptr :=
+  Libc.strncat d src (n + 1) dlim slim s
+
+def strncmpWhole (a b : Ptr) (_ : BitVec 64) (alim blim : Option Nat) (s : Site) : M (BitVec 32) :=
+  Libc.strcmp a b alim blim s
+
+def isalnumLetters (c : BitVec 32) (s : Site) : M (BitVec 32) := do
+  if (← Libc.isdigit c s) == 0#32 then Libc.isalnum c s else pure 0#32
+
+def tolowerNot (c : BitVec 32) (s : Site) : M (BitVec 32) := do Libc.character c s; pure c
+
+def atoiPositive (p : Ptr) (lim : Option Nat) (s : Site) : M (BitVec 32) := do
+  let r ← Libc.atoi p lim s
+  pure (if r.slt 0#32 then -r else r)
+
+/-- Handlers that do not catch, do not end, or throw another exception. -/
+def passedOver (p : Ptr) (_ : Site) : M Ptr := M.throwPtr p
+def neverEnds (_ : Site) (_ : Exn.Release := fun _ => none) : M Unit := pure ()
+def rethrowOther (s : Site) : M α := Libc.throwStd "std::exception" s
+
+def raiseOther (p : Ptr) (_ : String) (release : Ptr) (s : Site) : M α :=
+  Exn.raise p "std::exception" release s
+
+/-- Handlers that take no exception, any exception, or only one of exactly their type. -/
+def takesNone (p : Ptr) (_ : List (Option String × Nat)) (cleanup : Bool) (own : Exn.Classes) (s : Site) :
+    M (BitVec 32) := Exn.select p [] cleanup own s
+def takesAny (p : Ptr) (handlers : List (Option String × Nat)) (cleanup : Bool) (own : Exn.Classes) (s : Site) :
+    M (BitVec 32) := Exn.select p (handlers.map fun h => (none, h.2)) cleanup own s
+def takesExact (p : Ptr) (handlers : List (Option String × Nat)) (cleanup : Bool) (own : Exn.Classes) (s : Site) :
+    M (BitVec 32) := do
+  let m ← M.getMem
+  let ty := match p with
+    | .loc b _ => match m.block? b with
+      | some { kind := .exn ty, .. } => ty
+      | _ => ""
+    | .null => ""
+  Exn.select p (handlers.filter fun h => h.1 == some ty || h.1 == none) cleanup own s
+
 /-- The neighbour of a number that is nearer to zero, which a rounding mistake would give. -/
 def towardZero : Fp w → Fp w
   | .bits b => if Fp.mag b = 0 ∨ Fp.infMag w ≤ Fp.mag b then .bits b else .bits (b - 1)
@@ -94,6 +132,10 @@ def printLess (d : Ptr) (n : BitVec 64) (fs : List Libc.Fmt) (dlim : Option Nat)
 def printMore (d : Ptr) (fs : List Libc.Fmt) (dlim : Option Nat) (s : Site) : M (BitVec 32) :=
   Libc.sprintf d (fs ++ [.lit [32#8]]) dlim s
 
+def viewMore (t : Ptr) (s : Site) : M (BitVec 64 × Ptr) := do
+  let (n, p) ← StdString.view t s
+  pure (n + 1#64, p)
+
 def toTextSpaced (t : Ptr) (n : BitVec 64) (fs : List Libc.Fmt) (s : Site) : M Unit :=
   StdString.toText t n (.lit [32#8] :: fs) s
 
@@ -114,6 +156,22 @@ def loadHeldFilled (n : Nat) (used : List (Nat × Nat)) : Ptr → Nat → Site �
 
 def loadHeldSet (n : Nat) (used : List (Nat × Nat)) : Ptr → Nat → Site → M (Held n) :=
   heldWith (fun i b => if isUsed used i && b == .undef then .val 0 else b) n used
+
+/-- Steps through a tree that go up by one node only. -/
+def incrementOnce (x : Ptr) (s : Site) : M Ptr := do
+  if (← StdTree.child .right x s).isNull then StdTree.parent x s else StdTree.increment x s
+
+def decrementOnce (x : Ptr) (s : Site) : M Ptr := do
+  if (← StdTree.child .left x s).isNull then StdTree.parent x s else StdTree.decrement x s
+
+def insertRed (left : Bool) (x p header : Ptr) (s : Site) : M Unit := do
+  StdTree.insertAndRebalance left x p header s
+  StdTree.setColor (← StdTree.parent header s) StdTree.red s
+
+def eraseLast (z header : Ptr) (s : Site) : M Ptr := do
+  let r ← StdTree.rebalanceForErase z header s
+  StdTree.setChild .right header (← StdTree.child .left header s) s
+  pure r
 
 def ctlzPlusOne (x : BitVec w) (s : Site) : M (BitVec w) := do pure ((← ctlzC x s) + 1)
 def cttzPlusOne (x : BitVec w) (s : Site) : M (BitVec w) := do pure ((← cttzC x s) + 1)

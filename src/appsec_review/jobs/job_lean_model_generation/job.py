@@ -50,13 +50,14 @@ from appsec_review.lean.extract.boundary import blocking_functions, bounded_prog
 from appsec_review.lean.extract.build_difference import COVERING, BuildComparison
 from appsec_review.lean.extract.capture import Capture, CaptureError
 from appsec_review.lean.extract.inventory import Key, Origins, Program, build_inventory
-from appsec_review.lean.extract.library import LeanBuild, LeanBuildError, Library, support_modules
+from appsec_review.lean.extract.library import LeanBuild, LeanBuildError, support_modules
 from appsec_review.lean.extract.manifest import (
     BlockingFunction,
     ManifestError,
     ModelPackage,
     Toolchain,
     build_manifest,
+    component_library,
     scoped_functions,
 )
 from appsec_review.lean.extract.returning import doubt
@@ -71,6 +72,7 @@ from appsec_review.runtime.artifacts import sanitize_instance_slug
 from appsec_review.runtime.configuration import configuration_snapshot
 
 from .functions import Comparison, FunctionRow, counted, function_rows, new_elsewhere
+from .named import doubts
 from .project import (
     ContainerTools,
     NativeTools,
@@ -386,7 +388,7 @@ class _Generation:
         for row in manifest.boundary_functions:
             if text := doubt(row):
                 self.gap(f"Component {name}: {text}", name)
-        for text in caught(rebound.contract, manifest):
+        for text in (*caught(rebound.contract, manifest), *doubts(rebound.contract, program, profile.graph)):
             self.gap(f"Component {name}: {text}", name)
         self.components[name].update(
             status="generated", contract=plain(rebound.contract.ref), manifest=plain(manifest.ref),
@@ -410,7 +412,7 @@ class _Generation:
               blocking: Mapping[str, Sequence[BlockingFunction]]) -> tuple[ModelPackage, ReboundContract]:
         """Generate the models and compile them. A function Lean rejects is listed as not modeled."""
         assert self.lean is not None
-        library = Library(program.project, program.canonical)
+        library = component_library(contract, program, profile.graph)
         different: dict[Key, str] = {}
 
         def make(moved: ComponentContract, **rejected: Mapping[str, str]) -> ModelPackage:

@@ -33,6 +33,19 @@ that evidence is.
 `unfinished` is true when the comparison did not run to its end: it failed, the time ran out, or it
 could not start. Such a record says nothing about the function, and the next round compares it again.
 
+### What is compared
+
+- **How the function ends:** a return with its value, an error, a stop of the program, or an exception
+  with its type. A class derived from `std::runtime_error` also has its message compared, if the model
+  describes that text.
+- **Memory** that the caller can still reach through the arguments, the result and global data.
+- **What the function leaves behind:** heap storage that it allocated and that nothing reaches any more,
+  and how many exceptions are still being handled. A handler that never ends, or a model that forgets to
+  free something, is visible only here.
+
+The last part is left out when the model calls outside functions, when the function makes more than 4,096
+allocations, or when the function ends with an exception whose destructor is the project's own.
+
 ### Which build is compared
 
 The native side is an unoptimized test build and never the shipped program. Both sides come from the same
@@ -42,13 +55,19 @@ after them, for the model and for the native side. The comparison then adds:
 - AddressSanitizer and UndefinedBehaviorSanitizer in one build, and MemorySanitizer in a second one.
 - `-D__always_inline__=__unused__`, which gives functions of the C++ library code of their own when the
   library asks for them to be compiled into their callers only.
-- In the MemorySanitizer build, a changed setting of the C++ library that compiles `std::string` into the
-  program, so that uninitialized reads inside it are seen.
+- A changed setting of the C++ library that compiles `std::string` into the program. The installed library
+  has it precompiled, where a sanitizer doesn't see a wrong access.
 
 `native_build` in each record holds the compiler, all arguments, the image and the hash of the
 AddressSanitizer binary. A `tested` record therefore says that the model does what the unoptimized code
 does. That an optimized program does the same is the separate assumption `model:front-end-ir`, and this job
 does not test it.
+
+The shared C++ library has no checks of its own, so the sanitizers miss errors inside it. For the trees under
+`std::map` and `std::set` the harness therefore has its own copy of each step in `native_tree.h`, which reports
+null, misaligned, freed and uninitialized nodes. The build with AddressSanitizer runs the library's function on
+the same nodes as well, and a difference between the two is an error of the harness. For `strcpy`, `strncat` and
+`atoi` the MemorySanitizer build checks the characters that they read before it calls them.
 
 Where C and C++ fix only the sign of a result, or only whether it is zero, as for `memcmp` and `isdigit`,
 the model allows every such value. The model runs with -1, 0 or 1, and the native functions are made to
@@ -120,6 +139,7 @@ runs both sides and judges the results. No AI model is used.
 6. Compare the other functions in groups of one source file, those of the contract first. For each group:
    1. Generate the inputs, and choose deliberately wrong models.
    2. Build the native code twice, once for each group of sanitizers, and run every input in both builds.
+      The static initializers of the target do not run, because each case sets the variables that its model reads.
    3. Run the model and the wrong models on the same inputs in the Lean container.
    4. Compare returned values, exceptions, memory, and the kind and place of every reported error.
 7. When a group fails, compare its functions one at a time, so that one failure does not lose the others.

@@ -143,6 +143,30 @@ The model has no stack, so it never says that nested calls fit in the stack of t
 Every model that can reach such a function rests on the assumption `model:nested-calls:<function>`,
 which says exactly that. A finding about running out of stack cannot be refuted with a model.
 
+A thrown exception is one of the ways a model can end, next to a return, an error and a stop of the
+program. Handlers and `throw;` are translated with the rules of the C++ runtime:
+
+- The first handler that fits takes the exception: one for its class, one for a class it is derived from, or
+  `catch (...)`. If none fits, the exception goes on to the caller.
+- A handler that ends destroys the exception and runs its destructor. `throw;` passes the same exception on.
+- An exception that leaves the function is an outcome with the type that was thrown.
+
+A function that uses exceptions still has no model in these cases, each with its own reason:
+
+- it catches a pointer that was thrown, as in `catch (const char* text)`;
+- it has a list of the types it may throw;
+- it contains `throw;` but no handler, so its effect depends on what its caller is handling.
+
+Some exceptions end the model as `stuck`, which decides nothing:
+
+- one that comes from outside the model, unless it has a class of the standard library;
+- one whose class has several bases or a virtual one, when a handler for another class has to be decided;
+- one whose destructor has no model, when its last handler ends;
+- one thrown by a function that was called through a pointer, when a handler for another class has to be
+  decided or its destructor has to run;
+- `throw;` when only a caller can have a handler, as in a function that sorts exceptions for its callers;
+- one that the standard library throws, when a handler reads its text.
+
 ### Numbers with a fraction, atomic accesses and printed text
 
 These follow the compiled code exactly. A case without an exact rule leaves the function listed with
@@ -432,17 +456,77 @@ are the entries of the vtables that this code uses.
 
 - **Which name to use:** A function with calls through pointers has two definitions. `<Module>.run` leaves
   these calls open. `<Module>.Closed.run` includes the table, and `model_symbol` in the manifest names this
-  one. Its hash, callees, assumptions and possible errors cover the functions in the table too.
+  one. Its hash, callees, assumptions and possible errors cover the functions in the table too. So do the
+  variables the model reads, and an address in the initial value of such a variable can add a function.
 - **Endless chains:** Each call through the table uses up one unit of depth. A chain that is too long ends as
   `outOfFuel`, like a loop, and never counts as safe.
-- **Refused:** calls with variable arguments, calls that pass or return a structure in registers or on the
-  stack, and pointers to member functions.
+- **Pointers to member functions** consist of the function's address and a number that is added to the address
+  of the object. The model keeps both. A pointer to a virtual member function holds an offset into the vtable
+  instead of an address. Creating one is refused, and calling one that comes from memory ends as `stuck`.
+- **Refused:** calls with variable arguments, and calls that pass or return a structure in registers or on the
+  stack.
 - **Pointer of a different type:** Calling a function through a pointer of another C++ type is undefined. If
   the number or size of the arguments differs, the model never runs that function. If only the C++ types
   differ, it runs the function and reports nothing.
 - **Handlers from outside the function:** If a caller hands over a callback or an object, nothing in the
-  function says what it can be. The table is then often empty, and every such call goes to `ext`. The library
-  accepts names of possible functions (`Library.given`), but no contract field or setting supplies them yet.
+  function says what it can be. The table is then often empty, and every such call goes to `ext`, unless the
+  contract names the functions.
+
+### Naming the functions that a pointer can hold
+
+A contract names them in the formal text of a condition:
+
+```text
+is_function(ptr(this_ + 8), "_ZL6on_popPv@src/ring.cpp", "free")
+```
+
+This is true if the pointer is the address of one of these functions, and false for null and everything else.
+It says nothing about what the function does or which memory it needs. The job puts the same names into the
+table, so the condition and the table cannot differ. Only the condition can be wrong. It is an assumption like
+any other, with its own proof or check:
+
+| Where the pointer is | Kind of assumption | What shows that the list is complete |
+| --- | --- | --- |
+| In an object | `data_invariant` with `keepers` | A proof for each function that sets or keeps it. The proof fails if one stores a function that is not on the list. |
+| In an argument | `caller_obligation` | The check of the callers in every program. |
+
+An assumption that is not proved or confirmed leaves the finding undecided, like every other one. So does a
+listed function that has no model.
+
+**How to write it**
+
+- **Name:** the linker name, or `<linker name>@<file>` for a function that only its own file can call, with
+  `%20` for a space in the file. 1 to 16 names in double quotes. The job refuses a contract with a name that
+  the build does not have, that is a variable, or that is a second name of another function. The message
+  says which name to use instead.
+- **Null:** if the pointer can also be null, write `ptr(p) = null ∨ is_function(ptr(p), ...)`.
+- **Data for the callback:** put it into the same condition. A `std::function` is 32 bytes with GCC's library:
+  the captured data at 0, the manager at 16 and the invoker at 24. If it can hold two different handlers, each
+  gets its own bracket, so that no manager is paired with the data of the other:
+
+  ```text
+  ptr(p + 16) = null
+  ∨ (is_function(ptr(p + 16), "<manager A>") ∧ is_function(ptr(p + 24), "<invoker A>") ∧ readable(ptr(p), 8))
+  ∨ (is_function(ptr(p + 16), "<manager B>") ∧ is_function(ptr(p + 24), "<invoker B>"))
+  ```
+
+- **Where to write it:** in a precondition of the function, or in an assumption that a precondition names or
+  that the function has to keep. It then also holds for the calls in functions that this one calls.
+  Names in the description of an outside function (`external:`) count for every function of the contract.
+- **Functions without code in the program:** `free` or a function of another library can be on the list. If the
+  model has a rule for it, the rule runs. Otherwise the call counts as outside code, and the contract has to
+  describe it with `external:<name>`.
+
+`named_functions` in the manifest lists every name with the program's definitions of it in `keys`. For a
+function that the program only declares, `keys` is empty. No statement can name a function that is not there.
+
+**What it does not cover**
+
+- Virtual functions of an object that the caller hands over. The pointer in such an object leads to a vtable,
+  which this condition cannot name.
+- Pointers to member functions, and the calls listed above as refused.
+- Naming a function does not show that calling it is allowed. If the C++ type is wrong but the arguments have
+  the same number and sizes, the model runs it.
 
 ## Structures with unused bytes in a register
 
@@ -483,6 +567,19 @@ These also follow the compiled code exactly. Any other form leaves the function 
 | A structure with one pointer, passed as a number because the registers for pointers are used up | The pointer | Any other conversion of a number to a pointer |
 | `__builtin_clz`, `__builtin_ctz` and `std::countl_zero` | The count. For zero, which has no defined count, undefined behavior `libPrecondition`. | The form of the instruction that has a result for zero |
 | `abs` | The absolute value. For the smallest number, undefined behavior `signedOverflow`. | The form of the instruction that wraps around |
+
+## Library functions with a rule
+
+`extract/contracts.py` lists the functions of the C and C++ libraries that a written rule replaces. Each rule
+adds a `library:` assumption that says what it takes for granted. A rule checks what the standard demands of
+the caller and gives only results that the standard or the named version of the library fixes.
+
+| Functions | What the rule says | What it leaves out |
+| --- | --- | --- |
+| The steps of the tree under `std::map` and `std::set`: next, previous, insert and erase | The same reads and writes of the nodes, in the same order, as libstdc++ 14.2. A missing link is `nullDeref`, a link without a value `uninitRead`. | Links that form a circle never end. The model runs out of steps, which is never read as safe. |
+| `strncmp`, `strncat` | A text needs its terminator only if it is shorter than the limit. `strncmp` gives only the sign. | `strncat` with a source inside the text that it extends: the model stops |
+| `isalnum`, `isdigit`, `tolower` | The argument must be `EOF` or an `unsigned char`, otherwise undefined behavior `libPrecondition` | Any locale but the C locale |
+| `atoi` | White space, a sign and digits. A number that does not fit an `int` is undefined behavior `libPrecondition`. | Any locale but the C locale |
 
 ## What is kept from an earlier round
 
@@ -613,6 +710,8 @@ full error.
 | `producer_reported_gap` with `Nothing confirms` | The code of such a function has a loop, an exception, a jump or a call that nothing is known about. | Read `reasons`. Results about its callers rest on the assumption alone. |
 | `producer_reported_gap` with `leaves out exceptions` | The contract says that exceptions of a function end the program, but in one program something may handle them first. | Read the reason. Describe the function with `returns or throws` instead, or list only programs where it is true. |
 | `producer_reported_gap` with `no contract answers for` | Several contracts list a function, and not exactly one of them was written for the commit of this run. Claims about the function stay undecided. | See [Functions that several contracts list](#functions-that-several-contracts-list). Write one contract for this commit, or take the function out of the other contracts. |
+| `producer_reported_gap` with `are not on the list` | A `caller_obligation` names the functions that a pointer can hold. The program uses the address of other functions of the same type. A function without debug information is not noticed. | Look at the callers. Add the functions that they can pass, or leave the list if they pass only the listed ones. |
+| `producer_reported_gap` with `through a pointer stay undecided` | The contract names a function that the model cannot run. | Read the reason. Add the function to the contract, or describe it with the `external:` assumption in the gap. |
 | `producer_reported_gap` with `have the same ID` | Several files in `contracts` have the same contract ID. | If the gap says that none is used, set the commit of one file to that of this run after checking its text, or give the files different IDs. |
 | `producer_failed` | A file did not compile, the build compiles it several times with different results, or its command has an option that can change the program. | Fix the build, or build that file without the option. Until then nothing that rests on code can be kept. |
 | `input_unavailable` with `no accepted C++ project` | No C++ project that was built contains the contract's files. | Look for a gap about a project that was not built, and fix that build. |
@@ -686,7 +785,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L578) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L580) |
 
 ### Accepted input declarations
 
