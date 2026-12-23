@@ -115,7 +115,38 @@ def settings() -> dict[str, Any]:
     symbols = [row["symbol"] for row in document["outside"]]
     if repeated := {symbol for symbol in symbols if symbols.count(symbol) > 1}:
         raise SystemExit(f"more than one [[outside]] row for {sorted(repeated)}")
+    share_facts(document)
     return document
+
+
+#: What a component says itself about a fact that several of them keep.
+OWN_PART = {"id", "established", "kept", "ended", "wordings", "starts_by"}
+
+
+def share_facts(document: dict[str, Any]) -> None:
+    """Fill in the `[[fact]]` rows that components name, so that every contract states them in the same words.
+
+    A component names the fact in an `[[assumption]]` with its ID and says only which of its own functions make
+    it true, keep it and end it. `contracts` becomes the other components with a contract that do so.
+    """
+    facts = {row["id"]: row for row in document.get("fact", ())}
+    users: dict[str, list[str]] = {name: [] for name in facts}
+    for component in document["component"]:
+        for row in component.get("assumption", ()):
+            if row["id"] in facts:
+                if extra := row.keys() - OWN_PART:
+                    raise SystemExit(f"{component['id']}.toml changes the shared fact {row['id']}: {sorted(extra)}")
+                users[row["id"]].append(component["id"])
+            elif "statement" not in row:
+                raise SystemExit(f"{component['id']}.toml uses {row['id']}, but no [[fact]] states it")
+    if unused := sorted(name for name, rows in users.items() if not rows):
+        raise SystemExit(f"no component keeps the shared facts {unused}")
+    finished = {item["id"] for item in written(document)}
+    for component in document["component"]:
+        component["assumption"] = [
+            {"kind": "data_invariant", "guarantor": "component_owner", **facts[row["id"]], **row,
+             "contracts": [name for name in users[row["id"]] if name in finished and name != component["id"]]}
+            if row["id"] in facts else row for row in component.get("assumption", ())]
 
 
 def sha256(data: bytes) -> str:
@@ -923,6 +954,7 @@ class ContractWriter:
         own = component.get("assumption", ())
         self.known = {row["id"]: row for row in own}
         self.own = {row["id"] for row in own}
+        self.starts = {row["starts_by"] for row in own if "starts_by" in row}
         self.users: dict[str, list[Function]] = {}
         self.formal: dict[str, set[str]] = {}
         self.wordings: dict[str, dict[str, str]] = {}
@@ -1057,6 +1089,8 @@ class ContractWriter:
                 rows.append(graph.dependency(DependencyKind.PROGRAM, "program"))
             elif subject:
                 rows.append(graph.dependency(DependencyKind(kind), self.d.program_key(subject)))
+            elif item["id"] in self.starts - self.users.keys():
+                raise SystemExit(f"{item['id']} supports no precondition, so the pin {pin} has to name a function")
             else:
                 rows += [graph.dependency(DependencyKind(kind), f.row.key) for f in self.users.get(item["id"], ())]
         unique = {row.key: row for row in rows}
@@ -1080,7 +1114,7 @@ class ContractWriter:
                     "keepers": self.keepers(item)})
         return out
 
-    def keepers(self, item: Mapping[str, Any]) -> dict[str, list[Any]] | None:
+    def keepers(self, item: Mapping[str, Any]) -> dict[str, Any] | None:
         """For a fact that a class keeps itself: which of its functions make it true, keep it and end it.
 
         `established` names the functions that make it true, `ended` those that end it, and `kept` functions
@@ -1091,6 +1125,8 @@ class ContractWriter:
 
         `wordings` says the fact in the words of other functions, as pairs of a name pattern and an expression.
         They are no preconditions. One for a function that makes the fact true may name its `result`.
+
+        `starts_by` names the duty of whoever creates the object with the fact already true.
         """
         if "state" not in item:
             return None
@@ -1100,7 +1136,8 @@ class ContractWriter:
         if unknown := set(named) - names - {plain_name(name) for name in names}:
             raise SystemExit(f"{item['id']} names functions that {self.component['id']} does not have: {sorted(unknown)}")
         given = item["classes"] if "classes" in item else {name.rpartition(".")[0] for name in item["state"]}
-        own = {split_name(name)[0] for name in names}
+        sharing = {self.component["id"], *item.get("contracts", ())}
+        own = {split_name(str(f.row.qualified_name))[0] for f in self.d.functions if f.component in sharing}
         classes = sorted({part for name in given for part in ([row for row in own if plain_name(row) == name] or [name])})
         rows: dict[str, list[Any]] = {"classes": classes, "established_by": [], "kept_by": [], "ended_by": [],
                                       "wordings": []}
@@ -1122,7 +1159,9 @@ class ContractWriter:
                 rows["wordings"] += [{"function_id": key, "lean_expr": text} for text in texts]
         if unused := {pattern for pattern, _ in item.get("wordings", ())} - used:
             raise SystemExit(f"{item['id']} has wordings for functions that neither make nor keep it: {sorted(unused)}")
-        return rows
+        if item.get("contracts"):
+            rows["contracts"] = [contract_id(name) for name in item["contracts"]]
+        return {**rows, **({"starts_by": item["starts_by"]} if "starts_by" in item else {})}
 
     def wording(self, function: Function, key: str, text: str, established: bool) -> str:
         """A fact in the words of one function, which may name its result if it makes the fact true."""
@@ -1167,19 +1206,22 @@ class ContractWriter:
 
         An assumption without one weighs on every finding about the component, so only facts about outside
         functions and the environment may lack it, and a duty marked `ambient`: the part of others in a fact
-        that a class keeps itself, such as not closing the socket that an object holds.
+        that a class keeps itself, such as not closing the socket that an object holds. A duty that a fact
+        names in `starts_by` needs none either.
         """
         if item.get("ambient"):
             if key not in self.users:
                 raise SystemExit(f"{key} supports no precondition")
             return None
         found = self.formal.get(key, set())
+        if len(found) > 1 and "contracts" in item:
+            raise SystemExit(f"{key} is a shared fact, and {self.component['id']} uses other words for it: {sorted(found)}")
         writable = {text.replace("readable", "writable") for text in found}
         if len(found) > 1 and len(writable) == 1:
             return writable.pop()
         if len(found) > 1:
             raise SystemExit(f"{key} stands for {len(found)} different conditions. Split it.")
-        if not found and item["kind"] in ("caller_obligation", "data_invariant"):
+        if not found and item["kind"] in ("caller_obligation", "data_invariant") and key not in self.starts:
             raise SystemExit(f"{key} supports no precondition")
         return next(iter(found), None)
 
@@ -1200,7 +1242,7 @@ class ContractWriter:
             row = plain(contract_function(f.row, f.role))
             functions.append({**row, "preconditions": self.preconditions(f)})
         document = {
-            "schema": ComponentContract.SCHEMA, "contract_id": f"ddnet-udp.{self.component['id']}",
+            "schema": ComponentContract.SCHEMA, "contract_id": contract_id(self.component["id"]),
             "title": self.component["title"], "snapshot": plain(self.d.snapshot),
             "build_profile": self.d.config["profile"], "functions": functions,
             "assumptions": self.assumptions(),
@@ -1263,6 +1305,10 @@ def model_package(d: Description, contract: ComponentContract, name: str) -> Mod
     unknown = sha256(b"only used to check that statements compile")
     chain = Toolchain(Tool("clang", "18", unknown), Tool("lean", "4", unknown), OutsideSource("compile image", unknown))
     return build_manifest(d.program, d.graph, contract, chain, d.origins, name, library=d.library)
+
+
+def contract_id(component: str) -> str:
+    return f"ddnet-udp.{component}"
 
 
 def contract_path(name: str, component: str) -> Path:
