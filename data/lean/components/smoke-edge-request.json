@@ -662,5 +662,13 @@
       "assumptions": [],
       "source_paths": []
     }
+  ],
+  "programs": [
+    {
+      "program_id": "smoke_server",
+      "main_path": "src/main.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
   ]
 }

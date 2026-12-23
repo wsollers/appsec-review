@@ -957,7 +957,8 @@ class ContractWriter:
             "assumptions": self.assumptions(),
             "exclusions": [{"subject": row["subject"], "reason": " ".join(row["reason"].split())}
                            for row in (*self.d.config["exclusion"], *self.component.get("exclusion", ()), *self.unstated())],
-            "differences": [*self.d.config.get("difference", ()), *self.component.get("difference", ())]}
+            "differences": [*self.d.config.get("difference", ()), *self.component.get("difference", ())],
+            "programs": []}
         interfaces = self.interfaces()
         if any(field.name == "interfaces" for field in dataclasses.fields(ComponentContract)):
             document["interfaces"] = interfaces

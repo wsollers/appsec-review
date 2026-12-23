@@ -45,6 +45,10 @@ _GUARANTORS = {
         Guarantor.TRANSLATOR, Guarantor.TOOLCHAIN, Guarantor.DEPLOYMENT}),
 }
 
+# What holds for these can differ between two programs that contain the same functions.
+_PER_PROGRAM = frozenset({
+    AssumptionKind.CALLER_OBLIGATION, AssumptionKind.CONCURRENCY, AssumptionKind.DATA_INVARIANT})
+
 # Assumptions the generator or the statement renderer adds. A contract may name them before they exist.
 _GENERATED = ("model", "library", "external", "arguments")
 _OPERATOR = re.compile(r"(?<![A-Za-z0-9_])operator(?![A-Za-z0-9_])")
@@ -187,6 +191,13 @@ class ExternalAssumption:
     def internal(self) -> bool:
         """Whether the component's own code has to keep this true, so that it can be proved."""
         return self.kind is AssumptionKind.DATA_INVARIANT
+
+    @property
+    def differs_by_program(self) -> bool:
+        """Whether it can hold in one program and not in another that contains the same functions."""
+        return self.kind in _PER_PROGRAM or any(row.kind in (
+            DependencyKind.DIRECT_CALLERS, DependencyKind.TRANSITIVE_CALLERS, DependencyKind.PROGRAM)
+            for row in self.describes)
 
     @property
     def pinned(self) -> bool:
@@ -355,6 +366,32 @@ class BuildDifference:
         ) or any(item == name or item.startswith(f"{name}/") for name in self.source_paths for item in source_paths)
 
 
+@dataclass(frozen=True, slots=True)
+class Program:
+    """A program built from the target that contains functions of the component. Test programs are left out.
+
+    ``callers_checked`` says that every C and C++ source file of the program is in the analysed build,
+    so that nothing in it calls the component unseen. ``main_path`` is the file with its ``main``.
+    ``function_ids`` names the functions whose compiled code is linked into it, whether it calls them
+    or not. Null stands for every function of the contract.
+    """
+
+    program_id: str
+    main_path: str
+    callers_checked: bool
+    function_ids: tuple[str, ...] | None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> Program:
+        read = Fields(raw, where)
+        result = cls(read.identifier("program_id"), read.path("main_path"), read.boolean("callers_checked"),
+                     read.optional("function_ids", lambda name: read.scalars(name, "identifier")))
+        read.done()
+        if result.function_ids == ():
+            raise ValueError(f"{where} contains no function of the contract, so it must not be listed")
+        return result
+
+
 def _check_facts(functions: Mapping[str, ContractFunction], assumptions: Mapping[str, ExternalAssumption]) -> None:
     """Facts about objects name functions of the contract and do not depend on each other in a circle."""
     needs: dict[str, set[str]] = {}
@@ -407,7 +444,9 @@ class ComponentContract(Document):
     """The version-controlled scope and assumptions one generated model is built for.
 
     Everything decided with it is about the build that ``build_profile`` names. ``differences`` says
-    where the deployed program is not that build.
+    where the deployed program is not that build. ``programs`` lists every program of the target's
+    default build that contains functions of the component. What callers do can be relied on only in
+    programs whose callers were checked, so an empty list means that nothing is known about callers.
     """
 
     SCHEMA: ClassVar[str] = COMPONENT_CONTRACT_SCHEMA
@@ -421,6 +460,7 @@ class ComponentContract(Document):
     assumptions: tuple[ExternalAssumption, ...]
     exclusions: tuple[ScopeExclusion, ...]
     differences: tuple[BuildDifference, ...]
+    programs: tuple[Program, ...]
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> ComponentContract:
@@ -435,6 +475,7 @@ class ComponentContract(Document):
             read.items("assumptions", ExternalAssumption.from_mapping),
             read.items("exclusions", ScopeExclusion.from_mapping),
             read.items("differences", BuildDifference.from_mapping, limit=64),
+            read.items("programs", Program.from_mapping, limit=1024),
         )
         read.done()
         functions = unique_by(result.functions, lambda row: row.function_id, "contract.functions")
@@ -453,6 +494,10 @@ class ComponentContract(Document):
                     raise ValueError(
                         f"contract precondition {condition.precondition_id} names unknown assumptions {unknown}")
                 _check_precondition(function, condition, assumptions)
+        for name, program in unique_by(result.programs, lambda row: row.program_id, "contract.programs").items():
+            unknown = sorted(set(program.function_ids or ()) - functions.keys())
+            if unknown:
+                raise ValueError(f"contract program {name} contains unknown functions {unknown}")
         _check_facts(functions, assumptions)
         result._check_uses(assumptions)
         return result
