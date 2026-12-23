@@ -41,6 +41,9 @@ CASES = [
     ("right_text", "(P 0) (P 1)", "[row [65, 65], packet]", "ok"),
     ("right_text", "(P 0) (P 1)", "[row [65, 65, 65], packet]", "subobjectOob"),
     ("right_text", "(P 0) (P 1)", "[row (List.replicate 8 65), packet]", "subobjectOob"),
+    ("right_in_a_loop_with_a_handler", "(P 0) 8", "[row]", "ok"),
+    ("right_in_a_loop_with_a_handler", "(P 0) 9", "[row]", "subobjectOob"),
+    ("right_in_a_loop_with_a_handler", "(P 0) 101", "[row]", "ok"),
     # The called function alone does not know where its pointer comes from.
     ("clear", "(P 0 4) 9", "[row]", "ok"),
 ]
