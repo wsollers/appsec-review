@@ -148,16 +148,16 @@ COUNT = "Int.toNat (((number' mem' (moved' b (40 : Int)) 8).getD 0 : Nat) : Int)
       "[((moved' b (32 : Int)), (BitVec.toNat n : Int), {})]]) = true)"]),
     ("map(b, 64) ∧ disjoint(map(b, 64), each(i, u64(b + 40), owned(string(entry(b, 64, i)))))",
      [f"(∀ i'' : Nat, i'' < {COUNT} → (CxxMaps.hasEntry mem' 64 b (i'' : Int) = true))",
-      f"((List.range ({COUNT})).flatMap fun i'' => ([(CxxModel.Ptr.null, 0, CxxObjects.owns (CxxObjects.string mem' "
+      f"((List.range ({COUNT})).flatMap fun (i'' : Nat) => ([(CxxModel.Ptr.null, 0, CxxObjects.owns (CxxObjects.string mem' "
       "(CxxMaps.entry mem' 64 b (i'' : Int))))] : List CxxObjects.Thing))"]),
     # The condition is read first, and the memory only where it holds.
     ("disjoint(every(i, 8, (ptr(ptr(b) + 8 * i), 4) if ptr(b) ≠ null ∧ 8 * i < n.toNat))",
      ["(∀ i'' : Nat, i'' < 8 → (((pointer' mem' b).isSome = true) ∧ ((",
       "((pointer' mem' (moved' ((pointer' mem' b).getD .null) ((8 : Int) * (i'' : Int)))).isSome = true)",
-      "((List.range (8)).flatMap fun i'' => (if (((", "else [] : List CxxObjects.Thing))"]),
+      "((List.range (8)).flatMap fun (i'' : Nat) => (if (((", "else [] : List CxxObjects.Thing))"]),
     ("disjoint((q, 8), each(i, u32(b), every(k, 130, each(j, u32(b + 8 * i), string(ptr(b + 8) + 32 * i + k + j)) if i ≠ k)))",
      ["(∀ i'' : Nat, i'' < Int.toNat", "(∀ k'' : Nat, k'' < 130 → ", "(∀ j'' : Nat, j'' < Int.toNat",
-      ".flatMap fun k'' => (if (", ") then ((List.range (Int.toNat"])],
+      ".flatMap fun (k'' : Nat) => (if (", ") then ((List.range (Int.toNat"])],
     ids=["pieces", "for-each-entry", "condition", "three-levels"])
 def test_a_list_of_memory_with_nothing_in_common_can_be_described(need: str, said: list[str]) -> None:
     allowed = definition(Scene.of(need, parameters=BOX).statement(NO_UB).source, "Allowed")
