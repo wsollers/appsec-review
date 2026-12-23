@@ -1,0 +1,29 @@
+{
+  "sources": [
+    "gameserver/src/session_tools.hpp"
+  ],
+  "parameters": {
+    "studio_udp.field_text:77af36c3e6": "ext:Ext agg_result:Ptr obj:Ptr key:Ptr fallback:Ptr",
+    "studio_udp.field_text:24b5c12297": "ext:Ext agg_result:Ptr obj:Ptr key:Ptr fallback:Ptr",
+    "studio_udp.field_clamped:d2d6f057dd": "obj:Ptr key:Ptr fallback:64 low:64 high:64",
+    "studio_udp.field_clamped:fef54ba30c": "obj:Ptr key:Ptr fallback:64 low:64 high:64",
+    "studio_udp.cvar_int:e0ee6469ba": "ext:Ext cvars:Ptr name:Ptr fallback:32 low:32 high:32",
+    "studio_udp.cvar_int:9fa1357f4c": "ext:Ext cvars:Ptr name:Ptr fallback:32 low:32 high:32",
+    "studio_udp.field_int:27dd2d7e2f": "obj:Ptr key:Ptr fallback:64",
+    "studio_udp.field_int:b28eb13c4f": "obj:Ptr key:Ptr fallback:64"
+  },
+  "outside": {
+    "__isoc23_strtol": "i64 (ptr, ptr, i32)",
+    "_ZNSt13runtime_errorC1EPKc": "void (ptr, ptr)"
+  },
+  "in_words": [
+    "studio_udp.field_text:77af36c3e6 entries",
+    "studio_udp.field_text:24b5c12297 entries",
+    "studio_udp.field_clamped:d2d6f057dd entries",
+    "studio_udp.field_clamped:fef54ba30c entries",
+    "studio_udp.cvar_int:e0ee6469ba entries",
+    "studio_udp.cvar_int:9fa1357f4c entries",
+    "studio_udp.field_int:27dd2d7e2f entries",
+    "studio_udp.field_int:b28eb13c4f entries"
+  ]
+}

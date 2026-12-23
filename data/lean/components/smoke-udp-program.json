@@ -307,49 +307,6 @@
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
       ]
-    },
-    {
-      "assumption_id": "external:getenv",
-      "kind": "library_behavior",
-      "statement": "getenv returns null, or a zero-terminated text that belongs to the environment. It changes no memory. The caller passes a zero-terminated name. The text is shorter than 2^47 bytes, because x86-64 Linux gives a process no more addresses than that. No code of the application changes its environment, so the text stays as it is. Nothing is said about its content or about whether the variable is set.",
-      "guarantor": "library",
-      "guarantor_detail": "The C library, as installed in image appsec-review/tool-native-cpp:1.0.0",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1); ensures result = null ∨ (terminated(result) ∧ strlen(result) < 0x800000000000)",
-      "origin": "model",
-      "source_refs": [
-        "gameserver/src/udp_server.cpp: ticket_hmac_key",
-        "getenv(3), Linux manual, and C11 7.22.4.6: returns a pointer to the value, or null when the name is not found"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "getenv",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
-    },
-    {
-      "assumption_id": "external:_ZNSt6chrono3_V212system_clock3nowEv",
-      "kind": "library_behavior",
-      "statement": "std::chrono::system_clock::now returns the time as a number of nanoseconds since 1970 that is not negative. It changes no memory. x86-64 Linux keeps the time as a signed 64-bit number of nanoseconds and refuses to set an earlier date than 1970. Two calls can return different times, and a later call can return an earlier time. Nothing here says that the clock is right.",
-      "guarantor": "library",
-      "guarantor_detail": "The C++ library on x86-64 Linux, as installed in image appsec-review/tool-native-cpp:1.0.0",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; ensures 0 ≤ result.toInt",
-      "origin": "model",
-      "source_refs": [
-        "gameserver/src/udp_server.cpp: now_epoch_ms",
-        "std::chrono::system_clock, C++17 23.17.7.1: the system-wide real-time clock",
-        "clock_settime(2), Linux manual: EINVAL for a time that is not valid"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "_ZNSt6chrono3_V212system_clock3nowEv",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
     }
   ],
   "exclusions": [
@@ -426,6 +383,18 @@
       "main_path": "gameserver/src/udp_server.cpp",
       "callers_checked": true,
       "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "glibc-2.39",
+      "sha256": "6927e334fdca4de0f835968884f90f480134dfd8217876fb855ac3978ee9a995",
+      "sizes": []
+    },
+    {
+      "library_id": "libstdcxx-14.2.0",
+      "sha256": "267548ee919ecb2c2a90f349561bc0784c2b4b4f24e76cf9101ca12e7eb04f40",
+      "sizes": []
     }
   ]
 }
