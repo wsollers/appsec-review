@@ -386,6 +386,9 @@ verification and deterministic adjudication contract:
 - **Deciding each finding:** [Lean determination](operations/job_lean_determination.md) is opt-in. It
   searches for a failing input and then for a proof, and gives each claim one result with its reason,
   time and model use. Use it for measurement only while some models still disagree with their code.
+- **Reading the decisions:** Open `lean-decisions.html` beside the final report. It has
+  [every finding with its decision](operations/job_final_report_publication.md#lean-decisions), what each
+  decision rests on and why the others are undecided.
 - **Continuing after the code changed:** The [round record](operations/job_lean_round_record.md) is opt-in. It
   saves every claim with its result and evidence, and writes the settings with which a later run continues
   from there. That run keeps only what still holds.

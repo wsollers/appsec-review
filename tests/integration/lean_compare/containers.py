@@ -1,9 +1,10 @@
-"""A comparison of one C++ file in the Lean and native containers, for the tests in this folder."""
+"""A comparison of a few C++ files in the Lean and native containers, for the tests in this folder."""
 
 from __future__ import annotations
 
 import shutil
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -20,8 +21,8 @@ from appsec_review.lean.runner import LeanContainerRunner
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def comparer_for(folder: Path, unit: str, text: str) -> Comparer:
-    """Compiles ``text`` as the file ``unit``. Skips the test if this machine lacks an image."""
+def comparer_for(folder: Path, files: Mapping[str, str], flags: Mapping[str, str] | None = None) -> Comparer:
+    """Compiles the text of every file, with its flag if it has one. Skips the test if this machine lacks an image."""
     docker = shutil.which("docker")
     if docker is None:
         pytest.skip("docker is not on this machine")
@@ -32,11 +33,15 @@ def comparer_for(folder: Path, unit: str, text: str) -> Comparer:
         pytest.skip("this checkout has no deploy/dagster/host-pins.toml, which pins the images")
     source = folder / "target"
     source.mkdir()
-    (source / unit).write_text(text)
+    units = []
+    for name, text in files.items():
+        (source / name).write_text(text)
+        extra = (flags[name],) if flags and name in flags else ()
+        units.append(CompileUnit(name, str(source), ("clang-18", *extra, "-c", str(source / name))))
     executor = ContainerExecutor(load_catalog(ROOT), folder)
-    command = ("clang-18", "-c", str(source / unit))
-    captured = capture(executor, source, [CompileUnit(unit, str(source), command)], folder / "ir")
+    captured = capture(executor, source, units, folder / "ir")
     project = Project()
-    project.add_unit(unit, captured.units[unit].text())
+    for name in files:
+        project.add_unit(name, captured.units[name].text())
     build = LeanBuild(LeanContainerRunner(repository_root=ROOT, run_root=folder), folder / "lean")
     return Comparer(Library(project), captured, executor, build, folder / "work")

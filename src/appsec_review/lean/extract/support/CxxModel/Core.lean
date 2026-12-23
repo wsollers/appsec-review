@@ -1,3 +1,4 @@
+import CxxModel.Float
 /-!
 # CxxModel.Core
 
@@ -42,11 +43,13 @@ inductive Ptr where
   | loc (b : BlockId) (off : Int)
 deriving DecidableEq, Repr, Inhabited
 
-/-- One byte of storage: indeterminate, a value, or byte `i` of a stored pointer. -/
+/-- One byte of storage: indeterminate, a value, byte `i` of a stored pointer, or byte `i` of a stored
+`n`-byte NaN whose bits are open. -/
 inductive Byte where
   | undef
   | val (v : BitVec 8)
   | frag (p : Ptr) (i : Nat)
+  | nan (n i : Nat)
 deriving DecidableEq, Repr, Inhabited
 
 inductive Kind where
@@ -360,6 +363,7 @@ def leNat : List Byte → Except Mem.Fault Nat
     | .error e => .error e
   | .undef :: _ => .error (.ub .uninitRead)
   | .frag _ _ :: _ => .error (.stuck "pointer representation read as an integer")
+  | .nan _ _ :: _ => .error (.stuck "bits of a NaN that an operation produced")
 
 def leBytes (n : Nat) (v : BitVec w) : List Byte :=
   (List.range n).map fun i => .val ((v >>> (8 * i)).setWidth 8)
@@ -571,9 +575,26 @@ def Mem.hasState (m : Mem) (state : List Storage) : Bool := state.all (Storage.p
 
 inductive Val where
   | int (w : Nat) (v : BitVec w)
+  | fp (w : Nat) (x : Fp w)
   | ptr (p : Ptr)
   | unit
+  /-- The two parts of a small structure that comes back in two registers. -/
+  | pair (a b : Val)
 deriving Repr, Inhabited
+
+def Val.int? (w : Nat) : Val → Option (BitVec w)
+  | .int w' v => if h : w' = w then some (h ▸ v) else none
+  | _ => none
+
+def Val.fp? (w : Nat) : Val → Option (Fp w)
+  | .fp w' x => if h : w' = w then some (h ▸ x) else none
+  | _ => none
+
+def Val.bool? (v : Val) : Option Bool := (v.int? 1).map (· == 1#1)
+
+def Val.ptr? : Val → Option Ptr
+  | .ptr p => some p
+  | _ => none
 
 /-- Interpretation of external functions that have no built-in contract. A theorem that depends
 on one must state its assumption about this function explicitly.
@@ -602,12 +623,27 @@ def Ext.int (e : Ext) (w : Nat) (f : String) (args : List Val) (s : Site) : M (B
   | .int w' v => if h : w' = w then pure (h ▸ v) else M.stuck ("result width of " ++ f) s
   | _ => M.stuck ("result type of " ++ f) s
 
+def Ext.fp (e : Ext) (w : Nat) (f : String) (args : List Val) (s : Site) : M (Fp w) := do
+  match ← e.call f args s with
+  | .fp w' x => if h : w' = w then pure (h ▸ x) else M.stuck ("result width of " ++ f) s
+  | _ => M.stuck ("result type of " ++ f) s
+
 def Ext.bool (e : Ext) (f : String) (args : List Val) (s : Site) : M Bool := do
   pure ((← e.int 1 f args s) == 1#1)
 
 def Ext.ptr (e : Ext) (f : String) (args : List Val) (s : Site) : M Ptr := do
   match ← e.call f args s with
   | .ptr p => pure p
+  | _ => M.stuck ("result type of " ++ f) s
+
+/-- A call that returns a structure in two registers. `a` and `b` say which types the parts have. -/
+def Ext.pair {α β : Type} (e : Ext) (a : Val → Option α) (b : Val → Option β) (f : String)
+    (args : List Val) (s : Site) : M (α × β) := do
+  match ← e.call f args s with
+  | .pair x y =>
+    match a x, b y with
+    | some x, some y => pure (x, y)
+    | _, _ => M.stuck ("result type of " ++ f) s
   | _ => M.stuck ("result type of " ++ f) s
 
 def Ext.unit (e : Ext) (f : String) (args : List Val) (s : Site) : M Unit := do

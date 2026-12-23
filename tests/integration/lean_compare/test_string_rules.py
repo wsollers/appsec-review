@@ -26,7 +26,7 @@ UNCHECKED = {"last", "at_index"}
 
 @pytest.fixture(scope="module")
 def results(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Comparison]:
-    comparer = comparer_for(tmp_path_factory.mktemp("strings"), UNIT, SOURCE)
+    comparer = comparer_for(tmp_path_factory.mktemp("strings"), {UNIT: SOURCE})
     module = comparer.library.project.units[UNIT].module
     names = {}
     for symbol in module.defines:
