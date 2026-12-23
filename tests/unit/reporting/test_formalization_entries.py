@@ -43,6 +43,8 @@ def entry_list(commit: str | None = HERE, *, entries: str = "", internal: str = 
 def source(tmp_path: Path) -> Path:
     (tmp_path / "target/src").mkdir(parents=True)
     (tmp_path / "target/src/a.cpp").write_text("int parse(int); int check(int);\n", encoding="utf-8")
+    for row in Target().contract.functions:
+        (tmp_path / "target" / row.source_path).touch()
     return tmp_path / "target"
 
 
@@ -148,9 +150,12 @@ def test_only_a_list_copied_from_contracts_needs_one_for_each_function(name_run:
     assert name_run(copied=False, **listed) == 0
 
 
-def test_a_replaced_entry_list_and_an_edited_checkout_are_refused(
+def test_other_source_a_replaced_list_and_an_edited_checkout_are_refused(
         tmp_path: Path, name_run: Callable[..., int], capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit):
         name_run(change=lambda raw: raw["entry_lists"][0].update(replaced="It was extended."))
+    with pytest.raises(SystemExit):
+        name_run("--source", str(tmp_path))
+    assert "is not the source of this list" in capsys.readouterr().err
     subprocess.run(["git", "-C", str(tmp_path / "pipeline"), "add", "contracts"], check=True)
     assert name_run() == 1 and "not committed" in capsys.readouterr().out

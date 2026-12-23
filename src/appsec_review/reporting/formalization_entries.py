@@ -116,6 +116,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error(f"{args.run_id} was named with other settings")
 
     listed = json.loads(args.entries.read_bytes())
+    absent = sorted({row["source_path"] for row in listed["entries"] if not (args.source / row["source_path"]).is_file()})
+    if absent:
+        parser.error(f"{args.source} is not the source of this list: it has no {absent[0]}")
     folders = args.pipeline / args.contracts_dir, args.pipeline / LIBRARIES_DIR
     selection = select_contracts(folders[0], (args.target or known["target"],), folders[1], listed.get("git_sha"))
     for problem in selection.problems:
