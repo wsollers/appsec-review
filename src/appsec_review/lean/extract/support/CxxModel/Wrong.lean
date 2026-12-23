@@ -142,4 +142,32 @@ def argumentPlusOne (e : Ext) : Ext := fun f args =>
   | v :: rest => e f (next v :: rest)
   | [] => e f []
 
+/-- Something close to the right result. -/
+class Near (α : Type) where
+  near : α → α
+
+def nearByte : Byte → Byte
+  | .val v => .val (v + 1)
+  | .frag (.loc b i) k => .frag (.loc b (i + 1)) k
+  | _ => .val 0
+
+instance : Near Bool := ⟨(!·)⟩
+instance : Near (BitVec w) := ⟨(· + 1)⟩
+instance : Near (Fp w) := ⟨fun | .bits b => .bits (b ^^^ 1) | .nan => .bits 0⟩
+instance : Near Ptr := ⟨fun | .loc b i => .loc b (i + 1) | .null => .null⟩
+instance : Near (Held n) := ⟨fun h => ⟨h.bytes.map nearByte⟩⟩
+instance [Near α] [Near β] : Near (α × β) := ⟨fun x => (Near.near x.1, Near.near x.2)⟩
+
+/-- A function that does the right thing and returns something else. -/
+def otherResult [Near α] (run : M α) : M α := do pure (Near.near (← run))
+
+/-- A function that does the right thing and also changes a byte behind one of its arguments: the
+first that still leads to storage it may write to. -/
+def otherObject (args : List Ptr) (run : M α) : M α := do
+  let r ← run
+  fun m =>
+    match args.findSome? fun p => (m.access p 1 1 true).toOption with
+    | some (b, i) => .ok r (m.modifyBlock b fun x => { x with data := x.data.modify i nearByte })
+    | none => .ok r m
+
 end CxxModel.Wrong

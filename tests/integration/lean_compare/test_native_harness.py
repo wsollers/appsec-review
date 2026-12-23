@@ -124,6 +124,10 @@ struct Above {
 };
 static bool ask(int, int, int, int, int, int x, Above above) { return above(x); }
 extern "C" bool ask_last(const int *limit, int x) { return ask(1, 2, 3, 4, 5, x, Above{limit}); }
+extern "C" const char *as_given(const char *p) { return p; }
+extern "C" void nothing(const char *) {}
+static unsigned next(unsigned *n) { return ++*n; }
+extern "C" void step_on(unsigned *n) { next(n); }
 """
 #: C passes the structure itself and leaves the copy to the call. C++ passes a temporary, which nobody else sees.
 PLAIN = "c.c"
@@ -294,6 +298,14 @@ def test_the_copy_of_a_structure_is_the_callees_own(comparer: Comparer) -> None:
     [r] = comparer.compare(PLAIN, ["unchanged"], count=60, seed=1, controls=20)
     assert (r.reason, r.mismatches, dict(r.failed), r.tested) == ("", [], {}, True)
     assert "a structure passed by value is not copied" in {c.name for c in r.controls if c.detected}
+
+
+def test_a_function_without_a_rule_to_replace_still_gets_wrong_models(comparer: Comparer) -> None:
+    result, changed = "the result is another one", "an object changes as well"
+    wanted = {"as_given": {result, changed}, "nothing": {changed}, "step_on": {"a call that returns something is left out"}}
+    for r in comparer.compare(UNIT, [*wanted], count=60, seed=1, controls=4):
+        assert (r.reason, r.mismatches, dict(r.failed), r.tested) == ("", [], {}, True)
+        assert {c.name for c in r.controls if c.detected} == wanted[r.key[1]]
 
 
 def test_strings_get_storage_and_move_as_in_a_cpp20_unit(comparer: Comparer) -> None:

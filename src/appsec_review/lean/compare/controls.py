@@ -7,7 +7,8 @@ from collections import Counter
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 
-from appsec_review.lean.extract.leanprint import OPS, PURE, Printer
+from appsec_review.lean.extract.leanprint import OPS, PURE, LeanModule, Printer, argument_type, lean_type
+from appsec_review.lean.extract.translate import Translated
 
 W = "CxxModel.Wrong."
 
@@ -100,6 +101,7 @@ CONTROLS = (
     Control("storage is not deleted", "ops", "Libc.opDelete", W + "deleteKept"),
     Control("sized storage is not deleted", "ops", "Libc.opDeleteSized", W + "deleteSizedKept"),
     Control("a call is left out", "ops", "call", "nothing"),
+    Control("a call that returns something is left out", "ops", "call.result", "nothing"),
     Control("the answer of outside code is off by one", "ops", "ext", f"({W}answerPlusOne ext)"),
     Control("what outside code writes is lost", "ops", "ext", f"({W}answerWithoutWrites ext)"),
     Control("outside code gets a changed argument", "ops", "ext", f"({W}argumentPlusOne ext)"),
@@ -168,3 +170,29 @@ def choose(counted: Printer, count: int) -> list[tuple[str, Printer]]:
     step = max(1, math.ceil(len(single) / room))
     chosen = single[::step][:room]
     return [*chosen, *every[: count - len(chosen)]]
+
+
+def wrong_outcomes(t: Translated, right: LeanModule) -> list[tuple[str, LeanModule]]:
+    """Wrong models for a function whose text has no rule to replace, such as one that returns its argument.
+
+    They run the right model and then change what it returns, or an object that it was given.
+    """
+    params = t.program.params
+    pointers = [name for name, ty in params if ty == "p"]
+    wrong = []
+    if t.program.ret != "u":
+        wrong.append(("the result is another one", "OtherResult", f"{W}otherResult"))
+    if pointers:
+        wrong.append(("an object changes as well", "OtherObject", f"{W}otherObject [{', '.join(pointers)}]"))
+    binders = " (ext : Ext)" * right.needs_ext + " (fuel : Nat)" * right.needs_fuel
+    binders += "".join(f" ({name} : {lean_type(ty)})" for name, ty in params)
+    run = " ".join([f"{right.name}.run", *["ext"] * right.needs_ext, *["fuel"] * right.needs_fuel, *(n for n, _ in params)])
+    out = []
+    for title, suffix, change in wrong:
+        name = f"{right.name}.{suffix}"
+        text = "\n".join([
+            "import CxxModel", "import CxxModel.Wrong", f"import {right.name}", "", f"namespace {name}", "open CxxModel", "",
+            f"def run{binders} : M {argument_type(t.program.ret)} := {change} ({run})", "",
+            f"def globals : List (String × Block) := {right.name}.globals", "", f"end {name}", ""])
+        out.append((title, LeanModule(name, text, [], right.needs_fuel, right.needs_ext)))
+    return out

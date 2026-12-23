@@ -33,6 +33,11 @@ This job never reports `bounded` or `proven`. A `tested` record is evidence and 
 the inputs that were tried. Its lists of unnoticed and never exercised wrong models show how strong
 that evidence is.
 
+A wrong model usually replaces one rule of the function's model, such as an addition that subtracts. Where
+no rule fits, as in a function that returns its argument, the wrong models run the right one and then
+return something else or change a byte of an object that the function was given. A function with no
+result and no such object gets none and stays at `none`.
+
 `unfinished` is true when the comparison did not run to its end: it failed, the time ran out, or it
 could not start. Such a record says nothing about the function, and the next round compares it again.
 

@@ -34,7 +34,7 @@ from appsec_review.lean.left_files import UnusableFile, is_regular, left_file_sh
 
 from . import variables
 from .calls import Entry, lean_driver, native_shims, native_symbols
-from .controls import choose, counting_printer
+from .controls import choose, counting_printer, wrong_outcomes
 from .descriptions import CallChecks, Description, applying, check_calls, lean_module, module_name, without_place
 from .inputs import Case as Input
 from .inputs import Generator, NoGenerator
@@ -357,6 +357,8 @@ class Comparer:
             text = m.text.replace("import CxxModel\n", "import CxxModel\nimport CxxModel.Wrong\n", 1)
             raws.append(replace(m, text=text))
             variants.append((name, print_closed(library, key, table, raws[-1]) if table else raws[-1]))
+        if not variants:
+            variants = wrong_outcomes(t, module)[:controls]
         return _Plan(result, t, module, cases, variants, library, raws, outside, refused(library, key))
 
     def _translated(self, key: Key) -> Translated:
