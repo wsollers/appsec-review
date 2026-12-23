@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from appsec_review.container_runtime.catalog import load_catalog
-from appsec_review.container_runtime.executor import CommandOutcome, Mount
+from appsec_review.container_runtime.executor import CommandOutcome
 from appsec_review.container_runtime.output_files import write_output
 from appsec_review.lean.contracts import ALLOWED_STANDARD_AXIOMS
 from appsec_review.lean.determination import checker as C
@@ -27,15 +27,13 @@ from appsec_review.lean.determination.facts import FactStatement
 from appsec_review.lean.determination.identity import Cost
 from appsec_review.lean.determination.model import LeanModule, ModelManifest
 from appsec_review.lean.determination.proposition import FrozenProposition, LeanStatement, StatementModule
-from appsec_review.lean.determination.result import SatisfiabilityCheck
-from appsec_review.lean.extract.library import LeanBuildError
-from appsec_review.lean.runner import LeanCommandOutcome
+from appsec_review.lean.determination.result import ProofPart, SatisfiabilityCheck
+from appsec_review.lean.extract.library import LeanBuildError, support_digest
+from appsec_review.lean.proof_library import proof_library_digest
 
 from .examples import FACT, ROOT, Target, buffered, claim, freeze, function, sha
+from .fake_lean import FROZEN, SOURCE, FakeLean, fake_checker, question
 from .tiny_environment import MODEL, STATEMENT, THEOREM, Tiny, proved, reference, world
-
-FROZEN = LeanStatement("Frozen.V1", "Frozen.V1.statement", ("Model.t.parse",), "def statement : Prop := True")
-SOURCE = "theorem Proof.holds : Frozen.V1.statement := trivial\n"
 
 
 def examined(tiny: Tiny, *roots: str) -> tuple[bytes, tuple[str, ...]]:
@@ -151,59 +149,9 @@ def test_a_statement_that_is_not_a_plain_proposition_is_unusable(case: str) -> N
 # Running the tools
 
 
-class FakeLean:
-    """Stands in for the container runner. It leaves what a test says each step left."""
-
-    memory = memory_swap = "4g"
-    lean_memory_mb, lean_max_heartbeats = 3072, 200000
-
-    def __init__(self, root: Path) -> None:
-        self.root = root
-        self.exports = {C.PROOF_MODULE: proved().export(THEOREM), "Frozen.V1": reference()}
-        self.status: dict[str, str] = {}
-        self.printed: dict[str, str] = {}
-        self.images: dict[str, str] = {}
-        self.compiled: list[str] = []
-        self.replayed: list[bytes] = []
-
-    def execute(self, argv: Sequence[str], *, target_mount_dir: Path, scratch_dir: Path, extra_mounts: Sequence[Mount],
-                environment: Mapping[str, str]) -> LeanCommandOutcome:
-        argv = argv[4:]
-        step = {"bash": "export", "leanchecker.real": "lean", "nanoda_bin": "nanoda"}.get(
-            Path(argv[0]).name, "version" if "--version" in argv else "compile")
-        assert all(mount.read_only for mount in extra_mounts)
-        assert environment["LEAN_PATH"].split(":")[0] == C.TOOLCHAIN
-        status = "succeeded"
-        if step == "compile":
-            self.compiled += [path.read_text() for path in scratch_dir.rglob("*.lean")]
-        if step == "export":
-            (scratch_dir / C.EXPORT_FILE).write_bytes(self.exports[argv[4]])
-        if step in C.KERNELS:
-            data = (target_mount_dir / C.EXPORT_FILE).read_bytes()
-            self.replayed.append(data)
-            if read_export(data, Terms()).find((f"{C.PROOF_MODULE}Control",)):
-                step += "_control"
-                status = "nonzero_exit"
-        status = self.status.get(step, status)
-        receipt = scratch_dir / "receipt.json"
-        receipt.write_text(json.dumps({"image_id": self.images.get(step, "sha256:one")}))
-        ran = status not in ("execution_error", "image_unavailable")
-        return LeanCommandOutcome(status == "succeeded", status, {"succeeded": 0, "nonzero_exit": 1}.get(status),
-                                  self.printed.get(step, "Lean (version 4.37.1)"), "", receipt if ran else None,
-                                  None if status == "succeeded" else status)
-
-
 @pytest.fixture
 def lean(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[FakeLean, C.ProofChecker]:
-    monkeypatch.setattr(C, "lean_lock", nullcontext)
-    checker, fake = C.ProofChecker(ROOT, tmp_path), FakeLean(tmp_path)
-    monkeypatch.setattr(checker, "_runner", fake)
-    return fake, checker
-
-
-def question(root: Path) -> C.Question:
-    target = Target()
-    return C.Question(freeze(target, claim(target), statement=FROZEN), C.CompiledModel(target.manifest, root), root, reference())
+    return fake_checker(tmp_path, monkeypatch)
 
 
 def test_an_accepted_proof_gives_evidence_that_matches_its_log(lean: tuple[FakeLean, C.ProofChecker],
@@ -217,7 +165,8 @@ def test_an_accepted_proof_gives_evidence_that_matches_its_log(lean: tuple[FakeL
     evidence = done.evidence
     assert evidence is not None and done.refusal is None
     assert evidence.proposition_sha256 == asked.proposition.ref.sha256
-    assert (evidence.theorem, evidence.proof_source_sha256) == (THEOREM, sha(SOURCE))
+    assert (evidence.theorem, evidence.modules, evidence.library_sha256) == (
+        THEOREM, (ProofPart(C.PROOF_MODULE, sha(SOURCE)),), None)
     assert (evidence.axioms, evidence.checker) == (("propext",), checker.tool)
     assert done.log_sha256 == evidence.log_sha256 == hashlib.sha256(done.log_path.read_bytes()).hexdigest()
     log = json.loads(done.log_path.read_text())
@@ -329,7 +278,76 @@ def test_the_modules_of_a_statement_are_compiled_before_it_and_kept_with_the_mod
     assert added == [{row.name: row.source for row in WORDS}] and bool(fake.compiled) == (error is None)
 
 
-@pytest.mark.parametrize("name", ["CxxModel.Other", "Frozen.Other", "Model.t.other", C.PROOF_MODULE])
+def test_a_statement_cannot_replace_a_module_that_an_earlier_one_was_compiled_with(
+        lean: tuple[FakeLean, C.ProofChecker], monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _, checker = lean
+    asked, built = question(tmp_path), []
+
+    class Build:
+        def __init__(self, _: Any, folder: Path) -> None:
+            built.append(folder)
+
+        def add(self, _: Mapping[str, str]) -> None: ...
+
+        def compile(self, _: Sequence[str]) -> dict[str, str]:
+            return {}
+
+    def prepare(folder: Path, *words: StatementModule) -> None:
+        statement = replace(asked.proposition.statement, modules=words)
+        checker.prepare(replace(asked.model, folder=folder), replace(asked.proposition, statement=statement))
+
+    monkeypatch.setattr(C, "LeanBuild", Build)
+    other = replace(WORDS[1], source="import CxxObjects\ndef more := 1")
+    prepare(asked.model.folder, *WORDS)
+    prepare(asked.model.folder, WORDS[0])
+    with pytest.raises(C.UnusableQuestion, match="Library.box of the statement was compiled with another text"):
+        prepare(asked.model.folder, WORDS[0], other)
+    (tmp_path / "again").mkdir()
+    prepare(tmp_path / "again", WORDS[0], other)
+    assert built == [asked.model.folder, asked.model.folder, tmp_path / "again"]
+
+
+def test_a_statement_about_no_function_needs_only_the_support_library(
+        lean: tuple[FakeLean, C.ProofChecker], monkeypatch: pytest.MonkeyPatch) -> None:
+    fake, checker = lean
+    built: list[set[str]] = []
+
+    class Build:
+        def __init__(self, _: Any, folder: Path) -> None:
+            self.add = dict
+
+        def compile(self, names: Sequence[str]) -> dict[str, str]:
+            built.append(set(names))
+            return {}
+
+    monkeypatch.setattr(C, "LeanBuild", Build)
+    statement = replace(FROZEN, modules=WORDS)
+    asked = checker.prepare_alone(statement)
+    assert built == [{*C.support_modules(), "CxxObjects", "Library.box"}] and asked.reference == reference()
+    done = checker.check(asked, THEOREM, SOURCE)
+
+    def problems(stated: LeanStatement, support: str) -> tuple[str, ...]:
+        assert done.evidence is not None, done.detail
+        return done.evidence.problems(stated.sha256_with(support), checker.tool, proof_library_digest())
+
+    assert problems(statement, support_digest()) == ()
+    for changed in (problems(replace(statement, modules=()), support_digest()), problems(statement, sha("another"))):
+        assert changed == ("the proof is not of the frozen statement",)
+    fake.exports[C.PROOF_MODULE] = _with_axiom("sorryAx").export(THEOREM)
+    assert checker.check(asked, THEOREM, SOURCE).refusal is C.Refusal.AXIOM_NOT_ALLOWED
+
+
+def test_a_statement_about_a_function_is_never_checked_without_its_model(
+        lean: tuple[FakeLean, C.ProofChecker], tmp_path: Path) -> None:
+    fake, checker = lean
+    with pytest.raises(C.UnusableQuestion, match="no model of them"):
+        checker.prepare(C.CompiledModel(None, tmp_path), question(tmp_path).proposition)
+    with pytest.raises(C.UnusableQuestion, match="under CxxModel, where Lean"):
+        checker.prepare_alone(replace(FROZEN, module="CxxModel.V1"))
+    assert not fake.compiled
+
+
+@pytest.mark.parametrize("name", ["CxxModel.Other", "CxxProof.Other", "Frozen.Other", "Model.t.other", C.PROOF_MODULE])
 def test_the_modules_of_a_statement_have_folders_of_their_own(name: str, tmp_path: Path) -> None:
     asked = question(tmp_path)
     statement = replace(asked.proposition.statement, modules=(StatementModule(name, "def x := 0"),))
@@ -361,7 +379,7 @@ def test_a_proposition_frozen_against_another_model_is_unusable() -> None:
             C._check_model(manifest, freeze(target, claim(target)))
 
 
-@pytest.mark.parametrize("module", ["AppsecReviewProof.V1", "CxxModel.Frozen", "Model.Frozen"])
+@pytest.mark.parametrize("module", ["AppsecReviewProof.V1", "CxxModel.Frozen", "CxxProof.Frozen", "Model.Frozen"])
 def test_a_statement_module_that_hides_another_package_is_unusable(module: str) -> None:
     target = Target()
     asked = freeze(target, claim(target), statement=LeanStatement(

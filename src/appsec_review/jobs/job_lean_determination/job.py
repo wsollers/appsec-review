@@ -47,7 +47,7 @@ from .facts import Fact, FactProver
 from .inputs import CONSUMES, Ground, Inputs, load_inputs
 from .measure import Meter, Preparation, added_up
 from .outcome import Case
-from .proving import ProofSearch, ProofWriter
+from .proving import Limits, ProofSearch, ProofWriter
 from .records import ClaimRow, DeterminationRoundItems, LeanUse, ObstacleRow, Route
 from .settings import JOB_ID, DeterminationSettings
 from .tools import Workshop
@@ -56,7 +56,7 @@ PRODUCES = (LEAN_DETERMINATION_RESULT, LEAN_FACT_STATEMENT, LEAN_FACT_PROOF, LEA
             LEAN_DETERMINATION_ROUND_ITEMS, LEAN_DETERMINATION_TOOL_IO)
 TOPOLOGY = {"publish": ("decisions",)}
 UNIT_ID = "publish.decisions"
-_FAILED = (UndecidedReason.TOOL_FAILURE, UndecidedReason.RESOURCE_LIMIT)
+_FAILED = (UndecidedReason.TOOL_FAILURE, UndecidedReason.RESOURCE_LIMIT, UndecidedReason.NOT_REACHED)
 
 
 class Toolbox(Protocol):
@@ -102,8 +102,7 @@ def _sources(rows: Iterable[DeterminationResult | FactProof], inputs: Inputs, se
     for earlier in inputs.rounds:
         known.update(getattr(earlier.bundle, "sources", {}))
     known.update(search.sources)
-    return {row.proof.proof_source_sha256: known[row.proof.proof_source_sha256]
-            for row in rows if row.proof is not None}
+    return {key: known[key] for row in rows if row.proof is not None for key in row.proof.source_sha256s}
 
 
 def _claim_row(case: Case) -> ClaimRow:
@@ -169,7 +168,7 @@ def _decide_all(unit: UnitContext, settings: DeterminationSettings, infer: Infer
                          statement_checker=statement_checker, settings_sha256=settings_sha256)
     tools = {name: toolbox.tools(ground) for name, ground in inputs.grounds.items()}
     store, deadline = _Store(job), started + settings.total_seconds
-    search = ProofSearch(tools, writer, store, meter, settings.max_proof_tries)
+    search = ProofSearch(tools, writer, store, meter, Limits(settings.tries_per_function, settings.proof_seconds))
     inputs, facts = FactProver(inputs, tools, search, store, meter, preparation, settings.workers, deadline).prove()
     cases = Decider(inputs, tools, search, store, meter, preparation, job.target_root, settings.workers,
                     deadline).decide()
@@ -244,7 +243,8 @@ def _validate_output(context: JobContext, result: Mapping[str, Any] | None) -> N
         raise ValueError("the round items and the results do not match")
     if {row.proof for row in items.facts} != set(proofs) or {row.statement for row in items.facts} != set(statements):
         raise ValueError("the round items and the records about facts do not match")
-    named = {row.proof.proof_source_sha256 for row in (*results.values(), *proofs.values()) if row.proof is not None}
+    named = {key for row in (*results.values(), *proofs.values()) if row.proof is not None
+             for key in row.proof.source_sha256s}
     if named != {path.stem for path in context.output_dir(LEAN_PROOF_SOURCE).glob("*.lean")}:
         raise ValueError("the published proofs are not those that the records name")
 

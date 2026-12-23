@@ -15,25 +15,28 @@ from typing import Any
 from appsec_review.lean.contracts import LeanModelProfile, LeanRetrySettings, _bool, _pos_int
 from appsec_review.lean.determination import counterexample
 from appsec_review.lean.determination.counterexample import Budget
+from appsec_review.lean.proof_library import proof_library_digest
 from appsec_review.storage.atomic import canonical_json_sha256
 
 JOB_ID = "job_lean_determination"
 #: Raise this when the job starts to search differently, so that earlier failed searches are repeated.
-_SEARCH_VERSION = 1
+_SEARCH_VERSION = 2
 
 
 @dataclass(frozen=True, slots=True)
 class DeterminationSettings:
     """``workers`` proof searches run side by side. The host limits how many Lean containers they get.
 
-    ``max_proof_tries`` limits the proofs examined for one statement and ``retry.max_attempts`` the calls
-    for one statement that gave no usable answer. ``rounds``, ``cases``, ``seed`` and ``edits`` limit the
-    search for a counterexample. A claim that is not reached within ``total_seconds`` stays undecided.
+    A proof is made of lemmas about one function after another. ``tries_per_function`` limits the refused
+    answers for each of them, ``proof_seconds`` the search for one proof, and ``retry.max_attempts`` the
+    calls for one question. ``rounds``, ``cases``, ``seed`` and ``edits`` limit the search for a
+    counterexample. A claim that is not reached within ``total_seconds`` stays undecided.
     """
 
     enabled: bool = False
     workers: int = 2
-    max_proof_tries: int = 16
+    tries_per_function: int = 8
+    proof_seconds: int = 7_200
     rounds: int = 3
     cases: int = 300
     seed: int = 1
@@ -64,7 +67,8 @@ class DeterminationSettings:
         return cls(
             enabled=_bool(raw.get("enabled", False), "enabled"),
             workers=number("workers", 1, 8),
-            max_proof_tries=number("max_proof_tries", 1, 32),
+            tries_per_function=number("tries_per_function", 1, 32),
+            proof_seconds=number("proof_seconds", 60, 86_400),
             rounds=number("rounds", 1, 16),
             cases=number("cases", 10, 5_000),
             seed=number("seed", 0, 2**31 - 1),
@@ -88,4 +92,5 @@ class DeterminationSettings:
         return canonical_json_sha256({
             "version": _SEARCH_VERSION, "guidance": guidance_sha256,
             "inputs": hashlib.sha256(Path(counterexample.__file__).read_bytes()).hexdigest(),
-            "tries": self.max_proof_tries, "model": asdict(self.model), "counterexample": asdict(self.budget)})
+            "lemmas": proof_library_digest(), "tries": self.tries_per_function, "seconds": self.proof_seconds,
+            "model": asdict(self.model), "counterexample": asdict(self.budget)})

@@ -74,6 +74,47 @@ extern "C" bool two_tables(unsigned char n) {
 }
 extern "C" int is_known(int x) { return __builtin_constant_p(x) ? 1 : 2; }
 extern "C" void refuse(const char *message) { std::__throw_length_error(message); }
+struct Answer { bool ok; int n; };
+extern "C" Answer answer(bool ok, int n) { return {ok, n}; }
+extern "C" Answer half_answer(bool ok, signed char n) {
+  Answer a;
+  a.ok = ok;
+  if (n > 0) a.n = n;
+  return a;
+}
+extern "C" int use_half(bool ok, signed char n) { return half_answer(ok, n).n; }
+extern "C" Answer relay(Answer a) { return a; }
+extern "C" int take_answer(Answer a) { return a.ok ? a.n : 0; }
+extern "C" int leading(unsigned x) { return __builtin_clz(x); }
+extern "C" int trailing(unsigned long x) { return __builtin_ctzl(x % 8); }
+extern "C" long distance(long x) { return labs(x); }
+struct Digest { unsigned char data[16]; };
+extern "C" Digest digest(unsigned char n) {
+  Digest d;
+  for (int i = 0; i < n % 17; i++) d.data[i] = n + i;
+  return d;
+}
+struct Spot { const char *at; int n; };
+extern "C" Spot spot(const char *p, int n) { return {p, n}; }
+static Spot half_spot(const char *p, signed char n) {
+  Spot s;
+  s.at = p;
+  if (n > 0) s.n = n;
+  return s;
+}
+extern "C" const char *place(const char *p, signed char n) { return half_spot(p, n).at; }
+struct Above {
+  const int *limit;
+  bool operator()(int x) const { return x > *limit; }
+};
+static bool ask(int, int, int, int, int, int x, Above above) { return above(x); }
+extern "C" bool ask_last(const int *limit, int x) { return ask(1, 2, 3, 4, 5, x, Above{limit}); }
+"""
+#: C passes the structure itself and leaves the copy to the call. C++ passes a temporary, which nobody else sees.
+PLAIN = "c.c"
+PLAIN_SOURCE = """struct Address { long kind; unsigned char bytes[24]; };
+static long change(struct Address a) { a.kind ^= 1; return a.kind + a.bytes[3]; }
+long unchanged(struct Address *a) { long n = change(*a); return n ^ a->kind; }
 """
 #: Since C++20 the code of std::string is part of the unit, and a part of std::allocator is missing.
 NEWER = "b.cpp"
@@ -96,14 +137,19 @@ PLACES = ("freed_block", "block_end", "array_end", "two_texts")
 NULL_TEXT = ("order_string", "refuse")
 #: The one reason for which a case of these functions may prove nothing.
 UNDECIDED = {**dict.fromkeys(PLACES, OTHER_PATH), **dict.fromkeys(NULL_TEXT, UNOBSERVED["libPrecondition"])}
+#: Structures in a register, with three bytes that belong to no member.
+HELD = ("answer", "half_answer", "use_half", "relay", "take_answer")
+#: Bit counts, structures in two registers, and a pointer that is passed as an integer.
+SMALL = ("leading", "trailing", "distance", "digest", "spot", "place", "ask_last")
 NAMES = ("by_malloc", "by_new", "too_much", "first_of_new", "far_read", "far_write", *SIGNS, *OPEN, "refuse", MIN,
-         NEXT)
-IDS = ("malloc", "new", "refused", "access", "read", "write", *SIGNS, *OPEN, "refuse", "min", "inline")
+         NEXT, *HELD, *SMALL)
+IDS = ("malloc", "new", "refused", "access", "read", "write", *SIGNS, *OPEN, "refuse", "min", "inline", *HELD, *SMALL)
 
 
 @pytest.fixture(scope="module")
 def comparer(tmp_path_factory: pytest.TempPathFactory) -> Comparer:
-    return comparer_for(tmp_path_factory.mktemp("native"), {UNIT: SOURCE, NEWER: NEWER_SOURCE}, {NEWER: "-std=c++20"})
+    files = {UNIT: SOURCE, NEWER: NEWER_SOURCE, PLAIN: PLAIN_SOURCE}
+    return comparer_for(tmp_path_factory.mktemp("native"), files, {NEWER: "-std=c++20"})
 
 
 @pytest.fixture(scope="module")
@@ -172,6 +218,40 @@ def test_an_undefined_length_of_a_string_is_seen(results: dict[str, Comparison])
     """The memory build cannot see it when std::string comes from the shared library."""
     r = results["length"]
     assert r.mismatches == [] and r.errors["uninitRead"] > 0
+
+
+@pytest.mark.parametrize("name", HELD)
+def test_a_structure_in_a_register_is_compared(results: dict[str, Comparison], name: str) -> None:
+    r = results[name]
+    assert r.tested and r.agreed > sum(r.errors.values())
+
+
+@pytest.mark.parametrize("name", ["use_half", "take_answer"])
+def test_a_member_without_a_value_is_reported_where_it_is_used(results: dict[str, Comparison], name: str) -> None:
+    assert results[name].errors["uninitRead"] > 0
+
+
+def test_returning_a_member_without_a_value_is_no_error_but_is_seen(comparer: Comparer) -> None:
+    [r] = comparer.compare(UNIT, ["half_answer"], count=60, seed=1, controls=20)
+    assert r.tested and r.errors["uninitRead"] == 0
+    wrong = {"a member without a value gets one in a register", "an unused byte gets a value in a register"}
+    assert wrong <= {c.name for c in r.controls if c.detected}
+
+
+@pytest.mark.parametrize(
+    ("name", "error"),
+    [("leading", "libPrecondition"), ("trailing", "libPrecondition"), ("distance", "signedOverflow"), ("digest", "uninitRead"),
+     ("place", "uninitRead")],
+    ids=["leading", "trailing", "distance", "digest", "place"],
+)
+def test_an_input_without_a_result_is_an_error_on_both_sides(results: dict[str, Comparison], name: str, error: str) -> None:
+    assert results[name].tested and results[name].errors[error] > 0
+
+
+def test_the_copy_of_a_structure_is_the_callees_own(comparer: Comparer) -> None:
+    [r] = comparer.compare(PLAIN, ["unchanged"], count=60, seed=1, controls=20)
+    assert (r.reason, r.mismatches, dict(r.failed), r.tested) == ("", [], {}, True)
+    assert "a structure passed by value is not copied" in {c.name for c in r.controls if c.detected}
 
 
 def test_strings_get_storage_and_move_as_in_a_cpp20_unit(comparer: Comparer) -> None:

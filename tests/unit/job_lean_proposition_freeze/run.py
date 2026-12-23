@@ -18,6 +18,7 @@ from appsec_review.inference import ModelRequest, ModelResult
 from appsec_review.jobs.artifacts import (
     LEAN_CLAIM_SET,
     LEAN_COMPONENT_CONTRACT,
+    LEAN_CONTRACT_CHOICE,
     LEAN_FREEZE_ROUND_ITEMS,
     LEAN_FROZEN_PROPOSITION,
     LEAN_MODEL_MANIFEST,
@@ -28,6 +29,7 @@ from appsec_review.jobs.artifacts import (
 )
 from appsec_review.jobs.job_lean_proposition_freeze import JOB_ID, build_job
 from appsec_review.jobs.job_lean_proposition_freeze.records import ClaimRow, FreezeRoundItems
+from appsec_review.lean.determination.answering import ContractChoice, choose_contracts
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.component import ComponentContract, ExternalAssumption, Precondition
 from appsec_review.lean.determination.identity import Dependency, SnapshotRef
@@ -105,6 +107,15 @@ class Modeled(Checkout):
             given.support_library, sha256=library.support_digest()), modules=tuple(
                 LeanModule(name, name.replace(".", "/") + ".lean", sha256(text.encode()).hexdigest())
                 for name, text in self.modules.items()))
+
+
+@dataclass(frozen=True)
+class Listed:
+    """One more published contract. Without a manifest it has no model."""
+
+    contract: ComponentContract
+    manifest: ModelManifest | None = None
+    modules: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -242,13 +253,27 @@ class Bench(Review):
 
     def freeze(self, target: Modeled | CompiledTwice, claims: Sequence[Claim] | None, model: Model = Model(()), lean: Lean | None = None,
                *, rounds: Sequence[Mapping[str, str]] = (), modeled: bool = True, contracted: bool = True,
-               **settings: Any) -> Outcome:
+               others: Sequence[Listed] = (), choice: ContractChoice | None | str = "", **settings: Any) -> Outcome:
+        """``others`` are more contracts of the same target. ``choice`` is made from all contracts unless given."""
         lean = lean or Lean()
         documents: list[tuple[Artifact, str, bytes]] = []
         if claims is not None:
             documents.append((LEAN_CLAIM_SET, "lean-claim-set.json", _raw(claim_set(target, *claims).to_dict())))
         if contracted:
             documents.append((LEAN_COMPONENT_CONTRACT, "one/component-contract.json", _raw(target.contract.to_dict())))
+        for number, other in enumerate(others):
+            documents.append((LEAN_COMPONENT_CONTRACT, f"other-{number}/component-contract.json",
+                              _raw(other.contract.to_dict())))
+            if other.manifest is not None:
+                documents.append((LEAN_MODEL_MANIFEST, f"other-{number}/model-manifest.json",
+                                  _raw(other.manifest.to_dict())))
+                documents += [(LEAN_MODEL_PACKAGE, f"other-{number}/{name.replace('.', '/')}.lean", text.encode())
+                              for name, text in other.modules.items()]
+        published = [*([target.contract] if contracted else []), *(row.contract for row in others)]
+        if choice == "" and published:
+            choice = choose_contracts(published, None)
+        if isinstance(choice, ContractChoice):
+            documents.append((LEAN_CONTRACT_CHOICE, "contract-choice.json", _raw(choice.to_dict())))
         documents.append((LEAN_SNAPSHOT_INVENTORY, "release/snapshot-inventory.json",
                           _raw(target.graph.inventory.to_dict())))
         if modeled and contracted:

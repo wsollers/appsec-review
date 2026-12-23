@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import Any
 
 import pytest
 
@@ -12,12 +13,22 @@ from appsec_review.lean.determination.acceptance import (
     refutation_obstacles,
 )
 from appsec_review.lean.determination.claims import Alert, Claim
-from appsec_review.lean.determination.mapping import _NOT_HONEST, templates_for
+from appsec_review.lean.determination.failures import NOT_HONEST
+from appsec_review.lean.determination.mapping import templates_for
 from appsec_review.lean.determination.proposition import FrozenProposition
-from appsec_review.lean.determination.render import NotRendered
+from appsec_review.lean.determination.render import NotRendered, describe
 from appsec_review.lean.determination.rules import CODEQL_RULES, CWE_HINTS
 from appsec_review.lean.determination.unmodeled import may_wait, names_fault, never_ends, not_modeled
-from tests.unit.lean_determination.examples import Target, claim, confirmed, lead, refuted
+from tests.unit.lean_determination.examples import (
+    Target,
+    claim,
+    closed,
+    confirmed,
+    freeze,
+    lead,
+    native,
+    refuted,
+)
 from tests.unit.lean_determination.scenes import NO_UB, Scene
 from tests.unit.lean_determination.test_acceptance import case, reopened
 from tests.unit.lean_determination.test_mapping import refused
@@ -298,7 +309,7 @@ def test_a_rule_alone_is_enough(rule: str, reason: V.UndecidedReason) -> None:
 
 
 def test_every_other_rule_keeps_its_templates() -> None:
-    for rule in sorted({*CWE_HINTS} - {*_NOT_HONEST} - {"CWE-674"}):
+    for rule in sorted({*CWE_HINTS} - {*NOT_HONEST} - {"CWE-674"}):
         assert not_modeled(about("parse has a problem.", rule)) is None, rule
     for rule in sorted(CODEQL_RULES):
         alert = Alert("CodeQL", "2", None, (), None, rule, None, "warning", (), None, False, ())
@@ -342,6 +353,29 @@ def test_an_endless_loop_can_be_dismissed_but_not_confirmed(row: Claim) -> None:
     assert example is not None and example.model_error is K.OUT_OF_BOUNDS_READ
     assert counterexample_matches(row, proposition, example)
     assert not counterexample_matches(row, replace(proposition, claimed_error_kinds=()), example)
+
+
+def test_only_a_variant_that_was_still_running_shows_that_an_endless_loop_would_be_noticed() -> None:
+    target, missing = Target(), "the statement was not shown to fail where the claimed issue is real"
+    endless, overrun = about(ENDLESS), claim(target)
+
+    def problems(row: Claim, kinds: tuple[V.ModelErrorKind, ...], **changes: Any) -> tuple[str, ...]:
+        proposition = freeze(target, row, claimed_error_kinds=kinds)
+        proposition = replace(proposition, reading=describe(
+            proposition, row, target.contract, target.manifest).lines)
+        result = refuted(target, row, proposition)
+        assert result.sensitivity is not None
+        result = replace(result, sensitivity=replace(result.sensitivity, **changes))
+        assert closed(result) == result
+        return check_determination(result, row, proposition, target.checked(row, proposition))
+
+    ran_on = {"model_error": None, "still_running": True}
+    assert problems(endless, (), **ran_on) == ()
+    assert problems(endless, (), model_error=None) == (missing,)
+    assert problems(endless, ()) == (missing,)
+    assert problems(endless, (), **ran_on, native=native(reproduced=False)) == (missing,)
+    assert problems(overrun, (K.OUT_OF_BOUNDS_READ,), **ran_on) == (missing,)
+    assert missing in problems(about("parse has a problem."), (), **ran_on)
 
 
 @pytest.mark.parametrize(("symbol", "waits"), [

@@ -7,7 +7,9 @@ from typing import Any
 
 from appsec_review.inference.errors import ExecutionContractError
 from appsec_review.lean.asking import printable
+from appsec_review.lean.determination import failures as failure_classes
 from appsec_review.lean.determination.acceptance import undecided
+from appsec_review.lean.determination.answering import ContractChoice
 from appsec_review.lean.determination.bundle import RoundBundle
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.dependencies import DependencyChange
@@ -29,13 +31,14 @@ from appsec_review.lean.determination.triage import ReadyClaim, triage
 from appsec_review.lean.determination.vocabulary import (
     DecisionBasis,
     Disposition,
+    FailureClass,
     ItemKind,
     Outcome,
     PropertyTemplate,
     UndecidedReason,
 )
 
-from .author import Answer, Author, Reply, describe_question
+from .author import Answer, Author, Reply, describe_question, named_classes
 from .compiler import Compiled, Compiler, Failure
 from .inputs import Component, EarlierRound, Inputs
 from .records import ClaimRow, Route, StatementTry, TryResult
@@ -101,11 +104,25 @@ class _Verdict:
 
 @dataclass(slots=True)
 class _Session:
-    """The tries for one claim. ``fixed`` holds what a later try may not change."""
+    """The tries for one claim. ``fixed`` holds what a later try may not change.
+
+    ``classes`` holds every kind of failure that any answer named, so a later one can add to them but never
+    drop one to get a statement.
+    """
 
     tries: list[StatementTry] = field(default_factory=list)
     fixed: dict[str, Any] = field(default_factory=dict)
     rejected: list[dict[str, Any]] = field(default_factory=list)
+    classes: frozenset[FailureClass] = frozenset()
+
+    @property
+    def failure_classes(self) -> tuple[FailureClass, ...]:
+        return tuple(row for row in FailureClass if row in self.classes)
+
+    def name(self, classes: frozenset[FailureClass]) -> None:
+        if classes - self.classes:
+            self.classes |= classes
+            self.fixed["failure_classes"] = [row.value for row in self.failure_classes]
 
 
 def model_module(function: ModelFunction) -> str:
@@ -128,12 +145,13 @@ def _covers(claimed: set[str], function: ModelFunction, stated: Iterable[str], c
     return missing <= compiled_code(function, graph) and {version_of(graph.rows[key]) for key in missing} <= known
 
 
-def candidate_functions(claim: Claim, component: Component) -> dict[str, tuple[str, ...]]:
+def candidate_functions(claim: Claim, component: Component, choice: ContractChoice) -> dict[str, tuple[str, ...]]:
     """The contract functions that a statement about all the claimed code can be about, as in ``Open.functions``.
 
     Of several compiled versions of a function only one is offered, because a statement about it covers
-    the others. The functions that call least come first, so a reason names the claimed function before
-    its callers. Raises ``NotRendered`` when there is none, because no answer of the author could change that.
+    the others. A function that the contract does not answer for is not offered. The functions that call
+    least come first, so a reason names the claimed function before its callers. Raises ``NotRendered``
+    when there is none, because no answer of the author could change that.
     """
     manifest, graph = component.manifest, component.graph
     claimed = {key for place in claim.locations for key in functions_at(place, graph)}
@@ -141,6 +159,7 @@ def candidate_functions(claim: Claim, component: Component) -> dict[str, tuple[s
     offered: set[object] = set()
     blocked: list[ModelFunction] = []
     unusable: list[NotRendered] = []
+    elsewhere: list[ModelFunction] = []
     scoped = [function for row in component.contract.functions
               if (function := manifest.function(row.function_id)) is not None]
     for function in sorted(scoped, key=lambda row: len(manifest.closure(row.function_id))):
@@ -158,7 +177,9 @@ def candidate_functions(claim: Claim, component: Component) -> dict[str, tuple[s
                 fault = error
         if not _covers(claimed, function, stated, component):
             continue
-        if missing is not None:
+        if not all(choice.answers(component.contract.contract_id, item) for item in stated):
+            elsewhere.append(function)
+        elif missing is not None:
             blocked.append(missing)
         elif fault is not None:
             unusable.append(fault)
@@ -173,6 +194,9 @@ def candidate_functions(claim: Claim, component: Component) -> dict[str, tuple[s
         raise NotRendered(R.FUNCTION_NOT_MODELED,
                           f"{blocked[0].qualified_name} has no model: {blocked[0].not_modeled_detail}",
                           blocked[0].function_id)
+    if elsewhere:
+        raise NotRendered(R.NO_ANSWERING_CONTRACT, f"a statement would have to be about {elsewhere[0].qualified_name}, "
+                          f"and {component.contract.contract_id} does not answer for it", elsewhere[0].function_id)
     rows = sorted((graph.rows[key] for key in claimed), key=lambda row: (row.qualified_name, row.unit or ""))
     versions = [row for row in rows if sum(version_of(row) == version_of(other) for other in rows) > 1]
     raise NotRendered(
@@ -211,7 +235,7 @@ class Freezer:
                  compiler: Callable[[Component], Compiler],
                  shown: Callable[[Claim, Iterable[str], Component], Shown],
                  record: Callable[[str, Mapping[str, Any]], None]) -> None:
-        self.inputs, self.settings = inputs, settings
+        self.inputs, self.settings, self.choice = inputs, settings, inputs.answering
         self.author, self.compiler, self.shown, self.record = author, compiler, shown, record
 
     # Deciding what a claim needs
@@ -229,6 +253,10 @@ class Freezer:
             component = next(item for item in self.inputs.components if item.contract.contract_id == row.contract_id)
             assert isinstance(row.bundle, RoundBundle)
             contract, manifest, before = component.contract, component.manifest, row.bundle.manifest
+            routed = self._routed(planned.followed.claim)
+            if (not isinstance(routed, ReadyClaim) or routed.contract_id != contract.contract_id
+                    or not all(self.choice.answers(contract.contract_id, item) for item in statement.stated_functions)):
+                continue
             if (check_proposition(statement, planned.followed.claim, contract, manifest)
                     if statement.snapshot.same_source(manifest.snapshot)
                     else check_coverage(statement, contract, manifest)):
@@ -244,30 +272,36 @@ class Freezer:
             return self._settled(claim, routed)
         component = next(row for row in self.inputs.components if row.contract.contract_id == routed.contract_id)
         try:
-            return Open(routed.claim, component, candidate_functions(routed.claim, component),
+            return Open(routed.claim, component, candidate_functions(routed.claim, component, self.choice),
                         templates_for(routed.claim))
         except NotRendered as error:
             return undecided(claim, error.reason, error.explanation, subject=error.subject,
                              contract=component.contract.ref, model=component.manifest.ref)
 
+    def _routed(self, claim: Claim) -> ReadyClaim | DeterminationResult:
+        found = triage((claim,), (row.modeled for row in self.inputs.components), self.inputs.unmodeled, self.choice)
+        return (*found.ready, *found.results)[0]
+
     def _triage(self, claim: Claim) -> ReadyClaim | DeterminationResult:
-        components = tuple(row.modeled for row in self.inputs.components)
-        found = triage((claim,), components)
-        if found.ready:
-            return found.ready[0]
+        found = self._routed(claim)
+        if isinstance(found, ReadyClaim):
+            return found
         for row in self.inputs.rounds:
             planned = row.upkeep(claim)
             if planned is None:
                 continue
             followed = replace(claim, snapshot=planned.followed.claim.snapshot,
                                locations=planned.followed.claim.locations).with_gaps()
-            if followed.ref == claim.ref and (again := triage((followed,), components).ready):
-                return again[0]
-        return found.results[0]
+            if followed.ref == claim.ref and isinstance(again := self._routed(followed), ReadyClaim):
+                return again
+        return found
 
     def _settled(self, claim: Claim, result: DeterminationResult) -> DeterminationResult:
-        """The most specific reason why the claim gets no statement."""
-        if result.undecided_reason in _NEEDS_A_MODEL:
+        """The most specific reason why the claim gets no statement. No other contract than the answering one gives it."""
+        if result.undecided_reason in (R.NO_ANSWERING_CONTRACT, R.TOOL_FAILURE):
+            return result
+        answering = result.contract.id if result.contract else None
+        if answering is None and result.undecided_reason in _NEEDS_A_MODEL:
             paths = {row.path for row in claim.locations}
             for contract in self.inputs.unmodeled:
                 same_target = claim.snapshot is not None and contract.snapshot.target == claim.snapshot.target
@@ -276,6 +310,8 @@ class Freezer:
                     return undecided(claim, R.TOOL_FAILURE, f"the model of {contract.contract_id} was not generated",
                                      subject=contract.contract_id, contract=contract.ref)
         for row in self.inputs.rounds:
+            if answering is not None and row.contract_id not in (None, answering):
+                continue
             lost = row.not_followed.get(row.claims.get(claim.claim_id, ""))
             if lost and result.undecided_reason in _NEEDS_A_MODEL:
                 return undecided(claim, R.CODE_NOT_TRACEABLE, lost)
@@ -362,6 +398,8 @@ class Freezer:
                      **({"rejected_answers": list(session.rejected)} if session.rejected else {})}
             replies = author.choose(asked, work.claim, retry.max_attempts - unusable)
             for reply in replies:
+                if "failure_classes" in base:
+                    session.name(named_classes(reply.answered))
                 if reply.answer is None:
                     unusable += 1
                     self._note(claim, session, reply, _Verdict(TryResult(reply.fault or TryResult.MODEL_FAILED),
@@ -383,6 +421,15 @@ class Freezer:
     def _examine(self, work: Open, usable: Mapping[str, tuple[str, ...]], answer: Answer, reply: Reply,
                  session: _Session) -> _Verdict:
         """Freeze and compile one answer, and settle what the next one may not change."""
+        try:
+            failure_classes.check_classes(work.claim, session.failure_classes)
+        except NotRendered as error:
+            return _Verdict(TryResult.REFUSED if answer.property else TryResult.NO_PROPERTY,
+                            printable(error.explanation), error.reason, error.subject)
+        if failure_classes.needs_classes(work.claim) and not session.failure_classes:
+            return _Verdict(TryResult.REFUSED if answer.property else TryResult.NO_PROPERTY,
+                            printable(f"the author finds no failure in the text of the finding: {answer.rationale}"),
+                            R.NO_CLAIMED_FAILURE)
         if answer.property is None or answer.function_id is None:
             return _Verdict(TryResult.NO_PROPERTY, printable(f"no template fits the finding: {answer.rationale}"),
                             R.PROPERTY_NOT_EXPRESSIBLE)
@@ -417,7 +464,7 @@ class Freezer:
         assert answer.property is not None and answer.function_id is not None
         found = freeze(work.claim, Choice(answer.function_id, answer.property, answer.rationale, reply.agent,
                                           answer.error_kinds, answer.claimed_failure,
-                                          answer.disputed_assumption_ids),
+                                          answer.disputed_assumption_ids, failure_classes=session.failure_classes),
                        component.contract, component.manifest, component.graph)
         if isinstance(found, DeterminationResult):
             assert found.undecided_reason is not None

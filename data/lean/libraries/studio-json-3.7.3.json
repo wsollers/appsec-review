@@ -198,7 +198,7 @@
         }
       ],
       "statement": "push_back(json&&) moves the value at arg2 to the end of the array at arg1. A null value becomes an empty array first. For every other kind it throws. The value at arg2 stays valid, but it is not known which one it is. After an exception the value at arg1 is known to be valid only if it was an array: 3.7.3 changes the kind of a null value before it allocates the array.",
-      "lean_expr": "returns or throws; alters json(arg1); alters json(arg2); ensures kind(arg1) = array ∧ (old(kind(arg1)) = null ∧ count(arg1) = 1 ∨ old(kind(arg1)) = array ∧ count(arg1) = old(count(arg1)) + 1); thrown json(arg2) ∧ (old(kind(arg1)) ≠ null → json(arg1))",
+      "lean_expr": "returns or throws; alters json(arg1); alters json(arg2); ensures (old(kind(arg1)) = null ∨ old(kind(arg1)) = array) ∧ kind(arg1) = array ∧ (old(kind(arg1)) = null → count(arg1) = 1) ∧ (old(kind(arg1)) = array → count(arg1) = old(count(arg1)) + 1); thrown json(arg2) ∧ (old(kind(arg1)) ≠ null → json(arg1))",
       "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L19406 and line 259 of the analysed header. The state after an exception follows from the code there and from the guarantees of std::vector::push_back."
     },
     {
@@ -329,8 +329,8 @@
           "compiled": "i64 (ptr)"
         }
       ],
-      "statement": "size() is the number of elements of an array or members of an object, 0 for null and 1 for every other kind.",
-      "lean_expr": "returns; requires json(arg1); ensures (kind(arg1) = array ∨ kind(arg1) = object → result.toNat = count(arg1)) ∧ (kind(arg1) = null → result.toNat = 0) ∧ (kind(arg1) ≠ array ∧ kind(arg1) ≠ object ∧ kind(arg1) ≠ null → result.toNat = 1)",
+      "statement": "size() is the number of elements of an array or members of an object, 0 for null and 1 for every other kind. The result has 64 bits, so nothing is said about it for a count that doesn't fit.",
+      "lean_expr": "returns; requires json(arg1); ensures ((kind(arg1) = array ∨ kind(arg1) = object) ∧ count(arg1) < 18446744073709551616 → result.toNat = count(arg1)) ∧ (kind(arg1) = null → result.toNat = 0) ∧ (kind(arg1) ≠ array ∧ kind(arg1) ≠ object ∧ kind(arg1) ≠ null → result.toNat = 1)",
       "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L19195 and line 151 of the analysed header."
     },
     {

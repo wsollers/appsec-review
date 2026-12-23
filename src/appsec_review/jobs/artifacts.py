@@ -3864,7 +3864,7 @@ LEAN_PROOF_SOURCE = Artifact(
     sensitivity='internal',
     store='retrieval',
     query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
-    description='Lean source of every proof that a result or fact proof of this round names, named after its SHA-256.',
+    description='Lean source of every module of a proof that a result or fact proof of this round names, named after its SHA-256.',
 )
 LEAN_DETERMINATION_ROUND_ITEMS = Artifact(
     job='job_lean_determination',

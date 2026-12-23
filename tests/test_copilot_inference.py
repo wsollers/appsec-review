@@ -57,6 +57,10 @@ def fake_sdk_modules(monkeypatch):
     class SessionWarningData(SimpleNamespace):
         pass
 
+    class RawSessionEventData(SimpleNamespace):
+        pass
+
+    events.RawSessionEventData = RawSessionEventData
     events.AssistantMessageData = AssistantMessageData
     events.AssistantUsageData = AssistantUsageData
     events.SessionErrorData = SessionErrorData
@@ -75,7 +79,7 @@ def sdk(monkeypatch, tmp_path, fake_sdk_modules):
                             policy="enabled", reasoning=["low"], delay=0, tools=None,
                             models=["claude-haiku-5.5"], input_tokens=10, output_tokens=20,
                             cache_read_tokens=3, write_usage={}, extra_usage=[], usage=True, failure=None,
-                            session_events=(), exit_events=(), event_agent_id=None,
+                            session_events=(), exit_events=(), event_agent_id=None, final=None,
                             abort_error=None, exit_error=None, exit_delay=0, abort_delay=0,
                             exit_started=False, client_closed=False, raw_prompt=None,
                             starts=0, stops=0, listings=0, session_count=0, sends=0, loops=[],
@@ -83,7 +87,8 @@ def sdk(monkeypatch, tmp_path, fake_sdk_modules):
 
     def emit(events):
         for data in events:
-            state.options["on_event"](SimpleNamespace(agent_id=state.event_agent_id, data=data))
+            agent_id = getattr(data, "agent_id", state.event_agent_id)
+            state.options["on_event"](SimpleNamespace(agent_id=agent_id, data=data))
 
     class Session:
         def __init__(self, number):
@@ -122,7 +127,7 @@ def sdk(monkeypatch, tmp_path, fake_sdk_modules):
                     state.options["on_event"](SimpleNamespace(agent_id=None, data=AssistantUsageData(
                         model=state.served, input_tokens=counts[0], output_tokens=counts[1],
                         cache_read_tokens=counts[2], **(counts[3] if len(counts) > 3 else state.write_usage))))
-            return SimpleNamespace(data=AssistantMessageData(
+            return SimpleNamespace(data=state.final or AssistantMessageData(
                 content=state.response, message_id="message", model=state.served,
                 tool_requests=state.tools))
 
@@ -1157,12 +1162,13 @@ def test_worker_close_chains_client_and_task_cancellation_failures(monkeypatch):
 
         return asyncio.create_task(bad_cleanup())
 
-    loop.run_until_complete(setup())
+    task = loop.run_until_complete(setup())  # asyncio keeps only a weak reference to it
     with pytest.raises(ExecutionContractError, match="cancellation cleanup failed") as exc_info:
         worker.close(_copilot_worker.time.monotonic() + 2.0)
     err = exc_info.value
     assert worker.poisoned is True
     assert loop.is_closed()
+    assert task.done()
     assert isinstance(err.__cause__, ExecutionContractError)
     assert "client teardown failed" in str(err.__cause__)
     assert isinstance(err.__cause__.__cause__, RuntimeError)
@@ -1927,3 +1933,125 @@ def test_genuine_prompt_budget_or_compaction_overflow_raises_model_token_cap(sdk
         copilot_sdk.send(req, timeout_seconds=30)
     assert exc_info2.value.code == "model_token_cap"
     assert sdk.sends == 1
+
+
+def reply(text, reason="stop", *, tools=None, model="claude-haiku-5.5", raw=True, billed=True, agent_id=None):
+    return SimpleNamespace(text=text, reason=reason, tools=tools, model=model, raw=raw, billed=billed,
+                           agent_id=agent_id)
+
+
+def queue_replies(sdk, *replies):
+    """Queue model replies as the Copilot runtime reports them.
+
+    After a reply that reached the output limit the runtime asks the model to continue. It sends no assistant
+    message for that reply: its text is only in the raw event. The last reply is what ``send_and_wait`` returns.
+    """
+    from copilot.session_events import AssistantMessageData, AssistantUsageData, RawSessionEventData
+
+    sdk.usage, sdk.session_events = False, []
+    for turn, item in enumerate(replies):
+        call = f"call-{turn}"
+        cut = item.reason == "length" and not item.tools and item is not replies[-1]
+        events = []
+        if item.billed:
+            events.append(AssistantUsageData(
+                model=item.model, api_call_id=call, finish_reason=item.reason, input_tokens=10, output_tokens=20,
+                cache_read_tokens=3))
+        if item.raw:
+            message = {"role": "assistant", "content": item.text, "refusal": None, "apiCallId": call}
+            events.append(RawSessionEventData(raw={"kind": "message", "turn": turn, "message": (
+                {**message, "tool_calls": item.tools} if item.tools else message)}))
+        if cut:
+            events.append(RawSessionEventData(raw={"kind": "message", "turn": turn, "message": {
+                "role": "user", "content": "Please continue from where you left off."},
+                "source": "thinking-exhausted-continuation"}))
+        elif item.billed:
+            sdk.final = AssistantMessageData(content=item.text or "", message_id=call, api_call_id=call,
+                                             model=item.model, tool_requests=item.tools)
+            events.append(sdk.final)
+        for event in events:
+            event.agent_id = item.agent_id
+        sdk.session_events += events
+
+
+LONG_VALUE = {"schema": SCHEMA, "component_proposals": [{"id": "a", "line": 12}, {"id": "b", "line": 345}],
+              "build_recipes": [{"id": "c d"}]}
+LONG_TEXT = json.dumps(LONG_VALUE)
+
+
+def pieces(*ends, text=LONG_TEXT):
+    """Split ``text`` right after each of ``ends``."""
+    parts = []
+    for end in ends:
+        head, found, text = text.partition(end)
+        assert found
+        parts.append(head + found)
+    return [*parts, text]
+
+
+@pytest.mark.parametrize("parts", [
+    pieces("}, "),
+    pieces("["),
+    pieces('"component_proposals":', "}, "),
+    [None, *pieces("}, ")],
+    [pieces("}, ")[0], None, pieces("}, ")[1]],
+    pieces("Here ", text="Here is the answer:\n```json\n" + LONG_TEXT + "\n```"),
+    pieces("```\nThat ", text="```json\n" + LONG_TEXT + "\n```\nThat is all."),
+], ids=["element", "bracket", "three-parts", "reasoning-first", "reasoning-between", "in-introduction", "in-epilogue"])
+def test_sdk_joins_all_parts_of_an_answer_that_reached_the_output_limit(sdk, parts):
+    queue_replies(sdk, *(reply(part, "length") for part in parts[:-1]), reply(parts[-1]))
+    result = copilot_sdk.send(request(), timeout_seconds=5)
+    assert result.proposal == LONG_VALUE
+    assert result.raw_response == "".join(part or "" for part in parts)
+    assert (result.input_tokens, result.output_tokens, result.cache_tokens) == tuple(
+        count * len(parts) for count in (10, 20, 3))
+
+
+@pytest.mark.parametrize("replies", [
+    [reply(pieces('"c')[0], "length"), reply(pieces('"c')[1])],
+    [reply(pieces('"line": 3')[0], "length"), reply(pieces('"line": 3')[1])],
+    [reply(pieces('"line": 345')[0], "length"), reply(pieces('"line": 345')[1])],
+    [reply(pieces("}, ")[0], "length"), reply('{"id": "a", "line": 12}, ' + pieces("}, ")[1])],
+    [reply(pieces("}], ")[0], "length"), reply('"component_proposals": [], ' + pieces("}], ")[1])],
+    [reply(pieces("}, ")[0], "length"), reply(LONG_TEXT)],
+    [reply(pieces("}, ")[0], "length", raw=False), reply(LONG_TEXT)],
+    [reply(LONG_TEXT, "length")],
+    [reply(pieces("}, ")[0], "length"), reply(pieces("}, ")[1], "length")],
+], ids=["in-string", "in-number", "after-number", "repeated-element", "repeated-key", "started-again",
+        "part-not-reported", "only-part-cut", "last-part-cut"])
+def test_sdk_answer_that_cannot_be_joined_with_certainty_is_cut_off(sdk, replies):
+    queue_replies(sdk, *replies)
+    with pytest.raises(ModelOutputError, match="answer cut off") as caught:
+        copilot_sdk.send(request(), timeout_seconds=5)
+    error = caught.value
+    assert (error.failure_class, error.stop_reason) == ("truncated_output", "max_tokens")
+    assert error.usage["output_tokens"] == 20 * len(replies)
+    assert error.raw_response == "".join(item.text for item in replies if item.raw)
+
+
+@pytest.mark.parametrize("other", [
+    reply("Let me look. {", "tool_calls", tools=[{"name": "view"}]),
+    reply("Let me look. {", "length", tools=[{"name": "view"}]),
+    reply("{ failed attempt", billed=False),
+    reply("{ of a sub-agent", "length", agent_id="agent"),
+], ids=["before-tool-call", "cut-off-tool-call", "failed-attempt", "sub-agent"])
+def test_sdk_text_outside_the_answer_is_not_joined(sdk, other):
+    first, last = pieces("}, ")
+    queue_replies(sdk, other, reply(first, "length"), reply(last))
+    result = copilot_sdk.send(request(), timeout_seconds=5)
+    assert (result.proposal, result.raw_response) == (LONG_VALUE, LONG_TEXT)
+
+
+def test_sdk_checks_cover_every_part_of_a_joined_answer(sdk):
+    first, last = pieces("}, ")
+    queue_replies(sdk, reply(first, "length", model="other-model"), reply(last))
+    with pytest.raises(CopilotRoutingError, match="conflicting_model_identity"):
+        copilot_sdk.send(request(), timeout_seconds=5)
+    queue_replies(sdk, reply(first, "length"), reply(last, tools=[{"name": "view"}]))
+    with pytest.raises(ModelOutputError, match="requested tools"):
+        copilot_sdk.send(request(), timeout_seconds=5)
+    refusal = "I'm sorry, but I can't assist with that request because it violates the cybersecurity policy."
+    queue_replies(sdk, reply(refusal[:-12], "length"), reply(refusal[-12:]))
+    with pytest.raises(ProviderError) as caught:
+        copilot_sdk.send(request(), timeout_seconds=5)
+    assert caught.value.code == "content_filter"

@@ -83,7 +83,7 @@ def check_basis(result: DeterminationResult, previous: DeterminationResult | Non
                     before.other_versions) != (
             after.proof, after.satisfiability, after.sensitivity, after.counterexample, after.other_versions):
         problems.append("a carried result must keep the earlier evidence exactly")
-    if (before.proof and before.proof.proof_source_sha256) != (after.proof and after.proof.proof_source_sha256):
+    if (before.proof and before.proof.modules) != (after.proof and after.proof.modules):
         problems.append("a different proof was used, so the decision was redone")
     if (before.counterexample and before.counterexample.inputs) != (
             after.counterexample and after.counterexample.inputs):
@@ -130,6 +130,8 @@ def carry_forward(previous: DeterminationResult, claim: Claim, proposition: Froz
         return CarryDecision(None, "the earlier result never reached a proposition")
     if previous.undecided_reason is UndecidedReason.TOOL_FAILURE:
         return CarryDecision(None, "the earlier attempt failed")
+    if previous.undecided_reason is UndecidedReason.NOT_REACHED:
+        return CarryDecision(None, "the time of the earlier run ended before anyone looked for a proof")
     if previous.undecided_reason is UndecidedReason.WAITING_FOR_RECHECK:
         return CarryDecision(None, "the claim is still waiting to be checked again")
     if previous.undecided_reason is UndecidedReason.INTERNAL_FACT_NOT_PROVED and any(
