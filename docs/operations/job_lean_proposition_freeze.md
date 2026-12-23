@@ -249,7 +249,8 @@ A statement that Lean rejected on every try ends as `property_not_expressible`, 
 exists for that case alone. Its tries in the round items show `compile_failed`.
 
 Code that was removed ends as `code_not_traceable` here. A later job may replace that record after a
-source search confirms the removal.
+source search confirms the removal. A claim of an earlier round also ends that way if this run has no function
+inventory of the round's build profile. The explanation then names the profile.
 
 ## Acceptance
 

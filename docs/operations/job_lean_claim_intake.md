@@ -142,6 +142,12 @@ A claim that no contract covered comes from the previous run. It is followed in 
 If its code is in several builds, the first one in name order that still has it gives the new location.
 A claim about code that is not compiled, such as a script, stays as it was.
 
+A round can only be followed in the build profile it was decided for. If this run has no function inventory
+of that profile, for example because the build failed, the claims of that round are kept with the status
+`unknown`, and a gap names the contract and the profile. Rounds of other profiles are followed as usual. The
+later jobs leave such a claim undecided and give the missing inventory as the reason. Its earlier decision
+is only listed as the earlier one and does not count for this run.
+
 The inventory lists only compiled code, so code excluded by `#if` looks deleted there. Read
 `definitions_in_source` before calling code removed:
 
@@ -174,7 +180,9 @@ when the target, its settings or a job it reads from has changed. New `previous_
 A supplied file is known by the SHA-256 in the settings. After changing the file, change the setting too. Until
 then a finished job is still reused, and a job that runs refuses the file.
 
-None of its gaps is retryable, so a resume does not repeat a job that finished with gaps.
+None of its gaps is retryable, so a resume does not repeat a job that finished with gaps. If an inventory is
+missing because a tool failed, `job_lean_model_generation` asks for the retry, and this job then runs again
+after it.
 
 ## Published files
 
@@ -193,6 +201,7 @@ The job completes with gaps, and still publishes every claim, when:
 - a scan doesn't name its commit
 - claims are about another source, or name a place this source doesn't have
 - an earlier claim can't be matched to compiled code, or its uncompiled code may still be in the source
+- a previous round's build profile has no inventory in this run
 - a new claim may repeat an earlier one
 
 It fails, and publishes nothing, when:
@@ -200,7 +209,6 @@ It fails, and publishes nothing, when:
 - a supplied file or previous round doesn't match its SHA-256
 - a list, inventory or previous round is about something else
 - the target changed during the run
-- a previous round's build profile has no inventory in this run
 - the previous rounds leave out claims of their run, or are not those the previous run lists
 - two previous rounds follow the same claim to different code
 
@@ -217,7 +225,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `collect` | `collect.claims` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_claim_intake/job.py#L242) |
+| `collect` | `collect.claims` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_claim_intake/job.py#L245) |
 
 ### Accepted input declarations
 

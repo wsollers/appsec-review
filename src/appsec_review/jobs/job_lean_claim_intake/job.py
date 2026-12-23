@@ -142,12 +142,10 @@ class _Previous:
     rounds: tuple[RoundBundle, ...]
 
     def followed(self, graphs: Mapping[str, CallGraph]) -> list[FollowedRound]:
-        for row in self.rounds:
-            if row.inventory.build_profile not in graphs:
-                raise ValueError(f"the claims of round {row.round_id} cannot be followed to the current code: the run "
-                                 f"has no function inventory of build profile {row.inventory.build_profile}")
-        found = [FollowedRound.of(row, graphs[row.inventory.build_profile]) for row in self.rounds]
-        return [*found, FollowedRound.of_uncovered(self.run.uncovered, graphs.values())] if self.run else found
+        """Every part of it in the current code. A claim whose build was not measured is kept as it was."""
+        found = [FollowedRound.of(row, graphs[row.inventory.build_profile]) if row.inventory.build_profile in graphs
+                 else FollowedRound.of_any_build(row, graphs.values()) for row in self.rounds]
+        return [*found, FollowedRound.of_any_build(self.run.uncovered, graphs.values())] if self.run else found
 
 
 def _previous(context: JobContext, shared: ModelGenerationSettings, target: str) -> _Previous:
@@ -201,7 +199,8 @@ def _search_row(row: RemovalSearch) -> dict[str, Any]:
 
 
 def _gaps(claims: ClaimSet, rows: Sequence[JoinedClaim], readings: Iterable[SourceReading], source: _Source,
-          inventories: Mapping[str, SnapshotInventory], definitions: Mapping[str, int | None]) -> list[dict[str, Any]]:
+          inventories: Mapping[str, SnapshotInventory], rounds: Iterable[RoundBundle],
+          definitions: Mapping[str, int | None]) -> list[dict[str, Any]]:
     """What keeps claims from being decided. The records concerned are named in the intake document."""
     found: list[tuple[GapCode, str, str | None]] = []
     if source.commit.commit is None:
@@ -210,6 +209,10 @@ def _gaps(claims: ClaimSet, rows: Sequence[JoinedClaim], readings: Iterable[Sour
     if not inventories:
         found.append((GapCode.INPUT_UNAVAILABLE,
                       "no function inventory was published, so claims were not matched to compiled code", None))
+    found += [(GapCode.INPUT_UNAVAILABLE,
+               f"the earlier claims of contract {row.contract_id} were not followed to this source: the run has no "
+               f"function inventory of build profile {row.inventory.build_profile}", row.contract_id)
+              for row in rounds if row.inventory.build_profile not in inventories]
     for reading in readings:
         name = reading.part.source.source_id
         if reading.ignored_fields:
@@ -271,7 +274,7 @@ def _collect(unit: UnitContext) -> Mapping[str, Any]:
         "claims": [_claim_row(row, graphs.values(), definitions) for row in rows],
         "source_searches": [_search_row(row) for row in searches],
     }
-    gaps = _gaps(claims, rows, readings, source, inventories, definitions)
+    gaps = _gaps(claims, rows, readings, source, inventories, earlier.rounds, definitions)
     context.write_json(LEAN_CLAIM_SET, LEAN_CLAIM_SET.pattern, claims.to_dict())
     context.write_json(LEAN_CLAIM_INTAKE, LEAN_CLAIM_INTAKE.pattern, document)
     return {
