@@ -95,6 +95,7 @@ from .expressions import (
     variables_of,
     without_result,
 )
+from .frame import Code
 from .identity import SourceLocation
 from .inventory import FunctionFingerprint
 from .libraries import outside_id, without_type
@@ -582,25 +583,27 @@ def _outside_function(assumption: ExternalAssumption, generated: ExternalAssumpt
                       libraries: tuple[LibraryModule, ...]) -> Called:
     callers = tuple(sorted({row.qualified_name for row in functions if generated.assumption_id in row.assumption_ids}))
     signature, text = Signature.read(generated.statement), str(assumption.lean_expr)
-    variables, defined = tuple(variables), {row.assumption_id for row in manifest.generated_assumptions}
-    installed = _is_installed(generated, manifest)
-    outer = [row.name for row in variables if outside_id("storage", row.name) in defined]
+    variables = tuple(variables)
+    code = _behind(generated, variables, manifest)
     for row in libraries:
         if assumption.library is not None and row.words.library_id == assumption.library.library_id:
-            return LibraryCall.read(assumption.assumption_id, signature, callers, text, row.words, variables,
-                                    library=installed, outer=outer)
-    return Outside.read(assumption.assumption_id, signature, callers, text, variables, library=installed, outer=outer)
+            return LibraryCall.read(assumption.assumption_id, signature, callers, text, row.words, variables, code)
+    return Outside.read(assumption.assumption_id, signature, callers, text, variables, code)
 
 
-def _is_installed(generated: ExternalAssumption, manifest: ModelManifest) -> bool:
-    """Whether only code of an installed library is behind the call, as far as the build shows.
+def _behind(generated: ExternalAssumption, variables: Iterable[ModelVariable], manifest: ModelManifest) -> Code:
+    """What the build shows about the code behind the calls that this assumption is about.
 
     A program that was not linked completely can have any code there, and then no digest is recorded.
     """
-    if any(generated.assumption_id in row.assumption_ids for row in manifest.boundary_functions):
-        return False
-    return bool(generated.describes) and all(
-        row.kind is DependencyKind.LIBRARY and row.sha256 is not None for row in generated.describes)
+    for row in manifest.boundary_functions:
+        if generated.assumption_id in row.assumption_ids:
+            return Code(written=row.changed_variables, reason=row.changed_reason)
+    if not generated.describes or any(row.kind is not DependencyKind.LIBRARY or row.sha256 is None
+                                      for row in generated.describes):
+        return Code()
+    defined = {row.assumption_id for row in manifest.generated_assumptions}
+    return Code(library=True, outer=tuple(row.name for row in variables if outside_id("storage", row.name) in defined))
 
 
 def describe_outside(assumption: ExternalAssumption, manifest: ModelManifest,

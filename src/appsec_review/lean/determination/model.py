@@ -42,6 +42,7 @@ from .vocabulary import (
 MODEL_MANIFEST_SCHEMA = "appsec-review/lean-model-manifest/1"
 FUNCTION_CORRESPONDENCE_SCHEMA = "appsec-review/lean-function-correspondence/1"
 DESCRIPTION_TESTS_SCHEMA = "appsec-review/lean-description-tests/1"
+NOT_EXAMINED = "nothing has looked at that code"
 
 
 @dataclass(frozen=True, slots=True)
@@ -362,7 +363,9 @@ class BoundaryFunction:
     the code declares it so or the models stop at its calls. ``contradicted`` says that a compiled
     version can return all the same, so nothing may rest on them. ``unit`` is set only for a
     function that is not exported: only code of that unit can call it, and nothing can take its place when
-    the native code is linked.
+    the native code is linked. ``changed_variables`` are the variables of the models, without the constant ones,
+    that the compiled versions can write, themselves or through what they call. Any other keeps its contents. They are
+    None if the code does not show that, and ``changed_reason`` then says why.
     """
 
     symbol: str
@@ -373,14 +376,17 @@ class BoundaryFunction:
     never_returns: bool
     said_to_end: tuple[str, ...]
     contradicted: bool
+    changed_variables: tuple[str, ...] | None
+    changed_reason: str | None
 
     @classmethod
     def of(cls, symbol: str, source: BoundarySource, assumption_ids: tuple[str, ...],
-           bodies: tuple[BoundaryBody, ...], said_to_end: tuple[str, ...] = (),
-           unit: str | None = None) -> BoundaryFunction:
+           bodies: tuple[BoundaryBody, ...], said_to_end: tuple[str, ...] = (), unit: str | None = None,
+           changed: tuple[str, ...] | None = None, reason: str | None = NOT_EXAMINED) -> BoundaryFunction:
         """With the answers that follow from the compiled versions."""
         return cls(symbol, unit, source, assumption_ids, bodies, bool(bodies) and all(row.never_returns for row in bodies),
-                   said_to_end, bool(said_to_end) and any(row.can_return for row in bodies))
+                   said_to_end, bool(said_to_end) and any(row.can_return for row in bodies), changed,
+                   reason if changed is None else None)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> BoundaryFunction:
@@ -388,13 +394,18 @@ class BoundaryFunction:
         result = cls(read.symbol("symbol"), read.optional("unit", read.path), read.enum("source", BoundarySource),
                      read.scalars("assumption_ids", "identifier"),
                      read.items("bodies", BoundaryBody.from_mapping, minimum=1), read.boolean("never_returns"),
-                     read.scalars("said_to_end", "identifier"), read.boolean("contradicted"))
+                     read.scalars("said_to_end", "identifier"), read.boolean("contradicted"),
+                     read.optional("changed_variables", lambda name: read.items(
+                         name, lambda item, where: Fields({"value": item}, where).text("value", 5000), limit=1024)),
+                     read.optional("changed_reason", lambda name: read.text(name, 5000)))
         read.done()
+        if (result.changed_variables is None) == (result.changed_reason is None):
+            raise read.fail("changed_reason", "is given exactly if changed_variables is null")
         unique_by(result.bodies, lambda row: row.key, f"{where}.bodies")
         if not set(result.said_to_end) <= set(result.assumption_ids):
             raise read.fail("said_to_end", "names an assumption that is not one of assumption_ids")
         if result != cls.of(result.symbol, result.source, result.assumption_ids, result.bodies, result.said_to_end,
-                            result.unit):
+                            result.unit, result.changed_variables, result.changed_reason):
             raise read.fail("never_returns", "or contradicted does not follow from the bodies")
         return result
 

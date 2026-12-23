@@ -41,7 +41,7 @@ PLACE = "returns; ensures result = errno ∧ unchanged(errno, 4)"
 def watching(text: str) -> Scene:
     return in_project(Scene.of("plain(variable(retries), 4)", parameters=(), result="Bool", model="Model.t.watch",
                                outside={"log": ("void ()", text)},
-                               variables=(ModelVariable("retries", "retries", "int", 4, False),)), "log")
+                               variables=(ModelVariable("retries", "retries", "int", 4, False),)), "log", "retries")
 
 
 def failing(text: str) -> Scene:

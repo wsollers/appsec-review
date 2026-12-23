@@ -5,7 +5,8 @@ given a pointer. A description that is silent about them must not prove that the
 this file says for each call which of them may have any contents afterwards:
 
 * ``errno``, after every call.
-* Behind a function of the project, or one of which nothing is known, every variable that is not constant.
+* Behind a function that the build compiles, the variables that its code can write, as ``extract/writing.py``
+  finds them. If that code or its effect is not known, every variable that is not constant.
 * Behind a function of an installed library, the variables that belong to a library. The project's own
   variables can change only if the call is given the address of a function, because the library can call that.
 
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+import re
 from typing import TYPE_CHECKING
 
 from .expressions import AFTER
@@ -25,13 +27,30 @@ if TYPE_CHECKING:
     from .model import ModelVariable
 
 _LIBRARY = ("std::", "__gnu_cxx::", "__cxxabiv1::")
+#: The start of a symbol in these namespaces, also for a variable in one of their functions and for its guard.
+_LIBRARY_SYMBOL = re.compile(r"_Z(?:GV)?Z?N?K?(?:S[tabsiod]|9__gnu_cxx|10__cxxabiv1)")
+
+
+@dataclass(frozen=True, slots=True)
+class Code:
+    """What is behind a described call, as far as the build shows. The default is that nothing is known.
+
+    ``library`` says that it is only code of an installed library, and ``outer`` names the variables that no code of
+    the build defines. ``written`` has the variables that compiled code can write, or is None with a ``reason``.
+    """
+
+    library: bool = False
+    outer: tuple[str, ...] = ()
+    written: tuple[str, ...] | None = None
+    reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class Frame:
     """``changed`` may have any contents after the call. ``own`` can change only through one of ``pointers``.
 
-    ``library`` says that ``changed`` are only those of an installed library.
+    ``library`` says that ``changed`` are only those of an installed library. Otherwise ``own`` are the variables that the
+    code cannot write, and ``reason`` says why there are none.
     """
 
     changed: tuple[ModelVariable, ...] = ()
@@ -39,20 +58,25 @@ class Frame:
     pointers: tuple[str, ...] = ()
     library: bool = False
     errno: bool = False
+    reason: str | None = None
 
     @classmethod
-    def of(cls, parameters: Iterable[tuple[str, str]], variables: Iterable[ModelVariable], *, library: bool = False,
-           outer: Iterable[str] = (), calls_back: bool = False) -> Frame:
+    def of(cls, parameters: Iterable[tuple[str, str]], variables: Iterable[ModelVariable], code: Code = Code(),
+           *, calls_back: bool = False) -> Frame:
         """For a call with these parameters, each with its Lean type, in a model with these variables.
 
-        ``library`` says that only code of an installed library is behind the call. ``outer`` names the
-        variables that no code of the build defines, and ``calls_back`` stands for ``changes variables``.
+        ``calls_back`` stands for ``changes variables``.
         """
-        rows, names = [row for row in variables if not row.constant], {*outer}
-        library = library and not calls_back
-        own = tuple(row for row in rows if library and row.name not in names and not _in_library(row))
+        rows = [row for row in variables if not row.constant]
+        if calls_back:
+            return cls(tuple(rows))
+        if code.library:
+            own = tuple(row for row in rows if row.name not in code.outer and not in_library(row))
+        else:
+            own = tuple(row for row in rows if code.written is not None and row.name not in code.written)
         return cls(tuple(row for row in rows if row not in own), own,
-                   tuple(name for name, kind in parameters if kind == "Ptr") if own else (), library)
+                   tuple(name for name, kind in parameters if kind == "Ptr") if own and code.library else (),
+                   code.library, reason=code.reason if rows else None)
 
     def around(self, memory: str) -> str:
         """The memory ``memory``, as Lean text, with the contents of all of these as they are after the call."""
@@ -70,17 +94,24 @@ class Frame:
     @property
     def words(self) -> str:
         """What may change without a condition, for a reader. Empty if nothing may."""
-        rows = ("every variable of the program that is not constant" if not self.library else
-                f"the library's own {', '.join(row.qualified_name for row in self.changed)}") if self.changed else ""
+        names = ", ".join(row.qualified_name for row in self.changed)
+        rows = ("" if not self.changed else f"the library's own {names}" if self.library else f"the program's {names}"
+                if self.own else "every variable of the program that is not constant")
         return " and ".join(filter(None, (rows, "errno" if self.errno else "")))
 
     def spared(self, name: str, ranges: bool) -> str | None:
-        """What the statement takes the library function ``name`` to leave alone.
+        """What the statement takes the function ``name`` to leave alone, or why there is nothing it does.
 
         ``ranges`` says that the description lists memory it may change, which can be in a variable.
         """
         if not self.own:
-            return None
+            return (f"It is not known which variables the compiled code of {name} can write: {self.reason}."
+                    if self.reason is not None else None)
+        if not self.library:
+            return (f"The compiled code of {name} and of everything it calls cannot write "
+                    f"{', '.join(row.qualified_name for row in self.own)}. So the statement takes "
+                    f"{'it' if len(self.own) == 1 else 'them'} to stay the same"
+                    f"{', except in the ranges above' if ranges else ''}.")
         unless = (f", unless {' or '.join(self.pointers)} is the address of a function, which {name} may call"
                   if self.pointers else "")
         return (f"{name} belongs to an installed library. So the statement takes it that {name} does not change the "
@@ -90,8 +121,9 @@ class Frame:
                 "an earlier call or gets one inside a structure.")
 
 
-def _in_library(row: ModelVariable) -> bool:
-    return row.qualified_name.removeprefix("guard variable for ").startswith(_LIBRARY)
+def in_library(row: ModelVariable) -> bool:
+    """Whether a variable is the library's own, so that the library can change it although the build defines it too."""
+    return row.qualified_name.startswith(_LIBRARY) or _LIBRARY_SYMBOL.match(row.name) is not None
 
 
 def _listed(rows: Sequence[ModelVariable]) -> str:

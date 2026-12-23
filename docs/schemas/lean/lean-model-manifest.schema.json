@@ -821,7 +821,9 @@
         "bodies",
         "never_returns",
         "said_to_end",
-        "contradicted"
+        "contradicted",
+        "changed_variables",
+        "changed_reason"
       ],
       "properties": {
         "symbol": {
@@ -881,6 +883,29 @@
         "contradicted": {
           "type": "boolean",
           "description": "True if said_to_end is not empty and the code of a body can return. Nothing may rest on these assumptions then."
+        },
+        "changed_variables": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "description": "The variables that the bodies can write, themselves or through what they call, by the names in the variables of the functions. Constant ones are not listed. Any other variable of the manifest that is missing here keeps its contents. Null if the code does not show it.",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 5000
+          },
+          "uniqueItems": true
+        },
+        "changed_reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why changed_variables is null, as the end of a sentence. Null otherwise.",
+          "minLength": 1,
+          "maxLength": 5000
         }
       }
     },

@@ -60,7 +60,7 @@ from .expressions import (
     truth,
     writable,
 )
-from .frame import Frame
+from .frame import Code, Frame
 from .library_words import LibraryWords, Thing, number, under
 from .outside import BROKEN, EXT, READS_SET, Outside, Signature, clause, decidable, encoded, lean_type, only_written
 from .vocabulary import ModelErrorKind
@@ -101,8 +101,7 @@ class LibraryCall:
 
     @classmethod
     def read(cls, assumption_id: str, signature: Signature, callers: tuple[str, ...], text: str,
-             words: LibraryWords, variables: Iterable[ModelVariable] = (), *, library: bool = False,
-             outer: Iterable[str] = ()) -> LibraryCall:
+             words: LibraryWords, variables: Iterable[ModelVariable] = (), code: Code = Code()) -> LibraryCall:
         """Raises ``ExpressionError`` if the text has no exact meaning. The rest is as for ``Outside``."""
         variables = tuple(variables)
         rows = [" ".join(row.split()) for row in text.split(";")]
@@ -186,7 +185,7 @@ class LibraryCall:
             ensures = _joined(words, always, kept, () if ensures is None else tuple(_told(ensures)))
         return cls(assumption_id, signature, callers, first == "returns or throws", first == "returns or ends", words,
                    tuple(some), covered, changes, made, altered, ended, creates, ensures, thrown,
-                   Frame.of(signature.parameters, variables, library=library, outer=outer, calls_back=calls_back))
+                   Frame.of(signature.parameters, variables, code, calls_back=calls_back))
 
     def with_errno(self) -> LibraryCall:
         """The same for a statement that needs to know what may happen to ``errno``."""

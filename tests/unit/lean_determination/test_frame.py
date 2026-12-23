@@ -24,11 +24,15 @@ MINE, THEIRS = '("retries@src/a.cpp", 4)', '("stderr", 8)'
 ALL = f"(varied' mem' after' [{MINE}, {THEIRS}])"
 
 
-def in_project(scene: Scene, symbol: str) -> Scene:
-    """The same records if the build compiles ``symbol`` and the contract describes it all the same."""
+def in_project(scene: Scene, symbol: str, *written: str, reason: str | None = None) -> Scene:
+    """The same records if the build compiles ``symbol`` and the contract describes it all the same.
+
+    Its code can write the variables ``written``. With a ``reason``, that is not known.
+    """
     body = BoundaryBody(symbol, "src/log.cpp", None, False,
                         (ReturnReason(V.ReturnKind.RETURNS, "It returns.", None, None),), ())
-    row = BoundaryFunction.of(symbol, V.BoundarySource.CONTRACT, (f"external:{symbol}",), (body,))
+    row = BoundaryFunction.of(symbol, V.BoundarySource.CONTRACT, (f"external:{symbol}",), (body,),
+                              changed=written if reason is None else None, reason=reason)
     return replace(scene, manifest=replace(scene.manifest, boundary_functions=(row,)))
 
 
@@ -57,16 +61,25 @@ def test_library_changes_its_own_variables_and_others_only_by_calling_back() -> 
     assert left(logging("returns; changes variables")) == ALL
 
 
-def test_code_that_is_not_an_installed_library_changes_every_variable() -> None:
-    assert left(in_project(logging("returns"), "log")) == ALL
+def test_compiled_code_changes_the_variables_that_it_can_write() -> None:
     scene = logging("returns")
+    assert left(in_project(scene, "log", OWN.name)) == f"(varied' mem' after' [{MINE}])"
+    assert left(in_project(scene, "log", OWN.name, SHARED.name)) == ALL
+    assert "varied'" not in in_project(scene, "log").statement(NO_UB).source, "it writes none of them"
+    assert left(in_project(logging("returns; changes variables"), "log")) == ALL
+    assert left(in_project(scene, "other", OWN.name)) == left(scene), "the row is about another function"
+
+
+def test_code_of_which_nothing_is_known_changes_every_variable() -> None:
+    scene = logging("returns")
+    assert left(in_project(scene, "log", reason="it calls through a pointer")) == ALL
     unlinked = tuple(replace(row, describes=tuple(replace(pin, sha256=None) for pin in row.describes))
                      for row in scene.manifest.generated_assumptions)
     assert left(replace(scene, manifest=replace(scene.manifest, generated_assumptions=unlinked))) == ALL
 
 
 def test_change_comes_after_the_ranges_and_before_new_objects() -> None:
-    scene = in_project(logging("returns; creates; changes arg1, 2"), "log")
+    scene = logging("returns; creates; changes arg1, 2; changes variables")
     assert left(scene) == (
         f"(grown' (varied' (taken' mem' after' arg1 (2 : Int)) after' [{MINE}, {THEIRS}]) after')")
 
@@ -137,8 +150,12 @@ def test_reading_says_what_a_call_may_change() -> None:
         row = claim(Target())
         return "\n".join(scene.reading(row, scene.frozen(row)).lines)
 
-    project = said(in_project(logging("returns"), "log"))
-    assert "It may change every variable of the program that is not constant, to anything, and nothing else." in project
+    unknown = said(in_project(logging("returns"), "log", reason="log calls through a pointer"))
+    assert "It may change every variable of the program that is not constant, to anything, and nothing else." in unknown
+    assert "not known which variables the compiled code of log can write: log calls through a pointer." in unknown
+    known = said(in_project(logging("returns"), "log", OWN.name))
+    assert "It may change the program's net::retries, to anything, and nothing else." in known
+    assert "of log and of everything it calls cannot write stderr. So the statement takes it to stay the same." in known
     library = said(logging("returns"))
     assert "It may change the library's own stderr, to anything, and nothing else." in library
     assert "does not change the program's own variables, unless arg1 is the address of a function" in library

@@ -93,7 +93,7 @@ from .expressions import (
     variables_of,
     writable,
 )
-from .frame import Frame
+from .frame import Code, Frame
 from .vocabulary import ModelErrorKind
 
 if TYPE_CHECKING:
@@ -226,10 +226,10 @@ class Outside:
 
     @classmethod
     def read(cls, assumption_id: str, signature: Signature, callers: tuple[str, ...], text: str,
-             variables: Iterable[ModelVariable] = (), *, library: bool = False, outer: Iterable[str] = ()) -> Outside:
+             variables: Iterable[ModelVariable] = (), code: Code = Code()) -> Outside:
         """Raises ``ExpressionError`` if the text has no exact meaning.
 
-        ``variables`` are those of the model. ``Frame.of`` explains ``library`` and ``outer``.
+        ``variables`` are those of the model, and ``code`` is what the build shows about the function.
         """
         variables = tuple(variables)
         known, unknown = {ERRNO, *(row.name for row in variables)}, set()
@@ -301,7 +301,7 @@ class Outside:
             raise ExpressionError("ensures: created(...) needs the clause 'creates'; without it the call creates nothing")
         if ensures is not None and True not in truth(ensures, () if covered is None else (covered,)):
             raise ExpressionError(f"ensures: nothing can meet {show(ensures, False)}")
-        frame = Frame.of(signature.parameters, variables, library=library, outer=outer, calls_back=calls_back)
+        frame = Frame.of(signature.parameters, variables, code, calls_back=calls_back)
         return cls(assumption_id, signature, callers, first == "returns or throws", ends, covered, tuple(changes), releases,
                    "creates" in found, ensures, frame, tuple(sorted(unknown)))
 
