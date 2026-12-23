@@ -46,6 +46,11 @@ If a condition or one of these functions is about objects of a described library
 statement is also about every meaning that such objects can have. ``library_<name>'`` comes before ``ext'`` and
 ``mem'`` in each definition except ``outcome`` and ``Place``, and ``Outside`` says too that it is ``Lawful``.
 ``satisfiable`` then asks for one meaning, one behaviour and one input that fit together.
+
+If a call outside changes memory that only the parameters of the function can name (``elsewhere.py``), what is
+assumed about it depends on the input. ``Outside`` then takes ``mem'`` and the arguments after ``ext'``, and
+``statement`` is about every ``ext'`` and input with ``Outside ext' mem' args``. ``Elsewhere<n>``, ``Reached<n>`` and
+``Kept<n>`` say once for all these calls what changes, when that is covered and which facts are true again.
 """
 from __future__ import annotations
 
@@ -56,7 +61,8 @@ import re
 
 from .blind_spots import why_unset
 from .claims import Claim
-from .component import ComponentContract, ExternalAssumption, Precondition
+from .component import ComponentContract, ExternalAssumption, Precondition, elsewhere_of
+from .elsewhere import TAKEN, Elsewhere
 from .expressions import (
     AFTER,
     BEFORE,
@@ -90,6 +96,7 @@ from .expressions import (
     negated,
     not_in,
     openings,
+    parameters_of,
     reads_memory,
     reads_memory_after,
     required_each,
@@ -196,6 +203,8 @@ class Question:
     """The object of that fact when the function does not receive it. The statement is about every pointer."""
     libraries: tuple[LibraryModule, ...] = ()
     """The described libraries whose objects the conditions or the functions in ``outside`` are about."""
+    elsewhere: tuple[Elsewhere, ...] = ()
+    """What functions in ``outside`` change although none of their arguments leads there."""
 
     def term(self, name: str) -> Term:
         return dict(self.terms)[name]
@@ -462,12 +471,19 @@ def read_question(chosen: Property, function: ModelFunction, contract: Component
                               f"{name}: {show(term, False)} mentions neither the result nor memory after the call")
         terms.append((name, term))
     outside = _outside(function, contract, manifest, libraries) if takes_ext else ()
-    said = [*allowed, *(term for _, term in (*limits, *terms))]
+    elsewhere = _elsewhere(function, contract, manifest, own, outside)
+    if any(row.changes for row in elsewhere) and (taken := sorted(
+            name for name, _ in known if TAKEN.fullmatch(name) or any(name in dict(row.entry) for row in elsewhere))):
+        raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+                          f"{function.qualified_name} has a parameter {taken[0]}, a name that the statement needs for calls "
+                          "that change memory elsewhere")
+    said = [*allowed, *(term for _, term in (*limits, *terms)), *(term for row in elsewhere for term in row.terms)]
     libraries = tuple(row for row in libraries if any(map(row.words.named_in, said)) or any(
         isinstance(called, LibraryCall) and called.words.library_id == row.words.library_id for called in outside))
     question = Question(function, module, parameters, takes_fuel, result, preconditions, chosen.template,
                         chosen.may_throw, tuple(terms), outside,
-                        _stops(function, manifest, outside) if chosen.may_abort else (), limits, keeps, named, libraries)
+                        _stops(function, manifest, outside) if chosen.may_abort else (), limits, keeps, named, libraries,
+                        elsewhere)
     if question.errno:
         question = replace(question, outside=tuple(row.with_errno() for row in outside))
     if not question.only_returns and not keeps:
@@ -557,6 +573,55 @@ def _outside(function: ModelFunction, contract: ComponentContract, manifest: Mod
                 f"{row.symbol} is called with the same arguments as {same.signature.compiled} and as "
                 f"{row.signature.compiled}, and no single answer can have both types", row.assumption_id)
     return tuple(rows)
+
+
+def _elsewhere(function: ModelFunction, contract: ComponentContract, manifest: ModelManifest, scope: Scope,
+               outside: Iterable[Called]) -> tuple[Elsewhere, ...]:
+    """What these calls change although no argument leads there, as the contract says it for this function."""
+    index = assumption_index(contract, manifest)
+    tables: dict[str, tuple[ExternalAssumption, list[str]]] = {}
+    for called in outside:
+        if (table := elsewhere_of(index[called.assumption_id], index)) is not None:
+            tables.setdefault(table.assumption_id, (table, []))[1].append(called.assumption_id)
+        elif isinstance(called, Outside) and called.elsewhere:
+            raise NotRendered(
+                UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+                f"assumption {called.assumption_id} says that the call changes memory elsewhere, and no assumption among "
+                "its limits says where", called.assumption_id)
+    found = []
+    for name, (table, users) in sorted(tables.items()):
+        row = table.elsewhere_for(function.function_id)
+        if row is None:
+            raise NotRendered(
+                UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+                f"{function.qualified_name} can reach {' and '.join(item.removeprefix(PREFIX) for item in users)}, which "
+                f"changes memory elsewhere, and assumption {name} does not say what that is for this function. Add a row for "
+                "it, with 'changes nothing' if none of that memory is within its reach", name)
+        try:
+            read = Elsewhere.read(name, row.lean_expr, scope, tuple(
+                (item, _fact_for(index[item], function.function_id, scope)) for item in row.keeps))
+        except ExpressionError as error:
+            raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, f"assumption {name}: {error}", name) from error
+        found.append(replace(read, described=tuple(users)))
+    return tuple(found)
+
+
+def _fact_for(fact: ExternalAssumption, function_id: str, scope: Scope) -> Term:
+    """A fact about an object as it reads with the parameters of this function."""
+    keepers, text = fact.keepers, fact.lean_expr
+    if keepers is None or text is None:
+        raise ExpressionError(f"keeps: {fact.assumption_id} is not a fact that functions of the contract keep")
+    worded = keepers.worded(function_id)
+    if worded is not None and worded.object is not None:
+        raise ExpressionError(f"keeps: this function does not receive the object that {fact.assumption_id} is about")
+    try:
+        term = condition(text if worded is None else worded.lean_expr, scope)
+    except ExpressionError as error:
+        raise ExpressionError(f"keeps {fact.assumption_id}: {error}") from error
+    if function_id not in keepers.listed and parameters_of(term):
+        raise ExpressionError(f"keeps: {fact.assumption_id} does not list this function, so nothing says what its "
+                              f"{' and '.join(sorted(parameters_of(term)))} means here")
+    return term
 
 
 def _outside_function(assumption: ExternalAssumption, generated: ExternalAssumption, functions: Iterable[ModelFunction],
@@ -749,7 +814,8 @@ def _conditions(question: Question) -> tuple[Term, ...]:
     """The same without the situations that have to happen, which are made of these."""
     return (*question.allowed, *(term for _, term in question.limits),
             *((question.claimed,) if question.claimed is not None else ()),
-            *(term for row in question.outside for term in row.terms))
+            *(term for row in question.outside for term in row.terms),
+            *(term for row in question.elsewhere for term in row.terms))
 
 
 def _source(questions: tuple[Question, ...], name: str, imports: Iterable[str], named: bool = False) -> str:
@@ -833,10 +899,18 @@ def _definitions(question: Question, name: str, named: bool = False) -> tuple[st
     allowed = [_STRICT, f"constants' {BEFORE} = true", *([f"variables' {BEFORE} = true"] if variables else []),
                *([f"hasErrno' {BEFORE} = true"] if question.errno else []),
                *([f"{use(f'Allowed{number}')}{on}" for number, _ in enumerate(needs)] if long else needs)]
+    tables = [row for row in question.elsewhere if row.changes]
+    contexts = {item: (row, row.context(number, libs, given_libs, args, values))
+                for number, row in enumerate(tables) for item in row.described}
+    # What is assumed about these calls depends on the input, so it comes after it.
+    more, extra = (inputs, f" {BEFORE}{args}") if tables else ("", "")
     assumed = " ∧ ".join((
         *(f"{row.name}.Lawful {row.words.variable}" for row in question.libraries),
         *(f"Outside{number}{row.meaning if isinstance(row, LibraryCall) else ''}{ext}"
-          for number, row in enumerate(question.outside))))
+          for number, row in enumerate(question.outside) if row.assumption_id not in contexts),
+        *(table.assumed(" ∧ ".join(f"Outside{number}{ext}{contexts[row.assumption_id][1].passed}"
+                                  for number, row in enumerate(question.outside) if row.assumption_id in table.described))
+          for table in tables)))
     about = "functions outside the model" if not libs else (
         "objects of the described libraries" + " and functions outside the model" * bool(ext))
     return (
@@ -848,8 +922,13 @@ def _definitions(question: Question, name: str, named: bool = False) -> tuple[st
         *((f"/-- What else the contract says about calls that can happen. The statement does not assume it. -/\n"
            f"def Limits{given} : Prop :=\n  " + " ∧\n  ".join(map(write, limits)),
            decidable("Limits", given, on)) if limits else ()),
-        *(block for number, row in enumerate(question.outside) for block in row.definitions(number, long, write)),
-        *((f"/-- Everything assumed about {about}. -/\ndef Outside{given_world} : Prop :=\n"
+        *(block for number, row in enumerate(tables) for block in row.definitions(
+            number, given, on, write, decidable, {term: f"{use(f'Allowed{place}')}{on}" for place, term in enumerate(
+                question.allowed)} if long else {})),
+        *(block for number, row in enumerate(question.outside) for block in (
+            row.definitions(number, long, write) if row.assumption_id not in contexts or isinstance(row, LibraryCall) else
+            row.definitions(number, long, write, contexts[row.assumption_id][1]))),
+        *((f"/-- Everything assumed about {about}. -/\ndef Outside{given_world}{more} : Prop :=\n"
            f"  {assumed}",) if world else ()),
         f"/-- What the model does on an input. -/\ndef outcome{given_ext} ({_FUEL} : Nat){inputs} : "
         f"{_OUTCOME} {result} :=\n  {run}",
@@ -883,12 +962,13 @@ def _definitions(question: Question, name: str, named: bool = False) -> tuple[st
         f"  {ends('Situation', which)}",
         decidable("Occurs", f" {counts}", f" which'{world} {_FUEL} {BEFORE}{args}"),
         f"def satisfiable : Prop :=\n  ∃{given_world if libs else ''}{inputs}, "
-        f"{f'{use(_ALL)}{world} ∧ ' if libs else ''}{use('Allowed')}{on}",
+        f"{f'{use(_ALL)}{world}{extra} ∧ ' if libs else ''}{use('Allowed')}{on}",
         f"def exercised : Prop :=\n  ∀ which' : Nat, which' < situations → ∃{given_world} ({_FUEL} : Nat){inputs},\n"
-        f"    {f'{use(_ALL)}{world} ∧ ' if world else ''}{use('Allowed')}{on} ∧ "
+        f"    {f'{use(_ALL)}{world}{extra} ∧ ' if world else ''}{use('Allowed')}{on} ∧ "
         f"{use('Occurs')} which'{world} {_FUEL} {BEFORE}{args}",
         "/-- The statement to decide. -/\ndef statement : Prop :=\n  "
-        f"{f'∀{given_world}, Outside{world} → ' if world else ''}∀{inputs}, {use('Allowed')}{on} →\n"
+        + (f"∀{given_world}{inputs}, {use(_ALL)}{world}{extra} → {use('Allowed')}{on} →\n" if tables else
+           f"{f'∀{given_world}, Outside{world} → ' if world else ''}∀{inputs}, {use('Allowed')}{on} →\n") +
         f"    ∃ {_FUEL} : Nat, {use('Holds')}{world} {_FUEL} {BEFORE}{args}",
     )
 
@@ -982,7 +1062,8 @@ def describe(proposition: FrozenProposition, claim: Claim, contract: ComponentCo
         raise ValueError("the frozen Lean text is not what its property and contract render to")
     terms = [term for question in questions for term in (
         *question.allowed, *(term for _, term in question.limits), *(term for _, term in question.terms),
-        *(term for row in question.outside for term in row.terms))]
+        *(term for row in question.outside for term in row.terms),
+        *(term for row in question.elsewhere for term in row.terms))]
 
     def each(what: Callable[[Question], Iterable[str]]) -> tuple[str, ...]:
         return tuple(_merged([(_unit(row.function), tuple(what(row))) for row in questions]))
@@ -1233,9 +1314,19 @@ def _assumed(question: Question, proposition: FrozenProposition, contract: Compo
         yield library.reading()
     for outside in question.outside:
         yield from outside.reading()
+    places = {term: f"precondition {number}" for number, (_, term) in enumerate(question.preconditions, 1)}
+    for table in question.elsewhere:
+        yield from table.reading(
+            question.function.qualified_name, _and(dict.fromkeys(
+                row.symbol for row in question.outside if row.assumption_id in table.described)),
+            "; ".join(f"{names[item]}, which is {places[term]}" if term in places else
+                      f"{names[item]}, here: {say(term)}. In the exact notation: {show(term)}" for item, term in table.keeps))
     known, disputed = assumption_index(contract, manifest), proposition.disputed_assumption_ids
     calls = {row.assumption_id: f"enters the statement only as what is assumed about calls to {row.symbol}"
              for row in question.outside}
+    calls |= {item: "enters the statement only as something that such calls keep true" for row in question.elsewhere
+              for item, _ in row.keeps}
+    calls |= {row.assumption_id: "enters the statement only as what calls change elsewhere" for row in question.elsewhere}
     if question.stops:
         calls |= {row.assumption_id: "enters the statement as a place where the program may stop"
                   for row in manifest.generated_assumptions if stop_name(row.assumption_id, row.statement)}
@@ -1250,7 +1341,7 @@ def _assumed(question: Question, proposition: FrozenProposition, contract: Compo
         role = (f"enters the statement only as precondition {', '.join(users)}" if users else
                 calls.get(item, "is not written in the statement, and a decision relies on it"))
         text = (f" Its own formal text is {assumption.lean_expr}."
-                if assumption.formal_role is FormalRole.HYPOTHESIS else "")
+                if assumption.lean_expr is not None else "")
         dispute = " THE FINDING DISPUTES IT." if item in disputed else ""
         yield (f"{name.capitalize()} ({assumption.kind.value.replace('_', ' ')}, guaranteed by "
                f"{assumption.guarantor_detail}): {assumption.statement} It {role}.{text}{dispute}")
