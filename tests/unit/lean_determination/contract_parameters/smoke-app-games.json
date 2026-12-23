@@ -1,0 +1,36 @@
+{
+  "sources": [
+    "app/src/game_services.cpp"
+  ],
+  "parameters": {
+    "(anonymous namespace)::url_encode": "agg_result:Ptr value:Ptr",
+    "(anonymous namespace)::with_query": "agg_result:Ptr base_path:Ptr params:Ptr",
+    "(anonymous namespace)::forward_get": "subject:Ptr backend_path:Ptr res:Ptr missing_msg:Ptr",
+    "(anonymous namespace)::relay_reply": "reply:Ptr res:Ptr missing_msg:Ptr",
+    "(anonymous namespace)::storage_host": "agg_result:Ptr",
+    "(anonymous namespace)::apply_timeouts": "client:Ptr",
+    "(anonymous namespace)::parse_json_body": "agg_result:Ptr req:Ptr",
+    "(anonymous namespace)::optional_subject": "agg_result:Ptr req:Ptr require_subject:Ptr",
+    "(anonymous namespace)::forward_json_post": "subject:Ptr backend_path:Ptr req:Ptr res:Ptr missing_msg:Ptr",
+    "camera::register_game_routes": "server:Ptr require_subject:Ptr",
+    "camera.register_game_routes.-unnamed-.operator:cab07ef9b2": "this_:Ptr req:Ptr res:Ptr",
+    "camera.register_game_routes.-unnamed-.operator:39e365b6ee": "this_:Ptr req:Ptr res:Ptr",
+    "camera.register_game_routes.-unnamed-.operator:1dac148f42": "this_:Ptr req:Ptr res:Ptr",
+    "camera.register_game_routes.-unnamed-.operator:0edb09207e": "this_:Ptr req:Ptr res:Ptr",
+    "camera.register_game_routes.-unnamed-.operator:09ab0483c2": "this_:Ptr req:Ptr res:Ptr",
+    "camera.register_game_routes.-unnamed-.operator:94a2b378b5": "this_:Ptr req:Ptr res:Ptr",
+    "camera.register_game_routes.-unnamed-.operator:6ee67a92f0": "this_:Ptr req:Ptr res:Ptr",
+    "camera.register_game_routes.-unnamed-.operator:f65358a467": "this_:Ptr req:Ptr res:Ptr",
+    "camera.register_game_routes.-unnamed-.operator:67d9f9ef7d": "this_:Ptr req:Ptr res:Ptr",
+    "camera.register_game_routes.-unnamed-.operator:6ac314ed38": "this_:Ptr req:Ptr res:Ptr",
+    "camera.register_game_routes.-unnamed-.operator:bca885f61a": "this_:Ptr req:Ptr res:Ptr",
+    "camera.register_game_routes.-unnamed-.operator:17cefc63a6": "this_:Ptr req:Ptr res:Ptr",
+    "camera.register_game_routes.-unnamed-.operator:b13783fcab": "this_:Ptr req:Ptr res:Ptr",
+    "camera.register_game_routes.-unnamed-.operator:267f4231e1": "this_:Ptr req:Ptr res:Ptr",
+    "camera.register_game_routes.-unnamed-.operator:173b8f3479": "this_:Ptr req:Ptr res:Ptr"
+  },
+  "outside": {
+    "getenv": "ptr (ptr)",
+    "atoi": "i32 (ptr)"
+  }
+}
