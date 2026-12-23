@@ -217,11 +217,116 @@ declare ptr @_Znwm(i64)
 """
 
 
+def test_a_function_stays_one_place_when_a_distance_is_added_to_it(tmp_path: Path) -> None:
+    text = TARGET + """
+@data = global [4 x ptr] zeroinitializer
+@slot = global ptr null
+define void @called() {
+  ret void
+}
+define i32 @main(i32 %n, ptr %args) {
+  %which = icmp eq i32 %n, 1
+  %either = select i1 %which, ptr @called, ptr @data
+  store ptr %either, ptr @slot
+  %first = load ptr, ptr @slot
+  %later = getelementptr i8, ptr %first, i64 8
+  store ptr @called, ptr %later
+  call void %later()
+  %got = load ptr, ptr %later
+  call void %got()
+  ret i32 0
+}
+"""
+    found = objects(tmp_path, text, ())
+    assert {at for thing, at in found.places if thing.kind == "function"} == {solver.ZERO}
+    assert list(found.targets.values()) == [{"called"}, {"called"}]
+    assert [at for at in found.variable("data").cells] == [solver.Shift(8)]
+
+
 def test_the_virtual_functions_of_a_library_class_are_known(tmp_path: Path) -> None:
     solved = objects(tmp_path, TARGET + THREAD, [])
     assert not solved.lost and not solved.blind()
     assert "_ZNSt6thread6_StateD0Ev" in set().union(*solved.targets.values())
     assert not any(thing.escaped for thing in solved.things.values())
+
+
+#: ``fill`` makes a condition true, ``drop`` ends it and ``use`` needs it. ``hold`` has the object.
+ORDER = """declare void @outside(ptr, ptr)
+declare ptr @malloc(i64)
+define void @fill(ptr %p) {
+  store i32 1, ptr %p, align 4
+  ret void
+}
+define void @drop(ptr %p) {
+  store i32 9, ptr %p, align 4
+  ret void
+}
+define void @use(ptr %p) {
+  %v = load i32, ptr %p, align 4
+  ret void
+}
+define void @drops(ptr %p) {
+  call void @drop(ptr %p)
+  ret void
+}
+define void @uses(ptr %p) {
+  call void @use(ptr %p)
+  ret void
+}
+define void @relays(ptr %p) {
+  call void @uses(ptr %p)
+  ret void
+}
+define void @both(ptr %p) {
+  call void @drops(ptr %p)
+  call void @relays(ptr %p)
+  ret void
+}
+define void @fills(ptr %p) {
+  call void @fill(ptr %p)
+  ret void
+}
+define void @hold() {
+  %object = alloca i32, align 4
+  call void @fills(ptr %object)
+  call void @both(ptr %object)
+  ret void
+}
+define void @runs() {
+  call void @hold()
+  ret void
+}
+define i32 @main() {
+  call void @runs()
+  ret i32 0
+}
+"""
+WITHIN = {"drops", "uses", "relays", "both", "fills", "hold"}
+
+
+def of_the_target(text: str) -> str:
+    """The same code, with debug information that puts every function into the target."""
+    rows = [text, '!0 = !DIFile(filename: "/target/0.cpp", directory: "/target")',
+            "!1 = !DISubroutineType(types: !2)", "!2 = !{null}"]
+    for number, name in enumerate(re.findall(r"^define .*@(\w+)\(", text, re.MULTILINE), 10):
+        rows[0] = re.sub(rf"^(define .*@{name}\(.*\)) {{$", rf"\1 !dbg !{number} {{\nentry:", rows[0], flags=re.MULTILINE)
+        rows.append(f'!{number} = distinct !DISubprogram(name: "{name}", scope: !0, file: !0, line: {number}, type: !1, '
+                    f"scopeLine: {number}, spFlags: DISPFlagDefinition)")
+    return "\n".join(rows) + "\n"
+
+
+@pytest.mark.parametrize(("old", "new", "more"), [
+    ("", "", set()),
+    ("alloca i32, align 4", "call ptr @malloc(i64 4)", {"runs", "main"}),
+    ("  call void @both(ptr %object)", "  call void @both(ptr %object)\n  call void @hold()", {"runs", "main"}),
+    ("call void @both(ptr %object)", "call void @outside(ptr @both, ptr %object)", {"runs", "main"}),
+], ids=["local", "heap", "recursion", "outside"])
+def test_the_order_matters_where_an_object_exists_and_a_listed_function_can_run(
+        tmp_path: Path, old: str, new: str, more: set[str]) -> None:
+    listed = ("fill", "drop", "use")
+    changes = Changes(objects(tmp_path, TARGET + of_the_target(ORDER.replace(old, new) if old else ORDER), listed))
+    found = changes.about([Listed(key, "u32(p) \u2264 4") for key in listed])
+    assert changes.order(listed, ("fill", "drop"), found.things) == WITHIN | more
 
 
 PARAMETERS = """define void @f(ptr %this, i32 %s.coerce, i64 %s.coerce1, i32 %0, ptr %fuel, i1 %a.b, double %x) {

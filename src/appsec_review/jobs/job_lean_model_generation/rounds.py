@@ -55,10 +55,11 @@ def never_called(contract: ComponentContract, graph: CallGraph) -> Iterator[str]
 
 def _holders(contract: ComponentContract, manifest: ModelManifest) -> dict[tuple[ItemKind, str], DocumentRef]:
     """The document that holds each model and assumption. A contract's assumption replaces a generated one."""
+    generated, written = manifest.ref, contract.ref  # Each one hashes the whole document.
     return {
-        **{(ItemKind.MODEL, row.function_id): manifest.ref for row in manifest.functions},
-        **{(ItemKind.ASSUMPTION, row.assumption_id): manifest.ref for row in manifest.generated_assumptions},
-        **{(ItemKind.ASSUMPTION, row.assumption_id): contract.ref for row in contract.assumptions},
+        **{(ItemKind.MODEL, row.function_id): generated for row in manifest.functions},
+        **{(ItemKind.ASSUMPTION, row.assumption_id): generated for row in manifest.generated_assumptions},
+        **{(ItemKind.ASSUMPTION, row.assumption_id): written for row in contract.assumptions},
     }
 
 

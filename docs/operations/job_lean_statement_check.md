@@ -58,11 +58,11 @@ Only `yes` counts, and the job succeeds whatever the answers are. What each answ
 | Disputed condition | Yes, for every condition that the statement's author marked as disputed | No |
 | Kinds of failure in the finding's text | At least one named, if the statement's author had to name them | The same |
 
-**The kinds of failure are not asked about yet.** `failure_classes.py` has the question, and the answers have a
-record, but this job does not ask it. Until it does, a finding whose author named kinds of failure stays
-undecided with `failure_class_not_confirmed`. The question has an agent of its own, which sees only the finding's
-text and names what it reports. It must not be the statement's author. If one text has several answers, all
-names in them count, and an answer that names nothing makes the finding undecided.
+**The kinds of failure** are asked about only when the statement's author had to name them. The question has an
+agent of its own, with its own instructions and the model of this job. It sees only the finding's text and names
+what it reports. It must not be the statement's author. Findings with the same text share one answer. If one text
+has several answers, all names in them count, and an answer that names nothing makes the finding undecided. No
+answer leaves it undecided too, with `failure_class_not_confirmed`.
 
 The check of the statement itself accepts that a marked condition leaves out what the finding describes, because
 that is asked separately. It still answers `no` if an unmarked condition or a limit of the author does so, and
@@ -91,7 +91,7 @@ One unit, `check.statements`, does all of the work:
 5. Write the round items of each component. A question that several components need is asked once, and its
    cost counts once.
 6. The output check refuses a question without its answer, request or response, and an answer from any other
-   checker than the configured one.
+   agent than the one configured for that question.
 
 ## Dataflow
 
@@ -112,9 +112,13 @@ flowchart LR
 ## Model usage
 
 The model is `models.default`. Each question is one call with a fresh session, and `retry` sets how often a
-failed call is repeated. A call sees its instructions and its own request, and nothing else.
+failed call is repeated. A call sees its instructions and its own request, and nothing else. Two agents share
+the model and its settings: the checker, and the one that names the kinds of failure in a finding's text.
 
 ### What the model sees
+
+The agent that names kinds of failure sees the finding's title and description, or the failure that the statement's
+author chose if the finding has no text, and the list of kinds. The checker sees:
 
 - the finding's own text and location;
 - the statement in Lean, and a plain-language reading that code generates from its fields;
@@ -185,6 +189,8 @@ A question without an answer is a gap. An answer is never one, whatever it says.
 statement, assumption or entry function, and only the findings that need that answer stay undecided.
 `assumption_kind:<name>` is the question about the kind of that assumption. `reported_input:<name>:<hash>` is
 the question about a disputed condition. The hash is missing if the question could not be asked.
+`failure_class:finding:<hash>` is the question about a finding's text. The hash is that of the text, so findings
+with the same text share the gap.
 
 | Gap code | Cause | What to do |
 | --- | --- | --- |
@@ -216,7 +222,8 @@ An interrupted job starts over and asks its questions again.
 
 From one run to the next, answers are kept through the saved rounds. An earlier answer is kept while the
 checked content and the checker are both unchanged. The checker changes when its model, reasoning
-setting, role, skill or answer format changes. If one checker answered twice, the worse answer counts.
+setting, role, skill or answer format changes. If one checker answered twice, the worse answer counts. Answers
+about a finding's text are all kept, because the names in all of them count.
 
 ## Checking outside a run
 
@@ -272,7 +279,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `check` | `check.statement_questions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_statement_check/job.py#L241) |
+| `check` | `check.statement_questions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_statement_check/job.py#L253) |
 
 ### Accepted input declarations
 

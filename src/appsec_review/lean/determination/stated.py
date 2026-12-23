@@ -108,7 +108,7 @@ def read(statement: LeanStatement, space: str) -> Stated:
                     unread.append(condition)
     said = "".join(m[1] for m in _AFTERWARDS.finditer(text))
     # A value that is read from memory comes with the condition that it is there. ``same'`` needs one too.
-    about = re.search("initialized'|exact'|plain'", said) and not re.search(r"\.isSome|same'", said)
+    about = re.search(r"initialized'|exact'|plain'|\.isSet", said) and not re.search(r"\.isSome|same'", said)
     return Stated(parameters, tuple(found["Allowed"]), tuple(found["Limits"]), tuple(unread), bool(about))
 
 
@@ -237,6 +237,8 @@ class _Reader:
             inner = rest[0]
             if isinstance(inner, list) and inner[0] == "BitVec.ofNat" and len(inner) == 3:
                 return Node("signed", (self.read(inner[2], known),), int(inner[1]))
+            if not isinstance(inner, str) or inner not in self.parameters:
+                raise Unreadable(str(row))
             return Node("signed", (self.read(inner, known),), int(self.parameters[inner].removeprefix("BitVec ")))
         if isinstance(head, str) and head[:-1] in CHAINS and len(rest) == 4:
             entries = Entries(self.parameters, self.first, known, rest[2], rest[3])
