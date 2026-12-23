@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +30,14 @@ from appsec_review.lean.determination.result import EarlierDecision
 from appsec_review.lean.determination.reuse import earlier_claims
 from appsec_review.lean.determination.run_record import SavedRun
 from appsec_review.lean.determination.triage import ModeledComponent
-from appsec_review.lean.determination.upkeep import ClaimUpkeep, UpkeepPlan, plan_uncovered, plan_upkeep
+from appsec_review.lean.determination.upkeep import (
+    ClaimUpkeep,
+    UpkeepPlan,
+    plan_uncovered,
+    plan_upkeep,
+    uncovered_cases,
+)
+from appsec_review.lean.determination.vocabulary import TraceStatus
 from appsec_review.lean.extract.library import support_digest
 from appsec_review.runtime import JobContext
 from appsec_review.runtime.artifacts import ResolvedInput
@@ -61,11 +68,14 @@ class EarlierRound:
 
     ``contract_id`` is null for those claims. ``plan`` is null when this run has no model of the
     round's component. ``claims`` gives the earlier ID of each current claim that the round already had.
+    ``not_followed`` says by earlier ID why a claim has no current code, if the round's build was not
+    measured this time.
     """
 
     bundle: SavedPart
     plan: UpkeepPlan | None
     claims: Mapping[str, str]
+    not_followed: Mapping[str, str] = field(default_factory=dict)
 
     @property
     def contract_id(self) -> str | None:
@@ -187,7 +197,7 @@ def load_rounds(context: JobContext, repository_root: Path, claims: ClaimSet,
         return ()
     run, bundles = load_previous(ModelGenerationSettings.from_mapping(shared["settings"]),
                                  lambda path: repository_root / path)
-    return earlier_rounds(run, bundles, claims, components, load_inventories(context) if run else ())
+    return earlier_rounds(run, bundles, claims, components, load_inventories(context) if run or bundles else ())
 
 
 def earlier_rounds(run: SavedRun | None, bundles: Iterable[RoundBundle], claims: ClaimSet,
@@ -195,14 +205,18 @@ def earlier_rounds(run: SavedRun | None, bundles: Iterable[RoundBundle], claims:
                    ) -> tuple[EarlierRound, ...]:
     """What this run may keep of each saved round. ``inventories`` are the current ones of every build."""
     modeled = {row.contract.contract_id: row for row in components}
+    builds = {row.build_profile: row for row in inventories}
     rounds = []
     for bundle in bundles:
         component = modeled.get(bundle.contract_id)
         plan = component and plan_upkeep(bundle, DecisionState(
             component.contract, component.manifest, component.graph, {}, _NO_CHECKER, "0" * 64, "0" * 64),
             outside_digests(component.manifest))
-        rounds.append(EarlierRound(bundle, plan, earlier_claims(bundle.claims, claims)))
+        lost = component is None and bundle.inventory.build_profile not in builds
+        rounds.append(EarlierRound(bundle, plan, earlier_claims(bundle.claims, claims), {
+            name: row.followed.reason for name, row in uncovered_cases(bundle, map(CallGraph, builds.values())).items()
+            if row.followed.status is TraceStatus.UNKNOWN} if lost else {}))
     if run is not None:
-        plan = plan_uncovered(run.uncovered, [CallGraph(row) for row in inventories])
+        plan = plan_uncovered(run.uncovered, [CallGraph(row) for row in builds.values()])
         rounds.append(EarlierRound(run.uncovered, plan, earlier_claims(run.uncovered.claims, claims)))
     return tuple(rounds)

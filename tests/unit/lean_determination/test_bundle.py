@@ -18,7 +18,8 @@ from appsec_review.lean.determination.bundle import (
     load_correspondence_part,
     save_bundle,
 )
-from appsec_review.lean.determination.identity import Cost
+from appsec_review.lean.determination.identity import Cost, DocumentRef
+from appsec_review.lean.determination.model import Contradiction, DescriptionTests, NativeBuild
 from appsec_review.lean.determination.result import EarlierDecision, ProofPart
 from appsec_review.lean.determination.rounds import RefutationCount, RoundItem, check_round
 from appsec_review.lean.determination.tracing import follow_claim
@@ -35,6 +36,7 @@ from tests.unit.lean_determination.examples import (
     refuted,
     removed,
     sha,
+    tool,
 )
 
 
@@ -54,6 +56,15 @@ def removal_round(target: Target, previous: RoundBundle, last: Target) -> RoundB
     row = previous.claims.claims[0]
     gone = follow_claim(row, last.graph, target.graph).claim
     return finished(target, (gone,), (), (follows(removed(target, row, last), previous),), previous)
+
+
+def called_by(target: Target, function_id: str) -> DescriptionTests:
+    """Calls of a real function made by ``function_id``, one of which its description rules out."""
+    return closed(DescriptionTests(
+        f"json_at:{function_id}", target.snapshot, DocumentRef("external:json_at", sha("json_at")),
+        NativeBuild(tool("clang"), (), "native-image", sha("binary")), "random", 7, 40, 2,
+        (Contradiction(function_id, "p = 00 01", 3, "result = has(o, key)", "result = 0"),), None, sha("transcript"),
+        Cost(container_ms=5)))
 
 
 def test_round_is_read_back_exactly(tmp_path: Path) -> None:
@@ -127,6 +138,26 @@ def test_correspondence_part_is_read_without_opening_anything_else(tmp_path: Pat
         load_correspondence_part(tmp_path, first.ref.sha256)
 
 
+def test_tests_of_a_description_are_saved_with_the_round_that_they_count_for(tmp_path: Path) -> None:
+    one = Target()
+    without = first_round(one)
+    assert "description_tests" not in without.index.to_dict(), "a round saved before keeps its digest"
+    first = replace(without, description_tests=(called_by(one, "parse"), called_by(one, "serve")))
+    ref = save_bundle(tmp_path, first)
+    closed(first.index)
+    assert load_bundle(tmp_path, ref.sha256) == first
+    assert load_correspondence_part(tmp_path, ref.sha256).description_tests == first.description_tests
+    path = tmp_path / "documents" / f"{first.description_tests[1].ref.sha256}.json"
+    payload = path.read_bytes()
+    for damage, message in ((lambda: path.write_bytes(payload.replace(b"result = 0", b"result = 1")), "was changed"),
+                            (path.unlink, "is missing")):
+        damage()
+        for load in (load_bundle, load_correspondence_part):
+            with pytest.raises(ValueError, match=message):
+                load(tmp_path, ref.sha256)
+    assert removal_round(without_parse(one, "two"), first, one).description_tests == ()
+
+
 def test_consistent_bundle_with_another_digest_is_refused(tmp_path: Path) -> None:
     """Someone who rewrites the list as well leaves a bundle that is valid but is not this one."""
     expected = first_round(Target()).ref
@@ -146,7 +177,10 @@ def test_records_that_do_not_belong_together_are_refused(tmp_path: Path) -> None
                              (replace(bundle, results=()), "has 0 results"),
                              (replace(bundle, propositions=()), "statement for claim V-1 is missing"),
                              (replace(bundle, correspondences=()), "correspondence record for claim V-1"),
-                             (replace(bundle, sources={sha("a"): b"b"}), "does not have that digest")):
+                             (replace(bundle, sources={sha("a"): b"b"}), "does not have that digest"),
+                             (replace(bundle, description_tests=(
+                                 called_by(target, "parse"), replace(called_by(target, "parse"), contradictions=()))),
+                              "tested twice for the same function")):
         assert any(message in row for row in check_bundle(changed))
         with pytest.raises(ValueError, match=message):
             save_bundle(tmp_path / "bundle", changed)

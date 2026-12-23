@@ -99,9 +99,9 @@ are unchanged; selecting a new namespace does not rewrite or migrate existing ke
 `appsec-review run` gains:
 
 - `--target PATH`, defaulting to `APPSEC_REVIEW_TARGET` exactly as the Dagster op does;
-- `--upstream-from-run`, which binds the run's accepted handoff of every upstream job
-  `wave1_review` would pass. It uses `topology.accepted_upstream_handoffs`, which verifies the
-  set the same way a tagged Dagster launch is verified.
+- `--upstream-from-run`, which refuses to start the job unless every enabled job whose artifacts it
+  reads has completed in the run. `topology.required_upstreams` names these jobs. A disabled job is
+  not required, except `job_poc_generation` for the final gate with `--admit-manual-poc`.
 
 A local claim records `orchestration = {"system": "local"}`.
 

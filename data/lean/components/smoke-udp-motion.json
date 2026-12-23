@@ -996,12 +996,12 @@
   ],
   "exclusions": [
     {
-      "subject": "the numbers a client sends (speed, window_ms, rtt_us and lost)",
-      "reason": "set_speed, set_window and LinkStats::report receive any signed 64-bit number. The first two move it to their own limits, and report refuses a time outside 1 to 300000000 and a loss outside 0 to 1000. No assumption limits these arguments."
-    },
-    {
       "subject": "the table of sessions (std::map in SessionTools)",
       "reason": "The C++ library creates each object of this contract inside a node of a map, with at most 64 sessions per map. The map stays outside this contract. The contract for session_tools.hpp covers the functions that use it."
+    },
+    {
+      "subject": "what a client sends in a request",
+      "reason": "Any value that a request can carry is possible. The conditions state only the limits that the code applies before a call."
     },
     {
       "subject": "the build that was analysed",

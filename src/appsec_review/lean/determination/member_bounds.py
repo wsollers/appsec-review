@@ -20,7 +20,7 @@ from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
-from .blind_spots import _NAMES_NO_FAILURE, failure_of, hint_of, rule_of, words_of
+from .blind_spots import NAMES_NO_FAILURE, failure_of, hint_of, rule_of, words_of
 from .claims import Claim
 from .expressions import Sort, Term, alternatives, required, show
 from .model import ModelFunction, UncheckedLimit
@@ -118,7 +118,7 @@ def why_out_of_bounds(claim: Claim, kinds: Iterable[ModelErrorKind] = (), derive
 def _is_open(claim: Claim) -> bool:
     """Whether the rule leaves open which failure a wrong size or index leads to."""
     failure = failure_of(claim)
-    return rule_of(claim) is None or rule_of(claim) in _NAMES_NO_FAILURE or failure is None or (
+    return rule_of(claim) is None or rule_of(claim) in NAMES_NO_FAILURE or failure is None or (
         {*failure.templates} <= {_T.NO_UNDEFINED_BEHAVIOR, _T.POSTCONDITION} and {*failure.error_kinds} <= _ONLY_NUMBERS)
 
 

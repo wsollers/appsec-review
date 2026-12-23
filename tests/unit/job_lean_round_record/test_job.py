@@ -88,9 +88,9 @@ def refused(root: Path, up: Upstream, message: str, previous: Outcome | None = N
 
 
 def resumed(root: Path) -> tuple[tuple[str, ...], str | None]:
-    """Why a resume of the only run repeats this job, and the finished attempt it found."""
+    """Why a resume of the latest run repeats this job, and the finished attempt it found."""
     config = load_config(root / "appsec-review.toml")
-    run_root, = (row for row in config.runtime.runs_dir.iterdir() if (row / "jobs").is_dir())
+    run_root = max(row for row in config.runtime.runs_dir.iterdir() if (row / "jobs").is_dir())
     return ResumePlanner(config, run_root, (build_job(),), "").accepted(build_job())
 
 
@@ -284,8 +284,19 @@ def test_an_unanswered_claim_names_its_contract_without_a_model(tmp_path: Path) 
 def test_nothing_to_save(tmp_path: Path, build: dict[str, Any]) -> None:
     status = record(tmp_path, Upstream(ONE, ALL, **build))
     assert not isinstance(status, Outcome) and status["terminal_status"] == "NOT_APPLICABLE"
+
+
+@pytest.mark.parametrize("build", [{}, NO_BUILD], ids=["measured", "no build"])
+def test_without_a_contract_the_earlier_run_still_starts_the_next_one(tmp_path: Path, build: dict[str, Any]) -> None:
     before = saved(tmp_path, first_run())
-    refused(tmp_path, Upstream(TWO, later(*ALL)), "no contract is for this target", before)
+    status = record(tmp_path, Upstream(TWO, later(*ALL), **build), before)
+    assert not isinstance(status, Outcome) and status["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert status["gaps"] == [("contracts", "No contract is for this target, so the claims of the earlier run were "
+                               "not judged again")]
+    assert resumed(tmp_path)[0] == ()
+    now = saved(tmp_path, next_run(before, (TWO, serving(TWO)), still_open(TWO, later(FIRST)[0]),
+                                   still_open(serving(TWO), later(SECOND)[0]), loose(later(SCRIPT)[0])), before)
+    assert now.run.record.previous_run == before.run.record.ref
 
 
 @pytest.mark.parametrize(("changes", "message"), [
