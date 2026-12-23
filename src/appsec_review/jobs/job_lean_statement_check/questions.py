@@ -63,7 +63,8 @@ def about_assumption(code: Code, assumption_id: str) -> tuple[CheckTask, ...]:
     assumption = assumption_index(code.contract, code.manifest).get(assumption_id)
     if assumption is None:
         raise ValueError(f"assumption {assumption_id} is not in the contract or the manifest")
-    return _checked((assumption_task(assumption, *for_assumption(code, assumption), manifest=code.manifest),))
+    return _checked((assumption_task(assumption, *for_assumption(code, assumption), manifest=code.manifest,
+                                     contract=code.contract),))
 
 
 def about_kind(code: Code, assumption_id: str) -> tuple[CheckTask, ...]:
@@ -130,7 +131,7 @@ def questions_about(code: Code, claims: Mapping[str, Claim], propositions: Itera
                  partial(about_statement, code, claim, proposition)):
             needed.update(dict.fromkeys(proposition.assumption_ids))
             reached[proposition.function_id] = None
-    relied = relied_assumptions(needed, fact_needs(needed, code.contract, code.manifest, code.graph))
+    relied = relied_assumptions(needed, fact_needs(needed, code.contract, code.manifest, code.graph), code.contract)
     for assumption_id in relied:
         add(CheckSubject.ASSUMPTION, assumption_id, partial(about_assumption, code, assumption_id))
     for assumption in kinds_to_check(relied, code.contract):

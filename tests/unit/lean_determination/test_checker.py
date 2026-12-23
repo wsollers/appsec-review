@@ -21,13 +21,17 @@ from appsec_review.container_runtime.executor import CommandOutcome, Mount
 from appsec_review.container_runtime.output_files import write_output
 from appsec_review.lean.contracts import ALLOWED_STANDARD_AXIOMS
 from appsec_review.lean.determination import checker as C
+from appsec_review.lean.determination.dependencies import proposition_dependencies
 from appsec_review.lean.determination.environment_export import Terms, name_of, read_export
+from appsec_review.lean.determination.facts import FactStatement
+from appsec_review.lean.determination.identity import Cost
 from appsec_review.lean.determination.model import LeanModule, ModelManifest
-from appsec_review.lean.determination.proposition import LeanStatement
+from appsec_review.lean.determination.proposition import FrozenProposition, LeanStatement
+from appsec_review.lean.determination.result import SatisfiabilityCheck
 from appsec_review.lean.runner import LeanCommandOutcome
 
-from .examples import ROOT, Target, claim, freeze, function, sha
-from .tiny_environment import STATEMENT, THEOREM, Tiny, proved, reference, world
+from .examples import FACT, ROOT, Target, buffered, claim, freeze, function, sha
+from .tiny_environment import MODEL, STATEMENT, THEOREM, Tiny, proved, reference, world
 
 FROZEN = LeanStatement("Frozen.V1", "Frozen.V1.statement", ("Model.t.parse",), "def statement : Prop := True")
 SOURCE = "theorem Proof.holds : Frozen.V1.statement := trivial\n"
@@ -85,12 +89,12 @@ REFUSED: dict[str, tuple[Callable[[], Tiny], C.Refusal]] = {
     "extra_hypothesis": (lambda: _theorem(lambda t: t.term("forallE", t.const(STATEMENT), t.const(STATEMENT))),
                          C.Refusal.DIFFERENT_STATEMENT),
     "kernel_constant_swapped": (lambda: proved(world({"Nat.gcd": "False"}), "Nat.gcd"), C.Refusal.REDEFINED_CONSTANT),
-    "model_redefined": (lambda: proved(world({"Model.check": "False"})), C.Refusal.REDEFINED_CONSTANT),
+    "model_redefined": (lambda: proved(world({MODEL: "False"})), C.Refusal.REDEFINED_CONSTANT),
     "native_axiom": (lambda: _with_axiom("Proof/holds/_native/ax"), C.Refusal.AXIOM_NOT_ALLOWED),
     "sorry": (lambda: _with_axiom("sorryAx"), C.Refusal.AXIOM_NOT_ALLOWED),
     "standard_axiom_restated": (lambda: proved(world({"propext": "False"}), "propext"), C.Refusal.REDEFINED_CONSTANT),
     "statement_redefined": (lambda: proved(world({STATEMENT: "True"})), C.Refusal.REDEFINED_CONSTANT),
-    "statement_unfolded": (lambda: _theorem(lambda t: t.const("Model.check")), C.Refusal.DIFFERENT_STATEMENT),
+    "statement_unfolded": (lambda: _theorem(lambda t: t.const(MODEL)), C.Refusal.DIFFERENT_STATEMENT),
     "universe_parameter": (lambda: _theorem(lambda t: t.const(STATEMENT), levelParams=(("u",),)),
                            C.Refusal.DIFFERENT_STATEMENT),
 }
@@ -324,6 +328,107 @@ def test_a_statement_module_that_hides_another_package_is_unusable(module: str) 
         module, f"{module}.statement", ("Model.t.parse",), "def statement : Prop := True"))
     with pytest.raises(C.UnusableQuestion, match="another package"):
         C._check_model(target.manifest, asked)
+
+
+def both_versions(target: Target) -> FrozenProposition:
+    """A statement about ``parse`` and ``again``, which calls ``helper``."""
+    row, versions = claim(target), ("again",)
+    return freeze(target, row, other_versions=versions, statement=FROZEN,
+                  model_functions=("again", "helper", "parse", "read_u16"),
+                  depends_on=proposition_dependencies(row, "parse", target.contract, target.manifest, target.graph,
+                                                      versions))
+
+
+def test_the_models_of_every_compiled_version_must_be_the_ones_it_was_frozen_with() -> None:
+    target = replace(Target(scope=("parse", "read_u16", "again", "helper")), functions=(
+        *Target().functions, function("again", 11, "again", ("helper",)), function("helper", 1, "helper")))
+    asked = both_versions(target)
+    assert [row.function_id for row in C._check_model(target.manifest, asked)] == ["parse", "again"]
+    for other in (target.changed("two", function("helper", 1, "another body")),
+                  target.changed("two", removed=("again",), scope=("parse", "read_u16", "helper")),
+                  replace(target, not_modeled=frozenset({"again", "helper"}))):
+        with pytest.raises(C.UnusableQuestion):
+            C._check_model(other.manifest, asked)
+    unlisted = replace(asked, model_functions=("again", "parse", "read_u16"))
+    alone = replace(asked, other_versions=(), model_functions=("parse", "read_u16"))
+    for wrong in (unlisted, alone):
+        with pytest.raises(C.UnusableQuestion, match="different models"):
+            C._check_model(target.manifest, wrong)
+
+
+def test_a_statement_must_rest_on_the_model_of_every_function_it_is_about(
+        lean: tuple[FakeLean, C.ProofChecker], tmp_path: Path) -> None:
+    fake, checker = lean
+    target = replace(Target(scope=("parse", "read_u16", "again", "helper")), functions=(
+        *Target().functions, function("again", 11, "again", ("helper",)), function("helper", 1, "helper")))
+    model = C.CompiledModel(target.manifest, tmp_path)
+    again, roots = "Model.t.again.run", (STATEMENT, *sorted(ALLOWED_STANDARD_AXIOMS), *map(C.show, C.KERNEL_CONSTANTS))
+    called = world({MODEL: again}, first=(again,))  # ``parse`` calls it, and the statement leaves it out.
+    for export in (reference(), called.export(*roots)):
+        fake.exports["Frozen.V1"] = export
+        with pytest.raises(C.UnusableQuestion, match=f"says nothing about {again}"):
+            checker.prepare(model, both_versions(target))
+    fake.exports["Frozen.V1"] = world({MODEL: again}, first=(again,), uses=(again,)).export(*roots)
+    assert checker.prepare(model, both_versions(target)).reference == fake.exports["Frozen.V1"]
+
+
+# Facts about objects
+
+
+def fact(target: Target, function_id: str = "parse", name: str = "buffer-count") -> FactStatement:
+    (row,) = [row for row in target.fact_statements if (row.fact, row.function_id) == (name, function_id)]
+    return replace(row, statement=FROZEN)
+
+
+def allowed(statement: FactStatement) -> SatisfiabilityCheck:
+    return SatisfiabilityCheck(statement.ref.sha256, True, False, (), sha("satisfiable"))
+
+
+def test_a_proof_of_a_fact_gives_a_record_that_counts_for_that_statement_only(
+        lean: tuple[FakeLean, C.ProofChecker], tmp_path: Path) -> None:
+    checker = lean[1]
+    size = replace(FACT, assumption_id="buffer-size", statement="A buffer holds at most four packets.")
+    target = buffered()
+    target = replace(target, facts=(*target.facts, size))
+    asked = fact(target)
+    done = checker.check(checker.prepare(C.CompiledModel(target.manifest, tmp_path), asked), THEOREM, SOURCE)
+    assert done.evidence is not None and done.evidence.proposition_sha256 == asked.ref.sha256
+    record = checker.fact_proof(asked, done, allowed(asked), sha("settings"), Cost(wall_ms=1))
+    assert (record.statement, record.fact, record.function_id) == (asked.ref, "buffer-count", "parse")
+    assert (record.proof, record.problem(checker.tool)) == (done.evidence, None)
+    # All of these have the same Lean statement, so nothing but the frozen document tells them apart.
+    for other in (fact(target, "buffer_add"), fact(target, name="buffer-size"), replace(asked, reading=("Other.",))):
+        with pytest.raises(ValueError, match="not of the frozen statement"):
+            checker.fact_proof(other, done, allowed(other), sha("settings"), Cost())
+        with pytest.raises(ValueError, match="another statement"):
+            checker.fact_proof(asked, done, allowed(other), sha("settings"), Cost())
+    checker._tool = replace(checker.tool, sha256=sha("another checker"))
+    with pytest.raises(ValueError, match="different checker"):
+        checker.fact_proof(asked, done, allowed(asked), sha("settings"), Cost())
+
+
+def test_a_refused_proof_of_a_fact_is_recorded_as_no_proof(lean: tuple[FakeLean, C.ProofChecker],
+                                                           tmp_path: Path) -> None:
+    fake, checker = lean
+    target, asked = buffered(), fact(buffered())
+    fake.status, fake.printed = {"compile": "nonzero_exit"}, {"compile": "\x1b[31merror\x1b[0m: \u202ewrong\x00"}
+    done = checker.check(C.Question(asked, C.CompiledModel(target.manifest, tmp_path), tmp_path, reference()),
+                         THEOREM, SOURCE)
+    record = checker.fact_proof(asked, done, None, sha("settings"), Cost())
+    assert record.proof is None and record.detail == "does_not_compile: ?[31merror?[0m: ?wrong?"
+    assert record.problem(checker.tool) == f"no proof was found: {record.detail}"
+
+
+def test_a_fact_stated_about_another_function_or_model_is_unusable(lean: tuple[FakeLean, C.ProofChecker],
+                                                                   tmp_path: Path) -> None:
+    checker, target = lean[1], buffered()
+    with pytest.raises(C.UnusableQuestion, match="says nothing about Model.t.buffer_add.run"):
+        checker.prepare(C.CompiledModel(target.manifest, tmp_path), fact(target, "buffer_add"))
+    changed = target.changed("two", function("read_u16", 1, "another body"))
+    renamed = replace(fact(target), function_id="read_u16")
+    for manifest, asked in ((changed.manifest, fact(target)), (target.manifest, renamed)):
+        with pytest.raises(C.UnusableQuestion, match="different models"):
+            checker.prepare(C.CompiledModel(manifest, tmp_path), asked)
 
 
 def _manifest(text: str, digest: str | None = None) -> ModelManifest:
