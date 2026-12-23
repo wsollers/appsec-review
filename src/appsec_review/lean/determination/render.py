@@ -107,7 +107,7 @@ from .identity import SourceLocation
 from .inventory import FunctionFingerprint
 from .libraries import outside_id, without_type
 from .library_calls import LibraryCall
-from .library_module import OBJECTS, LibraryModule, described_libraries, lean_modules, scope_with
+from .library_module import MAPS, LibraryModule, described_libraries, lean_modules, scope_with, shared_imports
 from .library_words import needs_objects, shared_glossary
 from .member_bounds import TEXT_TYPE, only_past_the_end, promises_bytes, unseen, why_out_of_bounds
 from .model import ModelFunction, ModelManifest, ModelParameter, ModelVariable, assumption_index
@@ -706,17 +706,18 @@ def render_statement(question: Question, *others: Question) -> LeanStatement:
     namespace, ``Version0`` and so on, with the names that a file about a single one has.
     """
     questions = (question, *others)
-    shared = shared_modules(*_blocks(questions, "@"))
+    blocks = tuple(_blocks(questions, "@"))
+    shared, own = shared_modules(*blocks), shared_imports(_only_shared(questions), *blocks)
     imports = tuple(dict.fromkeys((
         "CxxModel", *(row for row, _ in shared), *(row.module for row in questions),
-        *((OBJECTS,) if _only_shared(questions) else ()), *(row.name for item in questions for row in item.libraries))))
+        *own, *(row.name for item in questions for row in item.libraries))))
     text = _source(questions, "@", imports)
     last = re.sub(r"[^A-Za-z0-9_]", "_", question.function.qualified_name.split("::")[-1])[:40]
     name = f"Determination.of_{last}_{hashlib.sha256(text.encode()).hexdigest()[:16]}"
     try:
         statement = LeanStatement(name, f"{name}.statement", imports, _source(questions, name, imports), (
             *(StatementModule(*row) for row in shared),
-            *lean_modules(_libraries(questions), shared=_only_shared(questions))))
+            *lean_modules(_libraries(questions), shared=_only_shared(questions), maps=MAPS in own)))
         if len(with_definitions(statement)) > LONGEST:
             raise ValueError("it is too long to be read by the independent check")
         return statement

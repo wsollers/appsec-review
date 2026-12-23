@@ -46,7 +46,8 @@ could not start. Such a record says nothing about the function, and the next rou
 - **How the function ends:** a return with its value, an error, a stop of the program, or an exception
   with its type. A class derived from `std::runtime_error` or `std::logic_error` also has its message
   compared, if the model describes that text.
-- **Memory** that the caller can still reach through the arguments, the result and global data.
+- **Memory** that the caller can still reach through the arguments, the result and global data. This also
+  holds where the function stops the program, for example in a failed assertion or with `_exit`.
 - **What the function leaves behind:** heap storage that it allocated and that nothing reaches any more,
   and how many exceptions are still being handled. A handler that never ends, or a model that forgets to
   free something, is visible only here.
@@ -61,9 +62,28 @@ comparison records what each call read, wrote, created, released and returned. T
 the same order. A different call, or a different number of calls, is a disagreement. `replaced` in the
 record lists the functions that answered and how often.
 
-Some functions are never run, because they use the network, start programs or end the process. A function
-that calls one of them by name stays at `none` with that reason. If only a pointer can lead there, the function
-is compared, and an input that takes it there says nothing.
+Some functions are never run, because they use the network, files or time, start programs or run other code of the
+target, as `exit` does with its handlers.
+If a function calls one of them by name, all its outside functions get **chosen answers** instead:
+
+- The model runs first. For each call it picks an answer that the assumption about that function allows: a
+  result, changes to the memory it may write, new objects, a release, or the end of the program. Success and
+  failure both occur.
+- In the compiled program a stand-in takes the place of the real function. It checks that the call is the same
+  as in the model and gives the same answer. The wrong models get these answers too.
+- `replaced` counts these answers as `chosen` and not as `recorded`.
+
+Such a record says that the model and the code agree when the outside functions behave as the assumptions say. It
+says nothing about whether they really do, so their descriptions keep `not_run`. Three things are never chosen: an
+exception, an object that a library keeps for itself, and what a call reads. An input is inconclusive if no
+allowed answer is found or a run makes more than 64 calls. A function stays at `none`, with the reason, if one of
+its outside functions has no description that this works with.
+
+If only a pointer can lead to a function that is never run, the comparison uses the real answers, and an input
+that takes it there says nothing.
+
+`_exit`, `_Exit` and `quick_exit` may run. A call that ends the program this way has no answer, so it counts
+neither for nor against a description.
 
 If the function asks for `errno`, every input sets it first, and both sides must leave the same value. That
 last value is not compared if the function also calls a library function whose real code may set `errno`,
@@ -83,8 +103,14 @@ the return value, the memory it may change, the objects it creates or releases, 
 | `contradictions` | Up to 20 calls that broke a clause, with the function, the input, the clause and what was seen. |
 | `not_run` | Why no call was checked, for example because the description names a program variable that the function's model does not use. |
 
-One contradiction means that the assumption is wrong, and no decision may rest on it. Calls that all fit
-are evidence from tests and not a proof. A record with `not_run`, or with undecided calls only, says nothing.
+One contradiction means that the assumption is wrong. This job only publishes it. The deciding jobs
+[refuse every refutation](job_lean_determination.md#descriptions-that-a-real-call-contradicted) that rests on
+this description, in any contract. They also refuse one if a record is missing, so this job writes a record for
+every description that a function's code can use, even if nothing was run. Calls that all fit are evidence from
+tests and not a proof. A record with `not_run`, or with undecided calls only, says nothing.
+
+`basis` names the description, the contract, the function, its code and the comparison that the record is about.
+A record without it, or with another one, is made again.
 The function keeps its level in every case, because its model got the real answers and not those of the assumption.
 
 ### Which build is compared
@@ -143,8 +169,8 @@ Some inputs cannot decide anything. They are counted as inconclusive with the re
 | Setting | Meaning |
 | --- | --- |
 | `enabled` | Off by default. |
-| `total_seconds` | Time for all comparisons of the run, split over the components. The smallest component goes first, and time it does not use passes on to the larger ones. Nothing new starts after it. Preparing a component and comparing a group are not interrupted, so the job can take longer by one of them, which is several minutes on a busy host. |
-| `group_size` | How many functions of one source file are compared together. A smaller group loses less time when a function fails. |
+| `total_seconds` | Time for all comparisons of the run. Each component first gets an equal share of what is left, the smallest component first. Time that is left at the end goes to the components that still have functions to compare. Nothing new starts after it. Preparing a component and comparing a group are not interrupted, so the job can take longer by one of them, which is several minutes on a busy host. |
+| `group_size` | How many functions of one source file are compared together. Each group waits for its turn to run Lean and compiles the source file again, so larger groups are faster. A group that fails or runs out of time is compared again in halves, down to single functions. Its size therefore does not change what is recorded, only the time that a failure costs. |
 | `cases` | Inputs for each function. |
 | `seed` | Start value of the input generator. |
 | `controls` | The most wrong models tried for each function. |
@@ -156,10 +182,10 @@ same ones.
 
 ### Time and size to expect
 
-On Smoke C++, with the default settings and 2 CPUs, comparing takes about 20 seconds for each function and
-writes about 80 KiB of transcripts and receipts. On a busy host, waiting for other work comes on top and can take
-longer than the comparison. A round in which nothing changed took 10 seconds for two components, started
-no container and wrote no transcript.
+On Smoke C++, with groups of six and 2 CPUs on a busy host, a measured run took 77 seconds for each function that ran.
+About 65% of this was waiting, mostly for the turn to run Lean. Each function writes about 80 KiB of transcripts and
+receipts. Larger groups wait less often, but how much time this saves has not been measured in a whole run. A round in
+which nothing changed took 10 seconds for two components, started no container and wrote no transcript.
 
 The default `total_seconds` is meant for a run on top of a saved round. It is far too short for a first run
 over all contracts. In a measured run on a busy host, 128 of 1,428 modeled functions had a result after two
@@ -168,13 +194,14 @@ can have thousands of models.
 
 | Run | `total_seconds` | What to expect |
 | --- | --- | --- |
-| On top of a complete saved round | 7200, the default | Enough for about 130 new or changed functions on a busy host, and about 350 on a quiet one. |
-| First run over all contracts | 86400, the maximum | About 4,300 functions on a quiet host, and about 1,500 on a busy one. The job ends when it is done, so a high limit costs nothing. |
+| On top of a complete saved round | 7200, the default | Enough for about 90 new or changed functions at the measured rate. |
+| First run over all contracts | 86400, the maximum | About 1,100 functions at the measured rate. The job ends when it is done, so a high limit costs nothing. |
 
-Smoke C++ has more than one run can compare: about 25,500 models over all contracts by a calculation from the
-calls, or about 140 hours on a quiet host. A model that several contracts use is compared once for each of them.
-A complete comparison therefore takes several runs. Name the saved round of each run in `previous_rounds` of the
-next one, which then continues with the functions that are still missing.
+A model that several contracts use is compared once (see
+[Comparisons that count for several contracts](#comparisons-that-count-for-several-contracts)). Eight contracts of
+Smoke C++ have 20,444 models together, which need 4,649 comparisons. All its contracts need about 5,200, by a
+calculation from the calls. That is more than one run can do at the measured rate. Name the saved
+round of each run in `previous_rounds` of the next one, which then continues with the functions that are still missing.
 
 **A function that was not compared cannot support a dismissal.** This also holds for every modeled function that it
 calls, directly or through others: a claim stays undecided with `correspondence_missing` until all of them are
@@ -194,9 +221,9 @@ runs both sides and judges the results. No AI model is used.
 ### `compare`
 
 1. Stop with `NOT_APPLICABLE` when `job_lean_model_generation` published no component contract.
-2. For each component, load the contract, the inventory, the manifest and the saved round, and share the
-   remaining time between the components that are left.
-3. Keep every earlier record that still holds (see [Resume and invalidation](#resume-and-invalidation)).
+2. For each component, load the contract, the inventory, the manifest and the saved round.
+3. Keep every earlier record that still holds (see [Resume and invalidation](#resume-and-invalidation)), and take
+   over what was compared for another contract in this run.
 4. Give `none` with a reason to each function that cannot be compared, for example because it takes a
    value the input generator cannot make.
 5. Translate the saved compiler output again and check that the models are the ones the manifest names.
@@ -210,9 +237,35 @@ runs both sides and judges the results. No AI model is used.
    3. Run the model and the wrong models on the same inputs and answers in the Lean container.
    4. Compare returned values, exceptions, memory, and the kind and place of every reported error.
    5. Check each recorded call against the assumptions about the called function.
-7. When a group fails, compare its functions one at a time, so that one failure does not lose the others.
-8. Write one record for each function, those about the assumptions, the transcripts and the receipts. Check
+7. When a group fails or lacks a part of the evidence, compare each half of it, down to single functions, so that
+   one failure does not cost the others anything.
+8. Once every component had its share of the time, take over again: a later component can have compared what an
+   earlier one still needs. Then use the time that is left for the components with functions to compare, those with the
+   fewest first.
+9. Write one record for each function, those about the assumptions, the transcripts and the receipts. Check
    that all of them are there and unchanged.
+
+### Comparisons that count for several contracts
+
+Several contracts often use the same function. Its comparison counts for all of them if everything that can change
+the result is the same:
+
+- the function in the same build, and its model with those of everything it calls
+- the generator of the models, its support library and the Lean toolchain
+- the comparison code, the compiler, the image and the three comparison settings
+- the functions that the contract names for its callbacks
+- what the contract says about the functions outside the model that it calls. Who else calls these does not matter.
+- the compiled functions that get no model, if a pointer in the inputs can lead to a function
+
+If one of them differs, the function is compared again. A comparison is not used for another contract if the function
+could not be compared, an input failed, or a part of the evidence was missing, such as the memory sanitizer build.
+
+Each contract still gets its own record and its own results about assumptions. The reason in
+`correspondence-round-items.json` names the contract that the comparison was made for and the folder with the
+transcript. The time counts there only.
+
+A record kept from a saved round is not used for other contracts. A contract that is new in a run therefore has
+functions compared again that another contract kept.
 
 ## Dataflow
 
@@ -222,7 +275,9 @@ flowchart TD
   round["Saved round: earlier records"] --> job_lean_correspondence
   job_lean_correspondence --> holds{"Does the earlier record still hold?"}
   holds -- yes --> kept["Keep it with the same hash"]
-  holds -- no --> inputs["Generated inputs and wrong models"]
+  holds -- no --> same{"Compared for another contract in this run?"}
+  same -- yes --> records
+  same -- no --> inputs["Generated inputs and wrong models"]
   inputs --> native["Native code: address and memory sanitizer builds"]
   inputs --> lean["Lean container: model and wrong models"]
   native -- answers of outside functions --> lean
@@ -288,8 +343,9 @@ again everything that used the old one.
 
 A new or changed assumption does not change a record. For a kept record, the job also keeps what its calls said
 about the same assumption. If that is missing from the saved round, the function is compared again, because a
-missing result does not mean that the calls fit. The record stays as it was, unless this time the model and
-the code disagree.
+missing result does not mean that the calls fit. The record stays as it was in all but two cases: the model and
+the code disagree this time, or the function could not be compared before and now can. The second case happens
+when a new assumption makes chosen answers possible.
 
 `correspondence-round-items.json` lists what happened to every record and why. The transcript behind a
 kept record stays with the run that made it.
@@ -311,7 +367,8 @@ that is little work. In a first run over all contracts it can be many hours, so 
 | `lean_correspondence_round_items` | `<component>/correspondence-round-items.json` |
 | `lean_correspondence_tool_io` | `<component>/transcripts/<transcript hash>.jsonl`, `<component>/receipts/`, and `<component>/notes.json` |
 
-The transcript hash is the one the record names.
+The transcript hash is the one the record names. The transcript of a comparison made for another contract is in the
+folder of that contract.
 
 <!-- generated:begin job=job_lean_correspondence -->
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
@@ -326,7 +383,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `compare` | `compare.function_correspondence` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_correspondence/job.py#L187) |
+| `compare` | `compare.function_correspondence` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_correspondence/job.py#L208) |
 
 ### Accepted input declarations
 
@@ -359,7 +416,7 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 | acceptance | None declared |
 | integration | None declared |
 | live | None declared |
-| unit | `tests/unit/job_lean_correspondence/test_comparing.py`<br>`tests/unit/job_lean_correspondence/test_contract.py`<br>`tests/unit/job_lean_correspondence/test_correspond.py`<br>`tests/unit/job_lean_correspondence/test_described.py`<br>`tests/unit/job_lean_correspondence/test_job.py` |
+| unit | `tests/unit/job_lean_correspondence/test_comparing.py`<br>`tests/unit/job_lean_correspondence/test_contract.py`<br>`tests/unit/job_lean_correspondence/test_correspond.py`<br>`tests/unit/job_lean_correspondence/test_described.py`<br>`tests/unit/job_lean_correspondence/test_job.py`<br>`tests/unit/job_lean_correspondence/test_shared.py` |
 
 ### Dagster placement
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+import json
 from typing import Any
 
 import pytest
@@ -35,6 +36,7 @@ from tests.unit.lean_determination.examples import (
     FACT,
     NO_HOOK,
     PATH,
+    ROOT,
     Target,
     buffered,
     claim,
@@ -384,6 +386,36 @@ def test_a_confirmation_keeps_to_the_limits_of_the_function_it_started_at() -> N
         problem,)
     assert check_determination(with_part("counterexample", satisfies_limits=True)(result), row, proposition, state) == ()
     assert check_determination(refuted(target, row, proposition), row, proposition, state) == ()
+
+
+@pytest.mark.parametrize("said, only", [
+    ("map(p, 64)", False), ("map(p, 64)", True), ("p = null \u2228 u64(p + 40) = 1 \u2227 u8(entry(p, 64, 0)) = 7", False),
+], ids=["map", "limit", "entry"])
+def test_a_run_that_started_with_a_map_confirms_nothing_until_its_keys_are_checked(said: str, only: bool) -> None:
+    order = replace(FACT, assumption_id="call-order", kind=V.AssumptionKind.CALLER_OBLIGATION,
+                    guarantor=V.Guarantor.CALLER, keepers=None)
+    target, row, proposition, state = case(Target(
+        facts=(order,), on_entry=(Precondition("table", "p is the table of sessions.", said, ("call-order",), only),)))
+    result = with_part("counterexample", satisfies_limits=True)(confirmed(target, row, proposition))
+    assert check_determination(result, row, proposition, state) == (
+        "the run started with a std::map (table of parse), and nothing checked that its keys are in order",)
+    assert check_determination(reopened(result, R.MAP_ORDER_NOT_CHECKED, "parse"), row, proposition, state) == ()
+    assert check_determination(refuted(target, row, proposition), row, proposition, state) == ()
+    whole = confirmed(target, row, proposition, run=native("network", V.ReproductionLevel.PROGRAM))
+    assert check_determination(whole, row, proposition, state) == (), "a program builds its maps itself"
+
+
+@pytest.mark.parametrize("reason", sorted(R))
+def test_a_result_can_be_written_with_every_reason(reason: V.UndecidedReason) -> None:
+    schema = json.loads((ROOT / "docs/schemas/lean/lean-determination-result.schema.json").read_text(encoding="utf-8"))
+    assert reason in schema["properties"]["undecided_reason"]["enum"]
+
+
+def test_a_missing_check_of_a_map_needs_a_map() -> None:
+    target, row, proposition, state = case()
+    result = reopened(confirmed(target, row, proposition), R.MAP_ORDER_NOT_CHECKED, "parse")
+    assert check_determination(result, row, proposition, state) == (
+        "the result keeps no failure of a run that started with an unchecked std::map",)
 
 
 def test_a_decision_names_the_differences_from_the_deployed_program_that_it_rests_on() -> None:

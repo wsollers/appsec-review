@@ -43,3 +43,18 @@ def lean_toolchain(runner: LeanContainerRunner, folder: Path) -> Tool:
         raise LeanBuildError(f"Lean did not report its version: {done.error_detail or done.status}")
     image = json.loads(done.receipt_path.read_bytes())["image_id"]
     return Tool("lean", done.stdout.strip().splitlines()[0][:200], image.removeprefix("sha256:"))
+
+
+class LeanVersions:
+    """The Lean in each image that was used so far. To ask it, a container has to wait for its turn."""
+
+    def __init__(self) -> None:
+        self._known: dict[str, Tool] = {}
+
+    def of(self, runner: LeanContainerRunner, folder: Path) -> Tool:
+        """The same as ``lean_toolchain``, which is only called if the image was not used before."""
+        if known := self._known.get(runner.image_id().removeprefix("sha256:")):
+            return known
+        found = lean_toolchain(runner, folder)
+        self._known[found.sha256] = found
+        return found

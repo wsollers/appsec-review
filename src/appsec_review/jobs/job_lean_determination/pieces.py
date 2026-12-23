@@ -1,8 +1,10 @@
 """The pieces of a proof: lemmas about one function, each lot in a Lean module of its own.
 
 A piece that compiles is kept. If it does not mention the statement, every later proof about the same
-model can use it: for another claim, for a fact, and for a function that calls this one. That a piece
-compiles is no evidence for a claim. Only the checker's verdict on a whole proof is.
+model can use it: for another claim, for a fact, and for a function that calls this one. The definitions in
+``CONTENTS`` come with a statement, but they are the same for each one that has them, so a piece that
+only uses those is shared as well. That a piece compiles is no evidence for a claim. Only the checker's
+verdict on a whole proof is.
 """
 from __future__ import annotations
 
@@ -14,12 +16,16 @@ import threading
 from typing import Any
 
 from appsec_review.lean.determination.checker import PROOF_MODULE, ProofModule
+from appsec_review.lean.determination.library_module import MAPS, OBJECTS
 from appsec_review.lean.determination.proposition import LeanStatement
+from appsec_review.lean.map_lemmas import MAP_LEMMAS
 from appsec_review.lean.proof_library import PROOF_LIBRARY_ROOT
 
 #: The name of the theorem that proves the statement. Its type is written by this job.
 THEOREM = "statement_holds"
 NAMESPACE = "Lemmas"
+#: What it means that an object of a library is valid. Each is a module and a namespace.
+CONTENTS = (OBJECTS, MAPS)
 _DEFINITIONS = "the definitions"
 _ERROR = re.compile(r"^(?P<file>\S+\.lean):(?P<line>\d+):\d+: (?P<text>error\b.*)$", re.M)
 
@@ -64,6 +70,7 @@ class Piece:
     """A draft as a complete module. ``functions`` are the model's modules it may talk about.
 
     ``starts`` has the first line of each part. A piece ``about_statement`` serves that statement only.
+    ``contents`` has those of ``CONTENTS`` that it needs, also through other pieces.
     """
 
     module: ProofModule
@@ -71,6 +78,7 @@ class Piece:
     draft: Draft
     about_statement: bool
     starts: tuple[tuple[int, str], ...]
+    contents: tuple[str, ...] = ()
 
     @property
     def name(self) -> str:
@@ -173,9 +181,6 @@ class Shelf:
         with self._lock:
             return self._turns.setdefault(function, threading.Lock())
 
-    def offered(self, function: str) -> int:
-        return sum(row.function == function and row.offers for row in self._pieces)
-
 
 def mentions(text: str, names: Collection[str]) -> bool:
     return any(re.search(rf"(?<![\w']){re.escape(name)}(?![\w'])", text) for name in names)
@@ -195,9 +200,11 @@ def assemble(draft: Draft, name: str, functions: Sequence[str], kept: Sequence[P
     used = [row for row in kept if mentions(written, (row.name,))]
     about_statement = draft.proves_statement or statement is not None and (
         mentions(written, _names(statement)) or any(row.about_statement for row in used))
-    imports = [statement.module] if statement is not None and about_statement else list(functions)
+    named = [name for name in CONTENTS if mentions(written, (name,))]
+    imports = [statement.module] if statement is not None and about_statement else [*functions, *named]
     imports += [row.module.name for row in used]
     imports += [PROOF_LIBRARY_ROOT] if mentions(written, (PROOF_LIBRARY_ROOT,)) else []
+    imports += [MAP_LEMMAS] if MAPS in named else []
     lines = [*(f"import {row}" for row in imports), "", "set_option linter.all false",
              "set_option relaxedAutoImplicit false", "open CxxModel", f"namespace {NAMESPACE}.{name}"]
     starts = []
@@ -207,13 +214,14 @@ def assemble(draft: Draft, name: str, functions: Sequence[str], kept: Sequence[P
         lines += text.split("\n")
     lines += ["", f"end {NAMESPACE}.{name}", ""]
     return Piece(ProofModule(f"{PROOF_MODULE}.{name}", "\n".join(lines)), tuple(functions), draft, about_statement,
-                 tuple(starts))
+                 tuple(starts), tuple(name for name in CONTENTS if name in named or any(name in row.contents for row in used)))
 
 
 def _names(statement: LeanStatement) -> set[str]:
     """What a proof writes when it uses something that only the statement brings along."""
-    spaces = [name for row in statement.modules for name in re.findall(r"^namespace (\S+)", row.source, re.M)]
-    return {statement.constant.rsplit(".", 1)[0].rsplit(".", 1)[-1], *(row.name for row in statement.modules), *spaces}
+    own = [row for row in statement.modules if row.name not in CONTENTS]
+    spaces = [name for row in own for name in re.findall(r"^namespace (\S+)", row.source, re.M)]
+    return {statement.constant.rsplit(".", 1)[0].rsplit(".", 1)[-1], *(row.name for row in own), *spaces}
 
 
 def read_draft(raw: Mapping[str, Any], *, last: bool) -> Draft:

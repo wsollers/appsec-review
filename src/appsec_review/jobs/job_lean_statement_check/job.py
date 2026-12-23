@@ -25,6 +25,7 @@ from appsec_review.jobs.artifacts import (
     LEAN_STATEMENT_CHECK_REQUEST,
     LEAN_STATEMENT_CHECK_RESPONSE,
     LEAN_STATEMENT_CHECK_ROUND_ITEMS,
+    LEAN_THREAD_ACCESS,
 )
 from appsec_review.jobs.job_lean_proposition_freeze.inputs import (
     Component,
@@ -35,7 +36,7 @@ from appsec_review.jobs.job_lean_proposition_freeze.inputs import (
 )
 from appsec_review.lean.asking import recorded
 from appsec_review.lean.determination.claims import Claim, ClaimSet
-from appsec_review.lean.determination.identity import Cost, DocumentRef
+from appsec_review.lean.determination.identity import Agent, Cost, DocumentRef
 from appsec_review.lean.determination.inventory import CODE_DEPENDENCIES, CallGraph, SnapshotInventory
 from appsec_review.lean.determination.model import ModelManifest
 from appsec_review.lean.determination.object_access import ObjectAccess
@@ -46,6 +47,7 @@ from appsec_review.lean.determination.statement_check import (
     StatementCheckRequest,
     checking_agents,
 )
+from appsec_review.lean.determination.thread_access import ThreadAccess
 from appsec_review.lean.determination.tracing import TraceStatus
 from appsec_review.lean.determination.vocabulary import (
     CheckAnswer,
@@ -77,7 +79,7 @@ ROOT = Path(__file__).resolve().parents[4]
 # The freeze job also publishes its round items and its model calls. Both hold the reasoning of the
 # agent that wrote the statements, so they must never be added here.
 CONSUMES = (LEAN_CLAIM_SET, LEAN_FROZEN_PROPOSITION, LEAN_COMPONENT_CONTRACT, LEAN_MODEL_MANIFEST,
-            LEAN_SNAPSHOT_INVENTORY, LEAN_OBJECT_ACCESS)
+            LEAN_SNAPSHOT_INVENTORY, LEAN_OBJECT_ACCESS, LEAN_THREAD_ACCESS)
 PRODUCES = (LEAN_STATEMENT_CHECK, LEAN_STATEMENT_CHECK_REQUEST, LEAN_STATEMENT_CHECK_RESPONSE,
             LEAN_STATEMENT_CHECK_ROUND_ITEMS)
 TOPOLOGY = {"check": ("statement_questions",)}
@@ -132,9 +134,11 @@ def _questions(job: JobContext, settings: StatementCheckSettings, components: tu
     # Without a record for an inventory nobody looked, and the source decides what a question shows.
     access = {row.inventory: row for row in (
         ObjectAccess.from_mapping(item.read_json()) for item in job.inputs(LEAN_OBJECT_ACCESS))}
+    threads = {row.inventory: row for row in (
+        ThreadAccess.from_mapping(item.read_json()) for item in job.inputs(LEAN_THREAD_ACCESS))}
     questions = questions_for([Asked(
         Code(row.contract, row.manifest, row.graph, files, settings.max_source_characters,
-             access.get(row.graph.inventory.ref)),
+             access.get(row.graph.inventory.ref), threads.get(row.graph.inventory.ref)),
         tuple(sorted(statements[row.contract.contract_id], key=lambda item: item.proposition_id)))
         for row in components], known)
     return tuple(_Checked(row, questions[row.contract.contract_id]) for row in components)
@@ -184,16 +188,20 @@ def _last_answer(task: Task, rounds: Iterable[EarlierRound]) -> StatementCheck |
     return found
 
 
-def _why_asked(task: Task, last: StatementCheck | None) -> str:
+def _why_asked(task: Task, last: StatementCheck | None, agent: Agent | None) -> str:
     if last is None:
         return "nothing was asked about this before"
     if last.subject_sha256 != task.subject_sha256:
         return "what the earlier answer was about has changed"
-    return "the earlier answer came from another agent, model or prompt"
+    if last.checker != agent:
+        return "the earlier answer came from another agent, model or prompt"
+    if last.lists is None:
+        return "the earlier answer does not say which source was missing"
+    return "source was missing when the earlier answer was given"
 
 
-def _entry(task: Task, found: Kept | Reply, last: StatementCheck | None,
-           counted_under: str | None) -> tuple[RoundItem | None, QuestionRow]:
+def _entry(task: Task, found: Kept | Reply, last: StatementCheck | None, counted_under: str | None,
+           agent: Agent | None) -> tuple[RoundItem | None, QuestionRow]:
     def item(disposition: Disposition, reason: str, previous: DocumentRef | None, current: DocumentRef | None,
              cost: Cost) -> RoundItem:
         return RoundItem(ItemKind.STATEMENT_CHECK, item_name(task.subject, task.subject_id, task.subject_sha256),
@@ -205,7 +213,7 @@ def _entry(task: Task, found: Kept | Reply, last: StatementCheck | None,
                      _NOTHING),
                 QuestionRow(task.subject, task.subject_id, task.subject_sha256, QuestionResult.KEPT, None, ref, None,
                             None, counted_under, _NOTHING))
-    cost, reason = found.cost, _why_asked(task, last)
+    cost, reason = found.cost, _why_asked(task, last, agent)
     if counted_under is not None:
         cost, reason = _NOTHING, f"{reason}; asked once in this run and counted under {counted_under}"
     previous, current = last and last.ref, found.check and found.check.ref
@@ -229,6 +237,7 @@ def _round_items(job: JobContext, claims: ClaimSet, checker: Checker, reader: Ch
     for given in (*answers.kept, *answers.replies):
         found.setdefault(given.task.subject_sha256, []).append(given)
     counted: dict[str, str] = {}
+    agents = checking_agents(checker.agent, reader.agent)
     result = {}
     for row in checked:
         contract = row.component.contract
@@ -237,7 +246,8 @@ def _round_items(job: JobContext, claims: ClaimSet, checker: Checker, reader: Ch
         questions: list[QuestionRow] = []
         for task in row.questions.tasks:
             digest = task.subject_sha256
-            entries = [_entry(task, given, _last_answer(task, earlier), counted.get(digest)) for given in found[digest]]
+            entries = [_entry(task, given, _last_answer(task, earlier), counted.get(digest), agents.get(task.subject))
+                       for given in found[digest]]
             items.append(entries[0][0])
             questions += [question for _, question in entries]
             counted.setdefault(digest, contract.contract_id)
@@ -321,7 +331,7 @@ def _request_sha256(document: Mapping[str, Any]) -> str:
 def _says(answer: Mapping[str, Any], check: StatementCheck) -> bool:
     if check.subject is CheckSubject.FAILURE_CLASS:
         return set(answer["failure_classes"]) == set(check.failure_classes)
-    return answer["answer"] == check.answer
+    return answer["answer"] == (check.said or check.answer)
 
 
 def _validate_output(context: JobContext, result: Mapping[str, Any] | None) -> None:

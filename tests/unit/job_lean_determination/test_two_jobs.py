@@ -78,7 +78,7 @@ def _ground(model: str, library: str) -> Any:
 
 def test_lemmas_are_handed_over_with_the_model_and_library_they_were_made_for() -> None:
     before, here = Shelf(), _ground("model", "library")
-    for text in ("by\n  omega", "by\n  exact read_u16_1.small \u00a0"):
+    for text in ("by\n  omega", "by\n  exact read_u16_1.small \u00a0", "by\n  exact CxxMaps.wp_first h"):
         lemma = Lemma("small", ": 1 < 2", text, True)
         before.keep(assemble(Draft(None, (lemma,)), before.new_name(READ), (READ,), before.pieces, None))
     before.closed["Model.t.parse"] = "nothing worked:\x1b[0m"
@@ -87,7 +87,7 @@ def test_lemmas_are_handed_over_with_the_model_and_library_they_were_made_for() 
     after = Shelf()
     lemmas.put_on(after, here)
     assert after.pieces == before.pieces and list(after.closed) == ["Model.t.parse"]
-    assert after.new_name(READ) == "read_u16_3"
+    assert after.new_name(READ) == "read_u16_4"
     for other in (_ground("other", "library"), _ground("model", "other")):
         unused = Shelf()
         lemmas.put_on(unused, other)

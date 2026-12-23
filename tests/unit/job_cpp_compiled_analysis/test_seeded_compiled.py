@@ -3,13 +3,16 @@ from __future__ import annotations
 
 import json
 import hashlib
+import os
 from pathlib import Path
+import re
+import signal
 import sqlite3
 
 import pytest
 
 from appsec_review import seeding
-from appsec_review.jobs.job_cpp_compiled_analysis import build_job, job as cpp_job, seeded
+from appsec_review.jobs.job_cpp_compiled_analysis import build_job, job as cpp_job, llvm_ir, reader_process, seeded
 from tests import seeded_clang_support as sc
 
 REPLAYED = ("proj/src/net.cpp", "proj/src/util.cpp")
@@ -141,6 +144,47 @@ def test_failed_or_unparsed_replay_is_retried_without_reusing_old_shards(tmp_pat
     assert repaired["projects"][sc.CASE]["source_cfg_count"] == 5
     assert old_path.read_bytes() == old_bytes
     assert repaired["projects"][sc.CASE]["artifact"] != failed["artifact"]
+
+
+@pytest.mark.parametrize("mode", ["cfg", "ir"])
+def test_a_file_the_reader_never_finishes_is_a_named_gap_and_the_others_are_read(tmp_path, monkeypatch, mode):
+    module, name, util_cpp, gap = {
+        "cfg": (seeded, "parse_cfgs", "static int clamp_len(", "source_cfg_unparsed: proj/src/util.cpp: "),
+        "ir": (llvm_ir, "parse_module", "; ModuleID = '/scratch/source/src/util.cpp'",
+               "proj/src/util.cpp: LLVM IR could not be fully parsed: "),
+    }[mode]
+    real = getattr(module, name)
+
+    def reader(text, **kwargs):
+        if text.lstrip().startswith(util_cpp):
+            re.match(r"(?:a+)+b", "a" * 200)
+        return real(text, **kwargs)
+
+    monkeypatch.setattr(module, name, reader)
+    monkeypatch.setattr(reader_process, "CPU_SECONDS", 1)
+    staged = sc.stage(tmp_path)
+    output, _ = _run(staged, sc.FixtureExecutor(staged.run_root), "ir", seeded_settings=None)
+    result = output["projects"][sc.CASE]
+    assert gap + "reading stopped after 1 seconds of processor time" in result["gaps"]
+    assert result["checkpointable"] is False
+    with _indexed(staged, output) as db:
+        payloads = {row["name"]: json.loads(row["payload_json"])
+                    for row in db.execute("select name, payload_json from entities")}
+    assert payloads["handle_packet"]["source_cfg"]["blocks"]
+    if mode == "cfg":
+        assert not payloads["copy_field"].get("source_cfg")
+    else:
+        assert "copy_field" not in payloads
+
+
+def test_reader_process_raises_the_readers_error_and_names_a_crash():
+    def broken():
+        raise ValueError("bad line")
+
+    with pytest.raises(ValueError, match="bad line"):
+        reader_process.read_within_limit(broken)
+    with pytest.raises(reader_process.ReaderStopped, match=r"without a result \(exit -9\)"):
+        reader_process.read_within_limit(lambda: os.kill(os.getpid(), signal.SIGKILL))
 
 
 @pytest.mark.parametrize("mode", ["ir", "ast"])

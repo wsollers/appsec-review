@@ -13,6 +13,7 @@ from appsec_review.lean.compare.record import GENERATOR, Harness
 from appsec_review.lean.compare.run import Comparison
 from appsec_review.lean.determination.component import ExternalAssumption
 from appsec_review.lean.determination.dependencies import DecisionState
+from appsec_review.lean.determination.description_tests import basis_of, checkable_descriptions, tests_id
 from appsec_review.lean.determination.expressions import ExpressionError
 from appsec_review.lean.determination.identity import Cost, DocumentRef
 from appsec_review.lean.determination.library_module import described_libraries
@@ -21,11 +22,10 @@ from appsec_review.lean.determination.model import (
     DescriptionTests,
     FunctionCorrespondence,
     NativeBuild,
-    assumption_index,
 )
-from appsec_review.lean.determination.outside import PREFIX, Outside, Signature, ends_program
+from appsec_review.lean.determination.outside import Outside, Signature
 from appsec_review.lean.determination.render import code_behind
-from appsec_review.lean.extract.inventory import digest, printable
+from appsec_review.lean.extract.inventory import printable
 
 #: How the reason begins when another round can still check the calls.
 LATER = "not checked in this round: "
@@ -48,14 +48,14 @@ class Described:
 
 def descriptions(state: DecisionState) -> dict[str, Described]:
     """Every assumption that says in Lean what a function outside the model does, by ID."""
-    known = assumption_index(state.contract, state.manifest)
+    described = checkable_descriptions(state.contract, state.manifest)
     libraries = {row.words.library_id for row in described_libraries(state.contract.libraries)}
     variables = tuple({row.name: row for function in state.manifest.functions for row in function.variables}.values())
     out = {}
     for generated in state.manifest.generated_assumptions:
         name = generated.assumption_id
-        fact = known[name]
-        if not name.startswith(PREFIX) or ends_program(generated.statement) or fact.lean_expr is None:
+        fact = described.get(name)
+        if fact is None:
             continue
         if fact.library is not None and fact.library.library_id in libraries:
             out[name] = Described(fact, None, "it uses words of its library, whose own answers are not recorded")
@@ -78,21 +78,11 @@ def readable(rows: Iterable[Described]) -> tuple[list[Outside], frozenset[str]]:
             frozenset(row.assumption.assumption_id for row in found if row.assumption.ends_by_exception))
 
 
-def needed(state: DecisionState, function_id: str, rows: Mapping[str, Described]) -> tuple[str, ...]:
-    """The descriptions of calls that a function or anything it calls can make."""
-    return tuple(sorted({name for row in state.manifest.closure(function_id) for name in row.assumption_ids
-                         if name in rows}))
-
-
-def tests_id(assumption_id: str, record: FunctionCorrespondence) -> str:
-    return "tests:" + digest(assumption_id, record.correspondence_id)
-
-
 def not_run(state: DecisionState, row: Described, record: FunctionCorrespondence, why: str,
             cost: Cost = Cost()) -> DescriptionTests:
     return DescriptionTests(
         tests_id(row.assumption.assumption_id, record), state.manifest.snapshot, row.ref, None, None, None, 0, 0, (),
-        printable(why), None, cost)
+        printable(why), None, cost, basis=basis_of(row.assumption, state.contract.contract_id, record))
 
 
 def from_comparison(state: DecisionState, harness: Harness, row: Described, record: FunctionCorrespondence,
@@ -108,7 +98,8 @@ def from_comparison(state: DecisionState, harness: Harness, row: Described, reco
         GENERATOR, result.seed, checks.checked, checks.not_covered,
         tuple(Contradiction(record.function_id, _case(found.case), found.call, found.clause, printable(found.seen))
               for found in checks.contradictions),
-        None, result.transcript_sha256, cost, sum(checks.undecided.values()))
+        None, result.transcript_sha256, cost, sum(checks.undecided.values()),
+        basis_of(row.assumption, state.contract.contract_id, record))
 
 
 def _case(text: str) -> str:
@@ -120,13 +111,14 @@ def still_stands(state: DecisionState, row: Described, record: FunctionCorrespon
     """The document for a kept record, or None if the function has to be compared again to get one.
 
     A missing document doesn't mean that the calls fit: a saved round has only the documents of its own records,
-    while a record can come from an earlier one.
+    while a record can come from an earlier one. And a function that could not be compared may only have lacked this
+    very description. A document has to say what it is about, because a later round needs that to tell whether a
+    contradiction still counts.
     """
     if row.why:
         return not_run(state, row, record, row.why)
     old = saved.get(tests_id(row.assumption.assumption_id, record))
-    if old is not None and old.assumption == row.ref and not (old.not_run or "").startswith(LATER):
+    if (old is not None and old.assumption == row.ref and not (old.not_run or "").startswith(LATER)
+            and old.basis == basis_of(row.assumption, state.contract.contract_id, record)):
         return old
-    if record.tested is None:
-        return not_run(state, row, record, record.reason or "the function was not compared")
     return None
