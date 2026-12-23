@@ -492,6 +492,10 @@ model, settings and instructions. For decisions made with another version, the t
   counts these cases.
 - The items stay private until the pipeline's refutations of this kind have been checked. The hash of the final set is
   registered before the first call.
+- **The final set** is registered under `planted`. Blind agents read both conditions of every function before the
+  draw, and their answers matched on whether each one holds. No item had to be replaced after the draw. All 20
+  wrong items have a native run: a copy of the source printed a line when the left-out input arrived, and the callers
+  were unchanged. For 19 it was the target's own program, for one a small driver that starts the unchanged caller.
 
 The mark is the same as for wrong descriptions, and it also changes no outcome, verdict rule or threshold. If the
 agent fails, or the test has not run, the report says so beside (d). If a verdict is positive only because of such
@@ -1447,3 +1451,4 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | Registered the hashes for the test about ruled-out inputs, before the draw: two conditions for each of 45 functions, one that every caller keeps and one that a caller breaks, and the script that draws. There are nine functions for each of the five ways, so each way has one spare. Blind agents had checked every condition against the source. After that check, two conditions or their findings were rewritten and read again by another blind agent, and line ranges were made exact. Outcomes, thresholds and the mark are unchanged | As above. The checking agent has seen none of the items |
 | 2026-12-23 | At the coordinator's request: one more commit is required for DDNet, which records the digest of library functions that only a contract names. It has unit tests but hasn't run on DDNet yet. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | At the coordinator's request: one more commit is required for every run, which makes the search for ruled-out names read the libraries of the image that built the target. The search's result on the real code is still to come. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | Registered the final set for the test about ruled-out inputs, and the number of wrong items with a native run. The scorer now takes a planted set with a mark only if it is registered and every item has an answer, and the report says how many items were replaced and how many have a native run. Outcomes, thresholds and the mark are unchanged | As above. The checking agent has seen none of the items |
