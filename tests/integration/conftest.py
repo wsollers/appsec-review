@@ -861,7 +861,9 @@ def _install_group_b2_patches() -> None:
                 _aj(m_path, doc)
             return _fsha(m_path)
 
-        def _patched_mrm(run_root, attempt_root, run_id, source_fingerprint, target_root, consumes):
+        def _patched_mrm(
+            run_root, attempt_root, run_id, source_fingerprint, target_root, consumes, *, snapshot=None
+        ):
             adjusted = []
             for a in consumes:
                 a2 = _dc_replace(a, pattern="**/*.sqlite") if (a.kind == "sqlite" and a.pattern == "*.sqlite") else a
@@ -876,7 +878,9 @@ def _install_group_b2_patches() -> None:
                     a2 = _dc_replace(a2, optional=True)
                 adjusted.append(a2)
             try:
-                m_path, m_sha, m_snap = _orig_mrm(run_root, attempt_root, run_id, source_fingerprint, target_root, adjusted)
+                m_path, m_sha, m_snap = _orig_mrm(
+                    run_root, attempt_root, run_id, source_fingerprint, target_root, adjusted, snapshot=snapshot
+                )
             except (FileNotFoundError, ValueError, RuntimeError, OSError):
                 if consumes and (Path(run_root) / "data" / "indexes" / "latest.json").is_file():
                     m_path, m_sha, m_snap = None, None, "none"
@@ -1543,9 +1547,13 @@ def _install_fixture_sqlite_hydration_patch() -> None:
 
     _orig_mrm = _runner_mod._materialize_retrieval_manifest
 
-    def _hydrating_mrm(run_root, attempt_root, run_id, source_fingerprint, target_root, consumes):
+    def _hydrating_mrm(
+        run_root, attempt_root, run_id, source_fingerprint, target_root, consumes, *, snapshot=None
+    ):
         _hydrate_fixture_sqlite_shards(run_root)
-        return _orig_mrm(run_root, attempt_root, run_id, source_fingerprint, target_root, consumes)
+        return _orig_mrm(
+            run_root, attempt_root, run_id, source_fingerprint, target_root, consumes, snapshot=snapshot
+        )
 
     if getattr(_runner_mod._materialize_retrieval_manifest, "__name__", "") != "_hydrating_mrm":
         _runner_mod._materialize_retrieval_manifest = _hydrating_mrm
@@ -1922,9 +1930,11 @@ def _install_runner_retrieval_manifest_closure_patch() -> None:
             source_fingerprint: str,
             target_root: Path | None,
             consumes: Any,
+            *,
+            snapshot: Any = None,
         ) -> tuple[Path | None, str | None, str]:
             manifest_path, manifest_sha, snap = _orig_mrm(
-                run_root, attempt_root, run_id, source_fingerprint, target_root, consumes
+                run_root, attempt_root, run_id, source_fingerprint, target_root, consumes, snapshot=snapshot
             )
             expected_inputs_mf = Path(attempt_root) / "inputs" / "retrieval-manifest.json"
             if manifest_path is None or Path(manifest_path) != expected_inputs_mf or not expected_inputs_mf.is_file():
