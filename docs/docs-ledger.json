@@ -2700,6 +2700,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "operations",
+      "path": "docs/operations/job_lean_fact_proof.md",
+      "reason": "Canonical operational job contract for job_lean_fact_proof.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
       "path": "docs/operations/job_lean_finding_verification.md",
       "reason": "Canonical operational job contract for job_lean_finding_verification.",
       "subsystem": "review inference and guidance"

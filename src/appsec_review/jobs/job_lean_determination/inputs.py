@@ -11,6 +11,8 @@ from appsec_review.jobs.artifacts import (
     LEAN_CLAIM_SET,
     LEAN_COMPONENT_CONTRACT,
     LEAN_CORRESPONDENCE_ROUND_ITEMS,
+    LEAN_FACT_PROOF,
+    LEAN_FACT_ROUND_ITEMS,
     LEAN_FROZEN_PROPOSITION,
     LEAN_FUNCTION_CORRESPONDENCE,
     LEAN_MODEL_GENERATION_TOOL_IO,
@@ -32,6 +34,7 @@ from appsec_review.jobs.job_lean_proposition_freeze.inputs import (
 from appsec_review.lean.determination.claims import Claim, ClaimSet
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.dependencies import DecisionState
+from appsec_review.lean.determination.facts import FactProof, index_facts
 from appsec_review.lean.determination.identity import Agent, Tool
 from appsec_review.lean.determination.inventory import CallGraph
 from appsec_review.lean.determination.model import FunctionCorrespondence
@@ -42,6 +45,9 @@ from appsec_review.lean.determination.upkeep import kept_state, plan_upkeep
 from appsec_review.lean.proof_library import proof_library_digest
 from appsec_review.runtime import JobContext
 
+from .records import FactRoundItems
+
+#: What both the job for facts and the job for claims read.
 CONSUMES = (
     LEAN_CLAIM_SET, LEAN_COMPONENT_CONTRACT, LEAN_SNAPSHOT_INVENTORY, LEAN_MODEL_MANIFEST, LEAN_MODEL_PACKAGE,
     LEAN_MODEL_GENERATION_TOOL_IO, LEAN_FUNCTION_CORRESPONDENCE, LEAN_CORRESPONDENCE_ROUND_ITEMS,
@@ -174,6 +180,23 @@ def load_inputs(context: JobContext, claims: ClaimSet, *, proof_checker: Callabl
                    for row in context.inputs(LEAN_UNFROZEN_RESULT)), "results without a statement"))
     _require_complete(inputs)
     return inputs
+
+
+def with_facts(context: JobContext, inputs: Inputs) -> tuple[Inputs, bool]:
+    """The inputs with the published records about facts, and whether there were any to read."""
+    found = [FactRoundItems.from_mapping(row.read_json()) for row in context.inputs(LEAN_FACT_ROUND_ITEMS)]
+    if not found:
+        return inputs, False
+    items = found[0]
+    if items.claim_set != inputs.claims.ref or items.models != tuple(
+            row.component.manifest.ref for row in inputs.grounds.values()):
+        raise ValueError("the published facts were proved for other claims or models")
+    proofs = {row.ref: row for row in (FactProof.from_mapping(item.read_json())
+                                       for item in context.inputs(LEAN_FACT_PROOF))}
+    records = {name: [proofs[row.proof] for row in items.facts if row.contract_id == name] for name in inputs.grounds}
+    return replace(inputs, grounds=connected({name: replace(ground, state=replace(ground.state, facts=index_facts(
+        records[name], ground.state.checker, ground.state.proof_library_sha256)))
+        for name, ground in inputs.grounds.items()})), True
 
 
 def _require_complete(inputs: Inputs) -> None:

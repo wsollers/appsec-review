@@ -1,4 +1,7 @@
-"""Runs of the job on a small made-up target, with scripted tools and a scripted proof writer."""
+"""Runs of the job for facts and then of the job for claims, on a small made-up target.
+
+The tools and the proof writer are scripted.
+"""
 from __future__ import annotations
 
 import json
@@ -14,9 +17,14 @@ from typing import Any
 from appsec_review.config import JobConfig, StepConfig, TaskConfig
 from appsec_review.inference import ModelRequest, ModelResult
 from appsec_review.jobs import artifacts as A
-from appsec_review.jobs.job_lean_determination import CONSUMES, JOB_ID, PRODUCES, TOPOLOGY, build_job
+from appsec_review.jobs import job_lean_determination, job_lean_fact_proof
 from appsec_review.jobs.job_lean_determination.job import UNIT_ID
-from appsec_review.jobs.job_lean_determination.records import ClaimRow, DeterminationRoundItems, FactRow
+from appsec_review.jobs.job_lean_determination.records import (
+    ClaimRow,
+    DeterminationRoundItems,
+    FactRoundItems,
+    FactRow,
+)
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.bundle import RoundBundle, complete_bundle, save_bundle
 from appsec_review.lean.determination.checker import Compiled, ProofCheck, ProofChecker, ProofModule, Refusal
@@ -262,6 +270,7 @@ class Workbench:
 
     def __call__(self, unit: Any, resolved: Any, budget: Any, meter: Any) -> Workbench:
         meter.watch(self, "lean")
+        self.closed = False
         return self
 
     def proof_checker(self) -> Any:
@@ -454,9 +463,12 @@ def _named(rows: Iterable[Any]) -> dict[str, Any]:
 
 @dataclass(frozen=True)
 class Ran:
+    """``context`` and ``result`` are those of the job for claims, ``facts_job`` has them of the job for facts."""
+
     given: Given
     context: JobContext
     result: Mapping[str, Any]
+    facts_job: tuple[JobContext, Mapping[str, Any]] | None
     bench: Workbench
     writer: Writer
 
@@ -464,9 +476,15 @@ class Ran:
     def unit(self) -> Mapping[str, Any]:
         return self.result["outputs"][UNIT_ID]
 
+    @property
+    def facts_unit(self) -> Mapping[str, Any]:
+        return self.facts_job[1]["outputs"][job_lean_fact_proof.job.UNIT_ID]
+
+    def folder(self, artifact: Artifact) -> Path:
+        return artifact_output_dir(self.context.run_root / "jobs" / artifact.job / "default" / "attempt_0001", artifact)
+
     def _records(self, artifact: Artifact, kind: Any) -> list[Any]:
-        return [kind.from_mapping(json.loads(path.read_bytes()))
-                for path in sorted(self.context.output_dir(artifact).glob("*.json"))]
+        return [kind.from_mapping(json.loads(path.read_bytes())) for path in sorted(self.folder(artifact).glob("*.json"))]
 
     @property
     def results(self) -> dict[str, DeterminationResult]:
@@ -482,6 +500,10 @@ class Ran:
         return self._records(A.LEAN_FACT_PROOF, FactProof)
 
     @property
+    def facts(self) -> tuple[FactRow, ...]:
+        return tuple(row for record in self._records(A.LEAN_FACT_ROUND_ITEMS, FactRoundItems) for row in record.facts)
+
+    @property
     def items(self) -> DeterminationRoundItems:
         (record,) = self._records(A.LEAN_DETERMINATION_ROUND_ITEMS, DeterminationRoundItems)
         return record
@@ -490,7 +512,7 @@ class Ran:
         return next(row for row in self.items.claims if row.claim.id == claim_id)
 
     def fact(self, function_id: str) -> FactRow:
-        return next(row for row in self.items.facts if row.statement.id.endswith(function_id))
+        return next(row for row in self.facts if row.statement.id.endswith(function_id))
 
     def steps(self, claim_id: str = "V-1") -> list[tuple[str, str]]:
         return [(row.kind.value, row.result.value) for row in self.row(claim_id).steps]
@@ -500,16 +522,21 @@ class Ran:
 
     @property
     def sources(self) -> dict[str, bytes]:
-        return {path.stem: path.read_bytes()
-                for path in sorted(self.context.output_dir(A.LEAN_PROOF_SOURCE).glob("*.lean"))}
+        return {path.stem: path.read_bytes() for artifact in (A.LEAN_FACT_PROOF_SOURCE, A.LEAN_PROOF_SOURCE)
+                for path in sorted(self.folder(artifact).glob("*.lean"))}
 
     def saved(self, pattern: str) -> list[str]:
-        folder = self.context.output_dir(A.LEAN_DETERMINATION_TOOL_IO)
-        return [path.read_text("utf-8") for path in sorted(folder.glob(pattern)) if path.is_file()]
+        """The files that either job kept of what was run."""
+        return [path.read_text("utf-8") for artifact in (A.LEAN_FACT_TOOL_IO, A.LEAN_DETERMINATION_TOOL_IO)
+                for path in sorted(self.folder(artifact).glob(pattern)) if path.is_file()]
 
     def check_output(self) -> None:
-        for validate in build_job().output_validators:
-            validate(self.context, self.result)
+        done = [(job_lean_determination, (self.context, self.result))]
+        if self.facts_job is not None:
+            done.append((job_lean_fact_proof, self.facts_job))
+        for job, (context, result) in done:
+            for validate in job.build_job().output_validators:
+                validate(context, result)
 
     def as_round(self, previous: RoundBundle | None = None, component: str | None = None) -> RoundBundle:
         """What the round job keeps of this run for one contract: its records exactly as they were published."""
@@ -518,7 +545,7 @@ class Ran:
         mine = self.given.claims if place is self.given.target else ()
         whole, results = claim_set(place, *self.given.claims), tuple(self.results[row.claim_id] for row in mine)
         claims = whole if mine else whole.part(f"claims-{place.component}", ())
-        facts = [row for row in self.items.facts if row.contract_id == place.component]
+        facts = [row for row in self.facts if row.contract_id == place.component]
         named = {ref for row in facts for ref in (row.statement, row.proof)}
         proofs = [row for row in self.fact_proofs if row.ref in named]
         used = {key for row in (*results, *proofs) if row.proof is not None for key in row.proof.source_sha256s}
@@ -547,10 +574,11 @@ class Ran:
 def run(root: Path, given: Given, writer: Writer | None = None, *, name: str = "run-1",
         previous: Iterable[RoundBundle] = (), previous_run: SavedRun | None = None, named: str = "",
         source: str = scene.SOURCE, without: Iterable[Artifact] = (),
-        settings: Mapping[str, Any] | None = None, **answers: Any) -> Ran:
-    """Run the job with its validators. ``answers`` are the scripted answers of the ``Workbench``.
+        settings: Mapping[str, Any] | None = None, facts: bool = True, **answers: Any) -> Ran:
+    """Run both jobs with their validators. ``answers`` are the scripted answers of the ``Workbench``.
 
     ``named`` is the file in its folder that the configured path of each earlier round names, if any.
+    Without ``facts`` only the job for claims runs.
     """
     run_root, rounds = root / name, []
     _publish(run_root, {key: {} if key in set(without) else row for key, row in given.files.items()})
@@ -565,27 +593,38 @@ def run(root: Path, given: Given, writer: Writer | None = None, *, name: str = "
                                   "sha256": save_run(folder, previous_run, previous).sha256}
     configuration = run_root / "data" / "configuration" / "resolved.json"
     configuration.parent.mkdir(parents=True)
+    settings = {"enabled": True, **(settings or {})}
     configuration.write_text(json.dumps({"jobs": {
         "job_lean_model_generation": {"settings": shared},
+        "job_lean_determination": {"settings": settings},
         "job_lean_statement_check": {"settings": {}}}}))
-    attempt = run_root / "jobs" / JOB_ID / "default" / "attempt_0001"
-    attempt.mkdir(parents=True)
     writer, bench = writer or Writer(), Workbench(root / f"{name}-logs", given.target.checker, **answers)
-    job = build_job(infer=writer, open_toolbox=bench)
-    ((step, (task,)),) = TOPOLOGY.items()
-    context = JobContext(
-        name, "attempt_0001", "unit", ROOT, run_root, attempt, root / "metadata", {},
-        JobConfig(JOB_ID, "lean_determination", 1, None, {"enabled": True, **(settings or {})},
-                  {step: StepConfig(step, 1, {}, {task: TaskConfig(task, 1, {})})}),
-        EventLog(attempt / "events.jsonl"), target_root=write_source(root / f"{name}-source", source),
-        produces=PRODUCES, consumes=CONSUMES)
-    for validate in job.input_validators:
-        validate(context, None)
-    result = job.handler(context)
-    for trace in attempt.rglob("traceback.txt"):
-        raise AssertionError(trace.read_text())
-    done = Ran(given, context, result, bench, writer)
-    assert bench.closed or not bench.used
+    checkout = write_source(root / f"{name}-source", source)
+
+    def perform(module: Any, own: Mapping[str, Any]) -> tuple[JobContext, Mapping[str, Any]]:
+        attempt = run_root / "jobs" / module.JOB_ID / "default" / "attempt_0001"
+        attempt.mkdir(parents=True)
+        job = module.build_job(infer=writer, open_toolbox=bench)
+        ((step, (task,)),) = module.TOPOLOGY.items()
+        context = JobContext(
+            name, "attempt_0001", "unit", ROOT, run_root, attempt, root / "metadata", {},
+            JobConfig(module.JOB_ID, job.name, 1, None, own,
+                      {step: StepConfig(step, 1, {}, {task: TaskConfig(task, 1, {})})}),
+            EventLog(attempt / "events.jsonl"), target_root=checkout, produces=module.PRODUCES, consumes=module.CONSUMES)
+        for validate in job.input_validators:
+            validate(context, None)
+        result = job.handler(context)
+        for trace in attempt.rglob("traceback.txt"):
+            raise AssertionError(trace.read_text())
+        assert bench.closed or not bench.used
+        return context, result
+
+    before = None
+    if facts:
+        before = perform(job_lean_fact_proof, {name: value for name, value in settings.items()
+                                               if name in ("enabled", "workers", "total_seconds")})
+        _succeeded(before[0].attempt_root)
+    done = Ran(given, *perform(job_lean_determination, settings), before, bench, writer)
     done.check_output()
     return done
 
@@ -599,8 +638,12 @@ def _publish(run_root: Path, files: Mapping[Artifact, Mapping[str, Any]]) -> Non
                 for name, document in documents.items():
                     (folder / name).parent.mkdir(exist_ok=True, parents=True)
                     (folder / name).write_text(document if isinstance(document, str) else json.dumps(document))
-        write_instance_status(attempt, run_id=run_root.name, job_id=job_id, instance="default",
-                              attempt_id="attempt_0001", terminal_status="SUCCEEDED",
-                              started_at="2026-01-01T00:00:00+00:00", completed_at="2026-01-01T00:00:01+00:00",
-                              duration_ms=1000)
-        flip_current_symlink(attempt.parent, "attempt_0001")
+        _succeeded(attempt)
+
+
+def _succeeded(attempt: Path) -> None:
+    write_instance_status(attempt, run_id=attempt.parents[3].name, job_id=attempt.parents[1].name, instance="default",
+                          attempt_id="attempt_0001", terminal_status="SUCCEEDED",
+                          started_at="2026-01-01T00:00:00+00:00", completed_at="2026-01-01T00:00:01+00:00",
+                          duration_ms=1000)
+    flip_current_symlink(attempt.parent, "attempt_0001")

@@ -1524,12 +1524,13 @@ Jobs: `job_lean_finding_verification`.
 
 ## runtime_skills lean-proof-search
 
-Jobs: `job_lean_determination`.
+Jobs: `job_lean_determination`, `job_lean_fact_proof`.
 
 ```json
 {
   "jobs": [
-    "job_lean_determination"
+    "job_lean_determination",
+    "job_lean_fact_proof"
   ],
   "path": "pipeline/skills/lean-proof-search/SKILL.md"
 }

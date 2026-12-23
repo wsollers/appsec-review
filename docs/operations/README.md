@@ -125,6 +125,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | [Comparing Lean models with their native code](job_lean_correspondence.md) | scanners and evidence collection | current |
 | [Indexing what Lean covers](job_lean_coverage_indexing.md) | scanners and evidence collection | current |
 | [Deciding findings with Lean](job_lean_determination.md) | review inference and guidance | current |
+| [Proving facts about objects with Lean](job_lean_fact_proof.md) | review inference and guidance | current |
 | [Forked Lean finding verification](job_lean_finding_verification.md) | review inference and guidance | current |
 | [Lean formalization baseline verification](job_lean_formalization.md) | scanners and evidence collection | current |
 | [Tracking external assumptions and Lean declaration history](job_lean_history.md) | scanners and evidence collection | current |

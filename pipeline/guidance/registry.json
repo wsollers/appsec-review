@@ -1082,7 +1082,8 @@
     "lean-proof-search": {
       "path": "pipeline/skills/lean-proof-search/SKILL.md",
       "jobs": [
-        "job_lean_determination"
+        "job_lean_determination",
+        "job_lean_fact_proof"
       ]
     }
   },
