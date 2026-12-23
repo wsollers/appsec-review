@@ -87,8 +87,10 @@ contradicted. The claim is then undecided with `description_contradicted`.
 - **It counts against the description** and not only against the function that made the call. It therefore applies
   in every contract that describes the same function with the same Lean text. The English words don't matter. A
   description with another Lean text starts without contradictions.
-- **How long it counts:** Over all later rounds, until the same function with the same code has passed the same
-  number of checks or more in a repaired comparison. Until then `kept_description_tests` of the round keeps it.
+- **How long it counts:** In all later rounds that continue this one, until the Lean text changes.
+  `kept_description_tests` of the round keeps it. A later comparison that passes doesn't end it, because the
+  records don't show whether the same call was checked again ([T-5294](../TODO.md)). If the comparison itself was
+  at fault, start a run that continues no earlier round.
 - **A missing record** can hide a contradiction. If a function was compared but has no readable record for a
   description, the claim is undecided with `description_tests_missing`, and a gap gives the number for each
   contract.
