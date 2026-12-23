@@ -1,0 +1,783 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-udp-rank",
+  "title": "Smoke C++ game server: points and ranks",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "studio_udp.rank_label:f38cf10276",
+      "role": "internal",
+      "qualified_name": "studio_udp::rank_label",
+      "linkage_name": "_ZN10studio_udp10rank_labelB5cxx11Ei",
+      "unit": "gameserver/src/session_tools_test.cpp",
+      "source_path": "gameserver/src/rank_board.hpp",
+      "start_line": 40,
+      "end_line": 43,
+      "preconditions": [
+        {
+          "precondition_id": "step",
+          "statement": "step is from 0 to 31.",
+          "lean_expr": "0 ≤ step.toInt ∧ step.toInt ≤ 31",
+          "assumption_ids": [
+            "step-range"
+          ]
+        },
+        {
+          "precondition_id": "result",
+          "statement": "agg_result is live, aligned storage of 32 bytes for the returned text.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "label-result"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "label-memory-2"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.rank_label:7bbc6cf82e",
+      "role": "internal",
+      "qualified_name": "studio_udp::rank_label",
+      "linkage_name": "_ZN10studio_udp10rank_labelB5cxx11Ei",
+      "unit": "gameserver/src/udp_server.cpp",
+      "source_path": "gameserver/src/rank_board.hpp",
+      "start_line": 40,
+      "end_line": 43,
+      "preconditions": [
+        {
+          "precondition_id": "step",
+          "statement": "step is from 0 to 31.",
+          "lean_expr": "0 ≤ step.toInt ∧ step.toInt ≤ 31",
+          "assumption_ids": [
+            "step-range"
+          ]
+        },
+        {
+          "precondition_id": "result",
+          "statement": "agg_result is live, aligned storage of 32 bytes for the returned text.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "label-result"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "label-memory-1"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.PointLedger.award:59a32a56c1",
+      "role": "entry",
+      "qualified_name": "studio_udp::PointLedger::award",
+      "linkage_name": "_ZN10studio_udp11PointLedger5awardERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEElRi",
+      "unit": "gameserver/src/session_tools_test.cpp",
+      "source_path": "gameserver/src/rank_board.hpp",
+      "start_line": 47,
+      "end_line": 56,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 48 bytes.",
+          "lean_expr": "writable(this_, 48) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "ledger-storage"
+          ]
+        },
+        {
+          "precondition_id": "players",
+          "statement": "points_ is a std::map with at most 256 entries.",
+          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 256 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "assumption_ids": [
+            "ledger-players"
+          ]
+        },
+        {
+          "precondition_id": "entries",
+          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
+          "lean_expr": null,
+          "assumption_ids": [
+            "map-entries"
+          ]
+        },
+        {
+          "precondition_id": "player",
+          "statement": "player is a live std::string of fewer than 65535 bytes.",
+          "lean_expr": "aligned(player, 8) ∧ u64(player + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(player), u64(player + 8) + 1) ∧ u64(player + 8) < 65535",
+          "assumption_ids": [
+            "player"
+          ]
+        },
+        {
+          "precondition_id": "player-apart",
+          "statement": "player and its text are no part of the object.",
+          "lean_expr": "separate(this_, 48, player, 32) ∧ separate(this_, 48, ptr(player), u64(player + 8) + 1)",
+          "assumption_ids": [
+            "player-apart"
+          ]
+        },
+        {
+          "precondition_id": "total",
+          "statement": "total is a live, aligned number of 4 bytes apart from the ledger and the name.",
+          "lean_expr": "writable(total, 4) ∧ aligned(total, 4) ∧ separate(total, 4, this_, 48) ∧ separate(total, 4, player, 32) ∧ separate(total, 4, ptr(player), u64(player + 8) + 1)",
+          "assumption_ids": [
+            "total-out"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "award-memory-2"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.PointLedger.award:54d3904a46",
+      "role": "entry",
+      "qualified_name": "studio_udp::PointLedger::award",
+      "linkage_name": "_ZN10studio_udp11PointLedger5awardERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEElRi",
+      "unit": "gameserver/src/udp_server.cpp",
+      "source_path": "gameserver/src/rank_board.hpp",
+      "start_line": 47,
+      "end_line": 56,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 48 bytes.",
+          "lean_expr": "writable(this_, 48) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "ledger-storage"
+          ]
+        },
+        {
+          "precondition_id": "players",
+          "statement": "points_ is a std::map with at most 256 entries.",
+          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 256 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "assumption_ids": [
+            "ledger-players"
+          ]
+        },
+        {
+          "precondition_id": "entries",
+          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
+          "lean_expr": null,
+          "assumption_ids": [
+            "map-entries"
+          ]
+        },
+        {
+          "precondition_id": "player",
+          "statement": "player is a live std::string of fewer than 65535 bytes.",
+          "lean_expr": "aligned(player, 8) ∧ u64(player + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(player), u64(player + 8) + 1) ∧ u64(player + 8) < 65535",
+          "assumption_ids": [
+            "player"
+          ]
+        },
+        {
+          "precondition_id": "player-apart",
+          "statement": "player and its text are no part of the object.",
+          "lean_expr": "separate(this_, 48, player, 32) ∧ separate(this_, 48, ptr(player), u64(player + 8) + 1)",
+          "assumption_ids": [
+            "player-apart"
+          ]
+        },
+        {
+          "precondition_id": "total",
+          "statement": "total is a live, aligned number of 4 bytes apart from the ledger and the name.",
+          "lean_expr": "writable(total, 4) ∧ aligned(total, 4) ∧ separate(total, 4, this_, 48) ∧ separate(total, 4, player, 32) ∧ separate(total, 4, ptr(player), u64(player + 8) + 1)",
+          "assumption_ids": [
+            "total-out"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "award-memory-1"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.PointLedger.PointLedger:99122cead9",
+      "role": "internal",
+      "qualified_name": "studio_udp::PointLedger::PointLedger",
+      "linkage_name": "_ZN10studio_udp11PointLedgerC2Ev",
+      "source_path": "gameserver/src/rank_board.hpp",
+      "start_line": 45,
+      "end_line": 45,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 48 bytes.",
+          "lean_expr": "writable(this_, 48) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "ledger-storage"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.PointLedger.-PointLedger:8bb0a185e3",
+      "role": "internal",
+      "qualified_name": "studio_udp::PointLedger::~PointLedger",
+      "linkage_name": "_ZN10studio_udp11PointLedgerD2Ev",
+      "unit": "gameserver/src/session_tools_test.cpp",
+      "source_path": "gameserver/src/rank_board.hpp",
+      "start_line": 45,
+      "end_line": 45,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 48 bytes.",
+          "lean_expr": "writable(this_, 48) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "ledger-storage"
+          ]
+        },
+        {
+          "precondition_id": "players",
+          "statement": "points_ is a std::map with at most 256 entries.",
+          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 256 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "assumption_ids": [
+            "ledger-players"
+          ]
+        },
+        {
+          "precondition_id": "entries",
+          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
+          "lean_expr": null,
+          "assumption_ids": [
+            "map-entries"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.PointLedger.-PointLedger:d2047eb36f",
+      "role": "internal",
+      "qualified_name": "studio_udp::PointLedger::~PointLedger",
+      "linkage_name": "_ZN10studio_udp11PointLedgerD2Ev",
+      "unit": "gameserver/src/udp_server.cpp",
+      "source_path": "gameserver/src/rank_board.hpp",
+      "start_line": 45,
+      "end_line": 45,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 48 bytes.",
+          "lean_expr": "writable(this_, 48) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "ledger-storage"
+          ]
+        },
+        {
+          "precondition_id": "players",
+          "statement": "points_ is a std::map with at most 256 entries.",
+          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 256 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "assumption_ids": [
+            "ledger-players"
+          ]
+        },
+        {
+          "precondition_id": "entries",
+          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
+          "lean_expr": null,
+          "assumption_ids": [
+            "map-entries"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.rank_step:372903ec6a",
+      "role": "internal",
+      "qualified_name": "studio_udp::rank_step",
+      "linkage_name": "_ZN10studio_udp9rank_stepEi",
+      "source_path": "gameserver/src/rank_board.hpp",
+      "start_line": 31,
+      "end_line": 38,
+      "preconditions": [
+        {
+          "precondition_id": "points",
+          "statement": "points is from 0 to 102399.",
+          "lean_expr": "0 ≤ points.toInt ∧ points.toInt ≤ 102399",
+          "assumption_ids": [
+            "points-range"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "game-port",
+      "description": "One datagram on the UDP game port. main passes it to handle_datagram, which decodes its JSON text, and SessionTools::handle passes values from it on. Any host that can reach the port chooses them.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "ledger-storage",
+      "kind": "caller_obligation",
+      "statement": "this_ is a live, aligned PointLedger, 48 bytes in the analysed build. The only one is a member of SessionTools, which is a member of the server object, a local variable of main.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools and main",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 48) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: class SessionTools, points_",
+        "gameserver/src/udp_server.cpp: main, server"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp11PointLedger5awardERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEElRi@gameserver/src/session_tools_test.cpp",
+          "sha256": "6046989b14a13e83fbc1976616c558e0ce1b03fdb6f6fda0e4a188dd4518266c"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp11PointLedger5awardERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEElRi@gameserver/src/udp_server.cpp",
+          "sha256": "2745209106200e23c07f2e4d49bc222a878eff5908c9a8de329ea140df06ff84"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp11PointLedgerC2Ev",
+          "sha256": "85da0234e0ca69f1fa0713fde71e100fe222553d53f1362a22a18326a1f84d9f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp11PointLedgerD2Ev@gameserver/src/session_tools_test.cpp",
+          "sha256": "6be2698a91c418351e08761e8fb5775d2b121f36cc33cc132ad1022a53129de0"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp11PointLedgerD2Ev@gameserver/src/udp_server.cpp",
+          "sha256": "6f278a2cdbf898b1929683cb26b0266bcf1c1858182f7af6e70d58e912e99292"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ledger-players",
+      "kind": "data_invariant",
+      "statement": "Between calls, points_ is a std::map with at most 256 entries, one for each player with points. award adds an entry only when there are fewer. A map without entries has no root, and its first and last links point back to its own header. The number of entries is at offset 40 in the analysed build.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "PointLedger: award is its only function that changes the map",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 256 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/rank_board.hpp: class PointLedger, award, kMaxRankedPlayers",
+        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp11PointLedger5awardERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEElRi@gameserver/src/session_tools_test.cpp",
+          "sha256": "4cb0aa92a12b4b23984d584d70ec049072171ead8368f5a5209c17b6499e2ad1"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp11PointLedger5awardERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEElRi@gameserver/src/udp_server.cpp",
+          "sha256": "8f8b7b6151bf052a5c73397413315a762892a8dcde229780a61ccbea72dff536"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp11PointLedgerC2Ev",
+          "sha256": "7bbb07be40d5ae8a7e74e3985746bf315ce47709bc7e4712285e7f3bd5773693"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp11PointLedgerD2Ev@gameserver/src/session_tools_test.cpp",
+          "sha256": "e5c2fe5de3b944781c19c92bd7076402cd56dfd53af5d01013b5bc9527921074"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp11PointLedgerD2Ev@gameserver/src/udp_server.cpp",
+          "sha256": "ee1c1e51853ccc6149231dabdeab290d0da00a86686a79e3768f9a6c554d8017"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::PointLedger"
+        ],
+        "established_by": [
+          "studio_udp.PointLedger.PointLedger:99122cead9"
+        ],
+        "kept_by": [
+          "studio_udp.PointLedger.award:54d3904a46",
+          "studio_udp.PointLedger.award:59a32a56c1"
+        ],
+        "ended_by": [
+          "studio_udp.PointLedger.-PointLedger:8bb0a185e3",
+          "studio_udp.PointLedger.-PointLedger:d2047eb36f"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "map-entries",
+      "kind": "library_behavior",
+      "statement": "points_ holds the points of each player under the player's name. The C++ library keeps the entries of a std::map in a valid tree. Every entry is a live block of its own from operator new that holds the complete key and value, the links between the entries agree with each other and with the header, the keys are in order, and the map's count is the number of entries.",
+      "guarantor": "library",
+      "guarantor_detail": "std::map of the C++ library",
+      "formal_role": "ambient",
+      "lean_expr": null,
+      "origin": "model",
+      "source_refs": [
+        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h",
+        "gameserver/src/rank_board.hpp: class PointLedger, points_"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "_ZNKSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEiSt4lessIS5_ESaISt4pairIKS5_iEEE4sizeEv",
+          "sha256": "97d09f857bea83d25cc0beb32d65975a1e7fde37965c5c5714a6b42f022fd011"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEiSt4lessIS5_ESaISt4pairIKS5_iEEE5countERS9_",
+          "sha256": "ee6ca2939c856f94e6cb86c746f28a9f8bdb3a529e34b0bc45372f9614dedffe"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEiSt4lessIS5_ESaISt4pairIKS5_iEEED2Ev@gameserver/src/session_tools_test.cpp",
+          "sha256": "01e6c3e719400242553953fa136b109479a1740841fe7d22f4f945b3a003e170"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEiSt4lessIS5_ESaISt4pairIKS5_iEEED2Ev@gameserver/src/udp_server.cpp",
+          "sha256": "eb826615ab7be03c32334571791d937ee5656ebff1c17e6d9193beb581ed9003"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEiSt4lessIS5_ESaISt4pairIKS5_iEEEixERS9_@gameserver/src/session_tools_test.cpp",
+          "sha256": "1eef5dbc221f1acfb3803055d740324b6bb5d0bad32c9fe7340282316e512e92"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEiSt4lessIS5_ESaISt4pairIKS5_iEEEixERS9_@gameserver/src/udp_server.cpp",
+          "sha256": "a44f3a8a2e4b3b5262e2809702472cc76d732ad2609c729c3f289f39d0efdee2"
+        }
+      ]
+    },
+    {
+      "assumption_id": "player",
+      "kind": "caller_obligation",
+      "statement": "player is a live std::string of fewer than 65535 bytes. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. The client chooses it. on_rank uses guest when the request has no name. It comes from the JSON text of one datagram, which main receives into 65535 bytes, and decoding a JSON string never makes it longer.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_rank",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(player, 8) ∧ u64(player + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(player), u64(player + 8) + 1) ∧ u64(player + 8) < 65535",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_rank",
+        "gameserver/src/udp_server.cpp: main, recv_buf",
+        "gameserver/src/session_tools.hpp: field_text"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp11PointLedger5awardERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEElRi@gameserver/src/session_tools_test.cpp",
+          "sha256": "02b27d11a1d14fd5c9d3d032c155b215a486492b5704b0dda6077cca71df4a95"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp11PointLedger5awardERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEElRi@gameserver/src/udp_server.cpp",
+          "sha256": "a4b69592945e486b0b70229c3e1d72dcec3ae2844a22f27fe6c6fa5c2f533c5c"
+        }
+      ]
+    },
+    {
+      "assumption_id": "player-apart",
+      "kind": "caller_obligation",
+      "statement": "player and its text are no part of the object. player is a local variable or a temporary value of the caller with a text of its own.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_rank",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(this_, 48, player, 32) ∧ separate(this_, 48, ptr(player), u64(player + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_rank"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp11PointLedger5awardERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEElRi@gameserver/src/session_tools_test.cpp",
+          "sha256": "02b27d11a1d14fd5c9d3d032c155b215a486492b5704b0dda6077cca71df4a95"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp11PointLedger5awardERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEElRi@gameserver/src/udp_server.cpp",
+          "sha256": "a4b69592945e486b0b70229c3e1d72dcec3ae2844a22f27fe6c6fa5c2f533c5c"
+        }
+      ]
+    },
+    {
+      "assumption_id": "total-out",
+      "kind": "caller_obligation",
+      "statement": "total refers to a live, aligned number of 4 bytes apart from the ledger, the name and the name's text. It is a local variable of on_rank.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_rank",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(total, 4) ∧ aligned(total, 4) ∧ separate(total, 4, this_, 48) ∧ separate(total, 4, player, 32) ∧ separate(total, 4, ptr(player), u64(player + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_rank"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp11PointLedger5awardERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEElRi@gameserver/src/session_tools_test.cpp",
+          "sha256": "6046989b14a13e83fbc1976616c558e0ce1b03fdb6f6fda0e4a188dd4518266c"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp11PointLedger5awardERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEElRi@gameserver/src/udp_server.cpp",
+          "sha256": "2745209106200e23c07f2e4d49bc222a878eff5908c9a8de329ea140df06ff84"
+        }
+      ]
+    },
+    {
+      "assumption_id": "award-memory-1",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. A new entry needs one block for itself and one for a name of fewer than 65535 bytes. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The C++ library's allocator on Linux",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/rank_board.hpp: PointLedger::award",
+        "gameserver/src/session_tools.hpp: SessionTools::on_rank",
+        "deploy/k8s/gameserver.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp11PointLedger5awardERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEElRi@gameserver/src/udp_server.cpp",
+          "sha256": "8f8b7b6151bf052a5c73397413315a762892a8dcde229780a61ccbea72dff536"
+        }
+      ]
+    },
+    {
+      "assumption_id": "award-memory-2",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. A new entry needs one block for itself and one for a name of fewer than 65535 bytes. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The C++ library's allocator on Linux",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/rank_board.hpp: PointLedger::award",
+        "gameserver/src/session_tools.hpp: SessionTools::on_rank",
+        "deploy/k8s/gameserver.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp11PointLedger5awardERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEElRi@gameserver/src/session_tools_test.cpp",
+          "sha256": "4cb0aa92a12b4b23984d584d70ec049072171ead8368f5a5209c17b6499e2ad1"
+        }
+      ]
+    },
+    {
+      "assumption_id": "points-range",
+      "kind": "caller_obligation",
+      "statement": "points is from 0 to 102399. on_rank passes the total that award has just stored, and award moves every sum outside these limits to the nearest one.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_rank and PointLedger::award",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ points.toInt ∧ points.toInt ≤ 102399",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_rank",
+        "gameserver/src/rank_board.hpp: PointLedger::award, kPointCap"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp9rank_stepEi",
+          "sha256": "74270d838225d9e52341fbf6228547b91856925f10cded7334ddf7fe6690f32b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp11PointLedger5awardERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEElRi@gameserver/src/session_tools_test.cpp",
+          "sha256": "4cb0aa92a12b4b23984d584d70ec049072171ead8368f5a5209c17b6499e2ad1"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp11PointLedger5awardERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEElRi@gameserver/src/udp_server.cpp",
+          "sha256": "8f8b7b6151bf052a5c73397413315a762892a8dcde229780a61ccbea72dff536"
+        }
+      ]
+    },
+    {
+      "assumption_id": "step-range",
+      "kind": "caller_obligation",
+      "statement": "step is from 0 to 31. on_rank passes the result of rank_step for a number of points from 0 to 102399. rank_step gives the largest step whose square is at most a hundredth of the points, and a hundredth of 102399 is less than the square of 32.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_rank, rank_step and PointLedger::award",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ step.toInt ∧ step.toInt ≤ 31",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_rank",
+        "gameserver/src/rank_board.hpp: rank_step, kPointsPerStep, PointLedger::award, kPointCap"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp10rank_labelB5cxx11Ei@gameserver/src/session_tools_test.cpp",
+          "sha256": "6f43fb86327998d92852cae245fec4163a4e3a4bf4c4018d894a97c10043da7b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp10rank_labelB5cxx11Ei@gameserver/src/udp_server.cpp",
+          "sha256": "cf543ad317e31c73a60e5689471c717f7f5c9810fc36793343365449d4136b51"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp9rank_stepEi",
+          "sha256": "71391c7aa051691dda621387d1378aeb5cae150caabea70dd378c95f6a879991"
+        }
+      ]
+    },
+    {
+      "assumption_id": "label-result",
+      "kind": "caller_obligation",
+      "statement": "agg_result is live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "caller",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/rank_board.hpp: rank_label",
+        "gameserver/src/session_tools.hpp: SessionTools::on_rank"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp10rank_labelB5cxx11Ei@gameserver/src/session_tools_test.cpp",
+          "sha256": "6f43fb86327998d92852cae245fec4163a4e3a4bf4c4018d894a97c10043da7b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp10rank_labelB5cxx11Ei@gameserver/src/udp_server.cpp",
+          "sha256": "cf543ad317e31c73a60e5689471c717f7f5c9810fc36793343365449d4136b51"
+        }
+      ]
+    },
+    {
+      "assumption_id": "label-memory-1",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The texts have at most eight letters, a space and a digit. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The C++ library's allocator on Linux",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/rank_board.hpp: rank_label, kRankTitles",
+        "deploy/k8s/gameserver.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10rank_labelB5cxx11Ei@gameserver/src/udp_server.cpp",
+          "sha256": "bb01ee0ac489b61874774d9022b4d5edfd06f46055fdc927f175a3678bfbc963"
+        }
+      ]
+    },
+    {
+      "assumption_id": "label-memory-2",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The texts have at most eight letters, a space and a digit. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The C++ library's allocator on Linux",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/rank_board.hpp: rank_label, kRankTitles",
+        "deploy/k8s/gameserver.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10rank_labelB5cxx11Ei@gameserver/src/session_tools_test.cpp",
+          "sha256": "8a5c03d4c10d91fb7ed3fad073479214a248c6454c1cefed9c25b3a264573ea5"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "the entries of a std::map",
+      "reason": "The conditions describe the header of a map and its number of entries. What the entries hold is only said in words, so a result about a function that searches or changes a map stays open. A description of std::map that several contracts share can replace the condition in words."
+    },
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux and the stand-in JSON library in third_party/studio_compat. gameserver/Dockerfile builds the server that is deployed on Ubuntu 20.04 with GCC, the Release setting and the nlohmann-json3-dev package. A result holds for the analysed build. It does not carry over by itself to the deployed one, whose compiler, optimisation, JSON library and object sizes differ."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "json-library",
+      "analysed": "A small replacement for nlohmann-json from third_party/studio_compat. Its values have other sizes and another layout, and its strings end at the first zero byte.",
+      "deployed": "gameserver/Dockerfile builds the server with the nlohmann-json3-dev package of Ubuntu 20.04.",
+      "assumptions": [],
+      "source_paths": [
+        "third_party/studio_compat"
+      ]
+    },
+    {
+      "difference_id": "compiler",
+      "analysed": "Clang 18 without optimisation and the C++ library of GCC 13 on x86-64 Linux.",
+      "deployed": "gameserver/Dockerfile builds the server on Ubuntu 20.04 with the GCC and the C++ library of that system, the Release setting and -O2.",
+      "assumptions": [],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "studio-udp-server",
+      "main_path": "gameserver/src/udp_server.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ]
+}

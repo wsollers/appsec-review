@@ -1597,7 +1597,7 @@ def test_replay_that_may_lack_macros_is_partial_and_the_summary_says_so(tmp_path
     assert summary["completion_status"] == "COMPLETED_WITH_GAPS" and project["gaps"][0] in summary["gaps"]
 
 
-def test_catalog_drops_and_records_code_loading_options(tmp_path: Path) -> None:
+def test_catalog_records_the_options_it_does_not_repeat(tmp_path: Path) -> None:
     unit = _make_unit(tmp_path, repository_root=tmp_path / "empty-repo")
     staged = _stage_language_build(unit.job.run_root, unit.job.target_root, unit.job.source_fingerprint)
     compile_db = staged["native_db_path"]
@@ -1605,7 +1605,7 @@ def test_catalog_drops_and_records_code_loading_options(tmp_path: Path) -> None:
     for entry in document["entries"]:
         entry["arguments"][1:1] = ["-fplugin=/workspace/build/lint.so", "-Wp,-D_FORTIFY_SOURCE=2"]
     long_option = "-fplugin-arg-lint-text=" + "s" * 400
-    document["entries"][0]["arguments"][1:1] = [long_option]
+    document["entries"][0]["arguments"][1:1] = [long_option, "-O3"]
     compile_db.write_text(json.dumps(document), encoding="utf-8")
     summary = json.loads((unit.job.run_root / "data/language_build/summary.json").read_text())
     summary["receipts"][0]["native_compile_database"] = {
@@ -1632,6 +1632,11 @@ def test_catalog_drops_and_records_code_loading_options(tmp_path: Path) -> None:
         {"option": "-fplugin=/workspace/build/lint.so", "compile_units": 2},
         {"option": long_option[:300], "compile_units": 1}]}
     assert project["dropped_compiler_options"] == record
+    left_out = {"distinct_options": 1, "options": [{"option": "-O3", "compile_units": 1}]}
+    assert project["left_out_compiler_options"] == left_out
+    assert [command.get("left_out_options") for command in commands].count(["-O3"]) == 1
+    compilers = {command["build_compiler"] for command in commands}
+    assert set(project["build_compilers"]) == compilers and sum(project["build_compilers"].values()) == 2
     assert [fields for event, fields in unit.job.events.records if event == "CPP_COMPILER_OPTIONS_DROPPED"] == [
         {"project_key": "proj-app", "distinct_options": 2}]
 
@@ -1646,4 +1651,6 @@ def test_catalog_drops_and_records_code_loading_options(tmp_path: Path) -> None:
     published = handlers["acceptance.publish_handoff"](unit)
     summary = json.loads((unit.job.run_root / published["artifact"]["path"]).read_text(encoding="utf-8"))
     assert summary["dropped_compiler_options"] == {"proj-app": record}
+    assert summary["left_out_compiler_options"] == {"proj-app": left_out}
+    assert summary["build_compilers"] == {"proj-app": project["build_compilers"]}
     assert summary["completion_status"] == "SUCCEEDED"

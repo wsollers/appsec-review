@@ -4,7 +4,7 @@ kind: "generated"
 subsystem: "testing and operations"
 status: "current"
 jobs: []
-last reconciled: "5c9ed7fb2b00d37d161e309252a99b0868c28035"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 
 <!-- generated from: document frontmatter by scripts/generate-docs.py; do not edit -->
@@ -123,6 +123,7 @@ last reconciled: "5c9ed7fb2b00d37d161e309252a99b0868c28035"
 | [language_build](job_language_build.md) | target acquisition and build | current |
 | [Collecting findings for Lean to decide](job_lean_claim_intake.md) | scanners and evidence collection | current |
 | [Comparing Lean models with their native code](job_lean_correspondence.md) | scanners and evidence collection | current |
+| [Indexing what Lean covers](job_lean_coverage_indexing.md) | scanners and evidence collection | current |
 | [Deciding findings with Lean](job_lean_determination.md) | review inference and guidance | current |
 | [Forked Lean finding verification](job_lean_finding_verification.md) | review inference and guidance | current |
 | [Lean formalization baseline verification](job_lean_formalization.md) | scanners and evidence collection | current |

@@ -19,6 +19,7 @@ assumptions contradict each other, and a variant that does not fail leaves the f
 from __future__ import annotations
 
 import json
+import random
 import re
 import shutil
 from collections import Counter
@@ -34,9 +35,11 @@ from appsec_review.lean.compare.inputs import Case as Input
 from appsec_review.lean.compare.inputs import parameters
 from appsec_review.lean.compare.judge import Case, Run, judge, parse
 from appsec_review.lean.compare.run import ALLOCATION_LIMIT_MB, Comparer, Comparison, step_limit
+from appsec_review.lean.compare.variables import places
 from appsec_review.lean.extract.capture import Capture, CaptureError, CompileUnit, capture
+from appsec_review.lean.extract.debuginfo import pointee, sizeof, strip
 from appsec_review.lean.extract.library import Key, LeanBuild, LeanBuildError, Library, support_digest
-from appsec_review.lean.extract.llir import Function, IRSyntaxError
+from appsec_review.lean.extract.llir import Function, IRSyntaxError, Module
 from appsec_review.lean.extract.translate import Project, Refused, Translated
 from appsec_review.lean.left_files import is_regular, left_file_sha256
 
@@ -65,6 +68,8 @@ ANSWERED = ("ok", "ub", "threw", "aborted")
 NORMAL_RETURN = "normal return"
 #: Native runs for one variant. The model has already picked the inputs that look right.
 VARIANT_RUNS = 60
+#: The largest array, in bytes, that a number in a statement makes an input have.
+LARGEST = 70_000
 #: Deliberately wrong models are for judging a comparison. None is used here; the planner needs one.
 CONTROLS = 1
 
@@ -300,10 +305,11 @@ class Answer:
         return not self.holds and self.run.status in ANSWERED
 
 
-def driver(statement: LeanStatement, space: str, translated: Translated, imports: Iterable[str], fuel: int,
+def driver(statement: LeanStatement, space: str, translated: Translated, imports: Mapping[str, str], fuel: int,
            limited: bool = False) -> str:
     """A Lean program that evaluates the definitions in a statement's namespace on the cases of a file.
 
+    ``imports`` are the model's modules by name. Every variable they use starts as zeros.
     ``limited`` says that the statement's file also defines ``Limits``.
     """
     names, args = [], []
@@ -318,6 +324,7 @@ def driver(statement: LeanStatement, space: str, translated: Translated, imports
         v = "r" if len(parts) == 1 else f"r.{k + 1}"
         shown.append(f".ptr {v}" if ty == "p" else f".int 1 (b2i 1 {v})" if ty == "b" else f".int {ty[1:]} {v}")
     modules = sorted(set(imports))
+    zeroed = [f"{m}.state.map Storage.zeroed" for m in modules if "\ndef state : " in imports[m]]
     on = " ".join(["mem", *args])
     return "\n".join([
         "import Counterexample", *(f"import {m}" for m in sorted({*modules, statement.module})), "",
@@ -332,7 +339,7 @@ def driver(statement: LeanStatement, space: str, translated: Translated, imports
         f"        ({space}.outcome {fuel} {on}) }}",
         "  | _ => none", "",
         "def constants : List (String × Block) :=",
-        "  " + (" ++ ".join(f"{m}.globals" for m in modules) or "[]"), "",
+        "  " + (" ++ ".join([*(f"{m}.globals" for m in modules), *zeroed]) or "[]"), "",
         "def main (args : List String) : IO UInt32 :=",
         f"  Counterexample.main ask constants {ALLOCATION_LIMIT_MB << 20} args", "",
     ])
@@ -579,6 +586,82 @@ class SearchResult:
     versions: Mapping[str, SearchResult] = field(default_factory=dict)
 
 
+def numbers(start: Entry) -> tuple[tuple[int, ...], ...]:
+    """For each parameter, the numbers that a statement mentions together with it."""
+    text = start.statement.source
+    _, inside, version = start.space.removeprefix(start.statement.constant.rpartition(".")[0]).rpartition(".")
+    if inside:
+        text = text.partition(f"\nnamespace {version}\n")[2].partition(f"\nend {version}\n")[0]
+    binders = re.search(r"^def Allowed \(\S+ : \S+\)(.*) : Prop :=$", text, re.M)
+    near: dict[str, set[int]] = {name: set() for name in re.findall(r"\((\S+) : ", binders[1] if binders else "")}
+    for part in re.split("[???\n]", text):
+        found = set(map(int, re.findall(r"\((-?\d+) : Int\)", part)))
+        for name in near.keys() & set(re.findall(r"[^\s()]+", part)):
+            near[name] |= found
+    return tuple(tuple(sorted(found)) for found in near.values())
+
+
+def _any_value(module: Module, ref: int | None) -> bool:
+    """Whether every number of the right size is a value of this type."""
+    _, d = strip(module, ref)
+    return d is not None and d["tag_"] == "DIBasicType" and d.get("encoding") not in ("DW_ATE_boolean", "DW_ATE_float")
+
+
+def fitted(case: Input, near: Sequence[Sequence[int]], module: Module, rows: Sequence[Any],
+           rng: random.Random) -> Input:
+    """A case with numbers of the statement as arguments, and as contents and sizes of the arrays they point to.
+
+    A number is taken as it is, or one more or less, or something between it and the next one.
+    Nothing inside a structure changes. A contract does not always say how its fields belong together,
+    and the generator only makes structures that a program could have.
+    """
+    buffers = [replace(b, data=list(b.data), links=dict(b.links)) for b in case.buffers]
+    args, variables = list(case.args), places(case)
+
+    def one(values: Sequence[int]) -> int:
+        n = rng.randrange(len(values))
+        if rng.random() < 0.7:
+            return values[n] + rng.choice((-1, 0, 0, 0, 1))
+        return rng.randint(values[n], values[min(n + 1, len(values) - 1)])
+
+    for n, (row, values) in enumerate(zip(rows, near, strict=False)):
+        kind, x, y = args[n]
+        if row.role != "value" or not values or rng.random() < 0.1:
+            continue
+        if kind == "i" and _any_value(module, row.type):
+            args[n] = ("i", one(values) % (1 << 8 * sizeof(module, row.type)), 0)
+        if kind != "p" or buffers[x].links:
+            continue
+        inside = pointee(module, row.type)
+        if inside is not None and not _any_value(module, inside):
+            continue
+        data, unit = buffers[x].data, sizeof(module, inside) or 1
+        used = max([off for k, to, off in args if k == "p" and to == x]
+                   + [off for b in buffers for to, off in b.links.values() if to == x])
+        size = one(values) if rng.random() < 0.3 else max(len(data), y + unit)
+        if x not in variables.values() and used <= size <= LARGEST:
+            data += rng.randbytes(size) if rng.random() < 0.5 else bytes(size)
+            del data[size:]
+        room = (len(data) - y) // unit
+        if room > 0 and rng.random() < 0.7:
+            at = y + unit * (rng.randrange(room) if rng.random() < 0.3 else 0)
+            data[at:at + unit] = (one(values) % (1 << 8 * unit)).to_bytes(unit, "little")
+    return Input(buffers, args)
+
+
+def planned(comparer: Comparer, start: Entry, count: int, seed: int) -> Any:
+    """Generated cases for a function. In every other one, the numbers come from its statement."""
+    plan = comparer.plan(start.key, count, seed, CONTROLS)
+    near = numbers(start)
+    if isinstance(plan, Comparison) or not any(near):
+        return plan
+    unit = comparer.library.project.units[plan.translated.unit]
+    rows = parameters(unit.module, unit.layout, plan.translated.function)
+    return replace(plan, cases=[
+        fitted(case, near, unit.module, rows, random.Random(f"{seed}:{n}")) if n % 2 else case
+        for n, case in enumerate(plan.cases)])
+
+
 @dataclass
 class _Asked:
     """Cases of one function, with what a statement says about them in the model.
@@ -594,7 +677,7 @@ class _Asked:
     plan: Any = None
 
     def generate(self, prefix: str, count: int, seed: int) -> dict[str, Input]:
-        plan = self.comparer.plan(self.start.key, count, seed, CONTROLS)
+        plan = planned(self.comparer, self.start, count, seed)
         if isinstance(plan, Comparison):
             raise NotRun("not modeled", plan.reason)
         self.plan = plan
@@ -634,11 +717,13 @@ class _Asked:
         assert isinstance(translated, Translated)
         unit = project.units[translated.unit]
         rows = parameters(unit.module, unit.layout, translated.function)
+        variables = {number: kind[2:] for kind, number in places(case).items()}
         out = []
         for n, (row, (kind, x, y)) in enumerate(zip(rows, case.args, strict=True)):
             name = f"{row.name or f'argument {n}'}{f' from byte {row.offset}' if row.offset else ''}"
+            block = f"variable {variables[x]}" if x in variables else f"buffer {x}"
             value = "null" if kind == "n" else f"{x:#x}" if kind == "i" else (
-                f"byte {y} of buffer {x}, which has {len(case.buffers[x].data)} bytes")
+                f"byte {y} of {block}, which has {len(case.buffers[x].data)} bytes")
             out.append(NamedValue(f"{prefix}{name}"[:200], value))
         if pick := cid.partition("?")[2]:
             each = "the number of earlier picks" if pick == "n" else pick
@@ -710,7 +795,9 @@ class _Runs(_Asked):
     def context(self, cid: str) -> Case:
         case = self.case(cid)
         private = frozenset(n for n, b in enumerate(case.buffers) if b.private)
-        return Case(len(case.buffers), private, self.comparer.library.replaced(self.start.key), self.locate)
+        variables = places(case)
+        return Case(len(case.buffers) - len(variables), private, self.comparer.library.replaced(self.start.key),
+                    self.locate, variables)
 
     def use(self, site: tuple[str, int]) -> frozenset[ModelErrorKind]:
         """How the code uses an element address that the model blames."""
@@ -1511,7 +1598,7 @@ def sensitivity(question: Question, budget: Budget = Budget()) -> SensitivityRes
     others = question.proposition.other_versions
     originals: dict[str, list[Input]] = {}
     for one in versions:
-        plan = one.comparer.plan(one.key, budget.cases, budget.seed, CONTROLS)
+        plan = planned(one.comparer, one.start, budget.cases, budget.seed)
         if isinstance(plan, Comparison):
             tried = tuple(Attempt(edit, "not modeled", plan.reason, one.version) for edit in edits(question, budget))
             return SensitivityResult(None, tried, versions=dict.fromkeys(others))

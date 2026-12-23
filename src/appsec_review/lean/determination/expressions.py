@@ -1067,18 +1067,19 @@ def truth(term: Term, given: Iterable[Term] = ()) -> frozenset[bool]:
         size *= len(options)
         if size > _MAX_CASES:
             return frozenset((True, False))
-    cases = (dict(zip(choices, case)) for case in product(*choices.values()))
-    return frozenset(decide(case) for case in cases if all(row(case) for row in known))
+    return frozenset(decide(case) for case in product(*choices.values()) if all(row(case) for row in known))
 
 
 _ORDER = MappingProxyType({"=": (0,), "≠": (-1, 1), "<": (-1,), "≤": (-1, 0), ">": (1,), "≥": (0, 1)})
 
 
-def _table(term: Term, choices: dict[object, tuple[int, ...]]) -> Callable[[dict[object, int]], bool]:
+def _table(term: Term, choices: dict[object, tuple[int, ...]]) -> Callable[[tuple[int, ...]], bool]:
     """A function from the outcome of every comparison and fact to the truth of the term.
 
     ``choices`` collects those outcomes. A comparison has -1, 0 or 1 as its left side is less than,
     equal to or more than its right side, without the outcomes the ranges of both sides rule out.
+    A case has one outcome for each entry, in the same order. Looking them up by place keeps every
+    case from hashing whole terms.
     """
     if term.op in ("∧", "∨", "→", "¬"):
         first, *rest = (_table(row, choices) for row in term.args)
@@ -1099,13 +1100,14 @@ def _table(term: Term, choices: dict[object, tuple[int, ...]]) -> Callable[[dict
             return lambda case: True in always
     if term.op not in _COMPARE:
         choices[term] = (0, 1)
-        return lambda case: case[term] == 1
+        place = list(choices).index(term)
+        return lambda case: case[place] == 1
     left, right = term.args
     turned = repr(left) > repr(right)
     key = (right, left) if turned else (left, right)
     choices[key] = tuple(sorted(-row if turned else row for row in _outcomes(left, right)))
-    wanted = {-row if turned else row for row in _ORDER[term.op]}
-    return lambda case: case[key] in wanted
+    wanted, place = {-row if turned else row for row in _ORDER[term.op]}, list(choices).index(key)
+    return lambda case: case[place] in wanted
 
 
 def _is_computable(term: Term) -> bool:

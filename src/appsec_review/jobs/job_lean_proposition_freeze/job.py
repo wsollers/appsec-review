@@ -18,6 +18,7 @@ from appsec_review.jobs.artifacts import (
     LEAN_UNFROZEN_RESULT,
 )
 from appsec_review.jobs.job_lean_finding_verification.verifier import build_lean_runner
+from appsec_review.lean.asking import recorded
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.identity import Cost
 from appsec_review.lean.determination.proposition import FrozenProposition
@@ -121,7 +122,7 @@ def _freeze_all(unit: UnitContext, settings: PropositionFreezeSettings, inputs: 
     def author() -> Author:
         with lock:
             if not authors:
-                authors.append(Author(repository_root, job.run_root, settings, infer))
+                authors.append(Author(repository_root, job.run_root, settings, recorded(infer, unit)))
             return authors[0]
 
     freezer = Freezer(inputs, settings, author, compilers, lambda claim, functions, component: read_source(

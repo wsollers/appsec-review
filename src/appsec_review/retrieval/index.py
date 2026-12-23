@@ -386,10 +386,13 @@ def _entity_equality_digest(record: EntityRecord, raw_payload: Mapping[str, Any]
 class IndexBuilder:
     """Build one deterministic read-only shard and atomically place it in the run."""
 
+    #: The index names this class may write. A subclass has its own when no shared schema may list them.
+    names: tuple[str, ...] = INDEX_NAMES
+
     def __init__(self, path: Path, *, name: str, fingerprint: str, target_snapshot: str,
                  shard_id: str = "default", batch_size: int = DEFAULT_WRITE_BATCH_SIZE,
                  control_rows: Iterable[dfd_controls.ControlRow] | None = None):
-        if name not in INDEX_NAMES:
+        if name not in self.names:
             raise ValueError(f"unknown physical index name: {name}")
         if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
             raise ValueError("index batch size must be a positive integer")
@@ -657,6 +660,7 @@ class IndexBuilder:
             if self.name == "debug_symbols":
                 from appsec_review.retrieval.debug_symbol_index import build_lookup
                 build_lookup(database, entities)
+            self._write_lookup(database)
             for statement in _SHARD_INDEXES:
                 database.execute(statement)
             if self.name == "analysis":
@@ -665,6 +669,9 @@ class IndexBuilder:
         finally:
             writing.__exit__(None, None, None)
             database.close()
+
+    def _write_lookup(self, database: sqlite3.Connection) -> None:
+        """Add the tables a subclass keeps besides the standard ones."""
 
     def _write_streaming_database(self, stage_path: Path, temporary: Path) -> tuple[int, int]:
         from appsec_review.observability.spans import operation_phase

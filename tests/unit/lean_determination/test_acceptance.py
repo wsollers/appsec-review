@@ -45,6 +45,7 @@ from tests.unit.lean_determination.examples import (
     refuted,
     removed,
     sha,
+    throwing,
     tool,
 )
 
@@ -408,6 +409,44 @@ def test_a_refutation_that_relies_on_no_caller_holds_in_every_program() -> None:
     proposition = freeze(target, row, function_id="read_u16")
     state = target.checked(row, proposition)
     assert check_determination(refuted(target, row, proposition), row, proposition, state) == ()
+
+
+CAUGHT = "that is not shown for program {}: main has a handler for exceptions from its call of serve. (src/packet.cpp:205)"
+
+
+@pytest.mark.parametrize("settings, problem", [
+    (throwing(("server", True), ("client", True)), None),
+    (throwing(("server", True), ("client", False)), CAUGHT.format("client")),
+    (throwing(("server", True), ("client", None)), "nothing says what one does in program client"),
+    (throwing(("server", True), ("client", True), uncaught=throwing(("server", True))["uncaught"]),
+     "nothing says what one does in program client"),
+], ids=["ends-every-program", "caught-further-up", "no-answer", "program-not-looked-at"])
+def test_leaving_out_exceptions_needs_proof_that_they_end_every_program(settings: dict[str, Any], problem: str | None) -> None:
+    target, row, proposition, state = case(Target(**settings))
+    result = refuted(target, row, proposition)
+    texts = (f"external:recv leaves out exceptions because they end the program, but {problem}",) if problem else ()
+    assert check_determination(result, row, proposition, state) == texts
+    open_ = closed(reopened(result, R.ASSUMPTION_UNCONFIRMED, "external:recv", remaining_effects=()))
+    assert check_determination(open_, row, proposition, state) == (
+        () if problem else ("nothing shows that external:recv is assumption_unconfirmed",))
+
+
+def test_a_contract_without_programs_cannot_leave_out_exceptions() -> None:
+    _, row, proposition, state = case(Target(**throwing()))
+    assert (R.ASSUMPTION_UNCONFIRMED, "external:recv") in {
+        (item.reason, item.subject) for item in refutation_obstacles(row, proposition, state)}
+
+
+@pytest.mark.parametrize("changes", [
+    {"statement": "A short packet can crash the server."}, {"cwe": "CWE-400"}, {"cwe": "CWE-248"},
+], ids=["crash", "denial-of-service", "uncaught-exception"])
+def test_an_exception_that_ends_the_program_is_no_answer_to_a_claim_about_a_crash(changes: dict[str, Any]) -> None:
+    target, row, proposition, state = case(Target(**throwing(("server", True))), **changes)
+    result = refuted(target, row, proposition)
+    problem, = check_determination(result, row, proposition, state)
+    assert problem.startswith("external:recv leaves out exceptions because they end the program, but ")
+    open_ = closed(reopened(result, R.STOP_NOT_ACCEPTED, "external:recv", remaining_effects=()))
+    assert check_determination(open_, row, proposition, state) == ()
 
 
 def test_a_refutation_that_accepts_an_exception_says_that_one_may_still_happen() -> None:

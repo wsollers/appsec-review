@@ -229,6 +229,7 @@
             "statement_check",
             "fact_proof",
             "caller_coverage",
+            "uncaught_exceptions",
             "shared_facts",
             "checker",
             "settings"
@@ -894,6 +895,7 @@
         "compiler_generated",
         "status",
         "parameters",
+        "variables",
         "callees",
         "assumption_ids",
         "possible_errors",
@@ -999,6 +1001,13 @@
           "minLength": 1,
           "maxLength": 2000,
           "pattern": "\\S"
+        },
+        "variables": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/variable"
+          }
         },
         "callees": {
           "type": "array",
@@ -1393,6 +1402,44 @@
           "items": {
             "$ref": "#/$defs/uncaught_exception"
           }
+        }
+      }
+    },
+    "variable": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "qualified_name",
+        "source_type",
+        "size",
+        "constant"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S"
+        },
+        "qualified_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S"
+        },
+        "source_type": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "constant": {
+          "type": "boolean"
         }
       }
     }

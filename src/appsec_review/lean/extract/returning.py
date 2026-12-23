@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
+import posixpath
 import re
 
 from appsec_review.lean.determination.inventory import CallGraph
@@ -350,7 +351,7 @@ def place_of(program: Program, graph: CallGraph, origins: Origins, key: Key, dbg
     """The file and line of an instruction, or where its function starts."""
     found = program.digests[key[0]].m.location(dbg)
     if found and found[0] and found[1]:
-        return origins.locate(found[0])[0], found[1]
+        return origins.locate(posixpath.normpath(found[0]))[0], found[1]
     row = graph.rows[program.keys[key]]
     return row.source_path, row.start_line
 

@@ -17,14 +17,41 @@ models rest on, and says what changed since the previous round. It decides nothi
 It is off by default and needs an accepted C or C++ build from `job_cpp_compiled_analysis`. It
 publishes `NOT_APPLICABLE` when no contract in `contracts_dir` is about the target.
 
-## How a model is made
+## Process
 
-1. Every file of the C++ project that holds the contract's source files is compiled to unoptimized
-   LLVM IR with the build's own flags. Nothing is linked or run.
-2. The contract's functions, and everything they call, are translated from that IR to Lean. Nobody
-   writes a model by hand.
-3. Every module is compiled in the Lean image. A function whose module Lean rejects is listed as not
-   modeled.
+### `generate`
+
+One unit, `generate.models`, does all of the work:
+
+1. Read the contracts about the target and the shared library descriptions.
+2. Find the C++ project of each contract. Components of the same build profile share one build, so they have
+   to be in the same project.
+3. For each build profile, compile every file of the project to unoptimized LLVM IR with the build's own
+   flags. Nothing is linked or run. The inventory of its functions comes from this IR.
+4. For each component, translate the contract's functions and everything they call from that IR to Lean.
+   Nobody writes a model by hand. The published contract gets the line numbers and digests of this code.
+   Then [compare each modeled function with the build's code](#whether-the-build-has-the-same-code).
+5. Compile every module in the Lean image. A function whose module Lean rejects is listed as not modeled.
+6. If the settings name an earlier round of the component, [compare with it](#what-is-kept-from-an-earlier-round).
+7. Write the documents and `summary.json`, and a gap for everything that has no model or is in doubt.
+
+## Dataflow
+
+```mermaid
+flowchart LR
+  build["job_cpp_compiled_analysis: C++ build"] --> job["job_lean_model_generation"]
+  contracts["Component contracts"] --> job
+  libraries["Shared library descriptions"] --> job
+  saved["Saved earlier rounds"] --> job
+  job <--> compiler["Compiler image: LLVM IR"]
+  job <--> lean["Lean image: compiled modules"]
+  job --> published["Contract, inventory, manifest and models"]
+  job --> items["Round items"]
+  job --> tools["Tool records"]
+  published --> later["Later Lean jobs"]
+```
+
+## What a model covers
 
 An optimized build gets `-O0` after its own flags. The compiler follows the last `-O`, so the
 arguments in the manifest show both levels. The assumption `model:front-end-ir` states that the
@@ -40,6 +67,49 @@ of the build has an option that loads code into the compiler or takes more optio
 `-fplugin=`, `-mllvm`, `-specs=`, `--config` or `@file`. The gap shows the option. This includes options
 that `job_cpp_compiled_analysis` left out of the command. A response file (`@file`) is not expanded, even
 if the build capture saved its contents, so a build that uses response files gets no models for those files.
+
+### Whether the build has the same code
+
+An option can change the source text and not only how it is optimized. `-O2` defines `__OPTIMIZE__`, and the
+C library then supplies other code for calls such as `htons` or `atoi`. The job therefore compiles each file
+with a modeled function twice more at the build's own level: once as the build does, and once with the macros
+of a build without optimization. It compares the LLVM IR of each function before any optimization.
+
+A modeled function can have other code in the build in three ways:
+
+- its own code differs;
+- it uses a function that differs and has no model, such as `atoi`;
+- its file cannot be compared. This holds for every function of the file. It happens if the file does not
+  compile this way, if the build used another compiler than Clang, if no record names the compiler, or if
+  `job_cpp_compiled_analysis` left out an option that the tool image cannot repeat, such as `-isysroot`.
+
+Such a function keeps its model only if the contract lists a difference with the ID `compiler` or `build`
+that covers its file or has no paths. The decision about a finding then shows that difference. Otherwise the
+function gets no model, and neither do its callers. The manifest and the gap name the file and the options.
+
+`summary.json` says for every component which files were compared, in `compared_with_build`:
+
+| Field | Meaning |
+| --- | --- |
+| `path` | the file |
+| `same` | `true` if the build has the same code for every function of the file |
+| `options` | the options that the build has and the model's command does not |
+| `reason` | why the file could not be compared, or `null` |
+| `functions` | the modeled functions that may have other code, each with the differences in `covered_by` |
+| `others` | how many functions with other code no model describes or uses |
+
+The comparison has limits:
+
+- It does not show what the optimizer does with the code. The assumption `model:front-end-ir` is about that.
+  Models report most undefined behavior themselves, but not access through a pointer of another type, which
+  `-fstrict-aliasing` lets the optimizer use.
+- A file that defines no modeled function is not compared.
+- The tool image has its own Clang and C library. The build's versions are not compared with them.
+- The image has no 32-bit headers, so files built with `-m32` do not compile there and get no models.
+- Output of `job_cpp_compiled_analysis` from before it recorded `build_compiler` cannot be compared. Contracts
+  that list no `compiler` or `build` difference get no models from it.
+
+### What has no model
 
 A function that cannot be translated stays in the manifest with its reason and does not fail the job.
 A model of a function that calls code outside the model takes `ext : Ext` as its first argument, then
@@ -168,6 +238,11 @@ if it handles only some types. If a contract uses `ends_by_exception` for a func
 reason than `not_called`, the job reports a gap for it. The models are still published. A contract
 without programs gets no answers.
 
+The determination is stricter than this gap. It accepts a refutation that leaves out exceptions only if
+`ends_at_once` is true in every program of the contract, so `not_called` and a missing answer prevent it too.
+A description with `ends_by_exception` has to start with `returns or ends`. Otherwise the contract or the
+library file is refused.
+
 A contract can take descriptions of library functions from the shared files in `data/lean/libraries`,
 one per library version, by naming a file and its hash under `libraries`. The published contract has a
 copy of each description that a model uses. A component gets no model when its library file is missing,
@@ -223,8 +298,8 @@ file could call or replace any of it.
 | `enabled` | Off by default. |
 | `contracts_dir` | Folder of component contracts, inside the repository. |
 | `target` | Target name the contracts use, when it differs from the run's own target name. |
-| `previous_rounds` | One entry for each contract with an earlier round: `contract_id`, `path` and the SHA-256 of its `bundle.json`. |
-| `previous_run` | The record of the run those rounds are from: `path` and the SHA-256 of its `run.json`. Not set by default. It has the claims that no contract covers. |
+| `previous_rounds` | One entry for each contract with an earlier round: `contract_id`, `path` and the SHA-256 of its `bundle.json`. `path` is the round's folder or that file. |
+| `previous_run` | The record of the run those rounds are from: `path` and the SHA-256 of its `run.json`. `path` is the record's folder or that file. Not set by default. It has the claims that no contract covers. |
 | `boundary_functions` | For experiments: more compiled functions to leave out of the model, without changing the contract. One entry for each contract: `contract_id` and `functions`, a list of linker names. |
 | `tool_id`, `memory`, `memory_swap`, `lean_*` | Lean container and its limits, the same as `job_lean_formalization`. |
 
@@ -249,9 +324,6 @@ boundary_functions = [
 ]
 ```
 
-When a contract file changes, a resumed run makes the models again. Only models that the change affects are
-then `regenerated`.
-
 The environment variable `APPSEC_REVIEW_LEAN_CONTAINERS` limits how many Lean containers of these jobs
 and of the development sessions run at once on a host. The default is 2, and 1 allows one at a time. A
 second one starts only while at least 6 GB of memory is available, both on the host and in the group
@@ -259,6 +331,49 @@ second one starts only while at least 6 GB of memory is available, both on the h
 can't be read, only the host is checked. Each running container holds a lock on
 `/tmp/appsec-lean-container.lock` or `/tmp/appsec-lean-container-2.lock`, so a script can take part
 with `flock`. The Dagster containers have their own `/tmp`, so the stack counts separately from the host.
+
+## Gaps
+
+Each failure loses only its component or build profile. The gap names it, and `failures/` keeps the
+full error.
+
+| Gap code | Cause | What to do |
+| --- | --- | --- |
+| `producer_reported_gap` | Functions have no model. | Read the reasons in the manifest. If a second gap names functions outside the contract, add those of the target to this contract or to another one. Describe only library code with an assumption. |
+| `producer_reported_gap` with `Contradiction:` | The contract relies on a function that never returns, but its compiled code can return. | Read `reasons` in the row of `boundary_functions`. Correct the declaration in the target, or take the assumption out so that the function is modeled. |
+| `producer_reported_gap` with `Nothing confirms` | The code of such a function has a loop, an exception, a jump or a call that nothing is known about. | Read `reasons`. Results about its callers rest on the assumption alone. |
+| `producer_reported_gap` with `leaves out exceptions` | The contract says that exceptions of a function end the program, but in one program something may handle them first. | Read the reason. Describe the function with `returns or throws` instead, or list only programs where it is true. |
+| `producer_failed` | A file did not compile, the build compiles it several times with different results, or its command has an option that can change the program. | Fix the build, or build that file without the option. Until then nothing that rests on code can be kept. |
+| `input_unavailable` | A contract file, the C++ build output or the previous round cannot be used. Without the previous round the models are still published, but no round items. | Fix the named file or setting. |
+| `output_missing` | A component has no model, for example because Lean rejected the support library or two components of one build profile are in different C++ projects. | Read `failures/`. |
+
+## Acceptance
+
+Apply the [four walk checks](../processes/walk-charter.md#5-accepting-a-job-the-four-checks):
+
+- **A. Inputs:** the published contract and inventory name the source of this run. `summary.json` has a row for every
+  contract about the target, and `capture/` has the command of every file of the build.
+- **B. Independent comparison:** take a few functions of the inventory, look them up in the source, and compare lines and
+  callees. Read one short model next to its source. `job_lean_correspondence` later compares models with the
+  compiled code by running both.
+- **C. Gaps:** each function under `not_modeled` has to have a reason that fits its source. No gap that starts with
+  `Contradiction:` may stay open.
+- **D. Baseline:** with an earlier round, compare the round items with the code change. A change to one function must not
+  leave a model that calls it `reused`. Without a code change and with the same tools, the manifest has the
+  same digest as before.
+
+## Resume and invalidation
+
+A resumed run repeats this job only if no component has a model and a tool or the host is the cause, for
+example a missing image. One extra gap with `retryable: true` says so. All other gaps are final for the run,
+because a repeat would make all models again and every later Lean job would run again too. To try again
+after a fix, start a new run or use a [targeted restart](recovery-repair.md#targeted-parent-re-execution)
+from this job.
+
+When a contract file or a shared library description changes, a resumed run makes the models again. Only
+models that the change affects are then `regenerated`.
+
+The job also runs again when its settings or the C++ build have changed. An interrupted job starts over.
 
 ## Published files
 
@@ -283,27 +398,6 @@ are gone, or that have no lines in the target any more. Its `several_versions` n
 build contains more than once. The contract then has to say which `unit` it means. Its `not_modeled`
 lists the contract functions without a model, with the reason and `blocked_by`.
 
-## When something fails
-
-Each failure loses only its component or build profile. The gap names it, and `failures/` keeps the
-full error.
-
-A resumed run repeats this job only if no component has a model and a tool or the host is the cause, for
-example a missing image. One extra gap with `retryable: true` says so. All other gaps are final for the run,
-because a repeat would make all models again and every later Lean job would run again too. To try again
-after a fix, start a new run or use a [targeted restart](recovery-repair.md#targeted-parent-re-execution)
-from this job.
-
-| Gap code | Cause | What to do |
-| --- | --- | --- |
-| `producer_reported_gap` | Functions have no model. | Read the reasons in the manifest. If a second gap names functions outside the contract, add those of the target to this contract or to another one. Describe only library code with an assumption. |
-| `producer_reported_gap` with `Contradiction:` | The contract relies on a function that never returns, but its compiled code can return. | Read `reasons` in the row of `boundary_functions`. Correct the declaration in the target, or take the assumption out so that the function is modeled. |
-| `producer_reported_gap` with `Nothing confirms` | The code of such a function has a loop, an exception, a jump or a call that nothing is known about. | Read `reasons`. Results about its callers rest on the assumption alone. |
-| `producer_reported_gap` with `leaves out exceptions` | The contract says that exceptions of a function end the program, but in one program something may handle them first. | Read the reason. Describe the function with `returns or throws` instead, or list only programs where it is true. |
-| `producer_failed` | A file did not compile, the build compiles it several times with different results, or its command has an option that can change the program. | Fix the build, or build that file without the option. Until then nothing that rests on code can be kept. |
-| `input_unavailable` | A contract file, the C++ build output or the previous round cannot be used. Without the previous round the models are still published, but no round items. | Fix the named file or setting. |
-| `output_missing` | A component has no model, for example because Lean rejected the support library or two components of one build profile are in different C++ projects. | Read `failures/`. |
-
 <!-- generated:begin job=job_lean_model_generation -->
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 ## Declared job contract
@@ -317,7 +411,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L448) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L485) |
 
 ### Accepted input declarations
 

@@ -20,8 +20,10 @@ import math
 import re
 from typing import Any
 
+from appsec_review import private_index
 from appsec_review.graph.contract import FAMILY_KINDS, GRAPH_INDEX, QUERY_CODE_GRAPH
 from appsec_review.mcp.schema import TOOLS
+from appsec_review.retrieval.core import active_caller
 from appsec_review.retrieval.graph import request_error as graph_request_error
 from appsec_review.debug_symbols.contract import INDEX_NAME as DEBUG_SYMBOL_INDEX, QUERY_TOOL as QUERY_DEBUG_SYMBOLS
 from appsec_review.retrieval.debug_symbols import request_error as debug_symbol_request_error, row_in_scope
@@ -235,7 +237,13 @@ class CellCapability:
               graph_scopes=(), max_queries: int, max_turns: int, page_size: int, max_depth: int,
               max_result_bytes: int | None = None, read_view_sha256: str | None = None,
               scanner_blind: bool = False) -> "CellCapability":
-        """Issue a capability; an unknown tool, index, or cap is an application error."""
+        """Issue a capability; an unknown tool, index, or cap is an application error.
+
+        A grant of the private index is dropped and logged instead, so the cell runs as if it was never made.
+        """
+        tools, indexes = private_index.drop_grants(
+            str(run_id), tools, indexes, job_id=active_caller().get("job_id"), role=role,
+            package_id=str(package_id))
         if read_view_sha256 is not None and not re.fullmatch(r"[0-9a-f]{64}", read_view_sha256):
             raise ValueError("invalid accepted read-view pin")
         if isinstance(max_result_bytes, bool):

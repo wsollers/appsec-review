@@ -32,8 +32,13 @@ from types import MappingProxyType
 
 from .acceptance import undecided
 from .blind_spots import (
+    ABOUT_EXCEPTIONS,
+    ENDS,
+    EXCEPTION,
     MAYBE_UNSET,
     STACK_ASSUMPTION,
+    THROWS_NOT,
+    about_a_stop,
     failure_of,
     hint_of,
     out_of_stack,
@@ -90,30 +95,6 @@ _WRAPAROUND = MappingProxyType({
         "cpp/integer-multiplication-cast-to-long", "cpp/integer-overflow-tainted", "cpp/tainted-arithmetic",
         "cpp/uncontrolled-arithmetic"), ("=",)),
 })
-# Rules about an exception, about how one is handled, or about a program that ends or hangs.
-_ABOUT_EXCEPTIONS = frozenset(f"CWE-{number}" for number in (
-    248, 390, 391, 392, 393, 394, 395, 396, 397, 400, 404, 405, 431, 455, 460, 544, 600, 606, 617, 636, 674, 696, 703,
-    705, 754, 755, 756, 834, 835, 1322))
-# Rules about using up memory, time or another resource. A program that stops is then no answer.
-_ABOUT_EXHAUSTION = frozenset(f"CWE-{number}" for number in (
-    399, 401, 407, 409, 410, 730, *range(770, 777), 779, 789, 799, 833, 920, 1050, 1325, 1333))
-# A check that is said to be missing is not an exception that is said to happen.
-_THROWS_NOT = re.compile(r"\b(?:does not|doesn't|did not|didn't|never(?= throws)|fails? to|instead of|rather than) "
-                         r"throw(?:s|ing)?\b(?: an?\b)?(?: exceptions?\b)?", re.I)
-_EXCEPTION = re.compile(r"\bexceptions?\b|\bthr(?:ow|ew)|\buncaught|\bassert|\bnoexcept\b|std::terminate"
-                        r"|\b(?:length|logic|runtime|range|system|overflow|domain)_error\b|\binvalid_argument\b"
-                        r"|\bout_of_range\b|\bbad_(?:alloc|array|cast|typeid|function_call|weak_ptr|optional|variant)", re.I)
-_ENDS = re.compile(r"\bcrash|\babort|\bpanic|\bhang(?:s|ing)?\b|\bterminat(?:es?|ing|ion)\b|\bexits?\b|\bexhaust"
-                   r"|denial[ -]of[ -]service|\bdos\b|infinite loop|unresponsive|\bavailability\b|\bunhandled", re.I)
-_PROGRAM = "(?:program|process|server|service|client|daemon|app|application|game)"
-_STOPS = re.compile("|".join((
-    _ENDS.pattern, r"assert|\bfatal\b|\bhalt|\bquits?\b|\bdie[sd]?\b|\bkill|\brestarts?\b|\bfreez|\bdeadlock",
-    r"\bseg(?:mentation )?faults?\b|\bsig(?:segv|abrt|bus|fpe|kill)\b|\bstack overflow|\bout[ -]of[ -]memory\b|\boom\b",
-    r"\b(?:resource|memory|cpu|disk|bandwidth)[ -](?:consumption|leak)|\boutages?\b|\bdowntime\b|\bunavailable\b",
-    r"\bddos\b|\bden(?:y|ies|ied|ying) (?:of )?(?:the )?service",
-    r"\b(?:tak(?:es?|ing)|took|brings?|bringing|brought) (?:\w+ ){1,3}down\b",
-    rf"\b{_PROGRAM}s? (?:\w+ )?(?:stops?|stopped|goes down)\b",
-    rf"\bstop(?:s|ping)? (?:the |a )?(?:whole )?{_PROGRAM}\b")), re.I)
 # Rules about which program or command runs, and words that say so.
 _ABOUT_STARTING = frozenset(f"CWE-{number}" for number in (
     73, 74, 77, 78, 88, 94, 95, 96, 98, 114, 250, 269, 271, 272, 273, 403, 426, 427, 428, 494, 829))
@@ -137,8 +118,6 @@ _ORIGIN = re.compile("|".join((
 _TWICE = re.compile(r"\bdouble[- ](?:free|release|delete|close)|\btwice\b|\bsecond (?:time|free|release|call)\b"
                     r"|\balready (?:been )?(?:freed|released|deleted|closed)\b", re.I)
 _TWICE_RULES = frozenset({"CWE-415", "CWE-1341", "cpp/double-free"})
-# In practice these do nothing but stop the program, so another way to stop it does not answer them.
-_ONLY_STOPS = frozenset({ModelErrorKind.NULL_DEREFERENCE, ModelErrorKind.DIVISION_BY_ZERO})
 _TURNED = MappingProxyType({"=": "=", "≥": "≤", "≤": "≥"})
 _AT_LEAST = ("readable", "writable", "initialized", "plain")
 
@@ -285,8 +264,8 @@ def _check_may_throw(claim: Claim, choice: Choice) -> None:
     rule, hint, text = _said(claim, choice)
     undefined = (hint is not None and bool(hint.error_kinds)
                  and choice.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR)
-    said = _EXCEPTION.search(_THROWS_NOT.sub(" ", text)) or (None if undefined else _ENDS.search(text))
-    about = sorted({row for row in (rule, claim.cwe) if row is not None} & _ABOUT_EXCEPTIONS)
+    said = EXCEPTION.search(THROWS_NOT.sub(" ", text)) or (None if undefined else ENDS.search(text))
+    about = sorted({row for row in (rule, claim.cwe) if row is not None} & ABOUT_EXCEPTIONS)
     if about:
         why = f"{about[0]} is about exceptions, crashes or denial of service"
     elif claim.statement is None and hint is None:
@@ -300,30 +279,11 @@ def _check_may_throw(claim: Claim, choice: Choice) -> None:
 
 
 def _check_may_abort(claim: Claim, choice: Choice, kinds: tuple[ModelErrorKind, ...]) -> None:
-    """A stop of the program is no proper end when it could be the failure that is claimed, or a part of it.
-
-    An exception may be handled, but a stop always is a crash. So a claim that mentions one is
-    refused here, even if only as what follows from a fault in memory: that part of it can be true.
-    """
-    rule, hint, text = _said(claim, choice)
-    said = _EXCEPTION.search(_THROWS_NOT.sub(" ", text)) or _STOPS.search(text)
-    about = sorted({row for row in (rule, claim.cwe) if row is not None} & (_ABOUT_EXCEPTIONS | _ABOUT_EXHAUSTION))
-    only = sorted(_ONLY_STOPS.intersection(kinds))
-    if about:
-        why = f"{about[0]} is about exceptions, crashes, exhaustion or denial of service"
-    elif hint is not None and PropertyTemplate.BOUNDED_OUTPUT in hint.templates:
-        why = f"{rule} is about exhaustion"
-    elif claim.statement is None and hint is None:
-        why = "the claim names no failure, so it could be about a crash"
-    elif said:
-        why = f"the claim says {said[0]!r}, so a crash could be part of it"
-    elif only:
-        why = f"{' and '.join(only)} does harm by stopping the program, so another stop does not answer the claim"
-    else:
-        return
-    raise NotRendered(UndecidedReason.STOP_NOT_ACCEPTED,
-                      f"may_abort: {why}, and the statement would accept that the program stops. Leave may_abort out",
-                      choice.function_id)
+    """A stop of the program is no proper end when it could be the failure that is claimed, or a part of it."""
+    if why := about_a_stop(claim, kinds, choice.derived_failure):
+        raise NotRendered(UndecidedReason.STOP_NOT_ACCEPTED,
+                          f"may_abort: {why}, and the statement would accept that the program stops. Leave may_abort out",
+                          choice.function_id)
 
 
 def _check_started(claim: Claim, choice: Choice, question: Question) -> None:

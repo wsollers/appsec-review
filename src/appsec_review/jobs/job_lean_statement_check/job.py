@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from appsec_review.guidance.compose import pin_bundle
-from appsec_review.inference import Infer, ModelRequest, ModelResult, infer as default_infer
+from appsec_review.inference import Infer, infer as default_infer
 from appsec_review.interchange import GapCode, ProducerStatus, producer_gap
 from appsec_review.jobs.artifacts import (
     LEAN_CLAIM_SET,
@@ -32,6 +32,7 @@ from appsec_review.jobs.job_lean_proposition_freeze.inputs import (
     load_contracts,
     load_rounds,
 )
+from appsec_review.lean.asking import recorded
 from appsec_review.lean.determination.claims import Claim, ClaimSet
 from appsec_review.lean.determination.identity import Cost, DocumentRef
 from appsec_review.lean.determination.inventory import CODE_DEPENDENCIES, CallGraph, SnapshotInventory
@@ -47,7 +48,6 @@ from appsec_review.lean.determination.vocabulary import (
     Disposition,
     ItemKind,
 )
-from appsec_review.observability.model_calls import call_model
 from appsec_review.runtime import (
     DispatchClass,
     Job,
@@ -155,13 +155,19 @@ class _SameFinding:
 
 
 def _last_answer(task: CheckTask, rounds: Iterable[EarlierRound]) -> StatementCheck | None:
-    """The newest earlier answer about the same assumption, or about a statement for the same finding."""
+    """The newest earlier answer about the same assumption, or about a statement for the same finding.
+
+    One about a reported input has to match in both.
+    """
     found = None
     for row in rounds:
         for check in row.bundle.statement_checks:
-            if check.subject is task.subject and (
-                    check.subject_id == task.subject_id if task.claim is None or check.claim is None
-                    else row.claims.get(task.claim.id) == check.claim.id):
+            if check.subject is not task.subject:
+                continue
+            same_finding = (task.claim is None or check.claim is None
+                            or row.claims.get(task.claim.id) == check.claim.id)
+            by_name = task.claim is None or check.claim is None or task.subject is CheckSubject.REPORTED_INPUT
+            if same_finding and (check.subject_id == task.subject_id or not by_name):
                 found = check
     return found
 
@@ -178,8 +184,8 @@ def _entry(task: CheckTask, found: Kept | Reply, last: StatementCheck | None,
            counted_under: str | None) -> tuple[RoundItem | None, QuestionRow]:
     def item(disposition: Disposition, reason: str, previous: DocumentRef | None, current: DocumentRef | None,
              cost: Cost) -> RoundItem:
-        return RoundItem(ItemKind.STATEMENT_CHECK, item_name(task.subject, task.subject_id, task.subject_sha256), disposition, reason,
-                         (), None, None, previous, current, cost)
+        return RoundItem(ItemKind.STATEMENT_CHECK, item_name(task.subject, task.subject_id, task.subject_sha256),
+                         disposition, reason, (), None, None, previous, current, cost)
 
     if isinstance(found, Kept):
         ref = found.check.ref
@@ -231,16 +237,6 @@ def _items_digest(documents: Iterable[Mapping[str, Any]]) -> str:
     return canonical_json_sha256(sorted(canonical_json_sha256(row) for row in documents))
 
 
-def _recorded(infer: Infer, unit: UnitContext) -> Infer:
-    """Every call with its cost in the telemetry of the run, which is there even if this attempt never ends."""
-    def call(request: ModelRequest, *, timeout_seconds: int) -> ModelResult:
-        job = unit.job
-        return call_model(infer, request, timeout_seconds=timeout_seconds, run_root=Path(job.run_root),
-                          run_id=job.run_id, job_id=JOB_ID, attempt_id=job.attempt_id, step_id=unit.step_id,
-                          task_id=unit.task_id, retry_count=request.remediation_attempt)
-    return call
-
-
 def _unit(repository_root: Path, infer: Infer) -> Callable[[UnitContext], Mapping[str, Any]]:
     def check(unit: UnitContext) -> Mapping[str, Any]:
         job = unit.job
@@ -266,7 +262,7 @@ def _unit(repository_root: Path, infer: Infer) -> Callable[[UnitContext], Mappin
             checker, [task for row in checked for task in row.questions.tasks],
             [check for row in rounds for check in row.bundle.statement_checks], nonce=job.run_id,
             parallel=settings.parallel_questions, same_claim=_SameFinding(rounds, claims),
-            on_reply=lambda reply: write(reply_files(reply)), infer=_recorded(infer, unit), run_root=job.run_root)
+            on_reply=lambda reply: write(reply_files(reply)), infer=recorded(infer, unit), run_root=job.run_root)
         write(check_file(row.check) for row in answers.kept)
         documents = [row.to_dict() for row in _round_items(job, claims, checker, checked, answers, rounds).values()]
         for document in documents:

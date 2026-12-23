@@ -2684,6 +2684,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "operations",
+      "path": "docs/operations/job_lean_coverage_indexing.md",
+      "reason": "Canonical operational job contract for job_lean_coverage_indexing.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
       "path": "docs/operations/job_lean_determination.md",
       "reason": "Canonical operational job contract for job_lean_determination.",
       "subsystem": "review inference and guidance"
@@ -4500,6 +4508,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "schema",
+      "path": "docs/schemas/lean/harness-reading.schema.json",
+      "reason": "Closed JSON Schema contract (harness-reading.schema.json) for a plain reading of what a bounded model checking harness tests.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
       "path": "docs/schemas/lean/lean-claim-intake.schema.json",
       "reason": "Closed JSON Schema contract (lean-claim-intake.schema.json) for collecting findings as Lean claims.",
       "subsystem": "scanners and evidence collection"
@@ -4508,8 +4524,56 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "schema",
+      "path": "docs/schemas/lean/lean-claim-set.schema.json",
+      "reason": "Closed JSON Schema contract (lean-claim-set.schema.json) for the claims that Lean has to decide.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/lean/lean-component-contract.schema.json",
+      "reason": "Closed JSON Schema contract (lean-component-contract.schema.json) for a component contract: its functions, assumptions and facts.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
       "path": "docs/schemas/lean/lean-counterexample-witness.schema.json",
       "reason": "Closed JSON Schema contract (lean-counterexample-witness.schema.json) for Lean formalization and finding verification.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/lean/lean-description-tests.schema.json",
+      "reason": "Closed JSON Schema contract (lean-description-tests.schema.json) for tests of a library description against the real function.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/lean/lean-determination-result.schema.json",
+      "reason": "Closed JSON Schema contract (lean-determination-result.schema.json) for the decision for one claim.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/lean/lean-fact-proof.schema.json",
+      "reason": "Closed JSON Schema contract (lean-fact-proof.schema.json) for what became of proving one fact statement.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/lean/lean-fact-statement.schema.json",
+      "reason": "Closed JSON Schema contract (lean-fact-statement.schema.json) for what has to be proved about one function for one fact.",
       "subsystem": "scanners and evidence collection"
     },
     {
@@ -4548,8 +4612,48 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "schema",
+      "path": "docs/schemas/lean/lean-frozen-proposition.schema.json",
+      "reason": "Closed JSON Schema contract (lean-frozen-proposition.schema.json) for the statement of a claim, frozen before any proof search.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/lean/lean-function-correspondence.schema.json",
+      "reason": "Closed JSON Schema contract (lean-function-correspondence.schema.json) for how well a model function matches the compiled function.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
       "path": "docs/schemas/lean/lean-history.schema.json",
       "reason": "Closed declaration history and external assumption metadata contract.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/lean/lean-library-descriptions.schema.json",
+      "reason": "Closed JSON Schema contract (lean-library-descriptions.schema.json) for what one library version documents about its functions.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/lean/lean-maintenance-round.schema.json",
+      "reason": "Closed JSON Schema contract (lean-maintenance-round.schema.json) for what one round reused, regenerated or reopened.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/lean/lean-model-manifest.schema.json",
+      "reason": "Closed JSON Schema contract (lean-model-manifest.schema.json) for the generated Lean models of one component.",
       "subsystem": "scanners and evidence collection"
     },
     {
@@ -4588,9 +4692,49 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "schema",
+      "path": "docs/schemas/lean/lean-snapshot-inventory.schema.json",
+      "reason": "Closed JSON Schema contract (lean-snapshot-inventory.schema.json) for the fingerprint of every function in one build.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
       "path": "docs/schemas/lean/lean-statement-choice.schema.json",
       "reason": "Closed JSON Schema contract (lean-statement-choice.schema.json) for choosing the Lean statement of a claim.",
       "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/lean/lean-vulnerability-list.schema.json",
+      "reason": "Closed JSON Schema contract (lean-vulnerability-list.schema.json) for a supplied list of vulnerabilities to decide.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/lean/statement-check-answer.schema.json",
+      "reason": "Closed JSON Schema contract (statement-check-answer.schema.json) for the answer of the agent that checks a statement.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/lean/statement-check-request.schema.json",
+      "reason": "Closed JSON Schema contract (statement-check-request.schema.json) for everything the checking agent is shown.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/lean/statement-check.schema.json",
+      "reason": "Closed JSON Schema contract (statement-check.schema.json) for one independent answer about a statement, harness or assumption.",
+      "subsystem": "scanners and evidence collection"
     },
     {
       "decision_record": false,
