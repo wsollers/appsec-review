@@ -34,6 +34,7 @@ from appsec_review.lean.compare.inputs import Case as Input
 from appsec_review.lean.compare.inputs import parameters
 from appsec_review.lean.compare.judge import Case, Run, judge, parse
 from appsec_review.lean.compare.run import ALLOCATION_LIMIT_MB, FUEL, Comparer, Comparison
+from appsec_review.lean.compare.variables import places
 from appsec_review.lean.extract.capture import Capture, CaptureError, CompileUnit, capture
 from appsec_review.lean.extract.library import Key, LeanBuild, LeanBuildError, Library, support_digest
 from appsec_review.lean.extract.llir import Function, IRSyntaxError
@@ -556,8 +557,9 @@ class _Runs:
     def context(self, cid: str) -> Case:
         case = self.cases[cid]
         private = frozenset(n for n, b in enumerate(case.buffers) if b.private)
-        return Case(len(case.buffers), private, self.comparer.library.contracts(self.start.key), self.locate,
-                    self.comparer.unwatched([self.plan]))
+        variables = places(case)
+        return Case(len(case.buffers) - len(variables), private, self.comparer.library.contracts(self.start.key),
+                    self.locate, self.comparer.unwatched([self.plan]), variables)
 
     def locate(self, site: tuple[str, int]) -> tuple[str, int] | None:
         return self.comparer.locate([self.plan])(site)
@@ -629,11 +631,13 @@ class _Runs:
         assert isinstance(translated, Translated)
         unit = project.units[translated.unit]
         rows = parameters(unit.module, unit.layout, translated.function)
+        variables = {number: kind[2:] for kind, number in places(case).items()}
         out = []
         for n, (row, (kind, x, y)) in enumerate(zip(rows, case.args, strict=True)):
             name = f"{row.name or f'argument {n}'}{f' from byte {row.offset}' if row.offset else ''}"
+            block = f"variable {variables[x]}" if x in variables else f"buffer {x}"
             value = "null" if kind == "n" else f"{x:#x}" if kind == "i" else (
-                f"byte {y} of buffer {x}, which has {len(case.buffers[x].data)} bytes")
+                f"byte {y} of {block}, which has {len(case.buffers[x].data)} bytes")
             out.append(NamedValue(f"{prefix}{name}"[:200], value))
         line = case.line("case", 0)
         return (*out, NamedValue(f"{prefix}case", line)) if len(line) <= 65536 else tuple(out)

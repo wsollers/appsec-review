@@ -43,4 +43,9 @@ def ptrEqNegated (p q : Ptr) (s : Site) : M Bool := do pure (!(← ptrEq p q s))
 
 def strlenPlusOne (p : Ptr) (s : Site) : M (BitVec 64) := do pure ((← Libc.strlen p s) + 1)
 
+/-- Guards of local statics that skip the first use, or forget it. -/
+def guardAcquireNever (_ : Ptr) (_ : Site) : M (BitVec 32) := pure 0
+def guardTestDone (_ : Ptr) (_ : Site) : M (BitVec 8) := pure 1
+def guardReleaseDropped (_ : Ptr) (_ : Site) : M Unit := pure ()
+
 end CxxModel.Wrong

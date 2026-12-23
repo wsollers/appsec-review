@@ -15,6 +15,8 @@ from typing import Any
 from appsec_review.lean.extract.debuginfo import NoTypeInfo, Parameter, parameters, pointee, sizeof, strip
 from appsec_review.lean.extract.llir import Function, Layout, Module
 
+from . import variables
+
 SIZES = (0, 1, 2, 3, 4, 5, 7, 8, 9, 12, 15, 16, 17, 20, 24, 31, 32, 33, 40, 48, 63, 64, 65, 80, 100)
 COUNT_WORDS = {"len", "length", "size", "n", "num", "count", "cnt", "cap", "capacity", "bytes", "max", "limit", "sz"}
 INDEX_WORDS = {"idx", "index", "pos", "offset", "off", "i", "j", "slot", "at", "start", "end"}
@@ -98,8 +100,10 @@ class _Scope:
 class Generator:
     """Cases for one function. The same seed and code always give the same cases."""
 
-    def __init__(self, module: Module, layout: Layout, fn: Function, related: Sequence[Function], heap: str, seed: int) -> None:
+    def __init__(self, module: Module, layout: Layout, fn: Function, related: Sequence[Function], heap: str, seed: int,
+                 used: Sequence[variables.Variable] = ()) -> None:
         self.m, self.fn, self.heap, self.seed = module, fn, heap, seed
+        self.variables = used
         self.params = parameters(module, layout, fn)
         found = constants(fn)
         for f in related:
@@ -127,6 +131,7 @@ class Generator:
     def one(self) -> Case:
         self.case = Case()
         scope = _Scope()
+        variables.add(self, self.variables, scope)
         slots: list[tuple[str, int, int] | None] = [None] * len(self.params)
         whole: dict[str, int] = {}
         for i, p in enumerate(self.params):
@@ -146,6 +151,7 @@ class Generator:
         self.case.args = [s if s is not None else ("i", 0, 0) for s in slots]
         if self.rng.random() < 0.04:
             self.scramble()
+        variables.put_last(self.case)
         return self.case
 
     def piece(self, buffer: int, p: Parameter) -> tuple[str, int, int]:
@@ -159,7 +165,7 @@ class Generator:
 
     def scramble(self) -> None:
         """Leave a few bytes indeterminate."""
-        full = [b for b in self.case.buffers if b.data]
+        full = [b for b in self.case.buffers if b.data and not variables.is_guard(b)]
         for b in self.rng.sample(full, min(len(full), 1)):
             for _ in range(self.rng.randint(1, 4)):
                 k = self.rng.randrange(len(b.data))

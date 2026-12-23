@@ -177,7 +177,7 @@ class Statics:
             return Address(own)
         self._open.add((unit, gv.name))
         try:
-            data = self._contents(unit, gv)
+            data = self.contents(unit, gv)
         except (Refuse, IRSyntaxError) as e:
             self.problems[own] = as_refusal(e)
             return Address(own)
@@ -246,12 +246,12 @@ class Statics:
         assert gv is not None
         align = max(gv.align, 1)
         if gv.constant and gv.linkage not in ("weak", "common"):
-            return GlobalData(name, align, self._contents(unit, gv))
+            return GlobalData(name, align, self.contents(unit, gv))
         return Storage(name, align, self.units[unit].layout.size(gv.ty), gv.constant, unit, symbol, gv.thread_local)
 
     # -- contents
 
-    def _contents(self, unit: str, gv: GlobalVar) -> tuple[Item, ...]:
+    def contents(self, unit: str, gv: GlobalVar) -> tuple[Item, ...]:
         size = self.units[unit].layout.size(gv.ty)
         if size > GLOBAL_LIMIT:
             raise Refuse("large constant table", detail=f"{gv.name} has {size} bytes")

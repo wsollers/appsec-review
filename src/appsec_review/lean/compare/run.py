@@ -18,14 +18,17 @@ from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Any
 
 from appsec_review.container_runtime.executor import ContainerExecutor, Mount
 from appsec_review.lean.extract.capture import Capture, native_request
 from appsec_review.lean.extract.leanprint import LeanModule
 from appsec_review.lean.extract.library import Key, LeanBuild, Library
+from appsec_review.lean.extract.statics import Storage
 from appsec_review.lean.extract.translate import Refused, Translated
 from appsec_review.lean.left_files import UnusableFile, is_regular, left_file_sha256, read_left_file
 
+from . import variables
 from .calls import Entry, lean_driver, native_shims, native_symbols
 from .controls import choose, counting_printer
 from .inputs import Case as Input
@@ -207,7 +210,8 @@ class Comparer:
             if isinstance(other, Translated) and k[0] == t.unit:
                 related.append(other.function)
         try:
-            cases = Generator(unit.module, unit.layout, t.function, related, self.heap(key), seed).generate(count)
+            used = variables.variables(project.statics, t.state)
+            cases = Generator(unit.module, unit.layout, t.function, related, self.heap(key), seed, used).generate(count)
             native_shims([(t.function, unit.layout)])
         except NoGenerator as e:
             result.reason = f"no input generator: {e}"
@@ -231,12 +235,15 @@ class Comparer:
         captured = self.capture.units[unit]
         extra = self.linked_units(unit, plans)
         symbols = self.symbols(unit, extra, plans)
+        state = self.variables(plans)
+        hidden = variables.shared_names(project.statics, state, [unit, *extra])
+        local = [s for s in state.values() if variables.file_local(s) and s.name not in hidden]
         module = project.units[unit].module
         internal = sorted(
             {p.translated.symbol for p in plans if "internal" in p.translated.function.linkage}
             | {s for name, s in symbols.items() if name[2:] != s}
         )
-        rows = []
+        rows: list[dict[str, Any]] = []
         for n, name in enumerate([unit, *extra]):
             u = self.capture.units[name]
             rows.append(
@@ -245,12 +252,12 @@ class Comparer:
                     "argv": list(u.argv),
                     "cwd": u.cwd,
                     "output": f"unit{n}.o",
-                    "globalize": internal if name == unit else [],
+                    "globalize": sorted({*(internal if name == unit else []), *(s.symbol for s in local if s.unit == name)}),
                 }
             )
         assert captured.ir_path is not None
         shims = native_shims([(p.translated.function, project.units[unit].layout) for p in plans])
-        (folder / "shims.inc").write_text(shims + native_symbols(symbols))
+        (folder / "shims.inc").write_text(shims + native_symbols(symbols) + variables.native_variables(state, hidden))
         shutil.copyfile(RUNTIME, folder / "native_runtime.cpp")
         (folder / "cases.txt").write_text("\n".join(lines) + "\n")
         result = native_request(
@@ -295,13 +302,24 @@ class Comparer:
                  for m in NAMED.findall(self.library.module(k).text)}
         return {("f:" if kind == "code" else "g:") + name: statics.home(name) for kind, name in sorted(found)}
 
+    def variables(self, plans: Sequence[_Plan]) -> dict[str, Storage]:
+        out: dict[str, Storage] = {}
+        for p in plans:
+            t = self.library.translated(p.result.key)
+            assert isinstance(t, Translated)
+            out |= t.state
+        return out
+
     def symbols(self, unit: str, extra: Sequence[str], plans: Sequence[_Plan]) -> dict[str, str]:
         """The linker symbols to look up, by the name in the model.
 
         A file-local symbol has to be made global for that, so it needs a name no other unit uses."""
         units = self.library.project.units
+        state = self.variables(plans)
         out = {}
         for name, (home, symbol) in self.named(plans).items():
+            if name[2:] in state:
+                continue  # The table of variables has these.
             if name[2:] == symbol:
                 out[name] = symbol
             elif home == unit and symbol:
@@ -448,7 +466,8 @@ class Comparer:
         for i, case in enumerate(p.cases):
             there = native.get(f"{n}.{i}", missing)
             private = frozenset(b for b, x in enumerate(case.buffers) if x.private)
-            context = Case(len(case.buffers), private, contracts, locate, unwatched)
+            at = variables.places(case)
+            context = Case(len(case.buffers) - len(at), private, contracts, locate, unwatched, at)
 
             def verdict(k: int, there: Run = there, i: int = i, context: Case = context) -> Verdict:
                 mine = model.get(f"{n}.{i}.{k}", missing)
