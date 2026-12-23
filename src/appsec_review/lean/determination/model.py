@@ -748,6 +748,8 @@ class ModelManifest(Document):
         unique_by(result.functions, lambda row: row.key, "manifest.functions")
         functions = unique_by(result.functions, lambda row: row.function_id, "manifest.functions")
         unique_by(result.generated_assumptions, lambda row: row.assumption_id, "manifest.generated_assumptions")
+        if named := next((row.assumption_id for row in result.generated_assumptions if row.searched), None):
+            raise ValueError(f"manifest: {named} names functions to search for, which only a contract can do")
         unique_by(result.boundary_functions, lambda row: row.key, "manifest.boundary_functions")
         unique_by(result.uncaught_exceptions, lambda row: row.program_id, "manifest.uncaught_exceptions")
         unique_by(result.searches, lambda row: row.program_id, "manifest.searches")

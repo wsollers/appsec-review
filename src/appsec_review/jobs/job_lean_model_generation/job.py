@@ -51,11 +51,13 @@ from appsec_review.lean.determination.upkeep import plan_upkeep
 from appsec_review.lean.extract.boundary import blocking_functions, bounded_program
 from appsec_review.lean.extract.build_difference import COVERING, BuildComparison
 from appsec_review.lean.extract.capture import Capture, CaptureError
+from appsec_review.lean.extract.compiled_modules import CompiledModules
 from appsec_review.lean.extract.inventory import Key, Origins, Program, build_inventory
 from appsec_review.lean.extract.library import LeanBuild, LeanBuildError, support_modules
 from appsec_review.lean.extract.manifest import (
     BlockingFunction,
     ManifestError,
+    ModelFacts,
     ModelPackage,
     Toolchain,
     build_manifest,
@@ -73,6 +75,7 @@ from appsec_review.observability.findings.target_identity import ResolvedTargetI
 from appsec_review.runtime import Job, JobContext, TargetAccess, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.artifacts import sanitize_instance_slug
 from appsec_review.runtime.configuration import configuration_snapshot
+from appsec_review.storage.atomic import atomic_json
 
 from .functions import Comparison, FunctionRow, counted, function_rows, new_elsewhere
 from .named import doubts
@@ -87,8 +90,7 @@ from .project import (
     compile_project,
     files_all_missing,
     folder_identity,
-    imported_names,
-    library_files,
+    library_record,
     open_project,
     origins_of,
     run_commit,
@@ -189,6 +191,7 @@ class _Generation:
     gaps: list[dict[str, Any]] = field(default_factory=list)
     folders: dict[tuple[str, str], str] = field(default_factory=dict)
     lean: LeanTools | None = None
+    modules: CompiledModules = field(default_factory=CompiledModules)
     host_failures: list[str] = field(default_factory=list)
     new_functions: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     scopes: Sequence[IndexScope] = ()
@@ -351,11 +354,13 @@ class _Generation:
         graph = CallGraph(inventory)
         libraries: list[LinkedLibrary] = []
         self.attempt(f"finding the library files for build profile {name}", (),
-                     lambda: libraries.extend(library_files(native, project, program, work / "libraries")))
+                     lambda: libraries.extend(native.libraries(project, program, work / "libraries")))
         imports: list[LibraryImports | str] = []
         if names := names_to_search(row for contract in contracts for row in contract.assumptions):
             self.attempt(f"reading what the libraries of build profile {name} use", (),
-                         lambda: imports.append(imported_names(native, project, program, names, work / "imports")))
+                         lambda: imports.append(native.imports(project, program, names, work / "imports")))
+        atomic_json(saved / "libraries.json",
+                    library_record(project, native.image, libraries, imports[0] if imports else None))
         exceptions = Exceptions(program, graph, origins)
         ready = _Profile(program, graph, origins, Toolchain(compiler, self.lean.tool, native.image), exceptions,
                          tuple(libraries), NamesUsed(exceptions, imports[0] if imports else "they could not be read"),
@@ -456,12 +461,14 @@ class _Generation:
         """Generate the models and compile them. A function Lean rejects is listed as not modeled."""
         assert self.lean is not None
         library = component_library(contract, program, profile.graph)
+        facts = ModelFacts(library, profile.graph)
         different: dict[Key, str] = {}
 
         def make(moved: ComponentContract, **rejected: Mapping[str, str]) -> ModelPackage:
             return build_manifest(program, profile.graph, moved, profile.chain, profile.origins, f"manifest:{name}",
                                   library=library, blocking=blocking, exceptions=profile.exceptions,
-                                  libraries=profile.libraries, different=different, uses=profile.uses, **rejected)
+                                  libraries=profile.libraries, different=different, uses=profile.uses, facts=facts,
+                                  **rejected)
 
         rebound = rebind_contract(contract, profile.graph, {})
         package = make(rebound.contract)
@@ -480,7 +487,7 @@ class _Generation:
             raise ValueError(f"{new[0]} has a model that was not compared with the build")
         build = LeanBuild(self.lean.runner, self.tool_io / folder / "lean")
         build.add(package.modules)
-        rejected = build.compile([*support_modules(), *package.modules])
+        rejected = self.modules.compile(build, [*support_modules(), *package.modules])
         if broken := sorted(set(rejected) & set(support_modules())):
             raise ValueError(f"Lean rejects the support library: {broken[0]}: {rejected[broken[0]]}")
         return (make(rebound.contract, rejected=rejected) if rejected else package), rebound
