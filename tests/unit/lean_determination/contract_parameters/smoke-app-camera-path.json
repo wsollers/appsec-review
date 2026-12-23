@@ -1,0 +1,40 @@
+{
+  "sources": [
+    "app/src/camera_path.cpp"
+  ],
+  "parameters": {
+    "(anonymous namespace)::DollyTrack::advance": "this_:Ptr step:32",
+    "(anonymous namespace)::DollyTrack::DollyTrack": "this_:Ptr",
+    "(anonymous namespace)::PathEditor::undo": "this_:Ptr",
+    "(anonymous namespace)::PathEditor::commit": "this_:Ptr next:Ptr",
+    "(anonymous namespace)::PathEditor::insert": "this_:Ptr key:Ptr",
+    "(anonymous namespace)::PathEditor::remove": "this_:Ptr",
+    "(anonymous namespace)::PathEditor::select": "this_:Ptr index:64",
+    "(anonymous namespace)::PathEditor::PathEditor": "this_:Ptr",
+    "(anonymous namespace)::PathEditor::~PathEditor": "this_:Ptr",
+    "(anonymous namespace)::PathTiming::PathTiming": "this_:Ptr",
+    "(anonymous namespace)::frames_for": "duration_ms:32 fps:32",
+    "(anonymous namespace)::put_symbol": "code:Ptr symbol:32 position:32",
+    "(anonymous namespace)::plan_timing": "duration_ms:32 lead_in_ms:32 fps:32 timing:Ptr",
+    "(anonymous namespace)::encode_share": "seed:Ptr code:Ptr",
+    "(anonymous namespace)::seed_from_hex": "agg_result:Ptr text:Ptr",
+    "(anonymous namespace)::ease_per_frame": "timing:Ptr range:32",
+    "(anonymous namespace)::path_positions": "agg_result:Ptr timing:Ptr range:32",
+    "(anonymous namespace)::PathKey::PathKey": "this_:Ptr",
+    "(anonymous namespace)::key_json": "agg_result:Ptr key:Ptr",
+    "(anonymous namespace)::put_char": "code:Ptr value:8",
+    "(anonymous namespace)::ShareCode::ShareCode": "this_:Ptr",
+    "(anonymous namespace)::edit_keys": "agg_result:Ptr edits:Ptr",
+    "(anonymous namespace)::hex_digit": "c:8",
+    "(anonymous namespace)::run_dolly": "agg_result:Ptr steps:Ptr",
+    "camera::preview_camera_path": "agg_result:Ptr body:Ptr",
+    "(anonymous namespace)::DollyTrack::offset": "this_:Ptr",
+    "(anonymous namespace)::DollyTrack::furthest": "this_:Ptr",
+    "(anonymous namespace)::PathEditor::keys": "this_:Ptr",
+    "(anonymous namespace)::PathEditor::selected": "this_:Ptr out:Ptr",
+    "(anonymous namespace)::PathEditor::insert::(unnamed)::operator()": "this_:Ptr a:Ptr b:Ptr"
+  },
+  "outside": {
+    "_ZNSt13runtime_errorC2EPKc": "void (ptr, ptr)"
+  }
+}
