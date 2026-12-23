@@ -145,6 +145,9 @@
       "commit": "8039fe12ef4a8cd52759dc3f742f29ead40ab86a"
     },
     {
+      "commit": "adb340c6f97ab8343b744fe0bbf1965629fbd342"
+    },
+    {
       "commit": "fd89b5e7387bb9f1f19a900f71da7ea06f22deb6",
       "target": "ddnet"
     },
@@ -168,14 +171,6 @@
       "commit": null,
       "target": "appsec-review-smoke-cpp",
       "still_missing": "the fix for the build plan, which leaves out the separate builds of app and gameserver"
-    },
-    {
-      "commit": null,
-      "still_missing": "the comparison of the kinds of failure that the author and the second agent named with what the statement claims"
-    },
-    {
-      "commit": null,
-      "still_missing": "the fix so that a wrong result confirms only a finding that reports one"
     },
     {
       "commit": null,

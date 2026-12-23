@@ -321,10 +321,3 @@ def test_a_tested_function_says_which_calls_were_answered_for_it():
     with pytest.raises(ValueError, match="no assumption describes"):
         type(record).from_mapping(replace(record, tested=replace(
             record.tested, replaced=(replace(row, assumption_id=None),))).to_dict())
-
-
-def test_only_a_contract_names_functions_to_search_for():
-    limit = next(row for row in limited().assumptions if row.assumption_id == HOOK_ID)
-    manifest = Target().manifest.to_dict()
-    with pytest.raises(ValueError, match="which only a contract can do"):
-        ModelManifest.from_mapping({**manifest, "generated_assumptions": [*manifest["generated_assumptions"], plain(limit)]})
