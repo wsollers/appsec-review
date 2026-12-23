@@ -515,6 +515,21 @@ def test_what_a_description_takes_for_granted_has_to_hold_in_every_program(
         () if problem else ("nothing shows that limit:libc/no-hook is assumption_unconfirmed",))
 
 
+@pytest.mark.parametrize("settings, problem", [
+    (searching(("server", ())), None),
+    (searching(("server", (OWN_CODE,))), "in program server, set_recv_hook is used by serve in src/packet.cpp:205"),
+    (searching(("server", ()), names=("other",)),
+     "program server could not be searched completely: the model job did not search it for set_recv_hook"),
+], ids=["used-nowhere", "own-code", "searched-for-something-else"])
+def test_what_a_rule_of_the_generator_takes_for_granted_has_to_hold_too(settings: dict[str, Any], problem: str | None) -> None:
+    (described, limit), ((caller, unknown),) = settings["facts"], settings["generated"]
+    rule = replace(unknown, assumption_id="library:recv", statement="recv returns.", limits=described.limits)
+    limit = replace(limit, origin=V.AuthorKind.DETERMINISTIC)
+    target, row, proposition, state = case(Target(**{**settings, "facts": (), "generated": ((caller, rule), ("", limit))}))
+    found = check_determination(refuted(target, row, proposition), row, proposition, state)
+    assert found == ((f"limit:libc/no-hook is not shown to hold for library:recv: {problem}",) if problem else ())
+
+
 def test_a_decision_that_does_not_use_the_description_does_not_need_what_it_takes_for_granted() -> None:
     target = Target(**searching(("server", (OWN_CODE,))))
     row = claim(target, locations=(READER,))
