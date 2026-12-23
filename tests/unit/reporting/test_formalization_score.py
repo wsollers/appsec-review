@@ -1035,7 +1035,7 @@ def test_run_that_ended_without_a_model_is_finished_and_says_why(tmp_path: Path)
     scored = scored_on(found)
     assert not any("did not finish" in note for note in scored["verdicts"]["value"]["notes"])
     text = render({**scored, "corrections": []})
-    assert "finished. It saved no round, so all its claims are undecided." in text
+    assert "finished. It saved no round that counts, so all its claims are undecided." in text
     assert "Reasons given: packets got no model; codec got no model." in text
 
 
@@ -1188,6 +1188,40 @@ def test_job_that_ran_again_after_it_had_ended_is_reported(tmp_path: Path) -> No
     found = read_runs("list-1", named(made), [saved_in(attempt(run, ROUND, 1, "SUCCEEDED", **{CHECK: 2}), made)], tmp_path)
     assert found.runs[0]["ran_again"] == [CHECK]
     assert "had already ended ran again" in scored_on(found)["verdicts"]["value"]["notes"][-1]
+
+
+def test_a_round_may_be_saved_later_if_no_job_before_it_ran_again(tmp_path: Path) -> None:
+    target = Target()
+    row = claim(target)
+    made = make_run(target, (row,), (), (no_contract(row),))
+
+    def saved_after(name: str, *first: str, checks: tuple[int, int], retry: bool = False) -> dict[str, Any]:
+        """The run whose first attempt to save a round ended without one."""
+        run = tmp_path / name / made.saved.record.run_id
+        gaps = attempt(run, "job_lean_model_generation", 1, "COMPLETED_WITH_GAPS") / "gaps.jsonl"
+        gaps.write_text(json.dumps({"retryable": retry}) + "\n", encoding="utf-8")
+        for number, status in enumerate(first, 1):
+            attempt(run, CHECK, number, status, job_lean_model_generation=1)
+        attempt(run, ROUND, 1, "COMPLETED_WITH_GAPS", **{CHECK: checks[0]})
+        entry = saved_in(attempt(run, ROUND, 2, "SUCCEEDED", **{CHECK: checks[1]}), made)
+        [state] = read_runs("list-1", named(made), [entry], tmp_path).runs
+        return state
+
+    state = saved_after("only saved again", "SUCCEEDED", checks=(1, 1))
+    assert state["ran_again"] == []
+    assert [(part["attempt_id"], part["counts_for"]) for part in state["attempts"] if part["job_id"] == ROUND] == [
+        ("attempt_0001", "none"), ("attempt_0002", "all")]
+    assert saved_after("had not ended", "FAILED", "SUCCEEDED", checks=(1, 2))["ran_again"] == []
+    assert saved_after("a tool had failed", "SUCCEEDED", "SUCCEEDED", checks=(1, 2), retry=True)["ran_again"] == [CHECK]
+    with pytest.raises(ValueError, match="must not run again"):
+        saved_after("decided again", "SUCCEEDED", "SUCCEEDED", checks=(1, 2))
+
+    run = tmp_path / "decided again" / made.saved.record.run_id
+    intake = attempt(run, "job_lean_claim_intake", 1, "SUCCEEDED")
+    took_in(intake, target, row)
+    found = read_runs("list-1", named(made), [{"claims": str(intake / "out")}], tmp_path)
+    assert (found.rows["V-1"].reason, found.runs[0]["finished"]) == ("no_saved_round", True)
+    assert "a round saved later does not count" in render({**scored_on(found), "corrections": []})
 
 
 def test_second_attempt_counts_only_for_what_missed_the_first(tmp_path: Path) -> None:
