@@ -9,6 +9,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
 from appsec_review.jobs.job_lean_proposition_freeze.inputs import EarlierRound
+from appsec_review.jobs.job_lean_proposition_freeze.records import Route
 from appsec_review.lean.determination.acceptance import undecided
 from appsec_review.lean.determination.bundle import RoundBundle, SavedPart, by_ref, complete_bundle
 from appsec_review.lean.determination.changes import FunctionChange, diff_inventories
@@ -16,6 +17,7 @@ from appsec_review.lean.determination.claims import Claim, ClaimSet
 from appsec_review.lean.determination.facts import FactProof, FactStatement
 from appsec_review.lean.determination.identity import DocumentRef
 from appsec_review.lean.determination.inventory import CallGraph, SnapshotInventory
+from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.result import DeterminationResult
 from appsec_review.lean.determination.reuse import follow_on
 from appsec_review.lean.determination.rounds import (
@@ -88,6 +90,7 @@ class _Assembly:
             home = self._home(claim, result)
             self.home[claim.claim_id] = home
             self.results[claim.claim_id] = result or self._unanswered(claim, home)
+        self.stated = {row.claim.id: self._proposition_home(row) for row in published.propositions}
 
     def _before(self, claim: Claim, contract_id: str | None) -> EarlierRound | None:
         """The part of the previous run whose decision this claim continues, by the rule of the freeze job."""
@@ -137,18 +140,21 @@ class _Assembly:
 
     # What each part gets.
 
-    def _proposition_home(self, contract: DocumentRef, claim: DocumentRef) -> str:
-        name = self.contracts.get(contract)
-        if name is None or self.home.get(claim.id) != name or self.claims[claim.id].ref != claim:
-            raise ValueError(f"the statement for claim {claim.id} was made for contract {contract.id}, but the claim "
-                             f"belongs to {self.home.get(claim.id) or 'no contract'}")
+    def _proposition_home(self, row: FrozenProposition) -> str:
+        """The contract that uses the statement. A kept one still names the version it was written for."""
+        name, frozen = self.contracts.get(row.contract), self.frozen.get(row.claim.id)
+        if name is None and frozen is not None and frozen.route is Route.KEPT and frozen.record == row.ref:
+            name = frozen.contract_id
+        if name is None or self.home.get(row.claim.id) != name or self.claims[row.claim.id].ref != row.claim:
+            raise ValueError(f"the statement for claim {row.claim.id} was made for contract {row.contract.id}, but the "
+                             f"claim belongs to {self.home.get(row.claim.id) or 'no contract'}")
         return name
 
     def _freeze_items(self) -> dict[str | None, list[RoundItem]]:
         found: dict[str | None, list[RoundItem]] = {}
         if self.made.freeze is None:
             return found
-        now = {row.ref: self.contracts[row.contract] for row in self.made.propositions}
+        now = {row.ref: self.stated[row.claim.id] for row in self.made.propositions}
         old = {row.ref: part.contract_id for part in self.previous for row in part.propositions}
         for item in self.made.freeze.items:
             claim_id = item.subject.removeprefix("proposition:")
@@ -228,7 +234,7 @@ class _Assembly:
             total_cost(every), RefutationCount.of(results), moves=moves)
         return complete_bundle(RoundBundle(
             record, component.contract, inventory, component.manifest, claims, component.correspondences,
-            tuple(row for row in self.made.propositions if self.contracts[row.contract] == name), results,
+            tuple(row for row in self.made.propositions if self.stated[row.claim.id] == name), results,
             statement_checks=component.checks, fact_statements=statements, fact_proofs=proofs,
             sources=self._sources(results, proofs)), last, self._elsewhere(name))
 
@@ -247,8 +253,6 @@ class _Assembly:
 
     def assemble(self) -> SavedDocuments:
         made = self.made
-        for row in made.propositions:
-            self._proposition_home(row.contract, row.claim)
         divided: dict[str | None, list[DeterminationResult]] = {name: [] for name in (None, *made.components)}
         for claim_id, home in self.home.items():
             divided[home].append(self.results[claim_id])

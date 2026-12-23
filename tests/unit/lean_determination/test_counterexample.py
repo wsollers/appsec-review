@@ -189,7 +189,11 @@ class Build:
         tag, site = self.runner.sites[module]
         occurs = self.runner.occurs if outcome.startswith("ok") else "0" * len(self.runner.occurs)
         text = f"{cid} {allowed:d}{within} {holds:d} {occurs}- {outcome.format(tag=tag, site=site)}\n"
-        return text + (f"{cid}~ 0 0 - {outcome.format(tag=tag, site=site)}\n" if outcome.startswith("ub") else "")
+        text += f"{cid}~ 0 0 - {outcome.format(tag=tag, site=site)}\n" if outcome.startswith("ub") else ""
+        if self.runner.other is not None and not entered:
+            allowed, holds, outcome = self.runner.other(far, room, n)
+            text += f"{cid}?255 {allowed:d}{within} {holds:d} {occurs}- {outcome.format(tag=tag, site=site)}\n"
+        return text
 
 
 class Runs(Comparer):
@@ -211,8 +215,11 @@ class Runs(Comparer):
 
 def comparer(tmp: Path, *, lean: Lean = lean, native: Native = native, occurs: str = "1",
              rejected: Mapping[str, str] | None = None, within: Callable[[int], bool] = bool,
-             other: str = "") -> Comparer:
-    """``other`` is what the second file compiles to. The native function sees its ``item`` as ``other``."""
+             other: str = "", another_pick: Lean | None = None) -> Comparer:
+    """``other`` is what the second file compiles to. The native function sees its ``item`` as ``other``.
+
+    ``another_pick`` answers for the runs in which open results are something else.
+    """
     (tmp / "source/src").mkdir(parents=True)
     (tmp / "source" / UNIT).write_text(SOURCE)
     (tmp / "lean").mkdir()
@@ -222,7 +229,8 @@ def comparer(tmp: Path, *, lean: Lean = lean, native: Native = native, occurs: s
             (tmp / f"{n}.ll").write_text(ir)
             project.add_unit(unit, ir)
             units[unit] = CapturedUnit(unit, ("cc", "-c", unit), "/target", "0" * 64, tmp / f"{n}.ll")
-    runner = SimpleNamespace(lean=lean, native=native, occurs=occurs, within=within, sites={})
+    runner = SimpleNamespace(lean=lean, native=native, occurs=occurs, within=within, sites={},
+                             other=another_pick)
     build = Build(tmp / "lean", runner, rejected or {}, {})
     result = Runs(Library(project), Capture(tmp / "source", {}, units), None, build, tmp / "work")  # type: ignore[arg-type]
     for unit in units:
@@ -383,6 +391,37 @@ def test_another_real_failure_is_recorded_but_not_as_claimed(tmp_path: Path, cha
     example = result.counterexample
     assert example is not None and example.native is not None and example.native.reproduced
     assert (result.as_claimed, example.model_error) == (False, K.OUT_OF_BOUNDS_READ)
+
+
+def test_a_failure_that_needs_another_open_result_is_found_and_native_code_decides(tmp_path: Path) -> None:
+    def fine(far: bool, room: int, n: int) -> tuple[bool, bool, str]:
+        return lean(far, room, n)[0], True, "ok i 0"
+
+    for name, code, reproduced in (("shown", native, True), ("not shown", lambda *_: Run("ok", values=[("i", 0)]), False)):
+        result = search(question(tmp_path / name, lean=fine, another_pick=lean, native=code), FEW)
+        example = result.counterexample
+        assert example is not None and example.native is not None
+        assert (result.as_claimed, example.native.reproduced) == (reproduced, reproduced)
+        assert "Mem.pick returns 255" in next(v.value for v in example.inputs if v.name == "open results")
+        # Each input counts once. What the native code does with it is one of the possible results.
+        assert result.cases <= FEW.cases and not result.disagreements and not result.unmatched
+
+
+def test_a_wrong_model_shows_when_native_code_matches_none_of_the_tried_open_results(tmp_path: Path) -> None:
+    def returns(value: int) -> Lean:
+        return lambda far, room, n: (lean(far, room, n)[0], True, f"ok i {value}")
+
+    def without_answer(far: bool, room: int, n: int) -> tuple[bool, bool, str]:
+        return lean(far, room, n)[0], False, "stuck {tag} {site} no model"
+
+    found = {}
+    for name, other in (("wrong", returns(2)), ("right", returns(0)), ("unanswered", without_answer)):
+        found[name] = search(question(tmp_path / name, lean=returns(1), another_pick=other,
+                                      native=lambda *_: Run("ok", values=[("i", 0)])), FEW)
+        assert not found[name].failing and not found[name].disagreements
+    assert len(found["wrong"].unmatched) == found["wrong"].allowed
+    assert "native matches none of 2 tried runs" in found["wrong"].unmatched[0]
+    assert not found["right"].unmatched and not found["unanswered"].unmatched
 
 
 def test_an_input_outside_the_assumptions_is_never_a_confirmation(tmp_path: Path) -> None:

@@ -135,11 +135,11 @@ def without_optimization(argv: Sequence[str]) -> tuple[str, ...]:
 def distinct_commands(units: Collection[CompileUnit], recorded: Mapping[str, str]) -> tuple[CompileUnit, ...]:
     """The commands of one file that may give different code, in an order that does not depend on the build's."""
     found: dict[tuple[str, tuple[str, ...]], CompileUnit] = {}
-    for unit in sorted(units, key=lambda unit: (unit.directory, unit.argv)):
+    for unit in sorted(units, key=lambda unit: (unit.directory, unit.argv, unit.removed)):
         try:
             argv = base_arguments(unit, recorded)
         except CaptureError:
-            argv = unit.argv
+            argv = (*unit.argv, *unit.removed)
         found.setdefault((unit.directory, argv), unit)
     return tuple(found.values())
 
@@ -148,7 +148,8 @@ def open_project(scope: IndexScope, folder: Path) -> Project:
     """Prepare the accepted files of ``scope``. ``folder`` is used only for a project below the target root.
 
     A file that is not C or C++ is returned as failed, because the inventory must not describe the
-    project as complete without it.
+    project as complete without it. Each unit keeps the options that the C++ job removed from its command,
+    so that :func:`base_arguments` can refuse it.
     """
     prefix = project_prefix(scope.root)
     source = scope.case_root / "source"
@@ -159,9 +160,10 @@ def open_project(scope: IndexScope, folder: Path) -> Project:
     rows = container_compile_database(scope.root, supported, TARGET, case_root=scope.case_root)
     recorded = {TARGET: f"{TARGET}/{prefix}".rstrip("/")}
     commands: dict[str, list[CompileUnit]] = defaultdict(list)
-    for row in rows:
+    for command, row in zip(supported, rows, strict=True):
         path = prefix + row["file"][len(TARGET) + 1:]
-        commands[path].append(CompileUnit(path, row["directory"], without_optimization(row["arguments"])))
+        commands[path].append(CompileUnit(path, row["directory"], without_optimization(row["arguments"]),
+                                          tuple(command.get("dropped_options", ()))))
     units = {path: distinct_commands(found, recorded) for path, found in sorted(commands.items())}
     failed = tuple(CapturedUnit(row.path, (), TARGET, None, None, f"not C or C++: {row.reason}") for row in unsupported)
     mounts = {scope.case_root / name: target for name, target in MOUNTS.items() if (scope.case_root / name).is_dir()}

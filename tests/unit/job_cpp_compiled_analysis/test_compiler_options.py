@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from appsec_review.jobs.compiler_options import split_code_loading_options
+from appsec_review.jobs.compiler_options import may_carry_macros_or_includes, split_code_loading_options
 from appsec_review.jobs.job_cpp_compiled_analysis import job as cpp_job
 
 CODE_LOADING = {
@@ -14,6 +14,7 @@ CODE_LOADING = {
     "gcc-plugin-directory": ["-iplugindir=plugins"],
     "frontend-load": ["-Xclang", "-load", "-Xclang", "p.so"],
     "frontend-add-plugin": ["-Xclang", "-add-plugin", "-Xclang", "p"],
+    "frontend-plugin-argument": ["-Xclang", "-plugin-arg-p", "-Xclang", "level=1"],
     "frontend-pass-plugin": ["-Xclang", "-fpass-plugin=p.so"],
     "frontend-joined": ["-Xclang=-load"],
     "preprocessor-list": ["-Wp,-load,p.so"],
@@ -35,6 +36,11 @@ CODE_LOADING = {
     "program-directory-long": ["--prefix=tools"],
     "llvm-option": ["-mllvm", "-inline-threshold=100"],
 }
+CAN_CARRY_CONTEXT = {
+    "preprocessor-list", "preprocessor-list-after-define", "preprocessor-list-after-dependency-file",
+    "configuration-file", "configuration-file-separate", "configuration-directory", "response-file", "gcc-specs",
+    "gcc-specs-long", "program-directory", "program-directory-separate", "program-directory-long",
+}
 ORDINARY = [
     "-Wp,-D_FORTIFY_SOURCE=2", "-Wp,-U_FORTIFY_SOURCE,-D_FORTIFY_SOURCE=2", "-Wp,-MD,obj/a.d", "-Wp,-MMD,obj/a.d",
     "-Wall", "-Wl,-Bstatic", "-Wl,-z,relro", "-fPIC", "-fprofile-use=a.profdata", "-ffile-prefix-map=/a=/b",
@@ -48,6 +54,17 @@ def test_code_loading_option_is_dropped_with_its_value(option: list[str]) -> Non
     kept, dropped = split_code_loading_options(["-DA", *option, "-DB", "a.cpp"])
     assert kept == ["-DA", "-DB", "a.cpp"]
     assert " ".join(dropped) == " ".join(option)
+
+
+@pytest.mark.parametrize("name", CODE_LOADING)
+def test_only_option_files_lists_and_directories_can_carry_macros_or_includes(name: str) -> None:
+    _, dropped = split_code_loading_options(CODE_LOADING[name])
+    assert [may_carry_macros_or_includes(entry) for entry in dropped] == [name in CAN_CARRY_CONTEXT]
+
+
+def test_forwarded_option_file_can_carry_macros() -> None:
+    _, dropped = split_code_loading_options(["-Xpreprocessor", "@more.rsp"])
+    assert dropped == ["-Xpreprocessor @more.rsp"] and may_carry_macros_or_includes(dropped[0])
 
 
 def test_ordinary_options_are_kept_in_order() -> None:

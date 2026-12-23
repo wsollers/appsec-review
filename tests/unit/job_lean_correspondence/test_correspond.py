@@ -15,8 +15,10 @@ WHOLE = Target(scope=("serve",))
 BOOM = RuntimeError("the container was killed")
 
 
-def gaps(done) -> list[tuple[str, str, bool]]:
-    return [(row["code"].upper(), row["scope_id"], row["retryable"]) for row in round_gaps("packet", done, "compare.x")]
+def gaps(done) -> list[tuple[str, str]]:
+    rows = round_gaps("packet", done, "compare.x")
+    assert not any(row["retryable"] for row in rows), "one component's gap would make every resume repeat the job"
+    return [(row["code"].upper(), row["scope_id"]) for row in rows]
 
 
 def levels(done) -> dict[str, str]:
@@ -41,7 +43,7 @@ def test_a_function_is_tested_only_when_nothing_disagreed_and_the_check_can_fail
 def test_a_disagreement_is_a_result_and_a_refusal_is_one_gap() -> None:
     assert gaps(run(WHOLE, Fake({"parse": DISAGREED}))) == []
     refused = Fake({"parse": {"reason": "no input generator"}, "serve": {"reason": "no input generator"}})
-    assert gaps(run(WHOLE, refused)) == [("PRODUCER_REPORTED_GAP", "packet", False)]
+    assert gaps(run(WHOLE, refused)) == [("PRODUCER_REPORTED_GAP", "packet")]
 
 
 @pytest.mark.parametrize("fault, reason", [(BOOM, "the container was killed"), (None, "returned nothing")],
@@ -54,7 +56,7 @@ def test_a_function_that_fails_is_tried_alone_and_costs_no_other_its_record(faul
     assert fake.calls[0] == ("parse", "read_u16", "serve") and fake.calls[-1] == ("parse",)
     assert done.unfinished == ("parse",) and reason in (done.records["parse"].reason or "")
     assert done.records["parse"].tested is None
-    assert gaps(done) == [("PRODUCER_FAILED", "parse", True)]
+    assert gaps(done) == [("PRODUCER_FAILED", "parse")]
 
 
 def test_time_lost_in_a_failed_attempt_is_part_of_the_cost() -> None:
@@ -73,7 +75,7 @@ def test_functions_of_the_contract_go_first_and_those_not_reached_say_so() -> No
     assert len(done.not_reached) == 1 and done.unfinished == done.not_reached
     late = done.records[done.not_reached[0]]
     assert late.level is CorrespondenceLevel.NONE and "not reached within the 15 s" in (late.reason or "")
-    assert gaps(done) == [("TRUNCATED", "packet", True)]
+    assert gaps(done) == [("TRUNCATED", "packet")]
 
 
 def test_nothing_starts_when_no_time_is_left() -> None:
@@ -83,7 +85,7 @@ def test_nothing_starts_when_no_time_is_left() -> None:
     assert started == [], "preparing a comparison takes minutes, so it must not start either"
     assert len(done.not_reached) == 3 and done.unfinished == done.not_reached
     assert all("not reached within the 0 s" in (row.reason or "") for row in done.records.values())
-    assert gaps(done) == [("TRUNCATED", "packet", True)]
+    assert gaps(done) == [("TRUNCATED", "packet")]
 
 
 def test_a_model_the_manifest_does_not_name_is_not_compared() -> None:
@@ -92,7 +94,7 @@ def test_a_model_the_manifest_does_not_name_is_not_compared() -> None:
 
     assert fake.calls == [("serve",)]
     assert levels(done) == {"parse": "none", "read_u16": "none", "serve": "tested"}
-    assert gaps(done) == [("PRODUCER_FAILED", "read_u16", True), ("PROVENANCE_UNAVAILABLE", "parse", False)]
+    assert gaps(done) == [("PRODUCER_FAILED", "read_u16"), ("PROVENANCE_UNAVAILABLE", "parse")]
 
 
 def test_unchanged_functions_keep_their_record_without_starting_anything() -> None:
@@ -153,7 +155,7 @@ def test_when_no_comparison_can_start_kept_records_survive_and_one_gap_says_why(
     assert levels(again) == {"parse": "none", "read_u16": "tested", "serve": "none"}
     assert again.unfinished == ("parse", "serve")
     assert "the build image is missing" in (again.records["parse"].reason or "")
-    assert gaps(again) == [("PRODUCER_BLOCKED", "packet", True)]
+    assert gaps(again) == [("PRODUCER_BLOCKED", "packet")]
 
 
 def test_the_round_of_another_contract_is_refused() -> None:

@@ -754,12 +754,22 @@
           "generated_tm7",
           "independent_club_verification",
           "lead_triage",
+          "lean_determination_result",
+          "lean_determination_round_items",
+          "lean_determination_tool_io",
+          "lean_fact_proof",
+          "lean_fact_statement",
           "lean_finding_results",
           "lean_finding_verification_summary",
           "lean_finding_witnesses",
           "lean_freeze_round_items",
           "lean_frozen_proposition",
+          "lean_maintenance_round",
+          "lean_next_run_settings",
+          "lean_proof_source",
           "lean_proposition_freeze_tool_io",
+          "lean_round_bundle",
+          "lean_run_record",
           "lean_statement_check",
           "lean_statement_check_request",
           "lean_statement_check_response",
@@ -842,8 +852,10 @@
           "job_final_report_publication",
           "job_independent_review_club",
           "job_inference_security_review",
+          "job_lean_determination",
           "job_lean_finding_verification",
           "job_lean_proposition_freeze",
+          "job_lean_round_record",
           "job_lean_statement_check",
           "job_openvex_export",
           "job_owasp_control_assessment",
@@ -8449,6 +8461,330 @@
       "access": "sanitized_metadata_only",
       "authority": "producer_evidence",
       "bucket": "review_products",
+      "dataset": "lean_determination_result",
+      "description": "Whether each claim is refuted, confirmed, removed or undecided. One file for each claim, named after its content.",
+      "family": "formal_verification",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_lean_determination",
+      "producer_languages": {
+        "basis": "job_lean_determination: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/lean-determination-result/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_lean_determination.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "checkout"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "review_products",
+      "dataset": "lean_determination_round_items",
+      "description": "What happened to each fact and claim in this round, with every step, its time and its model use.",
+      "family": "formal_verification",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_lean_determination",
+      "producer_languages": {
+        "basis": "job_lean_determination: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/lean-determination-round-items/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_lean_determination.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "checkout"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "review_products",
+      "dataset": "lean_determination_tool_io",
+      "description": "Model requests and answers, refused proofs, checker and native output, and container receipts.",
+      "family": "formal_verification",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_lean_determination",
+      "producer_languages": {
+        "basis": "job_lean_determination: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=protected; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/container-execution/1",
+      "sensitivity": "sensitive",
+      "source": "docs/generated/inventory.json: jobs.job_lean_determination.datasets",
+      "stage": "protected",
+      "store": "retrieval",
+      "target_access": "checkout"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "review_products",
+      "dataset": "lean_fact_proof",
+      "description": "The record that stands for each fact statement, proved or not, named after its content.",
+      "family": "formal_verification",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_lean_determination",
+      "producer_languages": {
+        "basis": "job_lean_determination: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/lean-fact-proof/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_lean_determination.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "checkout"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "review_products",
+      "dataset": "lean_fact_statement",
+      "description": "Statements about how objects are kept that claims of this round rest on, named after their content.",
+      "family": "formal_verification",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_lean_determination",
+      "producer_languages": {
+        "basis": "job_lean_determination: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/lean-fact-statement/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_lean_determination.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "checkout"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "review_products",
+      "dataset": "lean_proof_source",
+      "description": "Lean source of every proof that a result or fact proof of this round names, named after its SHA-256.",
+      "family": "formal_verification",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_lean_determination",
+      "producer_languages": {
+        "basis": "job_lean_determination: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/lean-proof-source/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_lean_determination.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "checkout"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "review_products",
       "dataset": "lean_finding_results",
       "description": "Per-finding Lean kernel verification verdicts, axiom audits, and source correspondence classifications.",
       "family": "inference_review",
@@ -8876,6 +9212,222 @@
       "stage": "artifact_only",
       "store": "retrieval",
       "target_access": "checkout"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "review_products",
+      "dataset": "lean_maintenance_round",
+      "description": "What the round of one component contract kept, made again, decided or ended, and its cost. The same record as in its bundle.",
+      "family": "formal_verification",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_lean_round_record",
+      "producer_languages": {
+        "basis": "job_lean_round_record: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/lean-maintenance-round/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_lean_round_record.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "review_products",
+      "dataset": "lean_next_run_settings",
+      "description": "The previous_run and previous_rounds settings with which a later run continues from this one.",
+      "family": "formal_verification",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_lean_round_record",
+      "producer_languages": {
+        "basis": "job_lean_round_record: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/lean-next-run-settings/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_lean_round_record.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "review_products",
+      "dataset": "lean_round_bundle",
+      "description": "One folder for each component contract with everything its round decided and rests on. A later run starts from it.",
+      "family": "formal_verification",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_lean_round_record",
+      "producer_languages": {
+        "basis": "job_lean_round_record: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/lean-round-bundle/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_lean_round_record.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "review_products",
+      "dataset": "lean_run_record",
+      "description": "The saved run: run.json names the round of each contract and holds the claims that no round has, with their records beside it.",
+      "family": "formal_verification",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_lean_round_record",
+      "producer_languages": {
+        "basis": "job_lean_round_record: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/lean-run-record/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_lean_round_record.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
     },
     {
       "access": "sanitized_metadata_only",
@@ -25488,6 +26040,12 @@
         "job_inference_security_review/review_packages",
         "job_inference_security_review/review_verification_coverage",
         "job_inference_security_review/scores_and_findings",
+        "job_lean_determination/lean_determination_result",
+        "job_lean_determination/lean_determination_round_items",
+        "job_lean_determination/lean_determination_tool_io",
+        "job_lean_determination/lean_fact_proof",
+        "job_lean_determination/lean_fact_statement",
+        "job_lean_determination/lean_proof_source",
         "job_lean_finding_verification/lean_finding_results",
         "job_lean_finding_verification/lean_finding_verification_summary",
         "job_lean_finding_verification/lean_finding_witnesses",
@@ -25496,6 +26054,10 @@
         "job_lean_proposition_freeze/lean_frozen_proposition",
         "job_lean_proposition_freeze/lean_proposition_freeze_tool_io",
         "job_lean_proposition_freeze/lean_unfrozen_result",
+        "job_lean_round_record/lean_maintenance_round",
+        "job_lean_round_record/lean_next_run_settings",
+        "job_lean_round_record/lean_round_bundle",
+        "job_lean_round_record/lean_run_record",
         "job_lean_statement_check/lean_statement_check",
         "job_lean_statement_check/lean_statement_check_request",
         "job_lean_statement_check/lean_statement_check_response",
@@ -25540,8 +26102,10 @@
         "job_final_report_publication",
         "job_independent_review_club",
         "job_inference_security_review",
+        "job_lean_determination",
         "job_lean_finding_verification",
         "job_lean_proposition_freeze",
+        "job_lean_round_record",
         "job_lean_statement_check",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -25640,6 +26204,12 @@
         "job_inference_security_review/review_packages",
         "job_inference_security_review/review_verification_coverage",
         "job_inference_security_review/scores_and_findings",
+        "job_lean_determination/lean_determination_result",
+        "job_lean_determination/lean_determination_round_items",
+        "job_lean_determination/lean_determination_tool_io",
+        "job_lean_determination/lean_fact_proof",
+        "job_lean_determination/lean_fact_statement",
+        "job_lean_determination/lean_proof_source",
         "job_lean_finding_verification/lean_finding_results",
         "job_lean_finding_verification/lean_finding_verification_summary",
         "job_lean_finding_verification/lean_finding_witnesses",
@@ -25648,6 +26218,10 @@
         "job_lean_proposition_freeze/lean_frozen_proposition",
         "job_lean_proposition_freeze/lean_proposition_freeze_tool_io",
         "job_lean_proposition_freeze/lean_unfrozen_result",
+        "job_lean_round_record/lean_maintenance_round",
+        "job_lean_round_record/lean_next_run_settings",
+        "job_lean_round_record/lean_round_bundle",
+        "job_lean_round_record/lean_run_record",
         "job_lean_statement_check/lean_statement_check",
         "job_lean_statement_check/lean_statement_check_request",
         "job_lean_statement_check/lean_statement_check_response",
@@ -25692,8 +26266,10 @@
         "job_final_report_publication",
         "job_independent_review_club",
         "job_inference_security_review",
+        "job_lean_determination",
         "job_lean_finding_verification",
         "job_lean_proposition_freeze",
+        "job_lean_round_record",
         "job_lean_statement_check",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -25792,6 +26368,12 @@
         "job_inference_security_review/review_packages",
         "job_inference_security_review/review_verification_coverage",
         "job_inference_security_review/scores_and_findings",
+        "job_lean_determination/lean_determination_result",
+        "job_lean_determination/lean_determination_round_items",
+        "job_lean_determination/lean_determination_tool_io",
+        "job_lean_determination/lean_fact_proof",
+        "job_lean_determination/lean_fact_statement",
+        "job_lean_determination/lean_proof_source",
         "job_lean_finding_verification/lean_finding_results",
         "job_lean_finding_verification/lean_finding_verification_summary",
         "job_lean_finding_verification/lean_finding_witnesses",
@@ -25800,6 +26382,10 @@
         "job_lean_proposition_freeze/lean_frozen_proposition",
         "job_lean_proposition_freeze/lean_proposition_freeze_tool_io",
         "job_lean_proposition_freeze/lean_unfrozen_result",
+        "job_lean_round_record/lean_maintenance_round",
+        "job_lean_round_record/lean_next_run_settings",
+        "job_lean_round_record/lean_round_bundle",
+        "job_lean_round_record/lean_run_record",
         "job_lean_statement_check/lean_statement_check",
         "job_lean_statement_check/lean_statement_check_request",
         "job_lean_statement_check/lean_statement_check_response",
@@ -25844,8 +26430,10 @@
         "job_final_report_publication",
         "job_independent_review_club",
         "job_inference_security_review",
+        "job_lean_determination",
         "job_lean_finding_verification",
         "job_lean_proposition_freeze",
+        "job_lean_round_record",
         "job_lean_statement_check",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -25944,6 +26532,12 @@
         "job_inference_security_review/review_packages",
         "job_inference_security_review/review_verification_coverage",
         "job_inference_security_review/scores_and_findings",
+        "job_lean_determination/lean_determination_result",
+        "job_lean_determination/lean_determination_round_items",
+        "job_lean_determination/lean_determination_tool_io",
+        "job_lean_determination/lean_fact_proof",
+        "job_lean_determination/lean_fact_statement",
+        "job_lean_determination/lean_proof_source",
         "job_lean_finding_verification/lean_finding_results",
         "job_lean_finding_verification/lean_finding_verification_summary",
         "job_lean_finding_verification/lean_finding_witnesses",
@@ -25952,6 +26546,10 @@
         "job_lean_proposition_freeze/lean_frozen_proposition",
         "job_lean_proposition_freeze/lean_proposition_freeze_tool_io",
         "job_lean_proposition_freeze/lean_unfrozen_result",
+        "job_lean_round_record/lean_maintenance_round",
+        "job_lean_round_record/lean_next_run_settings",
+        "job_lean_round_record/lean_round_bundle",
+        "job_lean_round_record/lean_run_record",
         "job_lean_statement_check/lean_statement_check",
         "job_lean_statement_check/lean_statement_check_request",
         "job_lean_statement_check/lean_statement_check_response",
@@ -25996,8 +26594,10 @@
         "job_final_report_publication",
         "job_independent_review_club",
         "job_inference_security_review",
+        "job_lean_determination",
         "job_lean_finding_verification",
         "job_lean_proposition_freeze",
+        "job_lean_round_record",
         "job_lean_statement_check",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -26096,6 +26696,12 @@
         "job_inference_security_review/review_packages",
         "job_inference_security_review/review_verification_coverage",
         "job_inference_security_review/scores_and_findings",
+        "job_lean_determination/lean_determination_result",
+        "job_lean_determination/lean_determination_round_items",
+        "job_lean_determination/lean_determination_tool_io",
+        "job_lean_determination/lean_fact_proof",
+        "job_lean_determination/lean_fact_statement",
+        "job_lean_determination/lean_proof_source",
         "job_lean_finding_verification/lean_finding_results",
         "job_lean_finding_verification/lean_finding_verification_summary",
         "job_lean_finding_verification/lean_finding_witnesses",
@@ -26104,6 +26710,10 @@
         "job_lean_proposition_freeze/lean_frozen_proposition",
         "job_lean_proposition_freeze/lean_proposition_freeze_tool_io",
         "job_lean_proposition_freeze/lean_unfrozen_result",
+        "job_lean_round_record/lean_maintenance_round",
+        "job_lean_round_record/lean_next_run_settings",
+        "job_lean_round_record/lean_round_bundle",
+        "job_lean_round_record/lean_run_record",
         "job_lean_statement_check/lean_statement_check",
         "job_lean_statement_check/lean_statement_check_request",
         "job_lean_statement_check/lean_statement_check_response",
@@ -26148,8 +26758,10 @@
         "job_final_report_publication",
         "job_independent_review_club",
         "job_inference_security_review",
+        "job_lean_determination",
         "job_lean_finding_verification",
         "job_lean_proposition_freeze",
+        "job_lean_round_record",
         "job_lean_statement_check",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -26248,6 +26860,12 @@
         "job_inference_security_review/review_packages",
         "job_inference_security_review/review_verification_coverage",
         "job_inference_security_review/scores_and_findings",
+        "job_lean_determination/lean_determination_result",
+        "job_lean_determination/lean_determination_round_items",
+        "job_lean_determination/lean_determination_tool_io",
+        "job_lean_determination/lean_fact_proof",
+        "job_lean_determination/lean_fact_statement",
+        "job_lean_determination/lean_proof_source",
         "job_lean_finding_verification/lean_finding_results",
         "job_lean_finding_verification/lean_finding_verification_summary",
         "job_lean_finding_verification/lean_finding_witnesses",
@@ -26256,6 +26874,10 @@
         "job_lean_proposition_freeze/lean_frozen_proposition",
         "job_lean_proposition_freeze/lean_proposition_freeze_tool_io",
         "job_lean_proposition_freeze/lean_unfrozen_result",
+        "job_lean_round_record/lean_maintenance_round",
+        "job_lean_round_record/lean_next_run_settings",
+        "job_lean_round_record/lean_round_bundle",
+        "job_lean_round_record/lean_run_record",
         "job_lean_statement_check/lean_statement_check",
         "job_lean_statement_check/lean_statement_check_request",
         "job_lean_statement_check/lean_statement_check_response",
@@ -26300,8 +26922,10 @@
         "job_final_report_publication",
         "job_independent_review_club",
         "job_inference_security_review",
+        "job_lean_determination",
         "job_lean_finding_verification",
         "job_lean_proposition_freeze",
+        "job_lean_round_record",
         "job_lean_statement_check",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -26400,6 +27024,12 @@
         "job_inference_security_review/review_packages",
         "job_inference_security_review/review_verification_coverage",
         "job_inference_security_review/scores_and_findings",
+        "job_lean_determination/lean_determination_result",
+        "job_lean_determination/lean_determination_round_items",
+        "job_lean_determination/lean_determination_tool_io",
+        "job_lean_determination/lean_fact_proof",
+        "job_lean_determination/lean_fact_statement",
+        "job_lean_determination/lean_proof_source",
         "job_lean_finding_verification/lean_finding_results",
         "job_lean_finding_verification/lean_finding_verification_summary",
         "job_lean_finding_verification/lean_finding_witnesses",
@@ -26408,6 +27038,10 @@
         "job_lean_proposition_freeze/lean_frozen_proposition",
         "job_lean_proposition_freeze/lean_proposition_freeze_tool_io",
         "job_lean_proposition_freeze/lean_unfrozen_result",
+        "job_lean_round_record/lean_maintenance_round",
+        "job_lean_round_record/lean_next_run_settings",
+        "job_lean_round_record/lean_round_bundle",
+        "job_lean_round_record/lean_run_record",
         "job_lean_statement_check/lean_statement_check",
         "job_lean_statement_check/lean_statement_check_request",
         "job_lean_statement_check/lean_statement_check_response",
@@ -26452,8 +27086,10 @@
         "job_final_report_publication",
         "job_independent_review_club",
         "job_inference_security_review",
+        "job_lean_determination",
         "job_lean_finding_verification",
         "job_lean_proposition_freeze",
+        "job_lean_round_record",
         "job_lean_statement_check",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -26552,6 +27188,12 @@
         "job_inference_security_review/review_packages",
         "job_inference_security_review/review_verification_coverage",
         "job_inference_security_review/scores_and_findings",
+        "job_lean_determination/lean_determination_result",
+        "job_lean_determination/lean_determination_round_items",
+        "job_lean_determination/lean_determination_tool_io",
+        "job_lean_determination/lean_fact_proof",
+        "job_lean_determination/lean_fact_statement",
+        "job_lean_determination/lean_proof_source",
         "job_lean_finding_verification/lean_finding_results",
         "job_lean_finding_verification/lean_finding_verification_summary",
         "job_lean_finding_verification/lean_finding_witnesses",
@@ -26560,6 +27202,10 @@
         "job_lean_proposition_freeze/lean_frozen_proposition",
         "job_lean_proposition_freeze/lean_proposition_freeze_tool_io",
         "job_lean_proposition_freeze/lean_unfrozen_result",
+        "job_lean_round_record/lean_maintenance_round",
+        "job_lean_round_record/lean_next_run_settings",
+        "job_lean_round_record/lean_round_bundle",
+        "job_lean_round_record/lean_run_record",
         "job_lean_statement_check/lean_statement_check",
         "job_lean_statement_check/lean_statement_check_request",
         "job_lean_statement_check/lean_statement_check_response",
@@ -26604,8 +27250,10 @@
         "job_final_report_publication",
         "job_independent_review_club",
         "job_inference_security_review",
+        "job_lean_determination",
         "job_lean_finding_verification",
         "job_lean_proposition_freeze",
+        "job_lean_round_record",
         "job_lean_statement_check",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -26704,6 +27352,12 @@
         "job_inference_security_review/review_packages",
         "job_inference_security_review/review_verification_coverage",
         "job_inference_security_review/scores_and_findings",
+        "job_lean_determination/lean_determination_result",
+        "job_lean_determination/lean_determination_round_items",
+        "job_lean_determination/lean_determination_tool_io",
+        "job_lean_determination/lean_fact_proof",
+        "job_lean_determination/lean_fact_statement",
+        "job_lean_determination/lean_proof_source",
         "job_lean_finding_verification/lean_finding_results",
         "job_lean_finding_verification/lean_finding_verification_summary",
         "job_lean_finding_verification/lean_finding_witnesses",
@@ -26712,6 +27366,10 @@
         "job_lean_proposition_freeze/lean_frozen_proposition",
         "job_lean_proposition_freeze/lean_proposition_freeze_tool_io",
         "job_lean_proposition_freeze/lean_unfrozen_result",
+        "job_lean_round_record/lean_maintenance_round",
+        "job_lean_round_record/lean_next_run_settings",
+        "job_lean_round_record/lean_round_bundle",
+        "job_lean_round_record/lean_run_record",
         "job_lean_statement_check/lean_statement_check",
         "job_lean_statement_check/lean_statement_check_request",
         "job_lean_statement_check/lean_statement_check_response",
@@ -26756,8 +27414,10 @@
         "job_final_report_publication",
         "job_independent_review_club",
         "job_inference_security_review",
+        "job_lean_determination",
         "job_lean_finding_verification",
         "job_lean_proposition_freeze",
+        "job_lean_round_record",
         "job_lean_statement_check",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -26856,6 +27516,12 @@
         "job_inference_security_review/review_packages",
         "job_inference_security_review/review_verification_coverage",
         "job_inference_security_review/scores_and_findings",
+        "job_lean_determination/lean_determination_result",
+        "job_lean_determination/lean_determination_round_items",
+        "job_lean_determination/lean_determination_tool_io",
+        "job_lean_determination/lean_fact_proof",
+        "job_lean_determination/lean_fact_statement",
+        "job_lean_determination/lean_proof_source",
         "job_lean_finding_verification/lean_finding_results",
         "job_lean_finding_verification/lean_finding_verification_summary",
         "job_lean_finding_verification/lean_finding_witnesses",
@@ -26864,6 +27530,10 @@
         "job_lean_proposition_freeze/lean_frozen_proposition",
         "job_lean_proposition_freeze/lean_proposition_freeze_tool_io",
         "job_lean_proposition_freeze/lean_unfrozen_result",
+        "job_lean_round_record/lean_maintenance_round",
+        "job_lean_round_record/lean_next_run_settings",
+        "job_lean_round_record/lean_round_bundle",
+        "job_lean_round_record/lean_run_record",
         "job_lean_statement_check/lean_statement_check",
         "job_lean_statement_check/lean_statement_check_request",
         "job_lean_statement_check/lean_statement_check_response",
@@ -26908,8 +27578,10 @@
         "job_final_report_publication",
         "job_independent_review_club",
         "job_inference_security_review",
+        "job_lean_determination",
         "job_lean_finding_verification",
         "job_lean_proposition_freeze",
+        "job_lean_round_record",
         "job_lean_statement_check",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -27008,6 +27680,12 @@
         "job_inference_security_review/review_packages",
         "job_inference_security_review/review_verification_coverage",
         "job_inference_security_review/scores_and_findings",
+        "job_lean_determination/lean_determination_result",
+        "job_lean_determination/lean_determination_round_items",
+        "job_lean_determination/lean_determination_tool_io",
+        "job_lean_determination/lean_fact_proof",
+        "job_lean_determination/lean_fact_statement",
+        "job_lean_determination/lean_proof_source",
         "job_lean_finding_verification/lean_finding_results",
         "job_lean_finding_verification/lean_finding_verification_summary",
         "job_lean_finding_verification/lean_finding_witnesses",
@@ -27016,6 +27694,10 @@
         "job_lean_proposition_freeze/lean_frozen_proposition",
         "job_lean_proposition_freeze/lean_proposition_freeze_tool_io",
         "job_lean_proposition_freeze/lean_unfrozen_result",
+        "job_lean_round_record/lean_maintenance_round",
+        "job_lean_round_record/lean_next_run_settings",
+        "job_lean_round_record/lean_round_bundle",
+        "job_lean_round_record/lean_run_record",
         "job_lean_statement_check/lean_statement_check",
         "job_lean_statement_check/lean_statement_check_request",
         "job_lean_statement_check/lean_statement_check_response",
@@ -27060,8 +27742,10 @@
         "job_final_report_publication",
         "job_independent_review_club",
         "job_inference_security_review",
+        "job_lean_determination",
         "job_lean_finding_verification",
         "job_lean_proposition_freeze",
+        "job_lean_round_record",
         "job_lean_statement_check",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -27160,6 +27844,12 @@
         "job_inference_security_review/review_packages",
         "job_inference_security_review/review_verification_coverage",
         "job_inference_security_review/scores_and_findings",
+        "job_lean_determination/lean_determination_result",
+        "job_lean_determination/lean_determination_round_items",
+        "job_lean_determination/lean_determination_tool_io",
+        "job_lean_determination/lean_fact_proof",
+        "job_lean_determination/lean_fact_statement",
+        "job_lean_determination/lean_proof_source",
         "job_lean_finding_verification/lean_finding_results",
         "job_lean_finding_verification/lean_finding_verification_summary",
         "job_lean_finding_verification/lean_finding_witnesses",
@@ -27168,6 +27858,10 @@
         "job_lean_proposition_freeze/lean_frozen_proposition",
         "job_lean_proposition_freeze/lean_proposition_freeze_tool_io",
         "job_lean_proposition_freeze/lean_unfrozen_result",
+        "job_lean_round_record/lean_maintenance_round",
+        "job_lean_round_record/lean_next_run_settings",
+        "job_lean_round_record/lean_round_bundle",
+        "job_lean_round_record/lean_run_record",
         "job_lean_statement_check/lean_statement_check",
         "job_lean_statement_check/lean_statement_check_request",
         "job_lean_statement_check/lean_statement_check_response",
@@ -27212,8 +27906,10 @@
         "job_final_report_publication",
         "job_independent_review_club",
         "job_inference_security_review",
+        "job_lean_determination",
         "job_lean_finding_verification",
         "job_lean_proposition_freeze",
+        "job_lean_round_record",
         "job_lean_statement_check",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -27312,6 +28008,12 @@
         "job_inference_security_review/review_packages",
         "job_inference_security_review/review_verification_coverage",
         "job_inference_security_review/scores_and_findings",
+        "job_lean_determination/lean_determination_result",
+        "job_lean_determination/lean_determination_round_items",
+        "job_lean_determination/lean_determination_tool_io",
+        "job_lean_determination/lean_fact_proof",
+        "job_lean_determination/lean_fact_statement",
+        "job_lean_determination/lean_proof_source",
         "job_lean_finding_verification/lean_finding_results",
         "job_lean_finding_verification/lean_finding_verification_summary",
         "job_lean_finding_verification/lean_finding_witnesses",
@@ -27320,6 +28022,10 @@
         "job_lean_proposition_freeze/lean_frozen_proposition",
         "job_lean_proposition_freeze/lean_proposition_freeze_tool_io",
         "job_lean_proposition_freeze/lean_unfrozen_result",
+        "job_lean_round_record/lean_maintenance_round",
+        "job_lean_round_record/lean_next_run_settings",
+        "job_lean_round_record/lean_round_bundle",
+        "job_lean_round_record/lean_run_record",
         "job_lean_statement_check/lean_statement_check",
         "job_lean_statement_check/lean_statement_check_request",
         "job_lean_statement_check/lean_statement_check_response",
@@ -27364,8 +28070,10 @@
         "job_final_report_publication",
         "job_independent_review_club",
         "job_inference_security_review",
+        "job_lean_determination",
         "job_lean_finding_verification",
         "job_lean_proposition_freeze",
+        "job_lean_round_record",
         "job_lean_statement_check",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -27464,6 +28172,12 @@
         "job_inference_security_review/review_packages",
         "job_inference_security_review/review_verification_coverage",
         "job_inference_security_review/scores_and_findings",
+        "job_lean_determination/lean_determination_result",
+        "job_lean_determination/lean_determination_round_items",
+        "job_lean_determination/lean_determination_tool_io",
+        "job_lean_determination/lean_fact_proof",
+        "job_lean_determination/lean_fact_statement",
+        "job_lean_determination/lean_proof_source",
         "job_lean_finding_verification/lean_finding_results",
         "job_lean_finding_verification/lean_finding_verification_summary",
         "job_lean_finding_verification/lean_finding_witnesses",
@@ -27472,6 +28186,10 @@
         "job_lean_proposition_freeze/lean_frozen_proposition",
         "job_lean_proposition_freeze/lean_proposition_freeze_tool_io",
         "job_lean_proposition_freeze/lean_unfrozen_result",
+        "job_lean_round_record/lean_maintenance_round",
+        "job_lean_round_record/lean_next_run_settings",
+        "job_lean_round_record/lean_round_bundle",
+        "job_lean_round_record/lean_run_record",
         "job_lean_statement_check/lean_statement_check",
         "job_lean_statement_check/lean_statement_check_request",
         "job_lean_statement_check/lean_statement_check_response",
@@ -27516,8 +28234,10 @@
         "job_final_report_publication",
         "job_independent_review_club",
         "job_inference_security_review",
+        "job_lean_determination",
         "job_lean_finding_verification",
         "job_lean_proposition_freeze",
+        "job_lean_round_record",
         "job_lean_statement_check",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -27616,6 +28336,12 @@
         "job_inference_security_review/review_packages",
         "job_inference_security_review/review_verification_coverage",
         "job_inference_security_review/scores_and_findings",
+        "job_lean_determination/lean_determination_result",
+        "job_lean_determination/lean_determination_round_items",
+        "job_lean_determination/lean_determination_tool_io",
+        "job_lean_determination/lean_fact_proof",
+        "job_lean_determination/lean_fact_statement",
+        "job_lean_determination/lean_proof_source",
         "job_lean_finding_verification/lean_finding_results",
         "job_lean_finding_verification/lean_finding_verification_summary",
         "job_lean_finding_verification/lean_finding_witnesses",
@@ -27624,6 +28350,10 @@
         "job_lean_proposition_freeze/lean_frozen_proposition",
         "job_lean_proposition_freeze/lean_proposition_freeze_tool_io",
         "job_lean_proposition_freeze/lean_unfrozen_result",
+        "job_lean_round_record/lean_maintenance_round",
+        "job_lean_round_record/lean_next_run_settings",
+        "job_lean_round_record/lean_round_bundle",
+        "job_lean_round_record/lean_run_record",
         "job_lean_statement_check/lean_statement_check",
         "job_lean_statement_check/lean_statement_check_request",
         "job_lean_statement_check/lean_statement_check_response",
@@ -27668,8 +28398,10 @@
         "job_final_report_publication",
         "job_independent_review_club",
         "job_inference_security_review",
+        "job_lean_determination",
         "job_lean_finding_verification",
         "job_lean_proposition_freeze",
+        "job_lean_round_record",
         "job_lean_statement_check",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -27768,6 +28500,12 @@
         "job_inference_security_review/review_packages",
         "job_inference_security_review/review_verification_coverage",
         "job_inference_security_review/scores_and_findings",
+        "job_lean_determination/lean_determination_result",
+        "job_lean_determination/lean_determination_round_items",
+        "job_lean_determination/lean_determination_tool_io",
+        "job_lean_determination/lean_fact_proof",
+        "job_lean_determination/lean_fact_statement",
+        "job_lean_determination/lean_proof_source",
         "job_lean_finding_verification/lean_finding_results",
         "job_lean_finding_verification/lean_finding_verification_summary",
         "job_lean_finding_verification/lean_finding_witnesses",
@@ -27776,6 +28514,10 @@
         "job_lean_proposition_freeze/lean_frozen_proposition",
         "job_lean_proposition_freeze/lean_proposition_freeze_tool_io",
         "job_lean_proposition_freeze/lean_unfrozen_result",
+        "job_lean_round_record/lean_maintenance_round",
+        "job_lean_round_record/lean_next_run_settings",
+        "job_lean_round_record/lean_round_bundle",
+        "job_lean_round_record/lean_run_record",
         "job_lean_statement_check/lean_statement_check",
         "job_lean_statement_check/lean_statement_check_request",
         "job_lean_statement_check/lean_statement_check_response",
@@ -27820,8 +28562,10 @@
         "job_final_report_publication",
         "job_independent_review_club",
         "job_inference_security_review",
+        "job_lean_determination",
         "job_lean_finding_verification",
         "job_lean_proposition_freeze",
+        "job_lean_round_record",
         "job_lean_statement_check",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -27920,6 +28664,12 @@
         "job_inference_security_review/review_packages",
         "job_inference_security_review/review_verification_coverage",
         "job_inference_security_review/scores_and_findings",
+        "job_lean_determination/lean_determination_result",
+        "job_lean_determination/lean_determination_round_items",
+        "job_lean_determination/lean_determination_tool_io",
+        "job_lean_determination/lean_fact_proof",
+        "job_lean_determination/lean_fact_statement",
+        "job_lean_determination/lean_proof_source",
         "job_lean_finding_verification/lean_finding_results",
         "job_lean_finding_verification/lean_finding_verification_summary",
         "job_lean_finding_verification/lean_finding_witnesses",
@@ -27928,6 +28678,10 @@
         "job_lean_proposition_freeze/lean_frozen_proposition",
         "job_lean_proposition_freeze/lean_proposition_freeze_tool_io",
         "job_lean_proposition_freeze/lean_unfrozen_result",
+        "job_lean_round_record/lean_maintenance_round",
+        "job_lean_round_record/lean_next_run_settings",
+        "job_lean_round_record/lean_round_bundle",
+        "job_lean_round_record/lean_run_record",
         "job_lean_statement_check/lean_statement_check",
         "job_lean_statement_check/lean_statement_check_request",
         "job_lean_statement_check/lean_statement_check_response",
@@ -27972,8 +28726,10 @@
         "job_final_report_publication",
         "job_independent_review_club",
         "job_inference_security_review",
+        "job_lean_determination",
         "job_lean_finding_verification",
         "job_lean_proposition_freeze",
+        "job_lean_round_record",
         "job_lean_statement_check",
         "job_openvex_export",
         "job_owasp_control_assessment",

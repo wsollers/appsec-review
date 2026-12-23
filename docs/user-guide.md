@@ -99,8 +99,10 @@ classes:
   [Lean claim intake](operations/job_lean_claim_intake.md),
   [Lean model generation](operations/job_lean_model_generation.md),
   [Lean model comparison](operations/job_lean_correspondence.md),
-  [Lean statement freezing](operations/job_lean_proposition_freeze.md) and
-  [Lean statement checking](operations/job_lean_statement_check.md).
+  [Lean statement freezing](operations/job_lean_proposition_freeze.md),
+  [Lean statement checking](operations/job_lean_statement_check.md),
+  [Lean determination](operations/job_lean_determination.md) and
+  [saving Lean rounds](operations/job_lean_round_record.md).
 - **`internal_transaction` (1 job):** `job_build_iteration` executes bounded internal build-probe
   iterations on behalf of project build discovery rather than as a standalone top-level review node.
 - **`maintenance` (1 job):** `job_third_party_data_sync` refreshes offline NVD, CISA KEV, OSV,
@@ -198,6 +200,8 @@ flowchart TB
     intake --> claimset["lean-claim-set.json (claims, no verdicts)"]
     claimset --> statements["job_lean_proposition_freeze (opt-in; statements, no proof search)"]
     statements --> stmtcheck["job_lean_statement_check (opt-in; does each statement match its finding?)"]
+    stmtcheck --> determine["job_lean_determination (opt-in; refuted, confirmed or undecided, with reasons)"]
+    determine --> roundrec["job_lean_round_record (opt-in; saves the round for a later run)"]
     isr --> poc["job_poc_generation (9-lang AST/policy-checked unit test + compile_check=true replay + slim reproducer)"]
     leanv --> poc
     isr --> remp["job_remediation_planning (4x parallel WireCodec-canonicalized exact byte-offset patches)"]
@@ -377,6 +381,12 @@ verification and deterministic adjudication contract:
 - **Checking what each statement says:** The [statement check](operations/job_lean_statement_check.md) is
   opt-in. A separate model answers whether each statement matches its finding, and whether the source
   supports each assumption. `appsec-review lean check-statement` asks the same questions outside a run.
+- **Deciding each finding:** [Lean determination](operations/job_lean_determination.md) is opt-in. It
+  searches for a failing input and then for a proof, and gives each claim one result with its reason,
+  time and model use. Use it for measurement only while some models still disagree with their code.
+- **Continuing after the code changed:** The [round record](operations/job_lean_round_record.md) is opt-in. It
+  saves every claim with its result and evidence, and writes the settings with which a later run continues
+  from there. That run keeps only what still holds.
 - **Baseline Lean 4 Formalization & Forked Finding Verification (`job_lean_formalization`, `job_lean_finding_verification`):**
   When a target contains a `formalization/` Lake study, `job_lean_formalization` runs asynchronously
   off the indexing critical path, verifying `check-sources.sh` SHA-256 source-excerpt digests in

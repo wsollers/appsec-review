@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from appsec_review.config import JobConfig, StepConfig, TaskConfig
-from appsec_review.inference import ProviderError
+from appsec_review.inference import ModelOutputError, ProviderError
 from appsec_review.jobs import artifacts as A
 from appsec_review.jobs.job_lean_statement_check import CONSUMES, JOB_ID, PRODUCES, build_job
 from appsec_review.jobs.job_lean_statement_check.job import UNIT_ID
@@ -21,7 +21,7 @@ from appsec_review.lean.determination.proposition import FrozenProposition, Prop
 from appsec_review.lean.determination.statement_check import StatementCheck
 from appsec_review.lean.determination.vocabulary import CheckAnswer, CheckSubject, Disposition, PropertyTemplate
 from appsec_review.lean.statement_check_cli import add_parser, check_statements
-from appsec_review.observability import EventLog
+from appsec_review.observability import EventLog, PipelineLog
 from appsec_review.runtime import JobContext
 from appsec_review.runtime.artifacts import Artifact, artifact_output_dir, flip_current_symlink, write_instance_status
 from tests.unit.job_lean_statement_check.scene import Model, configuration, finding, says, target, write_source
@@ -148,9 +148,20 @@ def test_a_failed_call_affects_only_its_own_finding(tmp_path: Path) -> None:
     assert {row.subject_id for row in done.checks} == {"caller-length", "proposition:FINDING-1"}
     (gap,) = done.unit["gaps"]
     assert done.unit["terminal_status"] == "COMPLETED_WITH_GAPS"
-    assert (gap["scope_id"], gap["retryable"]) == ("proposition:FINDING-2", True)
+    assert (gap["scope_id"], gap["retryable"]) == ("proposition:FINDING-2", False)
     (failed,) = (row for row in done.items[0].questions if row.result is QuestionResult.FAILED)
     assert failed.category == "provider_error" and failed.cost.model_calls == 3
+
+
+def test_every_model_call_is_in_the_telemetry_of_the_run(tmp_path: Path) -> None:
+    said = iter([ModelOutputError("cut off", usage={"input_tokens": 70, "output_tokens": 9})])
+    done = run(tmp_path, inputs(), Model(lambda _: next(said, None) or says()))
+    records, _ = PipelineLog(done.context.run_root).read()
+    calls = [row["details"] | {"job_id": row["job_id"]} for row in records if row["event_type"] == "MODEL_CALL_COMPLETED"]
+    assert {(row["job_id"], row["attempt_id"]) for row in calls} == {(JOB_ID, "attempt_0001")}
+    assert sorted(row["retry_count"] for row in calls) == [0, 0, 0, 0, 1]
+    for name in ("input_tokens", "output_tokens"):
+        assert sum(row[name] for row in calls) == sum(getattr(row.cost, name) for row in done.items[0].items), name
 
 
 def test_no_request_names_the_finding_or_where_it_came_from(tmp_path: Path) -> None:
