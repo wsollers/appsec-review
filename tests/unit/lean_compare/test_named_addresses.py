@@ -35,7 +35,7 @@ def model(link: str) -> Run:
 
 def test_the_table_lists_a_missing_symbol_with_address_zero() -> None:
     assert TABLE == {"g:_ZTV1A": 0x4010, "f:gone": 0, "f:work": 0x5000}
-    text = native_symbols({"g:_ZTV1A": "_ZTV1A", "f:h@0.cpp": "h"})
+    text = native_symbols({"g:_ZTV1A": "_ZTV1A", "f:h@0.cpp": "h"}, {})
     assert '__attribute__((weak)) const char lx_s0[] __asm__("h");' in text
     assert '{"f:h@0.cpp", lx_s0}' in text and '{"g:_ZTV1A", lx_s1}' in text
 
@@ -110,7 +110,8 @@ define dso_local void @f(ptr %e, ptr %what) {
 
 def plans_of(library: Library) -> list[SimpleNamespace]:
     key = ("0.cpp", "f")
-    return [SimpleNamespace(result=SimpleNamespace(key=key), library=library, module=library.module(key), cases=[])]
+    result = SimpleNamespace(key=key)
+    return [SimpleNamespace(result=result, library=library, module=library.module(key), cases=[], outside=())]
 
 
 def test_symbols_are_looked_up_where_they_are_defined() -> None:

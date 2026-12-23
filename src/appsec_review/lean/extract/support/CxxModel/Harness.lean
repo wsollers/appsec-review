@@ -34,11 +34,16 @@ def hexDigit (c : Char) : Nat :=
 
 def hexNat (s : String) : Nat := s.toList.foldl (fun a c => 16 * a + hexDigit c) 0
 
+/-- A byte that belongs to a library: it can be copied, but reading it as a value or a pointer is
+outside the model. No stored pointer has a byte 8. -/
+def libraryByte : Byte := .frag (.loc (.code "library") 0) 8
+
 /-- Reads two characters for each byte, in a loop because a buffer can be large. -/
 def decodeBytes (text : List Char) : List Byte := go text #[]
 where
   go : List Char → Array Byte → List Byte
     | '?' :: '?' :: rest, done => go rest (done.push .undef)
+    | '*' :: '*' :: rest, done => go rest (done.push libraryByte)
     | a :: b :: rest, done => go rest (done.push (.val (BitVec.ofNat 8 (16 * hexDigit a + hexDigit b))))
     | _, done => done.toList
 
@@ -128,12 +133,13 @@ def showPtr : Ptr → String
   | .loc (.glob g) off => s!"p g:{g} {off}"
   | .loc (.code f) off => s!"p f:{f} {off}"
 
-/-- Two characters for each byte. A pointer is only marked here, because its target needs more. -/
+/-- Two characters for each byte. A pointer is only marked here, because its target needs more. Bytes of a
+library have stars. -/
 def showBytes (xs : List Byte) (acc : String) : String :=
   xs.foldl (init := acc) fun out x => match x with
     | .undef => out ++ "??"
     | .val v => hex2 v.toNat out
-    | .frag _ _ => out ++ "pp"
+    | .frag _ i => out ++ if i < 8 then "pp" else "**"
     | .nan n i => out ++ (if i == 0 then s!"n{n}" else "nn")
 
 def showVal : Val → String
@@ -154,12 +160,13 @@ def showBlock (name kind : String) (b : Block) : String := Id.run do
       out := out ++ s!" {k} {(showPtr p).drop 2}"
   return out ++ " ]"
 
-def showMem (m : Mem) : String := Id.run do
+def showMem (m : Mem) (stack : Bool := false) : String := Id.run do
   let mut out := ""
   for i in [0:m.dyn.size] do
     let b := m.dyn[i]!
     match b.kind with
-    | .stack | .exn _ => pure ()
+    | .stack => if stack && b.live then out := out ++ showBlock (toString i) "b" b
+    | .exn _ => pure ()
     | _ => out := out ++ showBlock (toString i) "b" b
   for (g, b) in m.glob do
     if b.kind matches .global then out := out ++ showBlock s!"g:{g}" "v" b
