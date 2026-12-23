@@ -20,13 +20,14 @@ first bucket while that is a field of its own.
 
 from __future__ import annotations
 
+import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from math import gcd, lcm
 
 from .inventory import Program
-from .llir import Function, IRSyntaxError, Module, Type, Value
+from .llir import PTR, Function, IRSyntaxError, Module, Type, Value
 from .pointers import (
     ANYWHERE,
     INLINE,
@@ -171,11 +172,12 @@ class Instance:
 
 class Objects:
     def __init__(self, program: Program, asked: Collection[str], target: str = "/target", small: int = SMALL,
-                 mains: Collection[Key] | None = None) -> None:
+                 mains: Collection[Key] | None = None, reads: bool = False) -> None:
         """``asked`` has the functions whose arguments will be asked for, and ``target`` is where the source was.
 
         ``mains`` has the ``main`` functions of the one program that is looked at. Nothing says which other
         files are linked into it, so all without a ``main`` count as part of it. None stands for every program.
+        ``reads`` also keeps what each function reads, which ``Threads`` needs.
         """
         self.program, self.asked, self.target, self.small = program, frozenset(asked), f"{target}/", small
         self.effects: dict[str, Effects] = {}
@@ -215,6 +217,10 @@ class Objects:
         self.fixed: dict[tuple[Thing, Shift], int] = {}
         self.accesses: list[tuple[str, Effect, int]] = []
         self.calls: list[tuple[str, Effect, int]] = []
+        #: The copies of functions that do them, in the same order, and what they read if that is kept.
+        self.changing: list[Instance] = []
+        self.calling: list[Instance] = []
+        self.reads: list[tuple[Instance, Effect, int]] | None = [] if reads else None
         #: For each call: its result and arguments, and where it leads.
         self.ends: list[tuple[int | None, tuple[int | None, ...], set[Thing]]] = []
         self.targets: dict[int, set[str]] = defaultdict(set)
@@ -224,6 +230,7 @@ class Objects:
         self.links = 0
         self.merged = 0
         self.library = Thing("library", "library")
+        self.own = Thing("library", "library of a thread")
         self.text = Thing("constant", "constant", text=True)
         self.unknown = self.node()
         self.rules[self.unknown][("escape",)] = None
@@ -303,14 +310,14 @@ class Objects:
                     inner = outside(e.callee.name.split("\0")[1])
                 elif not self.in_target(one) and one not in self.asked and one not in stack and one != key:
                     code = self.code(one, (*stack, key))
-                    if sum(e.op != "move" for e in code.steps) <= self.small and not code.vararg:
+                    if sum(e.op not in ("move", "read") for e in code.steps) <= self.small and not code.vararg:
                         inner = code
             if inner is None:
                 steps.append(e)
                 continue
             copies += 1
             steps += _repeated(inner, e, f" c{copies}.")
-        out = _numbered(body.parameters, _shortened(steps), body.vararg)
+        out = _numbered(body.parameters, _shortened(steps, self.reads is not None), body.vararg)
         if not stack or not any(self._waits(e, stack) for e in out.steps):
             self.codes[key] = out
         return out
@@ -696,8 +703,11 @@ class Objects:
             sizes = [self.size(u, v.ty) for u, v in all_of_it]
             out = self.things[one] = Thing("variable", target, None if None in sizes else max(filter(None, sizes), default=0),
                                            aligned=all(v.align % WORD == 0 for _, v in all_of_it))
-            for at, a in contents:
-                self.edge(self.named(a), self.cell(out, Shift(at)))
+            for at, a, of_string in contents:
+                if of_string and a.shift == Shift(at + INLINE) and self.thing(*a.name.split("\0")) is out:
+                    self.inline(out, Shift(at))
+                else:
+                    self.edge(self.named(a), self.cell(out, Shift(at)))
             return out
         bodies = [] if by_rule(name) else self.bodies(unit, name)
         if len(bodies) > 1:
@@ -719,8 +729,8 @@ class Objects:
         except IRSyntaxError:
             return None
 
-    def addresses(self, unit: str, v: Value | None, ty: Type) -> list[tuple[int, Address]]:
-        """The addresses in the initial contents of a variable."""
+    def addresses(self, unit: str, v: Value | None, ty: Type) -> list[tuple[int, Address, bool]]:
+        """The addresses in the initial contents of a variable, and whether each one leads to the text of a string."""
         if v is None:
             return []
         if v.kind == "agg":
@@ -730,13 +740,16 @@ class Objects:
                 parts = list(zip(lay.fields(full), full[2], strict=True))
             else:
                 parts = [(k * lay.size(full[2]), full[2]) for k in range(full[1])]
+            text = ty[0] == "named" and re.search(r"::basic_string<.*::_Alloc_hider$", ty[1]) is not None
             return [
-                (at + o, a) for (at, part), x in zip(parts, v.data, strict=True) for o, a in self.addresses(unit, x, part)
+                (at + o, a, text or of_string)
+                for (at, part), x in zip(parts, v.data, strict=True)
+                for o, a, of_string in self.addresses(unit, x, part)
             ]
-        found: list[tuple[int, Address]] = []
+        found: list[tuple[int, Address, bool]] = []
         reader = _Constant(self.program.digests[unit].m, self.layout(unit))
         for a in reader.addresses(v):
-            found.append((0, Address(f"{unit}\0{a.name}", a.shift)))
+            found.append((0, Address(f"{unit}\0{a.name}", a.shift), False))
         return found
 
     # -- running ---------------------------------------------------------------------------
@@ -761,7 +774,7 @@ class Objects:
                 self.start(key)
             if "llvm.global_ctors" in d.m.globals_text:
                 g = d.m.global_var("llvm.global_ctors")
-                for _, a in self.addresses(unit, g.init, g.ty):
+                for _, a, _ in self.addresses(unit, g.init, g.ty):
                     for key in self.bodies(unit, a.name.split("\0")[1]):
                         self.start(key)
         self.replaced()
@@ -905,6 +918,11 @@ class Objects:
         op = e.op
         if op in ("write", "store", "inline", "copy", "free") and first is not None:
             self.accesses.append((i.owner, e, first))
+            self.changing.append(i)
+        if self.reads is not None and op in ("read", "load", "text", "inline", "copy"):
+            at = src[1] if op == "copy" else first
+            if at is not None:
+                self.reads.append((i, e, at))
         if op == "new":
             made = Thing("heap" if e.what == "text" else e.what or "local", f"{i.key}#{number}", e.size, i.owner, e)
             made.text = e.what == "text"
@@ -939,7 +957,9 @@ class Objects:
                 self.edge(first, self.exceptions if e.what == "exception" else self.unknown)
         elif op == "recall":
             kept = {"exception": self.exceptions, "kept": self.unknown}.get(e.what)
-            self.edge(self.known(self.library, ANYWHERE) if kept is None else kept, dst)  # type: ignore[arg-type]
+            if kept is None:
+                kept = self.known(self.own if e.what == "own" else self.library, ANYWHERE)
+            self.edge(kept, dst)  # type: ignore[arg-type]
         elif op == "call":
             self.call(i, e, dst, src)
         elif op == "lost":
@@ -954,6 +974,7 @@ class Objects:
         site = len(self.calls)
         callee = self.register(i, e.callee)  # type: ignore[arg-type]
         self.calls.append((i.owner, e, -1 if callee is None else callee))
+        self.calling.append(i)
         self.ends.append((dst, tuple(src), set()))
         if callee is not None:
             self.rule(callee, "call", site, i.owner)
@@ -1102,7 +1123,8 @@ class Objects:
                 self.edge(self.unknown, dst)
             return
         call = self.calls[site][1]
-        code = _numbered(rule.parameters, _shortened([_sized(e, call) for e in rule.steps]), False)
+        steps = _shortened([_sized(e, call) for e in _without_numbers(rule, call)], self.reads is not None)
+        code = _numbered(rule.parameters, steps, False)
         base = len(self.points)
         for _ in range(len(code.names)):
             self.node()
@@ -1190,7 +1212,7 @@ class Objects:
         """All writes and releases, by object."""
         out = Changed()
         for owner, e, n in self.accesses:
-            user = owner, e.ins.dbg if e.ins is not None else None
+            user = owner, e.line
             for p in self.leads(n):
                 thing, at = self.places[p]
                 if thing.kind not in ("constant", *CODE):
@@ -1209,7 +1231,7 @@ class Objects:
         found += [(o, e) for o, e, n in calls if n < 0 or self.leads(n) != null]
         for owner, e in found:
             if e.what != "exception":
-                out[owner].add(f"{e.op} in line {e.ins.dbg if e.ins else None}: {e.ins.text.strip() if e.ins else e}")
+                out[owner].add(f"{e.op} in line {e.line}: {e.ins.text.strip() if e.ins else e}")
         return out
 
 
@@ -1227,12 +1249,16 @@ class Changed:
                 out[a] |= users
             for start, text in thing.texts.items():
                 for a, users in self.reached(text):
-                    if not a.inner:
-                        out[replace(a, at=a.at.plus(start))] |= users
-                    elif a.op != "free":  # an inline text is not released
-                        out[Access(a.op, start, STRING - INLINE)] |= users
+                    if (part := self.part(a, start)) is not None:
+                        out[part] |= users
             self.found[thing] = out
         return self.found[thing]
+
+    def part(self, a: Access, start: Shift) -> Access | None:
+        """An access to a string's text as one to the object with the string, which has the inline text at ``start``."""
+        if not a.inner:
+            return replace(a, at=a.at.plus(start))
+        return None if a.op == "free" else Access(a.op, start, STRING - INLINE)  # an inline text is not released
 
     def reached(self, thing: Thing) -> Iterator[tuple[Access, set[User]]]:
         yield from self.direct.get(thing, {}).items()
@@ -1356,29 +1382,40 @@ def _repeated(inner: Effects | Code, call: Effect, prefix: str) -> list[Effect]:
         return f"{prefix}{back.get(x, x)}"  # type: ignore[call-overload]
 
     out = []
-    for e in inner.steps:
+    for e in inner.steps if isinstance(inner, Code) else _without_numbers(inner, call):
         e = _sized(e, call)
         dst = name(e.dst)
         if e.dst in given and e.dst is not None:  # a register that is also a parameter
             continue
         e = renamed(e, name)  # type: ignore[arg-type]
-        out.append(replace(e, dst=dst, ins=e.ins if e.ins is not None else call.ins))  # type: ignore[arg-type]
+        out.append(replace(e, dst=dst, ins=e.ins or call.ins, called_at=call.called_at or call.ins))  # type: ignore[arg-type]
     return out
+
+
+def _without_numbers(rule: Effects, call: Effect) -> list[Effect]:
+    """The effects of a library function without reads through an argument that is a number here, such as a length.
+
+    A rule is about every function of a name, and says that each argument is read which can be an address."""
+    args = call.ins.args if call.ins is not None and call.ins.op in ("call", "invoke") else None
+    if args is None or len(args) != len(call.src):
+        return rule.steps
+    numbers = {p for p, v in zip(rule.parameters, args, strict=False) if v.ty != PTR}
+    return [e for e in rule.steps if e.op != "read" or e.src[0] not in numbers]
 
 
 #: Effects that only matter through their result.
 PURE = {"join", "move", "load", "text", "recall", "new"}
 
 
-def _shortened(steps: list[Effect]) -> list[Effect]:
-    """The same effects without reads, unused results and registers that only repeat another one."""
+def _shortened(steps: list[Effect], reads: bool = False) -> list[Effect]:
+    """The same effects without unused results and registers that only repeat another one, and maybe without reads."""
     defined: dict[Operand, int] = defaultdict(int)
     for e in steps:
         defined[e.dst] += 1
     same: dict[Operand, Operand] = {}
     kept = []
     for e in steps:
-        if e.op == "read":
+        if e.op == "read" and not reads:
             continue
         if e.op == "join" and e.dst != RESULT and defined[e.dst] == 1:
             src = {x for x in e.src if x is not None and x != e.dst}
@@ -1398,7 +1435,7 @@ def _shortened(steps: list[Effect]) -> list[Effect]:
         return None if x in seen else x
 
     kept = [renamed(e, name) if e.dst not in same else e for e in kept]
-    kept = [e for e in kept if not (e.op in ("inline", "free", "write") and e.src[0] is None)]
+    kept = [e for e in kept if not (e.op in ("inline", "free", "write", "read") and e.src[0] is None)]
     moves: dict[Operand, Effect] = {}
     for k, e in enumerate(kept):
         if e.op == "move" and defined[e.dst] == 1:
@@ -1408,8 +1445,13 @@ def _shortened(steps: list[Effect]) -> list[Effect]:
             moves[e.dst] = e
     while True:
         used = {x for e in kept for x in (*e.src, e.callee)} | {RESULT}
-        rest = [e for e in kept if e.op not in PURE or e.dst in used]
-        if len(rest) == len(kept):
+        rest = []
+        for e in kept:
+            if e.op not in PURE or e.dst in used:
+                rest.append(e)
+            elif reads and e.op in ("load", "text") and e.src[0] is not None:
+                rest.append(replace(e, op="read", dst=None))
+        if len(rest) == len(kept) and all(a is b for a, b in zip(rest, kept, strict=True)):
             return rest
         kept = rest
 
