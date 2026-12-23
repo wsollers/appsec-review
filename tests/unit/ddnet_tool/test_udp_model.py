@@ -62,7 +62,7 @@ def test_a_function_that_a_library_file_describes_gets_no_row_of_its_own(udp_mod
     config = {"libraries": ["glibc-2.39"], "outside": [{"symbol": "fflush", "library": True, "lean": "returns"}]}
     udp_model.read_libraries(config)
     calls = {"fwrite": {"i64 (ptr, i64, i64, ptr)"}, "fflush": {"i32 (ptr)"}}
-    d = SimpleNamespace(config=config, functions=[], outside_types=lambda functions: calls, externals=lambda f: set(calls),
+    d = SimpleNamespace(config=config, functions=[], outside_types=lambda *_: calls, externals=lambda f: set(calls),
                         members=SimpleNamespace(value=str))
     writer = udp_model.ContractWriter(d, {"id": "log"})
     writer.functions = ["a function"]
@@ -153,7 +153,7 @@ def test_a_component_says_what_it_reads_after_a_call_with_effects_that_no_argume
     use = {"symbol": "log", "statement": "Nothing is read afterwards.", "refs": ["log.cpp:1", "send.cpp:7"]}
 
     def texts(reached, *uses):
-        d = SimpleNamespace(functions=[], config={"outside": [log, clock]}, outside_types=lambda _: {name: set() for name in reached})
+        d = SimpleNamespace(functions=[], config={"outside": [log, clock]}, outside_types=lambda *_: {name: set() for name in reached})
         component = {"id": "ring", "macros": {}, "outside_use": list(uses)}
         return {row["symbol"]: (row["statement"], row["refs"]) for row in udp_model.ContractWriter(d, component).outside()}
 
@@ -171,6 +171,37 @@ def test_an_assumption_can_be_pinned_to_a_library_function_that_the_build_does_n
 
     assert writer.describes({"id": "BROKEN-PIPE", "pins": ["library:sendto"]}) == [
         {"kind": "library", "subject": "sendto", "sha256": "a" * 64}]
+
+
+def test_a_function_that_a_pointer_can_hold_counts_as_called(udp_model, monkeypatch):
+    run = SimpleNamespace(component="ring", row=SimpleNamespace(qualified_name="CRing::Run", key="run"),
+                          parameters=[("this_", "Ptr", SimpleNamespace(name="", attrs={}))], code=SimpleNamespace(params=[]))
+    hook, log = ("unit", "hook"), {"symbol": "log", "statement": "It only prints.", "why": "", "refs": []}
+    d = SimpleNamespace(
+        functions=[run], boundary=["log"], config={"outside": [log]}, members=SimpleNamespace(value=str),
+        externals=lambda f: set(), open_calls=lambda key: {"log"} if key == hook else set(),
+        outside_calls=lambda key: {"log": {"void (ptr)"}} if key == "hook()" else {},
+        graph=SimpleNamespace(rows={key: SimpleNamespace(callees=()) for key in ("run", "hook()")}),
+        library=SimpleNamespace(targets={"hook": SimpleNamespace(definitions=[hook])}),
+        program=SimpleNamespace(keys={hook: "hook()"}, by_key={"run": ("unit", "run"), "hook()": hook},
+                                project=SimpleNamespace(statics=None, units={"unit": SimpleNamespace(module=None)})))
+    d.outside_types = lambda *keys: udp_model.Description.outside_types(d, *keys)
+    monkeypatch.setattr(udp_model.callbacks, "problem", lambda _, name: "" if name == "hook" else "no such function")
+
+    def writer(text):
+        need = {"id": "hook", "of": "CRing::Run", "text": "", "lean": text, "assumption": "HOOK"}
+        return udp_model.ContractWriter(d, {"id": "ring", "macros": {}, "require": [need], "assumption": [
+            {"id": "HOOK", "kind": "caller_obligation"}]})
+
+    text = 'ptr(this_) = null ∨ is_function(ptr(this_), "hook")'
+    assert [row["lean_expr"] for row in writer(text).preconditions(run)] == [text]
+    assert [row["id"] for row in writer(text).outside()] == ["external:log"]
+    assert list(writer("ptr(this_) = null").outside()) == []
+    with pytest.raises(SystemExit, match="ring, .*other.*no such function"):
+        list(writer(text.replace("hook", "other")).outside())
+    d.config["outside"] = []
+    with pytest.raises(SystemExit, match="no assumption describes.*log"):
+        list(writer(text).outside())
 
 
 def test_a_fact_is_said_in_the_words_of_a_function_that_makes_it_true(udp_model, monkeypatch):
