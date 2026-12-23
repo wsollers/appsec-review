@@ -109,6 +109,11 @@
       "commit": null,
       "target": "ddnet",
       "still_missing": "the fix for job_project_build, which can't handle DDNet's build files yet"
+    },
+    {
+      "commit": null,
+      "target": "appsec-review-smoke-cpp",
+      "still_missing": "the fix for the build plan, which leaves out the separate builds of app and gameserver"
     }
   ],
   "exposures": [
