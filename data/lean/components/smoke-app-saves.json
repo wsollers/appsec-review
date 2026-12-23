@@ -1,0 +1,2092 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-app-saves",
+  "title": "Smoke C++ game saves and crash reports (app/src/save_crash.cpp)",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "anonymous-namespace-.hex_encode:5afb682972",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::hex_encode",
+      "linkage_name": "_ZN12_GLOBAL__N_110hex_encodeB5cxx11EPKhm",
+      "unit": "app/src/save_crash.cpp",
+      "source_path": "app/src/save_crash.cpp",
+      "start_line": 65,
+      "end_line": 74,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::string.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "text-result"
+          ]
+        },
+        {
+          "precondition_id": "input-bytes",
+          "statement": "data has len initialized bytes, at most 512, apart from the result.",
+          "lean_expr": "plain(data, len.toNat) ∧ len.toNat ≤ 512 ∧ separate(agg_result, 32, data, len.toNat)",
+          "assumption_ids": [
+            "hex-bytes"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.sha256_hex:a7fc7ea4c7",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::sha256_hex",
+      "linkage_name": "_ZN12_GLOBAL__N_110sha256_hexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "unit": "app/src/save_crash.cpp",
+      "source_path": "app/src/save_crash.cpp",
+      "start_line": 76,
+      "end_line": 84,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::string.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "text-result"
+          ]
+        },
+        {
+          "precondition_id": "input-bytes",
+          "statement": "data is a live std::string of between 16 bytes and 256 KiB, apart from the result.",
+          "lean_expr": "aligned(data, 8) ∧ u64(data + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(data), u64(data + 8) + 1) ∧ 16 ≤ u64(data + 8) ∧ u64(data + 8) ≤ 0x40000 ∧ separate(agg_result, 32, data, 32) ∧ separate(agg_result, 32, ptr(data), u64(data + 8) + 1)",
+          "assumption_ids": [
+            "checksum-bytes"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.url_encode:306eaafbf9",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::url_encode",
+      "linkage_name": "_ZN12_GLOBAL__N_110url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "unit": "app/src/save_crash.cpp",
+      "source_path": "app/src/save_crash.cpp",
+      "start_line": 40,
+      "end_line": 51,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::string.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "text-result"
+          ]
+        },
+        {
+          "precondition_id": "input-text",
+          "statement": "value is a live std::string of fewer than 70000 bytes, apart from the result.",
+          "lean_expr": "aligned(value, 8) ∧ u64(value + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(value), u64(value + 8) + 1) ∧ u64(value + 8) < 70000 ∧ separate(agg_result, 32, value, 32) ∧ separate(agg_result, 32, ptr(value), u64(value + 8) + 1)",
+          "assumption_ids": [
+            "query-text"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.with_query:e72f13c939",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::with_query",
+      "linkage_name": "_ZN12_GLOBAL__N_110with_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt8multimapIS5_S5_St4lessIS5_ESaISt4pairIS6_S5_EEE",
+      "unit": "app/src/save_crash.cpp",
+      "source_path": "app/src/save_crash.cpp",
+      "start_line": 53,
+      "end_line": 63,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::string.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "text-result"
+          ]
+        },
+        {
+          "precondition_id": "path-and-query",
+          "statement": "base_path is a live std::string of 8 characters and params a live multimap, both apart from the result.",
+          "lean_expr": "aligned(base_path, 8) ∧ u64(base_path + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(base_path), u64(base_path + 8) + 1) ∧ u64(base_path + 8) = 8 ∧ separate(agg_result, 32, base_path, 32) ∧ separate(agg_result, 32, ptr(base_path), u64(base_path + 8) + 1) ∧ readable(params, 48) ∧ aligned(params, 8) ∧ separate(agg_result, 32, params, 48)",
+          "assumption_ids": [
+            "query-inputs"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.relay_reply:c2eea34cc2",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::relay_reply",
+      "linkage_name": "_ZN12_GLOBAL__N_111relay_replyERKN7httplib6ResultERNS0_8ResponseEPKcS7_",
+      "unit": "app/src/save_crash.cpp",
+      "source_path": "app/src/save_crash.cpp",
+      "start_line": 180,
+      "end_line": 198,
+      "preconditions": [
+        {
+          "precondition_id": "reply-and-texts",
+          "statement": "reply is a live result apart from res, and both texts are zero-terminated.",
+          "lean_expr": "initialized(reply, 8) ∧ aligned(reply, 8) ∧ (ptr(reply) = null ∨ (readable(ptr(reply), 88) ∧ aligned(ptr(reply), 8) ∧ initialized(ptr(reply), 4) ∧ u64(ptr(reply) + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(reply) + 56), u64(ptr(reply) + 56 + 8) + 1) ∧ separate(res, 88, ptr(reply), 88) ∧ separate(res, 88, ptr(ptr(reply) + 56), u64(ptr(reply) + 64) + 1))) ∧ separate(res, 88, reply, 8) ∧ terminated(missing_msg) ∧ terminated(default_content_type)",
+          "assumption_ids": [
+            "storage-reply"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "response-object"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.storage_host:a3c029e73e",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::storage_host",
+      "linkage_name": "_ZN12_GLOBAL__N_112storage_hostB5cxx11Ev",
+      "unit": "app/src/save_crash.cpp",
+      "source_path": "app/src/save_crash.cpp",
+      "start_line": 25,
+      "end_line": 28,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::string.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "text-result"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "settings-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.storage_port:c31ced2ad6",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::storage_port",
+      "linkage_name": "_ZN12_GLOBAL__N_112storage_portEv",
+      "unit": "app/src/save_crash.cpp",
+      "source_path": "app/src/save_crash.cpp",
+      "start_line": 30,
+      "end_line": 33,
+      "preconditions": []
+    },
+    {
+      "function_id": "anonymous-namespace-.base64_encode:86660427e9",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::base64_encode",
+      "linkage_name": "_ZN12_GLOBAL__N_113base64_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "unit": "app/src/save_crash.cpp",
+      "source_path": "app/src/save_crash.cpp",
+      "start_line": 86,
+      "end_line": 95,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::string.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "text-result"
+          ]
+        },
+        {
+          "precondition_id": "input-bytes",
+          "statement": "raw is a live std::string of between 16 bytes and 256 KiB, apart from the result.",
+          "lean_expr": "aligned(raw, 8) ∧ u64(raw + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(raw), u64(raw + 8) + 1) ∧ 16 ≤ u64(raw + 8) ∧ u64(raw + 8) ≤ 0x40000 ∧ separate(agg_result, 32, raw, 32) ∧ separate(agg_result, 32, ptr(raw), u64(raw + 8) + 1)",
+          "assumption_ids": [
+            "accepted-save-bytes"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.apply_timeouts:900ce8d9bd",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::apply_timeouts",
+      "linkage_name": "_ZN12_GLOBAL__N_114apply_timeoutsERN7httplib6ClientE",
+      "unit": "app/src/save_crash.cpp",
+      "source_path": "app/src/save_crash.cpp",
+      "start_line": 19,
+      "end_line": 23,
+      "preconditions": [
+        {
+          "precondition_id": "client-object",
+          "statement": "client is a live httplib::Client.",
+          "lean_expr": "writable(client, 64) ∧ aligned(client, 8)",
+          "assumption_ids": [
+            "client-object"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.optional_subject:6b22039da1",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::optional_subject",
+      "linkage_name": "_ZN12_GLOBAL__N_116optional_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE",
+      "unit": "app/src/save_crash.cpp",
+      "source_path": "app/src/save_crash.cpp",
+      "start_line": 35,
+      "end_line": 38,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::string.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "text-result"
+          ]
+        },
+        {
+          "precondition_id": "request-and-resolver",
+          "statement": "req is a live httplib::Request apart from the result, and require_subject holds a function.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 32, req, 224) ∧ separate(agg_result, 32, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ readable(require_subject, 32) ∧ aligned(require_subject, 8) ∧ initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null",
+          "assumption_ids": [
+            "optional-subject-inputs"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.parse_json_object:12596d16e8",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::parse_json_object",
+      "linkage_name": "_ZN12_GLOBAL__N_117parse_json_objectERKN7httplib7RequestE",
+      "unit": "app/src/save_crash.cpp",
+      "source_path": "app/src/save_crash.cpp",
+      "start_line": 154,
+      "end_line": 168,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one JSON value.",
+          "lean_expr": "writable(agg_result, 136) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "json-result"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request with a body of at most 3 MiB, apart from the result.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 136, req, 224) ∧ separate(agg_result, 136, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 120) ≤ 0x300000",
+          "assumption_ids": [
+            "json-request"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.base64_decode_bytes:01a0489f93",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::base64_decode_bytes",
+      "linkage_name": "_ZN12_GLOBAL__N_119base64_decode_bytesERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc",
+      "unit": "app/src/save_crash.cpp",
+      "source_path": "app/src/save_crash.cpp",
+      "start_line": 106,
+      "end_line": 138,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::vector.",
+          "lean_expr": "writable(agg_result, 24) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "dump-result"
+          ]
+        },
+        {
+          "precondition_id": "input-texts",
+          "statement": "input is a live std::string of at most 3 MiB and err_msg is zero-terminated, both apart from the result.",
+          "lean_expr": "aligned(input, 8) ∧ u64(input + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(input), u64(input + 8) + 1) ∧ u64(input + 8) ≤ 0x300000 ∧ separate(agg_result, 24, input, 32) ∧ separate(agg_result, 24, ptr(input), u64(input + 8) + 1) ∧ terminated(err_msg) ∧ separate(agg_result, 24, err_msg, strlen(err_msg) + 1)",
+          "assumption_ids": [
+            "dump-text"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.extract_backend_error:f36ab88aa1",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::extract_backend_error",
+      "linkage_name": "_ZN12_GLOBAL__N_121extract_backend_errorERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc",
+      "unit": "app/src/save_crash.cpp",
+      "source_path": "app/src/save_crash.cpp",
+      "start_line": 170,
+      "end_line": 178,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::string.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "text-result"
+          ]
+        },
+        {
+          "precondition_id": "input-texts",
+          "statement": "body is a live std::string and fallback is zero-terminated, both apart from the result.",
+          "lean_expr": "aligned(body, 8) ∧ u64(body + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(body), u64(body + 8) + 1) ∧ separate(agg_result, 32, body, 32) ∧ separate(agg_result, 32, ptr(body), u64(body + 8) + 1) ∧ terminated(fallback) ∧ separate(agg_result, 32, fallback, strlen(fallback) + 1)",
+          "assumption_ids": [
+            "error-reply-text"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.b64_value:1fd2cc41fb",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::b64_value",
+      "linkage_name": "_ZN12_GLOBAL__N_19b64_valueEh",
+      "unit": "app/src/save_crash.cpp",
+      "source_path": "app/src/save_crash.cpp",
+      "start_line": 97,
+      "end_line": 104,
+      "preconditions": []
+    },
+    {
+      "function_id": "anonymous-namespace-.read_be32:0be9e38b0c",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::read_be32",
+      "linkage_name": "_ZN12_GLOBAL__N_19read_be32ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEm",
+      "unit": "app/src/save_crash.cpp",
+      "source_path": "app/src/save_crash.cpp",
+      "start_line": 140,
+      "end_line": 144,
+      "preconditions": [
+        {
+          "precondition_id": "header-position",
+          "statement": "buf is a live std::string of between 14 bytes and 256 KiB, and offset is 6 or 10.",
+          "lean_expr": "aligned(buf, 8) ∧ u64(buf + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(buf), u64(buf + 8) + 1) ∧ 14 ≤ u64(buf + 8) ∧ u64(buf + 8) ≤ 0x40000 ∧ (offset.toNat = 6 ∨ offset.toNat = 10)",
+          "assumption_ids": [
+            "save-header-number"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.read_le32:f34d9e46c4",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::read_le32",
+      "linkage_name": "_ZN12_GLOBAL__N_19read_le32ERKSt6vectorIhSaIhEEm",
+      "unit": "app/src/save_crash.cpp",
+      "source_path": "app/src/save_crash.cpp",
+      "start_line": 147,
+      "end_line": 151,
+      "preconditions": [
+        {
+          "precondition_id": "position-inside",
+          "statement": "buf is a live std::vector of between 32 bytes and 256 KiB, and four bytes at offset are inside it.",
+          "lean_expr": "readable(buf, 24) ∧ aligned(buf, 8) ∧ initialized(buf, 24) ∧ 32 ≤ distance(ptr(buf), ptr(buf + 8)) ∧ distance(ptr(buf), ptr(buf + 8)) ≤ 0x40000 ∧ plain(ptr(buf), distance(ptr(buf), ptr(buf + 8))) ∧ offset.toNat + 4 ≤ distance(ptr(buf), ptr(buf + 8))",
+          "assumption_ids": [
+            "dump-number"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.parse_save_container:e454b0248d",
+      "role": "entry",
+      "qualified_name": "camera::parse_save_container",
+      "linkage_name": "_ZN6camera20parse_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "source_path": "app/src/save_crash.cpp",
+      "start_line": 204,
+      "end_line": 275,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one ParsedSaveSlot.",
+          "lean_expr": "writable(agg_result, 72) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "slot-result"
+          ]
+        },
+        {
+          "precondition_id": "input-bytes",
+          "statement": "raw is a live std::string apart from the result.",
+          "lean_expr": "aligned(raw, 8) ∧ u64(raw + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(raw), u64(raw + 8) + 1) ∧ separate(agg_result, 72, raw, 32) ∧ separate(agg_result, 72, ptr(raw), u64(raw + 8) + 1)",
+          "assumption_ids": [
+            "save-bytes"
+          ]
+        },
+        {
+          "precondition_id": "input-size",
+          "statement": "raw holds at most 3 MiB.",
+          "lean_expr": "u64(raw + 8) ≤ 0x300000",
+          "assumption_ids": [
+            "save-size"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.inspect_minidump_header:c594c5963b",
+      "role": "entry",
+      "qualified_name": "camera::inspect_minidump_header",
+      "linkage_name": "_ZN6camera23inspect_minidump_headerERKSt6vectorIhSaIhEE",
+      "source_path": "app/src/save_crash.cpp",
+      "start_line": 277,
+      "end_line": 313,
+      "preconditions": [
+        {
+          "precondition_id": "input-bytes",
+          "statement": "dump is a live std::vector with between 1 byte and 2.25 MiB of content.",
+          "lean_expr": "readable(dump, 24) ∧ aligned(dump, 8) ∧ initialized(dump, 24) ∧ 1 ≤ distance(ptr(dump), ptr(dump + 8)) ∧ distance(ptr(dump), ptr(dump + 8)) ≤ 0x240000 ∧ plain(ptr(dump), distance(ptr(dump), ptr(dump + 8)))",
+          "assumption_ids": [
+            "dump-bytes"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.scrub_crash_environment:f273ab740c",
+      "role": "entry",
+      "qualified_name": "camera::scrub_crash_environment",
+      "linkage_name": "_ZN6camera23scrub_crash_environmentERKN8nlohmann4jsonE",
+      "source_path": "app/src/save_crash.cpp",
+      "start_line": 315,
+      "end_line": 331,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one JSON value.",
+          "lean_expr": "writable(agg_result, 136) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "json-result"
+          ]
+        },
+        {
+          "precondition_id": "input-object",
+          "statement": "env is a live JSON object apart from the result.",
+          "lean_expr": "readable(env, 136) ∧ aligned(env, 8) ∧ initialized(env, 4) ∧ u32(env) = 1 ∧ separate(agg_result, 136, env, 136)",
+          "assumption_ids": [
+            "environment-value"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_save_crash_routes:6dc6342467",
+      "role": "entry",
+      "qualified_name": "camera::register_save_crash_routes",
+      "linkage_name": "_ZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+      "source_path": "app/src/save_crash.cpp",
+      "start_line": 333,
+      "end_line": 451,
+      "preconditions": [
+        {
+          "precondition_id": "server-and-resolver",
+          "statement": "server is a live httplib::Server and require_subject holds a function.",
+          "lean_expr": "writable(server, 120) ∧ aligned(server, 8) ∧ readable(require_subject, 32) ∧ aligned(require_subject, 8) ∧ initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null ∧ separate(server, 120, require_subject, 32)",
+          "assumption_ids": [
+            "route-registration"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_save_crash_routes.-unnamed-.operator:8996440cdc",
+      "role": "entry",
+      "qualified_name": "camera::register_save_crash_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE",
+      "unit": "app/src/save_crash.cpp",
+      "source_path": "app/src/save_crash.cpp",
+      "start_line": 334,
+      "end_line": 340,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+          "assumption_ids": [
+            "save-crash-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_save_crash_routes.-unnamed-.operator:81eb084d77",
+      "role": "entry",
+      "qualified_name": "camera::register_save_crash_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE",
+      "unit": "app/src/save_crash.cpp",
+      "source_path": "app/src/save_crash.cpp",
+      "start_line": 343,
+      "end_line": 351,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+          "assumption_ids": [
+            "save-crash-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_save_crash_routes.-unnamed-.operator:a9750c20c8",
+      "role": "entry",
+      "qualified_name": "camera::register_save_crash_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE",
+      "unit": "app/src/save_crash.cpp",
+      "source_path": "app/src/save_crash.cpp",
+      "start_line": 354,
+      "end_line": 376,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+          "assumption_ids": [
+            "save-crash-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_save_crash_routes.-unnamed-.operator:d8973f1b11",
+      "role": "entry",
+      "qualified_name": "camera::register_save_crash_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE",
+      "unit": "app/src/save_crash.cpp",
+      "source_path": "app/src/save_crash.cpp",
+      "start_line": 378,
+      "end_line": 421,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+          "assumption_ids": [
+            "save-crash-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_save_crash_routes.-unnamed-.operator:8827b51664",
+      "role": "entry",
+      "qualified_name": "camera::register_save_crash_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_4clESC_RNS0_8ResponseE",
+      "unit": "app/src/save_crash.cpp",
+      "source_path": "app/src/save_crash.cpp",
+      "start_line": 423,
+      "end_line": 430,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+          "assumption_ids": [
+            "save-crash-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_save_crash_routes.-unnamed-.operator:c79f2a7e8e",
+      "role": "entry",
+      "qualified_name": "camera::register_save_crash_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_5clESC_RNS0_8ResponseE",
+      "unit": "app/src/save_crash.cpp",
+      "source_path": "app/src/save_crash.cpp",
+      "start_line": 433,
+      "end_line": 440,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+          "assumption_ids": [
+            "save-crash-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_save_crash_routes.-unnamed-.operator:1933975802",
+      "role": "entry",
+      "qualified_name": "camera::register_save_crash_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_6clESC_RNS0_8ResponseE",
+      "unit": "app/src/save_crash.cpp",
+      "source_path": "app/src/save_crash.cpp",
+      "start_line": 443,
+      "end_line": 450,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+          "assumption_ids": [
+            "save-crash-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "https-request",
+      "description": "One request to the server's HTTPS port 8443, which reaches the handlers that main registers. The client chooses its method, path, query, headers and body.",
+      "calls": []
+    },
+    {
+      "interface_id": "service-replies",
+      "description": "The answers of the storage service and of the other services that the handlers ask over HTTP. Whoever runs those services, or can answer in their place, chooses the status and the bytes.",
+      "calls": []
+    },
+    {
+      "interface_id": "settings",
+      "description": "The environment variables CAMERA_STORAGE_HOST and CAMERA_STORAGE_PORT, which name the storage service. Whoever starts the server chooses them.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "text-result",
+      "kind": "caller_obligation",
+      "statement": "The returned std::string is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_crash.cpp: the callers of every function that returns std::string"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110hex_encodeB5cxx11EPKhm@app/src/save_crash.cpp",
+          "sha256": "f7ac55957c47d93834d65bf87d1af0c82c923d1d838df61a610ce84629b2fe74"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110sha256_hexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/save_crash.cpp",
+          "sha256": "4beb3437c3b5e6af7f3bb88428c75aaeb6cabaae21e34810802b4ad2131ca2c4"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/save_crash.cpp",
+          "sha256": "aa38a55c7a371c6de47829d92d034ca1f7512c810fc91db513d4c274a8d852de"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110with_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt8multimapIS5_S5_St4lessIS5_ESaISt4pairIS6_S5_EEE@app/src/save_crash.cpp",
+          "sha256": "1f5f1b745ebe46bb10cdbf8afec7317f787a038f49c2629f364f04b1c468b434"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112storage_hostB5cxx11Ev@app/src/save_crash.cpp",
+          "sha256": "d66c008743adbcfcb1fa243cecb9f99f6346e3128da79337a54d0913fe2fbdc0"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_113base64_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/save_crash.cpp",
+          "sha256": "6f1a6708013ef008ca27ad40893740b28e7765a386bf68aca9732c1498d33b82"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_116optional_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE@app/src/save_crash.cpp",
+          "sha256": "6f4a57352d6bca2f6767a13b40ecc9c093c189b1517d73cb740936feed62774b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_121extract_backend_errorERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/save_crash.cpp",
+          "sha256": "489f936d9d4b6702b82067d444fa9266070332a417544afe84c2befb2c7d3c78"
+        }
+      ]
+    },
+    {
+      "assumption_id": "json-result",
+      "kind": "caller_obligation",
+      "statement": "The returned JSON value of 136 bytes is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 136) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_crash.cpp: parse_json_object, scrub_crash_environment",
+        "third_party/studio_compat/nlohmann/json.hpp: class json"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_117parse_json_objectERKN7httplib7RequestE@app/src/save_crash.cpp",
+          "sha256": "da5e9a61e9d3eecc87cf36a0ff099088f5184d38236275c2e0509b5f5e79f49e"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera23scrub_crash_environmentERKN8nlohmann4jsonE",
+          "sha256": "62be0305fb2bfa59f8df7e5554815bb617a1e9aa107fbc5d709e52fcb9717446"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_117parse_json_objectERKN7httplib7RequestE@app/src/save_crash.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera23scrub_crash_environmentERKN8nlohmann4jsonE",
+          "sha256": "1b514113ad6ee83e6033e9aa943d3e894f121dd5c400effe4301e861b7c01b95"
+        }
+      ]
+    },
+    {
+      "assumption_id": "dump-result",
+      "kind": "caller_obligation",
+      "statement": "The returned std::vector of 24 bytes is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 24) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_crash.cpp: register_save_crash_routes, dump_bytes"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_119base64_decode_bytesERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/save_crash.cpp",
+          "sha256": "11cc5bac1729aac94aada72465ca4d65acf5778c0c54dbe92ae443b96a0d5f5b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_119base64_decode_bytesERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/save_crash.cpp",
+          "sha256": "40388f895a93b33516d6c48fe2e98b5cc4adfac75e21342bd127ea5bf67ef378"
+        }
+      ]
+    },
+    {
+      "assumption_id": "slot-result",
+      "kind": "caller_obligation",
+      "statement": "The returned ParsedSaveSlot of 72 bytes is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 72) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_crash.hpp: ParsedSaveSlot"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera20parse_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "382c069d0977d75b89d21aff2ce37edd3248d2b20749f0650fba0f7c4e9c92f9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera20parse_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "42491f903b4a4cc7c6e5da75b1cb0601e9973495c5a7bfb004d0f7b90112df60"
+        }
+      ]
+    },
+    {
+      "assumption_id": "save-bytes",
+      "kind": "caller_obligation",
+      "statement": "raw is a live std::string that does not overlap the result. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. The save handler passes the body of the request, so the client chooses every byte and the length. The test program passes save files it made itself.",
+      "guarantor": "caller",
+      "guarantor_detail": "The save handler and the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(raw, 8) ∧ u64(raw + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(raw), u64(raw + 8) + 1) ∧ separate(agg_result, 72, raw, 32) ∧ separate(agg_result, 72, ptr(raw), u64(raw + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_crash.cpp: register_save_crash_routes, the parse_save_container call",
+        "app/src/save_crash_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera20parse_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "382c069d0977d75b89d21aff2ce37edd3248d2b20749f0650fba0f7c4e9c92f9"
+        }
+      ]
+    },
+    {
+      "assumption_id": "save-size",
+      "kind": "caller_obligation",
+      "statement": "raw holds at most 3 MiB. main sets 3 MiB as the largest body, and the HTTP server of the analysed build answers a larger one with status 413 before it calls a handler. The test program passes far shorter texts.",
+      "guarantor": "caller",
+      "guarantor_detail": "The save handler and the test program, within the server's limits",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(raw + 8) ≤ 0x300000",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/api.cpp: main, set_payload_max_length",
+        "app/src/media.hpp: archive_limit",
+        "app/src/save_crash_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera20parse_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "dump-bytes",
+      "kind": "caller_obligation",
+      "statement": "dump is a live std::vector, 24 bytes in the analysed build, with between 1 byte and 2.25 MiB of initialized content. The crash handler passes the result of base64_decode_bytes, which has at most three bytes for every four of its input and throws for an empty one. That input is a string of a JSON body of at most 3 MiB. The client chooses every byte. The test program passes dumps of 64 bytes.",
+      "guarantor": "caller",
+      "guarantor_detail": "The crash report handler and the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(dump, 24) ∧ aligned(dump, 8) ∧ initialized(dump, 24) ∧ 1 ≤ distance(ptr(dump), ptr(dump + 8)) ∧ distance(ptr(dump), ptr(dump + 8)) ≤ 0x240000 ∧ plain(ptr(dump), distance(ptr(dump), ptr(dump + 8)))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_crash.cpp: register_save_crash_routes, dump_bytes; base64_decode_bytes",
+        "app/src/save_crash_test.cpp: build_minidump_fixture, main",
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/api.cpp: main, set_payload_max_length"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera23inspect_minidump_headerERKSt6vectorIhSaIhEE",
+          "sha256": "01935afb71f1dd4e288dea58dc245b2363ea7f1bec84e4ee98d0538b6893a378"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_119base64_decode_bytesERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/save_crash.cpp",
+          "sha256": "40388f895a93b33516d6c48fe2e98b5cc4adfac75e21342bd127ea5bf67ef378"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera23inspect_minidump_headerERKSt6vectorIhSaIhEE",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "environment-value",
+      "kind": "caller_obligation",
+      "statement": "env is a live JSON object of 136 bytes that does not overlap the result. The first four bytes hold its type in the analysed build, where 1 is an object. The crash handler passes the member environment of the client's JSON body after it has checked that this is an object. The client chooses its names and values and how many there are. The test program passes an object with constant texts. The value is valid inside as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "The crash report handler and the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(env, 136) ∧ aligned(env, 8) ∧ initialized(env, 4) ∧ u32(env) = 1 ∧ separate(agg_result, 136, env, 136)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_crash.cpp: register_save_crash_routes, body[\"environment\"]",
+        "app/src/save_crash_test.cpp: main",
+        "third_party/studio_compat/nlohmann/json.hpp: value_t"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera23scrub_crash_environmentERKN8nlohmann4jsonE",
+          "sha256": "62be0305fb2bfa59f8df7e5554815bb617a1e9aa107fbc5d709e52fcb9717446"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera23scrub_crash_environmentERKN8nlohmann4jsonE",
+          "sha256": "1b514113ad6ee83e6033e9aa943d3e894f121dd5c400effe4301e861b7c01b95"
+        }
+      ]
+    },
+    {
+      "assumption_id": "hex-bytes",
+      "kind": "caller_obligation",
+      "statement": "data points to len initialized bytes, at most 512, that do not overlap the result. parse_save_container passes its local array of 512 bytes, which starts as zeros, and a length that it has limited to the size of that array. sha256_hex passes its local digest and the length 32, after EVP_Digest has reported success and that length.",
+      "guarantor": "caller",
+      "guarantor_detail": "parse_save_container and sha256_hex, the only callers",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(data, len.toNat) ∧ len.toNat ≤ 512 ∧ separate(agg_result, 32, data, len.toNat)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_crash.cpp: parse_save_container, summary_buf and summary_len; sha256_hex, digest",
+        "third_party/studio_compat/openssl/studio_ossl_impl.hpp: EVP_Digest"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110hex_encodeB5cxx11EPKhm@app/src/save_crash.cpp",
+          "sha256": "f7ac55957c47d93834d65bf87d1af0c82c923d1d838df61a610ce84629b2fe74"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110sha256_hexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/save_crash.cpp",
+          "sha256": "5f1544f23c83058bdb48a01790bbf8fc96876b1919db655ebb2e8fc2570d65da"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera20parse_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "42491f903b4a4cc7c6e5da75b1cb0601e9973495c5a7bfb004d0f7b90112df60"
+        }
+      ]
+    },
+    {
+      "assumption_id": "checksum-bytes",
+      "kind": "caller_obligation",
+      "statement": "data is a live std::string of between 16 bytes and 256 KiB that does not overlap the result. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Only parse_save_container calls sha256_hex, with the whole save file after all of its checks. parse_save_container accepts between 16 bytes and 256 KiB. A shorter file has room neither for a metadata chunk nor for the two bytes of state that it asks for. The client chooses the bytes.",
+      "guarantor": "caller",
+      "guarantor_detail": "parse_save_container, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(data, 8) ∧ u64(data + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(data), u64(data + 8) + 1) ∧ 16 ≤ u64(data + 8) ∧ u64(data + 8) ≤ 0x40000 ∧ separate(agg_result, 32, data, 32) ∧ separate(agg_result, 32, ptr(data), u64(data + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_crash.cpp: parse_save_container"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110sha256_hexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/save_crash.cpp",
+          "sha256": "4beb3437c3b5e6af7f3bb88428c75aaeb6cabaae21e34810802b4ad2131ca2c4"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera20parse_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "42491f903b4a4cc7c6e5da75b1cb0601e9973495c5a7bfb004d0f7b90112df60"
+        }
+      ]
+    },
+    {
+      "assumption_id": "accepted-save-bytes",
+      "kind": "caller_obligation",
+      "statement": "raw is a live std::string of between 16 bytes and 256 KiB that does not overlap the result. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Only the save handler calls base64_encode, with the body of the request after parse_save_container has accepted the same body. parse_save_container accepts between 16 bytes and 256 KiB. A shorter file has room neither for a metadata chunk nor for the two bytes of state that it asks for. The client chooses the bytes.",
+      "guarantor": "caller",
+      "guarantor_detail": "The save handler, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(raw, 8) ∧ u64(raw + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(raw), u64(raw + 8) + 1) ∧ 16 ≤ u64(raw + 8) ∧ u64(raw + 8) ≤ 0x40000 ∧ separate(agg_result, 32, raw, 32) ∧ separate(agg_result, 32, ptr(raw), u64(raw + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_crash.cpp: register_save_crash_routes, blob_b64; parse_save_container"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_113base64_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/save_crash.cpp",
+          "sha256": "6f1a6708013ef008ca27ad40893740b28e7765a386bf68aca9732c1498d33b82"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera20parse_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "42491f903b4a4cc7c6e5da75b1cb0601e9973495c5a7bfb004d0f7b90112df60"
+        }
+      ]
+    },
+    {
+      "assumption_id": "save-header-number",
+      "kind": "caller_obligation",
+      "statement": "buf is a live std::string of between 14 bytes and 256 KiB, and offset is 6 or 10. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Only parse_save_container calls read_be32, twice, with the save file after it has checked the size and with these two constants.",
+      "guarantor": "caller",
+      "guarantor_detail": "parse_save_container, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(buf, 8) ∧ u64(buf + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(buf), u64(buf + 8) + 1) ∧ 14 ≤ u64(buf + 8) ∧ u64(buf + 8) ≤ 0x40000 ∧ (offset.toNat = 6 ∨ offset.toNat = 10)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_crash.cpp: parse_save_container, declared_state_bytes and build_number"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19read_be32ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEm@app/src/save_crash.cpp",
+          "sha256": "2da0c56d9e021f3a695b6d50619561f71c4b2428728d4a77656e634d3ebac2e0"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera20parse_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "42491f903b4a4cc7c6e5da75b1cb0601e9973495c5a7bfb004d0f7b90112df60"
+        }
+      ]
+    },
+    {
+      "assumption_id": "dump-number",
+      "kind": "caller_obligation",
+      "statement": "buf is a live std::vector, 24 bytes in the analysed build, with between 32 bytes and 256 KiB of initialized content, and the four bytes at offset are inside it. Only inspect_minidump_header calls read_le32, after it has checked the size. It passes the constants 0, 4, 8, 12 and 24, and then positions in the stream directory, whose end it has compared with the size.",
+      "guarantor": "caller",
+      "guarantor_detail": "inspect_minidump_header, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(buf, 24) ∧ aligned(buf, 8) ∧ initialized(buf, 24) ∧ 32 ≤ distance(ptr(buf), ptr(buf + 8)) ∧ distance(ptr(buf), ptr(buf + 8)) ≤ 0x40000 ∧ plain(ptr(buf), distance(ptr(buf), ptr(buf + 8))) ∧ offset.toNat + 4 ≤ distance(ptr(buf), ptr(buf + 8))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_crash.cpp: inspect_minidump_header, dir_end and entry_off"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19read_le32ERKSt6vectorIhSaIhEEm@app/src/save_crash.cpp",
+          "sha256": "b2ba1d0b04402585248152d96e39b4a04117fd96c0ffcbe8b26c2c5ff757c1b7"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera23inspect_minidump_headerERKSt6vectorIhSaIhEE",
+          "sha256": "b4cb286690e73f0e584e61d13033761bbb85cc96d317c7a4be935857e7953410"
+        }
+      ]
+    },
+    {
+      "assumption_id": "dump-text",
+      "kind": "caller_obligation",
+      "statement": "input is a live std::string of at most 3 MiB and err_msg a zero-terminated text, and neither overlaps the result. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Only the crash handler calls base64_decode_bytes, with the string minidump_b64 of the client's JSON body and a constant message. The body holds at most 3 MiB in the analysed build, and a decoded JSON string is never longer than the text it came from. The client chooses the content, and it can be empty.",
+      "guarantor": "caller",
+      "guarantor_detail": "The crash report handler, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(input, 8) ∧ u64(input + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(input), u64(input + 8) + 1) ∧ u64(input + 8) ≤ 0x300000 ∧ separate(agg_result, 24, input, 32) ∧ separate(agg_result, 24, ptr(input), u64(input + 8) + 1) ∧ terminated(err_msg) ∧ separate(agg_result, 24, err_msg, strlen(err_msg) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_crash.cpp: register_save_crash_routes, raw_minidump_b64",
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/api.cpp: main, set_payload_max_length"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_119base64_decode_bytesERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/save_crash.cpp",
+          "sha256": "11cc5bac1729aac94aada72465ca4d65acf5778c0c54dbe92ae443b96a0d5f5b"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_119base64_decode_bytesERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/save_crash.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "json-request",
+      "kind": "caller_obligation",
+      "statement": "req is a live httplib::Request, 224 bytes in the analysed build, that does not overlap the result. Its method, path and body are live strings. Only the crash report handler calls parse_json_object, with the request that the HTTP server gave it. The client chooses every header and every byte of the body, of which the server accepts at most 3 MiB. The containers inside are valid as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "The crash report handler, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 136, req, 224) ∧ separate(agg_result, 136, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 120) ≤ 0x300000",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_crash.cpp: register_save_crash_routes, the parse_json_object call",
+        "third_party/studio_compat/httplib.h: Request, Server::handle_connection"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_117parse_json_objectERKN7httplib7RequestE@app/src/save_crash.cpp",
+          "sha256": "da5e9a61e9d3eecc87cf36a0ff099088f5184d38236275c2e0509b5f5e79f49e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_117parse_json_objectERKN7httplib7RequestE@app/src/save_crash.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        }
+      ]
+    },
+    {
+      "assumption_id": "optional-subject-inputs",
+      "kind": "caller_obligation",
+      "statement": "req is a live httplib::Request that does not overlap the result, and require_subject is a std::function that holds a function. Only the crash report handler calls optional_subject, with the request that the HTTP server gave it and the resolver that main passed when it registered the routes. That resolver is the subject function in api.cpp.",
+      "guarantor": "caller",
+      "guarantor_detail": "The crash report handler, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 32, req, 224) ∧ separate(agg_result, 32, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ readable(require_subject, 32) ∧ aligned(require_subject, 8) ∧ initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_crash.cpp: register_save_crash_routes, the optional_subject call",
+        "app/src/api.cpp: main, subject"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_116optional_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE@app/src/save_crash.cpp",
+          "sha256": "6f4a57352d6bca2f6767a13b40ecc9c093c189b1517d73cb740936feed62774b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "3aab8404141c76f9033e33d662cf65f57662fd6ebc754666460a6cba10e812e5"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_116optional_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE@app/src/save_crash.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        }
+      ]
+    },
+    {
+      "assumption_id": "query-inputs",
+      "kind": "caller_obligation",
+      "statement": "base_path is a live std::string of 8 characters and params a live multimap, 48 bytes in the analysed build, and neither overlaps the result. Only the handler that lists crash reports calls with_query, with the constant /crashes and the query of the client's request. The client chooses how many parameters there are and what they contain. The multimap is valid inside as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "The handler that lists crash reports, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(base_path, 8) ∧ u64(base_path + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(base_path), u64(base_path + 8) + 1) ∧ u64(base_path + 8) = 8 ∧ separate(agg_result, 32, base_path, 32) ∧ separate(agg_result, 32, ptr(base_path), u64(base_path + 8) + 1) ∧ readable(params, 48) ∧ aligned(params, 8) ∧ separate(agg_result, 32, params, 48)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_crash.cpp: register_save_crash_routes, the with_query call",
+        "third_party/studio_compat/httplib.h: Request, Params"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110with_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt8multimapIS5_S5_St4lessIS5_ESaISt4pairIS6_S5_EEE@app/src/save_crash.cpp",
+          "sha256": "1f5f1b745ebe46bb10cdbf8afec7317f787a038f49c2629f364f04b1c468b434"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110with_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt8multimapIS5_S5_St4lessIS5_ESaISt4pairIS6_S5_EEE@app/src/save_crash.cpp",
+          "sha256": "e62b4d1d2345ce88d37ced8212af9b2e0654baa016408dd861fd83d2482e6677"
+        }
+      ]
+    },
+    {
+      "assumption_id": "query-text",
+      "kind": "caller_obligation",
+      "statement": "value is a live std::string of fewer than 70000 bytes that does not overlap the result. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Only with_query calls url_encode, with the names and values of the client's query. The HTTP server of the analysed build stops reading the request line and the headers before 70000 bytes, and decoding a query makes it no longer. The client chooses the content.",
+      "guarantor": "caller",
+      "guarantor_detail": "with_query, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(value, 8) ∧ u64(value + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(value), u64(value + 8) + 1) ∧ u64(value + 8) < 70000 ∧ separate(agg_result, 32, value, 32) ∧ separate(agg_result, 32, ptr(value), u64(value + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_crash.cpp: with_query",
+        "third_party/studio_compat/httplib.h: Server::handle_connection, parse_query"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/save_crash.cpp",
+          "sha256": "aa38a55c7a371c6de47829d92d034ca1f7512c810fc91db513d4c274a8d852de"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_110with_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt8multimapIS5_S5_St4lessIS5_ESaISt4pairIS6_S5_EEE@app/src/save_crash.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "client-object",
+      "kind": "caller_obligation",
+      "statement": "client is a live httplib::Client, 64 bytes in the analysed build. The seven route handlers are the only callers, and each passes its own local variable store.",
+      "guarantor": "caller",
+      "guarantor_detail": "The seven route handlers, each with its local variable store",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(client, 64) ∧ aligned(client, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_crash.cpp: register_save_crash_routes, store",
+        "third_party/studio_compat/httplib.h: Client"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_114apply_timeoutsERN7httplib6ClientE@app/src/save_crash.cpp",
+          "sha256": "1793adc5ee422dc02a93ab71de9fd02b24e9e981f0a091b51956147c2566c3bd"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_114apply_timeoutsERN7httplib6ClientE@app/src/save_crash.cpp",
+          "sha256": "c49efb979ab267b9846b81d6b25102de408b81b0dd6b248a970368fdbc94a839"
+        }
+      ]
+    },
+    {
+      "assumption_id": "storage-reply",
+      "kind": "caller_obligation",
+      "statement": "reply is a live httplib::Result. It holds nothing when the storage service could not be reached or gave no usable answer, and otherwise a live Response that does not overlap res. The status, the headers and the body come from that service, so they can be anything, and the body has no size limit. The seven route handlers are the only callers. Each passes the result of its own request, a constant message and a constant content type.",
+      "guarantor": "caller",
+      "guarantor_detail": "The seven route handlers",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(reply, 8) ∧ aligned(reply, 8) ∧ (ptr(reply) = null ∨ (readable(ptr(reply), 88) ∧ aligned(ptr(reply), 8) ∧ initialized(ptr(reply), 4) ∧ u64(ptr(reply) + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(reply) + 56), u64(ptr(reply) + 56 + 8) + 1) ∧ separate(res, 88, ptr(reply), 88) ∧ separate(res, 88, ptr(ptr(reply) + 56), u64(ptr(reply) + 64) + 1))) ∧ separate(res, 88, reply, 8) ∧ terminated(missing_msg) ∧ terminated(default_content_type)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_crash.cpp: register_save_crash_routes, the relay_reply calls",
+        "third_party/studio_compat/httplib.h: Client::send_request, Result, Response"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111relay_replyERKN7httplib6ResultERNS0_8ResponseEPKcS7_@app/src/save_crash.cpp",
+          "sha256": "9cde18674e2886bc3b12847e08e2011cc33810a9c20fa6c26288042626eb4f4b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111relay_replyERKN7httplib6ResultERNS0_8ResponseEPKcS7_@app/src/save_crash.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        }
+      ]
+    },
+    {
+      "assumption_id": "response-object",
+      "kind": "caller_obligation",
+      "statement": "res is a live httplib::Response, 88 bytes in the analysed build, whose body is a live string. The HTTP server creates one for each request and passes it to the route handler, which passes it on unchanged. The headers inside are valid as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "The route handlers, with the response that the HTTP server gave them",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection, res",
+        "app/src/save_crash.cpp: register_save_crash_routes"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111relay_replyERKN7httplib6ResultERNS0_8ResponseEPKcS7_@app/src/save_crash.cpp",
+          "sha256": "9cde18674e2886bc3b12847e08e2011cc33810a9c20fa6c26288042626eb4f4b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111relay_replyERKN7httplib6ResultERNS0_8ResponseEPKcS7_@app/src/save_crash.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        }
+      ]
+    },
+    {
+      "assumption_id": "error-reply-text",
+      "kind": "caller_obligation",
+      "statement": "body is a live std::string and fallback a zero-terminated text, and neither overlaps the result. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Only relay_reply calls extract_backend_error, with the body that the storage service sent and a constant message. The body may have any length and content.",
+      "guarantor": "caller",
+      "guarantor_detail": "relay_reply, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(body, 8) ∧ u64(body + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(body), u64(body + 8) + 1) ∧ separate(agg_result, 32, body, 32) ∧ separate(agg_result, 32, ptr(body), u64(body + 8) + 1) ∧ terminated(fallback) ∧ separate(agg_result, 32, fallback, strlen(fallback) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_crash.cpp: relay_reply"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_121extract_backend_errorERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/save_crash.cpp",
+          "sha256": "489f936d9d4b6702b82067d444fa9266070332a417544afe84c2befb2c7d3c78"
+        }
+      ]
+    },
+    {
+      "assumption_id": "route-registration",
+      "kind": "caller_obligation",
+      "statement": "server is a live httplib::Server, 120 bytes in the analysed build, and require_subject is a std::function that holds a function and does not overlap the server. Only main in api.cpp calls the function, once and before it calls listen. It passes its local server and the function subject.",
+      "guarantor": "caller",
+      "guarantor_detail": "The main function in api.cpp, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(server, 120) ∧ aligned(server, 8) ∧ readable(require_subject, 32) ∧ aligned(require_subject, 8) ∧ initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null ∧ separate(server, 120, require_subject, 32)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/api.cpp: main",
+        "third_party/studio_compat/httplib.h: Server"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "3aab8404141c76f9033e33d662cf65f57662fd6ebc754666460a6cba10e812e5"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "ae58075093d17e197cd56b08cb12106c00e7dfe15b30c83ca467ab24739e725f"
+        }
+      ]
+    },
+    {
+      "assumption_id": "save-crash-request",
+      "kind": "caller_obligation",
+      "statement": "req is a live httplib::Request, 224 bytes in the analysed build, that does not overlap res. Its method, path and body are live strings. The HTTP server calls these handlers from Server::handle_connection, once for each request whose method and path match, and builds req from what it received. Anyone who can reach port 8443 chooses every byte of the path, the query, the headers and the body. The analysed build limits the headers to fewer than 70000 bytes and the body to 3 MiB. The containers inside are valid as well, which no expression can say. The route that accepts crash reports works without a login.",
+      "guarantor": "caller",
+      "guarantor_detail": "httplib::Server::handle_connection, for any client that can reach the server",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/save_crash.cpp: register_save_crash_routes",
+        "app/src/api.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_4clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_5clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_6clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "handler-response",
+      "kind": "caller_obligation",
+      "statement": "res is a live httplib::Response, 88 bytes in the analysed build, whose body is a live string. The HTTP server creates it for this one request and sets only its status before the call. The headers inside are valid as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "httplib::Server::handle_connection, with its local variable res",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection, res"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_4clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_5clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_6clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "handler-object",
+      "kind": "caller_obligation",
+      "statement": "The handler object is live. It holds one std::function of 32 bytes. The server gets the handler when main registers the routes, calls it only through its own copy, and keeps that copy until the program ends.",
+      "guarantor": "caller",
+      "guarantor_detail": "httplib::Server, which keeps the handlers",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/api.cpp: main",
+        "app/src/save_crash.cpp: register_save_crash_routes",
+        "third_party/studio_compat/httplib.h: Server::Route"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "3aab8404141c76f9033e33d662cf65f57662fd6ebc754666460a6cba10e812e5"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_4clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_5clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_6clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "handler-resolver",
+      "kind": "data_invariant",
+      "statement": "While a handler object lives, its copy of require_subject holds a function. register_save_crash_routes builds each handler from the resolver that main passes, which is the function subject, and a copy of a std::function that holds a function holds one too. The handlers are const lambdas without the word mutable, so a call cannot change that copy, and no other code can reach it. The copy ends with the server.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "register_save_crash_routes, which builds the handlers; a handler cannot change its own copy",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_crash.cpp: register_save_crash_routes",
+        "app/src/api.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "3aab8404141c76f9033e33d662cf65f57662fd6ebc754666460a6cba10e812e5"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "ae58075093d17e197cd56b08cb12106c00e7dfe15b30c83ca467ab24739e725f"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "camera::register_save_crash_routes::(unnamed)"
+        ],
+        "established_by": [],
+        "kept_by": [
+          "camera.register_save_crash_routes.-unnamed-.operator:8996440cdc",
+          "camera.register_save_crash_routes.-unnamed-.operator:81eb084d77",
+          "camera.register_save_crash_routes.-unnamed-.operator:a9750c20c8",
+          "camera.register_save_crash_routes.-unnamed-.operator:d8973f1b11",
+          "camera.register_save_crash_routes.-unnamed-.operator:8827b51664",
+          "camera.register_save_crash_routes.-unnamed-.operator:c79f2a7e8e",
+          "camera.register_save_crash_routes.-unnamed-.operator:1933975802"
+        ],
+        "ended_by": [],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "settings-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The function copies one environment string, which Linux limits to 128 KiB, or a short constant. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux with default overcommit, for at most 128 KiB",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_crash.cpp: storage_host",
+        "deploy/k8s/backend.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112storage_hostB5cxx11Ev@app/src/save_crash.cpp",
+          "sha256": "d66c008743adbcfcb1fa243cecb9f99f6346e3128da79337a54d0913fe2fbdc0"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112storage_hostB5cxx11Ev@app/src/save_crash.cpp",
+          "sha256": "05fff1d486a1a4a3233deea7aa4a6e007a81705f285fc5ab4f4cc5d8937c7146"
+        }
+      ]
+    },
+    {
+      "assumption_id": "request-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The inputs come from one HTTP request. The HTTP server of the analysed build stops reading headers before 70000 bytes and refuses a body above 3 MiB. parse_save_container makes at most 64 KiB of a save file. Each of these functions copies its inputs a few times and parses no JSON, so one call needs a few tens of megabytes at most. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux with default overcommit, for the few tens of megabytes one request can need",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "app/src/api.cpp: main, set_payload_max_length",
+        "app/src/media.hpp: archive_limit",
+        "app/src/save_crash.hpp: kMaxSaveStateBytes",
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "deploy/k8s/backend.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110hex_encodeB5cxx11EPKhm@app/src/save_crash.cpp",
+          "sha256": "fd23d6cddfac94ef236b7711ce88738fa647672b42aae3fa52ce0e6927965db9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110sha256_hexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/save_crash.cpp",
+          "sha256": "5f1544f23c83058bdb48a01790bbf8fc96876b1919db655ebb2e8fc2570d65da"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/save_crash.cpp",
+          "sha256": "9d6d6034a21feffdb0002784c997272fb6e1ae48c4336f30be560667aa5e7118"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110with_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt8multimapIS5_S5_St4lessIS5_ESaISt4pairIS6_S5_EEE@app/src/save_crash.cpp",
+          "sha256": "e62b4d1d2345ce88d37ced8212af9b2e0654baa016408dd861fd83d2482e6677"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_113base64_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/save_crash.cpp",
+          "sha256": "b06722af59fa72297f2ab569cb1663045e001a58fefc8e58c225c461a2ad65b1"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_119base64_decode_bytesERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/save_crash.cpp",
+          "sha256": "40388f895a93b33516d6c48fe2e98b5cc4adfac75e21342bd127ea5bf67ef378"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera20parse_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "42491f903b4a4cc7c6e5da75b1cb0601e9973495c5a7bfb004d0f7b90112df60"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera23inspect_minidump_headerERKSt6vectorIhSaIhEE",
+          "sha256": "b4cb286690e73f0e584e61d13033761bbb85cc96d317c7a4be935857e7953410"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_110hex_encodeB5cxx11EPKhm@app/src/save_crash.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_110sha256_hexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/save_crash.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_110url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/save_crash.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_110with_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt8multimapIS5_S5_St4lessIS5_ESaISt4pairIS6_S5_EEE@app/src/save_crash.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_113base64_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/save_crash.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_119base64_decode_bytesERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/save_crash.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera20parse_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera23inspect_minidump_headerERKSt6vectorIhSaIhEE",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:getenv",
+      "kind": "library_behavior",
+      "statement": "getenv returns null, or a zero-terminated text that belongs to the environment. It changes no memory. The caller passes a zero-terminated name. The text is shorter than 2^47 bytes, because x86-64 Linux gives a process no more addresses than that. No code of the application changes its environment, so the text stays as it is. Nothing is said about its content or about whether the variable is set.",
+      "guarantor": "library",
+      "guarantor_detail": "The C library, as installed in image appsec-review/tool-native-cpp:1.0.0",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg1); ensures result = null ∨ (terminated(result) ∧ strlen(result) < 0x800000000000)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_crash.cpp: storage_host, storage_port",
+        "getenv(3), Linux manual, and C11 7.22.4.6: returns a pointer to the value, or null when the name is not found"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "getenv",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:atoi",
+      "kind": "library_behavior",
+      "statement": "For a zero-terminated text of at most 9 characters, atoi returns a number and changes no memory. Nine characters cannot hold a number outside the range of an int. For a longer text the C standard promises nothing when the number does not fit, so such a call is not covered. Nothing is said about which number comes back.",
+      "guarantor": "library",
+      "guarantor_detail": "The C library, as installed in image appsec-review/tool-native-cpp:1.0.0",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg1) ∧ strlen(arg1) ≤ 9",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_crash.cpp: storage_port",
+        "C11 7.22.1: the behaviour is undefined if the value cannot be represented",
+        "atoi(3), Linux manual"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "atoi",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:_ZNSt13runtime_errorC1EPKc",
+      "kind": "library_behavior",
+      "statement": "This constructor of std::runtime_error makes the exception object in the 16 bytes at arg1 and copies the zero-terminated text at arg2 into new memory. It changes no other memory. It can throw std::bad_alloc instead. The text must not overlap the object.",
+      "guarantor": "library",
+      "guarantor_detail": "The C++ library, as installed in image appsec-review/tool-native-cpp:1.0.0",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns or throws; requires writable(arg1, 16) ∧ aligned(arg1, 8) ∧ terminated(arg2) ∧ separate(arg1, 16, arg2, strlen(arg2) + 1); changes arg1, 16; creates",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_crash.cpp: sha256_hex, base64_encode",
+        "C++17 [runtime.error]: explicit runtime_error(const char* what_arg)"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "_ZNSt13runtime_errorC1EPKc",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7compareEmmPKc",
+      "kind": "library_behavior",
+      "statement": "std::string::compare compares a part of the string at arg1 with the zero-terminated text at arg4 and returns a number. It changes no memory. It is described only for a part that starts inside the string or at its end, and then it does not throw. Nothing is said about which number comes back.",
+      "guarantor": "library",
+      "guarantor_detail": "The C++ library, as installed in image appsec-review/tool-native-cpp:1.0.0",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires aligned(arg1, 8) ∧ u64(arg1 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(arg1), u64(arg1 + 8) + 1) ∧ arg2.toNat ≤ u64(arg1 + 8) ∧ terminated(arg4)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_crash.cpp: parse_save_container, the comparison with SAV1",
+        "C++17 [string.compare]: throws out_of_range only if the position is greater than the size"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7compareEmmPKc",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:_ZN6camera7ProblemC2EiPKc",
+      "kind": "library_behavior",
+      "statement": "The constructor of camera::Problem makes the exception object in the 24 bytes at arg1. It copies the zero-terminated text at arg3 into new memory and stores the status arg2. It changes no other memory. It can throw std::bad_alloc instead. The text must not overlap the object.",
+      "guarantor": "library",
+      "guarantor_detail": "The constructor in app/src/media.hpp, as the analysed build compiles it",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns or throws; requires writable(arg1, 24) ∧ aligned(arg1, 8) ∧ terminated(arg3) ∧ separate(arg1, 24, arg3, strlen(arg3) + 1); changes arg1, 24; creates",
+      "origin": "model",
+      "source_refs": [
+        "app/src/media.hpp: Problem",
+        "app/src/save_crash.cpp: the throw expressions"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "_ZN6camera7ProblemC2EiPKc",
+          "sha256": "f8ef22ecc199dbb6db0255e1e54359d4aa475c882d6ebe3b36d3bb2d01dfdb04"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:_Z10EVP_DigestPKvmPhPjPK9evp_md_stPv",
+      "kind": "library_behavior",
+      "statement": "EVP_Digest reads the arg2 bytes at arg1. It returns 0, or it writes 32 bytes to arg3 and the number 32 to the integer at arg4. It changes no other memory. It works on a copy in new memory, so it can throw std::bad_alloc. The four ranges must not overlap, and arg6 has to be null. Nothing is said about which 32 bytes it writes.",
+      "guarantor": "library",
+      "guarantor_detail": "The replacement for OpenSSL in third_party/studio_compat, as the analysed build compiles it",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns or throws; requires plain(arg1, arg2.toNat) ∧ writable(arg3, 32) ∧ writable(arg4, 4) ∧ aligned(arg4, 4) ∧ readable(arg5, 8) ∧ aligned(arg5, 4) ∧ initialized(arg5, 8) ∧ arg6 = null ∧ separate(arg3, 32, arg4, 4) ∧ separate(arg1, arg2.toNat, arg3, 32) ∧ separate(arg1, arg2.toNat, arg4, 4) ∧ separate(arg5, 8, arg3, 32) ∧ separate(arg5, 8, arg4, 4); changes arg3, 32; changes arg4, 4; creates; ensures result.toInt = 0 ∨ (plain(arg3, 32) ∧ u32(arg4) = 32)",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/openssl/studio_ossl_impl.hpp: EVP_Digest, EVP_sha256",
+        "app/src/save_crash.cpp: sha256_hex"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "_Z10EVP_DigestPKvmPhPjPK9evp_md_stPv",
+          "sha256": "9c0edceb2e1f973051896b48b7aa1a809ab3f32c07d7f32946b3a68b701d8c24"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:_ZNSt6vectorIhSaIhEE6insertEN9__gnu_cxx17__normal_iteratorIPKhS1_EEmRS4_",
+      "kind": "library_behavior",
+      "statement": "std::vector<uint8_t>::insert puts arg3 copies of the byte at arg4 at the position arg2 of the vector at arg1. It is described only for the end of a vector that already has room for them. Then it writes the new bytes, moves the end of the vector behind them and returns arg2. It changes no other memory.",
+      "guarantor": "library",
+      "guarantor_detail": "The C++ library header bits/stl_vector.h, as the analysed build compiles it",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires readable(arg1, 24) ∧ aligned(arg1, 8) ∧ initialized(arg1, 24) ∧ arg2 = ptr(arg1 + 8) ∧ arg3.toNat ≤ distance(ptr(arg1 + 8), ptr(arg1 + 16)) ∧ plain(arg4, 1) ∧ separate(arg1, 24, ptr(arg1 + 8), arg3.toNat); changes ptr(arg1 + 8), arg3.toNat; changes arg1 + 8, 8; ensures result = arg2 ∧ ptr(arg1 + 8) = arg2 + arg3.toNat ∧ plain(arg2, arg3.toNat)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_crash.cpp: parse_save_container, expanded",
+        "C++17 [vector.modifiers]: no reallocation happens if the new size fits the capacity"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "_ZNSt6vectorIhSaIhEE6insertEN9__gnu_cxx17__normal_iteratorIPKhS1_EEmRS4_",
+          "sha256": "db6a52d3135243be45f6bf9a599678fa77a46e68ec01c7c26d1010317bdbbe32"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux. app/Dockerfile builds the server that is deployed on Debian 12 with GCC and the Release setting. A result holds for the analysed build. It does not carry over by itself to the deployed one, whose compiler, optimisation, libraries and object sizes differ."
+    },
+    {
+      "subject": "the stand-in libraries of the analysed build (third_party/studio_compat)",
+      "reason": "The analysed build uses small replacements for cpp-httplib, OpenSSL and nlohmann-json. The deployed server uses the real Debian packages. A statement about code that includes library code holds only for the replacements. This also covers every object size above, the numbers of the JSON types, the limit of 70000 bytes for headers, and the way the limit of 3 MiB for a body is enforced."
+    },
+    {
+      "subject": "HTTP clients (httplib::SSLServer in app/src/api.cpp)",
+      "reason": "The server listens on every address at port 8443. Everything in a request comes from the client, and identical requests can arrive in any number and order. The analysed build handles one request at a time, and every statement about this component assumes that. The deployed server asks for two worker threads, so two handlers can run at once, and a result says nothing about what they do to each other. The handlers share only the environment."
+    },
+    {
+      "subject": "the exception handler of the server (app/src/api.cpp)",
+      "reason": "The functions here throw camera::Problem on purpose for bad input. They rely on the server to catch it and on the handler that main registers to turn it into its status, and any other std::exception into status 500. A statement that such a function throws nothing is false by design."
+    },
+    {
+      "subject": "the login service (subject in app/src/api.cpp, http://127.0.0.1:8091/internal/introspect)",
+      "reason": "Every route except the one that accepts crash reports relies on this service to say whose access token it is. That route asks the service only when the request has an Authorization header. The answer can differ for identical requests. Nothing here says that the answer is right."
+    },
+    {
+      "subject": "the storage service (CAMERA_STORAGE_HOST and CAMERA_STORAGE_PORT)",
+      "reason": "The handlers send the user name in the header X-Subject and rely on the storage service to accept that header only from this server and to decide who may read or replace a save or a crash report. Its status, headers and body are data from another program, can differ for identical requests and have no size limit. The host defaults to storage and the port to 8090. The description of atoi covers a port text of at most 9 characters, and no file of the project limits how long CAMERA_STORAGE_PORT may be."
+    },
+    {
+      "subject": "OpenSSL (EVP_Digest, EVP_sha256 and EVP_EncodeBlock)",
+      "reason": "sha256_hex relies on EVP_Digest to write exactly 32 bytes and to report failure. base64_encode relies on EVP_EncodeBlock to write four characters for every three bytes or part of them and one zero byte after them, and to return the number of characters without the zero byte. Identical calls give identical results. That nobody can find two save files with the same checksum is a belief about the algorithm, and no expression can state it."
+    },
+    {
+      "subject": "the JSON library (nlohmann::json)",
+      "reason": "The handlers rely on parse to throw parse_error for malformed text, on contains, is_string, is_array and is_object to report the real type, on find to find a member by its exact name, and on dump to return complete, correctly escaped text. Clients and the storage service choose the text, including how deeply it is nested. Identical calls give identical results."
+    },
+    {
+      "subject": "memory while JSON is parsed or copied or a storage reply is read",
+      "reason": "No assumption says that memory requests succeed in the handlers, parse_json_object, scrub_crash_environment, extract_backend_error, relay_reply or optional_subject. A JSON body of 3 MiB can grow to more than 400 MiB of values in the analysed build, and a reply from the storage or login service has no size limit."
+    },
+    {
+      "subject": "the standard library (std::isalnum, streams and the patterns of the routes)",
+      "reason": "The routes rely on the HTTP server to match the whole path against their patterns before it calls a handler, and the names of saves and crash reports come from that match. url_encode relies on the C locale, which the server never changes. Identical calls give identical results."
+    },
+    {
+      "subject": "functions that the compiler writes",
+      "reason": "The copy constructors and destructors of ParsedSaveSlot and of the route handlers have no source text here and are not in scope."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "libraries",
+      "analysed": "Small replacements for cpp-httplib, OpenSSL and nlohmann-json from third_party/studio_compat.",
+      "deployed": "app/Dockerfile builds the server with the real Debian packages.",
+      "source_paths": [
+        "third_party/studio_compat"
+      ],
+      "assumptions": []
+    },
+    {
+      "difference_id": "compiler",
+      "analysed": "Clang without optimization.",
+      "deployed": "app/Dockerfile builds the server with GCC and the Release setting.",
+      "assumptions": [],
+      "source_paths": []
+    },
+    {
+      "difference_id": "worker-threads",
+      "analysed": "The server handles one request at a time.",
+      "deployed": "The server asks for two worker threads, so two handlers can run at once.",
+      "assumptions": [
+        "model:one-thread"
+      ],
+      "source_paths": []
+    }
+  ]
+}

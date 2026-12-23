@@ -177,8 +177,8 @@ def check_uses(proposition: FrozenProposition, state: DecisionState,
                used: RunUse = RunUse()) -> tuple[CheckUse, ...]:
     """What the independent check said about everything in ``questions``, and about input limits.
 
-    Input limits count for the function a native run started at. A function that nothing is known to call has no limits to compare with, so its
-    answer is ``cannot_tell`` without asking.
+    Input limits count for the function a native run started at. A function that nothing is known to
+    call has no limits to compare with, so its answer is ``cannot_tell`` without asking.
     """
     asked = list(questions(proposition, state, used))
     unreached = used.entry is not None and not has_known_caller(
