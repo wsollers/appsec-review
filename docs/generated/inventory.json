@@ -29373,6 +29373,7 @@
           "tests/unit/job_lean_statement_check/test_command.py",
           "tests/unit/job_lean_statement_check/test_contract.py",
           "tests/unit/job_lean_statement_check/test_job.py",
+          "tests/unit/job_lean_statement_check/test_job_gaps.py",
           "tests/unit/job_lean_statement_check/test_questions.py"
         ]
       },
@@ -49978,7 +49979,7 @@
     "src/appsec_review/jobs/job_lean_proposition_freeze/source.py": "70b8f104ab7e012fb974ec6c25bedb3497ce881291e1086bfae0c932ba6794b8",
     "src/appsec_review/jobs/job_lean_statement_check/__init__.py": "f9e9fe1333624bcd4bc768ef8af044ced65e35f8a7cc70b650cce2291b74cf8f",
     "src/appsec_review/jobs/job_lean_statement_check/answers.py": "c4ca6c07ced93f7d3873c3a944ede9defb6688d96d8ace5756b7ca1cfa279a57",
-    "src/appsec_review/jobs/job_lean_statement_check/asking.py": "74f223ac0da3d28aa2f548fd5170fda71a9d0d31e25d610b6ea8b1525fa71569",
+    "src/appsec_review/jobs/job_lean_statement_check/asking.py": "914672e81fe0ddbf6d1662e40e9c970ff7bef8130a12a8edb4c844c95aa42d46",
     "src/appsec_review/jobs/job_lean_statement_check/job.py": "5d98128eac4b0cd1ef36cc5224a619268f8abc1615afa32c81cb8b196fd4f703",
     "src/appsec_review/jobs/job_lean_statement_check/questions.py": "2562a5d0dd977402c497464a51c0ff54fbeaf98ea915cd3311987470e0edf90c",
     "src/appsec_review/jobs/job_lean_statement_check/records.py": "046aef2eaff7ced9c548843704449f6f25f1c1a45ff108244c0ada39823d0e74",
@@ -50209,7 +50210,7 @@
     "src/appsec_review/lean/images.py": "d09475d7d27c658fd15d391ffebbc3d6cfb2b1121519eadd707da814d822a39a",
     "src/appsec_review/lean/runner.py": "850564a79912f5c01632162637f55a8aa4ce57e3e559736987681ee6d7683e67",
     "src/appsec_review/lean/saved_capture.py": "097d10724eb4d7a5994e1b2629a50a4dd1864b3ab1dc2b70931e7d3f7bfa8548",
-    "src/appsec_review/lean/statement_check_cli.py": "a2ff0e3d99891c4e30fc4eb27bf2d7a54df261c55d5c0ac9b6b9ab31551f93ab",
+    "src/appsec_review/lean/statement_check_cli.py": "7ab1389b952aa0aa4eb55c718e1c1d3fd1a1cc4769c0cdda861855e2251dadec",
     "src/appsec_review/mcp/__init__.py": "805084dfe26a84993e97e00fe1fe20321bddc1e753503f1a89e5d3a52fb58e58",
     "src/appsec_review/mcp/adapter.py": "eb99e07464a43a79afac3b6c29bda68303a04c09f892002176abb8533d9c8f48",
     "src/appsec_review/mcp/capability.py": "250a0b43c13c27efa058bbc0d93bfcd617974274c8ca0016653c7e2c8b02a1b4",
@@ -50591,7 +50592,7 @@
     "src/appsec_review/threat_model/view.py": "977fe251e2fe3199d94ab7e8b92592d1495432099f43001c34c82abd8c0fc4da",
     "src/appsec_review/tool_inputs.py": "922bb60a37a3571ff36643ed23dd164b9cdc4752390924dc19c30897ba03b038",
     "tests/acceptance_review_stages.py": "4ebdaf2e6a7c9918d38ee55194962a8ab8472b4aa72d24fbd4eb322b670c57d1",
-    "tests/job-test-map.json": "1389b9180ce257b5f22a2827807f94f9a737dc80ddbd1ecdbbdda33a2fbaceec"
+    "tests/job-test-map.json": "81732acedf99627daeadb62b126b6a78a890ce1b26be3eed28c9f7d23ecd31d3"
   },
   "tool_policy": {
     "disable_grype": true,
