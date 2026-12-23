@@ -197,7 +197,8 @@ class _Generation:
     def generate(self, contracts: Sequence[ComponentContract]) -> None:
         for contract in contracts:
             self.components[contract.contract_id] = {
-                "contract_id": contract.contract_id, "build_profile": contract.build_profile, "status": "not_started"}
+                "contract_id": contract.contract_id, "configured_contract": plain(contract.ref),
+                "build_profile": contract.build_profile, "status": "not_started"}
         try:
             _, scopes, unavailable = self.scope_loader(self.run_root)
         except (OSError, ValueError) as error:

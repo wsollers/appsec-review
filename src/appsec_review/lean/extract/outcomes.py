@@ -52,7 +52,6 @@ ERROR_KINDS: dict[str, frozenset[Kind]] = {
 #: Refused constructs that are not simply an instruction the translator lacks.
 REFUSALS: dict[Reason, tuple[str, ...]] = {
     Reason.DEPENDS_ON_UNMODELED: ("call to a function that is not modeled",),
-    Reason.UNBOUNDED_RECURSION: ("recursion",),
     Reason.FLOATING_POINT: ("floating point",),
     Reason.INDIRECT_CALL: ("indirect call",),
     Reason.INLINE_ASSEMBLY: ("inline assembly",),
@@ -87,7 +86,6 @@ REFUSALS: dict[Reason, tuple[str, ...]] = {
 #: Each refused construct as something the function does, for a reader who does not know LLVM.
 #: ``{0}`` is the recorded detail and ``{1}`` the rest of a construct whose name ends in a space here.
 PLAIN: dict[str, str] = {
-    "recursion": "can call itself, directly or through other functions",
     "floating point": "computes with floating-point numbers",
     "value of type ": "uses a value of a type that the model has no form for ({1})",
     "variadic function definition": "takes a variable number of arguments, as printf does",

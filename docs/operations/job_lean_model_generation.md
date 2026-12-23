@@ -45,6 +45,16 @@ A function that cannot be translated stays in the manifest with its reason and d
 A model of a function that calls code outside the model takes `ext : Ext` as its first argument, then
 `fuel`. The manifest lists the parameters of each model.
 
+`fuel` is a limit that the shipped program does not have. It bounds how often a loop repeats and how
+deep functions that call themselves, directly or through each other, may nest. A model that reaches
+the limit ends with `outOfFuel`, which is neither a return nor an error of the program, so a limit that
+is too low never proves a statement. Functions that call each other in a circle share one Lean module.
+If one of them cannot be translated, none of them has a model.
+
+The model has no stack, so it never says that nested calls fit in the stack of the shipped program.
+Every model that can reach such a function rests on the assumption `model:nested-calls:<function>`,
+which says exactly that. A finding about running out of stack cannot be refuted with a model.
+
 ## Compiled functions without a model
 
 Some library functions cannot be translated, and then neither can the functions that call them. The
@@ -232,7 +242,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L414) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L415) |
 
 ### Accepted input declarations
 

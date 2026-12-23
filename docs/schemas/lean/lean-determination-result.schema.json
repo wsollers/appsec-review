@@ -78,6 +78,7 @@
         "function_not_modeled",
         "property_not_expressible",
         "stop_not_accepted",
+        "unset_data_not_covered",
         "disputed_assumption",
         "assumptions_not_satisfiable",
         "correspondence_missing",
