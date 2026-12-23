@@ -235,6 +235,8 @@ judgement:
   the evaluator wrote. A label based on reading is certain only if both agree. If they disagree and a
   run cannot settle it, the label is a judgment call. The number of disagreements is reported.
 - **The second agent is not a baseline.** The baselines and the pipeline never see its answers.
+- **An exploit from the review is not evidence for a label.** Its author may have been given values that Lean
+  found ([details](#exploits-the-review-writes)), so the pipeline would be judged by its own work.
 - **The user's answers come first for code the user adds.** In later Smoke C++ rounds, the answer the
   user recorded is the label. If a run contradicts it, both are reported.
 
@@ -813,6 +815,22 @@ Yes in the "can confirm" column means under [the standard above](#what-a-confirm
 - **KLEE** is not a baseline, because no job runs it yet. If a KLEE job exists before the pipeline first
   runs on a list, it joins the combined check under the same rules as CBMC and ESBMC.
 
+#### Exploits the review writes
+
+The review has a job that writes exploits, `job_poc_generation`. When Lean has confirmed a finding, that job's
+prompt contains the values Lean found. A working exploit is then partly Lean's result, not a second opinion.
+
+- **For the best non-Lean check**, no exploit from the review counts, with or without such values. The check uses
+  only harnesses and native tests written for it, by sessions that see the published list and no result of the
+  review or the pipeline. The review's exploits follow neither those conditions nor the budget.
+- **For labels**, such an exploit neither sets a label nor corrects one. It can be a reason to look at a label
+  again. A correction then rests on the source and on a run made for that purpose without Lean's values. The record
+  says that the reason came from the review, and results are reported under both labels.
+- **For the "existing review" row**, the answer comes from `job_inference_security_review`, which reads no Lean
+  result. The review's later reports do read them, so they are never the source.
+
+No label and no recorded answer of the existing review rests on such an exploit.
+
 GitHub's scan is a separate baseline for DDNet, described [below](#githubs-code-scanning). It reports
 possible issues and does not judge a given finding, so it cannot fill a row in this table.
 
@@ -1122,7 +1140,9 @@ The manifest (`appsec-review/formalization-scoring/1`) names the files. Paths ar
   a saved round if an earlier attempt at it had ended. The cost covers the whole run. The output must still lie in
   its run folder. Otherwise the scorer cannot tell which attempts there were, and a note beside the verdict says so.
 - **A run without a saved round** leaves every claim it read undecided. It has none if no contract got a model or if
-  it never got that far. The scorer refuses to treat a run this way if it finds a saved round in the run's folder.
+  it never got that far. In the first case the job that saves rounds still ends, so the run counts as finished, and
+  the report gives the job's reasons. The scorer refuses to treat a run this way if it finds a saved round in the
+  run's folder.
 - **Baseline answers** use one file per method and list (`appsec-review/formalization-answers/1`), with
   the outcome, the check answers, where the native failure started, and the cost.
 - **A check that was never made** is not treated as passed. In a verdict it counts in the way that makes
@@ -1243,3 +1263,4 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | Registered the final set for the test with wrong descriptions, after blind agents had read every item. Seven correct items were replaced and one sentence was corrected in seven items. The checking agent has seen none of them. Outcomes, thresholds and the mark are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | Added the rule for facts about an object: a write that reaches it only through a memory error in another object or a dead pointer does not count against the fact. The report lists the refutations that rest on such facts, and those in a program with another memory finding. Fixed what counts as a memory finding and as a program. CBMC and ESBMC follow the same rule. Made at the coordinator's request. Outcomes, labels and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | A registered run must use a pipeline commit that contains `e411602b9`, which stops a refutation from relying on an exception that may be caught. Recorded that the session that builds global variables had, by its account, no contact with the evaluation folder. Outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | Said that exploits from the review's own exploit job are no evidence for a label and never count in the best non-Lean check, because its author is given the values that Lean found. The existing review's answer comes from the job before any Lean result is read. Made at the coordinator's request. No label or recorded answer rested on such an exploit, so nothing changes in them. Outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
