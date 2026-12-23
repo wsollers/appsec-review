@@ -86,7 +86,7 @@ REFUSALS: dict[Reason, tuple[str, ...]] = {
 #: Each refused construct as something the function does, for a reader who does not know LLVM.
 #: ``{0}`` is the recorded detail and ``{1}`` the rest of a construct whose name ends in a space here.
 PLAIN: dict[str, str] = {
-    "floating point": "computes with floating-point numbers",
+    "floating point": "uses floating-point numbers in a way that the model does not cover ({0})",
     "value of type ": "uses a value of a type that the model has no form for ({1})",
     "variadic function definition": "takes a variable number of arguments, as printf does",
     "compiled form that could not be read": "has a compiled form that the generator cannot read ({0})",
@@ -109,8 +109,7 @@ PLAIN: dict[str, str] = {
     "vector instruction": "uses instructions that work on several values at once",
     "aggregate load": "copies a whole struct in one step ({0})",
     "aggregate passed in registers with padding": "receives or returns a struct with unused bytes inside ({0})",
-    "atomic access": "uses atomic operations, which are only needed when threads share data",
-    "volatile access": "uses volatile memory",
+    "atomic access": "uses an atomic operation that the model does not cover ({0})",
     "bit-field": "uses bit-fields that cross a byte boundary",
     "unsupported instruction": "uses a machine-level operation that the generator does not support ({0})",
     "integer converted to a pointer": "turns a number into an address",
@@ -123,7 +122,6 @@ PLAIN: dict[str, str] = {
     "exception handler": "catches C++ exceptions",
     "instruction ": "uses a machine-level operation that the generator does not support ({1})",
     "one-bit arithmetic": "does arithmetic on single bits",
-    "combined overflow flags": "does arithmetic with an overflow rule that the model does not cover",
     "exact ": "divides with a rule that the model does not cover (exact {1})",
     "flagged ": "does arithmetic with a rule that the model does not cover ({1})",
     "comparison ": "compares values in a way that the model does not cover ({1})",
@@ -136,10 +134,10 @@ PLAIN: dict[str, str] = {
     "external function returning an aggregate": "receives a struct from {0}, whose code is outside the build",
     "aggregate passed to an external function": "passes a struct to {0}, whose code is outside the build",
     "declaration that disagrees with its contract": "declares {0} differently from the library rule for it",
-    "format string that is not a constant": "formats text with a pattern known only at run time",
     "format directive": "formats text with a directive that the model does not cover ({0})",
     "format string with too few arguments": "formats text with fewer arguments than the pattern needs ({0})",
     "format argument of the wrong type": "formats text with an argument that does not fit the pattern ({0})",
+    "format function other than vsnprintf": "formats text through a function that the model does not know ({0})",
     "jump out of the function": "can leave without returning while the program goes on ({0})",
     "call that can return twice": "calls {0}, which can return a second time",
     "compiler intrinsic": "uses a compiler operation that the generator does not support ({0})",

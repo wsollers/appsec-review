@@ -287,7 +287,8 @@ def test_a_round_keeps_the_proofs_of_facts_that_its_decisions_name(tmp_path: Pat
 
 def test_a_round_counts_its_refutations_and_their_limits() -> None:
     record, results = (bundle := first_round(buffered())).record, bundle.results
-    assert record.refutations == RefutationCount(refuted=1, judged=1, not_carried_over=0, remaining_effects=0)
+    assert record.refutations == RefutationCount(
+        refuted=1, judged=1, not_carried_over=0, remaining_effects=0, standing_assumptions=1)
     assert check_round(record, (), results) == ()
     hidden = replace(record, refutations=replace(record.refutations, judged=0))
     assert check_round(hidden, (), results) == ("the round miscounts its refutations or their limits",)

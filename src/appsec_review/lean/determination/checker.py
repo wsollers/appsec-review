@@ -62,7 +62,7 @@ from .environment_export import Declaration, ExportError, Name, Terms, declared,
 from .facts import FactProof, FactStatement
 from .identity import Cost, Tool
 from .model import ModelFunction, ModelManifest
-from .proposition import FrozenProposition
+from .proposition import FrozenProposition, LeanStatement
 from .result import ProofEvidence, ProofPart, SatisfiabilityCheck
 from .vocabulary import DependencyKind
 
@@ -354,6 +354,8 @@ class ProofChecker:
         self._kept: dict[str, _Kept] = {}
         self._finished: set[str] = set()
         self._turns: defaultdict[str, threading.Lock] = defaultdict(threading.Lock)
+        self._adding = threading.Lock()
+        self._added: dict[tuple[Path, str], str] = {}
 
     @property
     def tool(self) -> Tool:
@@ -405,6 +407,7 @@ class ProofChecker:
         """Compile the frozen statement and confirm that both kernels can tell a proof of it from a fake."""
         about = [name_of(str(row.model_symbol)) for row in _check_model(model.manifest, proposition)]
         statement = proposition.statement
+        self._compile_own_modules(model, statement)
         question = Question(proposition, model, _new_folder(self._work, "statement"), b"")
         # A rendered source repeats its imports. A command after them ends them, so it cannot add others.
         header = "".join(f"import {module}\n" for module in statement.imports)
@@ -430,6 +433,27 @@ class ProofChecker:
             "proposition": plain(proposition.ref), "model": plain(model.manifest.ref),
             "reference_sha256": _sha256(reference), "steps": work.steps}))
         return replace(question, reference=reference)
+
+    def _compile_own_modules(self, model: CompiledModel, statement: LeanStatement) -> None:
+        """They stay with the model for the next statement that needs them. Proofs can only read that folder."""
+        if not statement.modules:
+            return
+        with self._adding:
+            for row in statement.modules:
+                if self._added.get((model.folder, row.name), row.source) != row.source:
+                    raise UnusableQuestion(f"module {row.name} of the statement was compiled with another text for this "
+                                           "model. Compile the model again for this statement")
+            build = LeanBuild(self._runner, model.folder)
+            build.add({row.name: row.source for row in statement.modules})
+            try:
+                failed = build.compile(row.name for row in statement.modules)
+            except LeanBuildError as error:
+                raise CheckerUnavailable(str(error)) from error
+            if failed:
+                module, message = sorted(failed.items())[0]
+                raise UnusableQuestion(f"module {module} of the statement does not compile: "
+                                       f"{message[:DETAIL_CHARACTERS]}")
+            self._added |= {(model.folder, row.name): row.source for row in statement.modules}
 
     def compile_module(self, about: CompiledModel | Question, modules: Sequence[ProofModule]) -> Compiled:
         """Compile the last of these modules, and those before it that it imports. This is never evidence.
@@ -712,10 +736,13 @@ def _check_model(manifest: ModelManifest, proposition: FrozenProposition | FactS
     current = {row.function_id: row.model_sha256 for item in stated for row in manifest.closure(item)}
     if recorded != current or None in current.values() or set(proposition.model_functions) != current.keys():
         raise UnusableQuestion("the statement was frozen against different models")
-    root = proposition.statement.module.split(".")[0]
-    modules = (*(row.module for row in manifest.modules), *support_modules(), PROOF_LIBRARY_ROOT)
-    if root in {PROOF_MODULE, *(module.split(".")[0] for module in modules)}:
-        raise UnusableQuestion(f"the statement's module is under {root}, where Lean would look for another package")
+    statement = proposition.statement
+    modules = (*(row.module for row in manifest.modules), *support_modules())
+    taken = {PROOF_MODULE, PROOF_LIBRARY_ROOT, *(name.split(".")[0] for name in modules)}
+    own = {row.name.split(".")[0] for row in statement.modules}
+    root = statement.module.split(".")[0]
+    if clash := sorted(own & taken | {root} & (taken | own)):
+        raise UnusableQuestion(f"a module of the statement is under {clash[0]}, where Lean would look for another package")
     return about
 
 

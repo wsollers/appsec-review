@@ -95,6 +95,7 @@ EXT, _VALUE, _OUTCOME = "CxxModel.Ext", "CxxModel.Val", "CxxModel.Outcome"
 _TYPES = {"ptr": "Ptr", "i1": "Bool", "void": "Unit", **{f"i{bits}": f"BitVec {bits}" for bits in (8, 16, 32, 64)}}
 # A function that only its own file can call is named with its file, as in ``name@src/file.c``.
 _COMPILED = re.compile(r"([A-Za-z0-9_$.@?/+-]+), compiled as ([^()]+) \((.*)\), is not modeled\.")
+_PAIR = re.compile(r"\{ ?(\w+), (\w+) ?\}")
 # The generator adds this sentence for a function declared with ``...``.
 _FIXED = re.compile(r"\bIt takes (\d+) fixed arguments? and then a variable number of others\.")
 # A C++ name says the same with a ``z`` at its end. A C name does not, so the usual ones are listed.
@@ -118,13 +119,13 @@ _T = TypeVar("_T")
 _K = ModelErrorKind
 _BAD_POINTER = frozenset({_K.NULL_DEREFERENCE, _K.DANGLING_POINTER})
 _ORIGINS = ("from_malloc", "from_new", "from_new_array")
-_BROKEN = {"writable": _BAD_POINTER | {_K.OUT_OF_BOUNDS_WRITE}, "readable": _BAD_POINTER | {_K.OUT_OF_BOUNDS_READ},
+BROKEN = {"writable": _BAD_POINTER | {_K.OUT_OF_BOUNDS_WRITE}, "readable": _BAD_POINTER | {_K.OUT_OF_BOUNDS_READ},
            **dict.fromkeys(("initialized", "plain", "terminated", "lacks"),
                            _BAD_POINTER | {_K.OUT_OF_BOUNDS_READ, _K.UNINITIALIZED_READ}),
            "format": _BAD_POINTER | {_K.OUT_OF_BOUNDS_READ, _K.UNINITIALIZED_READ},
            **dict.fromkeys(_ORIGINS, _BAD_POINTER), "from_heap": _BAD_POINTER}
 # The facts that are false, or have no value, where memory was never set.
-_READS_SET = frozenset({"initialized", "plain", "terminated", "lacks", "strlen", "same", "ptr", "format",
+READS_SET = frozenset({"initialized", "plain", "terminated", "lacks", "strlen", "same", "ptr", "format",
                         *(f"{sign}{bits}" for sign in "iu" for bits in (8, 16, 32, 64))})
 
 
@@ -158,15 +159,20 @@ class Signature:
         if found is None:
             raise ExpressionError("its generated assumption does not name a symbol and a compiled type")
         symbol, returned, taken = found.groups()
-        compiled = f"{returned} ({taken})"
-        kinds = [_TYPES.get(row) for row in (returned, *(taken.split(", ") if taken else ()))]
+        fixed = _FIXED.search(statement)
+        return cls.of(symbol, f"{returned} ({taken})", None if fixed is None else int(fixed[1]))
+
+    @classmethod
+    def of(cls, symbol: str, compiled: str, fixed: int | None = None) -> Signature:
+        """From a compiled type such as ``{ptr, i8} (ptr, ptr)``."""
+        returned, _, taken = compiled.removesuffix(")").partition(" (")
+        kinds = [_pair(returned), *(_TYPES.get(row) for row in (taken.split(", ") if taken else ()))]
         if None in kinds or "Unit" in kinds[1:]:
             raise ExpressionError(f"{symbol} is compiled as {compiled}, and only pointers and integers of 1, 8, 16, "
-                                  "32 or 64 bits can be described")
+                                  "32 or 64 bits can be described, and as a result also two of them")
         result, *parameters = map(str, kinds)
-        fixed = _FIXED.search(statement)
         return cls(symbol, compiled, tuple((f"arg{number}", kind) for number, kind in enumerate(parameters, 1)), result,
-                   _FORMAT_AT.get(symbol) if fixed is None else int(fixed[1]))
+                   _FORMAT_AT.get(symbol) if fixed is None else fixed)
 
     @property
     def variable(self) -> bool:
@@ -218,8 +224,8 @@ class Outside:
                                       "'changes P, N if C', 'releases P', 'creates' and 'ensures C'")
             if word == "changes":
                 span, _, only = rest.partition(" if ")
-                changes.append((*_clause(word, region, span, before),
-                                _clause(word, condition, only, before) if only else None))
+                changes.append((*clause(word, region, span, before),
+                                clause(word, condition, only, before) if only else None))
             elif word in found:
                 raise ExpressionError(f"{word} is given twice; " + (
                     "two pointers could name the same object, which the call would then release twice"
@@ -228,20 +234,20 @@ class Outside:
             else:
                 found[word] = rest
         ends = first == "returns or ends"
-        releases = _clause("releases", place, found["releases"], before) if "releases" in found else None
-        start = _clause("format", place, found["format"], before) if "format" in found else None
-        needed = [*(required(_clause("requires", condition, found["requires"], before)) if "requires" in found else ()),
+        releases = clause("releases", place, found["releases"], before) if "releases" in found else None
+        start = clause("format", place, found["format"], before) if "format" in found else None
+        needed = [*(required(clause("requires", condition, found["requires"], before)) if "requires" in found else ()),
                   *(() if start is None else (format_of(start, signature.printed(start), changes),)),
                   *(writable(start, size) if when is None else implies(when, writable(start, size))
                     for start, size, when in changes), *(() if releases is None else (from_heap(releases),))]
         covered = both(*dict.fromkeys(needed)) if needed else None
         _check_arguments(signature, needed)
-        ensures = _clause("ensures", condition, found["ensures"], after) if "ensures" in found else None
+        ensures = clause("ensures", condition, found["ensures"], after) if "ensures" in found else None
         for _, _, when in changes:
             if when is not None and len(truth(when)) == 1:
                 raise ExpressionError(f"changes: {show(when)} is {'always' if True in truth(when) else 'never'} true, so "
                                       "it is no condition")
-            if when is not None and any(row.op == "fact" and row.name in _BROKEN for row in when.walk()):
+            if when is not None and any(row.op == "fact" and row.name in BROKEN for row in when.walk()):
                 raise ExpressionError(f"changes: {show(when)} says which memory is there. As a condition it would make a "
                                       "call with a wrong pointer harmless, so it belongs in 'requires'")
         if covered is not None and truth(covered) == {False}:
@@ -289,7 +295,7 @@ class Outside:
         A range that the function changes counts as one it writes. One that is only ``writable`` does not.
         """
         needed = required(self.covered) if self.covered is not None else []
-        said = [*(row for need in needed for row in need.walk() if row.op == "fact" and row.name in _READS_SET),
+        said = [*(row for need in needed for row in need.walk() if row.op == "fact" and row.name in READS_SET),
                 *(row for row in needed if row.op == "=" and any(side.op == "null" for side in row.args)),
                 *(start for start, _, _ in self.changes), *(() if self.releases is None else (self.releases,))]
         named = {name for row in said for name in parameters_of(row)}
@@ -302,7 +308,7 @@ class Outside:
             return frozenset()
         always = {_K.CALLEE_PRECONDITION} | ({_K.INVALID_FREE} if self.releases is not None else set())
         return frozenset(always).union(
-            *(_BROKEN.get(row.name, ()) for row in self.covered.walk() if row.op == "fact"))
+            *(BROKEN.get(row.name, ()) for row in self.covered.walk() if row.op == "fact"))
 
     def kept(self, returned: bool = True) -> str:
         """The memory after a covered call as a Lean expression, without the change to the list of calls.
@@ -320,14 +326,14 @@ class Outside:
 
     def definitions(self, number: int, long: bool = False) -> tuple[str, ...]:
         """The Lean definitions, of which ``Outside<number>`` is the assumption."""
-        binders = f" ({BEFORE} : {MEM})" + "".join(f" ({name} : {_lean(kind)})" for name, kind in
+        binders = f" ({BEFORE} : {MEM})" + "".join(f" ({name} : {lean_type(kind)})" for name, kind in
                                                  self.signature.parameters)
         on = f" {BEFORE}" + "".join(f" {name}" for name, _ in self.signature.parameters)
         values = ", ".join(encoded(kind, name) for name, kind in self.signature.parameters)
         returns = self.signature.result != "Unit"
-        left = f"{f' ({RESULT} : {_lean(self.signature.result)})' if returns else ''} ({AFTER} : {MEM})"
+        left = f"{f' ({RESULT} : {lean_type(self.signature.result)})' if returns else ''} ({AFTER} : {MEM})"
         kept, stopped = (f"{AFTER} = {{ {self.kept(returned)} with calls := {AFTER}.calls }}" for returned in (True, False))
-        ends = f"{kept} ∧ " + (f"∃ {RESULT} : {_lean(self.signature.result)}, value' = "
+        ends = f"{kept} ∧ " + (f"∃ {RESULT} : {lean_type(self.signature.result)}, value' = "
                                f"{encoded(self.signature.result, RESULT)} ∧ Returned{number}{on} {RESULT} {AFTER}"
                                if returns else f"Returned{number}{on} {AFTER}")
         value = "value'" if returns else ".unit"
@@ -337,10 +343,10 @@ class Outside:
             f"/-- The calls to `{self.symbol}` that the assumption about it covers. -/\n"
             f"def Covered{number}{binders} : Prop :=\n  "
             + (lean_condition(self.covered) if self.covered is not None else "True"),
-            _decidable(f"Covered{number}", binders, on, long, self.terms),
+            decidable(f"Covered{number}", binders, on, long, self.terms),
             f"/-- What is true once such a call has returned. -/\ndef Returned{number}{binders}{left} : Prop :=\n  "
             + (lean_condition(self.ensures) if self.ensures is not None else "True"),
-            _decidable(f"Returned{number}", binders + left, f"{on}{f' {RESULT}' if returns else ''} {AFTER}", long, self.terms),
+            decidable(f"Returned{number}", binders + left, f"{on}{f' {RESULT}' if returns else ''} {AFTER}", long, self.terms),
             f"/-- How such a call may end, and what it leaves in memory. -/\n"
             f"def Answer{number}{binders} (answer' : {_OUTCOME} {_VALUE}) : Prop :=\n  match answer' with\n"
             f"  | .ok {value if returns else '_'} {AFTER} => {ends}\n"
@@ -398,10 +404,7 @@ class Outside:
             yield (f"Nothing is required of {' and '.join(loose)} of {name}. A call that passes a null, released or "
                    "wrong pointer, or too little memory, there is assumed to be harmless.")
         if unset and (open_ranges := self.unstated):
-            yield (f"{name} may change {_ranges(open_ranges)}. The contract does not say that these bytes are set before "
-                   f"the call, and not whether {name} reads them before it changes them. The statement takes it that "
-                   "they are only written. Check that in the documentation, because the finding is about data that was "
-                   "never set.")
+            yield only_written(name, open_ranges)
         if self.releases is not None and not any(
                 row.op == "fact" and row.name in _ORIGINS and row.args == (self.releases,)
                 for row in required(self.covered or from_heap(self.releases))):
@@ -414,17 +417,39 @@ class Outside:
                    "really does.")
 
 
+def only_written(name: str, ranges: Iterable[tuple[Term, Term, Term | None]]) -> str:
+    """The warning about ranges that a function changes and may read first."""
+    return (f"{name} may change {_ranges(ranges)}. The contract does not say that these bytes are set before the call, and "
+            f"not whether {name} reads them before it changes them. The statement takes it that they are only written. "
+            "Check that in the documentation, because the finding is about data that was never set.")
+
+
 def _ranges(rows: Iterable[tuple[Term, Term, Term | None]]) -> str:
     return " and ".join(f"the {say(size)} bytes at {say(start)}"
                         + (f" (only if {say(when)} when it is called)" if when is not None else "")
                         for start, size, when in rows)
 
 
-def _clause(word: str, read: Callable[[str, Scope], _T], text: str, scope: Scope) -> _T:
+def clause(word: str, read: Callable[[str, Scope], _T], text: str, scope: Scope) -> _T:
     try:
         return read(text, scope)
     except ExpressionError as error:
         raise ExpressionError(f"{word}: {error}") from error
+
+
+def _pair(compiled: str) -> str | None:
+    """The Lean type of a result, which can also be a structure of two values."""
+    if (found := _PAIR.fullmatch(compiled)) is None:
+        return _TYPES.get(compiled)
+    parts = [_TYPES.get(row) for row in found.groups()]
+    return None if None in parts or "Unit" in parts else f"({parts[0]} × {parts[1]})"
+
+
+def lean_type(kind: str) -> str:
+    """The type as it is written in a statement."""
+    if " × " in kind:
+        return f"({' × '.join(map(lean_type, kind[1:-1].split(' × ')))})"
+    return POINTER if kind == "Ptr" else kind
 
 
 def _check_arguments(signature: Signature, needed: list[Term]) -> None:
@@ -441,9 +466,5 @@ def _check_arguments(signature: Signature, needed: list[Term]) -> None:
                           "its format. Without it, the statement would call a format harmless that does not fit the arguments")
 
 
-def _lean(kind: str) -> str:
-    return POINTER if kind == "Ptr" else kind
-
-
-def _decidable(what: str, binders: str, on: str, long: bool, terms: tuple[Term, ...]) -> str:
+def decidable(what: str, binders: str, on: str, long: bool, terms: tuple[Term, ...]) -> str:
     return f"instance{binders} : Decidable ({what}{on}) := by\n  delta {what}; {decidable_by(long, terms)}"

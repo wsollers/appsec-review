@@ -33,7 +33,7 @@ from .calls import Entry, lean_driver, native_shims, native_symbols
 from .controls import choose, counting_printer
 from .inputs import Case as Input
 from .inputs import Generator, NoGenerator
-from .judge import Case, Run, Verdict, judge, native_kind, parse, same_outcome, visible
+from .judge import ATOMIC, PRINTING, Case, Run, Verdict, judge, native_kind, parse, same_outcome, visible
 
 #: A constant or function in the text of a model. Names of other shapes are not compared by address.
 NAMED = re.compile(r'\.(glob|code) "([\w.$@%/+-]+)"')
@@ -63,7 +63,7 @@ STRINGS_TEXT = """#include_next <bits/c++config.h>
 #: Flags of the two native builds. The first two of each are also used to link.
 SANITIZE = {
     "address": [
-        *("-fsanitize=address,undefined", "-fsanitize-coverage=trace-pc-guard,pc-table"),
+        *("-fsanitize=address,undefined,float-cast-overflow", "-fsanitize-coverage=trace-pc-guard,pc-table"),
         *("-fno-sanitize-recover=all", "-fsanitize-address-use-after-scope", "-fno-omit-frame-pointer"),
         *("-g", "-w", OWN_CODE),
     ],
@@ -79,6 +79,7 @@ ALLOCATION_LIMIT_MB = 1
 FUEL = 1_000_000
 NESTED_FUEL = 5_000
 CASES_PER_COMMAND = 40_000
+_UPDATE = re.compile(r"= (?:atomicrmw|cmpxchg) .*!dbg !(\d+)")
 DEALLOCATORS = {"_ZdlPv": "n", "_ZdlPvm": "n", "_ZdaPv": "a", "_ZdaPvm": "a", "free": "m", "realloc": "m"}
 
 
@@ -441,6 +442,30 @@ class Comparer:
                 table[m.name.removeprefix("Model.")] = (p.translated.unit, m)
         return table
 
+    def unwatched(self, plans: Sequence[_Plan]):
+        """Tells why the memory build misses an indeterminate value at a site. It does not look at what
+        ``printf`` reads, and takes what an atomic update reads as initialized."""
+        table = self.printed(plans)
+        updates: set[tuple[str, int]] = set()
+        for k in {k for p in plans for k in self.library.closure(p.result.key)}:
+            t = self.library.translated(k)
+            assert isinstance(t, Translated)
+            updates |= {(k[0], int(m[1])) for m in map(_UPDATE.search, t.function.lines) if m}
+
+        def why(site: tuple[str, int]) -> str:
+            if site[0] not in table:
+                return ""
+            unit, m = table[site[0]]
+            if site[1] in m.prints:
+                return PRINTING
+            return ATOMIC if (unit, m.sites[site[1]]) in updates else ""
+
+        return why
+
+    def prints(self, plans: Sequence[_Plan]):
+        table = self.printed(plans)
+        return lambda site: site[0] in table and site[1] in table[site[0]][1].prints
+
     def locate(self, plans: Sequence[_Plan]):
         project = self.library.project
         table = self.printed(plans)
@@ -470,14 +495,14 @@ class Comparer:
         native, coverage = self.native(unit, plans, folder, lines, signs=True)
         seconds = (time.monotonic() - start) / len(plans)
         binaries = binary_digests(folder)
-        locate = self.locate(plans)
+        locate, blind = self.locate(plans), (self.unwatched(plans), self.prints(plans))
         for n, p in enumerate(plans):
             p.result.seconds, p.result.binaries = seconds, binaries
             p.result.arguments = (*self.capture.units[unit].argv, *SANITIZE["address"])
             if p.module.name in rejected:
                 p.result.reason = f"Lean rejected the model: {rejected[p.module.name][:600]}"
             else:
-                self.score(n, p, native, model, locate, rejected, coverage)
+                self.score(n, p, native, model, locate, blind, rejected, coverage)
             out.append(p.result)
         return out
 
@@ -488,6 +513,7 @@ class Comparer:
         native: Mapping[str, Run],
         model: Mapping[str, Run],
         locate,
+        blind,
         rejected: Mapping[str, str],
         coverage: Coverage,
     ) -> None:
@@ -503,7 +529,7 @@ class Comparer:
             there = native.get(f"{n}.{i}", missing)
             private = frozenset(b for b, x in enumerate(case.buffers) if x.private)
             at = variables.places(case)
-            context = Case(len(case.buffers) - len(at), private, contracts, locate, at)
+            context = Case(len(case.buffers) - len(at), private, contracts, locate, at, *blind)
 
             def verdict(k: int, there: Run = there, i: int = i, context: Case = context) -> Verdict:
                 mine = model.get(f"{n}.{i}.{k}", missing)
@@ -533,7 +559,10 @@ class Comparer:
             if v.result in ("value", "error"):
                 counted.append(f"{n}.{i}")
             for k in [k for k in range(1, len(p.variants) + 1) if k not in detected]:
-                other = not same_outcome(here, model.get(f"{n}.{i}.{k}", missing))
+                shown = [visible(model.get(cid, missing), model.get(cid + "~")) for cid in (f"{n}.{i}.0", f"{n}.{i}.{k}")]
+                # Two models can stop at bad pointers on one line and still differ in what follows.
+                apparent = not same_outcome(*shown, locate)
+                other = apparent or not same_outcome(here, model.get(f"{n}.{i}.{k}", missing), locate)
                 if v.result == "failed":
                     other = False  # The native side did not run, so nothing could tell them apart.
                 w = verdict(k).result if v.result in ("value", "error") else v.result
@@ -542,8 +571,7 @@ class Comparer:
                 if v.result in ("value", "error") and (w == "mismatch" or endless):
                     detected[k] = verdict(k).why
                 elif other:
-                    shown = [visible(model.get(cid, missing), model.get(cid + "~")) for cid in (f"{n}.{i}.0", f"{n}.{i}.{k}")]
-                    (unseen if w == "inconclusive" or same_outcome(*shown) else differs).add(k)
+                    (differs if apparent and w != "inconclusive" else unseen).add(k)
         for k, (name, m) in enumerate(p.variants, 1):
             if m.name in rejected:
                 r.controls.append(ControlResult(name, False, True, "Lean rejected the wrong model"))

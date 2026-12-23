@@ -45,6 +45,7 @@ from appsec_review.lean.determination.vocabulary import (
     ItemKind,
     Outcome,
     ReproductionLevel,
+    StandingAssumption,
     UndecidedReason,
 )
 from appsec_review.reporting.formalization_attempts import (
@@ -352,14 +353,14 @@ def _rests_on(run: _Run, part: SavedPart, result: DeterminationResult,
     models leave out a body that is not known, the function counts as described, so doubt cannot help the pipeline.
     A described function only stops the program if its compiled code confirms that it never returns and the
     assumption states nothing else for the proof. The result lists the conditions that leave out the reported
-    input; of these, only a judged one about callers makes them rule out the input. A fact about an object is
-    recognised by its kind, so a record that leaves out what such a fact assumes cannot hide it.
+    input; of these, only a judged one about callers makes them rule out the input. The result also says that it
+    relies on a fact about an object, here or in another contract, and one that hides this cannot be read.
     """
     if result.outcome is not Outcome.REFUTED or not isinstance(part, RoundBundle):
         return {}
     callers, threads, described, effects, libraries = False, False, set[str](), set[str](), set[str]()
     left_out_input = {row.assumption_id for row in result.ruled_out_inputs or ()}
-    never_arrives = object_facts = False
+    never_arrives = False
 
     def sort(row: FunctionFingerprint, item: ExternalAssumption, only_stops: bool) -> None:
         library = next((copy.library for copy in bundled if copy.has(row)), None)
@@ -382,7 +383,6 @@ def _rests_on(run: _Run, part: SavedPart, result: DeterminationResult,
         for use in uses:
             item = known.get(use.assumption_id)
             if item is None or item.internal:
-                object_facts |= item is not None
                 continue
             subjects = {row.subject for row in item.describes}
             called = {row.subject for row in item.describes if row.kind is DependencyKind.LIBRARY}
@@ -410,7 +410,7 @@ def _rests_on(run: _Run, part: SavedPart, result: DeterminationResult,
     return {"judged_callers": callers, "judged_threads": threads, "callers_rule_out_input": never_arrives,
             "described": tuple(sorted(described)),
             "stops_only": tuple(sorted(described - effects)), "third_party": tuple(sorted(libraries)),
-            "object_facts": object_facts}
+            "object_facts": StandingAssumption.NO_EARLIER_MEMORY_ERROR in result.standing_assumptions}
 
 
 def _library_name(item: ExternalAssumption) -> str:

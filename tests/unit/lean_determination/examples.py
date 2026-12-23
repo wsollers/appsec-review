@@ -493,7 +493,7 @@ def _decided(target: Target, row: Claim, proposition: FrozenProposition, outcome
         parts["counterexample"], None, made["depends_on"],
         V.DecisionBasis.FRESH, "First decision.", None, None, Cost(wall_ms=90, container_ms=80, cost_microusd=0),
         made["facts"], made["build"], made["remaining_effects"], shared=made["shared"],
-        ruled_out_inputs=made["ruled_out_inputs"])
+        ruled_out_inputs=made["ruled_out_inputs"], standing_assumptions=made["standing_assumptions"])
 
 
 def refuted(target: Target, row: Claim, proposition: FrozenProposition, *, state: DecisionState | None = None,

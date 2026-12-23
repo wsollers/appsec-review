@@ -58,6 +58,12 @@ empty when no condition left the input out, and a refutation without it is refus
 or not `yes`, the claim is undecided with `input_not_ruled_out`. Conditions about threads, the environment,
 the toolchain or the model can't be excused this way (`disputed_assumption`).
 
+**A refutation that rests on a fact about an object** holds only if no memory error happened earlier in
+the same run of the program. A write that leaves another object, or goes through a dead pointer, could
+change the object without any of the functions that the fact covers. The result says so with
+`no_earlier_memory_error` under `standing_assumptions`. Nothing checks this, and it doesn't stop the
+refutation: such an error is a finding of its own.
+
 Two kernels must accept each proof. A proof that adds axioms or uses `sorry`,
 `native_decide` or `bv_decide` is refused.
 

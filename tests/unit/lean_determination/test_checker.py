@@ -4,7 +4,8 @@
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import replace
 import hashlib
 import json
@@ -25,12 +26,14 @@ from appsec_review.lean.determination.environment_export import Terms, name_of, 
 from appsec_review.lean.determination.facts import FactStatement
 from appsec_review.lean.determination.identity import Cost
 from appsec_review.lean.determination.model import LeanModule, ModelManifest
-from appsec_review.lean.determination.proposition import FrozenProposition, LeanStatement
+from appsec_review.lean.determination.proposition import FrozenProposition, LeanStatement, StatementModule
 from appsec_review.lean.determination.result import ProofPart, SatisfiabilityCheck
+from appsec_review.lean.extract.library import LeanBuildError
 
 from .examples import FACT, ROOT, Target, buffered, claim, freeze, function, sha
 from .fake_lean import FROZEN, SOURCE, FakeLean, fake_checker, question
 from .tiny_environment import MODEL, STATEMENT, THEOREM, Tiny, proved, reference, world
+
 
 def examined(tiny: Tiny, *roots: str) -> tuple[bytes, tuple[str, ...]]:
     return C.examine(reference(), tiny.export(*(roots or (THEOREM,))), name_of(STATEMENT), name_of(THEOREM))
@@ -241,6 +244,74 @@ def test_a_statement_is_ready_only_if_both_kernels_can_tell_true_from_false(
     fake.status = {step: status}
     with pytest.raises(error):
         checker.prepare(asked.model, asked.proposition)
+
+
+WORDS = (StatementModule("CxxObjects", "def held := 0"), StatementModule("Library.box", "import CxxObjects"))
+
+
+@pytest.mark.parametrize(("failed", "error"), [
+    ({}, None), ({"Library.box": "unknown identifier"}, C.UnusableQuestion), (LeanBuildError("no image"), C.CheckerUnavailable)])
+def test_the_modules_of_a_statement_are_compiled_before_it_and_kept_with_the_model(
+        failed: dict[str, str] | LeanBuildError, error: type[Exception] | None, lean: tuple[FakeLean, C.ProofChecker],
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    fake, checker = lean
+    asked, added = question(tmp_path), []
+
+    class Build:
+        def __init__(self, _: Any, folder: Path) -> None:
+            assert (folder, fake.compiled) == (asked.model.folder, [])
+
+        def add(self, modules: Mapping[str, str]) -> None:
+            added.append(dict(modules))
+
+        def compile(self, names: Sequence[str]) -> dict[str, str]:
+            assert set(names) == {row.name for row in WORDS}
+            if isinstance(failed, LeanBuildError):
+                raise failed
+            return failed
+
+    monkeypatch.setattr(C, "LeanBuild", Build)
+    proposition = replace(asked.proposition, statement=replace(asked.proposition.statement, modules=WORDS))
+    with pytest.raises(error) if error else nullcontext():
+        checker.prepare(asked.model, proposition)
+    assert added == [{row.name: row.source for row in WORDS}] and bool(fake.compiled) == (error is None)
+
+
+def test_a_statement_cannot_replace_a_module_that_an_earlier_one_was_compiled_with(
+        lean: tuple[FakeLean, C.ProofChecker], monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _, checker = lean
+    asked, built = question(tmp_path), []
+
+    class Build:
+        def __init__(self, _: Any, folder: Path) -> None:
+            built.append(folder)
+
+        def add(self, _: Mapping[str, str]) -> None: ...
+
+        def compile(self, _: Sequence[str]) -> dict[str, str]:
+            return {}
+
+    def prepare(folder: Path, *words: StatementModule) -> None:
+        statement = replace(asked.proposition.statement, modules=words)
+        checker.prepare(replace(asked.model, folder=folder), replace(asked.proposition, statement=statement))
+
+    monkeypatch.setattr(C, "LeanBuild", Build)
+    other = replace(WORDS[1], source="import CxxObjects\ndef more := 1")
+    prepare(asked.model.folder, *WORDS)
+    prepare(asked.model.folder, WORDS[0])
+    with pytest.raises(C.UnusableQuestion, match="Library.box of the statement was compiled with another text"):
+        prepare(asked.model.folder, WORDS[0], other)
+    (tmp_path / "again").mkdir()
+    prepare(tmp_path / "again", WORDS[0], other)
+    assert built == [asked.model.folder, asked.model.folder, tmp_path / "again"]
+
+
+@pytest.mark.parametrize("name", ["CxxModel.Other", "CxxProof.Other", "Frozen.Other", "Model.t.other", C.PROOF_MODULE])
+def test_the_modules_of_a_statement_have_folders_of_their_own(name: str, tmp_path: Path) -> None:
+    asked = question(tmp_path)
+    statement = replace(asked.proposition.statement, modules=(StatementModule(name, "def x := 0"),))
+    with pytest.raises(C.UnusableQuestion, match=f"under {name.split('.')[0]}, where Lean"):
+        C._check_model(asked.model.manifest, replace(asked.proposition, statement=statement))
 
 
 @pytest.mark.parametrize("repeats", ["", "import Model.t.parse\n"])
