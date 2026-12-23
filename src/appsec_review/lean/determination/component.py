@@ -9,8 +9,9 @@ from typing import Any, ClassVar
 
 from appsec_review.storage.atomic import canonical_json_sha256
 
-from ._fields import Document, Fields, plain, unique_by
+from ._fields import Document, Fields, optional_field, plain, unique_by
 from .identity import Dependency, DocumentRef, SnapshotRef, read_dependencies
+from .libraries import BundledLibrary, LibrarySource, LibraryUse, bundled_library
 from .vocabulary import (
     AssumptionKind,
     AuthorKind,
@@ -174,6 +175,10 @@ class ExternalAssumption:
     ``describes`` pins the code the statement is about. It is part of what the independent
     check answers for, so a change to that code, or to the callers of a caller obligation, needs a
     new check. No person has reviewed an assumption unless ``origin`` says a person wrote it.
+
+    ``library`` marks one that was copied from a library's shared descriptions.
+    ``ends_by_exception`` says that the description leaves out calls which throw, because an exception
+    that nothing catches ends the program. That is true only of a program that was compiled so.
     """
 
     assumption_id: str
@@ -187,6 +192,8 @@ class ExternalAssumption:
     source_refs: tuple[str, ...]
     describes: tuple[Dependency, ...]
     keepers: FactKeepers | None = None
+    library: LibrarySource | None = optional_field(None)
+    ends_by_exception: bool = optional_field(False)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str = "assumption") -> ExternalAssumption:
@@ -198,6 +205,8 @@ class ExternalAssumption:
             read.optional("lean_expr", read.text), read.enum("origin", AuthorKind),
             read.scalars("source_refs", "text", limit=64), read_dependencies(read, "describes"),
             read.optional("keepers", lambda name: FactKeepers.from_mapping(read.take(name), f"{where}.{name}")),
+            read.optional("library", lambda name: LibrarySource.from_mapping(read.take(name), f"{where}.{name}")),
+            read.optional("ends_by_exception", read.boolean) or False,
         )
         read.done()
         if result.guarantor not in _GUARANTORS[result.kind]:
@@ -209,6 +218,10 @@ class ExternalAssumption:
             raise ValueError(f"{where} {result.assumption_id} is a data_invariant, so it needs a formal expression")
         if (result.formal_role is FormalRole.HYPOTHESIS) != (result.lean_expr is not None):
             raise ValueError(f"{where} requires lean_expr exactly when formal_role is hypothesis")
+        if (result.library is not None or result.ends_by_exception) and (
+                result.kind is not AssumptionKind.LIBRARY_BEHAVIOR or result.lean_expr is None):
+            raise ValueError(f"{where} {result.assumption_id} has library or ends_by_exception, so it must be a "
+                             "library_behavior with a formal expression")
         return result
 
     @property
@@ -236,11 +249,16 @@ class ExternalAssumption:
     @property
     def text_sha256(self) -> str:
         """What the assumption says, independent of the code it was read from."""
-        return canonical_json_sha256({
+        text = {
             "assumption_id": self.assumption_id, "kind": self.kind.value, "statement": self.statement,
             "guarantor": self.guarantor.value, "guarantor_detail": self.guarantor_detail,
             "formal_role": self.formal_role.value, "lean_expr": self.lean_expr, "keepers": plain(self.keepers),
-        })
+        }
+        if self.library is not None:
+            text["library"] = plain(self.library)
+        if self.ends_by_exception:
+            text["ends_by_exception"] = True
+        return canonical_json_sha256(text)
 
     @property
     def content_sha256(self) -> str:
@@ -492,6 +510,10 @@ class ComponentContract(Document):
     where the deployed program is not that build. ``programs`` lists every program of the target's
     default build that contains functions of the component. What callers do can be relied on only in
     programs whose callers were checked, so an empty list means that nothing is known about callers.
+
+    ``libraries`` names the shared descriptions of third-party code that the contract uses, and
+    ``bundled`` the copies of such code in the target's repository. Everything else that the target
+    compiles from its own repository is the project's code, a stand-in for a library included.
     """
 
     SCHEMA: ClassVar[str] = COMPONENT_CONTRACT_SCHEMA
@@ -506,6 +528,8 @@ class ComponentContract(Document):
     exclusions: tuple[ScopeExclusion, ...]
     differences: tuple[BuildDifference, ...]
     programs: tuple[Program, ...]
+    libraries: tuple[LibraryUse, ...] = optional_field(())
+    bundled: tuple[BundledLibrary, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> ComponentContract:
@@ -521,6 +545,8 @@ class ComponentContract(Document):
             read.items("exclusions", ScopeExclusion.from_mapping),
             read.items("differences", BuildDifference.from_mapping, limit=64),
             read.items("programs", Program.from_mapping, limit=1024),
+            read.optional("libraries", lambda name: read.items(name, LibraryUse.from_mapping, limit=64)) or (),
+            read.optional("bundled", lambda name: read.items(name, BundledLibrary.from_mapping, limit=64)) or (),
         )
         read.done()
         functions = unique_by(result.functions, lambda row: row.function_id, "contract.functions")
@@ -545,6 +571,7 @@ class ComponentContract(Document):
                 raise ValueError(f"contract program {name} contains unknown functions {unknown}")
         _check_facts(result.contract_id, functions, assumptions)
         result._check_uses(assumptions)
+        result._check_libraries()
         return result
 
     def _check_uses(self, assumptions: Mapping[str, ExternalAssumption]) -> None:
@@ -564,9 +591,34 @@ class ComponentContract(Document):
         if unclear:
             raise ValueError(f"contract functions {unclear} have several compiled versions, so each needs its unit")
 
+    def _check_libraries(self) -> None:
+        """A copied description says what its library's file said, and third-party code is not decided about."""
+        uses = unique_by(self.libraries, lambda row: row.library_id, "contract.libraries")
+        for row in self.assumptions:
+            if row.library is None:
+                continue
+            terms = uses[row.library.library_id].terms if row.library.library_id in uses else None
+            if terms is None or len(row.source_refs) != 1:
+                raise ValueError(f"contract assumption {row.assumption_id} is copied from {row.library.library_id}, so "
+                                 "the contract needs that library with its terms, and one source_ref")
+            if row.library.sha256 != terms.entry_sha256(row.library.entry_id, row.statement, row.lean_expr or "",
+                                                        row.source_refs[0], row.ends_by_exception):
+                raise ValueError(f"contract assumption {row.assumption_id} is not what {row.library.library_id} says")
+        for row in self.bundled:
+            if other := next((item.path for item in self.bundled if item is not row and (
+                    item.path == row.path or row.has_file(item.path))), None):
+                raise ValueError(f"contract.bundled lists {row.path} and {other}, which overlap")
+        for function in self.functions:
+            if found := bundled_library(function.source_path, function.qualified_name, self.bundled):
+                raise ValueError(f"contract function {function.function_id} belongs to {found.title}, which is "
+                                 "third-party code")
+
     @property
     def ref(self) -> DocumentRef:
         return DocumentRef.of(self.contract_id, self)
+
+    def library(self, library_id: str) -> LibraryUse | None:
+        return next((row for row in self.libraries if row.library_id == library_id), None)
 
     def function(self, function_id: str) -> ContractFunction | None:
         return next((row for row in self.functions if row.function_id == function_id), None)

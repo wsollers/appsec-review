@@ -1,8 +1,8 @@
 """Runs of the job after made-up upstream jobs. A later run is configured with the written ``next-run.toml``."""
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field, replace
 import json
 from pathlib import Path
 import tomllib
@@ -21,7 +21,7 @@ from appsec_review.lean.determination.bundle import RoundBundle, SavedPart
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.dependencies import Grounds
 from appsec_review.lean.determination.facts import FactProof
-from appsec_review.lean.determination.identity import Cost
+from appsec_review.lean.determination.identity import Agent, Cost
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.result import DeterminationResult, EarlierDecision
 from appsec_review.lean.determination.reuse import follow_on
@@ -33,19 +33,23 @@ from appsec_review.runtime import Artifact, Job, JobContext, JobRunner, TargetAc
 from appsec_review.runtime.artifacts import current_link_path, iter_instance_gaps
 from tests.capture_fakes import build_capture_toml
 from tests.unit.job_lean_claim_intake.review import toml
-from tests.unit.lean_determination.examples import CHECKER, Target, claim_set, part_checks, sha
+from tests.unit.lean_determination.examples import CHECKER, Target, claim_set, closed, part_checks, sha
 
 INTAKE, MODEL, COMPARE, FREEZE, CHECK, DECIDE = JOBS = (
     A.LEAN_CLAIM_SET.job, A.LEAN_MODEL_MANIFEST.job, A.LEAN_FUNCTION_CORRESPONDENCE.job, A.LEAN_FROZEN_PROPOSITION.job,
     A.LEAN_STATEMENT_CHECK.job, A.LEAN_DETERMINATION_RESULT.job)
 FREE = Cost(cost_microusd=0)
 PREPARED = Cost(wall_ms=1000, cost_microusd=0)
+WRITING = Cost(wall_ms=40, model_calls=1, cost_microusd=0)
 SECRET = "The search gave up after twelve tries."
 
 
 @dataclass(frozen=True)
 class Upstream:
-    """What the other jobs of one run published. ``unfinished`` ones left nothing behind."""
+    """What the other jobs of one run published. ``unfinished`` ones left nothing behind.
+
+    ``real`` gets the run's ID and returns files that replace every made-up file of the same artifacts.
+    """
 
     target: Target
     claims: tuple[Claim, ...]
@@ -63,6 +67,8 @@ class Upstream:
     failed_questions: tuple[S.QuestionRow, ...] = ()
     facts_of: tuple[Target, ...] = ()
     extra: tuple[tuple[Artifact, str, bytes], ...] = ()
+    checker: Agent = CHECKER
+    real: Callable[[str], Mapping[Artifact, Mapping[str, bytes]]] = lambda _: {}
 
 
 @dataclass(frozen=True)
@@ -131,12 +137,20 @@ def _fact_item(proof: FactProof) -> RoundItem:
 
 
 def _frozen(up: Upstream, run_id: str) -> F.FreezeRoundItems:
-    rows = [F.ClaimRow(row.claim, row.contract.id, F.Route.KEPT, row.ref, None, "It is stated.", FREE, ())
+    current = {row.contract.ref for row in up.contracts}
+    kept = {row.ref for row in up.propositions if row.contract not in current}
+    asked = F.StatementTry(1, F.TryResult.FROZEN, None, "It compiled.", WRITING, False, "made-up", "model", None, None,
+                           None, None, None, "V-1/1")
+    rows = [F.ClaimRow(row.claim, row.contract.id, F.Route.KEPT, row.ref, None, "It still holds.", FREE, ())
+            if row.ref in kept else
+            F.ClaimRow(row.claim, row.contract.id, F.Route.WRITTEN, row.ref, None, "It is stated.", WRITING, (asked,))
             for row in up.propositions]
     rows += [F.ClaimRow(row.claim, up.homes.get(row.claim.id), F.Route.SETTLED, row.ref, row.undecided_reason,
                         row.explanation, row.cost, ()) for row in up.unfrozen]
-    items = (*(RoundItem(ItemKind.PROPOSITION, row.proposition_id, Disposition.GENERATED, "It is new.", (), None, None,
-                         None, row.ref, Cost(wall_ms=40, cost_microusd=0)) for row in up.propositions), *up.freeze_items)
+    items = (*(RoundItem(ItemKind.PROPOSITION, row.proposition_id, Disposition.REUSED, "It still holds.", (), None, None,
+                         row.ref, row.ref, FREE) if row.ref in kept else
+               RoundItem(ItemKind.PROPOSITION, row.proposition_id, Disposition.GENERATED, "It is new.", (), None, None,
+                         None, row.ref, WRITING) for row in up.propositions), *up.freeze_items)
     return F.FreezeRoundItems(run_id, claim_set(up.target, *up.claims).ref, tuple(row.contract.ref for row in up.contracts),
                               tuple(row.manifest.ref for row in up.contracts), (), PREPARED, items, tuple(rows))
 
@@ -145,11 +159,12 @@ def _checked(up: Upstream, target: Target) -> tuple[StatementCheck, ...]:
     claims = {row.claim_id: row for row in up.claims}
     rows = {}
     for row in up.propositions:
-        if row.contract == target.contract.ref:
-            rows |= {item.check_id: item for item in target.checks(claims[row.claim.id], row)}
+        if row.contract.id == target.contract.ref.id:
+            rows |= {item.check_id: item for item in target.checks(claims[row.claim.id], row, checker=up.checker)}
         for owner in up.contracts:
-            if owner.contract.ref == row.contract:
-                rows |= {item.check_id: item for part in Grounds.of(row, owner.state).parts
+            if owner.contract.ref.id == row.contract.id:
+                rows |= {item.check_id: closed(replace(item, checker=up.checker))
+                         for part in Grounds.of(row, owner.state).parts
                          if part.state.contract.ref == target.contract.ref for item in part_checks(part)}
     return tuple(rows.values())
 
@@ -158,7 +173,7 @@ def _questions(up: Upstream, target: Target, run_id: str) -> S.StatementCheckRou
     rows = tuple(S.QuestionRow(row.subject, row.subject_id, sha("subject"), S.QuestionResult.KEPT, None, row.ref, None,
                                None, None, FREE) for row in _checked(up, target))
     return S.StatementCheckRoundItems(run_id, claim_set(up.target, *up.claims).ref, target.contract.ref,
-                                      target.manifest.ref, CHECKER, (), (), (*rows, *up.failed_questions))
+                                      target.manifest.ref, up.checker, (), (), (*rows, *up.failed_questions))
 
 
 def _documents(up: Upstream, run_id: str) -> dict[str, list[tuple[Artifact, str, bytes]]]:
@@ -195,7 +210,9 @@ def _documents(up: Upstream, run_id: str) -> dict[str, list[tuple[Artifact, str,
     if any(row.proof for row in up.results):
         found.append((A.LEAN_PROOF_SOURCE, f"{sha('proof source')}.lean", b"proof source"))
     by_job: dict[str, list[tuple[Artifact, str, bytes]]] = {name: [] for name in JOBS}
-    for item in (*found, *up.extra):
+    real = up.real(run_id)
+    for item in (*(row for row in found if row[0] not in real), *up.extra,
+                 *((artifact, name, content) for artifact, files in real.items() for name, content in files.items())):
         by_job[item[0].job].append(item)
     return by_job
 
