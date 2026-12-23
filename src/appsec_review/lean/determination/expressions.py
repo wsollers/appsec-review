@@ -41,8 +41,9 @@ Bytes between the members never have a value, and nothing can be said about them
 
 ``every(i, 16, C)`` says that C holds for each whole number i from 0 to 15, as in
 ``every(i, 16, readable(table + 24 * i, 24))``. The count is written as a number. It is for arrays, where
-the place of an element follows from its number. It cannot describe a linked list or the entries of a
-``std::map``: there the next place is found only by following pointers, and how many there are is open.
+the place of an element follows from its number. It cannot describe a linked list: there the next place is
+found only by following pointers, and how many there are is open. For the entries of a ``std::map`` there are
+the words ``map`` and ``entry`` of ``library_words.py``.
 
 ``total(i, 24, E)`` is the sum of the number E over the same values of i, and ``total(i, 24, E if C)`` adds
 up only those for which C holds, as in ``total(i, 24, u32(slots + 16 * i + 8) if u64(slots + 16 * i) ≥ since)``.
@@ -330,6 +331,45 @@ def format' (m : {MEM}) (p : {POINTER}) (vs : List {VALUE}) (changed : List ({PO
       match extent' m q limit with
       | none => false
       | some k => changed.all fun (r, j) => separate' q k r j""", ("bytes'", "length'", "strings'", "extent'", "separate'")),
+    "stores'": (f"""\
+/-- Where a `scanf` format stores and how many bytes, in this order, if the arguments fit it. Of all conversions only
+`%lg` is known. -/
+def stores' : List Char → List {VALUE} → Option (List ({POINTER} × Int))
+  | [], _ => some []
+  | '%' :: 'l' :: 'g' :: t, .ptr p :: vs => (stores' t vs).map fun rest => (p, 8) :: rest
+  | c :: t, vs => if c = '%' ∨ 128 ≤ c.toNat then none else stores' t vs""", ()),
+    "places'": (f"""\
+/-- The same for the format at `p`. Nothing if the text there has no end. -/
+def places' (m : {MEM}) (p : {POINTER}) (vs : List {VALUE}) : Option (List ({POINTER} × Int)) :=
+  match length' m p with
+  | none => none
+  | some n => stores' ((bytes' m p n).map fun | .val v => Char.ofNat v.toNat | _ => '%') vs""",
+                ("bytes'", "length'", "stores'")),
+    "disjoint'": (f"""\
+/-- Whether no two of these ranges share a byte. -/
+def disjoint' : List ({POINTER} × Int) → Bool
+  | [] => true
+  | (p, n) :: rest => rest.all (fun (q, k) => separate' p n q k) && disjoint' rest""", ("separate'",)),
+    "scan'": (f"""\
+/-- Whether the text at `p` is a constant and a `scanf` format that the arguments `vs` fit, the text at `s` ends in a
+zero byte, and every place that the format stores to can be written, is aligned and shares no byte with another one or
+with the text at `s`. -/
+def scan' (m : {MEM}) (p s : {POINTER}) (vs : List {VALUE}) : Bool :=
+  match object' m p, length' m s, places' m p vs with
+  | some (o, _), some n, some l =>
+    !o.kind.writable && disjoint' ((s, (n : Int) + 1) :: l) && l.all fun (q, k) => writable' m q k && aligned' m q k
+  | _, _, _ => false""", ("object'", "length'", "places'", "disjoint'", "writable'", "aligned'")),
+    "takenFirst'": (f"""\
+/-- `m` with those of these places as they are in `a` that a function like `sscanf` can have changed if it returned `n`:
+the first `n`. With -1 it can have stopped after any of them, so then it is all from the first on that are set in `a`. -/
+def takenFirst' (m a : {MEM}) (n : Int) (l : List ({POINTER} × Int)) : {MEM} :=
+  (if n < 0 then l.takeWhile fun (p, k) => plain' a p k else l.take n.toNat).foldl (fun m (p, k) => taken' m a p k) m""",
+                    ("plain'", "taken'")),
+    "assigned'": (f"""\
+/-- Whether a function like `sscanf` can have returned `n` and left `a`, if its format stores to these places: `n` is
+-1 or a number of places, and the first `n` of them are set. -/
+def assigned' (a : {MEM}) (n : Int) (l : List ({POINTER} × Int)) : Bool :=
+  decide (-1 ≤ n) && decide (n ≤ l.length) && (l.take n.toNat).all fun (p, k) => plain' a p k""", ("plain'",)),
     "unchanged'": (f"""\
 def unchanged' (m a : {MEM}) (p : {POINTER}) (n : Int) : Bool :=
   readable' m p n && readable' a p n && bytes' m p n == bytes' a p n""", ("readable'", "bytes'")),
@@ -544,7 +584,19 @@ _FORMAT = Fact((P,), C, "(format' {m} {0} [{passed}] [{changed}] = true)",
                "numbered arguments never fit. Arguments that the format does not use are allowed. Nothing checks whether "
                "an integer is signed, or what the pointer for a %p points to.",
                needs=("format'",))
-_ALL_FACTS = MappingProxyType({**FACTS, "format": _FORMAT})
+# The same for ``scan F, S``.
+_SCAN = Fact((P, P), C, "(scan' {m} {0} {1} [{passed}] = true)",
+             "the text at {0} is a constant and a scanf format that fits {passed}, and the text at {1} ends in a zero byte",
+             "the bytes from p up to the first zero byte are a format for scanf, and the arguments of the call after p and q "
+             "fit it. They are a constant of the compiled code, so a text that the program could have made never fits. The "
+             "only conversion that fits is %lg, with a pointer to 8 bytes that can be written and are aligned to 8. The "
+             "other characters of the format are ASCII. No two of these places share a byte, and none shares one with the "
+             "text at q or its zero byte. It counts what is in memory when the call is made. Arguments that the format does "
+             "not use are allowed. Nothing checks that the pointers have the type double *. C leaves the behaviour undefined "
+             "if the number in the text is too large for a double. The manual of glibc does not say what happens then. The "
+             "statement takes it that the call returns and that the 8 bytes hold some number.",
+             needs=("scan'",))
+_ALL_FACTS = MappingProxyType({**FACTS, "format": _FORMAT, "scan": _SCAN})
 EVERY = ("C holds for each whole number i from 0 to n - 1. If C reads something that is not there for one of them, the "
          "whole condition is false.")
 TOTAL = ("The sum of the number E over each whole number i from 0 to n - 1, or with 'if C' over those for which C holds. It "
@@ -1180,6 +1232,17 @@ def region(text: str, scope: Scope) -> tuple[Term, Term]:
     return start, size
 
 
+def two_places(text: str, scope: Scope) -> tuple[Term, Term]:
+    """The two pointers that ``P, Q`` stands for."""
+    parser = Parser(text, scope)
+    first = parser.want(parser.implication(), P)
+    parser.need(",")
+    second = parser.want(parser.implication(), P)
+    if parser.rows[parser.at][0] != "end":
+        raise ExpressionError(f"did not expect {parser.rows[parser.at][1]!r}")
+    return first, second
+
+
 def _arithmetic(term: Term) -> Term:
     """The term with the range its value can have."""
     (a, b), low, high = term.args, None, None
@@ -1235,10 +1298,17 @@ def format_of(start: Term, passed: Iterable[tuple[str, str]],
 
     What the call reads must not be in a range it changes. The caller says that those ranges are there.
     """
-    return Term("fact", C, (
-        start, *(Term("passed", _TYPES[kind], (Term("parameter", _TYPES[kind], name=name),), name=kind)
-                 for name, kind in passed),
-        *(Term("range", P, tuple(row for row in span if row is not None)) for span in changed)), name="format")
+    return Term("fact", C, (start, *_passed(passed), *(
+        Term("range", P, tuple(row for row in span if row is not None)) for span in changed)), name="format")
+
+
+def scan_of(start: Term, text: Term, passed: Iterable[tuple[str, str]]) -> Term:
+    """That the text at ``start`` is a scan format for the arguments ``passed``, and the one at ``text`` can be scanned."""
+    return Term("fact", C, (start, text, *_passed(passed)), name="scan")
+
+
+def _passed(rows: Iterable[tuple[str, str]]) -> Iterator[Term]:
+    return (Term("passed", _TYPES[kind], (Term("parameter", _TYPES[kind], name=name),), name=kind) for name, kind in rows)
 
 
 def at_most(left: Term, right: Term) -> Term:
@@ -1656,7 +1726,7 @@ def show(term: Term, before: bool = True) -> str:
     if term.op == "fact":
         if _is_memory(term) and term.before and not before:
             return f"old({show(term, True)})"
-        args = [show(row, before) for row in (term.args[:1] if term.name == "format" else term.args)]
+        args = [show(row, before) for row in term.args if row.op not in ("passed", "range")]
         return _fact(term).shown.format(*args) if _fact(term).shown else f"{term.name}({', '.join(args)})"
     if term.op == "¬":
         return f"¬{part(term.args[0], 6 if term.args[0].op in _COMPARE else 4)}"
@@ -1707,6 +1777,12 @@ def lean(term: Term) -> str:
     if term.op.startswith("move"):
         return f"(moved' {args[0]} {args[1] if term.op == 'move+' else f'(-{args[1]})'})"
     return f"({args[0]} {term.op} {args[1]})"
+
+
+def scanned_places(scan: Term) -> str:
+    """The places that a call with this ``scan_of`` can store to, in the order of the conversions, in Lean."""
+    start, _, *passed = map(lean, scan.args)
+    return f"((places' {BEFORE} {start} [{', '.join(passed)}]).getD [])"
 
 
 def encoded(kind: str, name: str) -> str:
@@ -1926,7 +2002,7 @@ def glossary(terms: Iterable[Term]) -> tuple[str, ...]:
         if name in used:
             used.update(re.findall(r"(\w+)\([px]", _ALL_FACTS[name].means))
     letters = {name: {4: "p, n, q, k", 3: "p, q, n", 
-        2: {"aligned": "p, k", "distance": "p, q", "different_objects": "p, q"}.get(name, "p, n"),
+        2: {"aligned": "p, k", "distance": "p, q", "different_objects": "p, q", "scan": "p, q"}.get(name, "p, n"),
         1: "x" if fact.takes == (Sort.REAL,) else "p", 0: ""}[
         len(fact.takes)] for name, fact in _ALL_FACTS.items()} | {"is_function": 'p, "f", "g"'}
     repeats = {row.op for term in terms for row in term.walk()} & _INDEXED.keys()

@@ -78,7 +78,7 @@ from .leanprint import lean_type
 from .library import Key, Library, support_digest
 from .limits import Limits, Place
 from .names_used import NamesUsed
-from .outcomes import error_kinds, model_errors, plain, refusal_reason, short_name
+from .outcomes import clipped, error_kinds, model_errors, plain, refusal_reason, short_name
 from .returning import Returning
 from .starts import variable_starts
 from .statics import Storage
@@ -596,12 +596,12 @@ def refusal_detail(
             said.setdefault((False, f"It {plain(r.construct, readable(r.detail))}"), []).append(place(r))
             continue
         chain = cause(r.callee, frozenset())
-        name = name_of(r.callee)
+        name = clipped(name_of(r.callee))
         if chain is None:
             text = f"It calls {name}, which is not modeled"
         else:
             keys, own = chain
-            last = name_of(keys[-1])
+            last = clipped(name_of(keys[-1]))
             where = place(own)
             text = f"It calls {name}, which " if len(keys) == 1 else f"It calls {name}, which needs {last}. {last} "
             text += plain(own.construct, readable(own.detail)) + (f" ({where})" if where else "")
@@ -907,7 +907,7 @@ class _Builder:
 
         def name(m: re.Match[str]) -> str:
             found = self.program.project.body(t.unit, m[0])
-            return self.called(found) if found else m[0]
+            return clipped(self.called(found) if found else m[0])
 
         return lambda detail: re.sub(r"\b_Z\w+", name, detail)
 

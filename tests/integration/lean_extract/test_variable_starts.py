@@ -48,13 +48,13 @@ def test_the_start_of_a_variable_is_a_state_that_the_models_allow(tmp_path: Path
     program, _ = fakes.compiled(tmp_path / "code", {"a.cpp": text})
     statics = program.project.statics
     starts = {name: start(statics, statics.place("a.cpp", name).name) for name in VARIABLES}
-    checks = [f"import {row.module}" for row in starts.values()] + ["set_option linter.unusedSimpArgs false", "open CxxModel", ""]
+    checks = [f"import {row.module}" for row in starts.values()] + ["open CxxModel", ""]
     for row in starts.values():
         name = f'"{row.storage.name}"'
         checks += [f"example (m : Mem) (h : m.glob.lookup {name} = some {row.module}.block) :",
                    f"    m.hasState [{storage_text(row.storage)}] = true := by",
-                   f"  simp [Mem.hasState, Storage.present, Storage.kind, h, {row.module}.block, Block.ofNats, Block.ofParts, Part.data,",
-                   "    ptrBytes]", ""]
+                   "  simp only [Mem.hasState, List.all_cons, List.all_nil, Storage.present, h]",
+                   "  decide +kernel", ""]
     checks.append(READS.replace("MIXED", starts["mixed"].module).replace("LINKS", starts["links"].module))
     build = LeanBuild(LeanContainerRunner(repository_root=ROOT, run_root=tmp_path), tmp_path / "lean")
     build.add({row.module: row.text for row in starts.values()})

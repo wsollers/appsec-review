@@ -120,13 +120,12 @@ def still_stands(state: DecisionState, row: Described, record: FunctionCorrespon
     """The document for a kept record, or None if the function has to be compared again to get one.
 
     A missing document doesn't mean that the calls fit: a saved round has only the documents of its own records,
-    while a record can come from an earlier one.
+    while a record can come from an earlier one. And a function that could not be compared may only have lacked this
+    very description.
     """
     if row.why:
         return not_run(state, row, record, row.why)
     old = saved.get(tests_id(row.assumption.assumption_id, record))
     if old is not None and old.assumption == row.ref and not (old.not_run or "").startswith(LATER):
         return old
-    if record.tested is None:
-        return not_run(state, row, record, record.reason or "the function was not compared")
     return None

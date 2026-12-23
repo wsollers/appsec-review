@@ -24,6 +24,7 @@ SOURCE = """#include <algorithm>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <unistd.h>
 struct StopsAtStart { StopsAtStart() { __builtin_trap(); } };
 StopsAtStart with_the_program, before_others __attribute__((init_priority(101)));
 extern "C" char *by_malloc(unsigned char n) { return static_cast<char *>(malloc(n % 4)); }
@@ -300,6 +301,13 @@ extern "C" int step_once(const char *name, signed char n, bool up) {
   s.step = up ? &Stepper::up : &Stepper::length;
   return (s.*s.step)();
 }
+extern "C" void leave(unsigned char *p, unsigned char n) {
+  p[0] = n;
+  if (n % 4 == 0) _exit(n);
+  if (n % 4 == 1) _Exit(n);
+  if (n % 4 == 2) quick_exit(n);
+  p[0] = 0;
+}
 """
 #: C passes the structure itself and leaves the copy to the call. C++ passes a temporary, which nobody else sees.
 PLAIN = "c.c"
@@ -348,10 +356,12 @@ MEMBERS = ("step_once",)
 TEXTS = ("lower", "copy_text", "extend", "parsed", "ends_with")
 #: The functions of the shared library that walk and change the tree under std::map.
 TREE = ("grow_tree", "key_after", "key_before", "leads_on")
+#: The three functions that end the program without running its handlers.
+ENDS = ("leave",)
 NAMES = ("by_malloc", "by_new", "too_much", "first_of_new", "far_read", "far_write", *SIGNS, *OPEN, "traps", "refuse", MIN, NEXT,
-         "append_one", *HELD, *SMALL, *TEXTS, *TREE, *MEMBERS, *CAUGHT)
+         "append_one", *HELD, *SMALL, *TEXTS, *TREE, *MEMBERS, *CAUGHT, *ENDS)
 IDS = ("malloc", "new", "refused", "access", "read", "write", *SIGNS, *OPEN, "traps", "refuse", "min", "inline", "append",
-       *HELD, *SMALL, *TEXTS, *TREE, *MEMBERS, *CAUGHT)
+       *HELD, *SMALL, *TEXTS, *TREE, *MEMBERS, *CAUGHT, *ENDS)
 
 
 @pytest.fixture(scope="module")
@@ -514,6 +524,14 @@ def test_a_wrong_text_function_is_caught(comparer: Comparer) -> None:
     wrong = ["a comparison of texts ignores its limit", "a digit is not alphanumeric", "a capital letter stays one",
              "one character too many is added to a text", "a number in a text loses its sign"]
     assert [w for w, c in zip(wrong, caught, strict=True) if w not in c] == []
+
+
+def test_the_memory_of_a_program_that_ends_at_once_is_compared(comparer: Comparer) -> None:
+    """Without the memory, a wrong value written before the end would go unnoticed."""
+    [r] = comparer.compare(UNIT, ["leave"], count=60, seed=1, controls=20)
+    assert (r.reason, r.mismatches, dict(r.failed), dict(r.inconclusive), r.tested) == ("", [], {}, {}, True)
+    assert r.errors[""] > 0 and r.lines_missed == []
+    assert {"a stored value is off by one", "a store is dropped"} <= {c.name for c in r.controls if c.detected}
 
 
 def test_a_wrong_step_in_a_tree_is_caught(comparer: Comparer) -> None:

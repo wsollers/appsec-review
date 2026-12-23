@@ -139,6 +139,18 @@ def test_a_failure_has_to_keep_to_the_limits_of_its_entry_function(tmp_path: Pat
     assert done.decided == {"V-1": decided} and not done.writer.requests
 
 
+@pytest.mark.parametrize("said, decided", [("p \u2260 null", ("confirmed", None)),
+                                           ("map(p, 64)", ("undecided", "map_order_not_checked"))], ids=["none", "map"])
+def test_a_failure_on_a_map_whose_keys_nobody_checked_confirms_nothing(tmp_path: Path, said: str,
+                                                                       decided: tuple[str, str | None]) -> None:
+    order = replace(FACT, assumption_id="call-order", kind=V.AssumptionKind.CALLER_OBLIGATION,
+                    guarantor=V.Guarantor.CALLER, keepers=None)
+    table = Precondition("table", "p is the table of sessions.", said, ("call-order",))
+    done = run(tmp_path, one(target(facts=(order,), on_entry=(table,))), searched=lambda _, statement: fails(statement))
+    assert done.decided == {"V-1": decided} and not done.writer.requests
+    assert ("table of parse" in done.results["V-1"].explanation) is (decided[0] == "undecided")
+
+
 @pytest.mark.parametrize("start, decided", [("parse", ("confirmed", None)),
                                             ("read_u16", ("undecided", "counterexample_not_from_entry"))])
 def test_a_failure_in_an_internal_function_has_to_be_reached_from_an_entry_function(

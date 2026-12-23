@@ -25,6 +25,7 @@ from appsec_review.jobs.artifacts import (
     LEAN_STATEMENT_CHECK_REQUEST,
     LEAN_STATEMENT_CHECK_RESPONSE,
     LEAN_STATEMENT_CHECK_ROUND_ITEMS,
+    LEAN_THREAD_ACCESS,
 )
 from appsec_review.jobs.job_lean_proposition_freeze.inputs import (
     Component,
@@ -46,6 +47,7 @@ from appsec_review.lean.determination.statement_check import (
     StatementCheckRequest,
     checking_agents,
 )
+from appsec_review.lean.determination.thread_access import ThreadAccess
 from appsec_review.lean.determination.tracing import TraceStatus
 from appsec_review.lean.determination.vocabulary import (
     CheckAnswer,
@@ -77,7 +79,7 @@ ROOT = Path(__file__).resolve().parents[4]
 # The freeze job also publishes its round items and its model calls. Both hold the reasoning of the
 # agent that wrote the statements, so they must never be added here.
 CONSUMES = (LEAN_CLAIM_SET, LEAN_FROZEN_PROPOSITION, LEAN_COMPONENT_CONTRACT, LEAN_MODEL_MANIFEST,
-            LEAN_SNAPSHOT_INVENTORY, LEAN_OBJECT_ACCESS)
+            LEAN_SNAPSHOT_INVENTORY, LEAN_OBJECT_ACCESS, LEAN_THREAD_ACCESS)
 PRODUCES = (LEAN_STATEMENT_CHECK, LEAN_STATEMENT_CHECK_REQUEST, LEAN_STATEMENT_CHECK_RESPONSE,
             LEAN_STATEMENT_CHECK_ROUND_ITEMS)
 TOPOLOGY = {"check": ("statement_questions",)}
@@ -132,9 +134,11 @@ def _questions(job: JobContext, settings: StatementCheckSettings, components: tu
     # Without a record for an inventory nobody looked, and the source decides what a question shows.
     access = {row.inventory: row for row in (
         ObjectAccess.from_mapping(item.read_json()) for item in job.inputs(LEAN_OBJECT_ACCESS))}
+    threads = {row.inventory: row for row in (
+        ThreadAccess.from_mapping(item.read_json()) for item in job.inputs(LEAN_THREAD_ACCESS))}
     questions = questions_for([Asked(
         Code(row.contract, row.manifest, row.graph, files, settings.max_source_characters,
-             access.get(row.graph.inventory.ref)),
+             access.get(row.graph.inventory.ref), threads.get(row.graph.inventory.ref)),
         tuple(sorted(statements[row.contract.contract_id], key=lambda item: item.proposition_id)))
         for row in components], known)
     return tuple(_Checked(row, questions[row.contract.contract_id]) for row in components)
