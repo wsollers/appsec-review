@@ -15,6 +15,10 @@ The descriptions of a library name its types and the questions that can be asked
 ``apart(owned(json(p)), X)``   what the object at p owns is apart from X. The object itself need not be, so this
                           can be said of an object that lies in X.
 ``distinct(json(p, n))``  so do any two of the n objects
+``disjoint(X, Y, …)``     no two of these have a byte or private memory in common. Each is what a side of ``apart`` can be,
+                          but a range is in brackets: ``(q, n)``. ``each(i, n, X)``, ``each(i, n, X if C)`` and the same with
+                          ``every(i, 64, …)`` stand for one X for each i, and can be in each other. This takes the place
+                          of an ``apart`` for each two of them.
 ``text(p)``, ``c_text(p)``  the text in the ``std::string``, or the C string, at p. ``has_text(p)`` and
                           ``has_c_text(p)`` say that there is one.
 ``string(p)``             a valid ``std::string`` is at p, with its text. It can stand wherever ``json(p)`` can, so a
@@ -27,8 +31,8 @@ The descriptions of a library name its types and the questions that can be asked
 ``size(json)``            how many bytes an object of the type has in the analysed build
 ``each(i, count(p), C)``  C holds for each whole number i from 0 to one less than the count
 
-``text``, ``c_text``, ``string``, ``map``, ``entry``, ``apart``, ``owned``, ``distinct``, ``size`` and ``each`` also
-work in a contract that uses no library. Lean can compute all of them.
+``text``, ``c_text``, ``string``, ``map``, ``entry``, ``apart``, ``owned``, ``distinct``, ``disjoint``, ``size`` and
+``each`` also work in a contract that uses no library. Lean can compute all of them.
 
 What is in a library's private memory, and what makes an object valid, stays unknown. In Lean both are a
 value of the type ``Meaning`` in the library's own module (``library_module.py``), and a statement is about
@@ -44,12 +48,12 @@ from .expressions import BEFORE, FACTS, IS_SET, KEYWORDS, ExpressionError, Fact,
 from .libraries import LibraryQuestion, LibraryTerms, LibraryType, LibraryUse, TypeSize
 from .vocabulary import AnswerKind, TypeForm
 
-C, N, P = Sort.CONDITION, Sort.NUMBER, Sort.POINTER
+C, N, P, M = Sort.CONDITION, Sort.NUMBER, Sort.POINTER, Sort.MEMORY
 _OBJECTS, _MAPS = "CxxObjects", "CxxMaps"
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _TAKEN = frozenset({*FACTS, *KEYWORDS, IS_SET, "every", "total", "chained", "linked", "if", "format", "scan"})
-_OWN = ("at", "inside", "apart", "owned", "distinct", "text", "c_text", "has_text", "has_c_text", "string", "map", "entry", "size",
-        "each")
+_OWN = ("at", "inside", "apart", "owned", "distinct", "disjoint", "text", "c_text", "has_text", "has_c_text", "string", "map",
+        "entry", "size", "each")
 # The types of objects that every library has. The compiled code of the target lays them out in this way.
 _STRING, _MAP = TypeSize("string", 32, 8), TypeSize("map", 48, 8)
 _SHARED = {row.type: row for row in (_STRING, _MAP)}
@@ -62,6 +66,11 @@ _MEANS = {
     "apart": "no byte is in both, and neither touches or shares private memory of the other.",
     "owned": "Of an object in owned(...), only its private memory counts, and not the bytes of the object itself.",
     "distinct": "no two of the objects have a byte or private memory in common.",
+    "disjoint": "no two of the pieces of memory in it have a byte or private memory in common. each(i, n, X) and every(i, n, X) "
+                "stand for one piece for each whole number i from 0 to n - 1, or only for those for which C holds in 'X if C', "
+                "and string(p, n) for n pieces. A piece at null is empty. If something that says where a piece is is not "
+                "there, the whole condition is false; C is read first, and the piece only if C holds. Whether the objects "
+                "are valid is not part of it: one that is not valid owns nothing here.",
     "text": "p points to a std::string. The text is the number of characters it counts, from where it says they are. It "
             "has no value if one of them is missing or was never set.",
     "c_text": "p points to a zero-terminated string. The text is what comes before the first zero byte.",
@@ -182,8 +191,9 @@ class LibraryWords:
             rows[asked.name] = lambda parser, asked=asked: self._question(parser, asked)
         rows["string"] = lambda parser: self._object(parser, "string")
         rows["map"], rows["entry"] = self._map, _entry
-        rows["apart"], rows["distinct"] = self._apart, self._distinct
-        rows["owned"] = lambda parser: _refuse("owned(...) is a side of apart(...), as in apart(owned(string(p)), map(q, 64))")
+        rows["apart"], rows["distinct"], rows["disjoint"] = self._apart, self._distinct, self._disjoint
+        rows["owned"] = lambda parser: _refuse("owned(...) is a side of apart(...) or a part of disjoint(...), as in "
+                                               "apart(owned(string(p)), map(q, 64))")
         for name in ("text", "c_text", "has_text", "has_c_text"):
             rows[name] = lambda parser, name=name: _text(parser, name)
         rows["size"], rows["each"] = self._size, _each
@@ -212,10 +222,10 @@ class LibraryWords:
         parser.need(")")
         return self.valid(Thing("map", (start,), size), parser.before)
 
-    def _side(self, parser: Parser) -> Thing:
+    def _side(self, parser: Parser, what: str = "apart(...)") -> Thing:
         """An argument of ``apart``: an object, what an object owns, a text or a range."""
         if parser.rows[parser.at] != ("name", "owned"):
-            return self._thing(parser, "apart(...)")
+            return self._thing(parser, what)
         parser.at += 1
         parser.need("(")
         row = self._named_object(parser, "owned(...)")
@@ -267,6 +277,56 @@ class LibraryWords:
         if not row.several:
             raise ExpressionError(f"distinct(...) is about several objects, as in distinct({row.kind}(p, n))")
         return self.distinct(row, parser.before)
+
+    def _disjoint(self, parser: Parser) -> Term:
+        rows: list[Term] = []
+        # A list has as many parts as there are members of a class. The limit is for each of them.
+        used = parser.count
+        while not rows or parser.take(","):
+            parser.count = 0
+            rows.append(self._piece(parser))
+        parser.count = used
+        parser.need(")")
+        if len(rows) == 1 and rows[0].op != "family":
+            raise ExpressionError("disjoint(...) is about at least two pieces of memory, or one for each index, as in "
+                                  "disjoint(string(p), (q, 8)) or disjoint(each(i, u64(p + 40), string(entry(p, 64, i))))")
+        for row in rows:
+            if rows.count(row) > 1:
+                raise ExpressionError(f"disjoint(...) names {show(row, parser.before)} twice")
+        return self.disjoint(tuple(rows), parser.before)
+
+    def _piece(self, parser: Parser) -> Term:
+        """A part of ``disjoint``: a piece of memory, or one for each index."""
+        kind, name = parser.rows[parser.at]
+        if kind == "name" and name in ("each", "every"):
+            parser.at += 1
+            parser.need("(")
+            return self._family(parser, name)
+        if parser.take("("):
+            start = parser.want(parser.implication(), P)
+            parser.need(",")
+            thing = Thing("", (start, parser.want(parser.implication(), N)))
+            parser.need(")")
+        elif not (thing := self._side(parser, "disjoint(...)")).kind:
+            start, size = (show(row, parser.before) for row in thing.args)
+            raise ExpressionError(f"disjoint(...) takes a range in brackets: ({start}, {size})")
+        return self.piece(thing, parser.before)
+
+    def _family(self, parser: Parser, what: str) -> Term:
+        """``i, n, X)`` or ``i, n, X if C)``."""
+        index, count = parser.index("every", "X if {} < n.toNat") if what == "every" else _open_index(parser, "X")
+        times = count if isinstance(count, int) else 0
+        body = self._piece(parser)
+        when = ()
+        if parser.rows[parser.at] == ("name", "if"):
+            parser.at += 1
+            when = parser.counted(parser.want(parser.implication(), C), index, times, "disjoint"),
+        parser.need(")")
+        del parser.indices[index.name]
+        if index not in body.walk():
+            raise ExpressionError(f"{show(body, parser.before)} does not use {index.name}, so disjoint(...) would have the same "
+                                  "memory in it each time")
+        return parser.make("family", M, (number(times) if times else count, body, *when), name=index.name, value=times)
 
     def _size(self, parser: Parser) -> Term:
         kind, name = parser.rows[parser.at]
@@ -409,6 +469,22 @@ class LibraryWords:
             f"no two of {self._said(thing, 0)} have a byte or private memory in common", _MEANS["distinct"],
             shown=f"distinct({self._shown(thing, 0)})"))
 
+    def piece(self, thing: Thing, before: bool = True) -> Term:
+        """The memory of a thing, as a part of ``disjoint``."""
+        shown = self._shown(thing, 0)
+        return Term("fact", M, thing.args, name=thing.kind, value=thing.entry, before=before or not thing.kind, meaning=Fact(
+            tuple(row.sort for row in thing.args), M, self._list(thing, 0), self._said(thing, 0), "", memory=bool(thing.kind),
+            shown=shown if thing.kind else f"({shown})"))
+
+    def disjoint(self, rows: tuple[Term, ...], before: bool = True) -> Term:
+        """That the pieces and families of memory in ``rows`` have nothing in common, and no family has it twice."""
+        places = [f"{{{at}}}" for at in range(len(rows))]
+        memory = any(row.sort is M and row.op == "fact" and row.name for term in rows for row in term.walk())
+        return Term("fact", C, rows, name="disjoint", before=before or not memory, meaning=Fact(
+            tuple(row.sort for row in rows), C, f"({_OBJECTS}.distinct (List.flatten [{', '.join(places)}]) = true)",
+            f"no two of these have a byte or private memory in common: {', '.join(f'({at}) {row}' for at, row in enumerate(places, 1))}",
+            _MEANS["disjoint"], memory=memory, shown=f"disjoint({', '.join(places)})"))
+
     def gained(self, thing: Thing, old: Iterable[Thing]) -> Term:
         """That a call leaves a valid object, and that nothing it owns was foreign to the call."""
         old = tuple(old)
@@ -470,9 +546,18 @@ class LibraryWords:
                 yield from self.uses(row, given)
                 given = (*given, row)
             return
+        if term.op == "family":
+            count, piece, *when = term.args
+            yield from self.uses(count, given)
+            given = (*given, replace(term, op="every", sort=C, args=()) if term.value else
+                     replace(term, op="each", sort=C, args=(count,)))
+            for row in when:
+                yield from self.uses(row, given)
+            yield from self.uses(piece, (*given, *when))
+            return
         for row in term.args:
             yield from self.uses(row, given)
-        if term.op != "fact":
+        if term.op != "fact" or term.sort is M:
             return
         name, args = term.name, term.args
         asked = next((row for row in self.terms.questions if row.name == name), None)
@@ -611,25 +696,32 @@ def _entry(parser: Parser) -> Term:
         f"({_MAPS}.hasEntry {{m}} {size} {{0}} {{1}} = true)", shown=f"entry({{0}}, {size}, {{1}})"))
 
 
-def _each(parser: Parser) -> Term:
-    """``i, n, C)``, where n is a number that is known only when the call happens."""
+def _open_index(parser: Parser, what: str) -> tuple[Term, Term]:
+    """``i, n,`` where n is a number that is known only when the call happens. The index can be used until it is taken out
+    of ``indices``."""
     kind, name = parser.rows[parser.at]
     parser.at += 1
     if kind != "name" or not name[0].isalpha() or name in parser.types or name in parser.indices or name in _TAKEN or (
             name in parser.scope.words):
-        raise ExpressionError(f"each(i, n, C) starts with a new name for the index, not {name!r}")
+        raise ExpressionError(f"each(i, n, {what}) starts with a new name for the index, not {name!r}")
     parser.need(",")
     count = parser.want(parser.implication(), N)
     if count.op == "number":
         raise ExpressionError(f"each({name}, {count.value}, ...) repeats a known number of times; write every(...)")
     parser.need(",")
     parser.indices[name] = Term("index", N, name=name, low=0)
+    return parser.indices[name], count
+
+
+def _each(parser: Parser) -> Term:
+    """``i, n, C)``"""
+    index, count = _open_index(parser, "C")
     body = parser.want(parser.implication(), C)
     parser.need(")")
-    index = parser.indices.pop(name)
+    del parser.indices[index.name]
     if index not in body.walk():
-        raise ExpressionError(f"{show(body, parser.before)} does not use {name}, so it is the same condition each time")
-    return parser.make("each", C, (count, body), name=name)
+        raise ExpressionError(f"{show(body, parser.before)} does not use {index.name}, so it is the same condition each time")
+    return parser.make("each", C, (count, body), name=index.name)
 
 
 def _refuse(why: str) -> Term:

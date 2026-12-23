@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from typing import Any
 
@@ -55,7 +55,7 @@ ALL_GOOD = {"parse": GOOD, "serve": GOOD}
 
 def by_function(done: ComponentRound) -> dict[str, DescriptionTests]:
     """The documents by the function whose record they belong to."""
-    from appsec_review.jobs.job_lean_correspondence.described import tests_id
+    from appsec_review.lean.determination.description_tests import tests_id
 
     names = {tests_id(RECV.assumption_id, row): name for name, row in done.records.items()}
     return {names[name]: row for name, row in done.described.items()}
@@ -68,8 +68,8 @@ def gaps(done: ComponentRound) -> list[str]:
 
 
 @pytest.mark.parametrize("written, left", [
-    (("count@src/a.cpp",), """(errnoFrom' (varied' mem' after' [("count@src/a.cpp", 4)]) after')"""),
-    ((), "(errnoFrom' mem' after')"),
+    (("count@src/a.cpp",), """(errnoFrom' (variedBut' mem' after' ["(errno)"]) after')"""),
+    ((), """(errnoFrom' (variedBut' mem' after' ["count@src/a.cpp", "(errno)"]) after')"""),
 ], ids=["can-write", "can-not-write"])
 def test_a_described_call_may_change_the_variables_that_its_code_can_write(written: tuple[str, ...], left: str) -> None:
     state = state_of(target("returns"))
@@ -159,10 +159,18 @@ def dispositions(done: ComponentRound) -> dict[str, Disposition]:
     return {row.subject: row.disposition for row in done.items}
 
 
-def test_a_missing_document_is_made_again_and_the_record_stays() -> None:
+def older_format(done: ComponentRound) -> CorrespondencePart:
+    """The documents as they were before they said which description and code they are about."""
+    part = saved(target(), done)
+    return replace(part, description_tests=tuple(replace(row, basis=None) for row in part.description_tests))
+
+
+@pytest.mark.parametrize("before", [without_documents, older_format])
+def test_a_missing_or_older_document_is_made_again_and_the_record_stays(
+        before: Callable[[ComponentRound], CorrespondencePart]) -> None:
     first = run(target(), Fake(ALL_GOOD))
     fake = Fake({**ALL_GOOD, "parse": {**WRONG, "seconds": 7.0}})
-    second = run(target(), fake, without_documents(first))
+    second = run(target(), fake, before(first))
 
     assert fake.calls == [("serve", "parse")] or fake.calls == [("parse", "serve")]
     assert {name: row.ref for name, row in second.records.items()} == {n: r.ref for n, r in first.records.items()}

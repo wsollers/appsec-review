@@ -368,7 +368,10 @@ class ClaimCase:
         return self.code.new.inventory if self.code else None
 
 
-_NEVER_MATCHED = "the claim was never matched to compiled code of the target"
+def _never_matched(claim: Claim, last: ClaimHistory | None) -> str:
+    if last is None and ClaimGap.LOCATION_NOT_IN_SNAPSHOT in claim.gaps:
+        return "the source never had the claimed place with the text the finding was reported for"
+    return "the claim was never matched to compiled code of the target"
 
 
 def _untraceable(claim: Claim, snapshot: SnapshotRef, reason: str) -> FollowedClaim:
@@ -394,7 +397,7 @@ def _cases(previous: RoundBundle, code: _Code) -> list[ClaimCase]:
         row, last, used = decided[claim.claim_id], history.get(claim.claim_id), code
         if not is_located(claim, code.old):
             if last is None or last.inventory not in kept:
-                return ClaimCase(row, last, FollowedClaim(claim, TraceStatus.UNKNOWN, (), _NEVER_MATCHED), None)
+                return ClaimCase(row, last, FollowedClaim(claim, TraceStatus.UNKNOWN, (), _never_matched(claim, last)), None)
             if last.inventory not in older:
                 older[last.inventory] = _Code(CallGraph(kept[last.inventory]), code.new)
             used = older[last.inventory]
@@ -437,7 +440,8 @@ def uncovered_cases(previous: SavedPart, graphs: Iterable[CallGraph]) -> dict[st
             had = [kept[last.inventory]]
         if not had or not now:
             return ClaimCase(row, last, FollowedClaim(
-                claim, TraceStatus.UNKNOWN, (), "the run has no function inventory" if had else _NEVER_MATCHED), None)
+                claim, TraceStatus.UNKNOWN, (),
+                "the run has no function inventory" if had else _never_matched(claim, last)), None)
         found = [ClaimCase(row, last, _follow(claim, pairs[id(graph)]), pairs[id(graph)]) for graph in had
                  if id(graph) in pairs]
         for wanted in ((TraceStatus.PRESENT, TraceStatus.MOVED), (TraceStatus.UNKNOWN,)):
@@ -508,8 +512,8 @@ def _compare(base: DeterminationResult, proposition: FrozenProposition, followed
     starts = [state.manifest.function(item) for item in (*ground.stated, used.entry) if item]
     starts += [part.state.manifest.function(item) for part in ground.parts for item in part.ground.stated]
     keys = {*followed.functions, *(row.key for row in starts if row)}
-    changes = code.changes(
-        compare_dependencies(base.depends_on, decision_dependencies(followed.claim, proposition, state, used)), keys)
+    changes = code.changes(compare_dependencies(base.depends_on, decision_dependencies(
+        followed.claim, proposition, state, used, base.outcome)), keys)
     # Those that only the proof of a fact relies on are not what the old evidence is about.
     own = {*proposition.assumption_ids, *used.setup}
     relied = tuple(dict.fromkeys((*proposition.assumption_ids, *used.setup, *ground.assumption_ids)))
