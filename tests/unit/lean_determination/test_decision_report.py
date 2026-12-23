@@ -19,7 +19,7 @@ from appsec_review.reporting.suite.lean_determination import Ground, LeanDecisio
 from appsec_review.reporting.suite.lean_determination_pages import TITLE, Places, decision_page
 from tests.unit.job_lean_round_record.bench import Upstream, record
 
-from .examples import Target, claim, confirmed, freeze, refuted, searching, sha
+from .examples import Target, claim, confirmed, describing, freeze, refuted, searching, sha
 from .published import full_run, run_before, small_run
 from .runs import Decided, Run, make_run, no_contract
 
@@ -110,6 +110,19 @@ def test_what_a_search_of_the_programs_confirmed_is_shown_apart_from_what_an_age
     basis = section(page(decisions(run)), "Refuted").split("**What it rests on**")[1].split("<details>")[0]
     assert "- **Confirmed by a search of every program and of what it links:** 1 assumption.\n  - `limit:libc/no-hook`" in basis
     assert "`limit:libc/no-hook`" not in basis.split("**Judged by an agent and not proved:**")[1].split("\n- ")[0]
+
+
+@pytest.mark.parametrize("changes, expected", [
+    ({}, "40 recorded real calls agreed with it."),
+    ({"undecided": 3}, "40 recorded real calls agreed with it, and 3 could not be decided."),
+], ids=["all fit", "some unclear"])
+def test_a_refutation_shows_what_real_calls_said_about_a_description(changes: dict[str, int], expected: str) -> None:
+    target = Target(**describing("parse"), recorded=(("parse", changes),))
+    row = claim(target)
+    frozen = freeze(target, row)
+    run = make_run(target, (row,), (Decided(target, (refuted(target, row, frozen),), (frozen,)),), ())
+    line, = (line for line in page(decisions(run)).splitlines() if "real call" in line)
+    assert f"`external:recv`: recv returns. {expected} |" in line
 
 
 @pytest.mark.parametrize("names", [("AppsecReviewProof",), ("AppsecReviewProof.Decode", "AppsecReviewProof.Main")])

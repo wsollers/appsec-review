@@ -37,7 +37,7 @@ from appsec_review.jobs.artifacts import (
     LEAN_STATEMENT_CHECK_ROUND_ITEMS,
     LEAN_UNFROZEN_RESULT,
 )
-from appsec_review.jobs.job_lean_determination.inputs import published_documents
+from appsec_review.jobs.job_lean_determination.inputs import published_documents, published_tests
 from appsec_review.jobs.job_lean_determination.records import DeterminationRoundItems, FactRoundItems
 from appsec_review.jobs.job_lean_model_generation.previous import load_previous
 from appsec_review.jobs.job_lean_model_generation.settings import JOB_ID as MODEL_JOB, ModelGenerationSettings
@@ -199,8 +199,9 @@ def _components(context: JobContext, asked: tuple[StatementCheckRoundItems, ...]
     manifests = {PurePosixPath(row.relative_path).parent.as_posix(): ModelManifest.from_mapping(row.read_json())
                  for row in context.inputs(LEAN_MODEL_MANIFEST)}
     inventories = _by_ref(load_inventories(context))
-    model_items, compare_items, records, tests = (folders(row) for row in (
-        LEAN_MODEL_ROUND_ITEMS, LEAN_CORRESPONDENCE_ROUND_ITEMS, LEAN_FUNCTION_CORRESPONDENCE, LEAN_DESCRIPTION_TESTS))
+    model_items, compare_items, records = (folders(row) for row in (
+        LEAN_MODEL_ROUND_ITEMS, LEAN_CORRESPONDENCE_ROUND_ITEMS, LEAN_FUNCTION_CORRESPONDENCE))
+    tests = published_tests(context)
     checks, documents = _by_ref(_read(context, LEAN_STATEMENT_CHECK, StatementCheck.from_mapping)), {
         row.contract: row for row in asked}
     found: dict[str, Component] = {}
@@ -221,7 +222,7 @@ def _components(context: JobContext, asked: tuple[StatementCheckRoundItems, ...]
         found[name] = Component(
             contract, manifest, inventories[manifest.inventory],
             tuple(FunctionCorrespondence.from_mapping(item.read_json()) for item in records.get(folder, ())),
-            tuple(DescriptionTests.from_mapping(item.read_json()) for item in tests.get(folder, ())),
+            tests.get(folder, ()),
             _checks_of(document, checks),
             (*(item for rows in (model_items, compare_items)
                for item in _component_items(next(iter(rows.get(folder, ())), None), contract)),
