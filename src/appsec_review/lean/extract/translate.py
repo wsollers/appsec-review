@@ -129,7 +129,14 @@ class Project:
 
     def reached(self, symbols: Iterable[tuple[str, str]]) -> set[str]:
         """The units needed to run the compiled bodies of ``symbols``, given as (calling unit, name) pairs."""
-        todo, seen, out = list(symbols), set(), set()
+        return {unit for unit, _ in self._walk(symbols)[0]}
+
+    def outside(self, symbols: Iterable[tuple[str, str]]) -> set[str]:
+        """The names without a body in the program that the compiled bodies of ``symbols`` refer to."""
+        return self._walk(symbols)[1]
+
+    def _walk(self, symbols: Iterable[tuple[str, str]]) -> tuple[set[tuple[str, str]], set[str]]:
+        todo, seen, outside = list(symbols), set(), set()
         while todo:
             unit, name = todo.pop()
             m = self.units[unit].module
@@ -142,12 +149,13 @@ class Project:
             else:
                 unit = next((u for u, x in self.units.items() if x.module.defines_global(name)), "")
                 text = self.units[unit].module.globals_text[name] if unit else ""
+            if not unit:
+                outside.add(name)
             if not unit or (unit, name) in seen:
                 continue
             seen.add((unit, name))
-            out.add(unit)
             todo += [(unit, unquote(x)) for x in set(re.findall(r'@(?:"[^"]+"|[\w.$]+)', text))]
-        return out
+        return seen, outside
 
     def translate(self, unit: str, symbol: str) -> Translated | Refused:
         u = self.units[unit]
@@ -214,6 +222,12 @@ def raw(text: str) -> E:
 CMP = {"eq", "ne", "ult", "ule", "ugt", "uge", "slt", "sle", "sgt", "sge"}
 CHECKED = {("add", "nsw"): "addS", ("sub", "nsw"): "subS", ("mul", "nsw"): "mulS"}
 CHECKED |= {("add", "nuw"): "addU", ("sub", "nuw"): "subU", ("mul", "nuw"): "mulU"}
+#: Functions that never return to their caller although the program goes on: elsewhere in the same
+#: thread, or in the other threads.
+JUMPS = {
+    *"longjmp _longjmp siglongjmp __longjmp_chk ____longjmp_chk pthread_exit thrd_exit thr_exit".split(),
+    *"_Unwind_Resume _Unwind_ForcedUnwind _Unwind_RaiseException __pthread_unwind_next".split(),
+}
 STD_TYPEINFO = re.compile(r"_ZTISt(\d+)(\w+)$")
 DIRECTIVE = re.compile(rb"%([-+ #0]*)(\d+|\*)?(?:\.(\d+|\*)?)?(hh|h|ll|l|z|j|t)?([a-zA-Z%])")
 
@@ -877,6 +891,10 @@ class _Translator:
             ty = f"std::{m.group(2)}" if m and len(m.group(2)) == int(m.group(1)) else str(ti.data)
             self.uses_contract(name)
             return S("Libc.cxaThrow", None, "never", (self.val(ins.args[0]), raw(f'"{ty}"')), ins.dbg)
+        if name in JUMPS:
+            raise Refuse("jump out of the function", detail=name)
+        if "returns_twice" in self.words(name, ins):
+            raise Refuse("call that can return twice", detail=name)
         c = contracts.lookup(name)
         if c is not None:
             return self.contract(name, c, ins)
@@ -919,14 +937,22 @@ class _Translator:
         op = {"p": "ext.ptr", "u": "ext.unit", "b": "ext.bool"}.get(ret, "ext.int")
         return self.result(ins, S(op, None, ret, (raw(name), *args), ins.dbg))
 
-    def ends_program(self, name: str, ins: Instr) -> bool:
-        """Whether the compiler assumes that this call neither returns nor throws."""
+    def words(self, name: str, ins: Instr) -> set[str]:
+        """The attributes of a called function, from its declaration, this call and its body."""
         words = self.m.function_attributes(name) | self.m.attribute_words(ins.info["words"])
         body = self.p.body(self.u.name, name)
         if body is not None:
             words |= self.p.units[body[0]].module.function_attributes(body[1])
+        return words
+
+    def ends_program(self, name: str, ins: Instr) -> bool:
+        """Whether the compiler assumes that this call neither returns nor throws."""
+        words = self.words(name, ins)
         if "noreturn" not in words:
             return False
+        jumps = JUMPS & self.p.outside([(self.u.name, name)])
+        if jumps:
+            raise Refuse("jump out of the function", detail=f"{name} calls {min(jumps)}")
         # A plain call in a function that cannot unwind is only emitted when exceptions are disabled
         # or the callee cannot throw. Otherwise the compiler ends the program with a handler here.
         return "nounwind" in words or (ins.op == "call" and "nounwind" in self.m.function_attributes(self.fn.name))

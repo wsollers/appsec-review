@@ -69,7 +69,7 @@ def Model.t.grab.run (Allowed : BitVec 64) : M (Ptr × Bool) := do
 def Model.t.rejects.run (fuel : Nat) (p : Ptr) (n : BitVec 64) (out : Ptr) (cap : BitVec 64) : M (BitVec 32) := do
   if fuel = 0 then (fun _ => .outOfFuel)
   else if n == 0#64 then Libc.throwStd "std::length_error" (site 4)
-  else if n == 9#64 then (fun _ => .aborted "abort")
+  else if n == 9#64 then (fun m => .aborted "abort" m)
   else if n == 8#64 then do let _ ← loadInt 1 Ptr.null 1 (site 0); Libc.throwStd "std::length_error" (site 4)
   else do
     let l ← loadInt 1 p 1 (site 1)
