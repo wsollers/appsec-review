@@ -1419,9 +1419,8 @@ def test_concurrent_derived_image_resolution_waits_and_reuses(
 
 
 def test_bounded_logs_retain_head_tail_and_total_size(tmp_path: Path) -> None:
-    path = tmp_path / "stream.bin"
-    digest, total, truncated, tail = _bounded_stream(path, b"0123456789", 6)
-    assert path.read_bytes() == b"012789"
+    digest, total, truncated, tail = _bounded_stream(tmp_path, "stream.bin", b"0123456789", 6)
+    assert (tmp_path / "stream.bin").read_bytes() == b"012789"
     assert total == 10 and truncated and tail == 3 and len(digest) == 64
 
 

@@ -18,8 +18,9 @@ looks for a proof or a counterexample:
   every input the finding covers?
 - **Each assumption the statements rely on:** Does the source support it? An assumption that several
   findings share is asked about once.
-- **Each entry function that a failure could start from:** Do the listed conditions name every limit the
-  source puts on this call? It is asked once for each function. An entry that nothing is known to call
+- **Each entry function that a failure could start from:** Do the listed conditions rule out every call
+  that the program can never make? A missing limit is a `no`, even when it has nothing to do with the
+  failure. It is asked once for each function. An entry that nothing is known to call
   is not asked about, and no failure that starts there can confirm a finding.
 
 Each question gets its own model session. The answer is `yes`, `no` or `cannot_tell`, with a reason.
@@ -42,7 +43,9 @@ component contract.
 - the statement in Lean, and a plain-language reading that code generates from its fields;
 - the assumptions;
 - source: the claimed lines, the contract function and the target functions it calls. A question about
-  callers or input limits also shows every known caller and what those call;
+  callers or input limits also shows every known caller and what those call. A question about other
+  threads and signal handlers also shows every function that starts a thread or installs a handler, and
+  what those threads and handlers run. Calls into libraries are recognized by name;
 - a list of what was left out because it did not fit.
 
 The request never contains the finding's ID or where it came from, an earlier decision, another tool's
@@ -193,7 +196,7 @@ These are job-level declarations; exact per-task selection is not declared ([T-1
 | acceptance | None declared |
 | integration | None declared |
 | live | None declared |
-| unit | `tests/unit/job_lean_statement_check/test_answers.py`<br>`tests/unit/job_lean_statement_check/test_command.py`<br>`tests/unit/job_lean_statement_check/test_contract.py`<br>`tests/unit/job_lean_statement_check/test_job.py`<br>`tests/unit/job_lean_statement_check/test_questions.py` |
+| unit | `tests/unit/job_lean_statement_check/test_answers.py`<br>`tests/unit/job_lean_statement_check/test_command.py`<br>`tests/unit/job_lean_statement_check/test_contract.py`<br>`tests/unit/job_lean_statement_check/test_job.py`<br>`tests/unit/job_lean_statement_check/test_job_gaps.py`<br>`tests/unit/job_lean_statement_check/test_questions.py` |
 
 ### Dagster placement
 
