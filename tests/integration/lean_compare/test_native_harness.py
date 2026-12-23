@@ -97,7 +97,7 @@ extern "C" int use_half(bool ok, signed char n) { return half_answer(ok, n).n; }
 extern "C" Answer relay(Answer a) { return a; }
 extern "C" int take_answer(Answer a) { return a.ok ? a.n : 0; }
 extern "C" int leading(unsigned x) { return __builtin_clz(x); }
-extern "C" int trailing(unsigned long x) { return __builtin_ctzl(x); }
+extern "C" int trailing(unsigned long x) { return __builtin_ctzl(x % 8); }
 extern "C" long distance(long x) { return labs(x); }
 struct Digest { unsigned char data[16]; };
 extern "C" Digest digest(unsigned char n) {
@@ -111,9 +111,12 @@ struct Above {
 };
 static bool ask(int, int, int, int, int, int x, Above above) { return above(x); }
 extern "C" bool ask_last(const int *limit, int x) { return ask(1, 2, 3, 4, 5, x, Above{limit}); }
-struct Address { int kind; unsigned char bytes[20]; };
-static int change(Address a) { a.kind++; return a.kind + a.bytes[3]; }
-extern "C" int unchanged(Address *a) { int n = change(*a); return n ^ a->kind; }
+"""
+#: C passes the structure itself and leaves the copy to the call. C++ passes a temporary, which nobody else sees.
+PLAIN = "c.c"
+PLAIN_SOURCE = """struct Address { long kind; unsigned char bytes[24]; };
+static long change(struct Address a) { a.kind ^= 1; return a.kind + a.bytes[3]; }
+long unchanged(struct Address *a) { long n = change(*a); return n ^ a->kind; }
 """
 #: Since C++20 the code of std::string is part of the unit, and a part of std::allocator is missing.
 NEWER = "b.cpp"
@@ -138,8 +141,8 @@ NULL_TEXT = ("order_string", "refuse")
 UNDECIDED = {**dict.fromkeys(PLACES, OTHER_PATH), **dict.fromkeys(NULL_TEXT, UNOBSERVED["libPrecondition"])}
 #: Structures in a register, with three bytes that belong to no member.
 HELD = ("answer", "half_answer", "use_half", "relay", "take_answer")
-#: Bit counts, structures in two registers or on the stack, and a pointer that is passed as an integer.
-SMALL = ("leading", "trailing", "distance", "digest", "ask_last", "unchanged")
+#: Bit counts, structures in two registers, and a pointer that is passed as an integer.
+SMALL = ("leading", "trailing", "distance", "digest", "ask_last")
 NAMES = ("by_malloc", "by_new", "too_much", "first_of_new", "far_read", "far_write", *SIGNS, *OPEN, "refuse", MIN,
          NEXT, *HELD, *SMALL)
 IDS = ("malloc", "new", "refused", "access", "read", "write", *SIGNS, *OPEN, "refuse", "min", "inline", *HELD, *SMALL)
@@ -160,12 +163,14 @@ def comparer(tmp_path_factory: pytest.TempPathFactory) -> Comparer:
     source.mkdir()
     (source / UNIT).write_text(SOURCE)
     (source / NEWER).write_text(NEWER_SOURCE)
+    (source / PLAIN).write_text(PLAIN_SOURCE)
     executor = ContainerExecutor(load_catalog(ROOT), folder)
     units = [CompileUnit(UNIT, str(source), ("clang-18", "-c", str(source / UNIT))),
-             CompileUnit(NEWER, str(source), ("clang-18", "-std=c++20", "-c", str(source / NEWER)))]
+             CompileUnit(NEWER, str(source), ("clang-18", "-std=c++20", "-c", str(source / NEWER))),
+             CompileUnit(PLAIN, str(source), ("clang-18", "-c", str(source / PLAIN)))]
     captured = capture(executor, source, units, folder / "ir")
     project = Project()
-    for unit in (UNIT, NEWER):
+    for unit in (UNIT, NEWER, PLAIN):
         project.add_unit(unit, captured.units[unit].text())
     build = LeanBuild(LeanContainerRunner(repository_root=ROOT, run_root=folder), folder / "lean")
     return Comparer(Library(project), captured, executor, build, folder / "work")
@@ -250,11 +255,11 @@ def test_a_member_without_a_value_is_reported_where_it_is_used(results: dict[str
     assert results[name].errors["uninitRead"] > 0
 
 
-def test_returning_a_member_without_a_value_is_no_error_but_is_seen(results: dict[str, Comparison]) -> None:
-    r = results["half_answer"]
-    assert r.errors["uninitRead"] == 0
-    caught = {c.name for c in r.controls if c.detected}
-    assert {"a member without a value gets one in a register", "an unused byte gets a value in a register"} <= caught
+def test_returning_a_member_without_a_value_is_no_error_but_is_seen(comparer: Comparer) -> None:
+    [r] = comparer.compare(UNIT, ["half_answer"], count=60, seed=1, controls=20)
+    assert r.tested and r.errors["uninitRead"] == 0
+    wrong = {"a member without a value gets one in a register", "an unused byte gets a value in a register"}
+    assert wrong <= {c.name for c in r.controls if c.detected}
 
 
 @pytest.mark.parametrize(
@@ -266,8 +271,10 @@ def test_an_input_without_a_result_is_an_error_on_both_sides(results: dict[str, 
     assert results[name].tested and results[name].errors[error] > 0
 
 
-def test_the_copy_of_a_structure_is_the_callees_own(results: dict[str, Comparison]) -> None:
-    assert "a structure passed by value is not copied" in {c.name for c in results["unchanged"].controls if c.detected}
+def test_the_copy_of_a_structure_is_the_callees_own(comparer: Comparer) -> None:
+    [r] = comparer.compare(PLAIN, ["unchanged"], count=60, seed=1, controls=20)
+    assert (r.reason, r.mismatches, dict(r.failed), r.tested) == ("", [], {}, True)
+    assert "a structure passed by value is not copied" in {c.name for c in r.controls if c.detected}
 
 
 def test_strings_get_storage_and_move_as_in_a_cpp20_unit(comparer: Comparer) -> None:

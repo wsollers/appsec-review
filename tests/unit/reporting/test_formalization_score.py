@@ -14,7 +14,7 @@ from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.acceptance import undecided as without_answer
 from appsec_review.lean.determination.bundle import save_bundle
 from appsec_review.lean.determination.claims import SourceLocation
-from appsec_review.lean.determination.component import ExternalAssumption
+from appsec_review.lean.determination.component import ExternalAssumption, FactKeepers
 from appsec_review.lean.determination.dependencies import Grounds
 from appsec_review.lean.determination.identity import Cost, Dependency, OutsideSource
 from appsec_review.lean.determination.model import BoundaryBody, BoundaryFunction, ReturnReason
@@ -64,6 +64,7 @@ from appsec_review.reporting.formalization_score import (
 from tests.unit.lean_determination.examples import (
     AUTHOR,
     CHECKER,
+    FACT,
     PATH,
     Target,
     buffered,
@@ -762,7 +763,19 @@ def test_bundle_refutation_that_rests_on_a_proved_fact_is_read_without_problems(
     whole = finished(target, (row,), (proposition,), (refuted(target, row, proposition),))
     found = answers_from_parts("list-1", [[whole]], LISTED).rows["V-1"]
     assert (found.outcome, found.assumptions, found.problems, found.judged_callers) == ("refuted", YES, (), True)
-    assert found.object_facts
+
+
+@pytest.mark.parametrize(("target", "relies"), [
+    (Target(), False),
+    (buffered(), True),
+    (shared(packet={"facts": (replace(FACT, keepers=FactKeepers(
+        ("net::Buffer",), (), (), ("parse",), contracts=("buffers",))),)}), True),
+], ids=["no-fact", "own-fact", "fact-only-another-contract-keeps"])
+def test_bundle_refutation_rests_on_a_fact_about_an_object_wherever_it_is_kept(target: Target, relies: bool) -> None:
+    row = claim(target)
+    proposition = freeze(target, row)
+    whole = finished(target, (row,), (proposition,), (refuted(target, row, proposition),))
+    assert answers_from_parts("list-1", [[whole]], LISTED).rows["V-1"].object_facts is relies
 
 
 def test_bundle_shows_a_duty_that_may_be_object_state_as_an_unsupported_assumption() -> None:

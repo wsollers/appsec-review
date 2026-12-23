@@ -42,7 +42,8 @@ REPORTS: dict[str, tuple[str, ...]] = {
     "doubleFree": ("attempting double-free",),
     "freeMismatch": ("alloc-dealloc-mismatch", "new-delete-type-mismatch"),
     "overlap": ("param-overlap",),
-    "nonnullArg": ("null pointer passed as argument", "null pointer returned", "SEGV"),
+    # A call of a member function or a constructor passes the object as an argument.
+    "nonnullArg": ("null pointer passed as argument", "null pointer returned", "call on null pointer", "SEGV"),
     "badBool": ("is not a valid value for type",),
     "badEnum": ("is not a valid value for type",),
     "floatCast": ("outside the range of representable values",),

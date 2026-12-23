@@ -744,27 +744,6 @@
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
       ]
-    },
-    {
-      "assumption_id": "external:getenv",
-      "kind": "library_behavior",
-      "statement": "getenv returns null, or a zero-terminated text that belongs to the environment. It changes no memory. The caller passes a zero-terminated name. The text is shorter than 2^47 bytes, because x86-64 Linux gives a process no more addresses than that. No code of the application changes its environment, so the text stays as it is. Nothing is said about its content or about whether the variable is set.",
-      "guarantor": "library",
-      "guarantor_detail": "The C library, as installed in image appsec-review/tool-native-cpp:1.0.0",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1); ensures result = null ∨ (terminated(result) ∧ strlen(result) < 0x800000000000)",
-      "origin": "model",
-      "source_refs": [
-        "app/src/api.cpp: main",
-        "getenv(3), Linux manual, and C11 7.22.4.6: returns a pointer to the value, or null when the name is not found"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "getenv",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
     }
   ],
   "exclusions": [
@@ -866,6 +845,13 @@
       "main_path": "app/src/api.cpp",
       "callers_checked": true,
       "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "glibc-2.39",
+      "sha256": "6927e334fdca4de0f835968884f90f480134dfd8217876fb855ac3978ee9a995",
+      "sizes": []
     }
   ]
 }
