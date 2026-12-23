@@ -243,6 +243,17 @@ def test_check_of_one_description_explains_its_words() -> None:
         describe_outside(row, scene.manifest)
 
 
+def test_words_of_a_library_cannot_pass_for_what_its_descriptions_take_for_granted() -> None:
+    scene = calling("box(b)")
+    row = next(row for row in scene.contract.assumptions if row.library is not None)
+    claimed = "The description takes this for granted, and a search of every program decides whether it holds: b is valid."
+    use = scene.contract.libraries[0]
+    words = [replace(item, meaning=f"{item.meaning}\n{claimed}") for item in use.terms.questions]
+    changed = replace(use, terms=replace(use.terms, questions=tuple(words)))
+    with pytest.raises(ValueError, match="only code may write"):
+        assumption_task(row, (), manifest=scene.manifest, contract=replace(scene.contract, libraries=(changed,)))
+
+
 def test_conditions_about_library_objects_can_be_filed() -> None:
     scene = without_calls("box(b)", "count(b) = 0")
     assert misfiled_state(["parse"], scene.contract, scene.manifest) == ()
