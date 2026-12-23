@@ -71,7 +71,7 @@ other component uses them.
 | 5 | `connection`: one peer's connection, resending, ring buffer | `network_conn`, `ringbuffer` | 79 | 47 | not yet (T2c) |
 | 6 | `server`: the server socket and its connections | `network_server` | 41 | 24 | not yet (T2c) |
 | 7 | `client`: the client socket and STUN | `network_client`, `network_stun` | 37 | 27 | not yet (T1e) |
-| 8 | `console`: the TCP remote console | `network_console`, `network_console_conn` | 24 | 20 | not yet (T2b) |
+| 8 | `console`: the TCP remote console | `network_console`, `network_console_conn` | 24 | 20 | [published](../../data/lean/components/ddnet-udp-console-20.2.1.json) |
 | 9 | `client-buffers`: the copies of the ring buffer template that the client's console, chat and graphs use | part of `ringbuffer.h` | 43 | 26 | not yet |
 
 The counts were measured with the model generator of commit `fffab6859`. `udp-functions-20.2.1.json` has the
@@ -162,7 +162,7 @@ starts at an entry or at the whole program.
 | `connection` | Unpacked packets | `CNetConnection::Feed` |
 | `server` | Datagrams | `CNetServer::Recv` |
 | `client` | Datagrams | `CNetClient::Recv` |
-| `console` | TCP data | `CNetConsole::Recv` |
+| `console` | TCP data | `CNetConsole::Update`, `CNetConsole::Recv`, `CNetConsole::Send` |
 
 Nothing is assumed about the values of these bytes. A published contract holds the exact list of entries.
 

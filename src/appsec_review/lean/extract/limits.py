@@ -183,8 +183,10 @@ class _Reader:
 
         If ``target`` is a part of the object that ``v`` points to, the address is one of that part."""
         size = self.converted(v, target, n)
-        if size is None:
-            return x
+        return x if size is None else self.part(x, size)
+
+    def part(self, x: Operand, size: float) -> Operand:
+        """``x`` as the address of a part of ``size`` bytes."""
         if isinstance(x, Reach):
             return x.part(size)
         name = f"{x} part{len(self.steps)}"
@@ -196,16 +198,18 @@ class _Reader:
 
         A conversion to a first member or base class leaves no instruction. Without a ``target``, an access
         that fits into the whole object is fine. A longer one may mean any part that starts there. The parts
-        of a type without a definition are unknown, so there any access may mean one."""
+        of a type without a definition are unknown, so there any access may mean one. If nothing shows what
+        ``v`` points to, only the first byte certainly belongs to the part, or the first ``target``."""
         if v.kind not in ("local", "global", "gep"):
             return None
         source = self.types.full(self.declared.of(v))
         if target is not None and source is not None and target.identity == source.identity:
             return None
         if source is None:
-            if target is not None and target.is_object and self.types.can_be_part(target):
-                return self.types.size(target)
-            return None
+            if target is None or not target.is_object:
+                first = max(self.types.size(target), 1) if target is not None else 1
+                return first if n > first else None
+            return self.types.size(target) if self.types.can_be_part(target) else None
         if source.is_object and not source.complete:
             if target is not None and target.is_object:
                 return self.types.size(target)
@@ -291,9 +295,9 @@ class _Reader:
                 base = base.data[2][0]
             if base.kind == "global" and base.data.startswith("_ZTV"):
                 return whole(inf)
-            at = self.operand(args[0])
+            at, end = self.moved(args[0], source, args[1])
             assert isinstance(at, Reach)
-            return along(at, self.path(source, args[1:], True, checked=False))
+            return along(at, (*self.path(source, args[1:], True, checked=False), *end))
         if v.kind == "agg":
             found = NOTHING
             for x in v.data:
@@ -355,7 +359,7 @@ class _Reader:
                 x = self.operand(a[0])
                 if a[0].ty == ("ptr",):
                     slot = self.declared.of(a[1])
-                    x = self.seen_as(a[0], x, slot.pointee if slot is not None else None, 0)
+                    x = self.seen_as(a[0], x, slot.pointee if slot is not None else None)
                 self.add("put", x, kind="text" if self.is_text_field(a[1]) else "memory")
         elif op in ("atomicrmw", "cmpxchg") and a and not carries(self.lay, a[1].ty):
             self.add("touch", self.operand(a[0]), size=self.lay.size(a[1].ty), kind="write", dbg=ins.dbg)
@@ -365,13 +369,8 @@ class _Reader:
         elif op == "getelementptr":
             assert a
             past = not self.t.accessed(ins.name or "")
-            x = self.stepped(a[0], ins.info["source"])
-            path = self.path(ins.info["source"], a[1:], past)
-            owner = self.declared.of(a[0]) if ins.info["source"] == ("int", 8) else None
-            if owner is not None and owner.is_object and a[1].kind == "int":
-                base = self.types.base_at(owner, a[1].data)
-                path += (("part", base[0], 0),) if base else ()
-            self.add("move", x, dst=ins.name, path=path)
+            x, end = self.moved(a[0], ins.info["source"], a[1])
+            self.add("move", x, dst=ins.name, path=(*self.path(ins.info["source"], a[1:], past), *end))
         elif op == "alloca":
             self.add("give", whole(self.lay.size(ins.info["alloc"])), dst=ins.name)
         elif op == "select":
@@ -391,7 +390,7 @@ class _Reader:
                 x = self.operand(a[0])
                 result = self.declared.result
                 if a[0].ty == ("ptr",) and result is not None:
-                    x = self.seen_as(a[0], x, result.pointee)
+                    x = self.seen_as(a[0], x, self.types.pointed(result))
                 self.add("join", x, dst="ret ")
         elif op not in ("checkref", "resume", "icmp", "fcmp", "fence", "ptrtoint", "br", "switch", "unreachable"):
             # Anything new counts as an access of unknown length until it is described here.
@@ -400,6 +399,22 @@ class _Reader:
                 self.add("put", x, kind="lost")
             if ins.name is not None and (pointer or ins.ty is None):
                 self.add("give", UNKNOWN, dst=ins.name)
+
+    def moved(self, v: Value, source: Type, first: Value) -> tuple[Operand, Path]:
+        """The address ``v`` where the code moves it by ``first`` times a ``source``, and where that ends."""
+        x = self.stepped(v, source)
+        if v.kind not in ("local", "global", "gep") or (first.kind == "int" and first.data == 0):
+            return x, ()
+        if self.declared.is_virtual_offset(first):
+            return x, ()
+        owner = self.types.full(self.declared.of(v))
+        if owner is None:
+            return self.part(x, self.lay.size(source)), ()
+        if source != ("int", 8) or not owner.is_object:
+            return x, ()
+        # Either the compiler goes to a base class, or the code goes through the bytes of the object.
+        base = self.types.base_at(owner, first.data) if first.kind == "int" else None
+        return (x, (("part", base[0], 0),)) if base else (self.seen_as(v, x, None), ())
 
     def stepped(self, v: Value, source: Type) -> Operand:
         """The address ``v`` where the code steps through it as an object of type ``source``."""

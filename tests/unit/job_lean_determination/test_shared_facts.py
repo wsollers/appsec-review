@@ -16,6 +16,7 @@ from tests.unit.job_lean_determination.run import (
     edited,
     finding,
     gives_up,
+    is_about,
     proves,
     run,
     usable,
@@ -59,7 +60,7 @@ def test_a_refutation_rests_on_the_proofs_of_both_contracts(tmp_path: Path) -> N
 
 
 def test_a_missing_proof_in_the_other_contract_leaves_the_claim_open(tmp_path: Path) -> None:
-    done = decide(tmp_path, given(place()), Writer(lambda task: gives_up() if "drop" in str(task) else proves()))
+    done = decide(tmp_path, given(place()), Writer(lambda task: gives_up() if is_about(task, "Buffer::drop") else proves()))
     assert done.decided == {"V-1": UNPROVED}
     assert "contract buffers" in done.results["V-1"].explanation
     assert "proof" not in [kind for kind, _ in done.steps()]
