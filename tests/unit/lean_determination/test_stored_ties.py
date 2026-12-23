@@ -4,9 +4,9 @@ from __future__ import annotations
 import pytest
 
 from appsec_review.lean.determination.expressions import Scope, Sort, condition
-from appsec_review.lean.determination.stored_ties import harmless_ties
+from appsec_review.lean.determination.stored_ties import harmless_ties, leaves_object
 
-SCOPE = Scope((("this_", "Ptr"), ("q", "Ptr"), ("a", "BitVec 64"), ("b", "BitVec 64")))
+SCOPE = Scope((("this_", "Ptr"), ("q", "Ptr"), ("a", "BitVec 64"), ("b", "BitVec 64")), variables=("rows",))
 
 
 def ignored(*needs: str) -> bool:
@@ -151,3 +151,54 @@ def test_each_object_is_looked_at_by_itself() -> None:
     terms = [condition(text, SCOPE) for text in (
         "readable(this_, 48)", "ptr(this_) = this_ + 16", "readable(q, 8)", "ptr(q) = q + 8", "readable(ptr(q), 1)")]
     assert harmless_ties(terms) == {terms[1]}
+
+
+#: What a contract says about an object of 12 bytes at ``this_``, and whether that reaches other bytes.
+OBJECT = {
+    "nothing": (("a.toNat ≤ 5",), False),
+    "null": (("this_ = null",), False),
+    "the object": (("writable(this_, 12)", "u32(this_ + 8) = 0"), False),
+    "less": (("writable(this_, 4)",), False),
+    "one more byte": (("writable(this_, 13)",), True),
+    "two objects": (("writable(this_, 24)",), True),
+    "the next object": (("writable(this_, 12)", "writable(this_ + 12, 12)"), True),
+    "nothing behind the object": (("writable(this_, 12)", "¬ writable(this_, 13)"), False),
+    "bytes before it": (("readable(this_ - 8, 32)",), True),
+    "a read behind it": (("writable(this_, 12)", "u32(this_ + 12) = 0"), True),
+    "a read that ends behind it": (("writable(this_, 12)", "u64(this_ + 8) = 0"), True),
+    "a comparison with other bytes": (("same(q, this_ + 4, 9)",), True),
+    "in one case only": (("this_ = null ∨ writable(this_, 12)",), False),
+    "too much in one case": (("writable(this_, 12)", "a.toNat = 0 ∨ readable(this_, 16)"), True),
+    "open length": (("readable(this_, a.toNat)",), True),
+    "limited length": (("readable(this_, a.toNat)", "a.toNat ≤ 12"), False),
+    "length limited in another case": (("readable(this_, a.toNat)", "a.toNat ≤ 12 ∨ b.toNat = 0"), True),
+    "open offset": (("u8(this_ + a.toNat) = 0",), True),
+    "limited offset": (("u8(this_ + a.toNat) = 0", "a.toNat < 12"), False),
+    "each byte": (("every(i, 12, u8(this_ + i) ≤ 9)",), False),
+    "each object": (("every(i, 3, u32(this_ + 12 * i) = 0)",), True),
+    "text": (("terminated(this_)",), True),
+    "text of an entry": (("readable(this_, 12)", "strlen(this_ + 4) < 8"), True),
+    "entries": (("chained(i, a.toNat, 4, u32(this_ + i))",), True),
+    # The same by way of another pointer.
+    "another argument": (("this_ = q", "writable(q, 12)"), False),
+    "another argument for more": (("this_ = q", "writable(q, 13)"), True),
+    "inside a larger object": (("this_ = q + 8", "writable(q, 64)"), True),
+    "other end": (("q = this_ + 12", "readable(q, 1)"), True),
+    "some way apart": (("0 ≤ distance(this_, q)", "distance(this_, q) ≤ 100"), True),
+    "stored pointer": (("writable(q, 8)", "ptr(q) = this_ + 4", "readable(ptr(q), 8)"), False),
+    "stored pointer for more": (("writable(q, 8)", "ptr(q) = this_ + 4", "readable(ptr(q), 9)"), True),
+    "stored pointer behind it": (("writable(q, 8)", "ptr(q) = this_ + 100"), True),
+    "two steps": (("ptr(q) = this_ + 4", "ptr(q + 8) = ptr(q) + 4", "readable(ptr(q + 8), 5)"), True),
+    "the same place under another name": (("ptr(q) = this_", "readable(ptr(q + a.toNat), 13)"), True),
+    "from a new array": (("this_ = ptr(q)", "from_new_array(ptr(q))", "readable(ptr(q), 12)"), False),
+    "variable": (("this_ = variable(rows)",), True),
+    "part of a variable": (("this_ = variable(rows) + 12",), True),
+    "variable by way of a stored pointer": (("ptr(q) = this_", "ptr(q) = variable(rows)"), True),
+    "other object": (("writable(this_, 12)", "writable(q, 64)", "ptr(q) = q + 8", "u32(variable(rows)) = 0"), False),
+    "apart from another": (("writable(this_, 12)", "separate(this_, 12, q, 40)", "different_objects(this_, q)"), False),
+}
+
+
+@pytest.mark.parametrize(("needs", "leaves"), OBJECT.values(), ids=OBJECT)
+def test_what_is_said_about_one_object(needs: tuple[str, ...], leaves: bool) -> None:
+    assert leaves_object([condition(text, SCOPE) for text in needs], "this_", 12) is leaves

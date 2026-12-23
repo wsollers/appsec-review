@@ -12,29 +12,35 @@ from pathlib import Path
 import pytest
 
 from appsec_review.lean.determination.member_bounds import unseen
+from appsec_review.lean.determination.model import OwnObject
 from appsec_review.lean.extract.library import Library
 from appsec_review.lean.extract.limits import Limits
 from appsec_review.lean.extract.translate import Project, Translated
 from tests.unit.lean_determination.scenes import NO_UB, Scene
 
 UNIT = "tied.cpp"
-FOLDER = Path(__file__).resolve().parents[3] / "tests/fixtures/lean_extract/tied"
+FOLDER = Path(__file__).resolve().parents[3] / "tests/fixtures/lean_extract"
 PARAMETERS = (("p", "Log *", "Ptr"), ("o", "char *", "Ptr"), ("n", "size_t", "BitVec 64"))
 #: What a contract says about a whole ``Log``, and that its first member leads to its text.
 WHOLE = "writable(p, 40)"
 TIE = "ptr(p) = p + 16"
 
 
+def compiled(name: str, file: str) -> tuple[Limits, tuple[str, str], Translated]:
+    project = Project()
+    project.add_unit(UNIT, (FOLDER / file).read_text("utf-8"))
+    (symbol,) = [s for s in project.units[UNIT].module.defines if s.startswith(f"_Z{len(name)}{name}")]
+    translated = project.translate(UNIT, symbol)
+    assert isinstance(translated, Translated)
+    return Limits(Library(project)), (UNIT, symbol), translated
+
+
 @cache
 def follows(name: str) -> bool:
     """Whether the function uses memory through a stored pointer."""
-    project = Project()
-    project.add_unit(UNIT, (FOLDER / "tied.ll").read_text("utf-8"))
-    (symbol,) = [s for s in project.units[UNIT].module.defines if s.startswith(f"_Z{len(name)}{name}")]
-    assert isinstance(project.translate(UNIT, symbol), Translated)
-    limits = Limits(Library(project))
-    assert limits.places((UNIT, symbol)) == [] or name in LISTED
-    return limits.uses_stored_pointers((UNIT, symbol))
+    limits, key, _ = compiled(name, "tied/tied.ll")
+    assert limits.places(key) == [] or name in LISTED
+    return limits.uses_stored_pointers(key)
 
 
 #: What an outside function does with an object is unknown, and little is known about a function behind a
@@ -120,3 +126,24 @@ def test_without_an_answer_of_the_generator_every_tie_counts() -> None:
         return bool(unseen(scene.question(NO_UB), only_past_end=True))
 
     assert (told(None), told(True), told(False)) == (True, True, False)
+
+
+@pytest.mark.parametrize(("name", "size", "more"), [
+    ("own_last", 12, "readable(r, 24)"),  # i = 8: the next object
+    ("own_later_element", 12, "readable(r, 24)"),  # n = 0, i = 8: the same
+    ("own_before_the_first", 12, "readable(m - 4, 4)"),  # the byte before the object
+])
+def test_an_access_that_leaves_the_object_of_an_argument(name: str, size: int, more: str) -> None:
+    limits, key, translated = compiled(name, "limits/objects.ll")
+    places, own = limits.checked(key)
+    params = [param for param, _ in translated.program.params]
+    # The list is empty because the parameter leads to one object, and the row in the manifest says so.
+    assert places == [] and limits.places(key) != [] and own == {0: size}
+
+    def refutable(*needs: str) -> bool:
+        types = {"p": "Ptr", "i32": "BitVec 32"}
+        scene = Scene.of(*needs, parameters=tuple((param, "T", types[kind]) for param, kind in translated.program.params),
+                         unchecked_limits=(), own_objects=(OwnObject(params[0], size),))
+        return not any(unseen(scene.question(NO_UB), only_past_end=past) for past in (True, False))
+
+    assert refutable(f"writable({params[0]}, {size})") and not refutable(f"writable({params[0]}, {size})", more)
