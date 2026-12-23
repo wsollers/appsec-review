@@ -61,6 +61,13 @@ the inventory and the correspondence records, and does not check the rest of the
 Changing `cases`, `seed` or `controls` makes every earlier record out of date. The Lean image and its
 limits come from the settings of `job_lean_model_generation`.
 
+### Time and size to expect
+
+On Smoke C++, with the default settings and 2 CPUs, comparing took about 10 to 20 seconds for each
+function and wrote about 80 KiB of transcripts and receipts. All 103 modeled functions of its three
+largest contracts took about 30 minutes, which is well within the default `total_seconds`. A round in
+which nothing changed took 10 seconds for two components, started no container and wrote no transcript.
+
 ## When something fails
 
 | Gap | Cause | What to do |
@@ -72,7 +79,9 @@ limits come from the settings of `job_lean_model_generation`.
 | `PRODUCER_REPORTED_GAP` | The library cannot compare some functions, or a part of the evidence is missing, such as the memory sanitizer build. | Each record says why. |
 | `INPUT_UNAVAILABLE` | The inputs or the earlier round of one component could not be read. | Fix the named input. The other components are not affected. |
 
-A disagreement is a result and not a gap. The job fails only when contracts exist and none of them
+A disagreement is a result and not a gap. It can be a fault of the model or of the comparison, so the
+reason gives one example, and the transcript lists every input that disagreed. A `tested` record can
+also rest on few inputs when the rest could not be judged: compare `compared` with `inconclusive`. The job fails only when contracts exist and none of them
 could be handled.
 
 The native code is built in the image the models were made from. That image is named by the saved
