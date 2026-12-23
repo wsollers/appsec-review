@@ -69,6 +69,8 @@ class Translated:
     contracts: list[str] = field(default_factory=list)
     #: Functions that only an assumption describes, with every type they are called with.
     externals: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # How many arguments come before the variable ones, by symbol and types of the call.
+    variadic: dict[tuple[str, str], int] = field(default_factory=dict)
     #: Functions without a model that end the program, and those of them that receive a pointer
     #: which is not the address of constant data.
     endings: dict[str, tuple[str, ...]] = field(default_factory=dict)
@@ -276,9 +278,11 @@ def is_reference(attrs: dict[str, Any]) -> bool:
     return "nonnull" in attrs or "dereferenceable" in attrs
 
 
-def called(table: dict[str, tuple[str, ...]], name: str, ins: Instr) -> None:
+def called(table: dict[str, tuple[str, ...]], name: str, ins: Instr) -> str:
     """Record a call of ``name`` with the types of this instruction."""
-    table[name] = tuple(dict.fromkeys((*table.get(name, ()), call_type(ins))))
+    text = call_type(ins)
+    table[name] = tuple(dict.fromkeys((*table.get(name, ()), text)))
+    return text
 
 
 def check_results(fn: Function) -> Function:
@@ -990,7 +994,10 @@ class _Translator:
             if "byval" in at:
                 raise Refuse("aggregate passed to an external function", detail=name)
             args.append(self.argument(v, at, ins.dbg))
-        called(self.out.externals, outside, ins)
+        types = called(self.out.externals, outside, ins)
+        if ins.info.get("vararg"):
+            fixed = ins.info["fixed"]
+            self.out.variadic[outside, types] = min(fixed, self.out.variadic.get((outside, types), fixed))
         one = {"p": "ext.ptr", "u": "ext.unit", "b": "ext.bool"}
         op = "ext.pair" if isinstance(ret, tuple) else one.get(ret, "ext.int")
         return self.result(ins, S(op, None, ret, (raw(outside), *args), ins.dbg))

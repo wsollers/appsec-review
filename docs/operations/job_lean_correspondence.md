@@ -138,6 +138,11 @@ also rest on few inputs when the rest could not be judged: compare `compared` wi
 
 The job fails only when contracts exist and none of them could be handled.
 
+A resume repeats a finished job that has a retryable gap, and every job after it. So a gap is retryable
+only when no function of any component was compared or kept because no comparison could start, for example
+because an image is missing. When some functions have a result, the gaps of the others are not retryable:
+those functions are tried again in the next round, or when the job is rerun on purpose.
+
 The native code is built in the image the models were made from. That image is named by the saved
 capture and checked by its ID. When image signing is `required`, that image needs a signature too.
 
@@ -195,7 +200,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `compare` | `compare.function_correspondence` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_correspondence/job.py#L208) |
+| `compare` | `compare.function_correspondence` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_correspondence/job.py#L180) |
 
 ### Accepted input declarations
 

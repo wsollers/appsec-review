@@ -3,6 +3,7 @@
 Each line of a source file is one function of one argument: ``low and 1``, ``next call low``,
 ``print call puts``, or ``wait asm``. ``both call low puts`` calls one after the other, ``near alias low``
 is a second name for ``low``. ``stop ir unreachable`` has the IR of its body, with ``;`` between instructions.
+``table top constant ptr null`` is a variable, and ``text assembly .globl low`` is assembly outside functions.
 In front of a line, ``local`` keeps a function to its own file, ``image`` says it comes from a header of the
 compiler image and ``never`` declares that it does not return. A file whose first word is ``error`` does not
 compile.
@@ -23,7 +24,7 @@ from appsec_review.jobs.job_lean_model_generation.project import (
 )
 from appsec_review.lean.determination.identity import OutsideSource, SnapshotRef, Tool
 from appsec_review.lean.determination.inventory import CallGraph
-from appsec_review.lean.extract.capture import Capture, CapturedUnit, base_arguments
+from appsec_review.lean.extract.capture import Capture, CapturedUnit, CaptureError, base_arguments
 from appsec_review.lean.extract.inventory import Program, build_inventory
 from appsec_review.lean.extract.manifest import draft_contract
 from appsec_review.lean.extract.regions import SourceRegions
@@ -87,6 +88,9 @@ def compiled_form(path: str, text: str) -> str:
         if kind == "alias":
             body.append(f"@{name} = dso_local alias i32 (i32), ptr @{rest[0]}\n")
             continue
+        if kind in ("top", "assembly"):
+            body.append(f"@{name} = {rest[0]}\n" if kind == "top" else f'module asm "{rest[0]}"\n')
+            continue
         scope, place = 100 + 2 * line, 101 + 2 * line
         steps = {
             "and": lambda: f"  %r = and i32 %x, {rest[0]}, !dbg !{place}\n",
@@ -95,7 +99,8 @@ def compiled_form(path: str, text: str) -> str:
             "asm": lambda: f'  %r = call i32 asm "nop", "=r,r"(i32 %x), !dbg !{place}\n',
         }
         code = body_of(rest[0], place) if kind == "ir" else f"{steps[kind]()}  ret i32 %r, !dbg !{place}\n"
-        body.append(f"define {'internal' if name in local else 'dso_local'} i32 @{name}(i32 noundef %x){' #1' * (name in never)} "
+        marks = " #1" * (name in never) + " personality ptr @__gxx_personality_v0" * (" landingpad " in code)
+        body.append(f"define {'internal' if name in local else 'dso_local'} i32 @{name}(i32 noundef %x){marks} "
                     f"!dbg !{scope} {{\nentry:\n{code}}}\n")
         file = "!6" if name in image else "!1"
         debug.append(f'!{scope} = distinct !DISubprogram(name: "{name}", scope: {file}, file: {file}, line: {line}, type: !3, '
@@ -104,6 +109,8 @@ def compiled_form(path: str, text: str) -> str:
     outside = sorted({called for _, _, kind, *rest in rows if kind == "call" for called in rest[0].split()} - here)
     body.extend(f"declare i32 @{name}(i32 noundef)\n" for name in outside)
     body.extend(declared("\n".join(rest[0] for _, _, kind, *rest in rows if kind == "ir"), {*here, *outside}))
+    if any(" landingpad " in rest[0] for _, _, kind, *rest in rows if kind == "ir"):
+        body.append("declare i32 @__gxx_personality_v0(...)\n")
     body.append("attributes #1 = { noreturn }\n")
     body.extend(f"@{rest[0]} = dso_local constant i32 7, align 4\n" for _, _, kind, *rest in rows if kind == "read")
     return "\n".join([*body, *debug])
@@ -114,16 +121,20 @@ class FakeNative:
     image: OutsideSource = IMAGE
 
     def capture(self, project: Project, work: Path) -> Capture:
+        work.mkdir(parents=True, exist_ok=True)
         units = {}
         for number, unit in enumerate(project.units):
             text = (project.source_root / unit.path).read_text("utf-8")
-            argv = base_arguments(unit, project.recorded)
+            try:
+                argv = base_arguments(unit, project.recorded)
+            except CaptureError as error:
+                units[unit.path] = CapturedUnit(unit.path, unit.argv, unit.directory, None, None, str(error))
+                continue
             for name, value in (a[2:].split("=") for a in argv if a.startswith("-D") and "=" in a):
                 text = text.replace(name, value)
             if text.startswith("error"):
                 units[unit.path] = CapturedUnit(unit.path, argv, unit.directory, None, None, text.strip())
                 continue
-            work.mkdir(parents=True, exist_ok=True)
             ir = work / f"{number:04d}.ll"
             ir.write_text(compiled_form(unit.path, text), "utf-8")
             digest = hashlib.sha256(ir.read_bytes()).hexdigest()
@@ -137,9 +148,13 @@ class FakeNative:
 
 @dataclass
 class FakeLean:
-    """Accepts every module, except those whose text contains a word of ``refuse``."""
+    """Accepts every module, except those whose text contains a word of ``refuse``.
+
+    For the components of ``without`` the Lean image is missing.
+    """
 
     refuse: Collection[str] = ()
+    without: Collection[str] = ()
     compiled: list[str] = field(default_factory=list)
     tool_id: str = "tool-lean"
 
@@ -148,6 +163,8 @@ class FakeLean:
 
     def execute(self, argv: Sequence[str], *, target_mount_dir: Path, scratch_dir: Path,
                 environment: Mapping[str, str]) -> LeanCommandOutcome:
+        if set(self.without) & set(scratch_dir.parts):
+            return LeanCommandOutcome(False, "image_unavailable", None, "", "", "no such image")
         for level in sorted((scratch_dir / "build").glob("level-*")):
             for name in level.read_text().split():
                 text, out = (scratch_dir / f"{name}.lean").read_text(), scratch_dir / "out" / name

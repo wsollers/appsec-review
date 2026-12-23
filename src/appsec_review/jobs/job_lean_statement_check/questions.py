@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from functools import partial
 
 from appsec_review.lean.determination.claims import Claim
-from appsec_review.lean.determination.facts import fact_needs, relied_assumptions
+from appsec_review.lean.determination.facts import relied_on
 from appsec_review.lean.determination.model import assumption_index
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.statement_check import (
@@ -46,6 +46,15 @@ class Questions:
     unasked: tuple[Unasked, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class Component:
+    """One modeled contract with the statements and harnesses about it, which may be none."""
+
+    code: Code
+    propositions: tuple[FrozenProposition, ...] = ()
+    readings: tuple[HarnessReading, ...] = ()
+
+
 def _checked(tasks: Iterable[CheckTask]) -> tuple[CheckTask, ...]:
     """Refuse a request that could not be read back when somebody audits the answer."""
     result = tuple(tasks)
@@ -59,12 +68,13 @@ def about_statement(code: Code, claim: Claim, proposition: FrozenProposition) ->
     return _checked((statement_task(claim, proposition, code.contract, code.manifest, excerpts, omitted),))
 
 
-def about_assumption(code: Code, assumption_id: str) -> tuple[CheckTask, ...]:
+def about_assumption(code: Code, assumption_id: str, others: Mapping[str, Code] = {}) -> tuple[CheckTask, ...]:
+    """``others`` are the other contracts, by ID. A fact that functions of several keep is about all of them."""
     assumption = assumption_index(code.contract, code.manifest).get(assumption_id)
     if assumption is None:
         raise ValueError(f"assumption {assumption_id} is not in the contract or the manifest")
-    return _checked((assumption_task(assumption, *for_assumption(code, assumption), manifest=code.manifest,
-                                     contract=code.contract),))
+    return _checked((assumption_task(assumption, *for_assumption(code, assumption, others), manifest=code.manifest,
+                                     contract=code.contract, others=others),))
 
 
 def about_kind(code: Code, assumption_id: str) -> tuple[CheckTask, ...]:
@@ -101,47 +111,79 @@ def _entries(code: Code, function_ids: Iterable[str]) -> tuple[str, ...]:
 
 def questions_about(code: Code, claims: Mapping[str, Claim], propositions: Iterable[FrozenProposition],
                     readings: Iterable[HarnessReading] = ()) -> Questions:
-    """One question about each statement, two about each assumption that a decision about it would rest
-    on, and one about each entry function a failure could start from.
+    """``questions_for`` when there is only one contract."""
+    return questions_for([Component(code, tuple(propositions), tuple(readings))], claims)[code.contract.contract_id]
 
-    The proofs of the facts that a statement uses rest on assumptions of their own, so those are asked
-    about too. A fact about an object is not asked about twice, because it has to be proved anyway. A
-    harness gets one question, one about limits it leaves out, and one more for each limit, assumption
+
+def questions_for(components: Iterable[Component], claims: Mapping[str, Claim]) -> dict[str, Questions]:
+    """Everything to ask in each contract, by contract ID.
+
+    One question about each statement, two about each assumption that a decision about it would rest on,
+    and one about each entry function a failure could start from. The proofs of the facts that a
+    statement uses rest on assumptions of their own, so those are asked about too. Functions of another
+    contract may keep the same fact, so a contract without statements can get questions as well. A fact
+    about an object is not asked about twice, because it has to be proved anyway.
+
+    A harness gets one question, one about limits it leaves out, and one more for each limit, assumption
     and chosen state.
     """
-    tasks: list[CheckTask] = []
-    unasked: list[Unasked] = []
-    needed: dict[str, None] = {}
-    reached: dict[str, None] = {}
+    rows = {row.code.contract.contract_id: row for row in components}
+    codes = {name: row.code for name, row in rows.items()}
+    asking = {name: _Asking(row, claims) for name, row in rows.items()}
+    needed = {name: row.statements() for name, row in asking.items()}
+    relied = relied_on(needed, codes)
+    for name, row in asking.items():
+        row.assumptions(relied[name], {other: code for other, code in codes.items() if other != name})
+        row.limits_and_harnesses()
+    return {name: Questions(tuple(row.tasks), tuple(row.unasked)) for name, row in asking.items()}
 
-    def add(kind: CheckSubject, subject: str, build: Callable[[], tuple[CheckTask, ...]]) -> bool:
+
+class _Asking:
+    """The questions of one contract, in the order they are listed."""
+
+    def __init__(self, component: Component, claims: Mapping[str, Claim]) -> None:
+        self._component, self._claims = component, claims
+        self._reached: dict[str, None] = {}
+        self.tasks: list[CheckTask] = []
+        self.unasked: list[Unasked] = []
+
+    def _add(self, kind: CheckSubject, subject: str, build: Callable[[], tuple[CheckTask, ...]]) -> bool:
         try:
-            tasks.extend(build())
+            self.tasks.extend(build())
         except ValueError as problem:
-            unasked.append(Unasked(kind, subject, str(problem)[:2000]))
+            self.unasked.append(Unasked(kind, subject, str(problem)[:2000]))
             return False
         return True
 
-    for proposition in propositions:
-        claim = claims.get(proposition.claim.id)
+    def _claim(self, kind: CheckSubject, subject: str, claim_id: str) -> Claim | None:
+        claim = self._claims.get(claim_id)
         if claim is None:
-            unasked.append(Unasked(CheckSubject.LEAN_STATEMENT, proposition.proposition_id,
-                                   "its finding is not in the claim set"))
-        elif add(CheckSubject.LEAN_STATEMENT, proposition.proposition_id,
-                 partial(about_statement, code, claim, proposition)):
-            needed.update(dict.fromkeys(proposition.assumption_ids))
-            reached[proposition.function_id] = None
-    relied = relied_assumptions(needed, fact_needs(needed, code.contract, code.manifest, code.graph), code.contract)
-    for assumption_id in relied:
-        add(CheckSubject.ASSUMPTION, assumption_id, partial(about_assumption, code, assumption_id))
-    for assumption in kinds_to_check(relied, code.contract):
-        add(CheckSubject.ASSUMPTION_KIND, assumption.assumption_id, partial(about_kind, code, assumption.assumption_id))
-    for function_id in _entries(code, reached):
-        add(CheckSubject.INPUT_LIMITS, function_id, partial(about_input_limits, code, function_id))
-    for reading in readings:
-        claim = claims.get(reading.claim.id)
-        if claim is None:
-            unasked.append(Unasked(CheckSubject.HARNESS, reading.harness_id, "its finding is not in the claim set"))
-        else:
-            add(CheckSubject.HARNESS, reading.harness_id, partial(about_harness, code, claim, reading))
-    return Questions(tuple(tasks), tuple(unasked))
+            self.unasked.append(Unasked(kind, subject, "its finding is not in the claim set"))
+        return claim
+
+    def statements(self) -> tuple[str, ...]:
+        """Ask about each statement. Returns the assumptions that those which could be asked about use."""
+        kind, needed = CheckSubject.LEAN_STATEMENT, dict[str, None]()
+        for row in self._component.propositions:
+            claim = self._claim(kind, row.proposition_id, row.claim.id)
+            if claim is not None and self._add(
+                    kind, row.proposition_id, partial(about_statement, self._component.code, claim, row)):
+                needed.update(dict.fromkeys(row.assumption_ids))
+                self._reached.update(dict.fromkeys(row.stated_functions))
+        return tuple(needed)
+
+    def assumptions(self, relied: tuple[str, ...], others: Mapping[str, Code]) -> None:
+        code = self._component.code
+        for name in relied:
+            self._add(CheckSubject.ASSUMPTION, name, partial(about_assumption, code, name, others))
+        for row in kinds_to_check(relied, code.contract):
+            self._add(CheckSubject.ASSUMPTION_KIND, row.assumption_id, partial(about_kind, code, row.assumption_id))
+
+    def limits_and_harnesses(self) -> None:
+        code, kind = self._component.code, CheckSubject.HARNESS
+        for name in _entries(code, self._reached):
+            self._add(CheckSubject.INPUT_LIMITS, name, partial(about_input_limits, code, name))
+        for row in self._component.readings:
+            claim = self._claim(kind, row.harness_id, row.claim.id)
+            if claim is not None:
+                self._add(kind, row.harness_id, partial(about_harness, code, claim, row))
