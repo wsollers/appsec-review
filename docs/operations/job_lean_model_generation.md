@@ -99,6 +99,9 @@ Every decision that rests on such an assumption has to carry a label that says s
   which is part of the target and so belongs in this contract or in another one. `blocked_by` in
   `summary.json` lists the same functions with their `bodies`.
 - A function without a compiled body never stops a model. The job writes an assumption about it.
+- An outside function can also return a structure in two registers, such as the iterator and the `bool` of
+  `std::map::insert`. Its assumption then reads `compiled as {ptr, i8} (...)`, and a description gives both
+  parts with `Val.pair`. If a structure has more or fewer than two parts, the call is refused.
 - A name that the build does not define has no body to leave out. It stays an ordinary outside function.
 
 Several files can each have their own function of one name if it is not exported, such as a `static`
