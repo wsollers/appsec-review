@@ -14,7 +14,9 @@ arguments::
     value   i <hex> | f <width> <hex> | n | place
     place   a <argument> <offset> | p <buffer> <offset> | o <object> <offset> | d <offset> place
 
-``o`` counts the new objects of the whole case. ``d`` is the pointer stored at a place, plus an offset.
+``<shape>`` is ``<arguments>><results>`` with one letter each: ``p``, ``f``, ``d``, or ``b c s i l`` for an
+integer of 1, 8, 16, 32 or 64 bits. ``o`` counts the new objects of the whole case. ``d`` is the pointer
+stored at a place, plus an offset.
 In ``<hex>``, ``??`` is a byte nobody set, and ``**`` one that belongs to the library: it can be copied,
 but a case in which the program reads it proves nothing.
 """
@@ -125,11 +127,12 @@ class New:
 
 @dataclass(frozen=True)
 class Answer:
-    """``shape`` has one letter per argument, so both sides can tell which call an answer belongs to.
+    """``arguments`` and ``results`` are their types, so both sides can tell which call an answer belongs to.
     ``end`` is ``r``, ``e``, or ``t`` with the exception's type after a colon if it is known."""
 
     symbol: str
-    shape: str = ""
+    arguments: str = ""
+    results: str = ""
     end: str = RETURNS
     values: tuple[Value, ...] = ()
     reads: tuple[Read, ...] = ()
@@ -138,7 +141,7 @@ class Answer:
     released: tuple[Place, ...] = ()
 
     def words(self) -> list[str]:
-        out = [_word(self.symbol), _word(self.shape or "-"), _word(self.end)]
+        out = [_word(self.symbol), _word(f"{self.arguments}>{self.results}"), _word(self.end)]
         for part in (self.values, self.reads, self.writes, self.new, self.released):
             out.append(str(len(part)))
             for x in part:
@@ -229,7 +232,7 @@ def _answer(found: Iterator[str]) -> Answer:
         raise AnswerError(f"{symbol} neither returns, throws nor ends: {end}")
     return Answer(
         symbol,
-        "" if shape == "-" else shape,
+        *_shape(shape),
         end,
         _many(found, _value),
         _many(found, _read),
@@ -237,6 +240,13 @@ def _answer(found: Iterator[str]) -> Answer:
         _many(found, _new),
         _many(found, _place),
     )
+
+
+def _shape(text: str) -> tuple[str, str]:
+    arguments, mark, results = text.partition(">")
+    if not mark or set(arguments + results) - set("pfdbcsil"):
+        raise AnswerError(f"not the shape of a call: {text}")
+    return arguments, results
 
 
 def _value(found: Iterator[str]) -> Value:

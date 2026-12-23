@@ -34,8 +34,13 @@ def hexDigit (c : Char) : Nat :=
 
 def hexNat (s : String) : Nat := s.toList.foldl (fun a c => 16 * a + hexDigit c) 0
 
+/-- A byte that belongs to a library: it can be copied, but reading it as a value or a pointer is
+outside the model. No stored pointer has a byte 8. -/
+def libraryByte : Byte := .frag (.loc (.code "library") 0) 8
+
 def decodeBytes : List Char → List Byte
   | '?' :: '?' :: rest => .undef :: decodeBytes rest
+  | '*' :: '*' :: rest => libraryByte :: decodeBytes rest
   | a :: b :: rest => .val (BitVec.ofNat 8 (16 * hexDigit a + hexDigit b)) :: decodeBytes rest
   | _ => []
 
@@ -94,18 +99,19 @@ def showBlock (name kind : String) (b : Block) : String := Id.run do
     out := match x with
       | .undef => out ++ "??"
       | .val v => hex2 v.toNat out
-      | .frag _ _ => out ++ "pp"
+      | .frag _ i => out ++ if i < 8 then "pp" else "**"
   for k in [0:b.data.size] do
     if let .frag p 0 := b.data[k]! then
       out := out ++ s!" {k} {(showPtr p).drop 2}"
   return out ++ " ]"
 
-def showMem (m : Mem) : String := Id.run do
+def showMem (m : Mem) (stack : Bool := false) : String := Id.run do
   let mut out := ""
   for i in [0:m.dyn.size] do
     let b := m.dyn[i]!
     match b.kind with
-    | .stack | .exn _ => pure ()
+    | .stack => if stack && b.live then out := out ++ showBlock (toString i) "b" b
+    | .exn _ => pure ()
     | _ => out := out ++ showBlock (toString i) "b" b
   return out
 

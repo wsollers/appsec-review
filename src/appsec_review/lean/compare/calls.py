@@ -118,8 +118,8 @@ def native_symbols(names: Mapping[str, str]) -> str:
 
 def lean_driver(entries: Sequence[Entry], imports: Sequence[str], limit: int) -> str:
     """A Lean program that runs every entry on the cases of a file."""
-    out = ["import CxxModel.Harness", *(f"import {m}" for m in sorted(set(imports))), "", "open CxxModel", ""]
-    out.append("def table : Nat → List Val → M (List Val)")
+    out = ["import CxxModel.Answers", *(f"import {m}" for m in sorted(set(imports))), "", "open CxxModel", ""]
+    out.append("def table (ext : Ext) : Nat → List Val → M (List Val)")
     for n, e in enumerate(entries):
         names, args = [], []
         for i, (_, ty) in enumerate(e.translated.program.params):
@@ -129,7 +129,7 @@ def lean_driver(entries: Sequence[Entry], imports: Sequence[str], limit: int) ->
             else:
                 names.append(f".int _ x{i}")
                 args.append(f"(BitVec.getLsbD x{i} 0)" if ty == "b" else f"(BitVec.setWidth {ty[1:]} x{i})")
-        head = f"{e.module.name}.run" + " Ext.none" * e.module.needs_ext + f" {e.fuel}" * e.module.needs_fuel
+        head = f"{e.module.name}.run" + " ext" * e.module.needs_ext + f" {e.fuel}" * e.module.needs_fuel
         ret = e.translated.program.ret
         parts = ret if isinstance(ret, tuple) else () if ret == "u" else (ret,)
         shown = []
@@ -143,5 +143,5 @@ def lean_driver(entries: Sequence[Entry], imports: Sequence[str], limit: int) ->
     out += ["", "def constants : List (String × Block) :="]
     out.append("  " + (" ++ ".join(f"{m}.globals" for m in sorted(set(imports))) or "[]"))
     out += ["", "def main (args : List String) : IO UInt32 :="]
-    out += [f"  Harness.main table constants {limit} args", ""]
+    out += [f"  Answers.main table constants {limit} args", ""]
     return "\n".join(out)

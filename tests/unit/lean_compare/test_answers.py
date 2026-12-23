@@ -22,11 +22,16 @@ from appsec_review.lean.compare.answers import (
 
 #: ``json::find`` returns two registers; the other answer uses every other part of the format.
 FIND = Answer(
-    "_ZNK4json4findEPKc", "pp", values=(At("o", 0, 8), Int(1)), new=(New("l", (OPAQUE,) * 8 + (0x41, 0)),)
+    "_ZNK4json4findEPKc",
+    "pp",
+    "pc",
+    values=(At("o", 0, 8), Int(1)),
+    new=(New("l", (OPAQUE,) * 8 + (0x41, 0)),),
 )
 ALL = Answer(
     "refill@src/net.c",
     "plb",
+    "d",
     values=(Float(64, 0x7FF0000000000000),),
     reads=(Read(At("a", 0), 4), Read(At("p", 3, -2), 1, initialized=False)),
     writes=(
@@ -36,7 +41,11 @@ ALL = Answer(
     new=(New("n", ()), New("m", (None,) * 8, 32, ((0, Through(At("p", 1), 1)),))),
     released=(At("p", 2), At("o", 0)),
 )
-GIVES_UP = (Answer("abort", end="e"), Answer("parse", "p", "t:std::bad_alloc"), Answer("parse", "p", "t"))
+GIVES_UP = (
+    Answer("abort", end="e"),
+    Answer("parse", "p", "i", "t:std::bad_alloc"),
+    Answer("parse", "p", "i", "t"),
+)
 
 
 def test_what_is_printed_reads_back_the_same() -> None:
@@ -60,15 +69,17 @@ def test_other_buffer_numbers_reach_every_place() -> None:
 @pytest.mark.parametrize(
     "text",
     [
-        "1 f - r 0 0 0 0",
-        "1 f - r 0 0 0 0 0 0",
-        "1 f - x 0 0 0 0 0",
-        "1 f - r 1 q 0 0 0 0 0 0",
-        "1 f p r 0 0 1 a 0 0 0011 1 0 i 5 0 0",
-        "1 f p r 0 0 1 a 0 0 0011 1 0 n 0 0",
-        "1 f p r 0 0 1 a 0 0 001 0 0 0",
-        "1 f - r 0 0 0 1 m 16 4 0011 0 0",
-        "1 f - r 0 0 0 1 z 16 1 00 0 0",
+        "1 f > r 0 0 0 0",
+        "1 f > r 0 0 0 0 0 0",
+        "1 f > x 0 0 0 0 0",
+        "1 f > r 1 q 0 0 0 0 0 0",
+        "1 f p> r 0 0 1 a 0 0 0011 1 0 i 5 0 0",
+        "1 f p> r 0 0 1 a 0 0 0011 1 0 n 0 0",
+        "1 f p> r 0 0 1 a 0 0 001 0 0 0",
+        "1 f > r 0 0 0 1 m 16 4 0011 0 0",
+        "1 f > r 0 0 0 1 z 16 1 00 0 0",
+        "1 f p r 0 0 0 0 0",
+        "1 f px> r 0 0 0 0 0",
         "-1",
     ],
     ids=[
@@ -81,6 +92,8 @@ def test_other_buffer_numbers_reach_every_place() -> None:
         "half-byte",
         "size",
         "kind",
+        "no-results",
+        "type",
         "count",
     ],
 )
