@@ -162,20 +162,29 @@ longer than the comparison. A round in which nothing changed took 10 seconds for
 no container and wrote no transcript.
 
 The default `total_seconds` is meant for a run on top of a saved round. It is far too short for a first run
-over all contracts: with 1,428 modeled functions on a busy host, 128 had a result after two hours, and one
-component got no time at all.
+over all contracts. In a measured run on a busy host, 128 of 1,428 modeled functions had a result after two
+hours, and one component got no time at all. Since then the translator also follows library code, so one contract
+can have thousands of models.
 
 | Run | `total_seconds` | What to expect |
 | --- | --- | --- |
 | On top of a complete saved round | 7200, the default | Enough for about 130 new or changed functions on a busy host, and about 350 on a quiet one. |
-| First run over all contracts of Smoke C++ | 86400, the maximum | About 8 hours on a quiet host, and 14 to 22 hours on a busy one. The job ends when it is done, so a high limit costs nothing. |
+| First run over all contracts | 86400, the maximum | About 4,300 functions on a quiet host, and about 1,500 on a busy one. The job ends when it is done, so a high limit costs nothing. |
 
-**A function that was not compared cannot support a dismissal.** A claim about it stays undecided with
-`correspondence_missing`, and no proof is attempted. A failing input that the native code reproduces can still
-confirm the claim. So make one complete comparison first, let the run finish so that `job_lean_round_record`
-saves it, and name that round in `previous_rounds`. Later runs then only compare what changed. A new
-compiler, image or Lean version, or another value of `cases`, `seed` or `controls`, makes a new complete
-comparison necessary.
+Smoke C++ has more than one run can compare: about 25,500 models over all contracts by a calculation from the
+calls, or about 140 hours on a quiet host. A model that several contracts use is compared once for each of them.
+A complete comparison therefore takes several runs. Name the saved round of each run in `previous_rounds` of the
+next one, which then continues with the functions that are still missing.
+
+**A function that was not compared cannot support a dismissal.** This also holds for every modeled function that it
+calls, directly or through others: a claim stays undecided with `correspondence_missing` until all of them are
+compared, and no proof is attempted. The functions that a contract names come first, but that alone is often
+not enough: in the measured run, only 90 of 257 named functions called no other model than named ones. A failing input
+that the native code reproduces can still confirm the claim.
+
+So make one complete comparison first. Let each run finish, so that `job_lean_round_record` saves it. Later runs
+then only compare what changed. A new compiler, image or Lean version, or another value of `cases`, `seed` or
+`controls`, makes a new complete comparison necessary.
 
 ## Process
 
