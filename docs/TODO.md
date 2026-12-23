@@ -6926,7 +6926,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Done when:** a test with a package that the distribution has fixed reports no known vulnerability, the same test with the version before the fix reports it, and the page shows both answers.
 - **Refs:** `src/appsec_review/jobs/job_dependency_intelligence/native_advisories.py`, `src/appsec_review/lean/determination/model.py` (`LinkedLibrary`), `src/appsec_review/reporting/suite/library_advisories.py`, `docs/operations/dependency-intelligence.md`
 
-### T-5292 ? Build a CMake project whose directories come from add_subdirectory
+### T-5292 — Build a CMake project whose directories come from add_subdirectory
 
 - **State:** open
 - **Area:** topology
