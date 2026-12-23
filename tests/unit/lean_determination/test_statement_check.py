@@ -23,6 +23,7 @@ from appsec_review.lean.determination.statement_check import (
     in_random_order,
     index_checks,
     input_limits_task,
+    kind_task,
     statement_task,
 )
 from tests.unit.lean_determination.examples import (
@@ -80,7 +81,7 @@ def test_an_unasked_question_is_not_a_yes() -> None:
     result = refuted(target, row, proposition, state=target.state)
     assert {use.answer for use in result.checks} == {None}
     problems = check_determination(result, row, proposition, target.state)
-    assert len(problems) == 2 and all("was not made" in item for item in problems)
+    assert len(problems) == 3 and all("was not made" in item for item in problems)
     invented = refuted(target, row, proposition)
     assert "result does not list the current independent checks" in check_determination(
         invented, row, proposition, target.state)
@@ -183,17 +184,17 @@ def test_answers_hold_through_a_change_and_back_only_for_unchanged_content() -> 
 
     def unanswered(target: Target, **changes: Any) -> list[str]:
         proposition = freeze(target, claim(target), **changes)
-        return [use.subject_id for use in check_uses(proposition, replace(target.state, checks=checks))
-                if use.answer is None]
+        return [f"{use.subject.value}:{use.subject_id}" for use in check_uses(
+            proposition, replace(target.state, checks=checks)) if use.answer is None]
 
     unrelated = first.changed("two", function("other", 41, "other"))
     caller = unrelated.changed("three", function("serve", 21, "serve differently", ("parse",)))
     callee = unrelated.changed("four", function("read_u16", 1, "read differently"))
     restored = callee.changed("five", first.functions[0])
     assert [unanswered(target) for target in (unrelated, caller, callee, restored)] == [
-        [], ["caller-length"], ["statement"], []]
+        [], ["assumption:caller-length", "assumption_kind:caller-length"], ["lean_statement:statement"], []]
     weaker = LeanStatement("Frozen.V1", "Frozen.V1.statement", ("Model.t.parse",), "def statement : Prop := 1 = 1")
-    assert unanswered(first, statement=weaker) == ["statement"]
+    assert unanswered(first, statement=weaker) == ["lean_statement:statement"]
 
 
 def test_a_statement_is_asked_about_again_when_a_condition_is_reworded() -> None:
@@ -211,13 +212,13 @@ def test_a_shared_assumption_is_asked_about_once_in_an_order_that_follows_the_no
     rows = [claim(target, claim_id=f"V-{index}", title=f"Finding {index}") for index in range(8)]
     tasks = [task for row in rows for task in (
         statement_task(row, freeze(target, row), target.contract, target.manifest, (EXCERPT,)),
-        assumption_task(target.assumption, (EXCERPT,)))]
+        assumption_task(target.assumption, (EXCERPT,)), kind_task(target.assumption, target.contract, (EXCERPT,)))]
     one = in_random_order(tasks, "one")
-    assert len(one) == 9 and one == in_random_order(tasks[::-1], "one")
+    assert len(one) == 10 and one == in_random_order(tasks[::-1], "one")
     assert one != in_random_order(tasks, "two") and one != tuple(dict.fromkeys(
         task for task in tasks if task.subject is V.CheckSubject.LEAN_STATEMENT))
-    shared = [ask(task) for task in one if task.subject is V.CheckSubject.ASSUMPTION]
-    checks = index_checks((*shared, *(ask(task) for task in tasks[::2])))
+    shared = [ask(task) for task in one if task.subject is not V.CheckSubject.LEAN_STATEMENT]
+    checks = index_checks((*shared, *(ask(task) for task in tasks[::3])))
     for row in rows:
         proposition = freeze(target, row)
         state = replace(target.state, checks=checks)
@@ -232,7 +233,8 @@ def test_an_assumption_that_names_no_code_cannot_be_checked_or_relied_on() -> No
         assumption_task(target.assumption, (EXCERPT,))
     state = target.checked(row, proposition)
     problems = check_determination(refuted(target, row, proposition, state=state), row, proposition, state)
-    assert ["check of assumption caller-length was not made" in item for item in problems] == [True]
+    assert [item.split(" of ")[1] for item in problems] == [
+        "assumption caller-length was not made", "assumption_kind caller-length was not made"]
 
 
 def test_the_question_about_a_condition_fits_what_has_to_make_it_true() -> None:

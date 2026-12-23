@@ -23,12 +23,14 @@ from .component import ExternalAssumption
 from .dependencies import (
     DecisionState,
     DependencyChange,
+    Grounds,
     compare_dependencies,
     correspondence_dependencies,
     decision_dependencies,
     model_dependencies,
     proposition_dependencies,
 )
+from .facts import FactProof, FactStatement, index_facts
 from .identity import Agent, DocumentRef
 from .inventory import CODE_DEPENDENCIES, CallGraph, SnapshotInventory
 from .model import FunctionCorrespondence, ModelFunction, assumption_index, check_manifest
@@ -115,15 +117,16 @@ class ClaimUpkeep:
 
 @dataclass(frozen=True, slots=True)
 class UpkeepPlan:
-    """``items`` covers models, correspondence records and assumptions; ``claims`` the rest.
+    """``items`` covers models, correspondence records, proofs of facts and assumptions; ``claims`` the rest.
 
-    ``correspondences`` holds the kept records themselves. They must be used as they are, because
-    a decision names them by digest.
+    ``correspondences`` and ``facts`` hold the kept records themselves. They must be used as they are,
+    because a decision names them by digest. Facts are proved again before any claim that rests on them.
     """
 
     items: tuple[UpkeepItem, ...]
     claims: tuple[ClaimUpkeep, ...]
     correspondences: tuple[FunctionCorrespondence, ...]
+    facts: tuple[FactProof, ...] = ()
 
     def item(self, kind: ItemKind, subject: str) -> UpkeepItem | None:
         return next((row for row in self.items if (row.kind, row.subject) == (kind, subject)), None)
@@ -262,6 +265,50 @@ def plan_correspondences(records: Iterable[FunctionCorrespondence], inventory: S
     return _plan_correspondences(records, _Code(CallGraph(inventory), current.graph), current)
 
 
+def _plan_fact(proof: FactProof, stated: FactStatement, sources: Mapping[str, bytes],
+               current: DecisionState) -> UpkeepItem:
+    """An earlier proof is tried on a new statement before another is searched for, because that is cheap."""
+    fact = current.contract.assumption(proof.fact)
+
+    def item(action: UpkeepAction, reason: str, changes: tuple[DependencyChange, ...] = ()) -> UpkeepItem:
+        return UpkeepItem(ItemKind.FACT, proof.statement.id, action, reason, changes, proof.ref)
+
+    needs = current.fact_needs((proof.fact,)) if fact is not None else ()
+    need = next((row for row in needs if (row.fact, row.function_id) == (proof.fact, proof.function_id)), None)
+    if need is None:
+        return item(UpkeepAction.REMOVED, "the contract does not ask for it any more")
+    if need.statement is None:
+        return item(UpkeepAction.REDO, f"it cannot be stated now: {need.problem}")
+    problem = proof.problem(current.checker)
+    changes = compare_dependencies(stated.depends_on, need.statement.depends_on)
+    if need.statement.ref == proof.statement:
+        if problem is None:
+            return item(UpkeepAction.KEEP, "it is proved for exactly this statement")
+        if proof.proof is None and not proof.unfinished and proof.settings_sha256 == current.settings_sha256:
+            return item(UpkeepAction.KEEP, "the same search failed on exactly this statement")
+    reason = _describe(changes) or (
+        problem if need.statement.ref == proof.statement and problem else "the statement is different")
+    again = proof.proof is not None and proof.proof.proof_source_sha256 in sources
+    return item(UpkeepAction.RECHECK if again else UpkeepAction.REDO, reason, changes)
+
+
+def _plan_facts(previous: RoundBundle, current: DecisionState) -> tuple[tuple[UpkeepItem, ...], tuple[FactProof, ...]]:
+    """One entry for each fact and function. An older proof is used when the newest one does not apply."""
+    stated = by_ref(previous.fact_statements)
+    items: dict[str, UpkeepItem] = {}
+    kept: dict[str, FactProof] = {}
+    for proof in reversed(previous.fact_proofs):
+        name = proof.statement.id
+        if name in kept:
+            continue
+        found = _plan_fact(proof, stated[proof.statement], previous.sources, current)
+        if found.kept:
+            kept[name] = proof
+        if found.kept or name not in items:
+            items[name] = found
+    return tuple(items[key] for key in sorted(items)), tuple(kept[key] for key in sorted(kept))
+
+
 def _plan_assumption(row: ExternalAssumption, now: ExternalAssumption | None, code: _Code,
                      rebound: tuple[DependencyChange, ...]) -> UpkeepItem:
     kind, subject = ItemKind.ASSUMPTION, row.assumption_id
@@ -349,12 +396,14 @@ def _can_run_again(result: DeterminationResult, sources: Mapping[str, bytes]) ->
 
 
 def _plan_statement(proposition: FrozenProposition, followed: FollowedClaim, keys: set[str], code: _Code,
-                    state: DecisionState) -> UpkeepItem:
+                    state: DecisionState, found: tuple[DependencyChange, ...]) -> UpkeepItem:
+    """``found`` is what changed for the decision. Other functions at the claimed place need another statement."""
     kind, subject = ItemKind.PROPOSITION, proposition.proposition_id
-    if state.manifest.function(proposition.function_id) is None:
+    if any(state.manifest.function(item) is None for item in proposition.stated_functions):
         return UpkeepItem(kind, subject, UpkeepAction.REDO, "its function is not in the model now", (), proposition.ref)
     changes = code.changes(compare_dependencies(proposition.depends_on, proposition_dependencies(
-        followed.claim, proposition.function_id, state.contract, state.manifest, state.graph)), keys)
+        followed.claim, proposition.function_id, state.contract, state.manifest, state.graph,
+        proposition.other_versions)), keys) + tuple(row for row in found if row.kind is K.CLAIMED_CODE)
     if changes or followed.status is not TraceStatus.PRESENT:
         return UpkeepItem(kind, subject, UpkeepAction.REDO, _describe(changes) or "the claimed code moved", changes,
                           proposition.ref)
@@ -384,25 +433,27 @@ def _compare(base: DeterminationResult, proposition: FrozenProposition, followed
     It is None for an older decision. Its assumptions may have changed and come back since, so for
     that one only their digests count.
     """
-    used = base.run_use
-    starts = [state.manifest.function(item) for item in (proposition.function_id, used.entry) if item]
+    used, ground = base.run_use, Grounds.of(proposition, state)
+    starts = [state.manifest.function(item) for item in (*ground.stated, used.entry) if item]
     keys = {*followed.functions, *(row.key for row in starts if row)}
     changes = code.changes(
         compare_dependencies(base.depends_on, decision_dependencies(followed.claim, proposition, state, used)), keys)
-    relied = tuple(dict.fromkeys((*proposition.assumption_ids, *used.setup)))
+    # Those that only the proof of a fact relies on are not what the old evidence is about.
+    own = {*proposition.assumption_ids, *used.setup}
+    relied = tuple(dict.fromkeys((*proposition.assumption_ids, *used.setup, *ground.assumption_ids)))
     changed = {item.subject for item in changes if item.kind in (K.ASSUMPTION, K.ASSUMPTION_TEXT)}
     if assumptions is not None:
         changed |= {item for item in relied if item not in assumptions or not assumptions[item].kept}
     reopened = tuple(item for item in relied if item in changed)
     known = assumption_index(state.contract, state.manifest)
     lost = tuple(item for item in reopened
-                 if assumptions is None or item not in assumptions
-                 or assumptions[item].action not in (UpkeepAction.KEEP, UpkeepAction.RECHECK)
-                 or item not in known or not known[item].pinned)
+                 if item not in known or not known[item].pinned
+                 or item in own and (assumptions is None or item not in assumptions
+                                     or assumptions[item].action not in (UpkeepAction.KEEP, UpkeepAction.RECHECK)))
     reason = "; ".join(filter(None, (
         "" if followed.status is TraceStatus.PRESENT else "the claimed code moved", _describe(changes),
         f"assumption {reopened[0]} has to be checked again" if reopened and not changes else "")))
-    return _Comparison(changes, reopened, lost, _plan_statement(proposition, followed, keys, code, state), reason)
+    return _Comparison(changes, reopened, lost, _plan_statement(proposition, followed, keys, code, state, changes), reason)
 
 
 def _plan_claim(case: _Case, previous: RoundBundle, state: DecisionState, assumptions: Mapping[str, UpkeepItem],
@@ -476,6 +527,8 @@ def _state_problems(inventory: SnapshotInventory, current: DecisionState) -> Ite
         yield "the previous round is about a different target"
     if current.correspondences:
         yield "correspondence records are chosen by the plan and must not be supplied"
+    if current.facts:
+        yield "proofs of facts are chosen by the plan and must not be supplied"
 
 
 def _require_current(previous: RoundBundle, current: DecisionState) -> None:
@@ -496,7 +549,7 @@ def plan_upkeep(previous: RoundBundle, current: DecisionState,
     """Say what happens to every record and claim of the previous round.
 
     ``current`` holds the new contract, already moved to the new code, the new model and inventory,
-    and no correspondence records. ``measured`` is what ``rebind_contract`` takes. The digests in
+    and no correspondence records or proofs of facts. ``measured`` is what ``rebind_contract`` takes. The digests in
     generated assumptions need no entry there, because they were measured with the new model. If part
     of either snapshot did not compile, nothing that rests on code is kept. Earlier statement checks
     stand, unless ``statement_checker`` is given and another agent made them.
@@ -511,15 +564,16 @@ def plan_upkeep(previous: RoundBundle, current: DecisionState,
                    for key, row in sorted(before.items())}
     records, kept = _plan_correspondences(
         (*previous.correspondences, *previous.kept_correspondences), code, current)
+    facts, proved = _plan_facts(previous, current)
     models = [_plan_model(row, code, current) for row in previous.manifest.functions]
 
     cases = _cases(previous, code)
     repeated = repeated_claims(previous.claims, replace(
         previous.claims, claims=tuple(row.followed.claim for row in cases)))
     propositions, results = by_ref(previous.propositions), by_ref(previous.kept_results, previous.results)
-    state = replace(current, correspondences=kept,
+    state = replace(current, correspondences=kept, facts=index_facts(proved, current.checker),
                     checks=index_checks(previous.statement_checks, statement_checker))
     return UpkeepPlan(
-        (*models, *records, *assumptions.values()),
+        (*models, *records, *facts, *assumptions.values()),
         tuple(_plan_claim(row, previous, state, assumptions, propositions, results, repeated) for row in cases),
-        tuple(kept[key] for key in sorted(kept)))
+        tuple(kept[key] for key in sorted(kept)), proved)

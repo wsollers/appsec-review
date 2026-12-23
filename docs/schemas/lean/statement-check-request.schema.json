@@ -24,6 +24,8 @@
       "enum": [
         "lean_statement",
         "assumption",
+        "assumption_kind",
+        "outside_answer",
         "harness",
         "harness_condition",
         "input_limits",

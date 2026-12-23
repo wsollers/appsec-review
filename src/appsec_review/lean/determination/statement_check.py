@@ -27,7 +27,7 @@ from .inventory import CallGraph
 from .model import ModelManifest, assumption_index
 from .proposition import FrozenProposition
 from .render import describe, describe_outside
-from .result import NativeReproduction
+from .result import NativeReproduction, ScriptedAnswer
 from .vocabulary import (
     AssumptionKind,
     AuthorKind,
@@ -58,8 +58,19 @@ _NOTHING_LEFT_OUT = ("Do the listed conditions rule out every call that the prog
                      "of global data, the configuration, and the calls that always come before it.")
 _POSSIBLE = ("Can the program, as the source shown builds and runs it, really be in this state when the "
              "call starts?")
-_IN_SOURCE = frozenset({AssumptionKind.CALLER_OBLIGATION, AssumptionKind.DATA_INVARIANT,
-                        AssumptionKind.CONCURRENCY})
+_KEPT_BY_THESE = ("Between calls, is this condition always true because of the listed functions alone? Answer no if "
+                  "anything else in the source shown can create, copy, move, change or end what it speaks of, or if "
+                  "anything uses it after an ending function and before a function makes it true again. Answer no as "
+                  "well if a wording listed for one function says something else than the condition does, or says it "
+                  "of another object.")
+_NOT_OBJECT_STATE = ("Take the listed facts about objects as given. Is the first condition then true because of what "
+                     "its guarantor does, and never because of what other code left in an object, a buffer or a global "
+                     "variable in an earlier call? The arguments a caller passes, and the order in which it makes its "
+                     "calls, are things the caller does.")
+_REAL_ANSWER = "Can this function, as documented, really give this answer when it is called with these arguments?"
+_IN_SOURCE = frozenset({AssumptionKind.CALLER_OBLIGATION, AssumptionKind.CONCURRENCY})
+_SHARED = frozenset({CheckSubject.ASSUMPTION, CheckSubject.ASSUMPTION_KIND, CheckSubject.INPUT_LIMITS,
+                     CheckSubject.OUTSIDE_ANSWER})
 _WORST_FIRST = (CheckAnswer.NO, CheckAnswer.CANNOT_TELL, CheckAnswer.YES)
 
 _ABOUT = {
@@ -276,9 +287,9 @@ class StatementCheck(Document):
     """One answer by one agent about one exact content.
 
     ``attempt`` counts the statements written for this finding in this code state: it goes up when
-    the statement is rewritten and starts again at 1 when the code or the finding changes. An
-    assumption and the input limits of a function are shared by findings, so they name no claim and
-    their cost is counted once.
+    the statement is rewritten and starts again at 1 when the code or the finding changes. Checks of
+    an assumption, of the input limits of a function and of an outside function's answer are shared by
+    findings, so they name no claim and their cost is counted once.
     """
 
     SCHEMA: ClassVar[str] = STATEMENT_CHECK_SCHEMA
@@ -310,9 +321,9 @@ class StatementCheck(Document):
             read_cost(read),
         )
         read.done()
-        shared = result.subject in (CheckSubject.ASSUMPTION, CheckSubject.INPUT_LIMITS)
+        shared = result.subject in _SHARED
         if (result.claim is None) != shared:
-            raise ValueError("check requires a claim, except about an assumption or input limits")
+            raise ValueError("check requires a claim, except about an assumption, input limits or an outside answer")
         if result.checker.kind is not AuthorKind.MODEL or not result.checker.known:
             raise ValueError("check.checker must be a named model; this record is never a person's approval")
         if result.author.name == result.checker.name:
@@ -362,10 +373,12 @@ def _same_claim(claim: Claim, item: FrozenProposition | HarnessReading, name: st
 def statement_task(claim: Claim, proposition: FrozenProposition, contract: ComponentContract,
                    manifest: ModelManifest, excerpts: Iterable[Excerpt], omitted: Iterable[str] = ()) -> CheckTask:
     """Ask whether a frozen statement matches its finding, whatever came of it."""
-    name, scoped = proposition.proposition_id, contract.function(proposition.function_id)
+    name = proposition.proposition_id
     _same_claim(claim, proposition, name)
-    recorded = {row.sha256 for row in proposition.depends_on if row.kind is DependencyKind.CONTRACT_FUNCTION}
-    if proposition.contract.id != contract.contract_id or scoped is None or recorded != {scoped.content_sha256}:
+    recorded = {row.subject: row.sha256 for row in proposition.depends_on
+                if row.kind is DependencyKind.CONTRACT_FUNCTION}
+    if proposition.contract.id != contract.contract_id or recorded != {
+            item: row.content_sha256 for item in proposition.stated_functions if (row := contract.function(item))}:
         raise ValueError(f"{name} was frozen under a different contract")
     if proposition.model == manifest.ref and proposition.reading != describe(
             proposition, claim, contract, manifest).lines:
@@ -384,6 +397,8 @@ def statement_task(claim: Claim, proposition: FrozenProposition, contract: Compo
 
 
 def _question(assumption: ExternalAssumption) -> str:
+    if assumption.internal:
+        return _KEPT_BY_THESE
     if assumption.kind in _IN_SOURCE:
         return _ESTABLISHED
     wrapped = assumption.kind is AssumptionKind.LIBRARY_BEHAVIOR and any(
@@ -397,7 +412,8 @@ def assumption_task(assumption: ExternalAssumption, excerpts: Iterable[Excerpt],
 
     A condition the target has to establish must follow from its source. One about a library, the
     toolchain or the environment cannot, so it must only not be contradicted. One that describes a
-    function of the target around a library call must follow from that function and the library.
+    function of the target around a library call must follow from that function and the library. For a
+    fact about an object, proofs cover the listed functions, so the question is what else could break it.
 
     With the ``manifest``, an assumption about a function outside the model also gets a reading of its
     formal text, because its author's words may promise less than a statement takes from it.
@@ -408,8 +424,87 @@ def assumption_task(assumption: ExternalAssumption, excerpts: Iterable[Excerpt],
         CheckSubject.ASSUMPTION, assumption.assumption_id, assumption.content_sha256, None,
         author or Agent(assumption.origin, "assumption-author"), StatementCheckRequest(
             CheckSubject.ASSUMPTION, _question(assumption), None, None, (),
-            describe_outside(assumption, manifest) if manifest is not None else (),
+            (*_keepers(assumption, manifest),
+             *(describe_outside(assumption, manifest) if manifest is not None else ())),
             (ConditionText.of(assumption),), tuple(excerpts), tuple(omitted)))
+
+
+def _keepers(assumption: ExternalAssumption, manifest: ModelManifest | None) -> tuple[str, ...]:
+    if assumption.keepers is None:
+        return ()
+
+    def named(ids: tuple[str, ...]) -> str:
+        rows = [manifest.function(item) if manifest is not None else None for item in ids]
+        return ", ".join(row.qualified_name if row else item for item, row in zip(ids, rows)) or "none is listed"
+
+    return (f"Makes it true: {named(assumption.keepers.established_by)}",
+            f"Keeps it true: {named(assumption.keepers.kept_by)}",
+            f"Ends it: {named(assumption.keepers.ended_by)}",
+            *(f"In the words of {named((row.function_id,))}: {row.lean_expr}" for row in assumption.keepers.wordings))
+
+
+def _given(assumption: ExternalAssumption, contract: ComponentContract) -> tuple[ExternalAssumption, ...]:
+    """Facts about objects that every function relying on this assumption relies on too, so they are proved."""
+    if assumption.formal_role is FormalRole.AMBIENT:
+        return ()
+    users = [names for row in contract.functions if assumption.assumption_id in (
+        names := {item for part in row.required for item in part.assumption_ids})]
+    shared = set.intersection(*users) if users else set()
+    return tuple(row for row in contract.assumptions if row.internal and row.assumption_id in shared)
+
+
+def kinds_to_check(assumption_ids: Iterable[str], contract: ComponentContract) -> tuple[ExternalAssumption, ...]:
+    """The assumptions whose kind decides whether a refutation may rest on them without a proof.
+
+    Not one that is already treated as a fact about an object, and not one that restates what a
+    function outside the target does: its formal text can say nothing else.
+    """
+    rows = (contract.assumption(item) for item in sorted(set(assumption_ids)))
+    return tuple(row for row in rows if row is not None and not row.internal
+                 and not row.assumption_id.startswith("external:"))
+
+
+def kind_sha256(assumption: ExternalAssumption, contract: ComponentContract) -> str:
+    """What an answer about an assumption's kind is for: its content, and the text of the facts taken as given.
+
+    Whether those facts are true is not asked, so a change to the code they describe ends no answer.
+    """
+    return canonical_json_sha256({
+        "subject": CheckSubject.ASSUMPTION_KIND.value, "assumption": assumption.content_sha256,
+        "given": {row.assumption_id: row.text_sha256 for row in _given(assumption, contract)}})
+
+
+def kind_task(assumption: ExternalAssumption, contract: ComponentContract, excerpts: Iterable[Excerpt],
+              omitted: Iterable[str] = (), author: Agent | None = None) -> CheckTask:
+    """Ask whether an assumption is really a fact about what an object holds between calls.
+
+    Such a fact has to be proved, so one that is filed as somebody's duty would get a refutation
+    accepted that rests on nothing but trust in the component's own code.
+    """
+    given = _given(assumption, contract)
+    return CheckTask(
+        CheckSubject.ASSUMPTION_KIND, assumption.assumption_id, kind_sha256(assumption, contract), None,
+        author or Agent(assumption.origin, "assumption-author"), StatementCheckRequest(
+            CheckSubject.ASSUMPTION_KIND, _NOT_OBJECT_STATE, None, None, (),
+            ("The first condition is the one that is asked about.",
+             "The other conditions are facts about objects, which are proved separately." if given
+             else "No facts about objects are given."),
+            tuple(map(ConditionText.of, (assumption, *given))), tuple(excerpts), tuple(omitted)))
+
+
+def outside_answer_task(answer: ScriptedAnswer, author: Agent, excerpts: Iterable[Excerpt] = (),
+                        omitted: Iterable[str] = ()) -> CheckTask:
+    """Ask whether an outside function can really give the answer that a stand-in gave in a native run.
+
+    The contract's assumption is not shown, because the answer is known to agree with it.
+    """
+    return CheckTask(
+        CheckSubject.OUTSIDE_ANSWER, answer.answer_id, answer.content_sha256, None, author, StatementCheckRequest(
+            CheckSubject.OUTSIDE_ANSWER, _REAL_ANSWER, None, None, (),
+            (f"The function: {answer.symbol}",
+             *(f"Argument {index}: {text}" for index, text in enumerate(answer.arguments, 1)),
+             f"The answer: {answer.result}", *(f"It writes: {text}" for text in answer.writes)),
+            (), tuple(excerpts), tuple(omitted)))
 
 
 def _bare(text: str) -> ConditionText:

@@ -136,6 +136,7 @@ current position, forward and no further than the end, and only set the flag (pa
 private, and the class has no friend and no subclass (packer.h:53-79)."""
 refs = ["src/engine/shared/packer.h:53-79", "src/engine/shared/packer.cpp:96-222"]
 state = ["CUnpacker.m_pStart", "CUnpacker.m_pCurrent", "CUnpacker.m_pEnd", "CUnpacker.m_Error"]
+established = ["CUnpacker::Reset"]
 pins = ["program"]
 
 [[assumption]]
@@ -183,6 +184,8 @@ why = """The constructor stores the buffer and its size in const fields (packer.
 fields are private, so the two subclasses cannot write them either (packer.h:11-32)."""
 refs = ["src/engine/shared/packer.h:11-51", "src/engine/shared/packer.cpp:10-94"]
 state = ["CAbstractPacker.m_pBuffer", "CAbstractPacker.m_BufferSize", "CAbstractPacker.m_pCurrent", "CAbstractPacker.m_pEnd", "CAbstractPacker.m_Error"]
+classes = ["CAbstractPacker", "CPacker"]
+established = ["CAbstractPacker::Reset"]
 pins = ["program"]
 
 [[assumption]]

@@ -78,6 +78,16 @@ def test_range_that_may_change_has_to_be_writable() -> None:
     assert "writable' mem' arg2 (BitVec.toNat arg3 : Int)" in covered and "< (9 : Int)" in covered
 
 
+def test_long_conditions_about_a_call_are_decided_part_by_part() -> None:
+    needs = " ∧ ".join(f"i32(arg2 + {4 * number}) ≤ 0" for number in range(25))
+    clauses = "returns; requires {0}; ensures {0}".format
+    short, long = (calling(clauses(row)).statement(NO_UB).source for row in ("readable(arg2, 1)", needs))
+    assert "instDecidableAnd" not in short
+    for name in ("Covered0", "Returned0"):
+        assert f"delta {name}; infer_instance" in short
+        assert f"delta {name}; repeat' first\n    | with_reducible refine @instDecidableAnd" in long
+
+
 def test_only_the_start_of_a_live_heap_object_can_be_released() -> None:
     source = calling("returns or throws; releases arg2").statement(NO_UB).source
     assert "(heap' mem' arg2 = true)" in definition(source, "Covered0")

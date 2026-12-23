@@ -146,19 +146,23 @@ class Library:
         visit(key)
         return order
 
-    def externals(self, key: Key) -> dict[str, str]:
-        """Functions without a body that the model can call only through a named assumption."""
+    def externals(self, key: Key) -> dict[str, tuple[str, ...]]:
+        """Functions without a body that the model can call only through a named assumption, with
+        the types they are called with."""
         table = self.table(key)
-        out = {symbol: text for _, symbol, text in table.outside.values()} if table else {}
-        return out | self.direct_externals(key)
+        out = self.direct_externals(key)
+        for _, symbol, text in table.outside.values() if table else ():
+            out[symbol] = tuple(dict.fromkeys((*out.get(symbol, ()), text)))
+        return out
 
-    def direct_externals(self, key: Key) -> dict[str, str]:
+    def direct_externals(self, key: Key) -> dict[str, tuple[str, ...]]:
         """Those that it, or a function behind one of its pointers, calls by name."""
-        out: dict[str, str] = {}
+        out: dict[str, tuple[str, ...]] = {}
         for k in self.closure(key):
             t = self.translated(k)
             assert isinstance(t, Translated)
-            out |= t.externals
+            for symbol, types in t.externals.items():
+                out[symbol] = tuple(dict.fromkeys((*out.get(symbol, ()), *types)))
         return out
 
     def contracts(self, key: Key) -> set[str]:
@@ -170,6 +174,13 @@ class Library:
             assert isinstance(t, Translated)
             out |= set(t.contracts)
         return out
+
+    def replaced(self, key: Key) -> set[str]:
+        """Functions that can run natively without being part of the model: those with a rule, and compiled
+        ones that only code outside the model calls, such as a template that libstdc++ itself uses."""
+        closure = self.closure(key)
+        compiled = {s for unit in {k[0] for k in closure} for s in self.project.units[unit].module.defines}
+        return self.contracts(key) | (compiled - {k[1] for k in closure})
 
 
 def support_modules() -> dict[str, str]:

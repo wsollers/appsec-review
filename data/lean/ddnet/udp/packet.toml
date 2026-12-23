@@ -140,6 +140,7 @@ why = """The constructor and Reset only clear the flag (network.h:407-423, netwo
 starts at 0 (43-55). UnpackNextChunk moves the offset only after it checked that the chunk ends inside the data (75-92), and
 takes at most as many chunks as there are (68). All members are private."""
 refs = ["src/engine/shared/network.h:400-424", "src/engine/shared/network.cpp:43-132"]
+established = ["CPacketChunkUnpacker::CPacketChunkUnpacker", "CPacketChunkUnpacker::Reset", "CPacketChunkUnpacker::FeedPacket"]
 state = [
   "CPacketChunkUnpacker.m_Valid", "CPacketChunkUnpacker.m_pConnection", "CPacketChunkUnpacker.m_CurrentChunk",
   "CPacketChunkUnpacker.m_CurrentOffset", "CPacketChunkUnpacker.m_ClientId", "CPacketChunkUnpacker.m_Data",
@@ -171,6 +172,8 @@ why = """Reset sets it to 0 (network_conn.cpp:55). UnpackNextChunk stores the se
 network_server.cpp:825)."""
 refs = ["src/engine/shared/network_conn.cpp:52-79", "src/engine/shared/network_conn.cpp:580-600", "src/engine/shared/network.cpp:93-117", "src/engine/shared/network.cpp:458-469", "src/engine/shared/network_server.cpp:820-830"]
 state = ["CNetConnection.m_Ack"]
+classes = ["CNetConnection", "CPacketChunkUnpacker"]
+established = []  # CNetConnection::Reset does, and it is not a function of this component.
 pins = ["program"]
 
 [[assumption]]
@@ -442,6 +445,7 @@ why = """ConstructTree sets it to the last node it created (huffman.cpp:52-93), 
 and Decompress write only to their destination (130-222, 225-300). The members are private (huffman.h:12-39)."""
 refs = ["src/engine/shared/huffman.h:10-75", "src/engine/shared/huffman.cpp:52-300"]
 state = ["CHuffman.m_pStartNode"]
+established = ["CHuffman::Init", "CHuffman::ConstructTree"]
 pins = ["program"]
 
 [[assumption]]
@@ -536,6 +540,7 @@ why = """Both members are private vectors with the default allocator, and only m
 (network.h:577-610, network.cpp:549-659)."""
 refs = ["src/engine/shared/network.h:577-610", "src/engine/shared/network.cpp:549-659"]
 state = ["CNetTokenCache.m_TokenCache", "CNetTokenCache.m_ConnlessPackets"]
+established = ["CNetTokenCache::CNetTokenCache"]
 pins = ["program"]
 
 [[assumption]]
@@ -548,6 +553,7 @@ why = """std::vector with the default allocator gets its memory from `operator n
 members (network.h:577-610)."""
 refs = ["src/engine/shared/network.h:577-610", "src/engine/shared/network.cpp:549-659"]
 state = ["CNetTokenCache.m_TokenCache", "CNetTokenCache.m_ConnlessPackets"]
+established = ["CNetTokenCache::CNetTokenCache"]
 pins = ["program"]
 
 [[assumption]]
@@ -560,6 +566,8 @@ why = """The inner function only appends to this list (network.cpp:574-582). Bet
 (566-585)."""
 refs = ["src/engine/shared/network.h:577-610", "src/engine/shared/network.cpp:554-586"]
 state = ["CNetTokenCache.m_ConnlessPackets"]
+classes = ["CNetTokenCache::SendPacketConnless::(unnamed)"]
+established = []  # SendPacketConnless does, between two calls of the inner function.
 pins = ["program"]
 
 [[assumption]]
