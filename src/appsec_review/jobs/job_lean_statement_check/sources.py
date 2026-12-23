@@ -15,7 +15,7 @@ import posixpath
 import re
 
 from appsec_review.lean.determination.claims import Claim
-from appsec_review.lean.determination.component import ComponentContract, ExternalAssumption
+from appsec_review.lean.determination.component import ComponentContract, ExternalAssumption, split_name
 from appsec_review.lean.determination.identity import SourceLocation, lines_sha256
 from appsec_review.lean.determination.intake import SourceTree
 from appsec_review.lean.determination.inventory import CODE_DEPENDENCIES, CallGraph
@@ -310,9 +310,16 @@ def for_assumption(code: Code, assumption: ExternalAssumption) -> Selection:
     shown.functions(named, "which the assumption is about")
     for text in assumption.source_refs:
         shown.reference(text)
+    keepers = assumption.keepers
+    listed = [] if keepers is None else [key for item in keepers.listed if (key := code.key(item)) is not None]
+    shown.functions(listed, "which the contract lists for this")
     if not named:
         shown.functions(relying, "which relies on this")
     shown.declarations()
+    if keepers is not None:
+        shown.functions((row.key for row in code.graph.inventory.functions
+                         if split_name(row.qualified_name)[0] in keepers.classes), "a member of the class in question")
+        shown.callers(listed, all_of_them=False)
     shown.callers(subjects(kind.DIRECT_CALLERS), all_of_them=False)
     shown.callers(subjects(kind.TRANSITIVE_CALLERS), all_of_them=True)
     known = [key for key in subjects(kind.FUNCTION_CLOSURE) if key in code.graph.rows]
@@ -325,8 +332,8 @@ def for_assumption(code: Code, assumption: ExternalAssumption) -> Selection:
         if threads:
             _threads(code, shown, starts)
         else:
-            shown.note("This is about the whole program. Only the functions that rely on it, and what can reach them, "
-                       "were chosen to be shown.")
+            shown.note("This is about the whole program. Only the functions it lists, those that rely on it, and "
+                       "what can reach them were chosen to be shown.")
     shown.functions(relying, "which relies on this")
     return shown.result()
 
