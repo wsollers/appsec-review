@@ -89,6 +89,7 @@ To see the goals at some point, leave them open there, without `sorry`. Lean the
 - `Mem.access` decides whether a memory access is allowed. Prove `m.access p n al write = .ok (b, off)` once for each access, by unfolding it and discharging every condition.
 - A write changes `data` of one block. Prove what stays the same afterwards: the size, whether the block is alive, and the other blocks.
 - `M.loop step fuel x` runs a loop and ends in `outOfFuel` at 0. Choose the fuel from the input, for example `n.toNat + 1`. Prove by induction on the remaining rounds, or with `wp_loop`, what holds after each round for every loop state, and use it for the start state.
+- `Held n` is a small structure in a register, kept as its `n` bytes. `h.isSet offset size` says that every byte of a member was set. `h.int offset size` is its number, or `none` if a byte was never set or is part of a pointer. `loadHeld` copies such a structure from memory without an error for unset bytes, and drops the bytes that no member uses. The error comes where a member without a value is used.
 - Constants of the program are in memory under their name. `constants'` in the statement says that they have their compiled values.
 - Functions outside the model are only known through the assumptions in the statement.
 

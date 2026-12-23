@@ -25,13 +25,14 @@ Use only a name listed in `templates`. Set every expression that the template do
 
 - With `no_undefined_behavior`, the call never does anything undefined. Use it for invalid memory access, invalid release, signed overflow and other undefined operations. It takes no expression. An unsigned number that wraps around is defined, so this template does not cover it.
 - With `postcondition`, when the call returns, `ensures` is true. Use it when the finding says that the result or the memory left behind is wrong. For wraparound, relate the output to the exact value computed from the input, with input that is read from memory inside `old(...)`. Arithmetic here never wraps.
-- For data that was never set, `no_undefined_behavior` covers only its use, not a copy that is handed on. If the function can hand memory to its caller, use `postcondition` and say that the bytes in question are set, as in `result.toInt = 0 → initialized(out, 16)`.
+- For data that was never set, `no_undefined_behavior` covers only its use, not a copy that is handed on. If the function can hand memory to its caller, use `postcondition` and say that the bytes in question are set, as in `result.toInt = 0 → initialized(out, 16)`. For a result in `structures_in_registers`, write `is_set(result)`. That leaves out every `part_of_a_union`. If the finding is about one, also say when it has a value, as in `is_set(result) ∧ (result.ok.toNat = 1 → is_set(result.value))`.
 - With `guarded_effect`, if `effect` is true after the call, `guard` was true before it. Use it when something is granted or done without a required check. `effect` has to include every way in which this function can grant it.
 - With `bounded_output`, `measure` is at most `bound`. Use it when one call can return, write or allocate too much. A `bound` that the input controls limits nothing.
 
 ## Expressions
 
 - Read an integer parameter as `n.toNat` (unsigned) or `n.toInt` (signed), and the returned value as `result`, `result.toNat` or `result.toInt`. Parts of a pair are `result.1` and `result.2`. A `Bool` parameter is a condition by itself.
+- A parameter or result in `structures_in_registers` is a small structure without a value of its own. Read its members by the names given there, as in `x.size.toNat` or `result.at.y.toInt`. `is_set(x.size)` says that a member has a value. An expression that reads a member without a value is false, so test the flag first: `result.ok.toNat = 1 → result.value.toInt ≥ 0`.
 - Use `= ≠ < ≤ > ≥`, `+ - *`, `¬ ∧ ∨ →`, whole numbers, `null`, and `p + n` for the pointer n bytes after p.
 - `memory_facts` lists everything that can be said about memory. Facts in `guard` and `bound` describe memory before the call. In `ensures`, `effect` and `measure` they describe memory after it, and `old(...)` describes memory before it.
 - `every(i, n, C)` says that C holds for each `i` from 0 to n - 1, for example for each element of an array. `n` is a written number of at least 1, C has to use `i`, and nested ones repeat C at most 4096 times in all. When the call decides how many elements there are, write a number that it cannot exceed and put the condition inside: `every(i, 16, i < n.toNat → u8(p + i) = 0)`. It cannot follow a linked list.
@@ -51,7 +52,7 @@ Use only a name listed in `templates`. Set every expression that the template do
 
 ## Error kinds and the failure
 
-- Leave `error_kinds` empty when `error_kinds` in the task says `fixed_by_the_rule`, for every template except `no_undefined_behavior`, and for a finding that only says a call never ends. Otherwise name each kind of error that the finding describes.
+- When `error_kinds` in the task has `choose_from`, name each kind of error that the finding describes, whatever template you choose. Leave `error_kinds` empty when the task has only `fixed_by_the_rule`, when the finding describes no such error but for example only a wrong result, and when it only says that a call never ends or that the program stops.
 - When `claimed_failure_needed` is true, the finding names no failure of its own. State the specific failure that the reported code and rule describe in one sentence of `claimed_failure`, and name the same kind of failure there as in `error_kinds`: "reads past the end of the frame" for `out_of_bounds_read`, not only "crashes". Otherwise it has to be `null`.
 
 ## Kinds of failure

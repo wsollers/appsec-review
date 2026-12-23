@@ -39,6 +39,7 @@ Bindings are source declarations, not observed launches. Input compatibility is 
 | `tool-lean` | `review_products` | Undeclared; see gap<br>Undeclared; see gap | Undeclared; see gap | enabled | [T-147](../TODO.md), [T-157](../TODO.md) |
 | `tool-mobsfscan` | `scanner_observations` | `job_evidence_collection`<br>`job_evidence_collection.source_sast.mobsfscan_scan` | `Java`, `Kotlin`, `Swift` | enabled | None |
 | `tool-native-cpp` | `build_and_deployment` | Undeclared; see gap<br>Undeclared; see gap | Undeclared; see gap | enabled | [T-147](../TODO.md), [T-157](../TODO.md) |
+| `tool-native-cpp-packages` | `build_and_deployment` | Undeclared; see gap<br>Undeclared; see gap | Undeclared; see gap | enabled | [T-147](../TODO.md), [T-157](../TODO.md) |
 | `tool-opengrep` | `scanner_observations` | `job_evidence_collection`<br>`job_evidence_collection.source_sast.opengrep_scan` | `C`, `C++`, `C/C++` (+1 in JSON) | enabled | None |
 | `tool-osv-scanner` | `dependencies_and_advisories` | `job_evidence_collection`<br>`job_evidence_collection.vulnerability_matching.osv_scanner_scan` | Undeclared; see gap | enabled | [T-157](../TODO.md) |
 | `tool-phpcs` | `scanner_observations` | `job_evidence_collection`<br>`job_evidence_collection.source_sast.phpcs_scan` | `PHP` | enabled | None |

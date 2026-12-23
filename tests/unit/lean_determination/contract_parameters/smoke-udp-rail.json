@@ -31,5 +31,7 @@
     "studio_udp.order_rail_keys.-unnamed-.operator:9aa02fdbfb": "this_:Ptr a:Ptr b:Ptr",
     "studio_udp.order_rail_keys.-unnamed-.operator:c38e6a4cda": "this_:Ptr a:Ptr b:Ptr"
   },
-  "outside": {}
+  "outside": {
+    "_ZnwmRKSt9nothrow_t": "ptr (i64, ptr)"
+  }
 }

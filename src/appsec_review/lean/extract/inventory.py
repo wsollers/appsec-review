@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from itertools import groupby
 from pathlib import Path
+from typing import Any
 
 from appsec_review.lean.determination.identity import OutsideSource, SnapshotRef, Tool, lines_sha256, symbol_key
 from appsec_review.lean.determination.inventory import CodeLines, FunctionFingerprint, IncompleteUnit, SnapshotInventory
@@ -266,6 +267,8 @@ class Place:
     generated: bool
     #: File and line of code that is written elsewhere and compiled into the function, such as a member's initial value.
     elsewhere: tuple[tuple[str, int], ...] = ()
+    #: Whether it gets an object as ``this``. None if it is no member or the debug information does not say.
+    receives_object: bool | None = None
 
 
 class Places:
@@ -331,13 +334,23 @@ class Places:
         code = {(self._file(int(place[2])), int(place[1])) for ref in refs if (
             place := re.match(r"!DILocation\(line: (\d+),.*?\bscope: !(\d+)", self.m.meta.get(int(ref), "")))}
         code = {(name, line) for name, line in code if name and line}
+        receives = self._receives_object(node)
         if not file or start < 1:
-            return Place(title, None, None, None, True, tuple(sorted(code)))
+            return Place(title, None, None, None, True, tuple(sorted(code)), receives)
         after = min((line for name, line in self.members(node.get("scope")) if name == file and line > start), default=None)
         end = max((line for name, line in code if name == file and line > start and (after is None or line < after)),
                   default=start)
         others = {(name, line) for name, line in code if name != file or not start <= line <= end}
-        return Place(title, file, start, end, generated, tuple(sorted(others)))
+        return Place(title, file, start, end, generated, tuple(sorted(others)), receives)
+
+    def _receives_object(self, node: Mapping[str, Any]) -> bool | None:
+        """False needs a declaration that is static. A missing ``this`` alone could be missing information."""
+        types = self.m.di_list((self.m.di(node.get("type")) or {}).get("types"))
+        first = self.m.di(types[1]) if len(types) > 1 else None
+        if "DIFlagObjectPointer" in str((first or {}).get("flags", "")):
+            return True
+        declared = self.m.di(node.get("declaration")) or {}
+        return False if "DIFlagStaticMember" in str(declared.get("flags", "")) else None
 
     def members(self, scope: object) -> tuple[tuple[str, int], ...]:
         """File and line of everything a class declares. None of it can be inside one of its functions.
@@ -616,6 +629,7 @@ def fingerprints(program: Program, origins: Origins) -> Iterator[FunctionFingerp
             has_indirect_calls=body.definition.indirect,
             interface_sha256=program.interface(key),
             code_elsewhere=tuple(target_lines(place.elsewhere, origins)),
+            receives_object=place.receives_object,
         )
 
 

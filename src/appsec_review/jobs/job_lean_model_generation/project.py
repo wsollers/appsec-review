@@ -3,14 +3,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 
-from appsec_review.container_runtime import ContainerExecutor
+from appsec_review.config.windows_msvc import uses_windows_container
+from appsec_review.container_runtime import ContainerExecutor, ExecutionRequest, Mount
+from appsec_review.container_runtime.project_images import receipt_build_image
 from appsec_review.jobs.compiler_options import OPTIMIZATION
 from appsec_review.jobs.cpp_index_scopes import (
     IndexScope,
@@ -19,11 +23,13 @@ from appsec_review.jobs.cpp_index_scopes import (
     partition_compile_commands,
     project_prefix,
 )
+from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.describing import expand, load_libraries
 from appsec_review.lean.determination.identity import OutsideSource, SnapshotRef
 from appsec_review.lean.determination.model import LinkedLibrary
 from appsec_review.lean.extract.build_difference import BuildCommand, Invocation, front_end
+from appsec_review.lean.extract.build_image import BuildImageError, build_image_request
 from appsec_review.lean.extract.capture import (
     Capture,
     CaptureError,
@@ -31,11 +37,13 @@ from appsec_review.lean.extract.capture import (
     CompileUnit,
     base_arguments,
     capture,
+    native_request,
 )
 from appsec_review.lean.extract.inventory import Origins, Program, code_arguments
-from appsec_review.lean.extract.linked import library_imports, linked_libraries
+from appsec_review.lean.extract.linked import Ask, library_imports, linked_libraries
 from appsec_review.lean.extract.names_used import LibraryImports
 from appsec_review.lean.extract.regions import SourceRegions, source_regions
+from appsec_review.lean.left_files import read_left_file
 from appsec_review.lean.saved_capture import folder_sha256
 from appsec_review.observability.findings.target_identity import ResolvedTargetIdentity
 
@@ -44,6 +52,7 @@ TARGET = "/target"
 SYSROOT = "/sysroot"
 MOUNTS = {"build": "/build", "sysroot": SYSROOT}
 CONTENT_ALGORITHM = "sha256-bounded-tree-v1"
+IN_IMAGE = Path(__file__).with_name("in_image")
 SHOWN_OPTIONS = 8
 
 
@@ -170,7 +179,8 @@ class Project:
     """A C++ project ready to compile. Every path below ``source_root`` is relative to the target.
 
     ``repeats`` has the further commands of files that the build compiles more than once. ``commands`` has
-    all commands of each file with what the build's own command has besides.
+    all commands of each file with what the build's own command has besides. ``image`` is the image that the build
+    receipt names.
     """
 
     source_root: Path
@@ -180,6 +190,7 @@ class Project:
     failed: tuple[CapturedUnit, ...]
     repeats: Mapping[str, tuple[CompileUnit, ...]] = field(default_factory=dict)
     commands: Mapping[str, tuple[BuildCommand, ...]] = field(default_factory=dict)
+    image: Mapping[str, Any] | None = None
 
 
 def optimization(argv: Sequence[str]) -> str:
@@ -232,9 +243,11 @@ def open_project(scope: IndexScope, folder: Path) -> Project:
     units = {path: distinct_commands(found, recorded) for path, found in sorted(commands.items())}
     failed = tuple(CapturedUnit(row.path, (), TARGET, None, None, f"not C or C++: {row.reason}") for row in unsupported)
     mounts = {scope.case_root / name: target for name, target in MOUNTS.items() if (scope.case_root / name).is_dir()}
+    receipt = scope.build_receipt or {}
     return Project(source, recorded, mounts, tuple(found[0] for found in units.values()), failed,
                    {path: found[1:] for path, found in units.items() if len(found) > 1},
-                   {path: tuple(sorted(found, key=repr)) for path, found in sorted(built.items())})
+                   {path: tuple(sorted(found, key=repr)) for path, found in sorted(built.items())},
+                   None if uses_windows_container(receipt) else receipt_build_image(receipt))
 
 
 class NativeTools(Protocol):
@@ -246,9 +259,11 @@ class NativeTools(Protocol):
 
     def regions(self, captured: Capture, work: Path) -> SourceRegions: ...
 
-    def libraries(self, program: Program, work: Path) -> tuple[LinkedLibrary, ...]: ...
+    def libraries(self, project: Project, program: Program, work: Path) -> tuple[LinkedLibrary, ...]:
+        """The library files that have the functions this project calls and doesn't define."""
+        ...
 
-    def imports(self, program: Program, names: Collection[str], work: Path) -> LibraryImports | str:
+    def imports(self, project: Project, program: Program, names: Collection[str], work: Path) -> LibraryImports | str:
         """What the libraries of the build import of these names, or why that isn't known."""
         ...
 
@@ -256,12 +271,35 @@ class NativeTools(Protocol):
         """The IR of each command for the comparison with the build, or why there is none."""
         ...
 
+    def configure(self, source_root: Path, root: str, case: Path) -> Mapping[str, Any]:
+        """Configure the CMake project in folder ``root`` without building it. ``case`` gets its ``build`` folder.
+
+        Returns what ``in_image/configure.py`` writes.
+        """
+        ...
+
+    def in_image(self, tool_id: str) -> NativeTools:
+        """The same tools in another image, which has to be built on this one."""
+        ...
+
+
+class _SameToolsElsewhere(ContainerExecutor):
+    """Runs the requests that name the compiler image in an image that is built on it."""
+
+    def __init__(self, catalog: Any, run_root: Path, tool_id: str) -> None:
+        super().__init__(catalog, run_root)
+        self.tool_id = tool_id
+
+    def execute(self, request: ExecutionRequest) -> Any:
+        return super().execute(replace(request, tool_id=self.tool_id))
+
 
 class ContainerTools:
-    def __init__(self, repository_root: Path, run_root: Path) -> None:
-        catalog = _catalog_for_tool(repository_root, NATIVE_TOOL_ID)
-        tool: Any = catalog.tool(NATIVE_TOOL_ID)
-        self.executor = ContainerExecutor(catalog, run_root)
+    def __init__(self, repository_root: Path, run_root: Path, tool_id: str = NATIVE_TOOL_ID) -> None:
+        catalog = _catalog_for_tool(repository_root, tool_id)
+        tool: Any = catalog.tool(tool_id)
+        self.roots = repository_root, run_root
+        self.executor = _SameToolsElsewhere(catalog, run_root, tool_id)
         self.image = OutsideSource(tool.tag, self.executor.resolve_image(tool).removeprefix("sha256:"))
 
     def capture(self, project: Project, work: Path) -> Capture:
@@ -271,17 +309,33 @@ class ContainerTools:
     def regions(self, captured: Capture, work: Path) -> SourceRegions:
         return source_regions(self.executor, captured, work)
 
-    def libraries(self, program: Program, work: Path) -> tuple[LinkedLibrary, ...]:
-        return linked_libraries(self.executor, program, work)
+    def libraries(self, project: Project, program: Program, work: Path) -> tuple[LinkedLibrary, ...]:
+        return linked_libraries(library_image(project, self.executor), program, work)
 
-    def imports(self, program: Program, names: Collection[str], work: Path) -> LibraryImports | str:
-        return library_imports(self.executor, program, names, work)
+    def imports(self, project: Project, program: Program, names: Collection[str], work: Path) -> LibraryImports | str:
+        try:
+            return library_imports(library_image(project, self.executor), program, names, work)
+        except BuildImageError as error:
+            return str(error)
 
     def front_end(self, project: Project, commands: Sequence[Invocation], work: Path) -> Sequence[str | CaptureError]:
         try:
             return front_end(self.executor, project.source_root, commands, work, project.recorded, project.mounts)
         finally:
             shutil.rmtree(work, ignore_errors=True)
+
+    def configure(self, source_root: Path, root: str, case: Path) -> Mapping[str, Any]:
+        done = self.executor.execute(ExecutionRequest(
+            tool_id=NATIVE_TOOL_ID, argv=("/usr/bin/python3", "/in_image/configure.py", f"{TARGET}/{project_prefix(root)}"),
+            target_root=source_root.resolve(), scratch_root=case, extra_mounts=(Mount(IN_IMAGE, "/in_image", True),),
+            working_directory="/scratch"))
+        result = case / "result.json"
+        if not os.path.lexists(result):
+            raise CaptureError(f"it could not be configured: {done.terminal_status} (exit {done.exit_code})")
+        return json.loads(read_left_file(result))
+
+    def in_image(self, tool_id: str) -> NativeTools:
+        return ContainerTools(*self.roots, tool_id)
 
 
 def compared(first: CapturedUnit, other: CapturedUnit) -> CapturedUnit:
@@ -322,20 +376,32 @@ def compile_project(tools: NativeTools, project: Project, work: Path) -> Capture
     return captured
 
 
-def library_files(tools: NativeTools, project: Project, program: Program, work: Path) -> tuple[LinkedLibrary, ...]:
-    """The library files of the image that have the functions this project calls and doesn't define.
+def library_image(project: Project, executor: ContainerExecutor) -> Ask:
+    """Asks the image whose libraries the programs of this project link: the one it was built in, if that is known.
 
-    A project with a system root was built in another image, and only the headers of that one are here.
+    A project with a system root was built in another image than the tool image, and only the headers of that one
+    are here.
     """
-    return () if SYSROOT in project.mounts.values() else tools.libraries(program, work)
-
-
-def imported_names(tools: NativeTools, project: Project, program: Program, names: Collection[str],
-                   work: Path) -> LibraryImports | str:
-    """What the libraries of this project import of ``names``. With a system root, as in ``library_files``, unknown."""
+    if project.image is not None:
+        return partial(build_image_request, project.image)
     if SYSROOT in project.mounts.values():
-        return "the build has its own system root, and its libraries are not here"
-    return tools.imports(program, names, work)
+        raise BuildImageError("the build has its own system root, and its receipt doesn't name the image it ran in")
+    return partial(native_request, executor, project.source_root)
+
+
+def library_record(project: Project, tool_image: OutsideSource, libraries: Collection[LinkedLibrary],
+                   imports: LibraryImports | str | None) -> dict[str, Any]:
+    """From which image and which library files the answers about the libraries come."""
+    built_in = project.image
+    return {
+        "image": ({"tag": built_in["image_tag"], "image_id": built_in["image_id"], "role": "build image"} if built_in
+                  else {"tag": tool_image.name, "image_id": f"sha256:{tool_image.sha256}", "role": "tool image"}),
+        "linked_libraries": [plain(row) for row in libraries],
+        "searched_files": {path: {"sha256": file.sha256, "missing": list(file.missing)}
+                           for path, file in sorted(imports.files.items())}
+        if isinstance(imports, LibraryImports) else {},
+        "not_searched": imports if isinstance(imports, str) else None,
+    }
 
 
 def origins_of(project: Project, image: OutsideSource) -> Origins:

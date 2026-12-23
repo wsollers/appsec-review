@@ -7,8 +7,9 @@ answer them. Rules about wraparound are listed as postconditions because unsigne
 narrowing are defined behaviour and a proof of no undefined behaviour would dismiss them wrongly.
 
 Rules about a wrong format or a wrong argument name only ``callee_precondition``: the model reports a call that
-breaks the ``format`` clause of a description that way. An endless loop is no fault of the model. A proof of no
-undefined behaviour also shows that every allowed call ends, so it can be dismissed but not confirmed.
+breaks the ``format`` clause of a description that way. An endless loop, a failed assertion and an exception that
+nothing handles are no faults of the model, so what counts for them is how the call ends. A proof of no undefined
+behaviour rules out all three. No run shows that a call never ends, so an endless loop can only be dismissed.
 """
 from __future__ import annotations
 
@@ -66,7 +67,7 @@ CWE_HINTS = MappingProxyType({
     **{f"CWE-{number}": (_UB, _UNINITIALIZED) for number in (457, 824, 908)},
     "CWE-369": (_UB, (E.DIVISION_BY_ZERO,)),
     **{f"CWE-{number}": (_UB, (E.CALLEE_PRECONDITION,)) for number in (134, 685, 686, 688)},
-    "CWE-835": (_UB, ()),
+    **{f"CWE-{number}": (_UB, ()) for number in (248, 617, 835)},
     "CWE-190": ((T.NO_UNDEFINED_BEHAVIOR, T.POSTCONDITION), (E.SIGNED_OVERFLOW,)),
     **{f"CWE-{number}": (_POST, ()) for number in (20, 191, 197, 347, 681, 682)},
     **{f"CWE-{number}": (_GUARD, ()) for number in (284, 285, 287, 294, 306, 345, 639, 862, 863)},
