@@ -30,6 +30,7 @@ from .poc_execution_gate import (
     guard_sandbox_command,
 )
 from .source import WriterAnswer
+from ..precompiled_headers import frontend_headers, split_forced_headers
 
 DEFAULT_SANITIZER_FLAGS: tuple[str, ...] = ("-fsanitize=address,undefined", "-fno-omit-frame-pointer")
 DEFAULT_DEBUG_FLAGS: tuple[str, ...] = ("-g", "-O1")
@@ -166,6 +167,7 @@ def _base_compiler_flags(
     unit_source: str,
     names: Names,
 ) -> list[str]:
+    argv, forced = split_forced_headers(argv)
     container_source = f"{CONTAINER_ROOT}/{unit_source}"
     kept: list[str] = [argv[0]]
     captured, _ = split_code_loading_options(argv[1:])
@@ -194,6 +196,7 @@ def _base_compiler_flags(
         qpath = CONTAINER_ROOT if directory in ("", ".") else f"{CONTAINER_ROOT}/{directory.strip('/')}"
         kept.extend(("-iquote", qpath))
     kept.extend(("-iquote", f"{CONTAINER_ROOT}/{names.directory}"))
+    kept.extend(frontend_headers(forced))
     return kept
 
 
