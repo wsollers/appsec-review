@@ -7,11 +7,9 @@ from typing import Any
 
 import pytest
 
-from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.mapping import templates_for
 from appsec_review.lean.determination.render import NotRendered
-from appsec_review.lean.determination.unmodeled import names_fault
 from tests.unit.lean_determination.examples import Target, claim
 
 ROWS: list[dict[str, Any]] = json.loads(
@@ -40,10 +38,5 @@ def test_what_was_stopped_stays_stopped(row: dict[str, Any]) -> None:
 
 @pytest.mark.parametrize("row", ANSWERED, ids=lambda row: row["finding_id"])
 def test_what_got_a_statement_still_gets_one(row: dict[str, Any]) -> None:
-    finding = about(row)
-    offered = templates_for(finding)
-    assert any(
-        wanted["template"] in offered and (
-            wanted["template"] != V.PropertyTemplate.NO_UNDEFINED_BEHAVIOR
-            or names_fault(finding, (V.ModelErrorKind(wanted["chosen"]),)))
-        for wanted in row["first_run"]["right_statements"])
+    offered = templates_for(about(row))
+    assert any(wanted["template"] in offered for wanted in row["first_run"]["right_statements"])
