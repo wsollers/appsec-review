@@ -24,10 +24,11 @@ from ._fields import Document, Fields, plain, read_lines
 from .claims import Claim, FlowStep, read_flow
 from .component import ComponentContract, ContractFunction, ExternalAssumption, OutsideInterface, with_limits
 from .facts import Modeled
+from .helper_module import with_definitions
 from .identity import Agent, Cost, Dependency, DocumentRef, SourceLocation, read_cost, read_ref
 from .inventory import CallGraph
 from .model import ModelManifest, assumption_index
-from .proposition import FrozenProposition
+from .proposition import LONGEST, FrozenProposition
 from .render import ALLOCATIONS_SUCCEED, describe, describe_outside
 from .result import NativeReproduction, ScriptedAnswer
 from .vocabulary import (
@@ -272,7 +273,8 @@ class StatementCheckRequest(Document):
     """Everything the checking agent is given, besides its fixed prompt.
 
     ``reading`` is the statement in words, what the function is called with, or what is assumed about a
-    function outside the model, worked out by code from the records. ``formal_text`` is what counts.
+    function outside the model, worked out by code from the records. ``formal_text`` is what counts: the
+    statement in Lean and every definition it uses that is not part of the models or their support library.
     ``conditions`` are what the statement relies on, the one that is asked about, or for input limits
     all that are listed. ``omitted`` names source that was too large to show.
     """
@@ -303,7 +305,7 @@ class StatementCheckRequest(Document):
         result = cls(
             read.enum("subject", CheckSubject), read.text("question"),
             read.optional("finding", lambda name: FindingText.from_mapping(read.take(name), f"request.{name}")),
-            read.optional("formal_text", lambda name: read.text(name, 200_000)),
+            read.optional("formal_text", lambda name: read.text(name, 2 * LONGEST)),
             read.scalars("formal_context", "argument", unique=False), read_lines(read, "reading"),
             read.items("conditions", ConditionText.from_mapping), read.items("excerpts", Excerpt.from_mapping),
             read.scalars("omitted", "text"),
@@ -422,7 +424,7 @@ def statement_task(claim: Claim, proposition: FrozenProposition, contract: Compo
     return CheckTask(
         CheckSubject.LEAN_STATEMENT, name, proposition.reading_sha256, proposition.claim,
         proposition.mapping.author, StatementCheckRequest(
-            CheckSubject.LEAN_STATEMENT, question, FindingText.of(claim), proposition.statement.source,
+            CheckSubject.LEAN_STATEMENT, question, FindingText.of(claim), with_definitions(proposition.statement),
             proposition.statement.imports, proposition.reading,
             tuple(ConditionText.of(known[item]) for item in sorted(proposition.assumption_ids)),
             tuple(excerpts), tuple(omitted)))

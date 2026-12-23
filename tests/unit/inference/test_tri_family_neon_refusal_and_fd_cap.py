@@ -185,7 +185,7 @@ def test_copilot_prod_neon_and_hybrid_tri_family_routing_and_operator_parity() -
             "claude-sonnet-5.5",
             "high",
             200_000,
-            32_768,
+            64_000,
         )
         assert (planner.provider, planner.model, planner.reasoning, planner.max_input_tokens, planner.max_output_tokens) == (
             "copilot-sdk",

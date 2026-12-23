@@ -1347,6 +1347,7 @@ def lean(name: str, config: Mapping[str, Any]) -> int:
             except NotRendered as error:
                 refused[row.qualified_name] = str(error)
                 continue
+            texts |= statement.sources
             checks[statement.module] = (statement.source, row.qualified_name)
     d.build.add(texts)
     d.build.add({key: text for key, (text, _) in checks.items()})

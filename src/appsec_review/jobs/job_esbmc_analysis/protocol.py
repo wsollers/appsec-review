@@ -5,7 +5,6 @@ parsed from the text output. The table is checked against the totals ESBMC print
 """
 
 from collections.abc import Collection, Sequence
-from dataclasses import replace
 import re
 from typing import Any
 
@@ -111,12 +110,6 @@ FRONTEND = Frontend(
     label="ESBMC", cpp_standard=_CPP_STANDARD, cpp_standards_text="C++98 to C++23",
     missing_cpp_standard=None, extra_flags=_EXTRA_FLAGS, command=_command,
     searches_forced_includes=True)
-
-
-def with_system_headers(preflight: CompilePreflight, directories: Sequence[str]) -> CompilePreflight:
-    """Search ``directories`` after every other include path, ESBMC's own library models included."""
-    options = [option for path in directories for option in ("--idirafter", path)]
-    return replace(preflight, argv=(*preflight.argv[:-1], *options, preflight.argv[-1]))
 
 
 def _unit(preflight: CompilePreflight, unit: str, compat: str) -> list[str]:
