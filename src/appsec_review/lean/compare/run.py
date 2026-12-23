@@ -331,8 +331,9 @@ class Comparer:
                 related.append(other.function)
         try:
             used = variables.variables(project.statics, self.state(self.library, key))
+            pointees = self.pointees.naming(self.library.given(key))
             generator = Generator(
-                unit.module, unit.layout, t.function, related, self.heap(key), seed, used, self.pointees, t.unit, registers
+                unit.module, unit.layout, t.function, related, self.heap(key), seed, used, pointees, t.unit, registers
             )
             cases = generator.generate(count)
             native_shims([(t.function, unit.layout, registers)])
