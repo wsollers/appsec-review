@@ -91,7 +91,7 @@ stated, the claim stays undecided and the result says what was missing.
 | --- | --- |
 | `enabled` | Off by default. |
 | `workers` | Proof searches that run at the same time. Their Lean runs still take turns. |
-| `max_proof_tries` | Proofs examined for one statement. |
+| `max_proof_tries` | Proofs examined for one statement. In a trial, small functions needed about 4 tries and one with 1,359 instructions about 14. |
 | `rounds`, `cases`, `seed` | Limits of the search for a failing input. The same seed gives the same inputs. |
 | `edits` | Broken variants of the model tried for one statement. |
 | `total_seconds` | When this time is over, claims and facts that have not started stay undecided. |
