@@ -172,6 +172,23 @@ def test_a_stop_can_be_accepted_when_the_finding_is_about_something_else(reposit
     assert [(row.may_throw, row.may_abort) for row in outcome.row().tries] == [(False, True)]
 
 
+@pytest.mark.parametrize("described, results", [
+    ("returns; requires initialized(arg2, arg3.toNat)", ["refused", "frozen"]),
+    ("returns; requires readable(arg2, arg3.toNat)", ["refused"]),
+], ids=["another-statement-fits", "the-contract-says-too-little"])
+def test_a_finding_about_unset_data_is_asked_again_only_when_another_statement_could_fit(
+        repository: Bench, described: str, results: list[str]) -> None:
+    target = repository.target(needs=("plain(p, n.toNat)", "plain(out, 8)"),
+                               outside=(("send", "i64 (i32, ptr, i64, i32)", described),))
+    row = claim(target, cwe="CWE-457", hint=None, title="Bytes that were never set are sent",
+                statement="parse leaves bytes of out uninitialized.")
+    model = Model([answer(), ensures("result.toNat = 0 → initialized(out, 8)")])
+    outcome = repository.freeze(target, [row], model)
+    first = outcome.row().tries[0]
+    assert ([item.result for item in outcome.row().tries], first.refusal) == (results, "unset_data_not_covered")
+    assert "every(i, n, C)" in [fact["write"] for fact in model.asked[0].summary["memory_facts"]]
+
+
 def test_a_wrong_accepted_exception_that_no_word_gives_away_is_left_to_the_statement_check(repository: Bench) -> None:
     """The finding is the exception itself, in words the statement library does not look for.
 
