@@ -35,6 +35,8 @@ One unit, `generate.component_models`, does all of the work:
    Nobody writes a model by hand. The published contract gets the line numbers and digests of this code.
    Then [compare each modeled function with the build's code](#whether-the-build-has-the-same-code).
 5. Compile every module in the Lean image. A function whose module Lean rejects is listed as not modeled.
+   Components often call the same library functions. The job compiles a module once if its text, its imports,
+   the options and the Lean version are the same, and links the result into the folder of each component.
 6. If the settings name an earlier round of the component, [compare with it](#what-is-kept-from-an-earlier-round).
 7. Write the documents and `summary.json`, and a gap for everything that has no model or is in doubt.
 
@@ -495,8 +497,8 @@ reports a gap that names the program, the use and the descriptions concerned.
   count, for example an unused part of a bundled library.
 - What the variables these functions name hold at first, such as a table of function pointers. Names in inline
   assembly count too.
-- The libraries that a program linked in the project's build image would get, together with the libraries those
-  need. The library that defines a name doesn't count as using it.
+- The libraries that a program linked in the build image would get, together with the libraries those need. The
+  library that defines a name doesn't count as using it.
 
 **What makes a search incomplete,** so that no limit with names is met in that program:
 
@@ -504,8 +506,7 @@ reports a gap that names the program, the use and the descriptions concerned.
 - The contract does not say that the callers of this program were checked, or the build has no such `main`.
 - The program uses `dlopen`, `dlmopen`, `dlsym` or `dlvsym`.
 - No library of the image has an outside function that the program uses, or a needed library is not there.
-- The image that the project was built in is gone or can't be used, or the project has its own system root and
-  its build receipt names no image.
+- The project has its own system root. The libraries that it links are not the ones in the image.
 
 **Not covered:** a library that another library loads while the program runs, a library that the build links
 although no code that can run names anything from it, and an outside function whose name is only put together
@@ -548,7 +549,7 @@ contradict each other can't have one.
 
 ### Library files of outside functions
 
-`linked_libraries` in the manifest names the library file in the project's build image that has each outside
+`linked_libraries` in the manifest names the library file in the compiler image that has each outside
 function the models use, with its SHA-256 and its Debian package. Nothing is linked, so this is what a
 build in that image would link, and no reading of the shipped program. The rule has three steps:
 
@@ -559,15 +560,8 @@ build in that image would link, and no reading of the shipped program. The rule 
 3. If several do, or none does, the function is in no row. The same holds for functions that become part of
    the program from a static library of the compiler.
 
-The libraries are read in the image that the build receipt of the project names, without a network and with
-the image's own compiler. The job finds the image by its ID, because the tag may name another image by now.
-It never rebuilds the image, and no other image answers for it. Only a project whose receipt names no image
-and that has no system root of its own is answered from the tool image. If the libraries cannot be read, a
-gap says so and the models are published without this list.
-
-`<build profile>/libraries.json` in the job's tool output records which image was asked, and the path and
-SHA-256 of every library file that was read. The `library` pins of the assumptions still name the tool image,
-so they don't show when only the project's build image gets a new library.
+A project with its own system root gets no rows, because it was built in another image. If the
+libraries cannot be read, a gap says so and the models are published without this list.
 
 ## Calls through pointers
 
@@ -939,9 +933,11 @@ folder name.
 | `lean_model_package` | `<component>/**/*.lean`: the models, the `CxxModel` library they import, and what variables hold at the start (`ModelStart/`) |
 | `lean_model_source_map` | `<component>/model-source-map.json`: the source line of each check in a model |
 | `lean_model_round_items` | `<component>/model-round-items.json`: [what is kept from the previous round](#what-is-kept-from-an-earlier-round), and what happened to each function |
-| `lean_model_generation_tool_io` | `summary.json`, `<build profile>/capture/`, `<build profile>/libraries.json`, `<component>/lean/`, `failures/` and receipts |
+| `lean_model_generation_tool_io` | `summary.json`, `<build profile>/capture/`, `<component>/lean/`, `failures/` and receipts |
 
-`capture/` has the IR and the exact command of every file. `lean/` has the compiled modules.
+`capture/` has the IR and the exact command of every file. `lean/` has the compiled modules. It is complete for
+its component, but components can share files as hard links, so never change a file in place. The output of Lean is
+in the folder of the first component that used the module.
 `job_lean_correspondence` uses both, so that it tests the published model and not a new one.
 `summary.json` has one row for each component whose files the source has. Its `lines_not_updated` names contract functions that
 are gone, or that have no lines in the target any more. Its `several_versions` names those that the
@@ -963,7 +959,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L626) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L631) |
 
 ### Accepted input declarations
 

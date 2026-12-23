@@ -51,11 +51,13 @@ from appsec_review.lean.determination.upkeep import plan_upkeep
 from appsec_review.lean.extract.boundary import blocking_functions, bounded_program
 from appsec_review.lean.extract.build_difference import COVERING, BuildComparison
 from appsec_review.lean.extract.capture import Capture, CaptureError
+from appsec_review.lean.extract.compiled_modules import CompiledModules
 from appsec_review.lean.extract.inventory import Key, Origins, Program, build_inventory
 from appsec_review.lean.extract.library import LeanBuild, LeanBuildError, support_modules
 from appsec_review.lean.extract.manifest import (
     BlockingFunction,
     ManifestError,
+    ModelFacts,
     ModelPackage,
     Toolchain,
     build_manifest,
@@ -189,6 +191,7 @@ class _Generation:
     gaps: list[dict[str, Any]] = field(default_factory=list)
     folders: dict[tuple[str, str], str] = field(default_factory=dict)
     lean: LeanTools | None = None
+    modules: CompiledModules = field(default_factory=CompiledModules)
     host_failures: list[str] = field(default_factory=list)
     new_functions: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     scopes: Sequence[IndexScope] = ()
@@ -458,12 +461,14 @@ class _Generation:
         """Generate the models and compile them. A function Lean rejects is listed as not modeled."""
         assert self.lean is not None
         library = component_library(contract, program, profile.graph)
+        facts = ModelFacts(library, profile.graph)
         different: dict[Key, str] = {}
 
         def make(moved: ComponentContract, **rejected: Mapping[str, str]) -> ModelPackage:
             return build_manifest(program, profile.graph, moved, profile.chain, profile.origins, f"manifest:{name}",
                                   library=library, blocking=blocking, exceptions=profile.exceptions,
-                                  libraries=profile.libraries, different=different, uses=profile.uses, **rejected)
+                                  libraries=profile.libraries, different=different, uses=profile.uses, facts=facts,
+                                  **rejected)
 
         rebound = rebind_contract(contract, profile.graph, {})
         package = make(rebound.contract)
@@ -482,7 +487,7 @@ class _Generation:
             raise ValueError(f"{new[0]} has a model that was not compared with the build")
         build = LeanBuild(self.lean.runner, self.tool_io / folder / "lean")
         build.add(package.modules)
-        rejected = build.compile([*support_modules(), *package.modules])
+        rejected = self.modules.compile(build, [*support_modules(), *package.modules])
         if broken := sorted(set(rejected) & set(support_modules())):
             raise ValueError(f"Lean rejects the support library: {broken[0]}: {rejected[broken[0]]}")
         return (make(rebound.contract, rejected=rejected) if rejected else package), rebound
