@@ -59,6 +59,7 @@ from .result import (
     CorrespondenceUse,
     Counterexample,
     DeterminationResult,
+    EndedDisagreement,
     RecordedCalls,
     RemovalEvidence,
     RuledOutInput,
@@ -213,11 +214,13 @@ def uncovered_locations(claim: Claim, proposition: FrozenProposition,
 
 def correspondence_use(function_id: str, state: DecisionState) -> CorrespondenceUse:
     """The level that currently holds; a record whose dependencies moved counts as none."""
-    record = state.correspondences.get(function_id)
+    record, known = state.correspondences.get(function_id), state.disagreements
+    ended = tuple(EndedDisagreement(*row) for row in known.ended(
+        state.manifest.function(function_id), state.graph)) if known is not None else ()
     if record is None:
-        return CorrespondenceUse(function_id, CorrespondenceLevel.NONE, None)
+        return CorrespondenceUse(function_id, CorrespondenceLevel.NONE, None, ended)
     current = not compare_dependencies(record.depends_on, correspondence_dependencies(function_id, state))
-    return CorrespondenceUse(function_id, record.level if current else CorrespondenceLevel.NONE, record.ref)
+    return CorrespondenceUse(function_id, record.level if current else CorrespondenceLevel.NONE, record.ref, ended)
 
 
 def _callers(assumption: ExternalAssumption, ground: Grounds, state: DecisionState) -> tuple[str, ...]:
