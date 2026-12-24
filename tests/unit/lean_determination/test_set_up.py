@@ -51,13 +51,17 @@ class File:
 
     def type(self, name: str, size: int, *members: Member, of: Sequence[int] = (), scope: int | None = None,
              tag: str = "class", identifier: str = "", declared: bool = False) -> int:
-        """A class with members ``(name, type, offset)``. A fourth part says that one is a base class."""
+        """A class with members ``(name, type, offset)``. A fourth part says that one is a base class.
+
+        A class that is only declared still has a size if the file knows it, like ``std::string`` with clang.
+        """
         rows = [self.row(f'!DIDerivedType(tag: {(*m, "DW_TAG_member")[3]}, name: "{m[0]}", baseType: !{m[1]}, '
                          f"size: {8 * self.sizes[m[1]]}, offset: {8 * m[2]})") for m in members]
         given = [self.row(f'!DITemplateTypeParameter(name: "_T", type: !{t})') for t in of]
         lists = [self.row(f"!{{{', '.join(f'!{n}' for n in ns)}}}") for ns in (rows, given)]
         n = self.row(f'distinct !DICompositeType(tag: DW_TAG_{tag}_type, name: "{name}", scope: !{scope or self.game}, '
-                     + (f"size: {8 * size}, elements: !{lists[0]}, " if not declared else "flags: DIFlagFwdDecl, ")
+                     + (f"size: {8 * size}, " if size else "")
+                     + (f"elements: !{lists[0]}, " if not declared else "flags: DIFlagFwdDecl, ")
                      + f'templateParams: !{lists[1]}, identifier: "{identifier}")')
         self.sizes[n] = size
         return n
@@ -273,6 +277,28 @@ def test_a_class_that_is_only_declared_is_looked_up_in_the_other_files() -> None
     assert judged(file, of, *buffers) == (), "no code of the model knows what is in it"
     stream = file.pointer(file.library("basic_ostream<char>", 0, declared=True))
     assert judged(file, stream, *buffers) == ("std::basic_ostream<char>",)
+
+
+def test_a_string_is_checked_although_the_file_only_declares_it() -> None:
+    file = File()
+    text = file.library(TEXT_NAME, 32, declared=True)
+    assert judged(file, text, held(32, {0: (0, 16)})) == ()
+    assert judged(file, text, held(32)) == (f"std::{TEXT_NAME}",)
+    assert judged(file, file.type("Session", 40, ("id", file.long, 0), ("name", text, 8)), held(40, {8: (0, 24)})) == ()
+    assert judged(file, file.pointer(text), held(8, {0: (1, 0)}), block([0] * 32)) == (f"std::{TEXT_NAME}",)
+    assert judged(file, file.library("list<int>", 24, declared=True), held(24)) == ("std::list<int>",)
+
+
+def test_a_class_whose_contents_the_file_leaves_out_is_looked_up_or_reported() -> None:
+    file, other = File(), File()
+    index = file.type("Index", 32, declared=True, identifier="_ZTS5Index")
+    other.type("Index", 32, ("rows", other.int, 0), identifier="_ZTS5Index")
+    value, reported = held(32), ("Index, which the build only declares",)
+    assert judged(file, index, value, others=[other]) == ()
+    assert judged(file, index, value) == reported
+    assert judged(file, file.array(index, 2), held(64)) == reported
+    assert judged(file, file.pointer(index), held(8, {0: (1, 0)}), block([0] * 32)) == reported
+    assert judged(file, file.pointer(index), held(8, {0: (1, 0)}), block([0] * 32), others=[other]) == ()
 
 
 def test_a_pointer_into_too_few_bytes_leads_to_no_whole_object() -> None:

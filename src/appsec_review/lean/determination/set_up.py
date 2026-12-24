@@ -108,7 +108,7 @@ class _Reader:
 
     def object(self, types: Types, ref: int | None, b: int, at: int, own: bool = False) -> str | None:
         """``own`` says that a library object has this as a member, and it never leaves one unset."""
-        ref, d = strip(types.module, ref)
+        types, ref, d = self.whole(types, ref)
         size, buffer = types.size(ref), self.case.buffers[b]
         if d is None or (id(types), ref, b, at) in self.met or at + size > len(buffer.data):
             return None
@@ -118,7 +118,9 @@ class _Reader:
                 each = types.size(d.get("baseType"))
                 return self.first(types, d.get("baseType"), b, range(at, at + size, each), own) if each else None
             self.met.add((id(types), ref, b, at))
-            return self.library(types, ref, d, b, at) if _of_library(types, d) else self.members(types, d, b, at)
+            if _of_library(types, d):
+                return self.library(types, ref, d, b, at)
+            return f"{_named(d, False)}, which the build only declares" if _is_declared(d) else self.members(types, d, b, at)
         if own and (None in raw and at not in buffer.links or d.get("encoding") == "DW_ATE_boolean" and raw[0] not in (0, 1)):
             return "a library object with a member that was never set"
         return self.pointee(types, d.get("baseType"), b, at) if tag in LINKED else None
@@ -129,18 +131,12 @@ class _Reader:
     def pointee(self, types: Types, ref: int | None, b: int, at: int) -> str | None:
         """What a pointer leads to. There can be more than one object from there on."""
         to, start = self.case.buffers[b].links.get(at, NULL)
-        ref, d = strip(types.module, ref)
+        types, ref, d = self.whole(types, ref)
         if isinstance(to, str) or to < 0 or d is None or types.numbers(ref):
             return None
         there = self.case.buffers[to]
-        if "DIFlagFwdDecl" in str(d.get("flags", "")):
-            if _of_library(types, d):
-                return _named(d)
-            whole = self.defined(types, str(d.get("identifier")))
-            if whole is None:
-                return None  # No code of the model knows what is in it.
-            types, ref = whole
-            d = types.module.di(ref) or {}
+        if _is_declared(d) and not types.size(ref):  # No code of the model knows what is in it.
+            return _named(d) if _of_library(types, d) else None
         table, offset = there.links.get(start, NULL)
         if isinstance(table, str) and is_polymorphic(types.module, d):
             name = table.removeprefix(f"{PREFIX}_ZTV").partition("@")[0]
@@ -152,6 +148,18 @@ class _Reader:
         if d["tag_"] == "DICompositeType" and 0 < left < each:
             return f"a part of {_named(d, _of_library(types, d))}"
         return self.first(types, ref, to, range(start, start + left - each + 1, each)) if each else None
+
+    def whole(self, types: Types, ref: int | None) -> tuple[Types, int | None, dict[str, Any] | None]:
+        """A type without its other names. A class that its file only declares comes from the file that defines it.
+
+        The compiler also leaves out the contents of a class that the file does define, for example of
+        ``std::string``, which is in the compiled library, or of a class whose constructors are in another file. Only
+        the size of such a class is there, while a class that the file does not know has none.
+        """
+        ref, d = strip(types.module, ref)
+        if d is None or not _is_declared(d) or (found := self.defined(types, str(d.get("identifier")))) is None:
+            return types, ref, d
+        return *found, found[0].module.di(found[1])
 
     def defined(self, types: Types, identifier: str) -> tuple[Types, int] | None:
         """The definition of a class, from the file that names it or else from another file of the model."""
@@ -171,10 +179,10 @@ class _Reader:
     def library(self, types: Types, ref: int | None, d: dict[str, Any], b: int, at: int) -> str | None:
         name, size, buffer = str(d.get("name", "")), types.size(ref), self.case.buffers[b]
         kind = name.partition("<")[0]
-        if "DIFlagFwdDecl" in str(d.get("flags", "")):
-            fits = False
-        elif STRING.fullmatch(name):
+        if STRING.fullmatch(name):
             fits = size == 32 and self.string(b, at)
+        elif _is_declared(d):
+            fits = False
         elif name.startswith("basic_string_view<char,"):
             fits = size == 16 and self.view(b, at)
         elif kind == "vector" and not name.startswith("vector<bool"):
@@ -254,6 +262,10 @@ class _Reader:
         return self.object(types, types.held(d, 0), b, where["_M_payload"], True) if engaged else None
 
 
+def _is_declared(d: dict[str, Any]) -> bool:
+    return "DIFlagFwdDecl" in str(d.get("flags", ""))
+
+
 def _members(types: Types, d: dict[str, Any]) -> Iterator[tuple[dict[str, Any], str]]:
     for e in (types.module.di(x) or {} for x in types.module.di_list(d.get("elements"))):
         flags = str(e.get("flags", ""))
@@ -263,7 +275,6 @@ def _members(types: Types, d: dict[str, Any]) -> Iterator[tuple[dict[str, Any], 
 
 def _is_empty(types: Types, d: dict[str, Any]) -> bool:
     """Whether a class has no data at all, like an allocator or a comparison."""
-    return d.get("tag") in ("DW_TAG_structure_type", "DW_TAG_class_type") and (
-        "DIFlagFwdDecl" not in str(d.get("flags", ""))) and all(
+    return d.get("tag") in ("DW_TAG_structure_type", "DW_TAG_class_type") and not _is_declared(d) and all(
         e.get("tag") == "DW_TAG_inheritance" and _is_empty(types, strip(types.module, e.get("baseType"))[1] or {})
         for e, _ in _members(types, d))
