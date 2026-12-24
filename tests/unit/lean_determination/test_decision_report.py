@@ -21,9 +21,10 @@ from appsec_review.reporting.suite.lean_determination import Ground, LeanDecisio
 from appsec_review.reporting.suite.lean_determination_pages import TITLE, Places, decision_page
 from tests.unit.job_lean_round_record.bench import Upstream, record
 
-from .examples import Target, claim, confirmed, describing, freeze, refuted, searching, sha
+from .examples import Target, buffered, claim, confirmed, describing, freeze, looked, refuted, searching, sha
 from .published import full_run, run_before, small_run
 from .runs import Decided, Run, make_run, no_contract
+from .test_unchanging_members import SIZE
 
 
 def decisions(run: Run) -> LeanDecisions:
@@ -182,6 +183,21 @@ def test_a_refutation_with_a_proof_about_an_object_says_what_that_takes_for_gran
     assert (text.count(ERROR), count(text, TAKEN_FOR_GRANTED)) == (1, "1")
     limits = section(text, "Refuted").split("**What it rests on**")[0]
     assert "memory error" not in limits and "V-2" not in limits
+
+
+@pytest.mark.parametrize(("target", "expected"), [(looked(buffered(SIZE)), 1), (looked(buffered()), 0)],
+                         ids=["left-out", "nothing-left-out"])
+def test_functions_that_needed_no_proof_are_named_with_what_that_assumes(target: Target, expected: int) -> None:
+    row = claim(target)
+    proposition = freeze(target, row)
+    text = section(page(decisions(make_run(target, (row,), (
+        Decided(target, (refuted(target, row, proposition),), (proposition,)),)))), "Refuted")
+    basis, rest = text.split("**What it rests on**")[1].split("<details>", 1)
+    said = "1 function of the objects' classes that the contract does not mention cannot change"
+    assumed = "**Assumed:** functions outside the build change only what a hand-written rule"
+    assert (basis.count(said), basis.count(assumed)) == (expected, expected)
+    assert (rest.count("| `buffer-count` | `net::Buffer::size` | the hand-written library rules |"),
+            rest.count(assumed)) == (expected, expected)
 
 
 def test_an_answer_is_shown_with_the_source_it_did_not_get_to_see() -> None:

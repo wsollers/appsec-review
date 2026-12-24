@@ -747,7 +747,8 @@ def _repair_cache(unit: UnitContext, base_recipe_identity: str) -> Path:
 
 
 def _write_repair_cache(unit: UnitContext, base_identity: str, *,
-                        candidate: Mapping[str, Any], repaired_image: Any) -> None:
+                        candidate: Mapping[str, Any], repaired_image: Any,
+                        provenance: Mapping[str, Any]) -> None:
     cache = _repair_cache(unit, base_identity)
     cache.parent.mkdir(parents=True, exist_ok=True)
     with FileLock(cache.parent / "repair.lock"):
@@ -759,7 +760,14 @@ def _write_repair_cache(unit: UnitContext, base_identity: str, *,
             "image_id": repaired_image.image_id,
             "dockerfile_sha256": repaired_image.dockerfile_sha256,
             "dockerfile_path": repaired_image.dockerfile_path,
+            **provenance,
         })
+
+
+def _repair_author(unit: UnitContext, base_identity: str) -> dict[str, Any]:
+    # The `refusal_fallback` record of an accepted repair that another model wrote, or nothing.
+    value = json.loads(_repair_cache(unit, base_identity).read_text(encoding="utf-8"))
+    return {"refusal_fallback": value["refusal_fallback"]} if "refusal_fallback" in value else {}
 
 
 def _prospective_base_recipe_identity(unit: UnitContext, action: Mapping[str, Any],
@@ -850,7 +858,9 @@ def _infer_repair(unit: UnitContext, *, action: Mapping[str, Any], recipe: Mappi
                   dockerfile: bytes, diagnostics: Mapping[str, Any], attempts: list[Mapping[str, Any]],
                   repair_number: int, infer: Infer,
                   bounds: BuildRepairBounds | None = None,
-                  response_remediation_attempts: int | None = None) -> Mapping[str, Any]:
+                  response_remediation_attempts: int | None = None,
+                  provenance: dict[str, Any] | None = None) -> Mapping[str, Any]:
+    """The next repair proposal. `provenance` receives `refusal_fallback` when another model wrote it."""
     model = unit.job.config.settings["model"]
     repair_bounds = (
         bounds if bounds is not None
@@ -889,7 +899,8 @@ def _infer_repair(unit: UnitContext, *, action: Mapping[str, Any], recipe: Mappi
         },
         "dockerfile": dockerfile.decode("utf-8", "replace"),
         "failure": diagnostics,
-        "prior_attempts": attempts[-10:],
+        "prior_attempts": [{key: value for key, value in item.items() if key != "refusal_fallback"}
+                           for item in attempts[-10:]],
         "guidance_bundle_sha256": guidance_sha,
     }
     base_request = ModelRequest(
@@ -976,11 +987,13 @@ def _infer_repair(unit: UnitContext, *, action: Mapping[str, Any], recipe: Mappi
                     role=role,
                     cell_id=str(action["build_unit_id"]),
                     provider=base_request.provider,
-                    model=base_request.model,
+                    model=(engine.last_request or base_request).model,
                     context=call_ctx,
                     run_root=unit.job.run_root,
                     job_id="job_project_build",
                 )
+            if provenance is not None and engine.last_call_fallback is not None:
+                provenance["refusal_fallback"] = engine.last_call_fallback
             return result.proposal
         except (ModelOutputError, CopilotRoutingError, ProviderError, TimeoutError, subprocess.TimeoutExpired, ExecutionLimit) as exc:
             if isinstance(exc, CopilotRoutingError) and (safety.active() or exc.__cause__ is not None):
@@ -1012,7 +1025,7 @@ def _infer_repair(unit: UnitContext, *, action: Mapping[str, Any], recipe: Mappi
                         role=role,
                         cell_id=str(action["build_unit_id"]),
                         provider=base_request.provider,
-                        model=base_request.model,
+                        model=(engine.last_request or base_request).model,
                         context=call_ctx,
                         run_root=unit.job.run_root,
                         job_id="job_project_build",
@@ -1036,7 +1049,7 @@ def _infer_repair(unit: UnitContext, *, action: Mapping[str, Any], recipe: Mappi
                         role=role,
                         cell_id=str(action["build_unit_id"]),
                         provider=base_request.provider,
-                        model=base_request.model,
+                        model=(engine.last_request or base_request).model,
                         context=call_ctx,
                         run_root=unit.job.run_root,
                         job_id="job_project_build",
@@ -1051,7 +1064,7 @@ def _infer_repair(unit: UnitContext, *, action: Mapping[str, Any], recipe: Mappi
                         role=role,
                         cell_id=str(action["build_unit_id"]),
                         provider=base_request.provider,
-                        model=base_request.model,
+                        model=(engine.last_request or base_request).model,
                         context=call_ctx,
                         run_root=unit.job.run_root,
                         job_id="job_project_build",
@@ -1079,6 +1092,7 @@ def _probe_with_repairs(unit: UnitContext, entry: Mapping[str, Any], *, profile:
         "recipe_identity": first.get("recipe_identity"),
         "image_id": first.get("image_id"), "terminal_status": first["terminal_status"],
         "gaps": list(first.get("gaps", ())),
+        **({"refusal_fallback": entry["refusal_fallback"]} if "refusal_fallback" in entry else {}),
     }]
     if first["terminal_status"] in {"SUCCEEDED", "COMPLETED_WITH_GAPS"}:
         return {**first, "accepted_recipe": accepted_recipe, "accepted_image": image,
@@ -1101,6 +1115,7 @@ def _probe_with_repairs(unit: UnitContext, entry: Mapping[str, Any], *, profile:
         repair_root = unit.unit_root / str(action["build_unit_id"]) / f"repair-{repair_number:03d}"
         attempt_started = time.monotonic()
         inference_pending = False
+        fallback: dict[str, Any] = {}
         try:
             _identity, dockerfile = resolver.definition(
                 {**current_recipe, "build_system": action["build_system"]}, profile)
@@ -1109,7 +1124,7 @@ def _probe_with_repairs(unit: UnitContext, entry: Mapping[str, Any], *, profile:
             proposal = _infer_repair(unit, action=action, recipe=current_recipe, dockerfile=dockerfile,
                                      diagnostics=diagnostics, attempts=attempts,
                                      repair_number=repair_number, infer=infer,
-                                     bounds=repair_bounds)
+                                     bounds=repair_bounds, provenance=fallback)
             inference_pending = False
             candidate = apply_repair(current_recipe, proposal, build_system=str(action["build_system"]),
                                      bounds=repair_bounds)
@@ -1154,7 +1169,7 @@ def _probe_with_repairs(unit: UnitContext, entry: Mapping[str, Any], *, profile:
                              "duration_ms": int((time.monotonic() - image_started) * 1000),
                              "streams": image_streams,
                              "terminal_status": last_probe["terminal_status"],
-                             "gaps": list(last_probe.get("gaps", ()))})
+                             "gaps": list(last_probe.get("gaps", ())), **fallback})
             if last_probe["terminal_status"] == "SUCCEEDED":
                 base_identity = str(entry.get("base_recipe_identity") or first["recipe_identity"])
                 cache = _repair_cache(unit, base_identity)
@@ -1165,7 +1180,7 @@ def _probe_with_repairs(unit: UnitContext, entry: Mapping[str, Any], *, profile:
                         "recipe_identity": repaired_image.recipe_identity,
                         "image_id": repaired_image.image_id,
                         "dockerfile_sha256": repaired_image.dockerfile_sha256,
-                        "dockerfile_path": repaired_image.dockerfile_path})
+                        "dockerfile_path": repaired_image.dockerfile_path, **fallback})
                 unit.job.events.write("PROJECT_IMAGE_REPAIR_ACCEPTED", unit_id=unit.unit_id,
                     build_unit_id=action["build_unit_id"], family=action["family"],
                     repair_attempt=repair_number, recipe_identity=repaired_image.recipe_identity,
@@ -1206,7 +1221,7 @@ def _probe_with_repairs(unit: UnitContext, entry: Mapping[str, Any], *, profile:
                              "duration_ms": int((time.monotonic() - attempt_started) * 1000),
                              "streams": image_streams,
                              "system_packages": list(current_recipe.get("system_packages", ())),
-                             "image_repairs": dict(current_recipe.get("image_repairs", {}))})
+                             "image_repairs": dict(current_recipe.get("image_repairs", {})), **fallback})
             unit.job.events.write("PROJECT_IMAGE_REPAIR_BLOCKED" if unavailable else "PROJECT_IMAGE_REPAIR_FAILED",
                 unit_id=unit.unit_id,
                 build_unit_id=action["build_unit_id"], family=action["family"],
@@ -1363,6 +1378,7 @@ def _execute_native_probe_with_repairs(
             "image_id": entry["image"]["image_id"],
             "terminal_status": first_receipt["terminal_status"],
             "gaps": list(first_receipt.get("gaps", ())),
+            **({"refusal_fallback": entry["refusal_fallback"]} if "refusal_fallback" in entry else {}),
         }]
         diagnostics = probe_diag
 
@@ -1391,6 +1407,7 @@ def _execute_native_probe_with_repairs(
         inference_pending = False
         probe_executing = False
         proposal_record: dict[str, Any] = {"repair_number": repair_number}
+        fallback: dict[str, Any] = {}
         try:
             if hasattr(resolver, "definition"):
                 _identity, dockerfile = resolver.definition(
@@ -1402,9 +1419,9 @@ def _execute_native_probe_with_repairs(
             proposal = _infer_repair(
                 unit, action=planning_action, recipe=current_recipe, dockerfile=dockerfile,
                 diagnostics=diagnostics, attempts=attempts, repair_number=repair_number,
-                infer=infer, bounds=repair_bounds)
+                infer=infer, bounds=repair_bounds, provenance=fallback)
             inference_pending = False
-            proposal_record["proposal"] = dict(proposal)
+            proposal_record.update(proposal=dict(proposal), **fallback)
             atomic_json(repair_root / "proposal.json", dict(proposal))
             candidate = apply_repair(
                 current_recipe, proposal, build_system=str(action["build_system"]),
@@ -1482,11 +1499,13 @@ def _execute_native_probe_with_repairs(
                 "streams": image_streams,
                 "terminal_status": last_receipt["terminal_status"],
                 "gaps": list(last_receipt.get("gaps", ())),
+                **fallback,
             })
             if last_receipt["terminal_status"] in {"SUCCEEDED", "COMPLETED_WITH_GAPS"}:
                 if last_receipt["terminal_status"] == "SUCCEEDED":
                     _write_repair_cache(
-                        unit, base_identity, candidate=candidate, repaired_image=repaired_image)
+                        unit, base_identity, candidate=candidate, repaired_image=repaired_image,
+                        provenance=fallback)
                 unit.job.events.write(
                     "PROJECT_IMAGE_REPAIR_ACCEPTED", unit_id=unit.unit_id,
                     build_unit_id=build_unit_id, family=action["family"],
@@ -1564,6 +1583,7 @@ def _execute_native_probe_with_repairs(
                 "streams": image_streams,
                 "system_packages": list(current_recipe.get("system_packages", ())),
                 "image_repairs": dict(current_recipe.get("image_repairs", {})),
+                **fallback,
             })
             unit.job.events.write(
                 "PROJECT_IMAGE_REPAIR_BLOCKED" if unavailable else "PROJECT_IMAGE_REPAIR_FAILED",
@@ -2272,6 +2292,8 @@ def build_job(*, executor_factory=None, image_resolver_factory=None, unity_execu
                         "streams": streams,
                         "terminal_status": "SUCCEEDED", "gaps": [],
                     }
+                    if cached is not None:
+                        entry_record.update(_repair_author(unit, base_recipe_identity))
                     if initial_action is not None and initial_image_error is not None:
                         entry_record["initial_action"] = initial_action
                         entry_record["initial_image_error"] = initial_image_error

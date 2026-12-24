@@ -6,6 +6,7 @@ the lock that limits the Lean containers of the machine.
 """
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 import random
@@ -25,6 +26,7 @@ from appsec_review.lean.determination.counterexample import (
     Budget,
     Entry,
     Question,
+    Typed,
     allowed_input,
     evaluate,
     planned,
@@ -33,9 +35,12 @@ from appsec_review.lean.determination.counterexample import (
     version_evidence,
 )
 from appsec_review.lean.determination.facts import FactStatement
+from appsec_review.lean.determination.layout import Types
+from appsec_review.lean.determination.map_keys import ascending
 from appsec_review.lean.determination.model import ModelVariable, RegisterLayout, RegisterMember
 from appsec_review.lean.determination.proposition import Property
-from appsec_review.lean.determination.repair import Attempt, Types
+from appsec_review.lean.determination.repair import Attempt
+from appsec_review.lean.determination.statement_check import map_problem
 from appsec_review.lean.determination.vocabulary import FactPart, ModelErrorKind, ReproductionLevel, RunEnding
 from appsec_review.lean.extract.capture import CompileUnit, capture
 from appsec_review.lean.extract.debuginfo import parameters
@@ -200,7 +205,10 @@ def test_lean_and_the_search_read_a_condition_alike(tmp_path: Path) -> None:
 
 
 def test_inputs_are_searched_for_a_valid_string(tmp_path: Path) -> None:
-    """``s`` is a string in nearly every input, and ``f``, which starts with characters, in none."""
+    """``f``, which starts with characters, is a string in no input. ``s`` is one in every input that was repaired.
+
+    In the others the generator leaves a few bytes of some objects unset.
+    """
     comparer = compile_and_model(tmp_path, {"src/row.cpp": FRAME}, ("src/row.cpp", ("-std=c++17",)))
     key, half = ("src/row.cpp", "item"), 1 << 31
     statement = Scene.of(
@@ -210,9 +218,9 @@ def test_inputs_are_searched_for_a_valid_string(tmp_path: Path) -> None:
     start = Entry("item", key, statement)
     cases = {f"{n}": case for n, case in enumerate(planned(comparer, start, 200, 0).cases)}
     allowed = {cid for cid, answer in evaluate(comparer, start, cases).items() if answer.allowed}
-    asked = {cid for cid, case in cases.items() if case.args[5][1] < half}
-    # A few inputs leave a byte of the length or of the text unset, and then it is no string.
-    assert allowed <= asked < cases.keys() and len(allowed) > 0.9 * len(asked)
+    low = {cid for cid, case in cases.items() if case.args[5][1] < half}
+    assert {cid for cid in low if int(cid) % 2} <= allowed <= low
+    assert low < cases.keys() and len(allowed) > 0.9 * len(low)
 
 
 def test_a_fact_about_an_object_that_no_function_receives(item: Question) -> None:
@@ -264,6 +272,87 @@ struct mark item(struct mark mark, unsigned int n) {{
         example = result.counterexample
         assert example is not None and example.native is not None and example.model_error is None
         assert "The memory build shows that the bytes 4, 5, 6, 7 of the result were never set" in example.native.observation
+
+
+def with_map(tmp_path: Path, kind: str, when: str) -> Question:
+    """``item(m, n)``, which reads ``row[n]`` out of bounds for some ``n`` if ``when`` is true of the map."""
+    text = f"""#include <map>
+#include <string>
+std::map<{kind}> whole_type() {{ return {{}}; }}
+extern "C" const char row[4] = "abc";
+extern "C" char item(const std::map<{kind}> &m, unsigned n) {{
+  if ({when}) return row[n];
+  return 0;
+}}
+"""
+    unit = "src/row.cpp"
+    asked = replace(question(tmp_path / "records", line=6), comparer=compile_and_model(tmp_path, {unit: text}, (unit, ())),
+                    key=(unit, "item"))
+    return replace(asked, functions=tuple(replace(row, unit=unit, source_path=unit) for row in asked.functions),
+                   claim=replace(asked.claim, locations=tuple(replace(row, path=unit) for row in asked.claim.locations)))
+
+
+MAP = (("m", "const std::map<int, int> &", "Ptr"), ("n", "unsigned int", "BitVec 32"))
+#: What an input with a ``std::map`` from ``std::string`` to ``std::string`` has to meet when ``n`` is the row.
+OF_TEXTS = (
+    "map(m, 64)", "map(m, 64) /\\ 5 <= u64(m + 40)", "map(m, 64) /\\ u64(m + 40) = 40", "map(m, 64) /\\ u64(m + 40) = 0",
+    "map(m, 64) /\\ 2 <= u64(m + 40) /\\ each(i, u64(m + 40), 1 <= u64(entry(m, 64, i) + 8) /\\ u64(entry(m, 64, i) + 40) < 4)",
+    "map(m, 64) /\\ 2 <= u64(m + 40) /\\ each(i, u64(m + 40), text(entry(m, 64, i) + 32) = text(entry(m, 64, i)))",
+    "map(m, 64) /\\ 2 <= u64(m + 40) /\\ each(i, u64(m + 40), each(j, u64(m + 40), i != j -> "
+    "u64(entry(m, 64, i) + 40) = u64(entry(m, 64, j) + 40)))",
+    "map(m, 56) \\/ u64(m + 40) = 1")
+
+
+@pytest.mark.parametrize("less, found, ascending", (("std::less<int>", "== 0", False), ("std::less<int>", "== 1", True),
+                                                    ("std::greater<int>", "== 0", None)),
+                         ids=("swapped", "in order", "unknown order"))
+def test_a_failure_confirms_only_with_a_map_that_a_program_can_build(less: str, found: str, ascending: bool | None,
+                                                                     tmp_path: Path) -> None:
+    """A lookup of a key that is in the map fails only when the keys are out of order, which no program can do.
+
+    Where the order is known, the search has no such input that the contract allows. Where it is not, it finds one
+    that confirms nothing.
+    """
+    asked = about(with_map(tmp_path, f"int, int, {less}", f"m.count(m.begin()->first) {found}"),
+                  "map(m, 8) /\\ 1 < u64(m + 40)", parameters=MAP)
+    result = search(asked, Budget(rounds=3, cases=300, edits=4))
+    example = result.counterexample
+    assert result.allowed and not result.disagreements
+    if ascending is False:
+        assert not result.failing and not result.as_claimed
+        assert example is None or not example.satisfies_preconditions
+        return
+    assert not result.reason and result.as_claimed
+    assert example is not None and example.native is not None and example.native.reproduced
+    assert example.native.map_keys_ascending is ascending
+    assert (map_problem(example.native, asked.contract) is None) is bool(ascending)
+
+
+def test_lean_and_the_search_read_a_map_with_string_keys_alike(tmp_path: Path) -> None:
+    """``n`` says which condition an input has to meet. The keys are in order whether it does or not."""
+    needs = [f"n.toNat = {k} -> ({need})" for k, need in enumerate(OF_TEXTS)]
+    asked = about(with_map(tmp_path, "std::string, std::string", "n > 99"), " /\\ ".join(f"({need})" for need in needs),
+                  parameters=MAP)
+    start = asked.start
+    plan = planned(asked.comparer, start, 400, 1)
+    typed, said = Typed.of(asked.comparer, start, plan.translated), stated.read(start.statement, start.space)
+    cases = {f"{n}": case for n, case in enumerate(plan.cases)}
+    answers = evaluate(asked.comparer, start, cases)
+    assert said.unread == () and answers.keys() == cases.keys()
+
+    def read_by(what: stated.Stated) -> dict[str, Attempt]:
+        return {cid: Attempt(typed.types, typed.rows, what, case, (), random.Random(0), typed.held) for cid, case in cases.items()}
+
+    states = read_by(said)
+    assert [cid for cid, state in states.items() if all(map(state.value, said.allowed)) != answers[cid].allowed] == []
+    # Of a few maps the generator leaves some bytes unset. The last condition names a size that the type does not have.
+    right = replace(said, maps=tuple(one for one in said.maps if one.size == 64))
+    known = Counter(map(ascending, read_by(right).values()))
+    assert known[False] == 0 and known[True] > 0.95 * len(cases)
+    rows = {cid: k for cid, case in cases.items() if (k := case.args[1][1]) < len(OF_TEXTS)}
+    assert set(rows.values()) == set(range(len(OF_TEXTS)))
+    changed, others = ([answers[cid].allowed for cid in rows if int(cid) % 2 == odd] for odd in (1, 0))
+    assert sum(changed) > 0.6 * len(changed) and sum(others) < 0.6 * len(others)
 
 
 def test_a_failure_that_needs_a_variable_is_confirmed(tmp_path: Path) -> None:

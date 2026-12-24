@@ -24,6 +24,7 @@ from appsec_review.inference.execution import (
     step_down_gemini_reasoning_on_timeout,
 )
 from appsec_review.inference.recording import MODE_ENVIRONMENT
+from appsec_review.inference.refusal_fallback import with_refusals
 from appsec_review.inference.response_remediation import (
     emit_remediation_exhausted,
     emit_remediation_started,
@@ -317,18 +318,24 @@ def run_model(*, infer: Infer, profile: RemediationModel, role: str, cell_id: st
                         last_error = exc
                         retry_reason = failure_category(exc).value
                         continue
-                    receipt["reason"] = f"model_failure:{type(exc).__name__}"
+                    receipt["reason"] = with_refusals(f"model_failure:{type(exc).__name__}", exc)
                     if not isinstance(exc, ProviderError):
                         _deadline_coverage(receipt, exc)
                     terminal_break = True
                     break
                 finally:
-                    call = engine.receipts[-1] if len(engine.receipts) > receipt_count else None
-                    if call is not None and call.dispatched:
+                    if engine.last_call_fallback is not None and engine.last_request is not None:
+                        answered = engine.last_request
+                        receipt["model"].update(model=answered.model, reasoning=answered.reasoning)
+                        receipt["refusal_fallback"] = engine.last_call_fallback
+                    for index in range(receipt_count, len(engine.receipts)):
+                        call = engine.receipts[index]
+                        if not call.dispatched:
+                            continue
                         turns.append({"number": number, "response_sha256": call.response_sha256,
                                       "invocation_id": call.invocation_id, "requested_model": call.requested_model,
                                       "served_model": call.served_model, "failure_code": call.failure_code,
-                                      "execution_receipt": engine.receipt_refs[-1] if engine.receipt_refs else None,
+                                      "execution_receipt": engine.receipt_refs[index] if engine.receipt_refs else None,
                                       **call.usage.actual, "usage_source": call.usage.source,
                                       "usage_unavailable_reason": call.usage.unavailable_reason,
                                       "duration_ms": call.elapsed_ms})

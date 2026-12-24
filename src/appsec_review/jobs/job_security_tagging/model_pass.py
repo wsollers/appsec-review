@@ -196,6 +196,9 @@ def run_model_pass(*, repository_root: Path, run_root: Path, indexes: AcceptedIn
     from appsec_review.guidance.workers import worker_bundle
     from appsec_review.inference import ModelRequest
     from appsec_review.inference.errors import ModelOutputError
+    from appsec_review.inference.refusal_fallback import (
+        RefusalFallback, refusal_fallback_of, resolve_refusal_fallback_models, with_refusals,
+    )
     from appsec_review.inference.response_remediation import (
         _bound_previous_response,
         emit_remediation_exhausted,
@@ -207,6 +210,7 @@ def run_model_pass(*, repository_root: Path, run_root: Path, indexes: AcceptedIn
     )
     from appsec_review.runtime import execution_safety as safety
     failures = _failures()
+    fallback_models = resolve_refusal_fallback_models(run_root=run_root)
     model = dict(model_pass.model or {})
     eff_remediation = resolve_response_remediation_attempts(
         response_remediation_attempts, settings=model, run_root=run_root
@@ -302,6 +306,14 @@ def run_model_pass(*, repository_root: Path, run_root: Path, indexes: AcceptedIn
                     high = mid - 1
             return best
 
+        asked = base_request
+
+        def _ask(req: ModelRequest) -> Any:
+            nonlocal asked
+            asked = req
+            return infer(req, timeout_seconds=int(model["timeout_seconds"]))
+
+        refusals = RefusalFallback(fallback_models)
         try:
             current_req = base_request
             rem_used = 0
@@ -310,7 +322,7 @@ def run_model_pass(*, repository_root: Path, run_root: Path, indexes: AcceptedIn
                 raw_out: str | None = None
                 parsed_prop: Any = None
                 try:
-                    result = infer(current_req, timeout_seconds=int(model["timeout_seconds"]))
+                    result = refusals.call(_ask, current_req, retry=rem_used > 0)
                     raw_out = result.raw_response
                     parsed_prop = result.proposal
                     accepted = _validate(
@@ -331,7 +343,7 @@ def run_model_pass(*, repository_root: Path, run_root: Path, indexes: AcceptedIn
                             role=bundle["role_id"],
                             cell_id=cid,
                             provider=str(model["provider"]),
-                            model=str(model["model"]),
+                            model=asked.model,
                             run_root=run_root,
                             job_id="job_security_tagging",
                         )
@@ -361,7 +373,7 @@ def run_model_pass(*, repository_root: Path, run_root: Path, indexes: AcceptedIn
                             role=bundle["role_id"],
                             cell_id=cid,
                             provider=str(model["provider"]),
-                            model=str(model["model"]),
+                            model=asked.model,
                             run_root=run_root,
                             job_id="job_security_tagging",
                         )
@@ -382,7 +394,7 @@ def run_model_pass(*, repository_root: Path, run_root: Path, indexes: AcceptedIn
                             role=bundle["role_id"],
                             cell_id=cid,
                             provider=str(model["provider"]),
-                            model=str(model["model"]),
+                            model=asked.model,
                             run_root=run_root,
                             job_id="job_security_tagging",
                         )
@@ -393,13 +405,17 @@ def run_model_pass(*, repository_root: Path, run_root: Path, indexes: AcceptedIn
             document["components"].append(entry)
             continue
         except failures as exc:
-            gaps.append(f"collation:model_pass_failed:{cid}: {type(exc).__name__}")
-            entry.update(status="failed", reason=type(exc).__name__)
+            reason = with_refusals(type(exc).__name__, exc)
+            gaps.append(f"collation:model_pass_failed:{cid}: {reason}")
+            entry.update(status="failed", reason=reason)
             document["components"].append(entry)
             continue
         entry.update(status="accepted", proposal_sha256=_digest(result.proposal), purpose=accepted["purpose"],
                      role=accepted["role"], asset=accepted["asset"], unknown=accepted["unknown"],
                      served_model=result.served_model, served_provider=result.served_provider)
+        answered = refusal_fallback_of(result)
+        if answered is not None:
+            entry["refusal_fallback"] = answered
         document["components"].append(entry)
         producer = {"name": PRODUCER, "rule_id": PROPOSAL_SCHEMA, "version": rules_sha256,
                     "guidance_bundle_sha256": guidance_sha256, "request_id": request_id}

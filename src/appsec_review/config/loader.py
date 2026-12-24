@@ -20,6 +20,7 @@ from .target_acquisition import TargetAcquisitionSettings, parse_target_acquisit
 from .banned_functions import BannedFunctions, parse_banned_functions
 from .efficacy_report import EfficacyReportSettings, parse_efficacy_report
 from .telemetry_report import TelemetryReportSettings, parse_telemetry_report
+from .inference_settings import InferenceSettings, parse_inference_settings
 from .turn_limits import TurnLimitSettings, parse_turn_limits
 from .exclusions import (
     INVENTORY_FILE_BYTES_DEFAULT, PathExclusions, asset_class_rules, global_exclusions,
@@ -955,6 +956,7 @@ class AppConfig:
     signing: SigningConfig = SigningConfig()
     build_workspaces: BuildWorkspacePolicy = BuildWorkspacePolicy()
     turn_limits: TurnLimitSettings = TurnLimitSettings()
+    inference: InferenceSettings = InferenceSettings()
     host_pins: HostPins | None = None
 
     def job(self, job_id: str) -> JobConfig:
@@ -1006,7 +1008,7 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
                                  f"{'non-empty string' if kind is str else 'Boolean' if kind is bool else 'non-negative integer'}")
         return [f"{field}.{key}" for key in values]
 
-    root = table(document, "", {"jobs", "build_capture", "turn_limits"})
+    root = table(document, "", {"jobs", "build_capture", "turn_limits", "inference"})
     keys: list[str] = []
     if "build_capture" in root:
         bc_table = table(root["build_capture"], "build_capture", {"mode"})
@@ -1029,6 +1031,10 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
             },
         )
         parse_turn_limits({**TurnLimitSettings().view(), **tl_tbl})
+    if "inference" in root:
+        table(root["inference"], "inference", {"refusal_fallback_models"})
+        parse_inference_settings(root["inference"])
+        keys.append("inference.refusal_fallback_models")
     jobs = (
         table(root["jobs"], "jobs", {
             *PROFILE_MODEL_JOBS, *PROFILE_NAMED_MODEL_JOBS, *PROFILE_COMPLETION_MODEL_JOBS,
@@ -1272,6 +1278,8 @@ def _apply_profile(document: dict[str, Any], profile: Mapping[str, Any]) -> None
         base_table(("build_capture",))["mode"] = bc_mode.value
     if "turn_limits" in profile:
         base_table(("turn_limits",)).update(profile["turn_limits"])
+    if "inference" in profile:
+        base_table(("inference",)).update(profile["inference"])
     for job_id, job in profile.get("jobs", {}).items():
         settings = job["settings"]
         if job_id in PROFILE_MODEL_JOBS:
@@ -1833,6 +1841,9 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
     turn_limits = parse_turn_limits(document.get("turn_limits"))
     if "turn_limits" in document:
         resolved_document["turn_limits"] = dict(turn_limits.view())
+    inference = parse_inference_settings(document.get("inference"))
+    if "inference" in document:
+        resolved_document["inference"] = inference.view()
     signing = parse_signing(document.get("signing"), repository_root)
     resolved_document["signing"] = signing.view()
     resolved_document["build_capture"]["mode"] = build_capture.mode.value
@@ -2449,5 +2460,6 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         efficacy_report=efficacy_report,
         signing=signing,
         turn_limits=turn_limits,
+        inference=inference,
         host_pins=pins,
     )

@@ -57,6 +57,7 @@ from appsec_review.inference.execution import (
     step_down_gemini_reasoning_on_timeout,
 )
 from appsec_review.inference.request import ModelResult
+from appsec_review.inference.refusal_fallback import with_refusals
 from appsec_review.inference.response_remediation import (
     emit_remediation_exhausted,
     emit_remediation_started,
@@ -823,7 +824,8 @@ def cache_read(cache_dir: Path | None, fingerprint: str, lead_id: str, *,
                 document = json.loads(path.read_bytes())
                 if document.get("schema") != OBJECT_SCHEMA or document.get("item", {}).get("lead_id") != lead_id:
                     raise ValueError("shared triage result identity mismatch")
-                return {**document, "batch_id": value["computation"]["batch_id"], "shared_receipt": receipt}
+                return {**document, "batch_id": value["computation"]["batch_id"], "shared_receipt": receipt,
+                        "refusal_fallback": value["computation"].get("refusal_fallback")}
         elif cache_dir is not None:
             path = _cache_path(cache_dir, fingerprint)
         else:
@@ -860,9 +862,11 @@ def cache_write(cache_dir: Path | None, fingerprint: str, lead_id: str, item: Ma
     if item.get("lead_id") != lead_id:
         raise ValueError("triage result lead identity mismatch")
     obj = put_bytes(shared.run_root, canonical_json({"schema": OBJECT_SCHEMA, "item": dict(item)}))
+    fallback = batch.get("refusal_fallback")
     return shared.computed("lead-triage", fingerprint, obj, computation={
         "finding_fingerprint": fingerprint, "request_sha256": batch["request_sha256"],
-        "model_profile": batch["model_profile"], "batch_id": batch["batch_id"]})
+        "model_profile": batch["model_profile"], "batch_id": batch["batch_id"],
+        **({"refusal_fallback": fallback} if fallback else {})})
 
 
 # ---------------------------------------------------------------------------------------------- the run
@@ -1083,6 +1087,8 @@ def run_triage(leads: Sequence[Lead], *, settings: TriageSettings, profile: Any,
         reused += 1
         rows[entry.lead.observation_id] = _from_item(entry, hit["item"], version, settings, origin="cache",
                                                      batch_id=hit.get("batch_id"))
+        if hit.get("refusal_fallback"):
+            rows[entry.lead.observation_id]["refusal_fallback"] = hit["refusal_fallback"]
         rows[entry.lead.observation_id]["shared_receipt"] = hit["shared_receipt"]
 
     catalog = {"cwe_catalog_version": (reference.version or reference.snapshot_id) if reference is not None
@@ -1211,6 +1217,8 @@ def run_triage(leads: Sequence[Lead], *, settings: TriageSettings, profile: Any,
                 item = step.items[position]
                 rows[lead_id] = _from_item(entry, item, version, settings, origin="model",
                                            batch_id=step.record["batch_id"])
+                if step.record.get("refusal_fallback"):
+                    rows[lead_id]["refusal_fallback"] = step.record["refusal_fallback"]
                 step.record["results"].append(item)
                 rows[lead_id]["shared_receipt"] = cache_write(
                     cache_dir, entry.fingerprint, lead_id, item, step.record, shared=shared)
@@ -1280,10 +1288,13 @@ def _from_item(entry: _Pending, item: Mapping[str, Any], version: str, settings:
 
 def _batch_record(batch_id: str, request: Any, settings: TriageSettings, profile: Any, group: Sequence[_Pending], *,
                   status: str, gap: str | None, attempts: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    fallback = attempts[-1].get("refusal_fallback") if attempts else None
     return {"batch_id": batch_id, "status": status, "gap": gap, "request_sha256": request_sha256(request),
             "model_profile": profile_record(settings.model_profile, profile),
             "guidance_bundle_sha256": request.guidance_bundle_sha256,
-            "lead_ids": [entry.lead.observation_id for entry in group], "attempts": list(attempts), "results": []}
+            "lead_ids": [entry.lead.observation_id for entry in group], "attempts": list(attempts), "results": [],
+            **({"refusal_fallback": {key: value for key, value in fallback.items() if key != "earlier_calls"}}
+               if fallback else {})}
 
 
 def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., Any], profile: Any,
@@ -1379,7 +1390,8 @@ def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., A
             attempt["error"] = (
                 "cyber_policy_refusal" if exc.code == "content_filter_json" else type(exc).__name__
             )
-            category, candidate_gap = FailureCategory.PROVIDER, "triage_failed:provider_error"
+            category = FailureCategory.PROVIDER
+            candidate_gap = with_refusals("triage_failed:provider_error", exc)
         except ModelOutputError as exc:
             if not is_remediable_output_failure(exc):
                 last_error = exc
@@ -1393,9 +1405,14 @@ def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., A
                 prior = diag.previous_response
                 attempt["errors"] = errors
                 category, candidate_gap = FailureCategory.SCHEMA, None
+        finally:
+            if execution.last_call_fallback is not None and execution.last_request is not None:
+                current = execution.last_request
+                attempt.update(model=current.model, reasoning=current.reasoning,
+                               refusal_fallback=execution.last_call_fallback)
         if over_cap is not None and result is None:
             if execution.receipts:
-                usage = execution.receipts[-1].usage
+                usage = execution.last_call_usage
                 attempt["usage"] = {**usage.actual, "source": usage.source,
                                     "unavailable_reason": usage.unavailable_reason}
                 if usage.source == "replay":
@@ -1410,7 +1427,7 @@ def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., A
             attempt["error"] = over_cap.code
             return None, attempts, "triage_failed:budget", execution.calls
         if result is not None:
-            usage = execution.receipts[-1].usage
+            usage = execution.last_call_usage
             attempt["usage"] = {**usage.actual, "source": usage.source,
                                 "unavailable_reason": usage.unavailable_reason}
             if over_cap is not None:
