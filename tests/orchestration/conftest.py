@@ -293,8 +293,7 @@ def _wrapped_materialize_manifest(
     source_fingerprint: str,
     target_root: Path | None,
     consumes,
-    *,
-    snapshot=None,
+    **options,
 ):
     m_path, m_sha, snap = _orig_materialize_manifest(
         run_root=run_root,
@@ -303,7 +302,7 @@ def _wrapped_materialize_manifest(
         source_fingerprint=source_fingerprint,
         target_root=target_root,
         consumes=consumes,
-        snapshot=snapshot,
+        **options,
     )
     if m_path is None and consumes:
         try:
