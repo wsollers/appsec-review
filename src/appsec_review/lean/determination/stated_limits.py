@@ -140,14 +140,13 @@ def _behind_parameters(question: Question, other: LimitAccess | None) -> Iterato
     pointers = {row.name: row for row in question.inputs if row.name != "this_" and not row.source_type.startswith("address of ")}
     promised = [(row, item, at) for leaf, holds in rows if holds for item in leaf.walk() if item.op == "fact" and item.name in RANGES
                 for start, at in (moved_from(item.args[0]),) if start.op == "parameter" and (row := pointers.get(start.name))]
-    filled = {(row.name, show(item.args[1])) for row, item, at in promised if at == 0 and item.name in ("initialized", "plain")}
     lengths: dict[str, str] = {}
     rooms: set[str] = set()
     for row, item, at in promised:
         names = _counted_by(item.args[1])
         # ``writable`` says how much fits. That is the limit of a write, but what is read there can be less.
-        fits = item.name == "writable" and (row.name, show(item.args[1])) not in filled
-        if names is not None and at == 0 and (other is LimitAccess.READ if fits else not any(map(_is_room, names))):
+        if names is not None and at == 0 and (
+                other is LimitAccess.READ if item.name == "writable" else not any(map(_is_room, names))):
             lengths.update(dict.fromkeys(names, row.name))
         elif not _is_one_object(question.function, row, at, item.args[1]):
             rooms.update(names or ())
