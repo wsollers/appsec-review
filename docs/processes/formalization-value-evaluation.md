@@ -1393,7 +1393,9 @@ for each finding.
   | `bd8a7aa88bb0fde7c87908a1c87d847ee30301d7`, `4a283ad88c355e09bae3c0620cc78d2171646d8d` | Only for DDNet: the model job compiled all files of a project in one container run, which ended after 600 seconds, so the result was lost for the whole project. It could also load a precompiled header that fits only the original build |
   | `2c9f24ca0a4e1aed232802edc7697060cae1a22b` | Only for DDNet: a line of the log can also be sent to an administrator who is logged in, which changes a connection. The models left that out. Now a function that can reach such a call gets a statement only if the contract says what changes |
   | `009970c6d697f75c5b6b5776d09d7e60c4a1ac5d` | Only for DDNet: the final contracts for the snapshots and the console of 20.2.1. The one for the console now also says what a line of the log changes |
+  | `19c608201d159934cc0ae14d4e9c206b9d1778ea` | Only for DDNet: the model job left out the C++ files that the target's own build generates (8 in 20.2.1) without counting them as unread. So it didn't see callers in them, and a refutation could rest on a list of callers that wasn't complete |
   | `7b5b2ff234eecfdf8b344395d1e60d258f3713b5` | Only for Smoke C++: the root project compiles the files of `app` and `gameserver` too, but the Dockerfiles build those two on their own, with other macros and headers. A finding could be refuted from the root project's code although one of the other two builds has different code there |
+  | `40b9981d6455bd2f7afbb078dc055dc0287a0f4c`, `f0563267c44e43cf08f29a0c1fbbd484e8120cfd` | Only for runs that continue an earlier round: a new initial value of a global variable that is defined in another file changed no digest. A `yes` about callers that was given with the old value still counted. Now such a change asks the questions about callers and the program again |
 
   More fixes are still to come. Their commits are added here before the first run that needs them. Until then the
   script refuses every such run.
@@ -1422,8 +1424,9 @@ for each finding.
     the corrected text.
   - **Only runs that continue an earlier round:** the fix so that after a change of the code only new code of the
     function itself lets a recorded difference end. Today a changed translator or support library is enough.
-  - **Only runs that continue an earlier round:** the fix so that a new initial value of a global variable that can
-    change asks the questions about callers and the program again.
+  - **Only runs that continue an earlier round:** the fix so that a value that is set before `main` asks the questions
+    about every caller again. Such a value comes from an initializer that calls a function, the constructor of a
+    global object or a `constructor` function.
   - **DDNet:** the comparison of the models that the two builds give, one with the header that CMake precompiled and
     one with its text included. The fix itself is in `4ee1b70cf` and `bd8a7aa88`. An earlier version of this plan
     named `f7f21112f`, which changed nothing for DDNet.
@@ -1433,11 +1436,14 @@ for each finding.
     contract names (`in_variable`, from `bee15604e`). Until then, a finding stays undecided if a condition of its
     function always needs such a variable.
   - **DDNet:** the fix for the limit of the object analysis, which `DDNet-Server` reaches.
-  - **DDNet:** the fix for C++ files that the target's own build generates (8 in 20.2.1). The model job leaves them out
-    without counting them as unread. So it doesn't see callers in them, and a refutation could rest on a list of
-    callers that isn't complete. Smoke C++ has no such files.
+  - **DDNet:** a check on the whole build that `19c608201` changes only what it should: every contract keeps its
+    models, and the inventory differs only as intended. So far it was checked on the 8 generated files and
+    `snapshot.cpp`.
   - **DDNet:** the fix for the 16 files that the tool `map_render` compiles a second time with other options. They
     count as not compiled, which blocks every refutation on DDNet. That is safe, but the run would measure nothing.
+- **C++ files that DDNet's own build generates** count as code of the project from `19c608201` on. This has two effects.
+  If such a file can't be compiled, or its text or its compile command is missing, no finding of that build can be
+  refuted. A finding that is located in such a file isn't judged. Smoke C++ has no such files.
 - **A contradicted model stops what rests on it, and on what ran with it.** If a model and its compiled code disagree
   on an input, no refutation may rest on any modeled function that ran for that input. A function that the
   contradicted one can call, but that didn't run for that input, has its own comparison and is not stopped. A
@@ -1757,3 +1763,4 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | Added how CBMC, ESBMC and the sanitizers search, and which of their checks count, with the hash of the script that runs them. The report also shows the reading that is best for the tools, and a verdict that depends on it is "not enough evidence". Registered how the conditions of the harnesses were sorted (`sorted_conditions_sha256`). The packages that the sorting agents got were fixed before any of them answered (`428e9c0f50de12030e13610ee53621aa236682d288e1058e98d10cbd20887f0d`). Budgets, labels, lists and thresholds are unchanged | The rules have to be fixed before the first result exists. No pipeline or tool result on any finding existed |
 | 2026-12-23 | At the coordinator's request: 12 more commits are required for every run and two more for DDNet. The repeated tests of `2cf1f5604` and `fe514ea25` passed. Three entries are new, one of them only for runs that continue an earlier round. Such a run now has to be named as one. The plan says what ends a contradiction. The list of functions in the published contract for the console of DDNet was checked and is complete. Labels, lists, outcomes and thresholds are unchanged | Most of the gaps could let a wrong refutation stand. No pipeline or tool result on any finding existed |
 | 2026-12-23 | At the coordinator's request: the repeated tests of `a001e9929`, `63d4fdf18` and `828c4d780` passed. The one of `358f7465d` and `ac5ffb071` found three more gaps, so its entry stays open. Three entries are new: two for runs that continue an earlier round and one for DDNet. The rule for what ends a contradiction is stricter: after a change of the code, a new translator or support library is no longer enough. Labels, lists, outcomes and thresholds are unchanged | Most of the gaps could let a wrong refutation stand. CBMC, ESBMC and the sanitizers were running, and nobody had opened a result |
+| 2026-12-23 | At the coordinator's request: `19c608201` is required for DDNet. Its entry now covers only the check on the whole build. `40b9981d6` and `f0563267c` are required for runs that continue an earlier round, after a repeated test passed. The entry they belong to is closed, and one about values set before `main` is new. The plan names two effects of generated C++ files. Labels, lists, outcomes and thresholds are unchanged | The gaps could let a wrong refutation stand. CBMC, ESBMC and the sanitizers were running, and nobody had opened a result |
