@@ -14,6 +14,7 @@ from typing import Any, TypeVar
 
 from appsec_review.interchange import ProducerStatus
 from appsec_review.jobs.artifacts import (
+    LEAN_BROKEN_DESCRIPTION,
     LEAN_CLAIM_INTAKE,
     LEAN_CLAIM_SET,
     LEAN_COMPARISON_DISAGREEMENT,
@@ -84,7 +85,8 @@ CONSUMES = (
     LEAN_FROZEN_PROPOSITION, LEAN_UNFROZEN_RESULT, LEAN_FREEZE_ROUND_ITEMS,
     LEAN_STATEMENT_CHECK, LEAN_STATEMENT_CHECK_ROUND_ITEMS,
     LEAN_FACT_STATEMENT, LEAN_FACT_PROOF, LEAN_FACT_PROOF_SOURCE, LEAN_FACT_ROUND_ITEMS,
-    LEAN_DETERMINATION_RESULT, LEAN_MODEL_DISAGREEMENT, LEAN_PROOF_SOURCE, LEAN_DETERMINATION_ROUND_ITEMS)
+    LEAN_DETERMINATION_RESULT, LEAN_MODEL_DISAGREEMENT, LEAN_BROKEN_DESCRIPTION, LEAN_PROOF_SOURCE,
+    LEAN_DETERMINATION_ROUND_ITEMS)
 FREE = Cost(cost_microusd=0)
 SUMMARY_NAME = "summary.json"
 # The documents in which each job says what it did.
@@ -207,8 +209,9 @@ def _checks_of(document: StatementCheckRoundItems | None,
     return tuple(published[row] for row in named)
 
 
-def _components(context: JobContext, asked: tuple[StatementCheckRoundItems, ...]) -> dict[str, Component]:
-    """Every contract that got a model, by its ID."""
+def _components(context: JobContext, asked: tuple[StatementCheckRoundItems, ...],
+                broken: Iterable[DescriptionTests]) -> dict[str, Component]:
+    """Every contract that got a model, by its ID. ``broken`` has the wrong descriptions that searches found."""
     def folders(artifact: Artifact) -> dict[str, list[ResolvedInput]]:
         found: dict[str, list[ResolvedInput]] = {}
         for row in context.inputs(artifact):
@@ -220,7 +223,9 @@ def _components(context: JobContext, asked: tuple[StatementCheckRoundItems, ...]
     inventories = _by_ref(load_inventories(context))
     model_items, compare_items, records = (folders(row) for row in (
         LEAN_MODEL_ROUND_ITEMS, LEAN_CORRESPONDENCE_ROUND_ITEMS, LEAN_FUNCTION_CORRESPONDENCE))
-    tests = published_tests(context)
+    tests, seen = published_tests(context), {}
+    for item in broken:
+        seen.setdefault(item.basis.contract_id if item.basis else None, []).append(item)
     checks, documents = _by_ref(_read(context, LEAN_STATEMENT_CHECK, StatementCheck.from_mapping)), {
         row.contract: row for row in asked}
     found: dict[str, Component] = {}
@@ -241,7 +246,7 @@ def _components(context: JobContext, asked: tuple[StatementCheckRoundItems, ...]
         found[name] = Component(
             contract, manifest, inventories[manifest.inventory],
             tuple(FunctionCorrespondence.from_mapping(item.read_json()) for item in records.get(folder, ())),
-            tests.get(folder, ()),
+            (*tests.get(folder, ()), *seen.pop(name, ())),
             _checks_of(document, checks),
             (*(item for rows in (model_items, compare_items)
                for item in _component_items(next(iter(rows.get(folder, ())), None), contract)),
@@ -250,6 +255,8 @@ def _components(context: JobContext, asked: tuple[StatementCheckRoundItems, ...]
         raise ValueError(f"the contract of model {next(iter(manifests.values())).manifest_id} was not published")
     if documents:
         raise ValueError(f"statement checks were made for contract {next(iter(documents)).id}, which has no model")
+    if seen:
+        raise ValueError(f"a description was found to be wrong for contract {next(iter(seen))}, which has no model")
     return found
 
 
@@ -343,7 +350,10 @@ def load_published(context: JobContext, summary: Mapping[str, Any]) -> Published
                           for row in _read(context, artifact, ModelDisagreement.from_mapping))
     if {row.ref for row in disagreements} != {*compared, *(determination.disagreements if determination else ())}:
         raise ValueError("a record of a wrong model is missing, so a later run could trust that model again")
-    components = _components(context, asked)
+    broken = _read(context, LEAN_BROKEN_DESCRIPTION, DescriptionTests.from_mapping)
+    if {row.ref for row in broken} != {*(determination.contradictions if determination else ())}:
+        raise ValueError("a record of a wrong description is missing, so a later run could trust it again")
+    components = _components(context, asked, broken)
     earlier, previous_run = _earlier(context, claims)
     sources = {hashlib.sha256(row.read_bytes()).hexdigest(): row.read_bytes()
                for artifact in (LEAN_FACT_PROOF_SOURCE, LEAN_PROOF_SOURCE) for row in context.inputs(artifact)}
