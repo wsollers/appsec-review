@@ -204,7 +204,8 @@ A formal text can only name memory that an argument or a global variable leads t
 of this, so the shared text of a logging function treats this memory as unchanged, and no statement may claim that it is.
 Each contract that reaches a logging or sending function says which of this memory its own functions read afterwards, and
 whether their results or their memory use depend on it. In the inputs that is an `[[outside_use]]` row. The tool stops
-if one is missing.
+if one is missing. Where the arguments of a component's own calls do lead to this memory, the row also has a `lean`
+part, which lets it change. In `console`, the callbacks log the address text of a client, which lies in the console.
 
 `net_udp_send` logs only in two cases. Each contract that sends has a named assumption for both:
 
