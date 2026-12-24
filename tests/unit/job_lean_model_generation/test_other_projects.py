@@ -14,6 +14,7 @@ from appsec_review.jobs.job_lean_model_generation.other_code import Pairs, side
 from appsec_review.jobs.job_lean_model_generation.other_projects import (
     Files,
     OtherProject,
+    build_of,
     configured_build,
     first_error,
     may_compile,
@@ -28,6 +29,7 @@ from appsec_review.lean.extract.inventory import Origins
 from tests.unit.job_lean_model_generation import fakes
 from tests.unit.job_lean_model_generation.fakes import FakeNative, cmake
 from tests.unit.job_lean_model_generation.harness import Outcome, scope_of
+from tests.unit.job_lean_model_generation.test_generated import built
 from tests.unit.job_lean_model_generation.test_job import NAME, Bench, manifest_of
 
 CODE = {"srv/a.c": "low and 1\nnext call low\nprint call puts\n", "lib/b.c": "other and 7\n"}
@@ -380,6 +382,23 @@ def test_a_program_without_a_visible_main_makes_them_unknown(tmp_path: Path, mai
 
     assert (build.main_paths, build.tests, build.generated) == (paths, ("check",), ("/scratch/build/made.c",))
     assert build.project is not None and [(unit.path, "-DA=1" in unit.argv) for unit in build.project.units] == [("srv/main.c", True)]
+
+
+@pytest.mark.parametrize(("wrote", "more", "paths"), [
+    ({"main.c": "int main() {}\n"}, {}, ("srv/a.c", "srv/build/main.c")),
+    ({"unity.c": '#include "/workspace/srv/serve.c"\n'}, {}, ("srv/a.c", "srv/serve.c")),
+    ({"main.c": "int main() {}\n"}, {"lost": ["main.c"]}, ()),
+    ({"a.c": "int main() { return 1; }\n"}, {"folder": "srv"}, ()),
+], ids=["generated", "included by a generated file", "text not kept", "source replaced"])
+def test_a_built_program_counts_if_its_main_is_in_a_generated_file(
+        tmp_path: Path, wrote: dict[str, str], more: dict[str, Any], paths: tuple[str, ...]) -> None:
+    texts = {"a.c": "int main() {}\n", "serve.c": "int main() {}\n"}
+    scope = built(tmp_path / "case", wrote, files=texts, root="srv", compiles=tuple(wrote), **more)
+    scope = replace(scope, compile_commands=tuple(row for row in scope.compile_commands if row["target_path"] == "srv/a.c"))
+    files = Files({f"srv/{name}": tmp_path / "case/source" / name for name in texts})
+
+    build = build_of(OtherProject("srv", "unit-srv", scope=scope), scope, tmp_path, FakeNative(), files, tmp_path / "work")
+    assert build.main_paths == paths
 
 
 def test_the_reason_is_the_first_error_of_cmake() -> None:

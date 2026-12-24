@@ -104,7 +104,7 @@ file of the manifest:
 | `function_ids` | the functions of the manifest it was compared with. Empty if the row is only about its lines, for example because only the other project has code there |
 | `result` | `same`, `different` or `not_compared` |
 | `reason` | the nearest difference, or why there was no comparison. Null for `same` |
-| `main_paths` | the project's files with a `main`. Empty if they are not known |
+| `main_paths` | the project's files with a `main`, also those that its build generates. Empty if they are not known |
 
 - **`different` or `not_compared`:** a finding at this place, or one whose proof uses one of these functions, cannot
   be refuted. It stays undecided with `other_build_not_covered`. It can still be confirmed, and the decision then names
