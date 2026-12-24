@@ -62,6 +62,15 @@
           "confirms_only": false
         },
         {
+          "precondition_id": "not-in-variable",
+          "statement": "Neither the unpacker nor its data is part of a global or static variable.",
+          "lean_expr": "not_in_variable(pUnpacker) ∧ not_in_variable(ptr(pUnpacker + 8))",
+          "assumption_ids": [
+            "MESSAGE-NOT-IN-VARIABLE"
+          ],
+          "confirms_only": false
+        },
+        {
           "precondition_id": "packer",
           "statement": "`pPacker` points to a live, writable CMsgPacker with any contents.",
           "lean_expr": "writable(pPacker, 2096) ∧ aligned(pPacker, 8)",
@@ -1089,22 +1098,22 @@
         {
           "kind": "direct_callers",
           "subject": "_Z15UnpackMessageIdPiPbP5CUuidP9CUnpackerP10CMsgPacker",
-          "sha256": "d4ca9cc6439876c7847dcb8040212419800ea10cba011b70a1e06d13b082d98f"
+          "sha256": "7f395fedf93457e94ee9daef13822d0ef866e7ea0f67ed6de16e1329d7b8bb0f"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN10CNetClient4RecvEP9CNetChunkPib",
-          "sha256": "91b1de6c348f795c90dbd6687b7c2ba9874b849ebeeca8775e170892c86368a8"
+          "sha256": "106b64d4ed76d31b6fc99801d08cb958971bb41ff7fcb0f8b4548fd87804a499"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN10CNetServer4RecvEP9CNetChunkPi",
-          "sha256": "f95938496249f1e79f6a31759404581d386cc19b6a78fd3b605b531969232ccc"
+          "sha256": "75a715399ab407cf7d1b700137453fed77295333d6ce02e02795c94c9c760ab2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN11CDemoPlayer6DoTickEv",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
@@ -1151,7 +1160,7 @@
         {
           "kind": "direct_callers",
           "subject": "_Z15UnpackMessageIdPiPbP5CUuidP9CUnpackerP10CMsgPacker",
-          "sha256": "d4ca9cc6439876c7847dcb8040212419800ea10cba011b70a1e06d13b082d98f"
+          "sha256": "7f395fedf93457e94ee9daef13822d0ef866e7ea0f67ed6de16e1329d7b8bb0f"
         }
       ],
       "keepers": null
@@ -1177,7 +1186,82 @@
         {
           "kind": "direct_callers",
           "subject": "_Z15UnpackMessageIdPiPbP5CUuidP9CUnpackerP10CMsgPacker",
-          "sha256": "d4ca9cc6439876c7847dcb8040212419800ea10cba011b70a1e06d13b082d98f"
+          "sha256": "7f395fedf93457e94ee9daef13822d0ef866e7ea0f67ed6de16e1329d7b8bb0f"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "MESSAGE-NOT-IN-VARIABLE",
+      "kind": "caller_obligation",
+      "statement": "Neither the unpacker given to UnpackMessageId nor its data is part of a global or static variable.",
+      "guarantor": "caller",
+      "guarantor_detail": "Each caller has the unpacker in a local variable (server.cpp:1759, client.cpp:1640 and 2796, demo_extract_chat.cpp:149). The data lies in a CNetServer, a CNetClient or a CDemoPlayer. The server and the client have these as members (server.h:232, client.h:80-81) and are made with `new` (server.cpp:4841, client.cpp:4729-4732). demo_extract_chat has its CDemoPlayer in a local variable (demo_extract_chat.cpp:212).",
+      "formal_role": "hypothesis",
+      "lean_expr": "not_in_variable(pUnpacker) ∧ not_in_variable(ptr(pUnpacker + 8))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/server/server.cpp:1756-1772",
+        "src/engine/client/client.cpp:1638-1656",
+        "src/engine/client/client.cpp:2794-2808",
+        "src/tools/demo_extract_chat.cpp:147-160",
+        "src/tools/demo_extract_chat.cpp:205-215",
+        "src/engine/server/server.h:232",
+        "src/engine/client/client.h:80-81",
+        "src/engine/server/server.cpp:4841",
+        "src/engine/client/client.cpp:4729-4732",
+        "src/engine/shared/demo.cpp:745-760"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z15UnpackMessageIdPiPbP5CUuidP9CUnpackerP10CMsgPacker",
+          "sha256": "7f395fedf93457e94ee9daef13822d0ef866e7ea0f67ed6de16e1329d7b8bb0f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10CNetClientC2Ev",
+          "sha256": "4a212ea84f8fbbcc55ec4bc6ea35f2ca008a66ee847ce505cd54e272e9f76c80"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10CNetServerC2Ev",
+          "sha256": "7f5f84811f7ace56778e9a0c31377c8a25c4042b8b2161334c3e31e2d78611e9"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN11CDemoPlayerC2EP14CSnapshotDeltaS1_b",
+          "sha256": "b8cadca70ff88859d82a48c4275d301dfeeb57a5cb316282872d1952d3380d8c"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN11CDemoPlayerC2EP14CSnapshotDeltaS1_bOSt8functionIFvvEE",
+          "sha256": "1f2ae6cb276776d07976e194ec3acacf84b7794c57ad844b585e4492b9e4b56f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN7CClientC2Ev",
+          "sha256": "e5e93dcbd40005c346fcc8f1393dc6d677382f6d488701144a27110aff96d878"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN7CServerC2Ev",
+          "sha256": "d6140affbd79b8be9442f5283ded174b6751a5e04fcefcad31e1ea5ed2d6d7ca"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10CNetClient4RecvEP9CNetChunkPib",
+          "sha256": "106b64d4ed76d31b6fc99801d08cb958971bb41ff7fcb0f8b4548fd87804a499"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10CNetServer4RecvEP9CNetChunkPi",
+          "sha256": "75a715399ab407cf7d1b700137453fed77295333d6ce02e02795c94c9c760ab2"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN11CDemoPlayer6DoTickEv",
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
@@ -1200,7 +1284,7 @@
         {
           "kind": "direct_callers",
           "subject": "_Z15UnpackMessageIdPiPbP5CUuidP9CUnpackerP10CMsgPacker",
-          "sha256": "d4ca9cc6439876c7847dcb8040212419800ea10cba011b70a1e06d13b082d98f"
+          "sha256": "7f395fedf93457e94ee9daef13822d0ef866e7ea0f67ed6de16e1329d7b8bb0f"
         },
         {
           "kind": "direct_callers",
@@ -1210,7 +1294,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager10UnpackUuidEP9CUnpackerP5CUuid",
-          "sha256": "2f6d7751e87e4278019e1d94465106ae6dbe791ec07c8c9bdb09bb1f2ef2c791"
+          "sha256": "ce69549396377af5a73450efb599ee222a371cf87de41588bd50cf04f7b9ed45"
         }
       ],
       "keepers": null
@@ -1235,7 +1319,7 @@
         {
           "kind": "direct_callers",
           "subject": "_Z15UnpackMessageIdPiPbP5CUuidP9CUnpackerP10CMsgPacker",
-          "sha256": "d4ca9cc6439876c7847dcb8040212419800ea10cba011b70a1e06d13b082d98f"
+          "sha256": "7f395fedf93457e94ee9daef13822d0ef866e7ea0f67ed6de16e1329d7b8bb0f"
         },
         {
           "kind": "direct_callers",
@@ -1245,7 +1329,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager10UnpackUuidEP9CUnpackerP5CUuid",
-          "sha256": "2f6d7751e87e4278019e1d94465106ae6dbe791ec07c8c9bdb09bb1f2ef2c791"
+          "sha256": "ce69549396377af5a73450efb599ee222a371cf87de41588bd50cf04f7b9ed45"
         }
       ],
       "keepers": null
@@ -1268,7 +1352,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -1318,12 +1402,12 @@
         {
           "kind": "direct_callers",
           "subject": "_Z15UnpackMessageIdPiPbP5CUuidP9CUnpackerP10CMsgPacker",
-          "sha256": "d4ca9cc6439876c7847dcb8040212419800ea10cba011b70a1e06d13b082d98f"
+          "sha256": "7f395fedf93457e94ee9daef13822d0ef866e7ea0f67ed6de16e1329d7b8bb0f"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager10UnpackUuidEP9CUnpackerP5CUuid",
-          "sha256": "2f6d7751e87e4278019e1d94465106ae6dbe791ec07c8c9bdb09bb1f2ef2c791"
+          "sha256": "ce69549396377af5a73450efb599ee222a371cf87de41588bd50cf04f7b9ed45"
         }
       ],
       "keepers": null
@@ -1345,7 +1429,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager8PackUuidEiP7CPacker",
-          "sha256": "bdca0872b84382ab051e1c3e72f4e68b85ca38aac5354a136db6cfdfc015468f"
+          "sha256": "bce8ccc28e9a0be42c0781d8012914624ed48a1ab39b2b2793d236f84c82c671"
         }
       ],
       "keepers": null
@@ -1368,7 +1452,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager8PackUuidEiP7CPacker",
-          "sha256": "bdca0872b84382ab051e1c3e72f4e68b85ca38aac5354a136db6cfdfc015468f"
+          "sha256": "bce8ccc28e9a0be42c0781d8012914624ed48a1ab39b2b2793d236f84c82c671"
         }
       ],
       "keepers": null
@@ -1390,7 +1474,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -1434,7 +1518,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -1488,32 +1572,32 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15CDataFileWriter24GetExtendedItemTypeIndexEiPK5CUuid",
-          "sha256": "851c56faf62c069551361ea2a4e69d635d6bbabf2fde0003d42cd724680bf383"
+          "sha256": "2946fe282251ff06eed455da758407aa8e2d24ab67789fe1064402eef41064a9"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotBuilder24GetExtendedItemTypeIndexEi",
-          "sha256": "41a57aecf4cc51866b33a6d243c04405b0bc0925705144bb28ee03b3b7c616a3"
+          "sha256": "55c90f9866f876df5d8dd5e13cca989c0decf70e5f645e34ca940be6164b266f"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager7GetNameEi",
-          "sha256": "495d4685401744b83e66e7d65c457e2a75ccc89739cbbd49f30ca797491e71bb"
+          "sha256": "df9c197c0eb29052402f9f2da98c7119928a467aa1a2937704116b1e4b3c4741"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager7GetUuidEi",
-          "sha256": "7f4530f7f4426a2a311764d91fb78948120065e204577f1a3f16cb513e37b648"
+          "sha256": "b336b4953173500babb5ca65f7cc666a41b6bcc5872f415376a57f33254020b6"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager8PackUuidEiP7CPacker",
-          "sha256": "bdca0872b84382ab051e1c3e72f4e68b85ca38aac5354a136db6cfdfc015468f"
+          "sha256": "bce8ccc28e9a0be42c0781d8012914624ed48a1ab39b2b2793d236f84c82c671"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK7CClient12SnapFindItemEiii",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": null
@@ -1536,7 +1620,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZL8GetIndexi@src/engine/shared/uuid_manager.cpp",
-          "sha256": "2689e804bf774fcf801acae669b514cf3c2cb4b9c158372473fcc5d37f3a18c3"
+          "sha256": "5eb7a4465409b547c02ff72d04b16e6d9d745730c4596d59cfc2775ee0806402"
         },
         {
           "kind": "transitive_callers",
@@ -1567,7 +1651,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12CUuidManager12RegisterNameEiPKc",
-          "sha256": "1f3829aa71f5171ef03a21eb0daa6f925ae511162395d890987fbab899acd119"
+          "sha256": "cb18078b806878c0b0b0e67db9c74eeadfe972b9d14a625434c21f16b1e6b21b"
         }
       ],
       "keepers": null
@@ -1615,7 +1699,7 @@
         {
           "kind": "direct_callers",
           "subject": "_Z13RegisterUuidsP12CUuidManager",
-          "sha256": "b5aa21c2a2a40e239dc05491bf55b722e120aa8245b13336e6768cbdc5c92618"
+          "sha256": "e1c878a605b8fe9a187a8c5e2cefc306f684c381d669f8013587efc25776e805"
         },
         {
           "kind": "function_closure",
@@ -1646,7 +1730,7 @@
         {
           "kind": "direct_callers",
           "subject": "_Z13CalculateUuidPKc",
-          "sha256": "388ca2a55124e09fd0e4764fbb8381253e001416e568161b47e631d91817dcca"
+          "sha256": "469d0cfdfac17dcd0b3d76a8f89ec525a3b36666f9cb141bd6a81e6ec8fb0f83"
         },
         {
           "kind": "direct_callers",
@@ -1679,7 +1763,7 @@
         {
           "kind": "direct_callers",
           "subject": "_Z10FormatUuid5CUuidPcj",
-          "sha256": "4467488cd56f7b2ccb32023cc641a35d1a99846c31b164f340b2696bd561b221"
+          "sha256": "53b366ef0b3dde01f8e68dd6df8c032a7712d2d6b2b8dfb2128361589a6abc96"
         }
       ],
       "keepers": null
@@ -1702,7 +1786,7 @@
         {
           "kind": "direct_callers",
           "subject": "_Z9ParseUuidP5CUuidPKc",
-          "sha256": "9df4a4759a458d8284f784b42feb2857160113a155774e757ab040a7995f7c46"
+          "sha256": "c7f03821a4f980f5cab03aefa51035ce24436635e80dbac8c9a2796920c17f42"
         }
       ],
       "keepers": null
@@ -1723,7 +1807,7 @@
         {
           "kind": "direct_callers",
           "subject": "_Z9ParseUuidP5CUuidPKc",
-          "sha256": "9df4a4759a458d8284f784b42feb2857160113a155774e757ab040a7995f7c46"
+          "sha256": "c7f03821a4f980f5cab03aefa51035ce24436635e80dbac8c9a2796920c17f42"
         }
       ],
       "keepers": null
@@ -1753,7 +1837,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK7CItemEx6ToUuidEv",
-          "sha256": "f209f5b77651d1db161bef965ec0e09996e470170f9036b24736f99f6a711537"
+          "sha256": "1ac2eccc90ac351bc892e36b76d7ba3d735fff4b59a9f4ed3b54afba85bbe011"
         }
       ],
       "keepers": null
@@ -1777,12 +1861,12 @@
         {
           "kind": "direct_callers",
           "subject": "_Z10UuidToIntsRK5CUuidPi",
-          "sha256": "db130c4a0bf07baab2a7cb515f9d9a8c506446624efe5491f9a78617bc92c753"
+          "sha256": "7a006c92b58a2032f682b27b50d0178d03918eb9aa076c4bb2d09f60e3252844"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN7CItemEx8FromUuidE5CUuid",
-          "sha256": "67b2592e7a7bfa1644c65560e33db727dc2cbf21b2557a4eb8a39a6b3d3cd19f"
+          "sha256": "2e737a74e6335be0e6164b0aae994d000243dc37a281adfff52ad51cd8e813c9"
         }
       ],
       "keepers": null
@@ -1814,7 +1898,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK5CUuideqERKS_",
-          "sha256": "21a5d5dd38ab0d8ef06c5c1e7228b9f840cd213026cb08a39f57bd8d39e5d759"
+          "sha256": "66dfa22f5188240f16c1276da4ae264f5fc4290fa477c56024d3f1eb88734d01"
         },
         {
           "kind": "direct_callers",
@@ -1824,7 +1908,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK5CUuidneERKS_",
-          "sha256": "3b08a916d9cdbb1df439b83406dce9d90d92f35b7748dda9b80b13edf1c492ea"
+          "sha256": "9d2c912d877d56926eb36d8b5c64c5c1e6d5c6d1f1148e3460d804900fe64428"
         }
       ],
       "keepers": null
@@ -1847,7 +1931,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK5CUuideqERKS_",
-          "sha256": "21a5d5dd38ab0d8ef06c5c1e7228b9f840cd213026cb08a39f57bd8d39e5d759"
+          "sha256": "66dfa22f5188240f16c1276da4ae264f5fc4290fa477c56024d3f1eb88734d01"
         },
         {
           "kind": "direct_callers",
@@ -1857,7 +1941,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK5CUuidneERKS_",
-          "sha256": "3b08a916d9cdbb1df439b83406dce9d90d92f35b7748dda9b80b13edf1c492ea"
+          "sha256": "9d2c912d877d56926eb36d8b5c64c5c1e6d5c6d1f1148e3460d804900fe64428"
         }
       ],
       "keepers": null
@@ -1879,7 +1963,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -1925,7 +2009,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -1971,7 +2055,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -2017,7 +2101,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -2060,7 +2144,7 @@
         {
           "kind": "direct_callers",
           "subject": "_Z10UuidToIntsRK5CUuidPi",
-          "sha256": "db130c4a0bf07baab2a7cb515f9d9a8c506446624efe5491f9a78617bc92c753"
+          "sha256": "7a006c92b58a2032f682b27b50d0178d03918eb9aa076c4bb2d09f60e3252844"
         }
       ],
       "keepers": null
@@ -2079,7 +2163,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK5CUuideqERKS_",
-          "sha256": "21a5d5dd38ab0d8ef06c5c1e7228b9f840cd213026cb08a39f57bd8d39e5d759"
+          "sha256": "66dfa22f5188240f16c1276da4ae264f5fc4290fa477c56024d3f1eb88734d01"
         },
         {
           "kind": "direct_callers",
@@ -2089,7 +2173,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK5CUuidneERKS_",
-          "sha256": "3b08a916d9cdbb1df439b83406dce9d90d92f35b7748dda9b80b13edf1c492ea"
+          "sha256": "9d2c912d877d56926eb36d8b5c64c5c1e6d5c6d1f1148e3460d804900fe64428"
         }
       ],
       "keepers": null
@@ -2108,7 +2192,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK5CUuideqERKS_",
-          "sha256": "21a5d5dd38ab0d8ef06c5c1e7228b9f840cd213026cb08a39f57bd8d39e5d759"
+          "sha256": "66dfa22f5188240f16c1276da4ae264f5fc4290fa477c56024d3f1eb88734d01"
         },
         {
           "kind": "direct_callers",
@@ -2118,7 +2202,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK5CUuidneERKS_",
-          "sha256": "3b08a916d9cdbb1df439b83406dce9d90d92f35b7748dda9b80b13edf1c492ea"
+          "sha256": "9d2c912d877d56926eb36d8b5c64c5c1e6d5c6d1f1148e3460d804900fe64428"
         }
       ],
       "keepers": null
@@ -2142,17 +2226,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12CUuidManagerC2Ev",
-          "sha256": "220fc77f8a12d3611f3ccdf300b97264135d8fd3bb32e2d322a872698a9fddec"
+          "sha256": "46c1e661401375c12e6c5f3419d5c037f77b2f89e69f4120a74d7bccb429aee4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12CUuidManagerD2Ev",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager10LookupUuidE5CUuid",
-          "sha256": "0b087ed497cda54fe885293a0e5cb46d28f1437569617149aa03a2b01e942be8"
+          "sha256": "e8d899fb5cf520a4155efaff7f8f143b130f4dc4b742cf715f85d4a3afdfe952"
         },
         {
           "kind": "direct_callers",
@@ -2162,32 +2246,32 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager10UnpackUuidEP9CUnpackerP5CUuid",
-          "sha256": "2f6d7751e87e4278019e1d94465106ae6dbe791ec07c8c9bdb09bb1f2ef2c791"
+          "sha256": "ce69549396377af5a73450efb599ee222a371cf87de41588bd50cf04f7b9ed45"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager7GetNameEi",
-          "sha256": "495d4685401744b83e66e7d65c457e2a75ccc89739cbbd49f30ca797491e71bb"
+          "sha256": "df9c197c0eb29052402f9f2da98c7119928a467aa1a2937704116b1e4b3c4741"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager7GetUuidEi",
-          "sha256": "7f4530f7f4426a2a311764d91fb78948120065e204577f1a3f16cb513e37b648"
+          "sha256": "b336b4953173500babb5ca65f7cc666a41b6bcc5872f415376a57f33254020b6"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager8NumUuidsEv",
-          "sha256": "185284acfec53431ff3ffbb335def1737c79038951ae1aa79372dadd53fac74b"
+          "sha256": "7f500c01692f16fb27169ba435d7fb72944e9d2891445878769714d5cd928fe1"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager8PackUuidEiP7CPacker",
-          "sha256": "bdca0872b84382ab051e1c3e72f4e68b85ca38aac5354a136db6cfdfc015468f"
+          "sha256": "bce8ccc28e9a0be42c0781d8012914624ed48a1ab39b2b2793d236f84c82c671"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager9DebugDumpEv",
-          "sha256": "2781db95695f7ba3857521aaa85c34b7587bbddb09efbec94a9fd279922d8696"
+          "sha256": "f2d53e420bb2358301181a6854b3262977aa06b50f7a15145b4b0bf112c7f659"
         }
       ],
       "keepers": null
@@ -2335,12 +2419,12 @@
         {
           "kind": "function_closure",
           "subject": "_Z18secure_random_fillPvj",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "library",
           "subject": "_Z18secure_random_fillPvj",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
@@ -2380,27 +2464,27 @@
         {
           "kind": "function_closure",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN14CConsoleLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN16CAssertionLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "library",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
@@ -2422,12 +2506,12 @@
         {
           "kind": "function_closure",
           "subject": "dbg_assert_imp",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "library",
           "subject": "dbg_assert_imp",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
@@ -2467,27 +2551,27 @@
         {
           "kind": "function_closure",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN14CConsoleLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN16CAssertionLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "library",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
@@ -2509,12 +2593,12 @@
         {
           "kind": "function_closure",
           "subject": "dbg_assert_imp",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "library",
           "subject": "dbg_assert_imp",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
