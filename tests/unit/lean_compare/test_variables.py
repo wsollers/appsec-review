@@ -194,6 +194,16 @@ def test_errno_is_a_variable_of_a_function_that_asks_for_it() -> None:
     assert isinstance(other, _Plan) and comparer.variables([other]) == {}
 
 
+def test_which_variables_have_pointers_in_them() -> None:
+    types = {"a": "i64", "b": "ptr", "c": "[2 x %pair]", "d": "[4 x i32]", "e": "{ i32, [2 x i32] }"}
+    lines = ["%pair = type { i32, ptr }", *(f"@{name} = global {kind} zeroinitializer, align 8" for name, kind in types.items()),
+             "define i32 @f() {", *(f"  %{name} = load i32, ptr @{name}, align 4" for name in types), "  ret i32 %a", "}"]
+    p = project("\n".join(lines))
+    state = model(p).state
+    assert sorted(state) == [*types]
+    assert variables.with_pointers(p.statics, variables.with_errno(state, "0.cpp", ["__errno_location"])) == ["b", "c"]
+
+
 @pytest.mark.parametrize(("private", "result"), [(frozenset({0}), "value"), (frozenset(), "mismatch")], ids=["skipped", "compared"])
 def test_the_last_value_of_a_variable_can_be_left_out(private: frozenset[int], result: str) -> None:
     run = native("1.0 ok i 1 R 0 v 4 1 07000000 ]")

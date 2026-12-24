@@ -466,7 +466,8 @@ class Comparer:
         except NotRecorded as e:
             result.reason = both_reasons(why, str(e))
             return None
-        result.untried = {d.assumption_id: clauses for d in rows if (clauses := untried(d))}
+        pointers = variables.with_pointers(library.project.statics, self.state(library, result.key))
+        result.untried = {d.assumption_id: clauses for d in rows if (clauses := untried(d, pointers))}
         return found
 
     def plan(

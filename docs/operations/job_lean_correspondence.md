@@ -97,9 +97,10 @@ If a function calls one of them by name, all its outside functions get **chosen 
 - `replaced` counts these answers as `chosen` and not as `recorded`.
 
 Such a record says that the model and the code agree when the outside functions behave as the assumptions say. It
-says nothing about whether they really do, so their descriptions keep `not_run`. Three things are never chosen: an
-exception, an object that a library keeps for itself, and what a call reads. A change behind two pointers may
-never be chosen either. `untried` in `replaced` lists the clauses of the assumption that possibly no answer used, so
+says nothing about whether they really do, so their descriptions keep `not_run`. Never chosen are an
+exception, an object that a library keeps for itself, what a call reads, a new object that the call only stores a
+pointer to, and a new pointer in a variable. Of a list, only the first entry is released. A change behind two
+pointers may never be chosen either. `untried` in `replaced` lists the clauses of the assumption that possibly no answer used, so
 the record says nothing about how the function goes on after them. An input is inconclusive if no
 allowed answer is found or a run makes more than 64 calls. A function stays at `none`, with the reason, if one of
 its outside functions has no description that this works with. The stand-ins change only memory that the call can
@@ -171,6 +172,27 @@ after its factors were checked, which can never be true.
   a statement that has no C version here. The check refuses such a function and names the reason.
 - **One known difference:** the model allows `memcpy` with the same address twice, as LLVM does. The C standard
   does not, so a finding about that alone cannot be decided with the model.
+
+### Inputs on which they differ
+
+`lean_comparison_disagreement` keeps such inputs, because another seed or number of inputs may not produce them again.
+Each comparison adds the smallest one of each function. A record has the input, what differed, and the modeled
+functions that ran. A function without code of its own in the native build counts as run if one that calls it
+ran. If the build cannot show what ran, `traced` is false and the record lists everything that the function can call.
+
+The deciding jobs hold back every refutation that uses one of these functions, also in later rounds and in other
+contracts. To end this, the same input has to run again. Each comparison therefore also runs the inputs of all saved
+rounds on which this function, or the same one under an earlier name, differed before. The record lists the
+result in `rechecked`:
+
+| Result | What is published |
+| --- | --- |
+| Both sides agree now | A row with the modeled functions that were seen to run. |
+| The input no longer fits, or nobody can tell | A row with the reason in `problem`. The function stays undecided. |
+| They still differ | No row, but a new `lean_comparison_disagreement`. |
+
+An input does not fit if the function has other parameters, or if a structure has another size or its members
+other places. Members that changed their meaning but not their place are not noticed.
 
 ### Which build is compared
 
@@ -294,7 +316,7 @@ runs both sides and judges the results. No AI model is used.
 6. Compare the other functions in groups of one source file. A function that the contract names is compared together
    with everything it calls, and the one with the fewest models left to compare is always next. A round that runs out
    of time so leaves as many named functions complete as it can. For each group:
-   1. Generate the inputs, and choose deliberately wrong models.
+   1. Generate the inputs, add those on which the function differed before, and choose deliberately wrong models.
    2. Build the native code twice, once for each group of sanitizers, and run every input in both builds.
       The static initializers of the target do not run, because each case sets the variables that its model reads.
       Record the answers of functions outside the model.
@@ -320,6 +342,7 @@ the result is the same:
 - the functions that the contract names for its callbacks
 - what the contract says about the functions outside the model that it calls. Who else calls these does not matter.
 - the compiled functions that get no model, if a pointer in the inputs can lead to a function
+- the inputs of earlier rounds that have to run again
 
 If one of them differs, the function is compared again. A comparison is not used for another contract if the function
 could not be compared, an input failed, or a part of the evidence was missing, such as the memory sanitizer build.
@@ -350,6 +373,8 @@ flowchart TD
   judge --> records["lean_function_correspondence: one record per function"]
   kept --> records
   judge --> described["lean_description_tests: do the calls fit the assumptions?"]
+  judge --> differ["lean_comparison_disagreement: inputs on which they differ"]
+  round -- inputs that differed before --> inputs
   judge --> io["lean_correspondence_tool_io: transcripts and receipts"]
   holds --> items["lean_correspondence_round_items: what happened to each record"]
 ```
@@ -363,7 +388,7 @@ flowchart TD
 | `PRODUCER_BLOCKED` | No comparison could start for a component, or its functions could not be compared because an image is missing, is not the pinned one, or has another Lean version than the models were made with. | Restore the image, or rerun `job_lean_model_generation` when the new image is wanted. Then resume the run. |
 | `PROVENANCE_UNAVAILABLE` | The model that would be tested is not the one the manifest names. | Rerun `job_lean_model_generation`. |
 | `PRODUCER_REPORTED_GAP` | The library cannot compare some functions, a part of the evidence is missing, such as the memory sanitizer build, or an assumption could not be checked against any call. | Each record says why. |
-| `INPUT_UNAVAILABLE` | The inputs or the earlier round of one component could not be read. | Fix the named input. The other components are not affected. |
+| `INPUT_UNAVAILABLE` | The inputs or the earlier round of one component could not be read, or the inputs on which a model and its code differed in the round of any contract. | Fix the named input. The other components are not affected. Without those inputs the functions stay undecided. |
 
 A disagreement or a contradicted assumption is a result and not a gap. A disagreement can be a fault of the model or of the
 comparison, so the reason gives one example, and the transcript lists every input that disagreed. A `tested` record can
@@ -409,6 +434,9 @@ A record is kept unchanged, with the same hash, while all of these are the same:
 - the list of functions without a model, because no input leads a pointer to one of them;
 - the Lean toolchain, the compiler, the image and the three comparison settings.
 
+It is also not kept if an [input on which the function differed](#inputs-on-which-they-differ) has not run with the
+present model and test program, for example one that a search for a counterexample found.
+
 Otherwise the function is compared again, and the new record has a new identity. A later job then has to decide
 again everything that used the old one.
 
@@ -427,8 +455,8 @@ and the record is not kept if one of them changed, was added or was removed.
 kept record stays with the run that made it.
 
 The saved round holds claim IDs and earlier outcomes for other jobs. This job loads only the contract,
-the inventory, the correspondence records and the results about assumptions, and does not check the rest of the
-round.
+the inventory, the correspondence records, the results about assumptions and the inputs on which a model and its code
+differed, and does not check the rest of the round. It reads those inputs from the saved rounds of all contracts.
 
 Within one run, the job is repeated as a whole. A repeated job still keeps the records of the earlier round,
 but not those of its own earlier attempt: these comparisons are made again. After a complete saved round
@@ -440,7 +468,8 @@ that is little work. In a first run over all contracts it can be many hours, so 
 | --- | --- |
 | `lean_function_correspondence` | `<component>/<hash of the function ID>.json` |
 | `lean_description_tests` | `<component>/<hash of tests_id>.json` |
-| `lean_correspondence_round_items` | `<component>/correspondence-round-items.json` |
+| `lean_comparison_disagreement` | `<component>/<hash of disagreement_id>.json` |
+| `lean_correspondence_round_items` | `<component>/correspondence-round-items.json`, which also lists the hashes of those inputs |
 | `lean_correspondence_tool_io` | `<component>/transcripts/<transcript hash>.jsonl`, `<component>/receipts/`, and `<component>/notes.json` |
 
 The transcript hash is the one the record names. The transcript of a comparison made for another contract is in the
