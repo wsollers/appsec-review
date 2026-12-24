@@ -1253,29 +1253,19 @@ class Objects:
         all of them, and ``targets`` does not name them there."""
         return {key for thing in self.outside.members if thing.kind in CODE for key in (thing.key or "").split("\0") if key}
 
-    def single(self, points: Iterable[int]) -> set[int]:
-        """These places with every group replaced by its members."""
-        out = set()
-        for p in points:
-            thing, at = self.places[p]
-            if isinstance(thing, Group):
-                out |= {self.place(member, at) for member in thing.whole()}
-            else:
-                out.add(p)
-        return out
-
     def argument(self, key: str, k: int) -> set[int]:
-        """Everything that argument ``k`` of a function can point at, for all of its callers."""
+        """Everything that argument ``k`` of a function can point at, for all of its callers. Here and below, a place
+        in a group stands for the one in each member."""
         out: set[int] = set()
         for (_, name), i in self.instances.items():
             if name == key and k < i.code.parameters:
                 out |= self.leads(i.base + k)
-        return self.single(out)
+        return out
 
     def returned(self, key: str) -> set[int]:
         """Everything that the result of a function can point at."""
         found = [i for (_, name), i in self.instances.items() if name == key]
-        return self.single(set().union(*(self.leads(i.base + i.code.names[RESULT]) for i in found)))
+        return set().union(*(self.leads(i.base + i.code.names[RESULT]) for i in found))
 
     def variable(self, name: str) -> Thing:
         """A variable by the name it has in the model, which has the file of one that only its file can use."""
@@ -1289,9 +1279,13 @@ class Objects:
         return found
 
     def held(self, thing: Thing, at: Shift, size: int | None = WORD) -> set[int]:
-        """The addresses stored in a part of an object."""
-        found = set().union(*(self.leads(n) for c, n in thing.cells.items() if c.meets(WORD, at, size)))
-        return self.single(found)
+        """The addresses stored in a part of an object, or of every object of a group."""
+        things = tuple(thing.whole()) if isinstance(thing, Group) else (thing,)
+        self.spend(len(things))
+        cells = {self.find(n) for t in things for c, n in t.cells.items() if c.meets(WORD, at, size)}
+        self.spend(sum(len(self.points[n]) for n in cells))
+        found = set().union(*(self.points[n] for n in cells))
+        return found | {self.place(t, ANYWHERE) for t in things if t.kind == "library"}
 
     def index(self) -> Changed:
         """All writes and releases, by object."""

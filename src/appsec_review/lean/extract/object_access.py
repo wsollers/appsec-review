@@ -2,7 +2,7 @@
 
 A program is followed once, for the facts of all contracts that name it. What holds for a fact is the
 union over the programs of its contract, so a function is cleared only if no program lets it get to the
-object.
+object. A program that cannot be followed is an obstacle for the facts that name it, not for the others.
 """
 
 from __future__ import annotations
@@ -11,8 +11,10 @@ import posixpath
 import re
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
+from typing import Generic, TypeVar
 
 from ..determination.component import ComponentContract, ExternalAssumption
 from ..determination.inventory import CallGraph, SnapshotInventory
@@ -23,8 +25,9 @@ from .manifest import scoped_functions
 from .object_facts import Changes, Found, Listed
 from .objects import Key, Objects, Thing, TooLarge
 
-#: What to do with a followed program, or with None and the reason why it could not be followed.
-Followed = Callable[[Objects | None, str], None]
+T = TypeVar("T")
+#: Runs a step, perhaps in a process of its own, or raises ``Unfollowed``.
+Alone = Callable[[Callable[[], T]], T]
 
 #: Assembly outside functions that only makes a symbol visible, or not. ``<iostream>`` has one such line.
 _VISIBLE = re.compile(r"\s*\.(?:globl|global|hidden)\s+[\w$.]+\s*")
@@ -32,21 +35,39 @@ _KINDS = {"variable": ObjectKind.VARIABLE, "local": ObjectKind.LOCAL, "heap": Ob
 
 
 @dataclass
-class _Fact:
-    contract: ComponentContract
-    assumption: ExternalAssumption
-    rows: list[Listed] = field(default_factory=list)
-    #: The files with the ``main`` of each program. None stands for the whole build.
-    programs: dict[str | None, None] = field(default_factory=dict)
+class _Effects:
+    """What the program does to one fact."""
+
     obstacles: dict[str, None] = field(default_factory=dict)
     objects: dict[FoundObject, None] = field(default_factory=dict)
     ways: dict[str, set[AccessWay]] = field(default_factory=lambda: defaultdict(set))
     reasons: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
-    #: The listed functions that make the fact true or end it.
-    turning: set[str] = field(default_factory=set)
     around: set[str] = field(default_factory=set)
     called_outside: set[str] = field(default_factory=set)
     ran: bool = False
+
+    def add(self, other: _Effects) -> None:
+        self.obstacles |= other.obstacles
+        self.objects |= other.objects
+        for mine, more in ((self.ways, other.ways), (self.reasons, other.reasons)):
+            for key, found in more.items():
+                mine[key] |= found
+        self.around |= other.around
+        self.called_outside |= other.called_outside
+        self.ran |= other.ran
+
+
+@dataclass
+class _Fact(_Effects):
+    """A fact, and what all programs together do to it."""
+
+    contract: ComponentContract = field(kw_only=True)
+    assumption: ExternalAssumption = field(kw_only=True)
+    rows: list[Listed] = field(default_factory=list)
+    #: The files with the ``main`` of each program. None stands for the whole build.
+    programs: dict[str | None, None] = field(default_factory=dict)
+    #: The listed functions that make the fact true or end it.
+    turning: set[str] = field(default_factory=set)
 
     def answer(self) -> FactAccess:
         if not self.obstacles and not self.ran:
@@ -64,12 +85,21 @@ class _Fact:
 
 
 def object_access(program: Program, graph: CallGraph, contracts: Sequence[ComponentContract], access_id: str,
-                  target: str = "/target", *, also: Mapping[str, Followed] | None = None) -> ObjectAccess | None:
-    """Who can change what the facts of these contracts speak of, or None if they state none.
+                  target: str = "/target") -> ObjectAccess | None:
+    """Who can change what the facts of these contracts speak of, or None if they state none."""
+    return follow_programs(program, graph, contracts, access_id, target, also={})[0]
 
-    ``also`` has something to do with the result of each program, by the file with its ``main``, so that the
-    program is followed only once. It needs what the functions read, too."""
-    also = also or {}
+
+def follow_programs(
+    program: Program, graph: CallGraph, contracts: Sequence[ComponentContract], access_id: str, target: str = "/target", *,
+    also: Mapping[str, Callable[[Objects], T]], alone: Alone[_Followed[T]] = lambda step: step(),
+    report: Callable[[str], None] = lambda reason: None,
+) -> tuple[ObjectAccess | None, dict[str, T | Unfollowed]]:
+    """The object access of the contracts, and what ``also`` makes of each program, by the file with its ``main``.
+
+    Every program is followed once. ``also`` needs what the functions read, too. ``alone`` gets the work on one
+    program, and ``report`` the reason for each that could not be followed."""
+    results: dict[str, T | Unfollowed] = {}
     facts = list(_facts(contracts, graph))
     for path in sorted(program.incomplete):
         for fact in facts:
@@ -79,21 +109,19 @@ def object_access(program: Program, graph: CallGraph, contracts: Sequence[Compon
         more = also.get(main_path) if main_path is not None else None
         if not here and more is None:
             continue
-        objects, reason = None, ""
         try:
-            objects = follow(program, graph.inventory, main_path, {row.key for fact in here for row in fact.rows}, target,
-                             reads=more is not None)
+            followed = alone(lambda: _follow(program, graph.inventory, main_path, here, more, target))
         except Unfollowed as error:
-            reason = str(error)
-            for fact in here:
-                fact.obstacles[reason] = None
-        else:
-            _add(objects, graph.inventory, main_path, here, Names(objects, target))
-        if more is not None:
-            more(objects, reason)
-    if not facts:
-        return None
-    return ObjectAccess(access_id, graph.inventory.ref, tuple(fact.answer() for fact in facts))
+            stopped = Unfollowed(f"{_where(main_path)}: {error}")
+            followed = _Followed(stopped, stopped)
+        for reason in dict.fromkeys(str(row) for row in (followed.effects, followed.other) if isinstance(row, Unfollowed)):
+            report(reason)
+        for number, fact in enumerate(here):
+            fact.add(_Effects({str(followed.effects): None}) if isinstance(followed.effects, Unfollowed)
+                     else followed.effects[number])
+        if main_path is not None and more is not None and followed.other is not None:
+            results[main_path] = followed.other
+    return ObjectAccess(access_id, graph.inventory.ref, tuple(fact.answer() for fact in facts)) if facts else None, results
 
 
 def _facts(contracts: Sequence[ComponentContract], graph: CallGraph) -> Iterator[_Fact]:
@@ -103,7 +131,7 @@ def _facts(contracts: Sequence[ComponentContract], graph: CallGraph) -> Iterator
         for assumption in contract.assumptions:
             if assumption.keepers is None:
                 continue
-            fact = _Fact(contract, assumption)
+            fact = _Fact(contract=contract, assumption=assumption)
             for name in (contract.contract_id, *assumption.keepers.contracts):
                 same = next((row for row in known[name].assumptions if row.assumption_id == assumption.assumption_id
                              and row.keepers is not None), None) if name in known else None
@@ -136,61 +164,104 @@ class Unfollowed(ValueError):
     """Why the pointers of a program could not be followed."""
 
 
+@dataclass
+class _Followed(Generic[T]):
+    """What one program does to each of the facts, and what else was asked about it. Small enough to be sent
+    from one process to another."""
+
+    effects: list[_Effects] | Unfollowed
+    other: T | Unfollowed | None
+
+
+def _follow(program: Program, inventory: SnapshotInventory, main_path: str | None, facts: Sequence[_Fact],
+            more: Callable[[Objects], T] | None, target: str) -> _Followed[T]:
+    where = _where(main_path)
+    out: _Followed[T] = _Followed([], None)
+    try:
+        with _within_limits(where):
+            objects = follow(program, inventory, main_path, {row.key for fact in facts for row in fact.rows}, target,
+                             reads=more is not None)
+    except Unfollowed as error:
+        return _Followed(error, error)
+    try:
+        with _within_limits(where):
+            if facts:
+                out.effects = _effects(objects, inventory, where, facts, Names(objects, target))
+    except Unfollowed as error:
+        out.effects = error
+    try:
+        with _within_limits(where):
+            out.other = more(objects) if more is not None else None
+    except Unfollowed as error:
+        out.other = error
+    return out
+
+
+def _where(main_path: str | None) -> str:
+    return "the build" if main_path is None else f"the program of {main_path}"
+
+
+@contextmanager
+def _within_limits(where: str) -> Iterator[None]:
+    try:
+        yield
+    except TooLarge as error:
+        raise Unfollowed(f"{where} is too large to follow every pointer in it: {error}") from error
+    except RecursionError as error:
+        raise Unfollowed(f"{where} has expressions that are nested too deeply") from error
+
+
 def follow(program: Program, inventory: SnapshotInventory, main_path: str | None, asked: Collection[str], target: str,
            *, reads: bool = False) -> Objects:
     """Follow every pointer in one program, or in the whole build if ``main_path`` is None."""
-    where = "the build" if main_path is None else f"the program of {main_path}"
     mains: list[Key] | None = None
     if main_path is not None:
         mains = [program.by_key[row.key] for row in inventory.functions
                  if row.linkage_name == "main" and row.in_target and row.source_path == main_path]
         if not mains:
             raise Unfollowed(f"the build has no main in {main_path}")
-    try:
-        objects = Objects(program, asked, target, mains=mains, reads=reads)
-        if doubt := _doubt(program, objects.units):
-            raise Unfollowed(doubt)
-        objects.solve()
-    except TooLarge as error:
-        raise Unfollowed(f"{where} is too large to follow every pointer in it: {error}") from error
-    except RecursionError as error:
-        raise Unfollowed(f"{where} has expressions that are nested too deeply") from error
+    objects = Objects(program, asked, target, mains=mains, reads=reads)
+    if doubt := _doubt(program, objects.units):
+        raise Unfollowed(doubt)
+    objects.solve()
     return objects
 
 
-def _add(objects: Objects, inventory: SnapshotInventory, main_path: str | None, facts: Sequence[_Fact], names: Names) -> None:
-    """Add what one program does to the facts."""
-    where = "the build" if main_path is None else f"the program of {main_path}"
+def _effects(objects: Objects, inventory: SnapshotInventory, where: str, facts: Sequence[_Fact], names: Names) -> list[_Effects]:
     changes = Changes(objects)
     running = {key for _, key in objects.instances}
+    out = []
     for fact in facts:
+        effects = _Effects()
+        out.append(effects)
         rows = [row for row in fact.rows if row.key in running]
         try:
             found = changes.about(rows)
         except ValueError as error:
-            fact.obstacles[f"the fact cannot be followed: {error}"] = None
+            effects.obstacles[f"the fact cannot be followed: {error}"] = None
             continue
-        fact.ran |= bool(rows)
+        effects.ran = bool(rows)
         listed = {row.key for row in rows}
-        fact.around |= changes.order(listed, fact.turning, found.things)
-        fact.called_outside |= objects.called_outside(listed)
-        _note(fact, found, names)
+        effects.around |= changes.order(listed, fact.turning, found.things)
+        effects.called_outside |= objects.called_outside(listed)
+        _note(effects, found, names)
         for key in found.unreached:
-            fact.obstacles[f"in {where}, nothing is known about the object that {inventory_name(inventory, key)} gets"] = None
+            effects.obstacles[f"in {where}, nothing is known about the object that {inventory_name(inventory, key)} gets"] = None
+    return out
 
 
 def inventory_name(inventory: SnapshotInventory, key: str) -> str:
     return next((row.qualified_name for row in inventory.functions if row.key == key), key)
 
 
-def _note(fact: _Fact, found: Found, names: Names) -> None:
+def _note(effects: _Effects, found: Found, names: Names) -> None:
     for thing in found.things:
-        fact.objects[names.object(thing)] = None
+        effects.objects[names.object(thing)] = None
     for key, ways in found.changes.items():
-        fact.ways[key] |= {AccessWay(way) for way in ways}
+        effects.ways[key] |= {AccessWay(way) for way in ways}
     for key, reasons in found.unclear.items():
-        fact.ways[key].add(AccessWay.UNCLEAR)
-        fact.reasons[key] |= {one_line(reason) for reason in reasons}
+        effects.ways[key].add(AccessWay.UNCLEAR)
+        effects.reasons[key] |= {one_line(reason) for reason in reasons}
 
 
 def _doubt(program: Program, units: Iterable[str]) -> str:

@@ -12,6 +12,7 @@ import pytest
 
 from appsec_review.config import load_config
 from appsec_review.jobs.job_lean_model_generation import job as job_module
+from appsec_review.jobs.job_lean_model_generation.alone import alone
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.answering import ContractChoice
 from appsec_review.lean.determination.component import ComponentContract
@@ -28,7 +29,8 @@ from appsec_review.lean.determination.model import LinkedLibrary, ModelManifest
 from appsec_review.lean.determination.object_access import AccessWay, ObjectAccess
 from appsec_review.lean.determination.thread_access import ThreadAccess
 from appsec_review.lean.determination.vocabulary import AuthorKind, NotModeledReason, TypeForm
-from appsec_review.lean.extract import library, returning
+from appsec_review.lean.extract import library, object_access, returning
+from appsec_review.lean.extract.object_access import Unfollowed
 from appsec_review.lean.saved_capture import load_capture
 from appsec_review.runtime.resume import ResumePlanner
 from tests.unit.job_lean_model_generation import fakes
@@ -621,8 +623,48 @@ def test_what_other_threads_can_write_is_published_for_every_named_program(bench
     assert sum(counts["obstacles"].values()) == 1
 
 
+def test_a_program_over_its_limit_is_a_gap_and_the_others_keep_their_answers(bench: Bench) -> None:
+    files = {"a.c": COUNTS["a.c"], "b.c": "main ir %1 = call i32 @set(i32 1) ; ret i32 %1\n"}
+    contract = keeping(bench.contract(files, ("set",), "set"), "set")
+    contract["programs"] = [{"program_id": path, "main_path": path, "callers_checked": True, "function_ids": None}
+                            for path in ("a.c", "b.c")]
+    follow = object_access.follow
+
+    def endless(program: Any, inventory: Any, main_path: str | None, *rest: Any, **more: Any) -> Any:
+        while main_path == "b.c":
+            pass
+        return follow(program, inventory, main_path, *rest, **more)
+
+    bench.monkeypatch.setattr(object_access, "follow", endless)
+    got = bench.run({"set": contract}, files, settings="program_seconds = 1")
+
+    why = "the program of b.c: following every pointer in it was given up: reading stopped after 1 seconds of processor time"
+    assert [gap["reason"] for gap in got.result["gaps"]] == [
+        f"for build profile {fakes.PROFILE}, nothing is known about who changes an object or which thread writes what in "
+        f"one of the programs: {why}"]
+    fact, = examples.closed(ObjectAccess.from_mapping(
+        got.read("lean_object_access", f"{fakes.PROFILE}/object-access.json"))).facts
+    assert fact.obstacles == (why,) and [row.key for row in fact.functions] == ["bump", "set"]
+    threads = ThreadAccess.from_mapping(got.read("lean_thread_access", f"{fakes.PROFILE}/thread-access.json"))
+    assert {row.main_path: bool(row.functions) for row in threads.programs} == {"a.c": True, "b.c": False}
+    assert got.component("set")["status"] == "generated"
+
+
+def test_a_program_that_needs_too_much_memory_ends_alone() -> None:
+    def grows() -> int:
+        held = []
+        while True:
+            held.append(bytearray(2**24))
+
+    with pytest.raises(Unfollowed, match="more than 200 MB of memory"):
+        alone(grows, 20, 200)
+    assert alone(lambda: len(bytearray(2**26)), 20, 200) == 2**26
+    with pytest.raises(KeyError, match="a mistake"):
+        alone(lambda: {}["a mistake"], 20, 200)
+
+
 def test_objects_that_cannot_be_followed_cost_no_component_its_models(bench: Bench) -> None:
-    def broken(*_: Any) -> Any:
+    def broken(*_: Any, **__: Any) -> Any:
         raise MemoryError("too many objects")
 
     bench.monkeypatch.setattr(job_module, "program_access", broken)

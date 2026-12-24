@@ -6,7 +6,8 @@ It uses the same run of the solver as ``object_access``, because that is what ta
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
+from functools import partial
 
 from ..determination.component import ComponentContract
 from ..determination.inventory import CallGraph, SnapshotInventory
@@ -15,7 +16,7 @@ from ..determination.thread_access import (CodeLines, Contested, FunctionThreads
                                            ThreadStart)
 from .inventory import Program
 from .manifest import scoped_functions
-from .object_access import Followed, Names, object_access, one_line
+from .object_access import Alone, Names, Unfollowed, follow_programs, one_line
 from .objects import Objects
 from .threads import Found, Start, Threads, User
 
@@ -23,8 +24,11 @@ _NAMED = 6
 
 
 def program_access(program: Program, graph: CallGraph, contracts: Sequence[ComponentContract], name: str,
-                   target: str = "/target") -> tuple[ObjectAccess | None, ThreadAccess | None]:
-    """Both records for one build, whose inventory is called ``inventory:<name>``. None stands for one without content."""
+                   target: str = "/target", *, alone: Alone = lambda step: step(),
+                   report: Callable[[str], None] = lambda reason: None) -> tuple[ObjectAccess | None, ThreadAccess | None]:
+    """Both records for one build, whose inventory is called ``inventory:<name>``. None stands for one without content.
+
+    ``alone`` and ``report`` are those of ``follow_programs``."""
     asked: dict[str, set[str]] = defaultdict(set)
     unseen: dict[str, dict[str, None]] = defaultdict(dict)
     for contract in contracts:
@@ -34,19 +38,15 @@ def program_access(program: Program, graph: CallGraph, contracts: Sequence[Compo
                                      if row.function_ids is None or function_id in row.function_ids}
             if not row.callers_checked:
                 unseen[row.main_path][f"the build does not have every file of program {row.program_id}"] = None
-    found: dict[str, ProgramThreads] = {}
-
-    def add(main_path: str) -> Followed:
-        def followed(objects: Objects | None, reason: str) -> None:
-            found[main_path] = (_threads(objects, graph.inventory, main_path, asked[main_path], unseen[main_path], target)
-                                if objects is not None else ProgramThreads(main_path, (), (), (), (one_line(reason),)))
-        return followed
-
-    facts = object_access(program, graph, contracts, f"object-access:{name}", target,
-                          also={path: add(path) for path in asked})
+    facts, found = follow_programs(
+        program, graph, contracts, f"object-access:{name}", target, alone=alone, report=report,
+        also={path: partial(_threads, inventory=graph.inventory, main_path=path, asked=keys, unseen=unseen[path], target=target)
+              for path, keys in asked.items()})
     if not found:
         return facts, None
-    return facts, ThreadAccess(f"thread-access:{name}", graph.inventory.ref, tuple(found[path] for path in sorted(found)))
+    return facts, ThreadAccess(f"thread-access:{name}", graph.inventory.ref, tuple(
+        ProgramThreads(path, (), (), (), (one_line(str(row)),)) if isinstance(row, Unfollowed) else row
+        for path, row in sorted(found.items())))
 
 
 def _threads(objects: Objects, inventory: SnapshotInventory, main_path: str, asked: Collection[str],

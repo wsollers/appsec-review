@@ -12,8 +12,8 @@ there is not one the fact is used for.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Collection, Iterable, Iterator, Mapping
+from dataclasses import dataclass, field, replace
 from math import gcd
 
 from ..determination.expressions import ERRNO, IS_SET, Scope, Term, condition, function_names
@@ -49,7 +49,8 @@ class Listed:
 
 @dataclass(frozen=True)
 class Region:
-    """Bytes a fact speaks of. ``contents`` is false if only their being there matters."""
+    """Bytes a fact speaks of, in an object or in each one of a group. ``contents`` is false if only their being there
+    matters."""
 
     thing: Thing
     at: Shift
@@ -133,13 +134,14 @@ class Changes:
         self.above: dict[str, set[str]] = {}
 
     def about(self, listed: Iterable[Listed]) -> Found:
-        out = Found()
+        out, regions = Found(), set()
         for row in listed:
             look = _Look(self.objects, row)
             look.at(look.term)
             if not look.reached:
                 out.unreached.append(row.key)
-            out.regions |= look.regions
+            regions |= look.regions
+        out.regions = {part for r in regions for part in self._parts(r)}
         things = out.things
         changes = {t: self.accesses[t] for t in things}
         for r in out.regions:
@@ -157,6 +159,18 @@ class Changes:
             for function, reasons in self.objects.lost.items():
                 out.unclear[function] |= reasons
         return out
+
+    def _parts(self, r: Region) -> Iterator[Region]:
+        """The same bytes in the objects themselves, for a region in a group or in the text of a string."""
+        things = tuple(r.thing.whole()) if isinstance(r.thing, Group) else (r.thing,)
+        self.objects.spend(len(things))
+        for thing in things:
+            if thing.kind in ("constant", "function", "versions"):
+                continue
+            if thing.parent is None:
+                yield replace(r, thing=thing)
+            else:  # The text of a string in the string itself: it ends where its buffer ends.
+                yield Region(thing.parent, r.at.plus(thing.start), min(r.size or STRING, STRING - INLINE), r.contents)
 
     def order(self, listed: Collection[str], turning: Collection[str], things: Collection[Thing]) -> set[str]:
         """The functions in which it matters when ``listed`` ones run on these objects.
@@ -275,17 +289,10 @@ class _Look:
                     self.region(p, 1, False)
 
     def region(self, p: Term, size: int | None, contents: bool) -> None:
-        for thing, at in self.places(p):
-            if thing.kind in ("constant", "function", "versions"):
-                continue
-            most = size
-            if thing.parent is not None:
-                # The text of a string in the string itself: it ends where its buffer ends.
-                thing, at, most = thing.parent, at.plus(thing.start), min(size or STRING, STRING - INLINE)
-            self.regions.add(Region(thing, at, most, contents))
+        self.regions |= {Region(thing, at, size, contents) for thing, at in self.places(p)}
 
     def places(self, p: Term) -> Places:
-        """What a pointer can lead to."""
+        """What a pointer can lead to. A group stands for its members."""
         if p.op == "parameter":
             found = self.o.argument(self.key, self.index[p.name])
         elif p.op == "result":
@@ -306,8 +313,6 @@ class _Look:
             found = set()
             for thing, at in self.places(p.args[0]):
                 found |= self.o.held(thing, at)
-                if thing.kind == "library":
-                    found.add(self.o.place(thing, ANYWHERE))
         else:
             raise ValueError(f"cannot follow the pointer {p.op}")
         out = {self.o.places[k] for k in found}
