@@ -37,6 +37,7 @@ from ..extract.debuginfo import NoTypeInfo, Parameter, strip
 from .layout import (
     Cell,
     FIXED,
+    Held,
     Layout,
     NULL,
     NUMBER,
@@ -68,7 +69,7 @@ class Attempt:
     """One case while it changes. Buffers are copied when they are first written to."""
 
     def __init__(self, types: Types, rows: Sequence[Parameter | None], said: Stated, case: Case,
-                 known: Sequence[int], rng: random.Random, variables: Mapping[str, int] | None = None) -> None:
+                 known: Sequence[int], rng: random.Random, variables: Mapping[str, Held] | None = None) -> None:
         self.types, self.rows, self.said, self.known, self.rng = types, rows, said, known, rng
         self.variables, self.stored = variables or {}, places(case)
         self.case, self.own = Case(list(case.buffers), list(case.args)), set[int]()
@@ -406,7 +407,7 @@ class Attempt:
         if cell is None and (p[0] not in self.layout.arrays or not -1 <= to[1] <= max(self.size_of(to), 0)
                              or not self.write(p, bytes(8))):
             return False
-        if cell is not None and (cell.kind != "pointer" or not self.fits(cell, to)):
+        if cell is not None and (cell.kind not in ("pointer", "away") or not self.fits(cell, to)):
             return False
         b = self.buffer(p[0])
         b.data[p[1]:p[1] + 8] = bytes(8)
@@ -433,6 +434,8 @@ class Attempt:
         """Whether a pointer of this type may lead there."""
         if to[0] < 0:
             return cell.nullable and to == NULL
+        if cell.kind == "away":
+            return False
         if self.types.numbers(cell.type):
             unit = self.types.size(cell.type) or 1
             # A variable never grows, so it is no array here, but a condition can name it.
@@ -456,7 +459,7 @@ class Attempt:
                              if b == p[0] and at <= k < at + c.size), None)
                 if cell is None:
                     self.write((p[0], k), [self.rng.choice((0, self.rng.randrange(256)))])
-                elif cell.kind == "pointer" and p[0] not in self.layout.library:
+                elif cell.kind in ("pointer", "away") and p[0] not in self.layout.library:
                     self.write_pointer((p[0], cell.at), NULL)
                 elif cell.values:
                     self.write_number((p[0], cell.at), cell.size, self.rng.choice(cell.values))
@@ -785,7 +788,7 @@ def mentioned(t: Node) -> set[int]:
 
 
 def repaired(case: Case, said: Stated, types: Types, rows: Sequence[Parameter | None], rng: random.Random,
-             variables: Mapping[str, int] | None = None) -> Case:
+             variables: Mapping[str, Held] | None = None) -> Case:
     """The case after changes that make it meet the conditions of a statement, as far as that worked.
 
     Half of the cases also aim for the limits that a confirmation has to keep. ``variables`` has the debug

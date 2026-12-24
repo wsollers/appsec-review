@@ -30,7 +30,7 @@ class Cell:
 
     at: int
     size: int
-    kind: str  # number, float, bool, enum, pointer, string, count, vector, end, tree, entries, node or fixed
+    kind: str  # number, float, bool, enum, pointer, away, string, count, vector, end, tree, entries, node or fixed
     type: int | None = None
     values: tuple[int, ...] = ()
     nullable: bool = False
@@ -118,6 +118,10 @@ class Types:
         return strip(self.module, types[at])[0]
 
 
+#: The debug type of a variable, and the types of its file if that is not the file of the function.
+Held = int | tuple[Types, int]
+
+
 def moved(cells: Sequence[Cell], by: int) -> Iterator[Cell]:
     return (replace(c, at=c.at + by) for c in cells)
 
@@ -161,7 +165,7 @@ class Layout:
 class Walk:
     """Follows the types from the parameters and the variables through a case."""
 
-    def __init__(self, types: Types, case: Case, rows: Sequence[Parameter | None], variables: Mapping[str, int]) -> None:
+    def __init__(self, types: Types, case: Case, rows: Sequence[Parameter | None], variables: Mapping[str, Held]) -> None:
         self.types, self.case, self.out = types, case, Layout()
         stored = places(case)
         self.unknown = {b for kind, b in stored.items() if kind not in variables}
@@ -180,8 +184,10 @@ class Walk:
             elif (cell := passed(types, row)) is not None and cell.kind == "pointer":
                 self.follow(cell.type, to)
         for kind, b in stored.items():
-            if kind in variables:
-                self.follow(variables[kind], b)
+            if isinstance(held := variables.get(kind), tuple):
+                self.apart(*held, b)
+            elif held is not None:
+                self.follow(held, b)
         for b in self.torn:
             self.out.bytes.pop(b, None)
         unusable = self.torn | copies | set(stored.values())
@@ -227,6 +233,16 @@ class Walk:
             self.place(ref, b, at, library)
             if not library:
                 self.out.homes.setdefault(ref, []).append((b, at))
+
+    def apart(self, types: Types, ref: int, b: int) -> None:
+        """A variable of another file. No type of this file says where its pointers may lead, so they can
+        only become null."""
+        if not self.claim(b, (id(types), ref)):
+            return
+        for c in types.cells(ref):
+            self.mark(b, c.at, c.size, NUMBER if c.kind in ("number", "float") else FIXED)
+            if c.kind in ("bool", "enum", "pointer"):
+                self.out.cells[b, c.at] = replace(c, kind="away", type=None) if c.kind == "pointer" else c
 
     def mark(self, b: int, at: int, size: int, code: int) -> None:
         self.out.bytes[b][at:at + size] = bytes([code]) * size
