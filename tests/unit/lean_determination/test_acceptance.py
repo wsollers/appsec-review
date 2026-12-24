@@ -599,7 +599,7 @@ def defining(*found: NameUse, missing: tuple[str, ...] = (), names: tuple[str, .
      "in program client, set_recv_hook is used by serve in src/packet.cpp:205"),
     (searching(("server", (used_in("libtls.so.1", "libtls"),))), None),
     (searching(("server", (used_in("libtls.so.1", "another build"),))),
-     "in program server, set_recv_hook is used by the library libtls.so.1"),
+     "in program server, set_recv_hook is used by the library libtls.so.1, and no package of the build image owns that file"),
     (searching(("server", ()), missing=("dlopen is called by serve",)),
      "program server could not be searched completely: dlopen is called by serve"),
     (searching(("server", ()), ("client", None)),

@@ -1996,7 +1996,7 @@
     {
       "assumption_id": "dump-bytes",
       "kind": "caller_obligation",
-      "statement": "dump is a live std::vector, 24 bytes in the analysed build, with between 1 byte and 2.25 MiB of initialized content. The crash handler passes the result of base64_decode_bytes, which has at most three bytes for every four of its input and throws for an empty one. That input is a string of a JSON body of at most 3 MiB. The client chooses every byte. The test program passes dumps of 64 bytes.",
+      "statement": "dump is a live std::vector, 24 bytes in the analysed build, with between 1 byte and 2.25 MiB of initialized content. The crash handler passes the result of base64_decode_bytes, which has one to three bytes for every four of its input. It throws if the input is empty or its length is not a multiple of four, so there is a byte and the two pointers to the content are not null. That input is a string of a JSON body of at most 3 MiB. The client chooses every byte. The test program passes dumps of 64 bytes.",
       "guarantor": "caller",
       "guarantor_detail": "The crash report handler and the test program",
       "formal_role": "hypothesis",
@@ -2243,7 +2243,7 @@
     {
       "assumption_id": "dump-number",
       "kind": "caller_obligation",
-      "statement": "buf is a live std::vector, 24 bytes in the analysed build, with between 32 bytes and 256 KiB of initialized content, and the four bytes at offset are inside it. Only inspect_minidump_header calls read_le32, after it has checked the size. It passes the constants 0, 4, 8, 12 and 24, and then positions in the stream directory, whose end it has compared with the size.",
+      "statement": "buf is a live std::vector, 24 bytes in the analysed build, with between 32 bytes and 256 KiB of initialized content, and the four bytes at offset are inside it. Only inspect_minidump_header calls read_le32, after it has checked that there are at least 32 bytes. So the two pointers to the content are not null. It passes the constants 0, 4, 8, 12 and 24, and then positions in the stream directory, whose end it has compared with the size.",
       "guarantor": "caller",
       "guarantor_detail": "inspect_minidump_header, the only caller",
       "formal_role": "hypothesis",
@@ -3861,11 +3861,11 @@
     {
       "assumption_id": "external:_ZNSt6vectorIhSaIhEE6insertEN9__gnu_cxx17__normal_iteratorIPKhS1_EEmRS4_",
       "kind": "library_behavior",
-      "statement": "std::vector<uint8_t>::insert puts arg3 copies of the byte at arg4 at the position arg2 of the vector at arg1. It is described only for the end of a vector that already has room for them. Then it writes the new bytes, moves the end of the vector behind them and returns arg2. It changes no other memory.",
+      "statement": "std::vector<uint8_t>::insert puts arg3 copies of the byte at arg4 at the position arg2 of the vector at arg1. It is described only for the end of a vector that already has room for them. Then it writes the new bytes, moves the end of the vector behind them and returns arg2. It changes no other memory. A vector that never had any memory has null pointers. It has room for 0 bytes, and then nothing is written. C++ also allows a call that needs more memory, but it is not described, so nothing is assumed about it.",
       "guarantor": "library",
       "guarantor_detail": "The C++ library header bits/stl_vector.h, as the analysed build compiles it",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires readable(arg1, 24) ∧ aligned(arg1, 8) ∧ initialized(arg1, 24) ∧ arg2 = ptr(arg1 + 8) ∧ arg3.toNat ≤ distance(ptr(arg1 + 8), ptr(arg1 + 16)) ∧ plain(arg4, 1) ∧ separate(arg1, 24, ptr(arg1 + 8), arg3.toNat); changes ptr(arg1 + 8), arg3.toNat; changes arg1 + 8, 8; ensures result = arg2 ∧ ptr(arg1 + 8) = arg2 + arg3.toNat ∧ plain(arg2, arg3.toNat)",
+      "lean_expr": "returns; requires readable(arg1, 24) ∧ aligned(arg1, 8) ∧ initialized(arg1, 24) ∧ arg2 = ptr(arg1 + 8) ∧ plain(arg4, 1) ∧ ((ptr(arg1 + 8) = null ∧ ptr(arg1 + 16) = null ∧ arg3.toNat = 0) ∨ (arg3.toNat ≤ distance(ptr(arg1 + 8), ptr(arg1 + 16)) ∧ separate(arg1, 24, ptr(arg1 + 8), arg3.toNat))); changes ptr(arg1 + 8), arg3.toNat if ptr(arg1 + 8) ≠ null; changes arg1 + 8, 8; ensures result = arg2 ∧ ptr(arg1 + 8) = arg2 + arg3.toNat ∧ (arg2 = null ∨ plain(arg2, arg3.toNat))",
       "origin": "model",
       "source_refs": [
         "app/src/save_crash.cpp: parse_save_container, expanded",

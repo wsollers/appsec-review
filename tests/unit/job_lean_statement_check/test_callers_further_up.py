@@ -5,6 +5,7 @@ from dataclasses import replace
 
 import pytest
 
+from appsec_review.lean.determination.inventory import CodeLines
 from tests.unit.job_lean_determination.run import usable
 from tests.unit.job_lean_statement_check.scene import SOURCE, target
 from tests.unit.job_lean_statement_check.test_callers_that_no_list_has import EVERY, PROGRAM, recorded, told
@@ -67,7 +68,7 @@ def test_a_direct_caller_that_only_a_pointer_can_reach(tmp_path, kind, where, po
 @pytest.mark.parametrize("called", ["parse", "serve"])
 @pytest.mark.parametrize("case", ["same file", "too large", "another file", "unknown file"])
 def test_start_up_code_counts_only_if_its_file_is_shown(tmp_path, kind, called, case):
-    """The inventory of a real build has the unit of such code and no lines."""
+    """The inventory of a real build has the unit of such code, and the place of the object as code elsewhere."""
     place, source = scene()
     more = CALL.replace("parse", called)
     if case == "too large":
@@ -75,8 +76,10 @@ def test_start_up_code_counts_only_if_its_file_is_shown(tmp_path, kind, called, 
     unit = {"same file": PATH, "too large": PATH, "another file": "src/tables.cpp", "unknown file": None}[case]
     if case in ("same file", "too large"):
         source += more
-    place = replace(place, functions=(
-        *place.functions, function(START_UP, 990, START_UP, (called,), **{**GENERATED, "unit": unit})))
+    line = source.count("\n")
+    place = replace(place, functions=(*place.functions, function(
+        START_UP, 990, START_UP, (called,), code_elsewhere=(CodeLines(unit or PATH, line, line),),
+        **{**GENERATED, "unit": unit})))
     decided, shown, named = outcome(tmp_path, place, source, kind)
     if case == "same file":
         assert CALL.replace("parse", called).strip() in shown and decided == REFUTED
@@ -101,7 +104,8 @@ def test_an_object_in_a_header_is_part_of_the_start_up_code(tmp_path, text, call
     if qualified is not None:
         rows = (*rows, function("make", 950, "make", ("parse",), qualified_name=qualified, **GENERATED))
     place = replace(place, functions=(
-        *rows, function(START_UP, 990, START_UP, (called,), **{**GENERATED, "unit": PATH})))
+        *rows, function(START_UP, 990, START_UP, (called,), code_elsewhere=(CodeLines(HEADER, 1, 1),),
+                        **{**GENERATED, "unit": PATH})))
     header = tmp_path / "run-1" / "check" / "source" / HEADER
     header.parent.mkdir(parents=True)
     header.write_text(text)

@@ -5,9 +5,9 @@ list read the container object itself as if it were an element. That memory is t
 goes wrong would dismiss a finding about it although the code is wrong. The same can happen in the unused rest of
 a vector or in an empty ``std::optional``.
 
-Such a finding often only says that a null pointer is used. So where the code reads the nodes of a tree or a
-list, every claim about a bad pointer or an access outside an object counts as one, whatever its words are.
-Where it only reads elements that lie in one block, the words have to say so: the end of the block is reported.
+A finding about that can sound like almost anything: a null pointer is used, a session was removed, the code assumes
+that a player exists, or an iterator is released twice. So where the code reads such an element without a check,
+every claim counts, except one that is only about a calculation.
 
 This is needed only as long as the generated models do not check these reads themselves.
 """
@@ -17,38 +17,21 @@ from collections.abc import Collection
 from pathlib import PurePosixPath
 import re
 
-from .blind_spots import words_of
 from .claims import Claim
+from .member_bounds import ONLY_NUMBERS, why_out_of_bounds
 from .model import ModelFunction, ModelManifest
 from .vocabulary import ModelErrorKind
 
-_POINTER_FAULTS = {
-    ModelErrorKind.NULL_DEREFERENCE: "a null pointer", ModelErrorKind.DANGLING_POINTER: "a dangling pointer",
-    ModelErrorKind.UNINITIALIZED_READ: "a pointer or value that was never set",
-    ModelErrorKind.INVALID_POINTER_ARITHMETIC: "invalid pointer arithmetic",
-    ModelErrorKind.OUT_OF_BOUNDS_READ: "a read outside an object",
-    ModelErrorKind.OUT_OF_BOUNDS_WRITE: "a write outside an object"}
-_THING = (r"(?:keys?|entr(?:y|ies)|elements?|items?|nodes?|records?|ids?|identifiers?|names?|sessions?|clients?|players?|users?"
-          r"|peers?|connections?|objects?|members?|values?)")
-_ABSENT = re.compile("|".join((
-    r"\biterators?\b|\bpast[- ]the[- ]end\b|\bsentinel\b|\bend(?:\(\)| (?:iterator|position|node)\b)",
-    r"\bfind(?:s|_\w+)?\b(?! (?:out|that)\b)|\blook(?:s|ed|ing)?[- ]?ups?\b|\bsearch\w*",
-    r"\b(?:c?r?begin|front|back|top|pop\w*|lower_bound|upper_bound|equal_range|extract|erase|m(?:ax|in)_element|has_value|empty)\(",
-    r"\b(?:empty|no) (?:\w+ ){0,2}(?:maps?|sets?|lists?|vectors?|deques?|queues?|stacks?|containers?|collections?|optionals?|tables?"
-    r"|registr(?:y|ies)|caches?|entr(?:y|ies)|elements?|items?|nodes?)\b|\b(?:is|are|was|were|be|being) empty\b|\bemptiness\b",
-    r"\babsent\b|\bnot (?:found|present|registered|contained|in the (?:map|set|list|table|registry|cache))\b"
-    r"|\b(?:does|do|did|may|might|could)(?: not|n't) (?:exist|contain|have (?:an?|any|the|such)\b)|\bno such\b|\bnon-?exist\w*",
-    rf"\b(?:missing|unknown|unregistered|invalid) (?:(?!check|valid|verif|length|size|bound|null|of\b)\w+ ){{0,2}}{_THING}\b",
-    r"\boptionals?\b|\bnullopt\b|\bwithout a value\b")), re.I)
-
 _LIBRARY = re.compile(r"(?:std|__gnu_cxx|__gnu_debug)::")
+# A member of std::string that only the installed library contains. A model has no function for it.
+_OF_STRING = re.compile(r"(?:library|external):_ZN[KRO]*(?:Ss|(?:Sb|S\w+?12basic_string)I\w+?E)(\d+)([a-z_]\w*)")
 _STEP = r"operator(?:\*|->|\+\+|--)"
 _READS_NODES = re.compile(
     rf"std::(?:_Rb_tree|_List|_Fwd_list)(?:_const)?_iterator::{_STEP}|std::(?:multi)?(?:map|set)::(?:erase|extract)"
     r"|std::(?:__cxx11::)?(?:forward_)?list::(?:front|back|pop_\w+|erase\w*|splice\w*)|std::reverse_iterator::operator(?:\*|->)")
 _READS_ELEMENTS = re.compile(
     r"__gnu_cxx::__normal_iterator::operator(?:\*|->|\[\])|std::_(?:Deque|Bit)(?:_const)?_iterator::operator(?:\*|->|\[\])"
-    r"|std::(?:vector|deque|span|basic_string_view|queue|stack|priority_queue)::(?:front|back|top|pop\w*)"
+    r"|std::(?:vector|deque|span|basic_string_view|queue|stack|priority_queue|(?:__cxx11::)?basic_string)::(?:front|back|top|pop\w*)"
     r"|std::(?:optional|expected)::(?:operator(?:\*|->)|error)")
 _NODES = re.compile(r"std::(?:__cxx11::)?(?:_Rb_tree|_List_|_Fwd_list_|list::|forward_list::)")
 _NODE_HEADERS = frozenset({"stl_tree.h", "stl_list.h", "list.tcc", "forward_list.h", "forward_list.tcc"})
@@ -61,25 +44,33 @@ def without_arguments(name: str) -> str:
     return name.strip()
 
 
+def is_library(function: ModelFunction) -> bool:
+    """Whether the function comes with the standard library. The program can also write one, such as for ``std::hash<Player>``."""
+    return function.outside is not None and _LIBRARY.match(function.qualified_name) is not None
+
+
 def called_directly(function: ModelFunction, manifest: ModelManifest) -> tuple[str, ...]:
     """The functions of the standard library that code outside it calls. What the library does inside is not meant."""
     names = {row.function_id: row.qualified_name for row in manifest.functions}
-    return tuple(sorted({name for row in manifest.closure(function.function_id) if _LIBRARY.match(row.qualified_name) is None
-                         for item in row.callees if _LIBRARY.match(name := without_arguments(names.get(item, "")))}))
+    callers = [row for row in manifest.closure(function.function_id) if not is_library(row)]
+    found = {without_arguments(names.get(item, "")) for row in callers for item in row.callees}
+    found |= {f"std::basic_string::{of[2][:int(of[1])]}" for row in callers for item in row.assumption_ids
+              if (of := _OF_STRING.match(item))}
+    return tuple(sorted(filter(_LIBRARY.match, found)))
 
 
 def why_absent(claim: Claim, kinds: Collection[ModelErrorKind], function: ModelFunction, manifest: ModelManifest,
                derived_failure: str | None = None) -> str | None:
     """Why the claim could be about reading an element that is not there, or None. ``kinds`` are the claimed faults."""
-    said = _ABSENT.search(words_of(claim, derived_failure))
-    faults = [text for kind, text in _POINTER_FAULTS.items() if kind in kinds]
-    if said:
-        about = f"the claim says {said[0].rstrip('(')!r}"
-        where = reads_nodes(function, manifest) or reads_elements(function, manifest)
-    else:
-        about = f"the claim is about {' or '.join(faults)}"
-        where = reads_nodes(function, manifest) if faults else None
-    return None if where is None else f"{about}, so it could be about an element that a container does not have. {where}"
+    if kinds and ONLY_NUMBERS.issuperset(kinds) and why_out_of_bounds(claim, kinds, derived_failure) is None:
+        return None
+    where = reads_absent(function, manifest)
+    return None if where is None else f"the claim could be about an element that a container does not have. {where}"
+
+
+def reads_absent(function: ModelFunction, manifest: ModelManifest) -> str | None:
+    """How the function, or one it calls, reads an element that a container may not have. None if it does not."""
+    return reads_nodes(function, manifest) or reads_elements(function, manifest)
 
 
 def reads_nodes(function: ModelFunction, manifest: ModelManifest) -> str | None:

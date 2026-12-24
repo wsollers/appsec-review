@@ -2105,6 +2105,12 @@ def defined(term: Term, known: frozenset[str] = frozenset(), every: bool = False
         return None if inside is None else _repeated(term, inside)
     if term.op == "range":
         return None
+    if is_sized_piece(term):
+        # At null there is nothing, so then its size need not have a value: an empty vector has no start and no end.
+        start, size = term.args
+        needed = defined(size, known | _told(start, False, every), every)
+        return _all(defined(start, known, every), None if needed is None else
+                    f"({lean(Term('≠', C, (start, Term('null', P))))} → {needed})")
     parts = []
     for row in term.args:
         parts.append(defined(row, known, every))
@@ -2117,14 +2123,20 @@ def _always_read(term: Term) -> Iterator[Term]:
     """The parts of a term whose reads ``defined`` asks for whatever else holds.
 
     Those are not in a part that is repeated, since what is there for one index need not be there for others. They are
-    not in a later part of ``∧``, ``∨`` or ``→`` either, which counts only on a condition, and not in a range.
+    not in a later part of ``∧``, ``∨`` or ``→`` either, which counts only on a condition, and not in a range. The size
+    of a piece of memory counts only if the piece is not at null.
     """
     yield term
-    if term.op in ("∧", "→", "∨"):
+    if term.op in ("∧", "→", "∨") or is_sized_piece(term):
         yield from _always_read(term.args[0])
     elif term.op not in ("range", *_OPEN, *_REPEATED):
         for row in term.args:
             yield from _always_read(row)
+
+
+def is_sized_piece(term: Term) -> bool:
+    """Whether this is a start and a size in ``disjoint``: a range, or several objects in a row."""
+    return term.op == "fact" and term.sort is Sort.MEMORY and len(term.args) == 2
 
 
 def _own(term: Term, text: str) -> str:

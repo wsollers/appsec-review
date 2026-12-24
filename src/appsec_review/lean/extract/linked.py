@@ -13,6 +13,7 @@ from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import Any
 
+from appsec_review.lean.determination.libraries import Package
 from appsec_review.lean.determination.model import LinkedLibrary
 from appsec_review.lean.determination.searching import WantedNames
 
@@ -60,7 +61,8 @@ def library_imports(ask: Ask, program: Program, names: WantedNames, work: Path,
     return LibraryImports(
         frozenset(names.used), tuple(result["always"]), {name: tuple(rows) for name, rows in result["homes"].items()},
         {name: LinkedFile(row["sha256"], frozenset(row["imports"]), tuple(row["needs"]), tuple(row["missing"]),
-                          frozenset(row["defines"]))
+                          frozenset(row["defines"]),
+                          Package.from_mapping(row["package"], "package") if row.get("package") else None)
          for name, row in result["files"].items()}, frozenset(names.defined), result["sonames"])
 
 

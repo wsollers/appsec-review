@@ -150,6 +150,34 @@ def test_what_could_not_be_followed_is_said_for_the_side_it_is_on(tmp_path: Path
     assert {name for name in ("unfollowed", "anywhere", "outside") if getattr(found, name)} == {where}
 
 
+@pytest.mark.parametrize("start", [
+    "call i32 @pthread_create(ptr %id, ptr null, ptr %given, ptr null)", "call ptr @signal(i32 2, ptr %given)",
+], ids=["thread", "signal"])
+def test_a_function_that_outside_code_hands_back_can_be_started(tmp_path: Path, start: str) -> None:
+    threads = followed(tmp_path, of_the_target(TARGET + STARTS + f"""
+declare void @take(ptr)
+declare ptr @signal(i32, ptr)
+define i32 @look(ptr %p) {{
+  %1 = load i32, ptr %p
+  ret i32 %1
+}}
+define void @other(ptr %p) {{
+  store i32 1, ptr @shared
+  ret void
+}}
+define i32 @main() {{
+  %id = alloca i64
+  call void @take(ptr @other)
+  %given = call ptr @unknown_library()
+  %1 = {start}
+  %2 = call i32 @look(ptr @shared)
+  ret i32 %2
+}}
+"""))
+    assert ("other",) in names(threads.starts) and threads.unfound
+    assert "other" in writers(threads.about("look"))
+
+
 @pytest.mark.parametrize("last, known", [("i64 %n", True), ("ptr %far", False)], ids=["number", "address"])
 def test_a_library_function_reads_through_an_address_and_not_through_a_number(tmp_path: Path, last: str, known: bool) -> None:
     found = one(tmp_path, f"""  %text = alloca [8 x i8]

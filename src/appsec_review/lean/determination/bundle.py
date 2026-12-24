@@ -38,7 +38,7 @@ from .reuse import check_basis, check_reversal
 from .rounds import ClaimMove, MaintenanceRound, check_round
 from .statement_check import StatementCheck
 from .tracing import functions_at
-from .vocabulary import ClaimGap, Outcome
+from .vocabulary import CheckSubject, ClaimGap, Outcome
 
 ROUND_BUNDLE_SCHEMA = "appsec-review/lean-round-bundle/1"
 INDEX_NAME = "bundle.json"
@@ -470,8 +470,10 @@ def _round_problems(current: RoundBundle, previous: RoundBundle | None,
 
 
 def _kept_checks(part: SavedPart, moved: set[str], named: set[DocumentRef]) -> list[StatementCheck]:
-    """The checks a moved claim takes along. Those about no single claim stay unless its decision needs them."""
-    return [row for row in part.statement_checks if row.ref in named or row.claim is not None and row.claim.id in moved]
+    """The checks that a part takes over from another contract: those of the claims that moved here, those that
+    a kept decision names, and every answer about an outside function, because it holds in every contract."""
+    return [row for row in part.statement_checks if row.ref in named or row.subject is CheckSubject.OUTSIDE_ANSWER
+            or row.claim is not None and row.claim.id in moved]
 
 
 def _contradicted(current: RoundBundle, parts: Iterable[SavedPart],
