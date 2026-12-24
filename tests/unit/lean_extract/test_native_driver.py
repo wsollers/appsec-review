@@ -82,3 +82,15 @@ def test_only_calls_from_functions_in_scope_are_recorded(monkeypatch: pytest.Mon
     assert driver.code_of("address", ["use_fill", "main"]) == (
         "0000000000401000 0000000000000019 use_fill\n0000000000401020 0000000000000020 main\n"
     )
+
+
+def test_the_functions_that_the_compiler_put_into_a_caller_come_from_its_own_record(
+    driver: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The compiler puts a name in quotes if it has a character that means something in YAML."""
+    monkeypatch.chdir(tmp_path)
+    row = "--- !Passed\nPass:            inline\nFunction:        flat\nArgs:\n  - String:          \"'\"\n  - Callee:          {}\n...\n"
+    (tmp_path / "address-a.o.inlined").write_text(row.format("_Z3lowj") + row.format("'_ZN3$_08__invokeEv'"))
+    (tmp_path / "address-b.o.inlined").write_text("")
+    request = {"units": [{"output": "a.o"}, {"output": "b.o"}]}
+    assert driver.inlined(request, "address") == ["_Z3lowj", "_ZN3$_08__invokeEv"]

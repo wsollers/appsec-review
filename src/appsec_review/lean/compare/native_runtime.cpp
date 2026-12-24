@@ -468,6 +468,19 @@ RAW static void put_hex(const uint8_t *p, size_t n) {
   g_out->used += 2 * n;
 }
 
+/// The content of a block: 32 or more equal bytes are written as `+<byte><how many>.`
+RAW static void put_content(const uint8_t *p, size_t n) {
+  for (size_t i = 0, end; i < n && !g_out->overflow; i = end) {
+    for (end = i + 1; end < n && p[end] == p[i];) end++;
+    if (end - i >= 32) {
+      put("+%02x%zu.", p[i], end - i);
+      continue;
+    }
+    end = i + 1;
+    put_hex(p + i, 1);
+  }
+}
+
 /// A register that holds a structure. The memory build knows which of its bytes were never set.
 RAW static void put_held(const LxValue *r, size_t n) {
   const uint8_t *p = reinterpret_cast<const uint8_t *>(r);
@@ -641,7 +654,7 @@ RAW static void dump_state() {
       put("- ]");
       continue;
     }
-    put_hex(r.base, r.size);
+    put_content(r.base, r.size);
     for (size_t k = 0; k + 8 <= r.size && !g_out->overflow; k += 8) {
       uintptr_t v;
       memcpy(&v, r.base + k, 8);
@@ -787,10 +800,22 @@ static void run_case() {
     Buffer &b = g_buf[i];
     b.base = name[i] ? variable(name[i], b.size) : static_cast<uint8_t *>(allocate(b.kind, b.align, b.size));
     if (!b.base) bad("allocation");
-    if (content[i][0] != '-')
-      for (size_t k = 0; k < b.size; k++)
-        if (content[i][2 * k] != '?')
-          b.base[k] = uint8_t(nibble(content[i][2 * k]) << 4 | nibble(content[i][2 * k + 1]));
+    size_t k = 0;
+    for (char *t = content[i]; *t && *t != '-' && k < b.size;) {
+      size_t repeated = 1;
+      const char *pair = t;
+      if (*t == '+') {
+        pair++;
+        repeated = strtoull(t + 3, &t, 10);
+        t++;
+      } else t += 2;
+      if (*pair == '?') {
+        k += repeated;
+        continue;
+      }
+      uint8_t value = uint8_t(nibble(pair[0]) << 4 | nibble(pair[1]));
+      while (repeated-- && k < b.size) b.base[k++] = value;
+    }
     // ASan rounds an empty block up to one readable byte.
     if (!b.size) forbid(b.base, 1);
     g_region[i] = {b.base, b.size, name[i] ? 'v' : 'b', -1, 0};
@@ -892,11 +917,16 @@ static pid_t start_case() {
 
 int main(int argc, char **argv) {
   if (argc != 7 || !read_code(argv[6])) return 2;
-  FILE *in = fopen(argv[1], "r");
+  int in = open(argv[1], O_RDONLY);
   FILE *out = fopen(argv[2], "w");
   FILE *cov = fopen(argv[3], "w");
   int err = open(argv[4], O_RDWR | O_CREAT | O_TRUNC, 0600);
-  if (!in || !out || !cov || err < 0) return 2;
+  if (in < 0 || !out || !cov || err < 0) return 2;
+  // Each case is one line. A line can be longer than what the allocation limit lets `getline` have.
+  off_t whole = lseek(in, 0, SEEK_END);
+  char *next = whole > 0 ? static_cast<char *>(mmap(nullptr, whole, PROT_READ | PROT_WRITE, MAP_PRIVATE, in, 0)) : nullptr;
+  if (next == MAP_FAILED || (next && next[whole - 1] != '\n')) return 2;
+  char *const last = next + whole;
 #if LX_MEMORY
   FILE *copies = fopen(argv[5], "r");
   if (!copies || fscanf(copies, "%zu", &g_ncopies) != 1) return 2;
@@ -925,14 +955,14 @@ int main(int argc, char **argv) {
     fprintf(out, " g:%s=%llx", v->name, static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(v->at())));
   fputc('\n', out);
 
-  char *line = nullptr;
-  size_t cap = 0;
   static char report[16384];
   static uint8_t *paths[1 << 17];
   size_t npaths = 0;
-  while (getline(&line, &cap, in) > 0) {
+  while (next < last) {
     memset(g_hits, 0, g_guards);
-    g_cur = line;
+    g_cur = next;
+    next = static_cast<char *>(memchr(next, '\n', last - next));
+    *next++ = 0;
     char *id = word();
     g_id = id;
     Shared *const both[] = {g_out, g_calls};

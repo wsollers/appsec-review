@@ -28,6 +28,9 @@ INSTRUCTION = re.compile(r"^\s*([0-9a-f]+):\s")
 FUNCTION = re.compile(r"^([0-9a-f]+) <.*>:$")
 #: The call that checks a load of so many bytes, in the memory build.
 LOAD = re.compile(r"^\s*([0-9a-f]+):\s+call\w*\s+[0-9a-f]+ <__sanitizer_cov_load(\d+)>")
+#: What makes the compiler write down which functions it puts into a caller, and how it names one of them.
+INLINED = ("-fsave-optimization-record=yaml", "-foptimization-record-passes=inline")
+CALLEE = re.compile(r"^  - Callee: +['\"]?([^\s'\"]+)", re.M)
 BROKEN = re.compile(r"Sanitizer: CHECK failed")
 MEMORY = re.compile(r"^==\d+==(?:ERROR|WARNING): MemorySanitizer: (load of an indeterminate.*|use-of-uninit.*)$", re.M)
 ACCESS = re.compile(r"^(READ|WRITE) of size |The signal is caused by a (READ|WRITE) memory access", re.M)
@@ -177,7 +180,8 @@ def build(request: dict, name: str, sanitize: list[str]) -> dict | None:
     renamed = [x for symbol, k in outside.items() for x in ("--redefine-sym", f"{symbol}=lx_out_{k}")]
     for n, item in enumerate(request["units"]):
         out = str(Path(f"{name}-{item['output']}").resolve())
-        code, text = run([*item["argv"], *sanitize, "-c", "-o", out], item["cwd"])
+        code, text = run([*item["argv"], *sanitize, *INLINED, f"-foptimization-record-file={out}.inlined", "-c", "-o", out],
+                         item["cwd"])
         if code:
             return {"error": f"native build of {item['name']} failed", "detail": text}
         # Units of different programs can be linked together, and each has its own main.
@@ -207,6 +211,12 @@ def build(request: dict, name: str, sanitize: list[str]) -> dict | None:
         if code:
             return {"error": "native harness build failed", "detail": text}
     return None
+
+
+def inlined(request: dict, name: str) -> list[str]:
+    """The functions that the compiler put into a caller, although each can have code of its own as well."""
+    texts = [Path(f"{name}-{item['output']}.inlined").read_text() for item in request["units"]]
+    return sorted({symbol for text in texts for symbol in CALLEE.findall(text)})
 
 
 def code_of(binary: str, scope: list[str]) -> str:
@@ -335,6 +345,7 @@ def compare(request: dict) -> dict:
         "blocks": [[fn, table[pc][1], table[pc][2]] for fn, pc in kept.values()],
         "paths": [sorted(order[i] for i in p & kept.keys()) for p in paths],
         "taken": taken,
+        "inlined": inlined(request, "address"),
     }
 
 

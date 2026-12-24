@@ -170,10 +170,9 @@ def _named(keys: Collection[Key] | None, names: Mapping[Key, str]) -> tuple[str,
 
 def differences(state: DecisionState, function_id: str, result: Comparison, harness: Harness,
                 names: Mapping[Key, str]) -> tuple[ModelDisagreement, ...]:
-    """The inputs of this comparison that a later one has to run again: the smallest new one on which the model and
-    the code differ, and every earlier one on which they still do."""
-    found = [*([result.difference] if result.difference else []),
-             *(tried for tried in result.repeated.values() if tried.result == DIFFERS)]
+    """The inputs of this comparison that a later one has to run again: the new ones that it kept because the
+    model and the code differ on them, and every earlier one on which they still do."""
+    found = [*result.differences, *(tried for tried in result.repeated.values() if tried.result == DIFFERS)]
     return tuple(
         model_disagreement(
             DisagreementKind.DIFFERS, function_id, state.manifest, state.graph, test_sha256=harness.sha256,

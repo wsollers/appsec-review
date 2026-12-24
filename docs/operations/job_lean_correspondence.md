@@ -97,11 +97,15 @@ If a function calls one of them by name, all its outside functions get **chosen 
 - `replaced` counts these answers as `chosen` and not as `recorded`.
 
 Such a record says that the model and the code agree when the outside functions behave as the assumptions say. It
-says nothing about whether they really do, so their descriptions keep `not_run`. Never chosen are an
-exception, an object that a library keeps for itself, what a call reads, a new object that the call only stores a
-pointer to, and a new pointer in a variable. Of a list, only the first entry is released. A change behind two
-pointers may never be chosen either. `untried` in `replaced` lists the clauses of the assumption that possibly no answer used, so
-the record says nothing about how the function goes on after them. An input is inconclusive if no
+says nothing about whether they really do, so their descriptions keep `not_run`.
+
+The numbers in the answers are random, come from the assumption, are arguments of the call, or are ones that the
+function itself compares with, because a wrong comparison shows only there. If the assumption allows it, an answer
+can hand over new objects as the result, behind an argument or in a variable, link up to 4 of them to a list, and
+release a whole list. For such a description, every second call looks first for an answer with a new object. Never
+chosen are an exception, an object that a library keeps for itself, and what a call reads. A change behind two
+pointers may never be chosen either. `untried` in `replaced` lists the clauses of the assumption that possibly no
+answer used, so the record says nothing about how the function goes on after them. An input is inconclusive if no
 allowed answer is found or a run makes more than 64 calls. A function stays at `none`, with the reason, if one of
 its outside functions has no description that this works with. The stand-ins change only memory that the call can
 reach through its arguments, so the comparison says nothing about code that depends on other changes.
@@ -176,9 +180,11 @@ after its factors were checked, which can never be true.
 ### Inputs on which they differ
 
 `lean_comparison_disagreement` keeps such inputs, because another seed or number of inputs may not produce them again.
-Each comparison adds the smallest one of each function. A record has the input, what differed, and the modeled
-functions that ran. A function without code of its own in the native build counts as run if one that calls it
-ran. If the build cannot show what ran, `traced` is false and the record lists everything that the function can call.
+Each comparison adds up to 5 for each function: the smallest input of every path through the code on which the two
+sides differ. If there are more paths, those that differ in another way come first. A record has the input, what
+differed, and the modeled functions that ran. A function that the compiler left out of the native build, or put
+into a caller, counts as run if one that calls it ran. If the build cannot show what ran, `traced` is false and the
+record lists everything that the function can call.
 
 The deciding jobs hold back every refutation that uses one of these functions, also in later rounds and in other
 contracts. To end this, the same input has to run again. Each comparison therefore also runs the inputs of all saved
@@ -191,8 +197,8 @@ result in `rechecked`:
 | The input no longer fits, or nobody can tell | A row with the reason in `problem`. The function stays undecided. |
 | They still differ | No row, but a new `lean_comparison_disagreement`. |
 
-An input does not fit if the function has other parameters, or if a structure has another size or its members
-other places. Members that changed their meaning but not their place are not noticed.
+An input does not fit if the function has other parameters or a structure has another size. Members that moved
+or changed their meaning within the same size are not noticed.
 
 ### Which build is compared
 
@@ -205,8 +211,9 @@ after them, for the model and for the native side. The comparison then adds:
   other build stopped at another error, which may have come first, the input is inconclusive.
 - A fixed pattern in all memory that was never set: new heap storage, and local variables whenever their lifetime
   starts or ends. A byte that only one side has set is therefore visible.
-- `-D__always_inline__=__unused__`, which gives functions of the C++ library code of their own when the
-  library asks for them to be compiled into their callers only.
+- `-D__always_inline__=__unused__` and `-Dalways_inline=__unused__`, which give functions code of their own when the
+  source asks for them to be compiled into their callers. The compiler still lists every function that it put into
+  a caller anyway, as it does for a caller marked `flatten`.
 - A changed setting of the C++ library that compiles `std::string` into the program. The installed library
   has it precompiled, where a sanitizer doesn't see a wrong access.
 

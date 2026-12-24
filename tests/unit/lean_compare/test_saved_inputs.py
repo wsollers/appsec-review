@@ -127,6 +127,18 @@ def test_the_functions_that_ran_come_from_the_blocks_of_the_case(library: Librar
     assert running.of("0.9") == (None, None)
 
 
+def test_a_function_that_the_compiler_put_into_a_caller_may_have_run_without_its_own_blocks(library: Library) -> None:
+    plan = planned(library, "apply", TWICE, count=60)
+    blocks = [("apply", "a.cpp", 1), ("twice", "a.cpp", 2), ("thrice", "a.cpp", 3)]
+    running = _Running(plan, Coverage(blocks, [[0], [0, 1]], {"0.0": 0, "0.1": 1}, frozenset({"twice"})))
+
+    def names(n: int) -> list[set[str]]:
+        return [{symbol for _, symbol in found or ()} for found in running.of(f"0.{n}")]
+
+    assert names(0) == [{"apply"}, {"apply", "twice", "negate", "quiet"}]
+    assert names(1) == [{"apply", "twice"}, {"apply", "twice", "negate", "quiet"}]
+
+
 def test_a_file_local_name_of_two_units_does_not_say_which_function_ran() -> None:
     text = """
 define dso_local i32 @f() {
