@@ -267,6 +267,8 @@ class ModelFunction:
 
     ``unchecked_limits`` covers the function and everything it calls. It is empty when no such place
     was found, and null when nobody looked. ``own_objects`` has the parameters that it relies on.
+    ``unchecked_elements`` has the accesses that start in one element of an array of objects or arrays and may
+    run into the next one, except those that ``unchecked_limits`` has already. It relies on the same parameters.
     ``registers`` has one entry for each parameter or result of the Lean type ``Held n``.
 
     ``uses_stored_pointers`` also covers everything it calls. It is false only when every access goes
@@ -300,6 +302,7 @@ class ModelFunction:
     registers: tuple[RegisterLayout, ...] = optional_field(())
     uses_stored_pointers: bool | None = optional_field(None)
     own_objects: tuple[OwnObject, ...] = optional_field(())
+    unchecked_elements: tuple[UncheckedLimit, ...] | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> ModelFunction:
@@ -319,6 +322,7 @@ class ModelFunction:
             read.optional("registers", lambda name: read.items(name, RegisterLayout.from_mapping, minimum=1)) or (),
             read.optional("uses_stored_pointers", read.boolean),
             read.optional("own_objects", lambda name: read.items(name, OwnObject.from_mapping, minimum=1)) or (),
+            read.optional("unchecked_elements", lambda name: read.items(name, UncheckedLimit.from_mapping, limit=10_000)),
         )
         read.done()
         types = {**{item.name: item.lean_type for item in result.parameters}, None: result.result_type}
@@ -326,11 +330,15 @@ class ModelFunction:
         if sorted(expected, key=str) != sorted(((row.parameter, f"Held {row.size}") for row in result.registers), key=str):
             raise read.fail("registers", "must describe each parameter and result of type Held once, and nothing else")
         unique_by(result.variables, lambda row: row.name, f"{where}.variables")
-        if result.unchecked_limits is not None:
-            if not result.modeled:
-                raise read.fail("unchecked_limits", "requires a model")
-            if len(set(result.unchecked_limits)) != len(result.unchecked_limits):
-                raise read.fail("unchecked_limits", "must not contain duplicates")
+        for name, places in (("unchecked_limits", result.unchecked_limits), ("unchecked_elements", result.unchecked_elements)):
+            if places is not None and not result.modeled:
+                raise read.fail(name, "requires a model")
+            if places is not None and len(set(places)) != len(places):
+                raise read.fail(name, "must not contain duplicates")
+        if result.unchecked_elements is not None and result.unchecked_limits is None:
+            raise read.fail("unchecked_elements", "requires unchecked_limits")
+        if set(result.unchecked_elements or ()) & set(result.unchecked_limits or ()):
+            raise read.fail("unchecked_elements", "must not repeat unchecked_limits")
         if result.uses_stored_pointers is not None and not result.modeled:
             raise read.fail("uses_stored_pointers", "requires a model")
         unique_by(result.own_objects, lambda row: row.parameter, f"{where}.own_objects")
@@ -1292,7 +1300,7 @@ class ModelDisagreement(Document):
 
     ``claim`` is the one whose search found it, or null when a comparison did. ``case`` is the input as the
     native test program reads it, or null when it was not kept, and then nobody can run it again. ``seen``
-    says what differed. ``translator_sha256`` is for the translator and support library that made the models.
+    says what differed.
     """
 
     SCHEMA: ClassVar[str] = MODEL_DISAGREEMENT_SCHEMA
@@ -1309,7 +1317,6 @@ class ModelDisagreement(Document):
     case: str | None
     seen: str
     log_sha256: str | None
-    translator_sha256: str | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> ModelDisagreement:
@@ -1321,7 +1328,7 @@ class ModelDisagreement(Document):
             read.items("functions", RanFunction.from_mapping, limit=MODEL_LIST_LIMIT, minimum=1), read.boolean("traced"),
             read.optional("claim", lambda name: DocumentRef.from_mapping(read.take(name), f"disagreement.{name}")),
             read.optional("case", lambda name: read.text(name, CASE_LIMIT)), read.text("seen", 4000),
-            read.optional("log_sha256", read.sha256), read.optional("translator_sha256", read.sha256))
+            read.optional("log_sha256", read.sha256))
         read.done()
         unique_by(result.functions, lambda row: row.function_id, "disagreement.functions")
         unique_by(result.functions, lambda row: row.key, "disagreement.functions")

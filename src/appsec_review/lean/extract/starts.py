@@ -20,7 +20,7 @@ import re
 
 from appsec_review.lean.determination.model import LeanModule, StartWriter, VariableStart
 
-from .inventory import Key, printable
+from .inventory import LOADED, Key, printable
 from .leanprint import NAME_LIMIT, block_text, header
 from .library_writes import rule
 from .llir import IRSyntaxError
@@ -33,8 +33,6 @@ from .writing import Unclear, Writing
 ROOT = "ModelStart"
 #: The linker can take another definition instead of one of these.
 _REPLACEABLE = {"weak", "common", "linkonce", "extern_weak", "available_externally"}
-#: Lists of functions that the program loader starts, besides ``llvm.global_ctors``.
-_LOADED = re.compile(r', section "\.(?:preinit_array|init_array|ctors)')
 _ASSEMBLY = re.compile(r'\basm [^"]*"([^"]*)"')
 
 
@@ -163,7 +161,7 @@ class Before:
         """What the program loader starts."""
         out: dict[Key, None] = {}
         for unit, digests in self.program.digests.items():
-            lists = [name for name, text in digests.m.globals_text.items() if _LOADED.search(text)]
+            lists = [name for name, text in digests.m.globals_text.items() if LOADED.search(text)]
             for name in ("llvm.global_ctors", *lists):
                 out |= dict.fromkeys(self.code.held(unit, name))
         return tuple(out)

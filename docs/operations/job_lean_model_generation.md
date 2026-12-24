@@ -157,9 +157,24 @@ arguments in the manifest show both levels. The assumption `model:front-end-ir` 
 shipped program does what the unoptimized code does.
 
 A build can compile one file more than once, for example for a server and for its test program. The job
-runs every such command. If they all give the same code, the file counts once, and the inventory is the
-same whichever command is kept. Otherwise the file counts as not compiled, and the gap names the options
-that differ.
+runs every such command. If they all give the same code, the file counts once. Differences that only number or
+order the debug information don't count. Otherwise each version is a unit of its own:
+
+- The version whose object file comes first by name keeps the path of the source file. Every other one gets a suffix
+  made from the names of its object files, such as `src/a.cpp+1f0c2d3e`.
+- `file_versions` in `snapshot-inventory.json` lists the versions of each such file, with their object files and the
+  programs that these are linked into, also through a static library.
+- A function with the same code in every version is one function, as before. If its code differs, each version has its own row
+  with its `unit`, and the contract has to say which one it means. A call to such a function has several possible targets,
+  so its caller gets no model.
+- If one of the commands fails, the whole file counts as not compiled.
+
+The calls in every version are in the call graph. So a caller that exists in only one program is a caller for
+the statement check too.
+
+A contract lists the programs that it speaks for. For each contract the job looks at the code that is only in other
+programs of the build, and reports every function and every variable there that uses a function of the contract. The gap says
+`does not list uses its functions`. It blocks nothing, but an exclusion that says the opposite is wrong.
 
 A model has to describe the program that was built. A file therefore counts as not compiled if a command
 of the build has an option that loads code into the compiler or takes more options from a file, such as
@@ -896,7 +911,8 @@ the caller and gives only results that the standard or the named version of the 
 
 A model checks every access against the whole object. It checks the end of a member only where it knows for which
 member the pointer was made. `unchecked_limits` in the manifest lists the other accesses of a function and of what
-it calls. While the list is not empty, no out-of-bounds finding about the function can be refuted.
+it calls. While the list is not empty, no out-of-bounds finding about the function can be refuted. Accesses that
+only leave an element of an array have [a list of their own](#accesses-that-may-run-into-the-next-element-of-an-array).
 
 | Access | Not in the list if |
 | --- | --- |
@@ -927,6 +943,43 @@ These stay in the list even if they are fine:
   behind a pointer that it reads from memory, such as `ptr(arg1 + 8)`, while a pointer into a member may be there
 - an access through a pointer that an outside function returned or stored, if the function could reach a member. Memory
   that it changes may hold such a pointer unless the description says `plain` about it or it is shorter than a pointer
+
+### Accesses that may run into the next element of an array
+
+`unchecked_elements` lists each access that starts in one element of an array and may run into the next one, for
+example `memset(&rows[i], 0, n)`. The model reports no error there while the access stays in the array, so a finding
+such as "writes past row `i`" can only be refuted if this list is empty too. Other out-of-bounds findings don't need
+it. The rows look like those of `unchecked_limits`, and a place that is on that list isn't repeated. If the function
+has `own_objects`, both lists hold only under the condition described above. A manifest from
+before this list has no such field, which means that nobody looked.
+
+Only elements that are objects or arrays count, not single numbers, characters or pointers. A pointer declared as
+`Row *` can always lead to one of many rows.
+
+| Access | In the list |
+| --- | --- |
+| Library function with a length, also in a called function, such as `memcpy(&rows[i], from, n)` | Unless the length is constant or bounded, and fits into the rest of the element |
+| Access through a pointer of another type that was made from the element, such as `((char *)&rows[i])[j]` | Unless the distance is constant or bounded, and fits |
+| Call of a function outside the model that gets a pointer to an element | Unless the contract describes the function, and each range it names fits into the element |
+| Moving by whole elements, such as `(&rows[i])[1]`, or a loop with `++p` | No, the code means the other element |
+| Library function that starts at the array itself and has exactly its size, such as `memset(rows, 0, sizeof rows)` | No, the code means the whole array |
+| Access through a named part of the element, such as `rows[i].name[j]` | No. It can only leave the element by leaving that part, which the model reports or `unchecked_limits` lists. |
+| An object that is certainly alone in its memory, such as a single variable | No, the model reports what leaves it |
+
+These are in the list even if they are fine:
+
+- several elements at once if the code doesn't name an array, such as `memset(rows, 0, n * sizeof(Row))` with `Row *rows`
+- an access through a pointer in memory after a call of an outside function that may have stored a pointer to an element
+- a conversion to a derived class that has no variable and no method in the file
+
+The list can't show these, so they need the reader's attention:
+
+- **Rows without a type:** in `long cells[64]` used as 8 rows of 8, nothing in the compiled code says where a row ends.
+- **A plain pointer from outside:** a `char *` or `void *` that the function receives may lead into an element of
+  its caller. Only a claim about the caller shows that place.
+- **A conversion to a derived class** is taken at its word: `static_cast<RowNode *>(node)` counts as a whole `RowNode`.
+
+### Pointers that come from memory
 
 `uses_stored_pointers` says whether the function, or anything it calls, uses memory through a pointer that it reads
 from memory, makes from a number, or gets from outside the model. It is `false` only when every access goes through a
@@ -962,6 +1015,16 @@ took is in `summary.json` and not in the manifest.
 An assumption about the whole program, such as `model:one-thread:<function>`, is invalidated by any code change.
 So is one about the callers of a function that can be reached through a function pointer, because any
 code could be such a caller.
+
+An assumption about every caller also depends on the code that runs before `main`, such as constructors of global
+objects, because this code can set the variables that the callers use. The inventory lists in `before_main` what the
+program loader starts. Any change to one of these functions, or to a function that they use or pass on, invalidates the
+assumption, even if it sets another variable. An inventory without the list counts as different. The list doesn't show:
+
+- code in assembly outside a function, and code of installed libraries that runs before `main`
+- the order between files: the linker decides which of two files with the same priority starts first
+- functions that choose another function when the program is loaded (`ifunc`)
+
 A file that does not compile has the same effect on everything that rests on code, because the unread
 file could call or replace any of it.
 
@@ -1109,7 +1172,8 @@ full error.
 | `producer_reported_gap` with `of the target also compiles its code` | Another project compiles the same files, and its code is different or could not be compared. No finding there can be refuted. | Read `other_builds` in the manifest. If a package is missing, set [`other_projects_tool_id`](#other-projects-that-compile-the-same-files) to an image that has it. A real difference stays. |
 | `producer_reported_gap` with `through a pointer stay undecided` | The contract names a function that the model cannot run. | Read the reason. Add the function to the contract, or describe it with the `external:` assumption in the gap. |
 | `producer_reported_gap` with `have the same ID` | Several files in `contracts` have the same contract ID. | If the gap says that none is used, set the commit of one file to that of this run after checking its text, or give the files different IDs. |
-| `producer_failed` with `files did not compile` | A file did not compile, the build compiles it several times with different results, or its command has an option that can change the program. There is one gap for each build profile, with the number of files and the first reason. `incomplete_units` in `snapshot-inventory.json` has all of them. | Fix the build, or build that file without the option. Until then nothing that rests on code can be kept. If most files are missing, look for one cause first, such as a header that only the build container has. |
+| `producer_reported_gap` with `does not list uses its functions` | Code that is only in programs which the contract does not list calls one of its functions or stores its address. | Read `unlisted_programs` in `summary.json`. If an exclusion of the contract says that these programs don't use its code, correct it. If the contract should speak for such a program, add it to `programs`. |
+| `producer_failed` with `files did not compile` | A file did not compile, or its command has an option that can change the program. For a file that the build compiles several times, one failed command is enough. There is one gap for each build profile, with the number of files and the first reason. `incomplete_units` in `snapshot-inventory.json` has all of them. | Fix the build, or build that file without the option. Until then nothing that rests on code can be kept. If most files are missing, look for one cause first, such as a header that only the build container has. |
 | `input_unavailable` with `no accepted C++ project` | No C++ project that was built contains the contract's files. | Look for a gap about a project that was not built, and fix that build. |
 | `input_unavailable` with `fits several C++ projects` | Several projects have the same number of the contract's files, and none contains the others. | Give each project its own contract. |
 | `input_unavailable` | A contract file, the C++ build output or the previous round cannot be used. Without the previous round the models are still published, but no round items. | Fix the named file or setting. |
@@ -1174,6 +1238,9 @@ lists the contract functions without a model, with the reason and `blocked_by`. 
 counts the functions by what happened to them, and is null without a previous round. `other_projects` says for each
 build profile what happened with the [other projects of the target](#other-projects-that-compile-the-same-files).
 `left_out_sources` names the [generated files without code](#files-that-the-build-generated).
+`unlisted_programs` of a component has the `programs` of the build that its contract does not list, and under `uses` what in them
+uses its functions. `units_without_program` counts the compiled files for which the build doesn't show which program they
+are in. These are not searched. It is null if the contract lists no programs.
 
 <!-- generated:begin job=job_lean_model_generation -->
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
@@ -1188,7 +1255,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L738) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L747) |
 
 ### Accepted input declarations
 

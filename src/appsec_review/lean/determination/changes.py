@@ -47,7 +47,8 @@ class _Digests:
         lost, found = old.rows.keys() - new.rows.keys(), new.rows.keys() - old.rows.keys()
         given = {key for key in old.rows.keys() & new.rows.keys()
                  if old.rows[key].values_elsewhere_sha256 != new.rows[key].values_elsewhere_sha256}
-        self.any = bool(rules_changed or changed or lost or found or given)
+        self.any = bool(rules_changed or changed or lost or found or given
+                        or old.inventory.before_main != new.inventory.before_main)
         self.reaching = old.affected_by(changed | lost) | new.affected_by(changed | found)
         # The same code can still reach other functions through a pointer.
         linked = {key for key in old.rows.keys() & new.rows.keys() if old.callees(key) != new.callees(key)}

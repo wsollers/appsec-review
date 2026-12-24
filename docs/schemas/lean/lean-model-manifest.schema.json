@@ -1387,6 +1387,17 @@
           ],
           "description": "Whether the function, or anything it calls, uses memory or may use memory through a pointer that it reads from memory, makes from a number, or gets from outside the model. False only when every access goes through a parameter, a variable, or memory that the code creates itself. Releasing memory does not count. Absent or null when nobody looked, and for a function that is not modeled."
         },
+        "unchecked_elements": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "description": "Places in the function and everything it calls where an access starts in one element of an array of objects or arrays and may run into the next element without an error in the model, except those in unchecked_limits. Relies on own_objects like unchecked_limits. Empty when no such place was found. Absent or null when nobody looked, and for a function that is not modeled.",
+          "maxItems": 10000,
+          "items": {
+            "$ref": "#/$defs/unchecked_limit"
+          }
+        },
         "own_objects": {
           "type": [
             "array",
