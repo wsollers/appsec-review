@@ -9,7 +9,8 @@ The writer is not told which finding the statement answers, who reported it, or 
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 import re
@@ -17,6 +18,7 @@ import threading
 import time
 from typing import Any, Protocol
 
+from appsec_review.guidance.compose import text_sha256
 from appsec_review.inference import Infer, ModelOutputError, ModelRequest, ModelResult, parse_model_payload
 from appsec_review.lean import validate_lean_document
 from appsec_review.lean.asking import ModelAgent, Reply, printable
@@ -29,7 +31,6 @@ from appsec_review.lean.determination.rounds import total_cost
 from appsec_review.lean.extract.library import IMPORT, support_modules
 from appsec_review.lean.determination.library_module import MAPS
 from appsec_review.lean.map_lemmas import map_lemma_statements, map_lemmas, with_map_lemmas
-from appsec_review.lean.proof_library import proof_library_statements
 
 from .inputs import Ground
 from .measure import Meter
@@ -40,6 +41,8 @@ from .settings import DeterminationSettings
 WORKER_ID = "lean_proof_writer"
 ANSWER_FILE = "lean-proof-answer.schema.json"
 AGENT_NAME = "proof-writer"
+#: The rules, the skill, ``CxxModel`` and the list of general lemmas, which are the same for every question.
+FIXED_TEXT = "lean-proof-writer"
 #: Earlier attempts that are shown with their full text. Of older ones only the error is shown.
 _FULL_ATTEMPTS = 2
 #: Room for the bodies of called functions. Of the others only the parameters are shown.
@@ -180,7 +183,8 @@ def joined(infer: Infer) -> Infer:
                 raise
             usage = error.usage or {}
             return ModelResult(answer, usage.get("input_tokens"), usage.get("output_tokens"),
-                               raw_response=error.raw_response)
+                               usage.get("cache_tokens"), raw_response=error.raw_response,
+                               cache_write_tokens=usage.get("cache_write_tokens"))
     return call
 
 
@@ -191,7 +195,8 @@ class ProofWriter(ModelAgent[Answer]):
                  job_id: str | None = None) -> None:
         super().__init__(repository_root, run_root, WORKER_ID, AGENT_NAME, profile=settings.model,
                          retry=settings.retry, infer=joined(infer),
-                         read=lambda raw, asked: read_answer(raw, asked, repository_root), job_id=job_id)
+                         read=lambda raw, asked: read_answer(raw, asked, repository_root), job_id=job_id,
+                         fixed_text_name=FIXED_TEXT)
 
 
 class _Stop(Exception):
@@ -331,13 +336,17 @@ class ProofSearch:
     ``sources`` holds the text of every module of an accepted proof by its digest. When two claims ask for
     the same statement, they take turns, and the proof of the first is tried for the second before anyone
     is asked. Lemmas that do not mention a statement are shared by all searches in the same component.
+
+    The first question is answered before any other is asked. It puts the fixed text into the provider's
+    cache, and questions that start together could each pay for that.
     """
 
     def __init__(self, checks: Mapping[str, Checks], writer: ProofWriter, store: Store, meter: Meter,
                  limits: Limits) -> None:
         self.checks, self.writer, self.store, self.meter, self.limits = checks, writer, store, meter, limits
         self.sources: dict[str, bytes] = {}
-        self._library = proof_library_statements()
+        self._given = {row["sha256"] for row in writer.fixed_text.files}
+        self._first, self._cached = threading.Lock(), False
         self._shelves: dict[str, Shelf] = {}
         self._proved: dict[str, KnownProof] = {}
         self._turns: dict[str, threading.Lock] = {}
@@ -482,7 +491,10 @@ class ProofSearch:
         """A usable answer and the folder it is kept in. Answers without the right form count as tries."""
         asked = self._request(work, group)
         try:
-            replies = self.writer.answer(asked, (), work.folder, self.writer.retry.max_attempts)
+            with self._after_the_first(work):
+                replies = self.writer.answer(asked, (), work.folder, self.writer.retry.max_attempts)
+        except _Stop:
+            raise
         except Exception as error:  # noqa: BLE001 - the other claims are still wanted
             raise _Stop(StepResult.FAILED, f"The model could not be asked: {type(error).__name__}: {error}") from error
         folder = ""
@@ -498,8 +510,26 @@ class ProofSearch:
             raise _Stop(StepResult.FAILED, f"The model gave no usable answer: {replies[-1].explanation}")
         return replies[-1], folder
 
+    @contextmanager
+    def _after_the_first(self, work: _Work) -> Iterator[None]:
+        if self._cached:
+            yield
+            return
+        if not self._first.acquire(timeout=min(max(work.deadline - time.monotonic(), 0), threading.TIMEOUT_MAX)):
+            raise _Stop(StepResult.NOT_RUN, f"The time for this {work.limited} ended while the first question of "
+                                            "this job was being answered")
+        if self._cached:
+            self._first.release()
+            yield
+            return
+        try:
+            yield
+        finally:
+            self._cached = True
+            self._first.release()
+
     def _request(self, work: _Work, group: _Group) -> dict[str, Any]:
-        """What the writer sees: this function, the lemmas it can use, and its last attempts."""
+        """What the writer sees besides its fixed text: this function, the lemmas it can use, its last attempts."""
         frozen, support = work.statement.statement, set(work.texts) - set(work.model)
         start = (*group.functions, *(frozen.imports if group.whole else work.contents))
         called = dict.fromkeys(name for row in group.functions for name in IMPORT.findall(work.model[row])
@@ -515,8 +545,9 @@ class ProofSearch:
         return {
             **goal, "model": {name: work.model[name] for name in group.functions},
             "called": _called({name: work.model[name] for name in called}),
-            "library": {name: work.texts[name] for name in reached(work.texts, start) if name in support},
-            "general_lemmas": self._library + (map_lemma_statements() if MAPS in work.contents else ""),
+            "library": {name: work.texts[name] for name in reached(work.texts, start)
+                        if name in support and text_sha256(work.texts[name]) not in self._given},
+            **({"map_lemmas": map_lemma_statements()} if MAPS in work.contents else {}),
             "lemmas": lemmas, "answers": group.answers,
             "attempts": _shown(group.attempts), "tries_left": self.limits.tries - group.refused,
             **({"earlier_proof": _earlier(group.known)} if group.known is not None else {}),
@@ -620,7 +651,7 @@ class ProofSearch:
             printable(explanation, 20_000), piece.module.sha256 if piece is not None else None, kept,
             total_cost([reply, checked]) if checked is not None else reply.cost,
             checked.lean if checked is not None else LeanUse(), reply.usage_reported, reply.agent.provider,
-            reply.agent.model, folder))
+            reply.agent.model, folder, reply.cache_tokens, reply.cache_write_tokens))
 
 
 def _called(texts: Mapping[str, str]) -> list[dict[str, str]]:

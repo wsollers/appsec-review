@@ -9,8 +9,10 @@ import shutil
 
 import pytest
 
+from appsec_review.guidance.compose import render_prompt
 from appsec_review.guidance.fragments import GuidanceError
 from appsec_review.guidance.fixed_text import FIXED_TEXTS_PATH, fixed_text_records, load_fixed_text
+from appsec_review.guidance.workers import worker_bundle
 from appsec_review.inference import anthropic_api, claude_cli, sanitize_transport_request
 from appsec_review.inference.cyber_filter import render_wire_prompts
 from appsec_review.inference.errors import ExecutionLimit
@@ -46,6 +48,16 @@ def _file(root: Path, relative: str, text: str) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     return relative
+
+
+def test_guidance_leaves_out_only_what_the_fixed_text_says_in_full() -> None:
+    bundle, text = worker_bundle(ROOT, ROLE), load_fixed_text(ROOT, NAME, role=ROLE).text
+    named = {row["name"]: f"<<<{row['name']} " for row in bundle["sections"]}
+    whole, short = render_prompt(bundle), render_prompt(bundle, given=text)
+    assert all(start in whole for start in named.values())
+    assert [name for name, start in named.items() if start in short] == ["task"]
+    assert named["role"] in render_prompt(bundle, given=text.replace("# Role: ", "")), "one line is missing"
+    assert render_prompt(bundle, given=render_prompt(bundle)).startswith(named["task"]), "it has the output contract"
 
 
 def test_every_listed_text_is_the_whole_content_of_its_files_in_order() -> None:

@@ -8,6 +8,8 @@ from pathlib import Path
 import time
 from typing import Any, Generic, TypeVar
 
+from appsec_review.application_paths import application_root
+from appsec_review.guidance.fixed_text import FIXED_TEXTS_PATH, load_fixed_text
 from appsec_review.guidance.workers import SPECIALIZED_WORKERS, publish_worker_guidance
 from appsec_review.inference import (
     Infer,
@@ -22,6 +24,7 @@ from appsec_review.inference import (
     is_remediable_output_failure,
 )
 from appsec_review.inference.errors import CopilotRoutingError, ExecutionContractError, ModelTokenCapExceeded
+from appsec_review.inference.request import FixedTextRequest
 from appsec_review.inference.response_contract import compile_response_contract
 from appsec_review.lean.contracts import LeanModelProfile, LeanRetrySettings
 from appsec_review.lean.determination.identity import Agent, Cost
@@ -31,6 +34,7 @@ from appsec_review.runtime import UnitContext
 from appsec_review.runtime import execution_safety as safety
 
 T = TypeVar("T")
+_TOKENS = ("input_tokens", "output_tokens", "cache_tokens", "cache_write_tokens")
 
 
 def printable(text: str, limit: int = 4000) -> str:
@@ -57,7 +61,11 @@ class Fault(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class Reply(Generic[T]):
-    """One model call. ``answer`` is null when the call gave nothing usable, and ``fault`` says why."""
+    """One model call. ``answer`` is null when the call gave nothing usable, and ``fault`` says why.
+
+    ``cache_tokens`` of the input were read from the provider's cache and ``cache_write_tokens`` were stored
+    there. Both are null when the provider does not say.
+    """
 
     answer: T | None
     fault: Fault | None
@@ -68,6 +76,8 @@ class Reply(Generic[T]):
     agent: Agent
     asked: Mapping[str, Any]
     answered: Any
+    cache_tokens: int | None = None
+    cache_write_tokens: int | None = None
 
 
 class ModelAgent(Generic[T]):
@@ -75,18 +85,24 @@ class ModelAgent(Generic[T]):
 
     ``read`` turns a raw answer into its value, or says what is wrong with its form. It gets the
     question too. ``job_id`` is the running job, when a worker serves more than its own.
+    ``fixed_text_name`` is a text of ``guidance.fixed_text`` that every question comes with, apart from
+    the message so that the provider can keep it. The guidance then leaves out what that text says.
     """
 
     def __init__(self, repository_root: Path, run_root: Path, worker_id: str, name: str, *,
                  profile: LeanModelProfile, retry: LeanRetrySettings, infer: Infer,
                  read: Callable[[Any, Mapping[str, Any]], tuple[T | None, tuple[str, ...]]],
-                 job_id: str | None = None) -> None:
+                 job_id: str | None = None, fixed_text_name: str | None = None) -> None:
         self.worker, self.name, self.run_root = SPECIALIZED_WORKERS[worker_id], name, run_root
         self.job_id = job_id or self.worker.job
         self.profile, self.retry, self.infer, self.read = profile, retry, infer, read
+        self.fixed_text_name = fixed_text_name
+        self.fixed_text = None if fixed_text_name is None else load_fixed_text(
+            application_root(FIXED_TEXTS_PATH), fixed_text_name, role=self.worker.role)
         self.guidance, self.guidance_sha256 = publish_worker_guidance(
             repository_root, run_root, worker_id,
-            model={"provider": profile.provider, "model": profile.model, "reasoning": profile.reasoning})
+            model={"provider": profile.provider, "model": profile.model, "reasoning": profile.reasoning},
+            given="" if self.fixed_text is None else self.fixed_text.text)
 
     def answer(self, summary: Mapping[str, Any], paths: tuple[str, ...], subject: str,
                calls: int) -> tuple[Reply[T], ...]:
@@ -123,21 +139,22 @@ class ModelAgent(Generic[T]):
         profile, schema, role = self.profile, self.worker.response, self.worker.role
         asked = {**summary, "guidance_bundle_sha256": self.guidance_sha256,
                  "response_contract": compile_response_contract(schema, role=role)}
-        request = ModelRequest(
+        fixed = {} if self.fixed_text_name is None else {"fixed_text_name": self.fixed_text_name}
+        request = (FixedTextRequest if fixed else ModelRequest)(
             schema=schema, persona="", role=role, guidance=self.guidance, summary=asked,
             allowed_scanners=(), allowed_build_systems=(), allowed_components=(),
             allowed_paths=paths, allowed_build_units=(), provider=profile.provider, model=profile.model,
             reasoning=profile.reasoning,
             max_input_tokens=profile.max_input_tokens, max_output_tokens=profile.max_output_tokens,
-            repair_errors=errors, prior_response=previous, remediation_attempt=repairs)
+            repair_errors=errors, prior_response=previous, remediation_attempt=repairs, **fixed)
         started = time.monotonic_ns()
         result = answered = fault = None
         kind, explanation, again = None, "", False
-        tokens: tuple[int | None, int | None] = (None, None)
+        tokens: dict[str, int | None] = dict.fromkeys(_TOKENS)
         answer = None
         try:
             result = self.infer(request, timeout_seconds=profile.timeout_seconds)
-            answered, tokens = result.proposal, (result.input_tokens, result.output_tokens)
+            answered, tokens = result.proposal, {name: getattr(result, name) for name in _TOKENS}
             answer, problems = self.read(answered, asked)
             if problems:
                 fault = extract_output_fault_diagnostics(
@@ -148,7 +165,7 @@ class ModelAgent(Generic[T]):
         except ModelOutputError as error:
             answered = error.rejected_output or error.raw_response
             if error.usage:
-                tokens = error.usage.get("input_tokens"), error.usage.get("output_tokens")
+                tokens = {name: error.usage.get(name) for name in _TOKENS}
             kind, explanation = Fault.BAD_ANSWER, _said(error)
             if is_remediable_output_failure(error, raw_output=error.raw_response):
                 fault = extract_output_fault_diagnostics(error, raw_output=error.raw_response,
@@ -159,7 +176,7 @@ class ModelAgent(Generic[T]):
                 raise
             kind, explanation = Fault.MODEL_FAILED, _said(error)
         except ModelTokenCapExceeded as error:
-            tokens = getattr(error.result, "input_tokens", None), getattr(error.result, "output_tokens", None)
+            tokens = {name: getattr(error.result, name, None) for name in _TOKENS}
             kind, explanation = Fault.MODEL_FAILED, _said(error)
         except Exception as error:  # noqa: BLE001 - one failed call must not stop the others
             kind, explanation = Fault.MODEL_FAILED, _said(error)
@@ -170,10 +187,18 @@ class ModelAgent(Generic[T]):
         served = getattr(result, "served_provider", None), getattr(result, "served_model", None)
         provider, model = served if all(served) else (profile.provider, served[1] or profile.model)
         cost = Cost(wall_ms=(time.monotonic_ns() - started) // 1_000_000, model_calls=1,
-                    input_tokens=tokens[0] or 0, output_tokens=tokens[1] or 0)
-        return Reply(answer, kind, printable(explanation) if kind else "", again, cost, None not in tokens,
+                    input_tokens=tokens["input_tokens"] or 0, output_tokens=tokens["output_tokens"] or 0)
+        return Reply(answer, kind, printable(explanation) if kind else "", again, cost,
+                     None not in (tokens["input_tokens"], tokens["output_tokens"]),
                      Agent(AuthorKind.MODEL, self.name, provider, model, self.guidance_sha256),
-                     {**asked, "repair_errors": list(errors), "prior_response": previous}, answered), fault
+                     {**asked, "repair_errors": list(errors), "prior_response": previous, **self._fixed()}, answered,
+                     tokens["cache_tokens"], tokens["cache_write_tokens"]), fault
+
+    def _fixed(self) -> dict[str, Any]:
+        """What the record of a question says about its fixed text: which files, but not their content."""
+        return {} if self.fixed_text is None else {"fixed_text": {
+            "name": self.fixed_text_name, "sha256": self.fixed_text.sha256,
+            "files": [dict(row) for row in self.fixed_text.files]}}
 
 
 def _said(error: BaseException) -> str:

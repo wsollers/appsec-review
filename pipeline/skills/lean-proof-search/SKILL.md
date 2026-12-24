@@ -16,8 +16,8 @@ A proof is made in pieces. Each question is about one function of the model and 
 | --- | --- |
 | `model` | the Lean module of this function, generated from the program. If a statement is about several compiled versions, it has all of them. |
 | `called` | the functions it calls directly: the name of the `module`, and its code or only its parameters. The function itself is `<module>.run`. |
-| `library` | the definitions of memory, integers and library functions |
-| `general_lemmas` | the names, conditions and uses of proved lemmas and tactics for them, in the namespace `CxxProof`. If the statement is about a `std::map` or `std::set`, also those about its nodes, in `CxxMaps` |
+| `library` | definitions that this question needs besides the module `CxxModel`. Your fixed instructions have the files of `CxxModel`: memory, integers and library functions |
+| `map_lemmas` | only if the statement is about a `std::map` or `std::set`: the names, conditions and uses of proved lemmas about its nodes, in `CxxMaps` |
 | `lemmas` | the pieces that are already proved, each with its `namespace`, what it is `about`, its `definitions` and its `lemmas` |
 | `answers` | what became of the lemmas you asked for last |
 | `attempts` | your refused answers since the last piece that was kept, with the messages of the checker, sometimes `advice`, and in `kept` the names of the lemmas that were kept anyway |
@@ -44,7 +44,7 @@ A piece consists of `definitions` and `lemmas`.
 Each piece is a module of its own, in the namespace `Lemmas.<name>`. `CxxModel` is open. The imports are added for you, and an answer with an `import` is refused.
 
 - Write `<name>.<lemma>` for a lemma of an earlier piece, for example `read_u16_1.returns`.
-- Write `open CxxProof` in `definitions` to use the general lemmas and their tactics. Without it, `cxx_step`, `cxx_let`, `cxx_num`, `cxx_side` and `cxx_keep` do not exist. The lemmas about `std::map` need `open CxxMaps` as well.
+- Your fixed instructions end with the list of proved general lemmas and their tactics. Write `open CxxProof` in `definitions` to use them. Without it, `cxx_step`, `cxx_let`, `cxx_num`, `cxx_side` and `cxx_keep` do not exist. The lemmas about `std::map` need `open CxxMaps` as well.
 - Single letters such as `m`, `b` or `α` that are not declared become implicit parameters. Longer names do not.
 
 A piece that compiles is kept, and you do not have to send it again. If some lemmas of a piece fail, the ones that do not depend on them are kept. So send several small lemmas rather than one long proof, and at most about 400 lines at a time. Use `more` for the rest.
@@ -84,7 +84,7 @@ To see the goals at some point, leave them open there, without `sorry`. Lean the
 ## How the models work
 
 - `M α` is `Mem → Outcome α`. An outcome is `ok value memory`, `threw`, `ub`, `aborted`, `stuck` or `outOfFuel`. A statement about a normal return is false for every other outcome.
-- `simp only [M.bind_apply, M.pure_apply]` moves a `do` block forward. `M.bind_of_ok h` replaces a call by its result when `h : x m = .ok a m'`. Use `split` or `by_cases` for each `if`, with the condition named. The rules `wp_…` in `general_lemmas` do the same in smaller terms.
+- `simp only [M.bind_apply, M.pure_apply]` moves a `do` block forward. `M.bind_of_ok h` replaces a call by its result when `h : x m = .ok a m'`. Use `split` or `by_cases` for each `if`, with the condition named. The rules `wp_…` of `CxxProof` do the same in smaller terms.
 - Integers are `BitVec w`. To use `omega`, change conditions to `toNat` or `toInt` with `BitVec.ult`, `BitVec.lt_def`, `BitVec.toNat_add`, `BitVec.toNat_mul`, `BitVec.toNat_setWidth` and similar lemmas. `omega` does not multiply two variables, so bound such a product first with `Nat.mul_le_mul`.
 - `Mem.access` decides whether a memory access is allowed. Prove `m.access p n al write = .ok (b, off)` once for each access, by unfolding it and discharging every condition.
 - A write changes `data` of one block. Prove what stays the same afterwards: the size, whether the block is alive, and the other blocks.

@@ -220,6 +220,13 @@ never shown:
 It cannot change the statement, the assumptions or the model. If a proof needs something that is not
 stated, the claim stays undecided and the result says what was missing.
 
+The rules, the role, the skill, the support library and the list of proved general lemmas are the same for every
+question, about 68,000 tokens. They go into the
+[system part of the request](../architecture/bounded-worker-execution.md#fixed-text-in-the-system-part-of-a-request),
+which the provider can cache. The files are listed under `lean-proof-writer` in
+`pipeline/guidance/fixed-texts.json`. The first question of each job is answered before the others are asked, so that
+only one call writes them to the cache.
+
 ## Settings
 
 | Setting | Meaning |
@@ -260,6 +267,9 @@ rounds, the Lean image and its limits come from the settings of
   `accepted`, `kept`, `asked_for_lemmas`, `refused`, `gave_up`, `bad_answer`, `model_failed` or
   `tool_failed`. Lemmas about a called function are listed, with their cost, under the claim or fact that
   asked for them first.
+- Each entry in `tries` also has `cache_tokens` and `cache_write_tokens`, the part of its input tokens that the
+  provider read from its cache or wrote to it. They are left out if the provider didn't say. The digests of the fixed
+  text and its files are under `fixed_text` in `asked.json`.
 - `cost` has the wall time, container time, model calls and tokens. `lean` has the Lean runs, their
   time, and how long they waited for other users of the Lean container. The waiting time is an
   estimate.

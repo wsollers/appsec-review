@@ -104,6 +104,8 @@ class ProofTry:
     ``function`` is the module of the model that the lemmas are about. ``compiled_lemmas`` counts those of
     the answer that compile, which can be some of a refused one.
     ``usage_reported`` is false when the provider gave no token counts; the counts are then zero.
+    ``cache_tokens`` of the input were read from the provider's cache and ``cache_write_tokens`` were stored
+    there. Each is left out when the provider did not say.
     ``folder`` holds the request, the answer and the checker's output in ``lean_determination_tool_io``.
     """
 
@@ -120,6 +122,8 @@ class ProofTry:
     provider: str
     model: str
     folder: str
+    cache_tokens: int | None = optional_field(None)
+    cache_write_tokens: int | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> ProofTry:
@@ -128,7 +132,8 @@ class ProofTry:
             read.integer("number", 1), read.lean_name("function"), read.enum("result", TryResult),
             read.optional("refusal", lambda name: read.enum(name, Refusal)), read.text("explanation", 20_000),
             read.optional("proof_source_sha256", read.sha256), read.integer("compiled_lemmas"), read_cost(read),
-            _read_use(read), read.boolean("usage_reported"), read.text("provider"), read.text("model"), read.text("folder"))
+            _read_use(read), read.boolean("usage_reported"), read.text("provider"), read.text("model"), read.text("folder"),
+            read.optional("cache_tokens", read.integer), read.optional("cache_write_tokens", read.integer))
         read.done()
         if (result.refusal is not None) != (result.result is TryResult.REFUSED):
             raise ValueError(f"{where} requires refusal exactly when the checker refused the proof")
