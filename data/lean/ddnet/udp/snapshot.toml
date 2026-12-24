@@ -46,11 +46,14 @@ first = "ptr(this_ + {CSnapshotStorage.m_pFirst})"
 last = "ptr(this_ + {CSnapshotStorage.m_pLast})"
 holder = """
 from_malloc($1) ∧ writable($1, {CSnapshotStorage::CHolder}) ∧ aligned($1, 8) ∧ separate(this_, {CSnapshotStorage}, $1, {CSnapshotStorage::CHolder})
+∧ different_objects(this_, $1)
 ∧ plain($1 + {CSnapshotStorage::CHolder.m_Tagtime}, {CSnapshotStorage::CHolder.m_AltSnapSize} + 4 - {CSnapshotStorage::CHolder.m_Tagtime})"""
 # The snapshot that a CSnapshotBuilder is making.
 built_items = "i32(this_ + {CSnapshotBuilder.m_NumItems})"
 built_data = "i32(this_ + {CSnapshotBuilder.m_DataSize})"
 built_offset = "i32(this_ + {CSnapshotBuilder.m_aOffsets} + 4 * ($1))"
+extended_types = "i32(this_ + {CSnapshotBuilder.m_NumExtendedItemTypes})"
+extended_type = "i32(this_ + {CSnapshotBuilder.m_aExtendedItemTypes} + 4 * ($1))"
 # The hash list that starts at $1: 256 buckets with up to 64 keys and item numbers each.
 used = "i32($1 + {CItemList} * i + {CItemList.m_Num})"
 hash_contents = """
@@ -110,16 +113,17 @@ follow each other in live memory, and all these bytes are initialized. The start
 CSnapshotBuilder::Finish establishes it for the snapshot it makes, and CSnapshot::IsValid for one that it accepts. It holds for the empty
 snapshot and for a buffer filled with zeros. A copy of a whole snapshot has it too: CSnapshotStorage::Add, CDemoRecorder::RecordSnapshot,
 CDemoPlayer::DoTick, CClient and demo_extract_chat make such copies. The methods of CSnapshot keep it, and so do CSnapshotDelta::CreateDelta
-for `pTo` and GenerateHash for `pSnapshot`. It ends when the memory is released or used for other data."""
-why = """Finish copies the builder's initialized data. IsValid checks the numbers and the total size (snapshot.cpp:139-144) of data from
-Finish or CVariableInt::Decompress, which writes every byte it reports. CreateDelta gets as `pTo` what Finish just made
-(server.cpp:1067-1124) or RecordSnapshot's argument (demo.cpp:335), which comes from there (server.cpp:1042-1079, client.cpp:2282) or passed
-IsValid (demo.cpp:705-743, client.cpp:2215). GenerateHash gets a snapshot of CreateDelta."""
+for `pTo`, CSnapshotDelta::UnpackDelta for `pFrom` and GenerateHash for `pSnapshot`. It ends when the memory is released or used for other
+data."""
+why = """Finish copies initialized data. IsValid checks numbers and total size (snapshot.cpp:139-144) of data from Finish or
+CVariableInt::Decompress, which writes all it reports. CreateDelta gets as `pTo` what Finish made (server.cpp:1067-1124) or
+RecordSnapshot's argument (demo.cpp:335), which comes from there (server.cpp:1042-1079, client.cpp:2282) or passed IsValid (demo.cpp:705-743,
+client.cpp:2215). UnpackDelta gets a stored, the empty (client.cpp:2172-2209) or the last one (demo.cpp:690-732)."""
 refs = [
   "src/engine/shared/snapshot.h:28-80", "src/engine/shared/snapshot.cpp:136-173", "src/engine/shared/snapshot.cpp:199-215",
   "src/engine/shared/snapshot.cpp:298-333", "src/engine/shared/snapshot.cpp:804-819", "src/engine/server/server.cpp:1026-1176",
   "src/engine/shared/demo.cpp:312-343", "src/engine/shared/demo.cpp:628-745", "src/engine/shared/demo.cpp:1330-1370",
-  "src/engine/shared/compression.cpp:37-55", "src/engine/client/client.cpp:2193-2300", "src/engine/client/client.cpp:2756-2792",
+  "src/engine/shared/compression.cpp:37-55", "src/engine/client/client.cpp:2165-2300", "src/engine/client/client.cpp:2756-2792",
   "src/engine/client/client.cpp:4130-4140",
   "src/game/client/sixup_translate_snapshot.cpp:12-72", "src/game/client/sixup_translate_snapshot.cpp:436-490",
   "src/tools/demo_extract_chat.cpp:32-133",
@@ -130,7 +134,7 @@ wordings = [
   ["CSnapshotBuilder::Finish", "{snapshot:pBuffer}"], ["CSnapshot::IsValid", "¬result ∨ ({snapshot:this_})"],
   ["CSnapshot::EmptySnapshot", "{snapshot:result}"],
 ]
-kept = ["GenerateHash", "CSnapshotDelta::CreateDelta"]
+kept = ["GenerateHash", "CSnapshotDelta::CreateDelta", "CSnapshotDelta::UnpackDelta"]
 starts_by = "COPIED-SNAPSHOT"
 pins = ["program"]
 
@@ -152,11 +156,11 @@ pins = ["program"]
 id = "SNAPSHOT-ITEM-NUMBER"
 kind = "caller_obligation"
 guarantor = "caller"
-statement = "CSnapshot::GetItem, GetItemSize and InvalidateItem only get the number of an item that the snapshot has."
+statement = "CSnapshot::GetItem, GetItemType, GetItemSize and InvalidateItem only get the number of an item that the snapshot has."
 why = """GetItemIndex, FindItem, Crc, DebugDump, IsValid, GenerateHash, CreateDelta, UnpackDelta, DebugDumpSnapshot, TranslateSnap,
 ProcessDemoSnapshot, UnpackAndValidateSnapshot and the callers of SnapGetItem count up to the number of items. The other numbers are
 results of GetItemIndex or GetItemIndexHashed for the same snapshot that are not -1 (snapshot.cpp:49-55, 91-105, 340-347, 605-613).
-GetItemType passes on its own argument."""
+GetItemType passes its own argument on to GetItem."""
 refs = [
   "src/engine/shared/snapshot.cpp:36-132", "src/engine/shared/snapshot.cpp:160-170", "src/engine/shared/snapshot.cpp:199-227",
   "src/engine/shared/snapshot.cpp:308-373", "src/engine/shared/snapshot.cpp:530-535", "src/engine/shared/snapshot.cpp:604-614",
@@ -173,8 +177,8 @@ guarantor = "component_owner"
 statement = """A snapshot keeps this fact for each of its items: the item's offset is a multiple of 4 and not negative, and at least its 4-byte
 header fits before the next item or the end of the data. CSnapshotBuilder::Finish establishes it for the snapshot it makes, and
 CSnapshot::IsValid for one that it accepts. It also holds for a snapshot without items. The methods of CSnapshot do not change offsets, and
-neither do CSnapshotDelta::CreateDelta for `pTo` and GenerateHash for `pSnapshot`. A copy of a whole snapshot has the same offsets. The
-fact ends when the memory is used for other data."""
+neither do CSnapshotDelta::CreateDelta for `pTo`, CSnapshotDelta::UnpackDelta for `pFrom` and GenerateHash for `pSnapshot`. A copy of a
+whole snapshot has the same offsets. The fact ends when the memory is used for other data."""
 why = """IsValid checks each offset (snapshot.cpp:148-157) and that no item has a negative size (snapshot.cpp:160-170). NewItemRaw adds
 each item at the end of the data and then counts its header and data (snapshot.cpp:906-930)."""
 refs = ["src/engine/shared/snapshot.cpp:20-34", "src/engine/shared/snapshot.cpp:136-173", "src/engine/shared/snapshot.cpp:804-819", "src/engine/shared/snapshot.cpp:881-934"]
@@ -184,7 +188,7 @@ wordings = [
   ["CSnapshotBuilder::Finish", "{places:pBuffer}"], ["CSnapshot::IsValid", "¬result ∨ ({places:this_})"],
   ["CSnapshot::EmptySnapshot", "{places:result}"],
 ]
-kept = ["GenerateHash", "CSnapshotDelta::CreateDelta"]
+kept = ["GenerateHash", "CSnapshotDelta::CreateDelta", "CSnapshotDelta::UnpackDelta"]
 starts_by = "COPIED-SNAPSHOT"
 pins = ["program"]
 
@@ -388,7 +392,8 @@ kind = "data_invariant"
 guarantor = "component_owner"
 statement = """The CSnapshotDelta that the copy constructor gets as `Old` keeps this fact: its 64 fixed item sizes and its 65536 counters are
 initialized. The default constructor establishes it. The copy constructor only reads `Old`, and if the fact holds before a call of any other
-method, it holds after that call. It ends when the object is destroyed."""
+method, it holds after that call. UndiffItem adds to one of the counters through the pointer that UnpackDelta passes to it. The fact ends
+when the object is destroyed."""
 why = """CDemoEdit::CDemoEdit is the only caller. It copies the two objects that belong to CClient (demoedit.cpp:8-10, client.cpp:4058), which
 the default constructor made (client.h:211-212)."""
 refs = ["src/engine/shared/snapshot.h:93-128", "src/engine/shared/snapshot.cpp:269-290", "src/engine/shared/snapshot.cpp:555-623", "src/engine/client/demoedit.cpp:8-21", "src/engine/client/client.h:209-213", "src/engine/client/client.cpp:4054-4059"]
@@ -396,6 +401,7 @@ state = ["CSnapshotDelta.m_aItemSizes", "CSnapshotDelta.m_aSnapshotDataRate", "C
 lean = "{numbers:this_}"
 established = ["CSnapshotDelta::CSnapshotDelta"]
 kept = ["CSnapshotDelta::CSnapshotDelta(Old)"]
+wordings = [["CSnapshotDelta::UndiffItem", "plain(pDataRate, 8)"]]
 pins = ["program"]
 
 [[assumption]]
@@ -459,6 +465,67 @@ why = """The only caller passes the element of m_aSnapshotDataRate for an item t
 refs = ["src/engine/shared/snapshot.h:110-113", "src/engine/shared/snapshot.cpp:555-623"]
 pins = ["direct_callers"]
 
+[[assumption]]
+id = "EMPTY-DELTA"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class keeps this fact: the 12 bytes of the empty delta that is part of the object are initialized. Both constructors establish
+it. If it holds before a call of any other method, it holds after that call. It ends when the object is destroyed."""
+why = """m_Empty is private (snapshot.h:113). Both constructors set it to zero (snapshot.cpp:274, 282). EmptyDelta returns its address as a
+pointer to constant data (292-295), and nothing else uses it."""
+refs = ["src/engine/shared/snapshot.h:93-128", "src/engine/shared/snapshot.cpp:269-296"]
+state = ["CSnapshotDelta.m_Empty"]
+established = ["CSnapshotDelta::CSnapshotDelta"]
+pins = ["program"]
+
+[[assumption]]
+id = "UNPACKED-DELTA"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """CSnapshotDelta::UnpackDelta gets a delta of 0 to 131072 bytes, a multiple of 4. That many bytes at `pSrcData` are initialized, with any
+values, and at least 12 bytes are there. The start is a multiple of 4. The delta can be the object's own empty one, but no part of the item
+sizes or of the counters."""
+why = """The demo player passes m_aChunkData and 0 for an empty chunk or what CVariableInt::Decompress returned (demo.cpp:665-699). CClient passes
+a local buffer with such a result, or the 12 bytes of EmptyDelta (client.cpp:2165-2209). Both stop at a negative result. Decompress returns 4
+times the number of integers it stored (compression.cpp:37-55)."""
+refs = ["src/engine/shared/snapshot.h:43-51", "src/engine/shared/snapshot.h:82-89", "src/engine/shared/snapshot.h:93-128", "src/engine/shared/demo.h:125-140", "src/engine/shared/demo.cpp:665-699", "src/engine/shared/compression.cpp:37-55", "src/engine/client/client.cpp:2165-2209"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "PRINTED-SNAPSHOT"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """No compiled function calls CSnapshot::DebugDump. So no call breaks this duty: the snapshot is not part of a variable of the program
+that can change."""
+why = """The name occurs only in the declaration and the definition. DebugDump logs lines while it reads the snapshot, and the installed logger can
+change variables. A new caller changes the list of callers, and then this has to be checked again."""
+refs = ["src/engine/shared/snapshot.h:60-70", "src/engine/shared/snapshot.cpp:123-136"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "PRINTED-DELTA"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """No compiled function calls CSnapshotDelta::DebugDumpDelta. So no call breaks this duty: `DataSize` is a multiple of 4 and not
+negative, that many bytes at `pSrcData` are initialized, with any values, at least 12 bytes are there, and the start is a multiple of 4.
+Neither the delta nor the object is part of a variable of the program that can change."""
+why = """The name occurs only in the declaration and the definition. The duty is the part of UNPACKED-DELTA about the delta's own memory. The
+function logs lines while it reads both, and the installed logger can change variables. A new caller changes the list of callers, and then
+this has to be checked again."""
+refs = ["src/engine/shared/snapshot.h:127", "src/engine/shared/snapshot.cpp:381-511"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "UNPACKED-SNAPSHOT"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """CSnapshotDelta::UnpackDelta writes to a live CSnapshotBuffer of 65536 bytes. It is not part of the object, of the old snapshot or of the
+delta, and it need not be initialized. The old snapshot is not part of the object either."""
+why = """The demo player passes its member m_Snapshot, and as the old snapshot m_LastSnapshotData (demo.cpp:699). CClient passes a local buffer, and
+as the old snapshot a stored one or the empty one (client.cpp:2165-2209)."""
+refs = ["src/engine/shared/snapshot.h:73-80", "src/engine/shared/demo.h:125-140", "src/engine/shared/demo.cpp:690-700", "src/engine/client/client.cpp:2165-2209", "src/engine/client/client.h:200-260"]
+pins = ["direct_callers"]
+
 # ----------------------------------------------------------------------------------------- CSnapshotStorage
 
 [[assumption]]
@@ -482,8 +549,8 @@ id = "STORAGE-FIRST"
 kind = "data_invariant"
 guarantor = "component_owner"
 statement = """The class keeps this fact: m_pFirst is null or points to a live holder from malloc whose numbers are initialized and that has no
-previous holder. The constructor and Init establish it with an empty list. If it holds before a call of Add, PurgeUntil, PurgeAll or
-Get, it holds after that call. It ends when the object is destroyed."""
+previous holder. The storage is not part of the same allocation. The constructor and Init establish it with an empty list. If it holds
+before a call of Add, PurgeUntil, PurgeAll or Get, it holds after that call. It ends when the object is destroyed."""
 why = """Add allocates and fills a holder before it links it (snapshot.cpp:682-714). When PurgeUntil releases the first holder, it makes the next one
 the first and clears its m_pPrev (snapshot.cpp:654-674)."""
 refs = ["src/engine/shared/snapshot.h:132-161", "src/engine/shared/snapshot.cpp:629-742"]
@@ -497,8 +564,8 @@ id = "STORAGE-LAST"
 kind = "data_invariant"
 guarantor = "component_owner"
 statement = """The class keeps this fact: m_pLast is null or points to a live holder from malloc whose numbers are initialized and that has no next
-holder. The constructor and Init establish it with an empty list. If it holds before a call of Add, PurgeUntil, PurgeAll or Get, it
-holds after that call. It ends when the object is destroyed."""
+holder. The storage is not part of the same allocation. The constructor and Init establish it with an empty list. If it holds before a
+call of Add, PurgeUntil, PurgeAll or Get, it holds after that call. It ends when the object is destroyed."""
 why = """Add allocates and fills a holder and clears its m_pNext before it makes it the last one (snapshot.cpp:682-714). PurgeUntil and PurgeAll set
 m_pLast to null when they have released every holder (snapshot.cpp:637-675)."""
 refs = ["src/engine/shared/snapshot.h:132-161", "src/engine/shared/snapshot.cpp:629-742"]
@@ -512,8 +579,8 @@ id = "STORAGE-SNAPSHOT"
 kind = "data_invariant"
 guarantor = "component_owner"
 statement = """The class keeps this fact: the list is empty, or the first holder's snapshot comes from malloc and has 8 to 65536 bytes, which is
-the size that the holder records. It shares no memory with the holder or the storage. The constructor and Init establish it with an
-empty list. If it holds before a call of Add, PurgeUntil, PurgeAll or Get, it holds after that call. It ends when the object is
+the size that the holder records. Neither the holder nor the storage is part of the same allocation. The constructor and Init establish it
+with an empty list. If it holds before a call of Add, PurgeUntil, PurgeAll or Get, it holds after that call. It ends when the object is
 destroyed."""
 why = """The snapshot comes from a malloc call of its own in Add (snapshot.cpp:686-688). The size is what CSnapshotBuilder::Finish returned
 (server.cpp:1067-1094, client.cpp:2209-2272). Only PurgeUntil and PurgeAll release it (snapshot.cpp:642-644, 659-661)."""
@@ -527,8 +594,8 @@ pins = ["program"]
 id = "STORAGE-SECOND-SNAPSHOT"
 kind = "data_invariant"
 guarantor = "component_owner"
-statement = """The class keeps this fact: the list is empty, or the first holder's second snapshot is null or comes from malloc. It shares no memory
-with the holder, its snapshot or the storage. The constructor and Init establish it with an empty list. If it holds before a call of
+statement = """The class keeps this fact: the list is empty, or the first holder's second snapshot is null or comes from malloc. The holder, its
+snapshot and the storage are not part of the same allocation. The constructor and Init establish it with an empty list. If it holds before a call of
 Add, PurgeUntil, PurgeAll or Get, it holds after that call. It ends when the object is destroyed."""
 why = """Add sets the member to null or to the result of a malloc call of its own (snapshot.cpp:690-700). Only PurgeUntil and PurgeAll release it
 (snapshot.cpp:642-644, 659-661)."""
@@ -656,6 +723,21 @@ refs = ["src/engine/shared/snapshot.h:73-80", "src/engine/shared/snapshot.cpp:79
 pins = ["direct_callers", "direct_callers:_ZN14CSnapshotDelta11UnpackDeltaEPK9CSnapshotP15CSnapshotBufferPKvi"]
 
 [[assumption]]
+id = "BUFFER-PASSED-ON"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """CSnapshotBuilder::FinishIfNoDroppedItems gets a live CSnapshotBuffer of 65536 bytes that is not part of the builder. It need not
+be initialized."""
+why = """Its two callers, TranslateSnap and OnDemoRecSnap7, pass on their own argument (sixup_translate_snapshot.cpp:436, 489) and use a local
+builder (lines 14 and 441). Every caller of these two passes a local buffer: AltSnapBuffer (client.cpp:2252-2258, 2764-2769) or SnapSeven
+(client.cpp:2278-2282)."""
+refs = ["src/engine/shared/snapshot.h:73-80", "src/engine/shared/snapshot.cpp:793-802", "src/game/client/sixup_translate_snapshot.cpp:12-15", "src/game/client/sixup_translate_snapshot.cpp:436-442", "src/game/client/sixup_translate_snapshot.cpp:489", "src/engine/client/client.cpp:2250-2283", "src/engine/client/client.cpp:2756-2770"]
+pins = [
+  "direct_callers", "direct_callers:_ZN11CGameClient13TranslateSnapEP15CSnapshotBufferP9CSnapshotib",
+  "direct_callers:_ZN11CGameClient14OnDemoRecSnap7EP9CSnapshotP15CSnapshotBufferi",
+]
+
+[[assumption]]
 id = "EXTENDED-TYPE-NUMBER"
 kind = "caller_obligation"
 guarantor = "caller"
@@ -664,6 +746,75 @@ why = """AddExtendedItemType gets numbers below m_NumExtendedItemTypes, which is
 GetExtendedItemTypeIndex returned unless that is -1 (snapshot.cpp:892-897)."""
 refs = ["src/engine/shared/snapshot.cpp:744-759", "src/engine/shared/snapshot.cpp:821-862", "src/engine/shared/snapshot.cpp:889-898"]
 pins = ["direct_callers"]
+
+[[assumption]]
+id = "BUILDER-FLAGS"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class keeps this fact: m_Building, m_HasDroppedItem and m_Sixup are each true or false. The constructor establishes it with
+false for all three. If it holds before a call of any other method, it holds after that call. It ends when the object is destroyed."""
+why = "All three are private and get false in the class definition (snapshot.h:182-184). The methods store only truth values in them."
+refs = ["src/engine/shared/snapshot.h:163-201", "src/engine/shared/snapshot.cpp:744-934", "src/engine/shared/sixup_translate_snapshot.cpp:6-20"]
+state = ["CSnapshotBuilder.m_Building", "CSnapshotBuilder.m_HasDroppedItem", "CSnapshotBuilder.m_Sixup"]
+established = ["CSnapshotBuilder::CSnapshotBuilder"]
+pins = ["program"]
+
+[[assumption]]
+id = "BUILDER-EXTENDED-TYPES"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class keeps this fact: the builder knows 0 to 64 extended item types, and each of them is a registered number, from 65536 to
+65622. The constructor establishes it with none. If it holds before a call of any other method, it holds after that call. It ends when the
+object is destroyed."""
+why = """The members are private, and their number starts at 0 (snapshot.h:175-176). Only GetExtendedItemTypeIndex adds a type. It stops the
+program if there are 64 already, and takes the type away again if it cannot add its item (snapshot.cpp:842-862). EXTENDED-TYPE says which
+numbers it gets."""
+refs = ["src/engine/shared/snapshot.h:163-201", "src/engine/shared/snapshot.cpp:744-759", "src/engine/shared/snapshot.cpp:821-862", "src/engine/shared/sixup_translate_snapshot.cpp:6-20", "src/engine/shared/uuid_manager.h:16-25"]
+state = ["CSnapshotBuilder.m_aExtendedItemTypes", "CSnapshotBuilder.m_NumExtendedItemTypes"]
+established = ["CSnapshotBuilder::CSnapshotBuilder"]
+pins = ["program"]
+
+[[assumption]]
+id = "ITEM-TYPE"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """An item type given to CSnapshotBuilder::NewItem or NewItemRaw, or to CSnapshot::FindItem, is less than 65623. So if it is an
+extended type, which starts at 65536, it is a registered one."""
+why = """The callers pass constants, types with 16 bits from a snapshot or a delta, or results of LookupUuid: a registered type, -1 or -2
+(server.h:323-330, eventhandler.cpp:48-130, snapshot.cpp:548, 599, 831, 871, client.cpp:929-934, 2433-2478, gameclient.cpp:1835-2162,
+items.cpp:550-576, sixup_translate_snapshot.cpp:55-487, demo_extract_chat.cpp:43-81). The enums of extended types follow each other from
+OFFSET_UUID (65536) on: 20 messages, 21 chunks, 43 types made by compile.py, 3 map items."""
+refs = [
+  "src/engine/shared/uuid_manager.h:16-25", "src/engine/shared/protocol_ex.h:10-23", "src/engine/shared/protocol_ex_msgs.h:27-47",
+  "src/engine/shared/teehistorian_ex.h:5-12", "src/engine/shared/teehistorian_ex_chunks.h:8-28", "datasrc/compile.py:64-78",
+  "src/game/mapitems_ex.h:7-14", "src/game/mapitems_ex_types.h:8-10",
+  "src/engine/shared/global_uuid_manager.cpp:7-16", "src/engine/shared/uuid_manager.cpp:168-179",
+  "src/engine/shared/snapshot.cpp:36-59", "src/engine/shared/snapshot.cpp:530-600", "src/engine/shared/snapshot.cpp:821-879",
+  "src/engine/server.h:323-330", "src/engine/server/server.cpp:4826-4829", "src/game/server/eventhandler.cpp:48-130",
+  "src/engine/client/client.cpp:916-943", "src/engine/client/client.cpp:2433-2478", "src/game/client/gameclient.cpp:1835-2162",
+  "src/game/client/components/items.cpp:540-580", "src/game/client/sixup_translate_snapshot.cpp:12-490", "src/tools/demo_extract_chat.cpp:43-81",
+]
+pins = ["direct_callers", "direct_callers:_ZN7CServer11SnapNewItemEiiPKvi", "direct_callers:_ZNK7CClient12SnapFindItemEiii"]
+
+[[assumption]]
+id = "EXTENDED-TYPE"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "CSnapshotBuilder::GetExtendedItemTypeIndex gets a registered extended item type, from 65536 to 65622."
+why = "NewItemRaw calls it only for types from OFFSET_UUID on (snapshot.cpp:884-892), and ITEM-TYPE says that these are registered."
+refs = ["src/engine/shared/uuid_manager.h:16-25", "src/engine/shared/protocol_ex.h:10-23", "src/engine/shared/snapshot.cpp:842-862", "src/engine/shared/snapshot.cpp:881-898"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "NEW-ITEM-DATA"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """CSnapshotBuilder::NewItem gets the size of the item's data, from 0 to 65520 bytes, and a pointer to that many initialized bytes. They
+are not part of the builder."""
+why = """The callers pass whole objects or arrays that they have filled in, or the data of an item in a complete snapshot. That has at most 65536
+bytes, of which the header, the offset and the item's own header take 16. BUILDER-CONTENTS says where the objects come from."""
+refs = ["src/engine/shared/snapshot.cpp:864-879", "src/engine/server.h:323-330", "src/engine/server/server.cpp:4826-4829", "src/game/server/eventhandler.cpp:48-130", "src/engine/client/client.cpp:2433-2478", "src/game/client/sixup_translate_snapshot.cpp:12-490", "src/tools/demo_extract_chat.cpp:43-81"]
+pins = ["direct_callers", "direct_callers:_ZN7CServer11SnapNewItemEiiPKvi"]
 
 # ------------------------------------------------------------------------------------------------ Conditions
 
@@ -683,7 +834,7 @@ assumption = "SNAPSHOT-OFFSET-MEMORY"
 
 [[require]]
 id = "layout"
-of = 'CSnapshot::(GetItem|GetItemSize|GetItemIndex|InvalidateItem|Crc|DebugDump)'
+of = 'CSnapshot::(GetItem|GetItemSize|GetItemIndex|GetItemType|GetExternalItemType|FindItem|InvalidateItem|Crc|DebugDump)'
 text = """The snapshot has 0 to 1024 items and at most 65536 bytes. The header, the offsets and the data are initialized, start at a multiple
 of 4 and end at one."""
 lean = "{snapshot:this_}"
@@ -691,14 +842,14 @@ assumption = "SNAPSHOT-LAYOUT"
 
 [[require]]
 id = "number"
-of = 'CSnapshot::(GetItem|GetItemSize|InvalidateItem)'
+of = 'CSnapshot::(GetItem|GetItemType|GetItemSize|InvalidateItem)'
 text = "`Index` is the number of an item in the snapshot."
 lean = "0 ≤ Index.toInt ∧ Index.toInt < {items:this_}"
 assumption = "SNAPSHOT-ITEM-NUMBER"
 
 [[require]]
 id = "items"
-of = 'CSnapshot::(GetItem|GetItemIndex|InvalidateItem|Crc|DebugDump)'
+of = 'CSnapshot::(GetItem|GetItemIndex|GetItemType|GetExternalItemType|FindItem|InvalidateItem|Crc|DebugDump)'
 text = """Each item's offset is a multiple of 4 and not negative, and the item's header ends before the next item, or before the end of the data if
 it is the last."""
 lean = "{places:this_}"
@@ -822,7 +973,7 @@ assumption = "DELTA-BUFFER"
 
 [[require]]
 id = "sizes"
-of = 'CSnapshotDelta::CreateDelta'
+of = 'CSnapshotDelta::(CreateDelta|UnpackDelta|DebugDumpDelta)'
 text = "The 64 fixed item sizes are initialized."
 lean = "plain(this_ + {CSnapshotDelta.m_aItemSizes}, 128)"
 assumption = "ITEM-SIZES"
@@ -853,14 +1004,14 @@ assumption = "COUNTER-NUMBER"
 
 [[require]]
 id = "counters"
-of = 'CSnapshotDelta::GetDataRate'
+of = 'CSnapshotDelta::(GetDataRate|UnpackDelta)'
 text = "All counters of the data rate are initialized."
 lean = "plain(this_ + {CSnapshotDelta.m_aSnapshotDataRate}, 262144)"
 assumption = "DATA-RATES"
 
 [[require]]
-id = "counters"
-of = 'CSnapshotDelta::GetDataUpdates'
+id = "updates"
+of = 'CSnapshotDelta::(GetDataUpdates|UnpackDelta)'
 text = "All counters of the updates are initialized."
 lean = "plain(this_ + {CSnapshotDelta.m_aSnapshotDataUpdates}, 262144)"
 assumption = "DATA-UPDATES"
@@ -905,6 +1056,70 @@ writable(pDataRate, 8) ∧ aligned(pDataRate, 8)
 assumption = "RATE-COUNTER"
 
 [[require]]
+id = "old"
+of = 'CSnapshotDelta::UnpackDelta'
+text = """`pFrom` has 0 to 1024 items and at most 65536 bytes. The header, the offsets and the data are initialized, start at a multiple of 4 and
+end at one."""
+lean = "{snapshot:pFrom}"
+assumption = "SNAPSHOT-LAYOUT"
+wording = true
+
+[[require]]
+id = "old-items"
+of = 'CSnapshotDelta::UnpackDelta'
+text = """Each item's offset in `pFrom` is a multiple of 4 and not negative, and the item's header ends before the next item, or before the end of
+the data if it is the last."""
+lean = "{places:pFrom}"
+assumption = "SNAPSHOT-ITEM-PLACE"
+wording = true
+
+[[require]]
+id = "empty"
+of = 'CSnapshotDelta::UnpackDelta'
+text = "The 12 bytes of `m_Empty` are initialized."
+lean = "plain(this_ + {CSnapshotDelta.m_Empty}, 12)"
+assumption = "EMPTY-DELTA"
+
+[[require]]
+id = "delta"
+of = 'CSnapshotDelta::UnpackDelta'
+text = """`DataSize` is a multiple of 4 from 0 to 131072. `pSrcData` is aligned to 4 and points to at least 12 live bytes. The first `DataSize` bytes
+are initialized. No part of this overlaps the item sizes or the counters."""
+lean = """
+0 ≤ DataSize.toInt ∧ DataSize.toInt ≤ 131072 ∧ aligned(pSrcData, 4) ∧ aligned(pSrcData + DataSize.toInt, 4)
+∧ readable(pSrcData, 12) ∧ plain(pSrcData, DataSize.toInt)
+∧ separate(pSrcData, 12, this_, {CSnapshotDelta.m_Empty}) ∧ separate(pSrcData, DataSize.toInt, this_, {CSnapshotDelta.m_Empty})"""
+assumption = "UNPACKED-DELTA"
+
+[[require]]
+id = "printed"
+of = 'CSnapshot::DebugDump'
+text = "The snapshot is not part of a variable of the program that can change."
+lean = "not_in_variable(this_)"
+assumption = "PRINTED-SNAPSHOT"
+
+[[require]]
+id = "printed"
+of = 'CSnapshotDelta::DebugDumpDelta'
+text = """`DataSize` is a multiple of 4 and not negative. `pSrcData` is aligned to 4 and points to at least 12 live bytes. The first `DataSize`
+bytes are initialized. Neither the delta nor `this` is part of a variable of the program that can change."""
+lean = """
+0 ≤ DataSize.toInt ∧ aligned(pSrcData, 4) ∧ aligned(pSrcData + DataSize.toInt, 4) ∧ readable(pSrcData, 12)
+∧ plain(pSrcData, DataSize.toInt) ∧ not_in_variable(pSrcData) ∧ not_in_variable(this_)"""
+assumption = "PRINTED-DELTA"
+
+[[require]]
+id = "buffer"
+of = 'CSnapshotDelta::UnpackDelta'
+text = """`pTo` points to 65536 live, writable bytes and is aligned to 4. It does not overlap `this`, the snapshot `pFrom` or the delta. `pFrom` does
+not overlap `this`."""
+lean = """
+writable(pTo, {CSnapshotBuffer}) ∧ aligned(pTo, 4) ∧ separate(pTo, {CSnapshotBuffer}, this_, {CSnapshotDelta})
+∧ separate(pTo, {CSnapshotBuffer}, pFrom, {total:pFrom}) ∧ separate(pTo, {CSnapshotBuffer}, pSrcData, 12)
+∧ separate(pTo, {CSnapshotBuffer}, pSrcData, DataSize.toInt) ∧ separate(pFrom, {total:pFrom}, this_, {CSnapshotDelta})"""
+assumption = "UNPACKED-SNAPSHOT"
+
+[[require]]
 id = "counter-value"
 of = "CSnapshotDelta::UndiffItem"
 text = "The counter at `pDataRate` is initialized."
@@ -928,43 +1143,46 @@ assumption = "STORAGE-ENDS"
 
 [[require]]
 id = "first"
-of = 'CSnapshotStorage::(PurgeAll|PurgeUntil|~CSnapshotStorage)'
-text = """`m_pFirst` is null or points to a live, writable holder from malloc. Its numbers are initialized, and nothing comes before it. It does not
-overlap `this`."""
+of = 'CSnapshotStorage::(PurgeAll|PurgeUntil|Add|Get|~CSnapshotStorage)'
+text = """`m_pFirst` is null or points to a live, writable holder from malloc. Its numbers are initialized, and nothing comes before it. `this` is
+not part of its allocation."""
 lean = "{first:} = null ∨ ({holder:{first:}} ∧ ptr({first:} + {CSnapshotStorage::CHolder.m_pPrev}) = null)"
 assumption = "STORAGE-FIRST"
 
 [[require]]
 id = "last"
-of = 'CSnapshotStorage::(Add|Get)'
-text = """`m_pLast` is null or points to a live, writable holder from malloc. Its numbers are initialized, and nothing comes after it. It does not
-overlap `this`."""
+of = 'CSnapshotStorage::(PurgeAll|PurgeUntil|Add|Get|~CSnapshotStorage)'
+text = """`m_pLast` is null or points to a live, writable holder from malloc. Its numbers are initialized, and nothing comes after it. `this` is
+not part of its allocation."""
 lean = "{last:} = null ∨ ({holder:{last:}} ∧ ptr({last:} + {CSnapshotStorage::CHolder.m_pNext}) = null)"
 assumption = "STORAGE-LAST"
 
 [[require]]
 id = "first_snapshot"
 of = 'CSnapshotStorage::(PurgeAll|PurgeUntil|~CSnapshotStorage)'
-text = """If there is a first holder, its snapshot comes from malloc and has the recorded size of 8 to 65536 bytes. It does not overlap the holder
-or `this`."""
+text = """If there is a first holder, its snapshot comes from malloc and has the recorded size of 8 to 65536 bytes. Neither the holder nor `this`
+is part of its allocation."""
 lean = """
 {first:} = null
 ∨ (from_malloc(ptr({first:} + {CSnapshotStorage::CHolder.m_pSnap}))
   ∧ 8 ≤ i32({first:} + {CSnapshotStorage::CHolder.m_SnapSize}) ∧ i32({first:} + {CSnapshotStorage::CHolder.m_SnapSize}) ≤ 65536
   ∧ readable(ptr({first:} + {CSnapshotStorage::CHolder.m_pSnap}), i32({first:} + {CSnapshotStorage::CHolder.m_SnapSize}))
   ∧ separate(ptr({first:} + {CSnapshotStorage::CHolder.m_pSnap}), i32({first:} + {CSnapshotStorage::CHolder.m_SnapSize}), {first:}, {CSnapshotStorage::CHolder})
-  ∧ separate(ptr({first:} + {CSnapshotStorage::CHolder.m_pSnap}), i32({first:} + {CSnapshotStorage::CHolder.m_SnapSize}), this_, {CSnapshotStorage}))"""
+  ∧ separate(ptr({first:} + {CSnapshotStorage::CHolder.m_pSnap}), i32({first:} + {CSnapshotStorage::CHolder.m_SnapSize}), this_, {CSnapshotStorage})
+  ∧ different_objects(this_, ptr({first:} + {CSnapshotStorage::CHolder.m_pSnap})))"""
 assumption = "STORAGE-SNAPSHOT"
 
 [[require]]
 id = "second_snapshot"
 of = 'CSnapshotStorage::(PurgeAll|PurgeUntil|~CSnapshotStorage)'
-text = """If there is a first holder, its second snapshot is null or comes from malloc. It does not overlap the holder, its snapshot or `this`."""
+text = """If there is a first holder, its second snapshot is null or comes from malloc. The holder, its snapshot and `this` are not part of its
+allocation."""
 lean = """
 {first:} = null ∨ ptr({first:} + {CSnapshotStorage::CHolder.m_pAltSnap}) = null
 ∨ (from_malloc(ptr({first:} + {CSnapshotStorage::CHolder.m_pAltSnap}))
   ∧ separate(ptr({first:} + {CSnapshotStorage::CHolder.m_pAltSnap}), 1, {first:}, {CSnapshotStorage::CHolder})
   ∧ separate(ptr({first:} + {CSnapshotStorage::CHolder.m_pAltSnap}), 1, this_, {CSnapshotStorage})
+  ∧ different_objects(this_, ptr({first:} + {CSnapshotStorage::CHolder.m_pAltSnap}))
   ∧ separate(ptr({first:} + {CSnapshotStorage::CHolder.m_pAltSnap}), 1, ptr({first:} + {CSnapshotStorage::CHolder.m_pSnap}), i32({first:} + {CSnapshotStorage::CHolder.m_SnapSize})))"""
 assumption = "STORAGE-SECOND-SNAPSHOT"
 
@@ -1010,7 +1228,7 @@ assumption = "LOOKUP-RESULTS"
 
 [[require]]
 id = "contents"
-of = 'CSnapshotBuilder::(GetItem|GetItemSize|GetItemData|FindItemIndexByKey|FinishIfNoDroppedItems|Finish)'
+of = 'CSnapshotBuilder::(GetItem|GetItemSize|GetItemData|FindItemIndexByKey|AddExtendedItemType|GetExtendedItemTypeIndex|NewItem|NewItemRaw|FinishIfNoDroppedItems|Finish)'
 text = """The builder has 0 to 1024 items. The size of their data is a multiple of 4 and not negative, and the finished snapshot has at most 65536
 bytes. The used data and offsets are initialized."""
 lean = """
@@ -1028,7 +1246,7 @@ assumption = "BUILDER-ITEM-NUMBER"
 
 [[require]]
 id = "items"
-of = 'CSnapshotBuilder::(GetItem|GetItemSize|GetItemData|FindItemIndexByKey|FinishIfNoDroppedItems|Finish)'
+of = 'CSnapshotBuilder::(GetItem|GetItemSize|GetItemData|FindItemIndexByKey|AddExtendedItemType|GetExtendedItemTypeIndex|NewItem|NewItemRaw|FinishIfNoDroppedItems|Finish)'
 text = """Each item's offset is a multiple of 4 and not negative, and the item's header ends before the next item, or before the end of the data if
 it is the last."""
 lean = """
@@ -1054,11 +1272,59 @@ writable(pBuffer, {CSnapshotBuffer}) ∧ aligned(pBuffer, 4) ∧ separate(pBuffe
 assumption = "FINISHED-BUFFER"
 
 [[require]]
+id = "passed-buffer"
+of = 'CSnapshotBuilder::FinishIfNoDroppedItems'
+text = "`pSnapData` points to 65536 live, writable bytes, is aligned to 4 and does not overlap `this`."
+lean = """
+writable(pSnapData, {CSnapshotBuffer}) ∧ aligned(pSnapData, 4) ∧ separate(pSnapData, {CSnapshotBuffer}, this_, {CSnapshotBuilder})"""
+assumption = "BUFFER-PASSED-ON"
+
+[[require]]
 id = "number"
 of = 'CSnapshotBuilder::GetTypeFromIndex'
 text = "`Index` is 0 to 63."
 lean = "0 ≤ Index.toInt ∧ Index.toInt < 64"
 assumption = "EXTENDED-TYPE-NUMBER"
+
+[[require]]
+id = "flags"
+of = 'CSnapshotBuilder::(Init|AddExtendedItemType|GetExtendedItemTypeIndex|NewItem|NewItemRaw|FinishIfNoDroppedItems)'
+text = "`m_Building`, `m_HasDroppedItem` and `m_Sixup` are each true or false."
+lean = """
+u8(this_ + {CSnapshotBuilder.m_Building}) ≤ 1 ∧ u8(this_ + {CSnapshotBuilder.m_HasDroppedItem}) ≤ 1
+∧ u8(this_ + {CSnapshotBuilder.m_Sixup}) ≤ 1"""
+assumption = "BUILDER-FLAGS"
+
+[[require]]
+id = "extended"
+of = 'CSnapshotBuilder::(Init|AddExtendedItemType|GetExtendedItemTypeIndex|NewItem|NewItemRaw)'
+text = "The builder knows 0 to 64 extended item types, and each of them is 65536 to 65622."
+lean = """
+0 ≤ {extended_types:} ∧ {extended_types:} ≤ 64 ∧ plain(this_ + {CSnapshotBuilder.m_aExtendedItemTypes}, 4 * {extended_types:})
+∧ every(i, 64, i < {extended_types:} → 65536 ≤ {extended_type:i} ∧ {extended_type:i} < 65623)"""
+assumption = "BUILDER-EXTENDED-TYPES"
+
+[[require]]
+id = "type"
+of = 'CSnapshotBuilder::(NewItem|NewItemRaw)|CSnapshot::FindItem'
+text = "`Type` is less than 65623."
+lean = "Type_.toInt < 65623"
+assumption = "ITEM-TYPE"
+
+[[require]]
+id = "type"
+of = 'CSnapshotBuilder::GetExtendedItemTypeIndex'
+text = "`TypeId` is 65536 to 65622."
+lean = "65536 ≤ TypeId.toInt ∧ TypeId.toInt < 65623"
+assumption = "EXTENDED-TYPE"
+
+[[require]]
+id = "data"
+of = 'CSnapshotBuilder::NewItem'
+text = "`Size` is 0 to 65520. `pData` points to that many initialized bytes, and they do not overlap `this`."
+lean = """
+0 ≤ Size.toInt ∧ Size.toInt ≤ 65520 ∧ plain(pData, Size.toInt) ∧ separate(pData, Size.toInt, this_, {CSnapshotBuilder})"""
+assumption = "NEW-ITEM-DATA"
 
 # ------------------------------------------------------------------------------- What happens after a log line
 
@@ -1076,6 +1342,5 @@ reason = """No condition can follow a list of any length. So the links, ticks an
 PurgeUntil and PurgeAll."""
 
 [[exclusion]]
-subject = "What the snapshot functions without a model do"
-reason = """UnpackDelta, FindItem, GetItemType, GetExternalItemType and the builder's Init, NewItem, NewItemRaw, AddExtendedItemType and
-GetExtendedItemTypeIndex have no model. Facts that they establish are assumed here with their source, not proved."""
+subject = "What g_UuidManager holds when the functions for extended item types run"
+reason = "It is a global variable, which the program fills before main (global_uuid_manager.cpp:16)."
