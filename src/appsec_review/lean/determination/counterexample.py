@@ -47,14 +47,17 @@ from appsec_review.lean.compare.judge import (
     judge,
     parse,
 )
-from appsec_review.lean.compare.run import ALLOCATION_LIMIT_MB, Comparer, Comparison, recorded, step_limit
-from appsec_review.lean.compare.variables import PREFIX, places, variables
+from appsec_review.lean.compare.run import ALLOCATION_LIMIT_MB, SANITIZE, Comparer, Comparison, recorded, step_limit
+from appsec_review.lean.compare.variables import PREFIX, SIZE_LIMIT, places, variables
 from appsec_review.lean.extract.capture import Capture, CaptureError, CompileUnit, capture
 from appsec_review.lean.extract.debuginfo import pointee, sizeof, strip
 from appsec_review.lean.extract.held import Registers
+from appsec_review.lean.extract.leanprint import storage_text
 from appsec_review.lean.extract.library import Key, LeanBuild, LeanBuildError, Library, support_digest
 from appsec_review.lean.extract.llir import Function, IRSyntaxError, Module
 from appsec_review.lean.extract.manifest import model_digest
+from appsec_review.lean.extract.pointed_variables import storage
+from appsec_review.lean.extract.statics import Storage
 from appsec_review.lean.extract.translate import Project, Refused, Translated
 from appsec_review.lean.left_files import is_regular, left_file_sha256
 
@@ -67,8 +70,8 @@ from .expressions import ERRNO, ERRNO_STORAGE, Term, required
 from .facts import FactStatement
 from .failures import confirmed_by_result
 from .helper_module import shared_modules
-from .identity import NamedValue, SourceLocation, lines_sha256
-from .layout import Types
+from .identity import NamedValue, SourceLocation, lines_sha256, source_of_unit
+from .layout import Held, Types
 from .library_module import about_contents
 from .map_keys import ascending
 from .model import ModelFunction
@@ -76,7 +79,7 @@ from .outside import Outside
 from .proposition import FrozenProposition, LeanStatement
 from .render import LEAVES_ERRNO
 from .repair import Attempt as Changing
-from .repair import repaired
+from .repair import parts, repaired
 from .result import Counterexample, NativeReproduction, SatisfiabilityCheck, SensitivityCheck, VersionEvidence
 from .scripted import scripted_answers
 from .statement_check import keys_problem, map_problem
@@ -473,9 +476,27 @@ def unreceived(statement: LeanStatement, space: str, translated: Translated) -> 
     return tuple(stated.read(statement, space).parameters)[len(translated.program.params):]
 
 
+def beside(comparer: Comparer, start: Entry) -> dict[str, Storage]:
+    """The variables that a statement is about although the function's model does not use them, by name.
+
+    A condition can say what such a variable holds, because a function outside the model may use it. A case
+    that leaves one out never meets the condition. A variable is not here if a condition only allows a pointer
+    to lead into it, or if the case would get larger than the generator allows.
+    """
+    said, own = stated.read(start.statement, start.space), comparer.state(comparer.library, start.key)
+    names = said.places | {node.value for node in parts((*said.allowed, *said.limits)) if node.op == "inVariable"}
+    found, size = {}, sum(s.size for s in own.values())
+    for name in sorted(names - {*own, ERRNO}):
+        row = storage(comparer.library.project.statics, name)
+        if isinstance(row, Storage) and size + row.size <= SIZE_LIMIT:
+            found[name] = row
+            size += row.size
+    return found
+
+
 def driver(statement: LeanStatement, space: str, translated: Translated, imports: Mapping[str, str], fuel: int,
            limited: bool = False, registers: Registers = Registers(), outside: bool = False,  # noqa: B008
-           described: Sequence[int] = ()) -> str:
+           described: Sequence[int] = (), others: Iterable[Storage] = ()) -> str:
     """A Lean program that evaluates the definitions in a statement's namespace on the cases of a file.
 
     ``imports`` are the model's modules by name. A variable they use holds what the case says, and
@@ -483,6 +504,7 @@ def driver(statement: LeanStatement, space: str, translated: Translated, imports
     ``limited`` says that the statement's file also defines ``Limits``. ``outside`` says that the model
     takes the behaviour of functions outside it, which is what the answers in a case say. A run that
     needs one more has no result. ``described`` are the numbers of the descriptions to check the calls with.
+    ``others`` are variables that a case has besides those of the models.
     """
     names, args = [], []
     for i, (_, ty) in enumerate(translated.program.params):
@@ -507,6 +529,7 @@ def driver(statement: LeanStatement, space: str, translated: Translated, imports
     zeroed = [f"{m}.state.map Storage.zeroed" for m in modules if "\ndef state : " in imports[m]]
     if f'"{ERRNO}"' in statement.source:
         zeroed.append(f"({ERRNO_STORAGE} : List Storage).map Storage.zeroed")
+    zeroed += [f"([{storage_text(s)}] : List Storage).map Storage.zeroed" for s in others]
     on, ext, ran = " ".join(["mem", *args]), "ext" if outside else "_", f"{'ext ' if outside else ''}{fuel}"
     checks = [module_name(n) for n in described]
     return "\n".join([
@@ -561,8 +584,9 @@ def read_answers(lines: Iterable[str]) -> dict[str, Answer]:
     return {cid: replace(a, relaxed=again.get(cid), unset=cid in unset) for cid, a in out.items()}
 
 
-def call_checks(comparer: Comparer, key: Key) -> dict[int, Outside]:
-    """The descriptions to check the calls of a function with, by number.
+def call_checks(comparer: Comparer, key: Key, others: Mapping[str, Storage]) -> dict[int, Outside]:
+    """The descriptions to check the calls of a function with, by number. ``others`` are the variables that
+    its cases have besides those of its model.
 
     One with a format is there twice more, with only one condition each: that the format fits, and that
     it is a text at all. So a wrong format can be told from a bad pointer.
@@ -570,7 +594,7 @@ def call_checks(comparer: Comparer, key: Key) -> dict[int, Outside]:
     library = comparer.library
     if not library.entry(key).needs_ext:
         return {}
-    known, count = comparer.state(library, key), len(comparer.descriptions)
+    known, count = comparer.state(library, key, others), len(comparer.descriptions)
     found = {n: comparer.descriptions[n] for n in comparer.applying(key)
              if not without_place(comparer.descriptions[n], known)}
     for n, d in list(found.items()):
@@ -630,7 +654,9 @@ def evaluate(comparer: Comparer, start: Entry, cases: Mapping[str, Input],
     if about_contents(statement):
         raise NotRun("not runnable", "the statement is about all possible contents of a library's objects")
     closure = models(library, [start.key])
-    checks = {module_name(n): lean_module(n, d) for n, d in call_checks(comparer, start.key).items()}
+    named = beside(comparer, start)
+    described = call_checks(comparer, start.key, named)
+    checks = {module_name(n): lean_module(n, d) for n, d in described.items()}
     # A description that Lean rejects checks nothing, and the statement can be evaluated without it.
     extra = {**checks, **(dict(shared_modules(*checks.values())) if checks else {})}
     build.add({**extra, **(others or {}), **closure, "Counterexample": SUPPORT.read_text(), **statement.sources})
@@ -645,7 +671,7 @@ def evaluate(comparer: Comparer, start: Entry, cases: Mapping[str, Input],
     (build.folder / "CounterexampleDriver.lean").write_text(
         driver(statement, start.space, translated, closure, fuel, limited, library.project.registers(*start.key),
                library.entry(start.key).needs_ext,
-               [n for n in call_checks(comparer, start.key) if module_name(n) not in rejected]))
+               [n for n in described if module_name(n) not in rejected], named.values()))
     rows = [case.line(cid, 0) for cid, case in cases.items()]
     half = (len(rows) + 1) // 2
     commands, files = [], []
@@ -826,6 +852,27 @@ class Difference:
 
 
 @dataclass(frozen=True)
+class BrokenDescription:
+    """A call of a real function on an allowed input that did what its description rules out.
+
+    ``function_id`` is the function that was run, and ``line`` its input as the native test program reads it.
+    ``clause`` names the part of the description, and ``seen`` says what happened. ``arguments`` and
+    ``binary_sha256`` are those of the native build. The model of the function can still be right.
+    """
+
+    assumption_id: str
+    function_id: str
+    line: str
+    call: int
+    clause: str
+    seen: str
+    arguments: tuple[str, ...]
+    binary_sha256: str
+    seed: int
+    log_sha256: str
+
+
+@dataclass(frozen=True)
 class SearchResult:
     """What a search found. ``reason`` is set when the model or the native build could not be run.
 
@@ -839,6 +886,8 @@ class SearchResult:
     that the language leaves open and on which the native build did something else than every tried run.
     The model may be wrong there, or the native code settled the value in a way that was not tried.
     ``differences`` has the smallest inputs of both kinds, so that another comparison can run them again.
+    ``contradictions`` has what real functions outside the model did that their descriptions rule out, once for
+    each part of a description. That says nothing against the model itself.
     ``compared`` counts the inputs for which the native build and the model could be compared, and
     ``not_compared`` has the reasons for the others that were run natively. An input for which the model
     had no answer is in ``unanswered`` instead. ``compared`` is 0 if one version had none, and null if the
@@ -872,6 +921,7 @@ class SearchResult:
     compared: int | None = None
     not_compared: Mapping[str, int] = field(default_factory=dict)
     differences: tuple[Difference, ...] = ()
+    contradictions: tuple[BrokenDescription, ...] = ()
 
 
 def numbers(start: Entry) -> tuple[tuple[int, ...], ...]:
@@ -966,14 +1016,20 @@ class Typed:
 
     types: Types
     rows: tuple[Any, ...]
-    held: Mapping[str, int]
+    held: Mapping[str, Held]
 
     @classmethod
     def of(cls, comparer: Comparer, start: Entry, translated: Translated) -> Typed:
         unit = comparer.library.project.units[translated.unit]
         types = Types(unit.module)
-        held = {v.kind: v.type for v in variables(comparer.library.project.statics, comparer.library.state(start.key))
-                if v.type is not None and v.module is unit.module and types.size(v.type) == v.storage.size}
+        state = {**comparer.library.state(start.key), **beside(comparer, start)}
+        files, held = {id(unit.module): types}, dict[str, Held]()
+        for v in variables(comparer.library.project.statics, state):
+            if id(v.module) not in files:
+                files[id(v.module)] = Types(v.module)
+            own = files[id(v.module)]
+            if v.type is not None and own.size(v.type) == v.storage.size:
+                held[v.kind] = v.type if own is types else (own, v.type)
         return cls(types, (*parameters(unit.module, unit.layout, translated.function),
                            *(None for _ in unreceived(start.statement, start.space, translated))), held)
 
@@ -983,7 +1039,7 @@ def planned(comparer: Comparer, start: Entry, count: int, seed: int) -> Any:
 
     In all of them a map has its keys in order. No program can start with another one.
     """
-    plan = comparer.plan(start.key, count, seed, CONTROLS, answers=True)
+    plan = comparer.plan(start.key, count, seed, CONTROLS, answers=True, beside=beside(comparer, start))
     if isinstance(plan, Comparison):
         return plan
     near, said = numbers(start), stated.read(start.statement, start.space)
@@ -996,8 +1052,7 @@ def planned(comparer: Comparer, start: Entry, count: int, seed: int) -> Any:
             case = fitted(case, near, typed.types.module, given, rng)
         for _ in typed.rows[len(given):]:
             case = with_object(case, rng)
-        if typed.types.trees:
-            case = Changing(typed.types, typed.rows, said, case, (), rng, typed.held).arranged().case
+        case = Changing(typed.types, typed.rows, said, case, (), rng, typed.held).arranged().case
         return repaired(case, said, typed.types, typed.rows, rng, typed.held) if n % 2 else case
 
     return replace(plan, cases=[aimed(case, n) for n, case in enumerate(plan.cases)])
@@ -1331,14 +1386,17 @@ class _Runs(_Asked):
     def differences(self) -> _Compared:
         """The inputs on which the native run differs from the only run of the model, or from each of several.
 
-        If one run of an input has no answer, another one may be what the native build did. An input on which a real
-        function did not keep an assumption about it counts as well.
+        If one run of an input has no answer, another one may be what the native build did. An input that the native
+        build could not set up, for example because it lacks a variable, says nothing about the model.
         """
         found = _Compared()
         runs: dict[str, list[str]] = {}
         for cid in self.answers:
             runs.setdefault(input_of(cid), []).append(cid)
         for given, tried in runs.items():
+            if stopped := next((n for cid in tried if (n := self.native.get(cid)) and n.status == "harness"), None):
+                found.not_compared[stopped.detail] += 1
+                continue
             whys = {cid: judge(self.native[cid], self.answers[cid].run, self.answers[cid].relaxed, self.context(cid))
                     for cid in tried if cid in self.native}
             if any(v.result in ("value", "error") for v in whys.values()):
@@ -1354,8 +1412,6 @@ class _Runs(_Asked):
                 found.compared += 1
                 each = "; ".join(f"{cid}: {v.why}" for cid, v in whys.items())
                 found.unmatched[given] = f"case {given}: native matches none of {len(tried)} tried runs ({each})"
-        for given, why in self.contradictions():
-            found.disagreements[given] = "; ".join(filter(None, (found.disagreements.get(given), why)))
         return found
 
     def smallest(self, found: _Compared, log_sha256: str) -> tuple[Difference, ...]:
@@ -1365,19 +1421,24 @@ class _Runs(_Asked):
                                         (DisagreementKind.NO_MATCHING_RUN, found.unmatched))
                      for given in sorted(rows, key=self.size)[:KEPT_DIFFERENCES])
 
-    def contradictions(self) -> list[tuple[str, str]]:
-        """What the real functions did that the assumptions about them rule out, once for each clause, with the input."""
-        found: dict[tuple[str, str], tuple[str, str]] = {}
-        for cid, native in self.native.items():
-            for number, n, result, clause, why in check_calls(native, self.answers[cid].longest, self.context(cid)):
+    def contradictions(self, seed: int, log_sha256: str) -> tuple[BrokenDescription, ...]:
+        """What the real functions did that their descriptions rule out, once for each clause, with the smallest input."""
+        found: dict[tuple[str, str], BrokenDescription] = {}
+        arguments = (*self.comparer.capture.units[self.start.key[0]].argv, *SANITIZE["address"])
+        for cid in sorted(self.native, key=self.size):
+            for number, n, result, clause, why in check_calls(self.native[cid], self.answers[cid].longest,
+                                                              self.context(cid)):
                 if result != "contradicted" or number >= len(self.comparer.descriptions):
                     continue
                 d = self.comparer.descriptions[number]
                 if why.startswith("throws ") and d.assumption_id in self.comparer.leaving_out_throws:
                     continue  # The assumption says nothing about such a call.
-                text = f"case {cid}: call {n} of {d.symbol} contradicts {d.assumption_id} ({clause}): {why}"[:1000]
-                found.setdefault((d.assumption_id, clause), (input_of(cid), text))
-        return list(found.values())
+                if (d.assumption_id, clause) not in found:
+                    given = input_of(cid)
+                    found[d.assumption_id, clause] = BrokenDescription(
+                        d.assumption_id, self.start.function_id, replace(self.cases[given], answers="").line("case", 0),
+                        n, clause, why, arguments, _digest(self.folders[given] / "address"), seed, log_sha256)
+        return tuple(found.values())
 
     def looks_claimed(self, cid: str) -> bool:
         """The model suggests the claimed failure. This picks inputs and decides nothing.
@@ -1530,7 +1591,8 @@ def search(question: Question, budget: Budget = Budget()) -> SearchResult:  # no
         {name: r for name, r in tried.items() if r is not own},
         None if not compared else sum(compared) if all(compared) else 0,
         dict(sum((Counter(r.not_compared) for r in tried.values()), Counter())),
-        tuple(row for r in tried.values() for row in r.differences))
+        tuple(row for r in tried.values() for row in r.differences),
+        tuple(row for r in tried.values() for row in r.contradictions))
 
 
 @dataclass(frozen=True)
@@ -1643,7 +1705,8 @@ def _search(question: Question, budget: Budget, work: Path) -> SearchResult:
                                               if not a.answered})),
         tuple(differences.disagreements.values()), tuple(differences.unmatched.values()),
         _breaks(runs, unset) if unset else "", notes, "", (log, *runs.files, *more), {},
-        differences.compared, dict(differences.not_compared), runs.smallest(differences, log_sha256))
+        differences.compared, dict(differences.not_compared), runs.smallest(differences, log_sha256),
+        runs.contradictions(budget.seed, log_sha256))
 
 
 def _best(runs: _Runs, failures: Mapping[str, Failure], log_sha256: str) -> tuple[Counterexample | None, bool]:
@@ -1786,7 +1849,7 @@ def edited(question: Question, edit: Edit, folder: Path) -> Comparer:
     file.write_text(edit.apply(original), "utf-8", "surrogateescape")
     reached = {k[0] for one in question.versions for k in (one.key, *library.closure(one.key))}
     name = Path(edit.path).name
-    changed = [old.units[u] for u in sorted(reached) if u == edit.path or name in old.units[u].text()]
+    changed = [old.units[u] for u in sorted(reached) if source_of_unit(u) == edit.path or name in old.units[u].text()]
     # The edited file is mounted over the original, so paths, names and lines stay the same.
     mounts = {**{Path(h): t for h, t in old.mounts.items()}, file: TARGET + edit.path}
     try:

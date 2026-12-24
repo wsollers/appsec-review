@@ -241,9 +241,11 @@ def refute(case: Case) -> None:
 
 
 def reconsider(case: Case) -> None:
-    """Look at a result again, because a search has shown since then that some model is wrong.
+    """Look at a result again, because this run has learned more since then about what results rest on.
 
-    A refutation that rests on the model ends undecided and keeps its proof. Any other result stays and
+    That is a wrong model, a wrong description, or an answer of the checking agent about an outside function.
+
+    A refutation that rests on it ends undecided and keeps its proof. Any other result stays and
     records what is known now, or else the next round would take it for unchanged.
     """
     result = case.result
@@ -261,7 +263,8 @@ def reconsider(case: Case) -> None:
         again = replace(result, outcome=outcome, **changes,
                         **derived(case.claim, case.statement, state, outcome, result.run_use))
         if case.previous is not None and (result.evidence_from is not None or changes):
-            again = follow_on(again, case.previous, "A search of this round showed that a model it rests on is wrong.")
+            again = follow_on(again, case.previous, "This round learned something new about a model, a description or an "
+                              "outside answer that it rests on.")
         problems = _problems(case, again)
     except (ValueError, LookupError, TypeError) as error:
         problems = (str(error),)
@@ -270,17 +273,22 @@ def reconsider(case: Case) -> None:
     elif outcome is Outcome.UNDECIDED:
         leave_undecided(case, again.undecided_reason, again.explanation, again.undecided_subject)
     else:
-        leave_undecided(case, UndecidedReason.TOOL_FAILURE, "The decision could not be brought up to date after a "
-                        f"search showed that a model is wrong: {'; '.join(problems)}")
+        leave_undecided(case, UndecidedReason.TOOL_FAILURE, "The decision could not be brought up to date with what "
+                        f"this run learned after it: {'; '.join(problems)}")
 
 
 def stop_at_obstacles(case: Case, note: str = "") -> None:
     """No proof could be accepted, so none is looked for."""
     first = case.obstacles[0]
-    text = "No proof could refute this claim: " + "; ".join(row.text for row in case.obstacles)
+    text = obstacle_text(case)
     waiting = _waiting_for(case)
     reason, subject = (UndecidedReason.WAITING_FOR_RECHECK, waiting) if waiting else (first.reason, first.subject)
     leave_undecided(case, reason, f"{text}{note}", subject)
+
+
+def obstacle_text(case: Case) -> str:
+    """What rules out a refutation, whatever a proof would show. Empty when nothing does."""
+    return "No proof could refute this claim: " + "; ".join(row.text for row in case.obstacles) if case.obstacles else ""
 
 
 def _waiting_for(case: Case) -> str | None:

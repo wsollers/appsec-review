@@ -12,5 +12,8 @@
     "camera::photo": "agg_result:Ptr bytes:Ptr gps:Ptr",
     "camera::Problem::Problem": "this_:Ptr s:32 message:Ptr"
   },
-  "outside": {}
+  "outside": {
+    "__errno_location": "ptr ()",
+    "strtod": "double (ptr, ptr)"
+  }
 }

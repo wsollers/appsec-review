@@ -37,7 +37,7 @@ from appsec_review.jobs.job_lean_proposition_freeze.inputs import (
     load_rounds,
     resolved_configuration,
 )
-from appsec_review.lean.determination.bundle import contradicting, disagreeing
+from appsec_review.lean.determination.bundle import contradicting, disagreeing, recorded_clearances
 from appsec_review.lean.determination.claims import Claim, ClaimSet
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.dependencies import DecisionState
@@ -120,15 +120,18 @@ def _compared(reader: Reader) -> tuple[dict[str, tuple[Mapping[str, Any], dict[s
     """What the comparison published for each component folder, and every input on which a model was wrong.
 
     Such an input counts for each function that ran, in all contracts. If a record of one is lost, nobody knows
-    which functions those were, so no function of this run counts as compared.
+    which functions those were, so no function of this run counts as compared. If a list of them can't be read,
+    nobody knows whether one is lost.
     """
     records: dict[str, dict[str, FunctionCorrespondence]] = {}
     for row, record in reader.records(
             LEAN_FUNCTION_CORRESPONDENCE, FunctionCorrespondence.from_mapping,
             "Their functions count as not compared, so no claim that rests on one of them can be refuted.")[0]:
         records.setdefault(folder_of(row), {})[record.function_id] = record
-    items = reader.records(LEAN_CORRESPONDENCE_ROUND_ITEMS, _round_items,
-                           "The component counts as not compared, so no claim about it can be refuted or confirmed.")[0]
+    items, unlisted = reader.records(
+        LEAN_CORRESPONDENCE_ROUND_ITEMS, _round_items,
+        "The component counts as not compared, so no claim about it can be refuted or confirmed. It also lists the "
+        "inputs on which a model was wrong, so no claim of any contract can be refuted in this run.")
     effect = "Nobody can tell which models it says are wrong, so no claim of any contract can be refuted in this run."
     found, broken = reader.records(LEAN_COMPARISON_DISAGREEMENT, ModelDisagreement.from_mapping, effect)
     differing = tuple(row for _, row in found)
@@ -136,7 +139,7 @@ def _compared(reader: Reader) -> tuple[dict[str, tuple[Mapping[str, Any], dict[s
     if missing and not broken:
         reader.lost.append(Lost(LEAN_COMPARISON_DISAGREEMENT.name, (
             f"{len(missing)} record(s) of {LEAN_COMPARISON_DISAGREEMENT.name} are listed but were not published. {effect}")))
-    if missing or broken:
+    if missing or broken or unlisted:
         records = {}
     return {folder_of(row): (document, records.get(folder_of(row), {})) for row, document in items}, differing
 
@@ -261,7 +264,7 @@ def load_inputs(context: JobContext, claims: ClaimSet, *, proof_checker: Callabl
             failures=failures))
     recorded = index_tests(parts, (row for earlier in rounds for row in contradicting(earlier.bundle)))
     known = KnownDisagreements.of((*(row for earlier in rounds for row in disagreeing(earlier.bundle)), *differing),
-                                  modeled_parts(grounds))
+                                  modeled_parts(grounds), recorded_clearances(earlier.bundle for earlier in rounds))
     grounds = {name: replace(row, state=replace(row.state, description_tests=recorded, disagreements=known))
                for name, row in grounds.items()}
     inputs = Inputs(

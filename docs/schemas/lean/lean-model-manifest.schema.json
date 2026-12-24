@@ -1387,6 +1387,28 @@
           ],
           "description": "Whether the function, or anything it calls, uses memory or may use memory through a pointer that it reads from memory, makes from a number, or gets from outside the model. False only when every access goes through a parameter, a variable, or memory that the code creates itself. Releasing memory does not count. Absent or null when nobody looked, and for a function that is not modeled."
         },
+        "unchecked_elements": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "description": "Places in the function and everything it calls where an access starts in one element of an array of objects or arrays and may run into the next element without an error in the model, except those in unchecked_limits. Relies on own_objects like unchecked_limits. Empty when no such place was found. Absent or null when nobody looked, and for a function that is not modeled.",
+          "maxItems": 10000,
+          "items": {
+            "$ref": "#/$defs/unchecked_limit"
+          }
+        },
+        "unchecked_use": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "description": "Places in the function and everything it calls that use memory by position, or give it to a library function with a length, although only a part of it may be in use: an array of fixed size, memory that the code allocates, or memory behind a pointer that it reads from memory or gets from outside the model. Accesses through a parameter are left out, because the contract says how much memory is there. Empty when no such place was found. Absent or null when nobody looked, and for a function that is not modeled.",
+          "maxItems": 10000,
+          "items": {
+            "$ref": "#/$defs/unchecked_limit"
+          }
+        },
         "own_objects": {
           "type": [
             "array",
@@ -1398,6 +1420,14 @@
           "items": {
             "$ref": "#/$defs/own_object"
           }
+        },
+        "model_text_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "Digest of the function's own model text and of the support library, without the text of the functions it calls. Null for a function that is not modeled. Without the key nobody recorded it."
         }
       }
     },

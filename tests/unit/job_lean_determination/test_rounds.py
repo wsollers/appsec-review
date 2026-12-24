@@ -13,12 +13,14 @@ import pytest
 from appsec_review.jobs.artifacts import LEAN_DESCRIPTION_TESTS
 from appsec_review.jobs.job_lean_determination import decide
 from appsec_review.lean.determination.acceptance import undecided
+from appsec_review.lean.determination.bundle import RoundBundle
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.component import ComponentContract, Precondition
 from appsec_review.lean.determination.counterexample import SearchResult
 from appsec_review.lean.determination.model import Rechecked
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.vocabulary import DecisionBasis, DependencyKind, FailureClass, UndecidedReason
+from appsec_review.reporting.formalization_answers import answers_from_parts
 from tests.unit.job_lean_determination.run import (
     Calling,
     Given,
@@ -278,12 +280,45 @@ def test_a_difference_that_the_comparison_found_stops_a_refutation(tmp_path: Pat
 def test_a_disagreement_ends_when_the_comparison_ran_the_input_again(tmp_path: Path) -> None:
     before = first(tmp_path, searched=lambda _, statement: passes(statement, disagreements=(WRONG,)))
     item, = before.disagreements
-    place = edited(before.given.target, "parse", translator=tool("translator", "2"), rewritten=("read_u16",))
+    place = before.given.target.changed("next", translator=tool("translator", "2"), rewritten=("parse", "read_u16"))
     record = place.compared.correspondences["parse"]
     again = replace(record, tested=replace(record.tested, rechecked=(
         Rechecked(item.ref.sha256, functions=("parse", "read_u16")),)))
     done = run(tmp_path, given(replace(place, kept=(again,))), name="run-2", previous=[before.as_round()])
     assert done.decided == REFUTED and not done.unit["gaps"]
+
+
+@pytest.mark.parametrize("changed", ["read_u16", "parse"])
+def test_a_corrected_translator_still_counts_when_the_code_changes_later(tmp_path: Path, changed: str) -> None:
+    """The decision names the comparisons it relies on, and the report comes to the same decision."""
+    before = first(tmp_path, searched=lambda _, statement: passes(statement, disagreements=(WRONG,)))
+    item, = before.disagreements
+
+    def again(place: Target) -> Given:
+        record = place.compared.correspondences["parse"]
+        return given(replace(place, kept=(replace(record, tested=replace(record.tested, rechecked=(
+            Rechecked(item.ref.sha256, functions=("parse", "read_u16")),))),)))
+
+    def problems(bundle: RoundBundle) -> tuple[str, ...]:
+        found, = answers_from_parts("list-1", [[bundle]], {row.source_id: row.sha256 for row in bundle.claims.sources}).rows.values()
+        assert found.outcome == "refuted"
+        return found.problems
+
+    corrected = replace(before.given.target, name="corrected", earlier=before.given.target,
+                        translator=tool("translator", "2"), rewritten=("parse", "read_u16"))
+    second = run(tmp_path, again(corrected), name="run-2", previous=[before.as_round()])
+    two = second.as_round(before.as_round())
+    third = run(tmp_path, again(edited(corrected, changed)), name="run-3", previous=[two])
+    three = third.as_round(two)
+    agreed = [row.given.target.compared.correspondences["parse"].ref for row in (second, third)]
+
+    assert second.decided == third.decided == REFUTED and not third.unit["gaps"]
+    used = {row.function_id: [(use.disagreement, use.record) for use in row.ended]
+            for row in third.results["V-1"].correspondence}
+    kept_name = "parse" if changed == "read_u16" else "read_u16"
+    assert used == {name: [(item.ref.sha256, agreed[name != kept_name])] for name in ("parse", "read_u16")}
+    assert not problems(three)
+    assert problems(replace(three, kept_clearances=()))
 
 
 @pytest.mark.parametrize("changes, said", [

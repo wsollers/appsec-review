@@ -4046,6 +4046,38 @@ LEAN_MODEL_DISAGREEMENT = Artifact(
     query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
     description='Inputs on which a search for a counterexample saw the compiled code do something that the model does not do. One file for each input, named after its content.',
 )
+LEAN_BROKEN_DESCRIPTION = Artifact(
+    job='job_lean_determination',
+    name='lean_broken_description',
+    pattern='*.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/lean-description-tests/1',
+    step='publish',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Calls in which a real function outside the model did what its description rules out, seen by a search for a counterexample. One file for each, named after its content.',
+)
+LEAN_OUTSIDE_ANSWER_CHECK = Artifact(
+    job='job_lean_determination',
+    name='lean_outside_answer_check',
+    pattern='*.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/lean-statement-check/1',
+    step='publish',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Independent answers on whether a function outside the model can really give the answer that a search for a counterexample chose for it. One file for each, named after its content.',
+)
 LEAN_PROOF_SOURCE = Artifact(
     job='job_lean_determination',
     name='lean_proof_source',
@@ -4869,6 +4901,8 @@ ARTIFACTS_BY_JOB: Mapping[str, tuple[Artifact, ...]] = MappingProxyType({
     "job_lean_determination": (
         LEAN_DETERMINATION_RESULT,
         LEAN_MODEL_DISAGREEMENT,
+        LEAN_BROKEN_DESCRIPTION,
+        LEAN_OUTSIDE_ANSWER_CHECK,
         LEAN_PROOF_SOURCE,
         LEAN_DETERMINATION_ROUND_ITEMS,
         LEAN_DETERMINATION_TOOL_IO,

@@ -69,6 +69,17 @@ def test_a_change_reaches_the_callers_and_names_what_changed(rounds: Rounds) -> 
         assert rows[name].causes == (Cause.CALLEE,) and rows[name].changed_callees == ("low",), name
 
 
+def test_a_manifest_tells_a_change_of_the_function_from_one_of_what_it_calls(tmp_path: Path) -> None:
+    def rows(name: str, files: Mapping[str, str]) -> dict[str | None, tuple[str | None, str | None]]:
+        code = Code(tmp_path / name, files, NAMES)
+        return {row.linkage_name: (row.model_sha256, row.model_text_sha256) for row in code.manifest(code.contract()).functions}
+
+    before, now = rows("before", FILES), rows("after", {**FILES, "a.c": A.replace("low and 1", "low and 3")})
+
+    assert {name: tuple(a == b for a, b in zip(before[name], now[name], strict=True)) for name in now} == {
+        "low": (False, False), "next": (False, True), "print": (True, True)}
+
+
 def test_a_new_caller_changes_nothing(rounds: Rounds) -> None:
     assert changes(rounds.report({**FILES, "b.c": "other call low\n"})) == dict.fromkeys(NAMES, "unchanged")
 

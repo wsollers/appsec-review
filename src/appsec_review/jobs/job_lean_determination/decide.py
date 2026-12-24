@@ -13,6 +13,7 @@ import time
 from typing import Any, Protocol, TypeVar
 
 from appsec_review.jobs.job_lean_claim_intake.current_code import TargetFiles
+from appsec_review.jobs.job_lean_statement_check.asking import Reply
 from appsec_review.lean.asking import printable
 from appsec_review.lean.determination.acceptance import (
     check_determination,
@@ -22,24 +23,38 @@ from appsec_review.lean.determination.acceptance import (
     not_covered,
     refutation_obstacles,
 )
+from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.counterexample import (
     Assumptions,
+    BrokenDescription,
     SearchResult,
     SensitivityResult,
     version_evidence,
 )
+from appsec_review.lean.determination.description_tests import (
+    and_found,
+    basis_of,
+    checkable_descriptions,
+    description_sha256,
+)
 from appsec_review.lean.determination.disagreements import model_disagreement
-from appsec_review.lean.determination.identity import Cost
+from appsec_review.lean.determination.identity import Cost, DocumentRef
 from appsec_review.lean.determination.inventory import CallGraph, SnapshotInventory
-from appsec_review.lean.determination.model import ModelDisagreement
+from appsec_review.lean.determination.model import (
+    Contradiction,
+    DescriptionBasis,
+    DescriptionTests,
+    ModelDisagreement,
+    NativeBuild,
+)
 from appsec_review.lean.determination.proposition import FrozenProposition, LeanStatement, Property
 from appsec_review.lean.determination.render import NotRendered, read_question, render_statement
-from appsec_review.lean.determination.result import DeterminationResult
+from appsec_review.lean.determination.result import DeterminationResult, ScriptedAnswer
 from appsec_review.lean.determination.reuse import carry_forward, follow_on, repeated_claims
 from appsec_review.lean.determination.source_search import SourceSearch, find_definitions, source_name
-from appsec_review.lean.determination.statement_check import has_known_caller, input_limits_sha256
+from appsec_review.lean.determination.statement_check import StatementCheck, has_known_caller, input_limits_sha256
 from appsec_review.lean.determination.tracing import removal_evidence
 from appsec_review.lean.determination.upkeep import UpkeepAction
 from appsec_review.lean.determination.vocabulary import (
@@ -50,16 +65,21 @@ from appsec_review.lean.determination.vocabulary import (
     PropertyTemplate,
     UndecidedReason,
 )
+from appsec_review.storage.atomic import canonical_json_sha256
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
 from .inputs import Ground, Inputs
 from .measure import Meter, Preparation
-from .outcome import Case, confirm, leave_undecided, reconsider, refute, stop_at_obstacles
+from .outcome import Case, confirm, leave_undecided, obstacle_text, reconsider, refute, stop_at_obstacles
 from .proving import Attempt, KnownProof
 from .records import LeanUse, Route, Step, StepKind, StepResult
 
 # With these in the way, a failing input would not confirm the claim either.
 _NO_ANSWER_POSSIBLE = (UndecidedReason.STATEMENT_NOT_ACCEPTED, UndecidedReason.FAILURE_CLASS_NOT_CONFIRMED)
+# How the search makes its inputs, as the record of a wrong description names it.
+_GENERATOR = "counterexample-search/1"
+# The longest input that such a record holds.
+_LONGEST_CASE = 10_000
 T = TypeVar("T")
 
 
@@ -71,6 +91,7 @@ class Tools(Protocol):
     def search(self, claim: Claim, proposition: FrozenProposition,
                entries: Iterable[tuple[str, LeanStatement]]) -> SearchResult: ...
     def sensitivity(self, claim: Claim, proposition: FrozenProposition) -> SensitivityResult: ...
+    def native_build(self, seen: BrokenDescription) -> NativeBuild: ...
 
 
 class Prover(Protocol):
@@ -78,6 +99,12 @@ class Prover(Protocol):
 
     def __call__(self, ground: Ground, statement: FrozenProposition, known: Sequence[KnownProof], folder: str,
                  deadline: float) -> Attempt: ...
+
+
+class AskAbout(Protocol):
+    """Asks the checking agent whether an outside function can give an answer that the search chose."""
+
+    def __call__(self, answer: ScriptedAnswer, graph: CallGraph, folder: str) -> Reply: ...
 
 
 class Store(Protocol):
@@ -97,6 +124,9 @@ class Decider:
 
     ``disagreements`` are the inputs of this run on which the compiled code did not do what its model
     does. Each one counts for every claim that rests on the model, also for those decided before.
+    ``contradictions`` are the calls of this run in which a real function did what its description
+    rules out. Each one counts for every claim, of any contract, that rests on the same description.
+    ``answers`` are what the checking agent said in this run about outside functions.
     """
 
     inputs: Inputs
@@ -108,8 +138,12 @@ class Decider:
     target: Path | None
     workers: int
     deadline: float
+    ask_about: AskAbout
     disagreements: tuple[ModelDisagreement, ...] = field(default=(), init=False)
-    _grounds: dict[tuple[str, int], Ground] = field(default_factory=dict, init=False)
+    contradictions: tuple[DescriptionTests, ...] = field(default=(), init=False)
+    answers: tuple[StatementCheck, ...] = field(default=(), init=False)
+    _unanswered: dict[str, str] = field(default_factory=dict, init=False)
+    _grounds: dict[tuple[str, int, int, int], Ground] = field(default_factory=dict, init=False)
 
     def decide(self) -> tuple[Case, ...]:
         """Every claim of the run, each with its one result."""
@@ -133,7 +167,7 @@ class Decider:
                     # Opened here, because two proof searches must not start it at the same time.
                     self.prepare(self.tools[case.contract_id].open_checker)
                     pool.submit(self._guard, case, self._prove)
-        if self.disagreements:
+        if self.disagreements or self.contradictions or self.answers:
             for case in cases:
                 self._guard(case, self._reconsider)
         return tuple(cases)
@@ -143,18 +177,24 @@ class Decider:
         reconsider(case)
 
     def _current(self, ground: Ground | None) -> Ground | None:
-        """The component, with the disagreements that this run has found so far."""
-        new = self.disagreements
-        if ground is None or not new:
+        """The component, with what this run has learned so far."""
+        differing, broken, answers = self.disagreements, self.contradictions, self.answers
+        if ground is None or not (differing or broken or answers):
             return ground
-        name = (ground.contract_id, len(new))
+        name = (ground.contract_id, len(differing), len(broken), len(answers))
         if name not in self._grounds:
             start = self.inputs.grounds[ground.contract_id]
-            before = start.state.disagreements
+            models, descriptions = start.state.disagreements, start.state.description_tests
             # If nobody looked for earlier ones, those of this run do not make up for it.
-            known = None if before is None else before.and_new(new)
-            self._grounds[name] = replace(start, state=replace(start.state, disagreements=known, others={
-                other: replace(row, disagreements=known) for other, row in start.state.others.items()}))
+            known: dict[str, Any] = {
+                "disagreements": None if models is None else models.and_new(differing),
+                "description_tests": None if descriptions is None else and_found(descriptions, broken)}
+            # Only a question without an answer is asked, so none of these replaces an earlier one.
+            given = {row.subject_sha256: row for row in answers}
+            self._grounds[name] = replace(start, state=replace(
+                start.state, **known, checks={**start.state.checks, **given}, others={
+                    other: replace(row, **known, checks={**row.checks, **given})
+                    for other, row in start.state.others.items()}))
         return self._grounds[name]
 
     # -- what is known before anything runs
@@ -287,8 +327,9 @@ class Decider:
             lambda: tools.search(claim, statement, entries.rendered), _read_search)
         self._keep_files(f"{folder}/search", found.files)
         self.disagreements += _seen_to_differ(case, found)
+        self.contradictions += _seen_to_break(case, found, tools, self.contradictions)
         case.ground = self._current(case.ground)
-        self._after_search(case, found, entries)
+        self._after_search(case, found, entries, folder)
         if case.result is not None:
             return
         tried = self._step(case, StepKind.SENSITIVITY, f"{folder}/sensitivity",
@@ -300,19 +341,20 @@ class Decider:
                             "No proof was looked for, because the statement was not shown to fail on any changed "
                             f"copy of the code in which the claimed issue is real. {_read_sensitivity(tried)[1]}")
 
-    def _after_search(self, case: Case, found: SearchResult, entries: Entries) -> None:
+    def _after_search(self, case: Case, found: SearchResult, entries: Entries, folder: str) -> None:
+        also = f"\n{obstacle_text(case)}" if case.obstacles else ""
         if found.reason:
             modeled = not not_modeled(found.reason)
             leave_undecided(
                 case, UndecidedReason.TOOL_FAILURE if modeled else UndecidedReason.FUNCTION_NOT_MODELED,
-                f"No inputs could be tried: {found.reason}" if modeled else
-                f"No inputs could be tried, because the function uses code outside the model. {found.reason}")
+                (f"No inputs could be tried: {found.reason}" if modeled else
+                 f"No inputs could be tried, because the function uses code outside the model. {found.reason}") + also)
         elif case.failing_input is not None:
-            confirm(case)
+            self._confirm(case, f"{folder}/outside-answers")
         elif found.disagreements:
             leave_undecided(case, UndecidedReason.CORRESPONDENCE_DISAGREES,
                             "On allowed inputs the compiled code did something else than the model, so a proof about "
-                            f"the model would not count: {'; '.join(found.disagreements[:5])}",
+                            f"the model would not count: {'; '.join(found.disagreements[:5])}{also}",
                             case.statement.function_id)
         elif case.obstacles:
             stop_at_obstacles(case, f"\nA failing input was looked for and not found. {_read_search(found)[1]}")
@@ -331,6 +373,52 @@ class Decider:
             leave_undecided(case, UndecidedReason.INPUTS_NOT_COMPARED,
                             "No proof was looked for, because on no allowed input could the compiled code be compared "
                             f"with the model. {_read_search(found)[1]}", case.statement.function_id)
+
+    def _confirm(self, case: Case, folder: str) -> None:
+        """Confirm the claim, and ask first about outside answers if nothing else is in the way."""
+        confirm(case)
+        if not _waits_for_an_answer(case):
+            return
+        scripted = case.failing_input.native.scripted
+        late = self._ask(case, scripted, folder)
+        case.ground, case.result = self._current(case.ground), None
+        confirm(case)
+        answered = case.ground.state.checks
+        open_ones = [row for row in scripted if row.content_sha256 not in answered]
+        if not (open_ones and _waits_for_an_answer(case)) or any(
+                answered[row.content_sha256].answer is not CheckAnswer.YES for row in scripted if row not in open_ones):
+            return
+        start = "A failing input was found, but it depends on what an outside function answered, and "
+        if late:
+            leave_undecided(case, UndecidedReason.NOT_REACHED,
+                            f"{start}the time for this job ended before the checking agent was asked whether "
+                            f"{open_ones[0].symbol} can answer that.")
+        else:
+            leave_undecided(case, UndecidedReason.TOOL_FAILURE,
+                            f"{start}the checking agent did not say whether {open_ones[0].symbol} can answer that: "
+                            f"{self._unanswered[open_ones[0].content_sha256]}")
+
+    def _ask(self, case: Case, scripted: Sequence[ScriptedAnswer], folder: str) -> bool:
+        """Ask about each answer that nobody was asked about yet. Returns whether the time ended first."""
+        known = case.ground.state.checks
+        for number, row in enumerate(scripted, 1):
+            key = row.content_sha256
+            if key in known or key in self._unanswered:
+                continue
+            if time.monotonic() > self.deadline:
+                return True
+            place = f"{folder}/{number:02d}"
+            reply = self.ask_about(row, case.ground.state.graph, place)
+            if reply.check is None:
+                self._unanswered[key] = reply.problem or "no reason was given"
+                result, text = StepResult.FAILED, self._unanswered[key]
+            else:
+                self.answers += (reply.check,)
+                result = StepResult.FOUND if reply.check.answer is CheckAnswer.YES else StepResult.NOT_FOUND
+                text = f"{reply.check.answer.value}: {reply.check.reason}"
+            case.steps.append(Step(StepKind.OUTSIDE_ANSWER, result, printable(f"{row.answer_id}: {text}", 20_000),
+                                   reply.cost, LeanUse(), place))
+        return False
 
     def _keep_files(self, folder: str, files: Sequence[Path]) -> None:
         if files:
@@ -414,6 +502,10 @@ def not_modeled(reason: str) -> bool:
     return reason.startswith("not modeled")
 
 
+def _waits_for_an_answer(case: Case) -> bool:
+    return case.result is not None and case.result.undecided_reason is UndecidedReason.OUTSIDE_ANSWER_NOT_SUPPORTED
+
+
 def claim_folder(ground: Ground, claim: Claim) -> str:
     return f"{ground.folder}/claims/{hashlib.sha256(claim.claim_id.encode()).hexdigest()[:16]}"
 
@@ -478,6 +570,9 @@ def _read_search(found: SearchResult) -> tuple[StepResult, str]:
         text += " On at least one more the statement is false only because it reads bytes that the input leaves unset."
     if found.disagreements:
         text += f" The compiled code disagreed with the model on {len(found.disagreements)} inputs."
+    if found.contradictions:
+        text += " Real functions did what their descriptions rule out: " + "; ".join(
+            f"{row.assumption_id} ({row.clause}): {printable(row.seen, 300)}" for row in found.contradictions[:5]) + "."
     if found.unmatched:
         text += (f" On {len(found.unmatched)} inputs whose result the language leaves open, the compiled code did "
                  "something else than every tried run of the model.")
@@ -506,6 +601,36 @@ def _seen_to_differ(case: Case, found: SearchResult) -> tuple[ModelDisagreement,
     return tuple(model_disagreement(
         kind, name, state.manifest, state.graph, test_sha256=state.native_environment_sha256, seen=printable(seen),
         claim=case.claim.ref, case=line, log_sha256=log) for kind, name, seen, line, log in rows)
+
+
+def _seen_to_break(case: Case, found: SearchResult, tools: Tools,
+                   known: Iterable[DescriptionTests]) -> tuple[DescriptionTests, ...]:
+    """What a search saw of wrong descriptions, as records. ``known`` are those of this run, which are not repeated."""
+    if not found.contradictions:
+        return ()
+    state, rows = case.ground.state, []
+    described = checkable_descriptions(state.contract, state.manifest)
+    seen = {(row.basis, item.clause) for row in known for item in row.contradictions}
+    for call in found.contradictions:
+        fact, record = described[call.assumption_id], state.correspondences.get(call.function_id)
+        basis = basis_of(fact, state.contract, record) if record is not None else DescriptionBasis(
+            description_sha256(fact, state.contract), state.contract.contract_id, call.function_id, None,
+            state.native_environment_sha256)
+        if (basis, call.clause) in seen:
+            continue
+        seen.add((basis, call.clause))
+        name = canonical_json_sha256(["search", plain(basis), call.assumption_id, call.clause, call.log_sha256])
+        rows.append(DescriptionTests(
+            f"tests:{name}", state.manifest.snapshot, DocumentRef(fact.assumption_id, fact.content_sha256),
+            tools.native_build(call), _GENERATOR, call.seed, 1, 0,
+            (Contradiction(call.function_id, _case_text(call.line), call.call, call.clause, printable(call.seen, 2000)),),
+            None, call.log_sha256, Cost(cost_microusd=0), basis=basis))
+    return tuple(rows)
+
+
+def _case_text(line: str) -> str:
+    """The input as the native test program reads it, so that a later comparison can run it again."""
+    return line if len(line) <= _LONGEST_CASE else f"an input of {len(line)} characters, which is too long to be kept"
 
 
 def _earlier_proofs(case: Case) -> tuple[KnownProof, ...]:

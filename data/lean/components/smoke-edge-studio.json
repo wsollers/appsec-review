@@ -77,12 +77,12 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "57bd4ae3fae811d1c335337e4b76b1259ef1f6a1eee3677599225c83d146d03b"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_113trim_line_endEPc@src/studio.cpp",
-          "sha256": "ba20ef0934a49e52f143c78a736dc77e2417e537f948a55ed0219a57e39fcfed"
+          "sha256": "2fc5c3f9e7eb4df1a97af2fd62fe0121c7fbcb6e2f9f1a575024c1183cfb74cd"
         }
       ]
     },
@@ -103,7 +103,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_Z21handle_studio_requestPKcPci",
-          "sha256": "33b26d3efa7c9d97ffbedc341d22333d5272436541d20ba39f2fcb4ee5b31662"
+          "sha256": "d4fca2f765f6a3e534a953ea226c2d45c3d059b8cd4716599b807066cd7fbbbb"
         }
       ]
     }

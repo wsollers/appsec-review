@@ -45,7 +45,7 @@ from appsec_review.lean.determination.changes import ReboundContract, rebind_con
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.dependencies import DecisionState
 from appsec_review.lean.determination.describing import LIBRARIES_DIR, pin_descriptions
-from appsec_review.lean.determination.identity import DocumentRef, FileRef, SnapshotRef, Tool, symbol_key
+from appsec_review.lean.determination.identity import DocumentRef, FileRef, SnapshotRef, Tool, source_of_unit, symbol_key
 from appsec_review.lean.determination.inventory import CallGraph, SnapshotInventory
 from appsec_review.lean.determination.library_sizes import check_sizes
 from appsec_review.lean.determination.model import LinkedLibrary, ModelManifest, check_manifest
@@ -100,7 +100,7 @@ from .project import (
     Project,
     beginnings,
     choose_scope,
-    compile_project,
+    compile_versions,
     files_all_missing,
     folder_identity,
     library_record,
@@ -114,6 +114,7 @@ from .project import (
 )
 from .rounds import measured_digests, never_called, outside_digests, round_items
 from .settings import JOB_ID, ModelGenerationSettings
+from .unlisted import unlisted_programs, unlisted_use
 
 CONSUMES = (REVIEW_INTAKE, HISTORY_DOCUMENTS, ANALYSIS_PLAN_DOCUMENTS, CPP_PLAN_AND_SUMMARY, CPP_CASE_MATERIAL)
 PRODUCES = (
@@ -185,6 +186,8 @@ class _Profile:
     others: OtherProjects
     #: Who can change what the facts of the contracts say. None if no contract has such a fact, or on a failure.
     access: ObjectAccess | None
+    #: The programs that each compiled unit can be part of.
+    programs_of: Mapping[str, tuple[str, ...]]
     #: What the previous rounds of the components are compared with, by the digest of their inventory.
     earlier: dict[str, Comparison] = field(default_factory=dict)
     #: The functions that the components have models of or reasons for.
@@ -359,13 +362,14 @@ class _Generation:
         project = open_project(scope, saved)
         if project.headers_only:
             self.left_out_sources[name] = dict(project.headers_only)
-        captured = compile_project(native, project, work)
+        built_code = compile_versions(native, project, work)
+        captured, programs_of = built_code.captured, built_code.programs(project.outputs)
         program, origins = Program(captured), origins_of(project, native.image)
         if program.incomplete:
             (path, reason), *others = sorted(program.incomplete.items())
             more = (f". The {len(others)} other{'s' * (len(others) > 1)} are in incomplete_units of "
                     f"{LEAN_SNAPSHOT_INVENTORY.name}/{folder}/snapshot-inventory.json") if others else ""
-            self.gap(f"{len(program.incomplete)} of {len(captured.units)} files did not compile for build profile {name}, "
+            self.gap(f"{len(program.incomplete)} of {len(set(map(source_of_unit, captured.units)))} files did not compile for build profile {name}, "
                      f"so nothing that rests on code can be kept this round. {path}: {reason}{more}", name,
                      GapCode.PRODUCER_FAILED)
         snapshot = snapshot_of(contracts[0].snapshot.target, self.identity)
@@ -373,8 +377,9 @@ class _Generation:
                                     f"inventory:{snapshot.target}:{name}:{snapshot.snapshot_id[:12]}")
         regions = native.regions(captured, work / "regions")
         inventory = replace(inventory, generated_sources=self.publish_generated(
-            folder, project, {*captured.units, *regions.files, *(place.source_path for row in inventory.functions
-                                                                 for place in row.written_at)}))
+            folder, project, {*map(source_of_unit, captured.units), *regions.files,
+                              *(place.source_path for row in inventory.functions for place in row.written_at)}),
+            file_versions=built_code.versions(project.outputs))
         self.job.write_json(LEAN_SNAPSHOT_INVENTORY, f"{folder}/snapshot-inventory.json", inventory.to_dict())
         self.job.write_json(LEAN_SOURCE_REGIONS, f"{folder}/source-regions.json", {
             "schema": LEAN_SOURCE_REGIONS.schema, "snapshot": plain(snapshot), "build_profile": name,
@@ -393,24 +398,24 @@ class _Generation:
         imports: list[LibraryImports | str] = []
         asked = WantedNames.of(row for contract in contracts for row in contract.assumptions)
         names = replace(asked, used=tuple(sorted({*asked.used, *names_ruled_out()})))
-        built = built_programs(project.outputs, {row.main_path for contract in contracts for row in contract.programs},
+        linked = built_programs(project.outputs, {row.main_path for contract in contracts for row in contract.programs},
                                names.defined) if names.defined else {}
-        needs = {soname for files in built.values() for file in files for soname in file.needs}
+        needs = {soname for files in linked.values() for file in files for soname in file.needs}
         self.attempt(f"reading what the libraries of build profile {name} use", (),
                      lambda: imports.append(native.imports(project, program, names, work / "imports", needs)))
         atomic_json(saved / "libraries.json",
-                    library_record(project, native.image, libraries, imports[0] if imports else None, built))
+                    library_record(project, native.image, libraries, imports[0] if imports else None, linked))
         access: list[ObjectAccess | None] = []
         self.attempt(f"following the objects of build profile {name}", (),
                      lambda: access.append(self.follow_objects(folder, program, graph, contracts)))
         exceptions = Exceptions(program, graph, origins)
         ready = _Profile(program, graph, origins, Toolchain(compiler, self.lean.tool, native.image), exceptions,
                          Installed(linked_from(project, native.image), tuple(libraries)),
-                         NamesUsed(exceptions, imports[0] if imports else "they could not be read", built),
-                         BuildComparison(project.commands, project.recorded,
+                         NamesUsed(exceptions, imports[0] if imports else "they could not be read", linked),
+                         BuildComparison(built_code.commands, project.recorded,
                                          lambda commands: native.front_end(project, commands, work / "as-built")),
                          scope.root, self.others(scope, project, native, work, graph, origins, libraries, contracts, snapshot),
-                         access[0] if access else None)
+                         access[0] if access else None, programs_of)
         for contract in contracts:
             ready.covered.update(symbol_key(row.linkage_name, row.unit) for row in contract.functions)
             self.attempt(f"component {contract.contract_id}", [contract], partial(self.component, contract, ready))
@@ -526,13 +531,16 @@ class _Generation:
                      *unmet(rebound.contract, manifest), *never_called(rebound.contract, profile.graph),
                      *blocked(manifest.other_builds or ())):
             self.gap(f"Component {name}: {text}", name)
+        unlisted = unlisted_programs(rebound.contract, profile.program, profile.graph, profile.programs_of)
+        if text := unlisted_use(unlisted):
+            self.gap(f"Component {name}: {text}", name)
         self.components[name].update(
             status="generated", contract=plain(rebound.contract.ref), manifest=plain(manifest.ref),
             boundary_functions=plain(manifest.boundary_functions),
             exceptions_end_program={row.program_id: [name for item in row.functions if item.ends_at_once
                                                      for name in (item.function_id, *item.assumption_ids) if name]
                                     for row in manifest.uncaught_exceptions},
-            functions=len(manifest.functions), seconds=round(time.monotonic() - started, 1),
+            unlisted_programs=unlisted, functions=len(manifest.functions), seconds=round(time.monotonic() - started, 1),
             not_modeled=[{"function_id": row.function_id, "reason": plain(row.not_modeled_reason),
                           "detail": row.not_modeled_detail,
                           "blocked_by": plain(tuple(blocking.get(row.function_id, ())))} for row in unmodeled],
@@ -735,7 +743,8 @@ def _lost(_unit: UnitContext, _reason: str) -> Mapping[str, Any]:
     return {"run_target_names": [], "contract_target_names": [], "no_contract": None,
             "components": [], "not_applicable": [], "contracts_for_other_targets": [], "unused_previous_rounds": [],
             "unused_boundary_functions": [], "contract_choice": None, "new_functions_outside_components": {}, "left_out_sources": {},
-            "other_projects": {},            "object_facts": {}, "thread_facts": {}, "compiled_models": None}
+            "other_projects": {},
+            "object_facts": {}, "thread_facts": {}, "compiled_models": None}
 
 
 def build_job(*, native_factory: NativeFactory = ContainerTools, lean_factory: LeanFactory = container_lean,

@@ -179,7 +179,7 @@ def _follow(program: Program, inventory: SnapshotInventory, main_path: str | Non
     out: _Followed[T] = _Followed([], None)
     try:
         with _within_limits(where):
-            objects = follow(program, inventory, main_path, {row.key for fact in facts for row in fact.rows}, target,
+            objects = follow(program, main_path, {row.key for fact in facts for row in fact.rows}, target,
                              reads=more is not None)
     except Unfollowed as error:
         return _Followed(error, error)
@@ -211,14 +211,12 @@ def _within_limits(where: str) -> Iterator[None]:
         raise Unfollowed(f"{where} has expressions that are nested too deeply") from error
 
 
-def follow(program: Program, inventory: SnapshotInventory, main_path: str | None, asked: Collection[str], target: str,
+def follow(program: Program, main_path: str | None, asked: Collection[str], target: str,
            *, reads: bool = False) -> Objects:
     """Follow every pointer in one program, or in the whole build if ``main_path`` is None."""
     mains: list[Key] | None = None
     if main_path is not None:
-        mains = [program.by_key[row.key] for row in inventory.functions
-                 if row.linkage_name == "main" and row.in_target and row.source_path == main_path]
-        if not mains:
+        if not (mains := list(program.mains(main_path))):
             raise Unfollowed(f"the build has no main in {main_path}")
     objects = Objects(program, asked, target, mains=mains, reads=reads)
     if doubt := _doubt(program, objects.units):

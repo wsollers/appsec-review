@@ -21,12 +21,15 @@ from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.dependencies import Grounds
 from appsec_review.lean.determination.identity import Cost, SourceLocation
 from appsec_review.lean.determination.inventory import IncompleteUnit
-from appsec_review.lean.determination.result import DeterminationResult
+from appsec_review.lean.determination.result import DeterminationResult, ScriptedAnswer
 from appsec_review.lean.determination.rounds import RoundItem
+from appsec_review.lean.determination.statement_check import outside_answer_task
 from appsec_review.lean.determination.tracing import follow_claim
 from appsec_review.lean.extract.compiled_modules import INDEX_NAME
 from appsec_review.runtime.resume import ResumePlanner
 from tests.unit.lean_determination.examples import (
+    AUTHOR,
+    CHECKER,
     PATH,
     Target,
     buffered,
@@ -153,6 +156,20 @@ def test_what_was_found_about_a_description_reaches_the_next_comparison(tmp_path
 def test_a_lost_difference_of_the_comparison_is_refused(tmp_path: Path) -> None:
     up = first_run(differing=(seen(ONE, claim=None),))
     refused(tmp_path, replace(up, real=lambda _: {A.LEAN_COMPARISON_DISAGREEMENT: {}}), "a record of a wrong model is missing")
+
+
+def test_a_lost_record_of_a_wrong_description_is_refused(tmp_path: Path) -> None:
+    found = called_by(ONE, "parse")
+    row = (A.LEAN_BROKEN_DESCRIPTION, f"{found.ref.sha256}.json", json.dumps(found.to_dict()).encode())
+    refused(tmp_path, first_run(extra=(row,)), "a record of a wrong description is missing")
+
+
+def test_a_lost_answer_about_an_outside_function_is_refused(tmp_path: Path) -> None:
+    """Without it a later run could ask again and get another answer."""
+    found = outside_answer_task(ScriptedAnswer("atoi", (), "7", ()), AUTHOR).answered(
+        CHECKER, V.CheckAnswer.NO, "See the manual.", response_sha256=sha("answer"), cost=Cost(model_calls=1))
+    row = (A.LEAN_OUTSIDE_ANSWER_CHECK, f"{found.ref.sha256}.json", json.dumps(found.to_dict()).encode())
+    refused(tmp_path, first_run(extra=(row,)), "an answer about an outside function is missing")
 
 
 def test_a_setting_may_name_the_saved_file_instead_of_its_folder(tmp_path: Path) -> None:

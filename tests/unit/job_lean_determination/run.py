@@ -36,6 +36,7 @@ from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.counterexample import (
     Assumptions,
+    BrokenDescription,
     FactInputs,
     SearchResult,
     SensitivityResult,
@@ -45,7 +46,7 @@ from appsec_review.lean.determination.facts import FactProof, FactStatement
 from appsec_review.lean.determination.finding_words import FindingWords
 from appsec_review.lean.determination.identity import Cost, SourceLocation, Tool
 from appsec_review.lean.determination.inventory import CallGraph, SnapshotInventory
-from appsec_review.lean.determination.model import ModelDisagreement, ModelManifest
+from appsec_review.lean.determination.model import DescriptionTests, ModelDisagreement, ModelManifest, NativeBuild
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.result import (
     Counterexample,
@@ -91,6 +92,7 @@ from tests.unit.lean_determination.examples import (
     native,
     part_checks,
     sha,
+    tool,
 )
 from tests.unit.lean_determination.scenes import Scene
 
@@ -307,6 +309,9 @@ class Workbench:
         self._run("search", row.claim_id)
         self.entries[row.claim_id] = tuple(name for name, _ in entries)
         return replace(self.searched(row, statement), files=(self._log("search.json"),))
+
+    def native_build(self, seen: BrokenDescription) -> NativeBuild:
+        return NativeBuild(tool("clang"), seen.arguments, "native-image", seen.binary_sha256)
 
     def sensitivity(self, row: Claim, statement: FrozenProposition) -> SensitivityResult:
         self._run("sensitivity", row.claim_id)
@@ -542,6 +547,14 @@ class Ran:
         return self._records(A.LEAN_MODEL_DISAGREEMENT, ModelDisagreement)
 
     @property
+    def contradictions(self) -> list[DescriptionTests]:
+        return self._records(A.LEAN_BROKEN_DESCRIPTION, DescriptionTests)
+
+    @property
+    def outside_answers(self) -> list[StatementCheck]:
+        return self._records(A.LEAN_OUTSIDE_ANSWER_CHECK, StatementCheck)
+
+    @property
     def facts(self) -> tuple[FactRow, ...]:
         return tuple(row for record in self._records(A.LEAN_FACT_ROUND_ITEMS, FactRoundItems) for row in record.facts)
 
@@ -584,26 +597,31 @@ class Ran:
         """What the round job keeps of this run for one contract: its records exactly as they were published."""
         place = next(row for row in self.given.places if component in (None, row.component))
         state, inventory = place.state, place.graph.inventory
-        mine = self.given.claims if place is self.given.target else ()
+        home = {row.claim.id: row.contract.id for row in self.given.statements}
+        mine = tuple(row for row in self.given.claims
+                     if home.get(row.claim_id, self.given.target.component) == place.component)
         whole, results = claim_set(place, *self.given.claims), tuple(self.results[row.claim_id] for row in mine)
-        claims = whole if mine else whole.part(f"claims-{place.component}", ())
+        claims = whole if mine == self.given.claims else whole.part(f"claims-{place.component}", [row.claim_id for row in mine])
         facts = [row for row in self.facts if row.contract_id == place.component]
         named = {ref for row in facts for ref in (row.statement, row.proof)}
         proofs = [row for row in self.fact_proofs if row.ref in named]
         used = {key for row in (*results, *proofs) if row.proof is not None for key in row.proof.source_sha256s}
-        items = (*(row.item for row in self.items.claims if mine), *(row.item for row in facts))
+        items = (*(row.item for row in self.items.claims if row.claim.id in {claim.claim_id for claim in mine}), *(row.item for row in facts))
         before = previous.inventory if previous else None
         record = MaintenanceRound(
             f"round-{place.name}-{place.component}", "demo", before and before.snapshot, place.snapshot, state.contract.ref,
             before and before.ref, inventory.ref, previous.claims.ref if previous else None, claims.ref, 0, (), items,
             count_items(items), total_cost(items), RefutationCount.of(results))
-        others = (row for other in self.given.places if other is not place for row in other.documents)
+        found = {row.component: (*row.documents, *(item for item in self.contradictions
+                                                   if item.basis.contract_id == row.component)) for row in self.given.places}
+        others = (row for name, rows in found.items() if name != place.component for row in rows)
         return complete_bundle(RoundBundle(
             record, state.contract, inventory, state.manifest, claims, tuple(state.correspondences.values()),
-            self.given.statements if mine else (), results, statement_checks=self.given.checks,
+            tuple(row for row in self.given.statements if row.contract.id == place.component), results,
+            statement_checks=(*self.given.checks, *self.outside_answers),
             fact_statements=tuple(row for row in self._records(A.LEAN_FACT_STATEMENT, FactStatement) if row.ref in named),
             fact_proofs=tuple(proofs), sources={name: data for name, data in self.sources.items() if name in used},
-            description_tests=place.documents,
+            description_tests=found[place.component],
             disagreements=tuple(row for row in self.disagreements if row.contract_id == place.component)),
             previous, compared=others)
 
