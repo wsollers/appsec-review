@@ -258,6 +258,12 @@ Some inputs cannot decide anything. They are counted as inconclusive with the re
   add whose result depends on whether the processor rounds once or twice.
 - The model reports an uninitialized value in an atomic update or in printed text, or text printed over its
   own arguments. The sanitizers do not check these.
+- Neither side finishes. Each input gets 5 seconds of processor time, 10 seconds in all, and 100,000 steps of the
+  model. After 3 inputs that ran into the time limit, the other inputs of the same function get 1 second, and after
+  10 of them half a second. For such an input the model gets only 5,000 steps, and the wrong models don't run.
+  If a loop of the model needs more memory than there is before its steps run out, Lean starts again with the next
+  input. If only one side finishes, the function has no level.
+- Both sides call the same outside function, and it does not come back.
 
 ## Settings
 

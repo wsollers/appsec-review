@@ -306,7 +306,8 @@ def main (table : Nat → List Val → M (List Val)) (globals : List (String × 
       let r := run true
       h.putStrLn s!"{c.id} {showOutcome r}"
       if r.isUB then h.putStrLn s!"{c.id}~ {showOutcome (run false)}"
-  h.flush
+    -- The next case can end the process.
+    h.flush
   pure 0
 
 end CxxModel.Harness

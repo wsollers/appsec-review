@@ -54,7 +54,7 @@ from .descriptions import (
 )
 from .inputs import Case as Input
 from .inputs import Generator, NoGenerator, Unfit
-from .judge import ATOMIC, PRINTING, Case, Run, Verdict, judge, native_kind, parse, same_outcome, visible
+from .judge import ATOMIC, PRINTING, Case, Run, Verdict, judge, native_kind, out_of_time, parse, same_outcome, visible
 from .outside_calls import NotRecorded, Outside, chosen_calls, native_outside, outside_calls, refused, unanswered, wrappers
 from .pointees import Pointees
 
@@ -110,10 +110,17 @@ SANITIZE = {
 }
 LIBRARIES = ("-lz", "-lcrypto", "-lpthread", "-ldl")
 ALLOCATION_LIMIT_MB = 1
-#: Steps a model may take: loop iterations, and how deep calls nest in a recursive model. Lean keeps a stack
-#: frame for each nested call, and a full stack ends the run of every function in the file.
-FUEL = 1_000_000
+#: Steps a model may take: loop iterations, and how deep calls nest in a recursive model. Lean keeps stack
+#: frames for each of them, and a full stack ends its process. That can happen from about 140,000 iterations on.
+FUEL = 100_000
 NESTED_FUEL = 5_000
+#: Steps for an input on which the native program reached its own limit. Then the model only has to show
+#: whether it ends early.
+UNFINISHED_FUEL = 5_000
+#: What Lean says when a run needs more stack or memory than it may have. This ends its process.
+FULL = re.compile(r"(?:deep recursion was|excessive memory consumption) detected|Stack overflow detected")
+#: After as many inputs of one model for which it says so, the others of that model are not run.
+MOST_FULL = 3
 CASES_PER_COMMAND = 40_000
 #: Choosing an answer takes many tries.
 CHOICES_PER_COMMAND = 4_000
@@ -764,8 +771,11 @@ class Comparer:
             replaced += [(unit, name) for name, (unit, _) in table.outside.items() if name in recorded] if table else ()
         return sorted((out | self.library.project.reached(replaced)) - {unit})
 
-    def model(self, plans: Sequence[_Plan], folder: Path) -> tuple[dict[str, Run], dict[str, str]]:
-        """Run the models. The second result holds modules that Lean rejected."""
+    def model(self, plans: Sequence[_Plan], late: Container[str] = ()) -> tuple[dict[str, Run], dict[str, str]]:
+        """Run the models. The second result holds modules that Lean rejected.
+
+        ``late`` are the cases that native code did not finish. They cannot tell a wrong model from the right
+        one, so only the right one runs, with few steps."""
         entries: list[Entry] = []
         modules: dict[str, str] = {}
         deps: list[str] = []
@@ -780,7 +790,10 @@ class Comparer:
                 modules[m.name] = m.text
                 fn = len(entries)
                 entries.append(Entry(p.translated, m, fuel, p.module if k else None, registers))
-                lines += [c.line(f"{n}.{i}.{k}", fn) for i, c in enumerate(p.cases)]
+                lines += [c.line(f"{n}.{i}.{k}", fn) for i, c in enumerate(p.cases) if f"{n}.{i}" not in late]
+            if rows := [c.line(f"{n}.{i}.0", len(entries)) for i, c in enumerate(p.cases) if f"{n}.{i}" in late]:
+                entries.append(Entry(p.translated, p.module, min(fuel, UNFINISHED_FUEL), None, registers))
+                lines += rows
         checked = {name for p in plans for name, checks in p.result.described.items() if not checks.not_run}
         used = [n for n, d in enumerate(self.descriptions) if d.assumption_id in checked]
         modules |= lean_modules(used, self.descriptions, self.leaving_out_throws)
@@ -800,7 +813,8 @@ class Comparer:
             cid, fn, rest = ln.split(" ", 2)
             if int(fn) in index:
                 rows.append(f"{cid} {index[int(fn)]} {rest}")
-        return self.driven(rows, read_runs), rejected
+        full = Run("harness", "Lean ran out of stack or memory on other inputs of this model")
+        return self.driven(rows, read_runs, (Run("fuel"), full)), rejected
 
     def choose(self, plans: Sequence[_Plan]) -> None:
         """Let the model choose the answers of the functions that no run may call, and add them to the cases.
@@ -832,7 +846,8 @@ class Comparer:
         imports = [*(d for d in deps if d not in rejected), *(e.module.name for e in entries)]
         text = lean_driver(entries, imports, ALLOCATION_LIMIT_MB << 20, rules, words)
         (self.build.folder / "Driver.lean").write_text(text)
-        answers = self.driven(rows, read_answers, CHOICES_PER_COMMAND)
+        full = "Lean ran out of stack or memory before it chose an answer"
+        answers = self.driven(rows, read_answers, (("", full), ("", f"{full} for other inputs")), CHOICES_PER_COMMAND)
         for n, p in found:
             given = [answers.get(f"{n}.{i}.{p.result.seed}", ("", "")) for i in range(len(p.cases))]
             # A saved input keeps the answers that were saved with it.
@@ -840,35 +855,53 @@ class Comparer:
             p.cases = [replace(c, answers=c.answers or text) for c, (text, _) in zip(p.cases, given)]
 
     def driven(
-        self, rows: Sequence[str], read: Callable[[Path], Mapping[str, T]], most: int = CASES_PER_COMMAND
+        self, rows: Sequence[str], read: Callable[[Path], Mapping[str, T]], full: tuple[T, T], most: int = CASES_PER_COMMAND
     ) -> dict[str, T]:
         """What Driver.lean writes for the rows, in two processes with at most ``most`` rows per command.
 
-        With large objects a command can run out of time. The next one then goes on with the rows that are left."""
+        With large objects a command can run out of time. The next one then goes on with the rows that are left.
+        It does so too if a process ran out of stack or memory. ``full`` has the result of the row where that
+        happened, and the one of rows that do not run because it happened to too many others of their model."""
         out: dict[str, T] = {}
         left = list(rows)
+        spent: Counter[str] = Counter()
         while left:
             chunk = left[:most]
             half = math.ceil(len(chunk) / 2)
             for part, text in enumerate((chunk[:half], chunk[half:])):
                 (self.build.folder / f"cases{part}.txt").write_text("\n".join(text) + "\n" if text else "")
-                (self.build.folder / f"model{part}.txt").unlink(missing_ok=True)
+                for name in (f"model{part}.txt", f"said{part}.txt"):
+                    (self.build.folder / name).unlink(missing_ok=True)
+            # A full stack comes with a long list of the calls on it.
             script = " & ".join(
-                f"/opt/lean/bin/lean $LEAN_FLAGS --run Driver.lean cases{k}.txt model{k}.txt" for k in (0, 1)
+                f"/opt/lean/bin/lean $LEAN_FLAGS --run Driver.lean cases{k}.txt model{k}.txt 2>&1"
+                f" | {{ head -c 2000; tail -c 1000; }} > said{k}.txt" for k in (0, 1)
             )
             done = self.build.run(["/bin/bash", "-c", f"{script} ; wait"])
-            for part in (0, 1):
-                file = self.build.folder / f"model{part}.txt"
+            said, went_on = "", False
+            for part, asked in enumerate((chunk[:half], chunk[half:])):
+                file, text = self.build.folder / f"model{part}.txt", self.build.folder / f"said{part}.txt"
                 got = dict(read(file)) if os.path.lexists(file) else {}
-                if done.status == "timeout" and got:
-                    # More lines of this case may have been about to follow.
-                    last = next(reversed(got)).removesuffix("~")
+                words = read_left_file(text).decode("utf-8", "replace") if os.path.lexists(text) else ""
+                stopped = FULL.search(words) is not None
+                last = next(reversed(got), "").removesuffix("~")
+                # More lines of this case may have been about to follow.
+                if got and (getattr(got[last], "status", "") == "ub" and f"{last}~" not in got if stopped else done.status == "timeout"):
                     got = {name: x for name, x in got.items() if name.removesuffix("~") != last}
                 out |= got
+                if stopped and (at := next((r for r in asked if r.split(" ", 1)[0] not in got), None)):
+                    name, model, _ = at.split(" ", 2)
+                    out[name], went_on = full[0], True
+                    spent[model] += 1
+                said += words
             missing = [r for r in chunk if r.split(" ", 1)[0] not in out]
-            if done.status != "timeout" or len(missing) > LEAST_PROGRESS * len(chunk):
-                all_answered("the Lean driver", [r.split(" ", 1)[0] for r in chunk], out, f"{done.status}: {done.stdout}{done.stderr}")
+            if not went_on and (done.status != "timeout" or len(missing) > LEAST_PROGRESS * len(chunk)):
+                all_answered("the Lean driver", [r.split(" ", 1)[0] for r in chunk], out, f"{done.status}: {said}{done.stdout}{done.stderr}")
             left = missing + left[most:]
+            if went_on:
+                over = {r.split(" ", 1)[0]: full[1] for r in left if spent[r.split(" ", 2)[1]] >= MOST_FULL}
+                out |= over
+                left = [r for r in left if r.split(" ", 1)[0] not in over]
         return out
 
     # -- comparison
@@ -947,7 +980,7 @@ class Comparer:
                 continue
             p.cases = [replace(c, answers=recorded(native[f"{n}.{i}"])) for i, c in enumerate(p.cases)]
         with self.build.one_turn():
-            model, rejected = self.model(plans, folder)
+            model, rejected = self.model(plans, {cid for cid, run in native.items() if out_of_time(run)})
         seconds = (time.monotonic() - start) / len(plans)
         binaries = binary_digests(folder)
         locate, blind = self.locate(plans), (self.unwatched(plans), self.prints(plans))
@@ -1057,7 +1090,7 @@ class Comparer:
                     for a in answer_texts.read_answers(case.answers)[:len(here.calls)] if case.answers else ():
                         answers[a.symbol, a.arguments, a.results].add(a, before, names)
                         before += len(a.new)
-            for k in [k for k in range(1, len(p.variants) + 1) if k not in detected]:
+            for k in [k for k in range(1, len(p.variants) + 1) if k not in detected and not out_of_time(there)]:
                 shown = [visible(model.get(cid, missing), model.get(cid + "~")) for cid in (f"{n}.{i}.0", f"{n}.{i}.{k}")]
                 # Two models can stop at bad pointers on one line and still differ in what follows.
                 apparent = not same_outcome(*shown, locate)

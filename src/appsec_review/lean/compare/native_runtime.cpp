@@ -32,6 +32,7 @@
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <typeinfo>
 #include <unistd.h>
@@ -915,6 +916,17 @@ static pid_t start_case() {
   return alone ? _Fork() : fork();
 }
 
+// How long a case may take. A function that waits forever or never ends for one input often does so for many, and
+// then every case would take the full time. `late` is how many of its cases were stopped before.
+static void limit_time(unsigned late) {
+  rlimit cpu = {5, 6};  // equal limits would end in SIGKILL
+  itimerval real = {{0, 0}, {10, 0}};
+  if (late >= 10) real.it_value = {0, 500000};
+  else if (late >= 3) real.it_value = {1, 0};
+  setrlimit(RLIMIT_CPU, &cpu);
+  setitimer(ITIMER_REAL, &real, nullptr);
+}
+
 int main(int argc, char **argv) {
   if (argc != 7 || !read_code(argv[6])) return 2;
   int in = open(argv[1], O_RDONLY);
@@ -958,6 +970,8 @@ int main(int argc, char **argv) {
   static char report[16384];
   static uint8_t *paths[1 << 17];
   size_t npaths = 0;
+  long function = -1;
+  unsigned late = 0;
   while (next < last) {
     memset(g_hits, 0, g_guards);
     g_cur = next;
@@ -965,6 +979,10 @@ int main(int argc, char **argv) {
     *next++ = 0;
     char *id = word();
     g_id = id;
+    // The number of the function comes first in the name of a case.
+    long number = 0;
+    for (const char *c = id; *c >= '0' && *c <= '9'; c++) number = 10 * number + (*c - '0');
+    if (number != function) function = number, late = 0;
     Shared *const both[] = {g_out, g_calls};
     for (Shared *s : both) {
       s->used = s->done = 0;
@@ -979,13 +997,12 @@ int main(int argc, char **argv) {
       int null = open("/dev/null", O_RDWR);
       dup2(null, 0);
       dup2(null, 1);
-      rlimit cpu = {5, 6};  // equal limits would end in SIGKILL
-      setrlimit(RLIMIT_CPU, &cpu);
-      alarm(10);
+      limit_time(late);
       run_case();
     }
     int status = 0;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    late += WIFSIGNALED(status) && (WTERMSIG(status) == SIGALRM || WTERMSIG(status) == SIGXCPU);
     fwrite(g_calls->text, 1, g_calls->done, out);
     if (g_calls->stopped) fprintf(out, "%s harness the record of a call failed\n", id);
     else if (g_calls->overflow || (g_out->finished && g_out->overflow)) fprintf(out, "%s harness output limit\n", id);

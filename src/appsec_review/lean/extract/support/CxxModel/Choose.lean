@@ -410,7 +410,7 @@ def main (table : Ext → Nat → List Val → M (List Val)) (rules : List Rule)
         (hash (".".intercalate ((c.id.splitOn ".").drop 1)))
       h.putStrLn (" ".intercalate (c.id :: listWords given.toList answerWords))
       if let some w := why then h.putStrLn s!"{c.id}! {w}"
-  h.flush
+    h.flush
   pure 0
 
 end CxxModel.Choose

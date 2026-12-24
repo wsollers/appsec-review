@@ -541,6 +541,11 @@ def report_location(report: dict, contracts: Set[str]) -> tuple[str, int] | None
     return None
 
 
+def out_of_time(native: Run) -> bool:
+    """Whether the native run was stopped at its limit, so that nobody knows how it would have ended."""
+    return native.status == "report" and native.report.get("code") in LIMITS
+
+
 def judge(native: Run, model: Run, relaxed: Run | None, case: Case) -> Verdict:
     """Compare one case. ``relaxed`` is the model run without the checks sanitizers cannot make."""
     try:
@@ -556,7 +561,12 @@ def _judge(native: Run, model: Run, relaxed: Run | None, case: Case) -> Verdict:
         return Verdict("failed", native.detail or model.detail)
     if native.status == "report" and native.report.get("tool") == "broken":
         return Verdict("inconclusive", "the sanitizer failed one of its own checks")
-    timed_out = native.status == "report" and native.report.get("code") in LIMITS
+    timed_out = out_of_time(native)
+    if timed_out and model.status != "fuel" and native.calls and native.calls[-1].answer is None:
+        # The program waits in a function outside the model. That is no difference if the model calls it too.
+        found = judge_calls(native, model, case)
+        if found:
+            return found
     if model.status == "fuel" or timed_out:
         if model.status == "fuel" and timed_out:
             return Verdict("inconclusive", "neither side finished within its limit")

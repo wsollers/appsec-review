@@ -462,7 +462,7 @@ def main (table : Ext → Nat → List Val → M (List Val)) (described : List D
         h.putStrLn s!"{c.id} {showOutcome r} {callsMade (run true) given (blockId c) objects found.size}"
         h.putStrLn s!"{c.id}~ {showOutcome (run false ext)}"
       else h.putStrLn s!"{c.id} {showOutcome r}"
-  h.flush
+    h.flush
   pure 0
 
 end CxxModel.Answers
