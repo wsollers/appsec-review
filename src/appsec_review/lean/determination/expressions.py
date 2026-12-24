@@ -717,6 +717,19 @@ def function_names(text: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(_NAMED.findall(text)))
 
 
+def variable_names(text: str) -> tuple[str, ...]:
+    """The variables in ``in_variable(p, variable(X))`` and ``keeps variable(X)``, without reading the text any further."""
+    found = [(row.start(), row[1].strip()) for row in _KEPT.finditer(text)]
+    for start in _IN_VARIABLE.finditer(text):
+        open_brackets, at = 1, start.end()
+        while at < len(text) and open_brackets:
+            open_brackets += {"(": 1, ")": -1}.get(text[at], 0)
+            at += 1
+        if (last := _LAST_VARIABLE.search(text, start.end(), at)) is not None:
+            found.append((start.start(), last[1].strip()))
+    return tuple(dict.fromkeys(name for _, name in sorted(found)))
+
+
 def value_types(lean_type: str) -> tuple[str, ...]:
     """The scalar types of a Lean type the generator can produce: none, one or two of them."""
     text = re.sub(r"\bCxxModel\.", "", lean_type).strip()
@@ -743,6 +756,9 @@ _TOKEN = re.compile(r"\s*(?:(0[xX][0-9a-fA-F]+|[0-9]+)(?![A-Za-z0-9_])|([A-Za-z_
 _NAMED = re.compile(r'"([^"\\\s]+)"')
 # A name with ``@``, ``/`` or ``-`` in it would otherwise fall apart into several tokens.
 _VARIABLE = re.compile(r"\s*variable\s*\(([^()]*)\)")
+_IN_VARIABLE = re.compile(r"\bin_variable\s*\(")
+_LAST_VARIABLE = re.compile(r",\s*variable\s*\(([^()]*)\)\s*\)$")
+_KEPT = re.compile(r"(?:^|;)\s*keeps\s+variable\s*\(([^()]*)\)")
 _MAX_FUNCTIONS = 16
 _ONE_VARIABLE = "variable(...) takes the name of one variable, as the model's manifest lists it"
 _FUNCTIONS = 'is_function(p, "f", "g") takes a pointer and then the names of functions in quotation marks'

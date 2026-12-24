@@ -465,9 +465,10 @@ class BoundaryFunction:
     the code declares it so or the models stop at its calls. ``contradicted`` says that a compiled
     version can return all the same. No refutation may rest on them unless ``never_returns`` is true. ``unit`` is set only for a
     function that is not exported: only code of that unit can call it, and nothing can take its place when
-    the native code is linked. ``changed_variables`` are the variables of the models, without the constant ones,
-    that the compiled versions can write, themselves or through what they call. Any other keeps its contents. They are
-    None if the code does not show that, and ``changed_reason`` then says why.
+    the native code is linked. ``changed_variables`` are the variables of the models and the
+    ``named_variables`` that the compiled versions can write, themselves or through what they call, without the
+    constant ones. Any other of them keeps its contents. They are None if the code does not show that, and
+    ``changed_reason`` then says why.
     """
 
     symbol: str
@@ -741,6 +742,8 @@ class ModelManifest(LargeDocument):
     ``uncaught_exceptions`` has a row for each program of the contract. ``variable_starts`` has one for each
     variable of a model that is not constant, and for those that the contents of another row lead to.
     ``named_functions`` are the only functions whose address a condition or statement may name.
+    ``named_variables`` are the only variables that ``in_variable(p, variable(X))`` and ``keeps variable(X)`` in the
+    contract may name. No model has to use them, and none is constant.
     ``searches`` has a row for each program when some condition of the contract is about names that no
     program uses. ``other_builds`` has a row for each function that another project of the target compiles from
     a file of these functions. It is empty if there is none, and None if nothing looked for other projects.
@@ -772,6 +775,7 @@ class ModelManifest(LargeDocument):
     searches: tuple[ProgramSearch, ...] = optional_field(())
     other_builds: tuple[OtherBuild, ...] | None = optional_field(None)
     fact_access: tuple[FactAccess, ...] | None = optional_field(None)
+    named_variables: tuple[ModelVariable, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> ModelManifest:
@@ -794,6 +798,7 @@ class ModelManifest(LargeDocument):
             read.optional("searches", lambda name: read.items(name, ProgramSearch.from_mapping)) or (),
             read.optional("other_builds", lambda name: read.items(name, OtherBuild.from_mapping, limit=100_000)),
             read.optional("fact_access", lambda name: read.items(name, FactAccess.from_mapping, limit=MODEL_LIST_LIMIT)),
+            read.optional("named_variables", lambda name: read.items(name, ModelVariable.from_mapping)) or (),
         )
         read.done()
         unique_by(result.modules, lambda row: row.module, "manifest.modules")
@@ -806,6 +811,9 @@ class ModelManifest(LargeDocument):
         unique_by(result.linked_libraries, lambda row: row.file, "manifest.linked_libraries")
         unique_by(result.named_functions, lambda row: row.name, "manifest.named_functions")
         unique_by(result.fact_access or (), lambda row: row.assumption_id, "manifest.fact_access")
+        unique_by(result.named_variables, lambda row: row.name, "manifest.named_variables")
+        if fixed := [row.name for row in result.named_variables if row.constant]:
+            raise ValueError(f"manifest.named_variables has {fixed[:5]}, which nothing can change")
         _check_starts(result)
         linked: set[str] = set()
         for library in result.linked_libraries:
@@ -829,6 +837,11 @@ class ModelManifest(LargeDocument):
     def function_names(self) -> tuple[str, ...]:
         """The names that ``is_function(...)`` can have."""
         return tuple(row.name for row in self.named_functions)
+
+    @property
+    def variable_sizes(self) -> tuple[tuple[str, int], ...]:
+        """The variables that ``in_variable(...)`` can name, with their sizes."""
+        return tuple((row.name, row.size) for row in self.named_variables)
 
     def function(self, function_id: str) -> ModelFunction | None:
         return next((row for row in self.functions if row.function_id == function_id), None)

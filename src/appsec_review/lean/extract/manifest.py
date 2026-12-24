@@ -83,6 +83,7 @@ from .limits import Described, Limits, Place
 from .names_used import NamesUsed
 from .outcomes import clipped, error_kinds, model_errors, plain, refusal_reason, short_name
 from .outside_uses import Uses, read_uses
+from .pointed_variables import named_variables
 from .returning import Returning
 from .starts import variable_starts
 from .statics import Storage
@@ -725,7 +726,7 @@ class _Builder:
 
     def boundary(self, sources: Mapping[str, BoundarySource], used: Iterable[str],
                  variables: Iterable[ModelVariable]) -> tuple[BoundaryFunction, ...]:
-        """The functions left to assumptions. ``used`` and ``variables`` are what the models of the manifest have."""
+        """The functions left to assumptions. ``used`` and ``variables`` are what the models and the contract name."""
         about = self.about(used)
         bodies, local = boundary_names(self.program) if sources else {}, self.program.project.local
         code = Returning(self.program, self.graph, self.origins)
@@ -1029,6 +1030,10 @@ def build_manifest(
         raise ValueError("the facts are about another library or call graph")
     make = _Builder(program, library, graph, contract, chain, origins, rejected or {}, blocking or {},
                     different or {}, facts, installed or Installed(chain.image))
+    try:
+        pointed = named_variables(contract, program.project.statics, make.variable)
+    except ValueError as error:
+        raise ManifestError(str(error)) from None
     wanted = set(scoped.values()) | set(also)
     keys = set(wanted)
     for key in wanted:
@@ -1045,7 +1050,7 @@ def build_manifest(
     used = {name for row in rows for name in row.assumption_ids}
     used |= make.limits(used)
     for what, count, limit in (("modules", len(modules), MODEL_LIST_LIMIT), ("assumptions", len(used), MODEL_LIST_LIMIT),
-                               ("named functions", len(named), LIST_LIMIT)):
+                               ("named functions", len(named), LIST_LIMIT), ("named variables", len(pointed), LIST_LIMIT)):
         if count > limit:
             raise ManifestError(f"the component needs {count} {what} and a manifest holds {limit}; use smaller contracts")
     units = sorted({program.by_key[key][0] for key in keys}) or sorted(program.digests)[:1]
@@ -1076,11 +1081,12 @@ def build_manifest(
         functions=tuple(sorted(rows, key=lambda row: row.function_id)),
         generated_assumptions=tuple(a for name, a in sorted(make.assumptions.items()) if name in used),
         cost=cost,
-        boundary_functions=make.boundary(boundary, used, (variable for row in rows for variable in row.variables)),
+        boundary_functions=make.boundary(boundary, used, (*pointed, *(variable for row in rows for variable in row.variables))),
         linked_libraries=make.linked(used),
         uncaught_exceptions=make.uncaught(exceptions, rows, used),
         variable_starts=starts,
         named_functions=named,
+        named_variables=pointed,
         searches=make.searches(uses or NamesUsed(exceptions, "nobody looked at them"), rows, used),
     )
     return ModelPackage(manifest, dict(sorted(modules.items())), start_modules,

@@ -3,14 +3,14 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
 from appsec_review.storage.atomic import canonical_json_sha256
 
 from ._fields import Document, Fields, optional_field, plain, unique_by
-from .expressions import function_names
+from .expressions import function_names, variable_names
 from .identity import Dependency, DocumentRef, SnapshotRef, read_dependencies
 from .libraries import (
     LIMIT_PREFIX,
@@ -352,8 +352,16 @@ class ExternalAssumption:
     @property
     def function_names(self) -> tuple[str, ...]:
         """The functions that its formal texts name with ``is_function(...)``."""
-        texts = (self.lean_expr, *(row.lean_expr for row in (self.keepers.wordings if self.keepers else ())))
-        return tuple(dict.fromkeys(name for text in texts if text for name in function_names(text)))
+        return tuple(dict.fromkeys(name for text in self._texts for name in function_names(text)))
+
+    @property
+    def variable_names(self) -> tuple[str, ...]:
+        """The variables that its formal texts name with ``in_variable(...)`` or ``keeps variable(...)``."""
+        return tuple(dict.fromkeys(name for text in self._texts for name in variable_names(text)))
+
+    @property
+    def _texts(self) -> Iterator[str]:
+        return filter(None, (self.lean_expr, *(row.lean_expr for row in (self.keepers.wordings if self.keepers else ()))))
 
     @property
     def text_sha256(self) -> str:
@@ -838,6 +846,13 @@ class ComponentContract(Document):
             *(name for row in self.assumptions
               if row.assumption_id.startswith("external:") or row.assumption_id in used
               or row.keepers and function_id in row.keepers.listed for name in row.function_names)}))
+
+    @property
+    def variable_names(self) -> tuple[str, ...]:
+        """Every variable that a condition names with ``in_variable(...)`` or a description with ``keeps variable(...)``."""
+        entry = (row.lean_expr for item in self.functions for row in item.preconditions)
+        return tuple(sorted({*(name for text in entry if text for name in variable_names(text)),
+                             *(name for row in self.assumptions for name in row.variable_names)}))
 
     def interface(self, interface_id: str) -> OutsideInterface | None:
         return next((row for row in self.interfaces if row.interface_id == interface_id), None)
