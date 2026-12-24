@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -10,7 +11,7 @@ import pytest
 from appsec_review.lean.extract.boundary import bounded_program
 from appsec_review.lean.extract.inventory import Origins
 from appsec_review.lean.extract.library import Key
-from appsec_review.lean.extract.limits import Limits, Place
+from appsec_review.lean.extract.limits import UNDESCRIBED, Limits, Place
 from appsec_review.lean.extract.manifest import (
     ModelFacts, ModelPackage, Toolchain, build_manifest, component_library,
 )
@@ -23,13 +24,16 @@ FILES = {"a.c": "low and 1\nhigh and 2\nlimit read table\nnext call low high put
 def test_kept_facts_change_nothing_but_the_work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     code = Code(tmp_path, FILES, ("last", "alone"))
     contract, pinned = code.contract(), code.contract("puts")
+    said = [replace(row, lean_expr="returns") if row.assumption_id == "external:puts" else row
+            for row in pinned.assumptions]
+    pinned = replace(pinned, assumptions=tuple(said))
     program = bounded_program(contract, code.program)
     asked: Counter[Key] = Counter()
     places = Limits.places
 
-    def counted(self: Limits, key: Key) -> list[Place]:
+    def counted(self: Limits, key: Key, own: Any = None, described: Any = UNDESCRIBED) -> list[Place]:
         asked[key] += 1
-        return places(self, key)
+        return places(self, key, own, described)
 
     monkeypatch.setattr(Limits, "places", counted)
 
@@ -52,7 +56,8 @@ def test_kept_facts_change_nothing_but_the_work(tmp_path: Path, monkeypatch: pyt
         (contract, {}, everything),
     ]
     kept = [make(c, facts, **given) for c, given, _ in cases]
-    assert asked == dict.fromkeys(asked, 1) and len(asked) == len(everything)
+    # The description of ``puts`` can matter only for the two functions that reach it.
+    assert {key[1]: times for key, times in asked.items()} == dict.fromkeys(everything, 1) | {"next": 2, "last": 2}
 
     for (c, given, expected), package in zip(cases, kept, strict=True):
         assert modeled(package) == expected

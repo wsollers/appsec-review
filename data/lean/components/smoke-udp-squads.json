@@ -30,10 +30,34 @@
         },
         {
           "precondition_id": "squads",
-          "statement": "squads_ is a std::map with at most 16 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8) ∧ initialized(this_ + 72, 4)",
+          "statement": "squads_ is a valid std::map with at most 16 entries, each with a number and a squad.",
+          "lean_expr": "map(this_, 16) ∧ u64(this_ + 40) ≤ 16 ∧ plain(this_ + 72, 4) ∧ each(i, u64(this_ + 40), from_new(ptr(entry(this_, 16, i) + 8)) ∧ writable(ptr(entry(this_, 16, i) + 8), 40) ∧ ¬ writable(ptr(entry(this_, 16, i) + 8), 41) ∧ aligned(ptr(entry(this_, 16, i) + 8), 8) ∧ u32(ptr(entry(this_, 16, i) + 8)) = u32(entry(this_, 16, i)) ∧ 2 ≤ u64(ptr(entry(this_, 16, i) + 8) + 8) ∧ u64(ptr(entry(this_, 16, i) + 8) + 8) ≤ 8 ∧ initialized(ptr(entry(this_, 16, i) + 8) + 16, 24))",
           "assumption_ids": [
             "table-squads"
+          ]
+        },
+        {
+          "precondition_id": "squads-members",
+          "statement": "Each squad in squads_ has a list with at most as many members as its capacity.",
+          "lean_expr": "each(i, u64(this_ + 40), aligned(ptr(ptr(entry(this_, 16, i) + 8) + 16), 8) ∧ ¬ every(n, 9, distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) ≠ 32 * n ∨ u64(ptr(entry(this_, 16, i) + 8) + 8) < n) ∧ 0 ≤ distance(ptr(ptr(entry(this_, 16, i) + 8) + 24), ptr(ptr(entry(this_, 16, i) + 8) + 32)) ∧ from_new(ptr(ptr(entry(this_, 16, i) + 8) + 16)) ∧ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32))) ∧ ¬ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)) + 1))",
+          "assumption_ids": [
+            "squads-members"
+          ]
+        },
+        {
+          "precondition_id": "squads-names",
+          "statement": "Each member of a squad in squads_ is a live text.",
+          "lean_expr": "each(i, u64(this_ + 40), every(a, 8, 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) → string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a) ∧ u64(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a + 8) < 65535))",
+          "assumption_ids": [
+            "squads-names"
+          ]
+        },
+        {
+          "precondition_id": "squads-apart",
+          "statement": "The squads, their lists, the invitations and their texts share no memory with each other or with the table.",
+          "lean_expr": "disjoint((this_, 80), owned(map(this_, 16)), each(i, u64(this_ + 40), (ptr(entry(this_, 16, i) + 8), 40)), each(i, u64(this_ + 40), (ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)))), each(i, u64(this_ + 40), every(a, 8, owned(string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a)) if 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)))), (ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))), every(a, 64, owned(string(ptr(this_ + 48) + 40 * a)) if ptr(this_ + 48) ≠ null ∧ 40 * a < distance(ptr(this_ + 48), ptr(this_ + 56))))",
+          "assumption_ids": [
+            "squads-apart"
           ]
         },
         {
@@ -97,10 +121,34 @@
         },
         {
           "precondition_id": "squads",
-          "statement": "squads_ is a std::map with at most 16 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8) ∧ initialized(this_ + 72, 4)",
+          "statement": "squads_ is a valid std::map with at most 16 entries, each with a number and a squad.",
+          "lean_expr": "map(this_, 16) ∧ u64(this_ + 40) ≤ 16 ∧ plain(this_ + 72, 4) ∧ each(i, u64(this_ + 40), from_new(ptr(entry(this_, 16, i) + 8)) ∧ writable(ptr(entry(this_, 16, i) + 8), 40) ∧ ¬ writable(ptr(entry(this_, 16, i) + 8), 41) ∧ aligned(ptr(entry(this_, 16, i) + 8), 8) ∧ u32(ptr(entry(this_, 16, i) + 8)) = u32(entry(this_, 16, i)) ∧ 2 ≤ u64(ptr(entry(this_, 16, i) + 8) + 8) ∧ u64(ptr(entry(this_, 16, i) + 8) + 8) ≤ 8 ∧ initialized(ptr(entry(this_, 16, i) + 8) + 16, 24))",
           "assumption_ids": [
             "table-squads"
+          ]
+        },
+        {
+          "precondition_id": "squads-members",
+          "statement": "Each squad in squads_ has a list with at most as many members as its capacity.",
+          "lean_expr": "each(i, u64(this_ + 40), aligned(ptr(ptr(entry(this_, 16, i) + 8) + 16), 8) ∧ ¬ every(n, 9, distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) ≠ 32 * n ∨ u64(ptr(entry(this_, 16, i) + 8) + 8) < n) ∧ 0 ≤ distance(ptr(ptr(entry(this_, 16, i) + 8) + 24), ptr(ptr(entry(this_, 16, i) + 8) + 32)) ∧ from_new(ptr(ptr(entry(this_, 16, i) + 8) + 16)) ∧ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32))) ∧ ¬ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)) + 1))",
+          "assumption_ids": [
+            "squads-members"
+          ]
+        },
+        {
+          "precondition_id": "squads-names",
+          "statement": "Each member of a squad in squads_ is a live text.",
+          "lean_expr": "each(i, u64(this_ + 40), every(a, 8, 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) → string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a) ∧ u64(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a + 8) < 65535))",
+          "assumption_ids": [
+            "squads-names"
+          ]
+        },
+        {
+          "precondition_id": "squads-apart",
+          "statement": "The squads, their lists, the invitations and their texts share no memory with each other or with the table.",
+          "lean_expr": "disjoint((this_, 80), owned(map(this_, 16)), each(i, u64(this_ + 40), (ptr(entry(this_, 16, i) + 8), 40)), each(i, u64(this_ + 40), (ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)))), each(i, u64(this_ + 40), every(a, 8, owned(string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a)) if 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)))), (ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))), every(a, 64, owned(string(ptr(this_ + 48) + 40 * a)) if ptr(this_ + 48) ≠ null ∧ 40 * a < distance(ptr(this_ + 48), ptr(this_ + 56))))",
+          "assumption_ids": [
+            "squads-apart"
           ]
         },
         {
@@ -165,10 +213,34 @@
         },
         {
           "precondition_id": "squads",
-          "statement": "squads_ is a std::map with at most 16 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8) ∧ initialized(this_ + 72, 4)",
+          "statement": "squads_ is a valid std::map with at most 16 entries, each with a number and a squad.",
+          "lean_expr": "map(this_, 16) ∧ u64(this_ + 40) ≤ 16 ∧ plain(this_ + 72, 4) ∧ each(i, u64(this_ + 40), from_new(ptr(entry(this_, 16, i) + 8)) ∧ writable(ptr(entry(this_, 16, i) + 8), 40) ∧ ¬ writable(ptr(entry(this_, 16, i) + 8), 41) ∧ aligned(ptr(entry(this_, 16, i) + 8), 8) ∧ u32(ptr(entry(this_, 16, i) + 8)) = u32(entry(this_, 16, i)) ∧ 2 ≤ u64(ptr(entry(this_, 16, i) + 8) + 8) ∧ u64(ptr(entry(this_, 16, i) + 8) + 8) ≤ 8 ∧ initialized(ptr(entry(this_, 16, i) + 8) + 16, 24))",
           "assumption_ids": [
             "table-squads"
+          ]
+        },
+        {
+          "precondition_id": "squads-members",
+          "statement": "Each squad in squads_ has a list with at most as many members as its capacity.",
+          "lean_expr": "each(i, u64(this_ + 40), aligned(ptr(ptr(entry(this_, 16, i) + 8) + 16), 8) ∧ ¬ every(n, 9, distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) ≠ 32 * n ∨ u64(ptr(entry(this_, 16, i) + 8) + 8) < n) ∧ 0 ≤ distance(ptr(ptr(entry(this_, 16, i) + 8) + 24), ptr(ptr(entry(this_, 16, i) + 8) + 32)) ∧ from_new(ptr(ptr(entry(this_, 16, i) + 8) + 16)) ∧ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32))) ∧ ¬ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)) + 1))",
+          "assumption_ids": [
+            "squads-members"
+          ]
+        },
+        {
+          "precondition_id": "squads-names",
+          "statement": "Each member of a squad in squads_ is a live text.",
+          "lean_expr": "each(i, u64(this_ + 40), every(a, 8, 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) → string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a) ∧ u64(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a + 8) < 65535))",
+          "assumption_ids": [
+            "squads-names"
+          ]
+        },
+        {
+          "precondition_id": "squads-apart",
+          "statement": "The squads, their lists, the invitations and their texts share no memory with each other or with the table.",
+          "lean_expr": "disjoint((this_, 80), owned(map(this_, 16)), each(i, u64(this_ + 40), (ptr(entry(this_, 16, i) + 8), 40)), each(i, u64(this_ + 40), (ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)))), each(i, u64(this_ + 40), every(a, 8, owned(string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a)) if 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)))), (ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))), every(a, 64, owned(string(ptr(this_ + 48) + 40 * a)) if ptr(this_ + 48) ≠ null ∧ 40 * a < distance(ptr(this_ + 48), ptr(this_ + 56))))",
+          "assumption_ids": [
+            "squads-apart"
           ]
         },
         {
@@ -213,8 +285,8 @@
         },
         {
           "precondition_id": "player-apart",
-          "statement": "player and its text are no part of the object.",
-          "lean_expr": "separate(this_, 80, player, 32) ∧ separate(this_, 80, ptr(player), u64(player + 8) + 1)",
+          "statement": "player and its text are no part of the object, of its maps or of anything that their entries hold.",
+          "lean_expr": "separate(this_, 80, player, 32) ∧ separate(this_, 80, ptr(player), u64(player + 8) + 1) ∧ apart(map(this_, 16), string(player)) ∧ each(i, u64(this_ + 40), apart(string(player), ptr(entry(this_, 16, i) + 8), 40) ∧ apart(string(player), ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32))) ∧ every(a, 8, 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) → apart(owned(string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a)), string(player))))",
           "assumption_ids": [
             "player-apart"
           ]
@@ -249,10 +321,34 @@
         },
         {
           "precondition_id": "squads",
-          "statement": "squads_ is a std::map with at most 16 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8) ∧ initialized(this_ + 72, 4)",
+          "statement": "squads_ is a valid std::map with at most 16 entries, each with a number and a squad.",
+          "lean_expr": "map(this_, 16) ∧ u64(this_ + 40) ≤ 16 ∧ plain(this_ + 72, 4) ∧ each(i, u64(this_ + 40), from_new(ptr(entry(this_, 16, i) + 8)) ∧ writable(ptr(entry(this_, 16, i) + 8), 40) ∧ ¬ writable(ptr(entry(this_, 16, i) + 8), 41) ∧ aligned(ptr(entry(this_, 16, i) + 8), 8) ∧ u32(ptr(entry(this_, 16, i) + 8)) = u32(entry(this_, 16, i)) ∧ 2 ≤ u64(ptr(entry(this_, 16, i) + 8) + 8) ∧ u64(ptr(entry(this_, 16, i) + 8) + 8) ≤ 8 ∧ initialized(ptr(entry(this_, 16, i) + 8) + 16, 24))",
           "assumption_ids": [
             "table-squads"
+          ]
+        },
+        {
+          "precondition_id": "squads-members",
+          "statement": "Each squad in squads_ has a list with at most as many members as its capacity.",
+          "lean_expr": "each(i, u64(this_ + 40), aligned(ptr(ptr(entry(this_, 16, i) + 8) + 16), 8) ∧ ¬ every(n, 9, distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) ≠ 32 * n ∨ u64(ptr(entry(this_, 16, i) + 8) + 8) < n) ∧ 0 ≤ distance(ptr(ptr(entry(this_, 16, i) + 8) + 24), ptr(ptr(entry(this_, 16, i) + 8) + 32)) ∧ from_new(ptr(ptr(entry(this_, 16, i) + 8) + 16)) ∧ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32))) ∧ ¬ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)) + 1))",
+          "assumption_ids": [
+            "squads-members"
+          ]
+        },
+        {
+          "precondition_id": "squads-names",
+          "statement": "Each member of a squad in squads_ is a live text.",
+          "lean_expr": "each(i, u64(this_ + 40), every(a, 8, 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) → string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a) ∧ u64(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a + 8) < 65535))",
+          "assumption_ids": [
+            "squads-names"
+          ]
+        },
+        {
+          "precondition_id": "squads-apart",
+          "statement": "The squads, their lists, the invitations and their texts share no memory with each other or with the table.",
+          "lean_expr": "disjoint((this_, 80), owned(map(this_, 16)), each(i, u64(this_ + 40), (ptr(entry(this_, 16, i) + 8), 40)), each(i, u64(this_ + 40), (ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)))), each(i, u64(this_ + 40), every(a, 8, owned(string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a)) if 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)))), (ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))), every(a, 64, owned(string(ptr(this_ + 48) + 40 * a)) if ptr(this_ + 48) ≠ null ∧ 40 * a < distance(ptr(this_ + 48), ptr(this_ + 56))))",
+          "assumption_ids": [
+            "squads-apart"
           ]
         },
         {
@@ -288,14 +384,6 @@
           ]
         },
         {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "map-entries"
-          ]
-        },
-        {
           "precondition_id": "player",
           "statement": "player is a live std::string of fewer than 65535 bytes.",
           "lean_expr": "aligned(player, 8) ∧ u64(player + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(player), u64(player + 8) + 1) ∧ u64(player + 8) < 65535",
@@ -305,8 +393,8 @@
         },
         {
           "precondition_id": "player-apart",
-          "statement": "player and its text are no part of the object.",
-          "lean_expr": "separate(this_, 80, player, 32) ∧ separate(this_, 80, ptr(player), u64(player + 8) + 1)",
+          "statement": "player and its text are no part of the object, of its maps or of anything that their entries hold.",
+          "lean_expr": "separate(this_, 80, player, 32) ∧ separate(this_, 80, ptr(player), u64(player + 8) + 1) ∧ apart(map(this_, 16), string(player)) ∧ each(i, u64(this_ + 40), apart(string(player), ptr(entry(this_, 16, i) + 8), 40) ∧ apart(string(player), ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32))) ∧ every(a, 8, 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) → apart(owned(string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a)), string(player))))",
           "assumption_ids": [
             "player-apart"
           ]
@@ -341,10 +429,34 @@
         },
         {
           "precondition_id": "squads",
-          "statement": "squads_ is a std::map with at most 16 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8) ∧ initialized(this_ + 72, 4)",
+          "statement": "squads_ is a valid std::map with at most 16 entries, each with a number and a squad.",
+          "lean_expr": "map(this_, 16) ∧ u64(this_ + 40) ≤ 16 ∧ plain(this_ + 72, 4) ∧ each(i, u64(this_ + 40), from_new(ptr(entry(this_, 16, i) + 8)) ∧ writable(ptr(entry(this_, 16, i) + 8), 40) ∧ ¬ writable(ptr(entry(this_, 16, i) + 8), 41) ∧ aligned(ptr(entry(this_, 16, i) + 8), 8) ∧ u32(ptr(entry(this_, 16, i) + 8)) = u32(entry(this_, 16, i)) ∧ 2 ≤ u64(ptr(entry(this_, 16, i) + 8) + 8) ∧ u64(ptr(entry(this_, 16, i) + 8) + 8) ≤ 8 ∧ initialized(ptr(entry(this_, 16, i) + 8) + 16, 24))",
           "assumption_ids": [
             "table-squads"
+          ]
+        },
+        {
+          "precondition_id": "squads-members",
+          "statement": "Each squad in squads_ has a list with at most as many members as its capacity.",
+          "lean_expr": "each(i, u64(this_ + 40), aligned(ptr(ptr(entry(this_, 16, i) + 8) + 16), 8) ∧ ¬ every(n, 9, distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) ≠ 32 * n ∨ u64(ptr(entry(this_, 16, i) + 8) + 8) < n) ∧ 0 ≤ distance(ptr(ptr(entry(this_, 16, i) + 8) + 24), ptr(ptr(entry(this_, 16, i) + 8) + 32)) ∧ from_new(ptr(ptr(entry(this_, 16, i) + 8) + 16)) ∧ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32))) ∧ ¬ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)) + 1))",
+          "assumption_ids": [
+            "squads-members"
+          ]
+        },
+        {
+          "precondition_id": "squads-names",
+          "statement": "Each member of a squad in squads_ is a live text.",
+          "lean_expr": "each(i, u64(this_ + 40), every(a, 8, 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) → string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a) ∧ u64(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a + 8) < 65535))",
+          "assumption_ids": [
+            "squads-names"
+          ]
+        },
+        {
+          "precondition_id": "squads-apart",
+          "statement": "The squads, their lists, the invitations and their texts share no memory with each other or with the table.",
+          "lean_expr": "disjoint((this_, 80), owned(map(this_, 16)), each(i, u64(this_ + 40), (ptr(entry(this_, 16, i) + 8), 40)), each(i, u64(this_ + 40), (ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)))), each(i, u64(this_ + 40), every(a, 8, owned(string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a)) if 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)))), (ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))), every(a, 64, owned(string(ptr(this_ + 48) + 40 * a)) if ptr(this_ + 48) ≠ null ∧ 40 * a < distance(ptr(this_ + 48), ptr(this_ + 56))))",
+          "assumption_ids": [
+            "squads-apart"
           ]
         },
         {
@@ -380,14 +492,6 @@
           ]
         },
         {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "map-entries"
-          ]
-        },
-        {
           "precondition_id": "player",
           "statement": "player is a live std::string of fewer than 65535 bytes.",
           "lean_expr": "aligned(player, 8) ∧ u64(player + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(player), u64(player + 8) + 1) ∧ u64(player + 8) < 65535",
@@ -397,8 +501,8 @@
         },
         {
           "precondition_id": "player-apart",
-          "statement": "player and its text are no part of the object.",
-          "lean_expr": "separate(this_, 80, player, 32) ∧ separate(this_, 80, ptr(player), u64(player + 8) + 1)",
+          "statement": "player and its text are no part of the object, of its maps or of anything that their entries hold.",
+          "lean_expr": "separate(this_, 80, player, 32) ∧ separate(this_, 80, ptr(player), u64(player + 8) + 1) ∧ apart(map(this_, 16), string(player)) ∧ each(i, u64(this_ + 40), apart(string(player), ptr(entry(this_, 16, i) + 8), 40) ∧ apart(string(player), ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32))) ∧ every(a, 8, 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) → apart(owned(string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a)), string(player))))",
           "assumption_ids": [
             "player-apart"
           ]
@@ -433,10 +537,34 @@
         },
         {
           "precondition_id": "squads",
-          "statement": "squads_ is a std::map with at most 16 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8) ∧ initialized(this_ + 72, 4)",
+          "statement": "squads_ is a valid std::map with at most 16 entries, each with a number and a squad.",
+          "lean_expr": "map(this_, 16) ∧ u64(this_ + 40) ≤ 16 ∧ plain(this_ + 72, 4) ∧ each(i, u64(this_ + 40), from_new(ptr(entry(this_, 16, i) + 8)) ∧ writable(ptr(entry(this_, 16, i) + 8), 40) ∧ ¬ writable(ptr(entry(this_, 16, i) + 8), 41) ∧ aligned(ptr(entry(this_, 16, i) + 8), 8) ∧ u32(ptr(entry(this_, 16, i) + 8)) = u32(entry(this_, 16, i)) ∧ 2 ≤ u64(ptr(entry(this_, 16, i) + 8) + 8) ∧ u64(ptr(entry(this_, 16, i) + 8) + 8) ≤ 8 ∧ initialized(ptr(entry(this_, 16, i) + 8) + 16, 24))",
           "assumption_ids": [
             "table-squads"
+          ]
+        },
+        {
+          "precondition_id": "squads-members",
+          "statement": "Each squad in squads_ has a list with at most as many members as its capacity.",
+          "lean_expr": "each(i, u64(this_ + 40), aligned(ptr(ptr(entry(this_, 16, i) + 8) + 16), 8) ∧ ¬ every(n, 9, distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) ≠ 32 * n ∨ u64(ptr(entry(this_, 16, i) + 8) + 8) < n) ∧ 0 ≤ distance(ptr(ptr(entry(this_, 16, i) + 8) + 24), ptr(ptr(entry(this_, 16, i) + 8) + 32)) ∧ from_new(ptr(ptr(entry(this_, 16, i) + 8) + 16)) ∧ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32))) ∧ ¬ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)) + 1))",
+          "assumption_ids": [
+            "squads-members"
+          ]
+        },
+        {
+          "precondition_id": "squads-names",
+          "statement": "Each member of a squad in squads_ is a live text.",
+          "lean_expr": "each(i, u64(this_ + 40), every(a, 8, 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) → string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a) ∧ u64(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a + 8) < 65535))",
+          "assumption_ids": [
+            "squads-names"
+          ]
+        },
+        {
+          "precondition_id": "squads-apart",
+          "statement": "The squads, their lists, the invitations and their texts share no memory with each other or with the table.",
+          "lean_expr": "disjoint((this_, 80), owned(map(this_, 16)), each(i, u64(this_ + 40), (ptr(entry(this_, 16, i) + 8), 40)), each(i, u64(this_ + 40), (ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)))), each(i, u64(this_ + 40), every(a, 8, owned(string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a)) if 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)))), (ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))), every(a, 64, owned(string(ptr(this_ + 48) + 40 * a)) if ptr(this_ + 48) ≠ null ∧ 40 * a < distance(ptr(this_ + 48), ptr(this_ + 56))))",
+          "assumption_ids": [
+            "squads-apart"
           ]
         },
         {
@@ -469,14 +597,6 @@
           "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, every(j, 64, i < j → 40 * j < distance(ptr(this_ + 48), ptr(this_ + 56)) → ptr(ptr(this_ + 48) + 40 * i) ≠ ptr(ptr(this_ + 48) + 40 * j))))",
           "assumption_ids": [
             "table-invite-texts"
-          ]
-        },
-        {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "map-entries"
           ]
         },
         {
@@ -509,10 +629,34 @@
         },
         {
           "precondition_id": "squads",
-          "statement": "squads_ is a std::map with at most 16 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8) ∧ initialized(this_ + 72, 4)",
+          "statement": "squads_ is a valid std::map with at most 16 entries, each with a number and a squad.",
+          "lean_expr": "map(this_, 16) ∧ u64(this_ + 40) ≤ 16 ∧ plain(this_ + 72, 4) ∧ each(i, u64(this_ + 40), from_new(ptr(entry(this_, 16, i) + 8)) ∧ writable(ptr(entry(this_, 16, i) + 8), 40) ∧ ¬ writable(ptr(entry(this_, 16, i) + 8), 41) ∧ aligned(ptr(entry(this_, 16, i) + 8), 8) ∧ u32(ptr(entry(this_, 16, i) + 8)) = u32(entry(this_, 16, i)) ∧ 2 ≤ u64(ptr(entry(this_, 16, i) + 8) + 8) ∧ u64(ptr(entry(this_, 16, i) + 8) + 8) ≤ 8 ∧ initialized(ptr(entry(this_, 16, i) + 8) + 16, 24))",
           "assumption_ids": [
             "table-squads"
+          ]
+        },
+        {
+          "precondition_id": "squads-members",
+          "statement": "Each squad in squads_ has a list with at most as many members as its capacity.",
+          "lean_expr": "each(i, u64(this_ + 40), aligned(ptr(ptr(entry(this_, 16, i) + 8) + 16), 8) ∧ ¬ every(n, 9, distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) ≠ 32 * n ∨ u64(ptr(entry(this_, 16, i) + 8) + 8) < n) ∧ 0 ≤ distance(ptr(ptr(entry(this_, 16, i) + 8) + 24), ptr(ptr(entry(this_, 16, i) + 8) + 32)) ∧ from_new(ptr(ptr(entry(this_, 16, i) + 8) + 16)) ∧ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32))) ∧ ¬ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)) + 1))",
+          "assumption_ids": [
+            "squads-members"
+          ]
+        },
+        {
+          "precondition_id": "squads-names",
+          "statement": "Each member of a squad in squads_ is a live text.",
+          "lean_expr": "each(i, u64(this_ + 40), every(a, 8, 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) → string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a) ∧ u64(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a + 8) < 65535))",
+          "assumption_ids": [
+            "squads-names"
+          ]
+        },
+        {
+          "precondition_id": "squads-apart",
+          "statement": "The squads, their lists, the invitations and their texts share no memory with each other or with the table.",
+          "lean_expr": "disjoint((this_, 80), owned(map(this_, 16)), each(i, u64(this_ + 40), (ptr(entry(this_, 16, i) + 8), 40)), each(i, u64(this_ + 40), (ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)))), each(i, u64(this_ + 40), every(a, 8, owned(string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a)) if 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)))), (ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))), every(a, 64, owned(string(ptr(this_ + 48) + 40 * a)) if ptr(this_ + 48) ≠ null ∧ 40 * a < distance(ptr(this_ + 48), ptr(this_ + 56))))",
+          "assumption_ids": [
+            "squads-apart"
           ]
         },
         {
@@ -545,14 +689,6 @@
           "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, every(j, 64, i < j → 40 * j < distance(ptr(this_ + 48), ptr(this_ + 56)) → ptr(ptr(this_ + 48) + 40 * i) ≠ ptr(ptr(this_ + 48) + 40 * j))))",
           "assumption_ids": [
             "table-invite-texts"
-          ]
-        },
-        {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "map-entries"
           ]
         },
         {
@@ -584,10 +720,34 @@
         },
         {
           "precondition_id": "squads",
-          "statement": "squads_ is a std::map with at most 16 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8) ∧ initialized(this_ + 72, 4)",
+          "statement": "squads_ is a valid std::map with at most 16 entries, each with a number and a squad.",
+          "lean_expr": "map(this_, 16) ∧ u64(this_ + 40) ≤ 16 ∧ plain(this_ + 72, 4) ∧ each(i, u64(this_ + 40), from_new(ptr(entry(this_, 16, i) + 8)) ∧ writable(ptr(entry(this_, 16, i) + 8), 40) ∧ ¬ writable(ptr(entry(this_, 16, i) + 8), 41) ∧ aligned(ptr(entry(this_, 16, i) + 8), 8) ∧ u32(ptr(entry(this_, 16, i) + 8)) = u32(entry(this_, 16, i)) ∧ 2 ≤ u64(ptr(entry(this_, 16, i) + 8) + 8) ∧ u64(ptr(entry(this_, 16, i) + 8) + 8) ≤ 8 ∧ initialized(ptr(entry(this_, 16, i) + 8) + 16, 24))",
           "assumption_ids": [
             "table-squads"
+          ]
+        },
+        {
+          "precondition_id": "squads-members",
+          "statement": "Each squad in squads_ has a list with at most as many members as its capacity.",
+          "lean_expr": "each(i, u64(this_ + 40), aligned(ptr(ptr(entry(this_, 16, i) + 8) + 16), 8) ∧ ¬ every(n, 9, distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) ≠ 32 * n ∨ u64(ptr(entry(this_, 16, i) + 8) + 8) < n) ∧ 0 ≤ distance(ptr(ptr(entry(this_, 16, i) + 8) + 24), ptr(ptr(entry(this_, 16, i) + 8) + 32)) ∧ from_new(ptr(ptr(entry(this_, 16, i) + 8) + 16)) ∧ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32))) ∧ ¬ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)) + 1))",
+          "assumption_ids": [
+            "squads-members"
+          ]
+        },
+        {
+          "precondition_id": "squads-names",
+          "statement": "Each member of a squad in squads_ is a live text.",
+          "lean_expr": "each(i, u64(this_ + 40), every(a, 8, 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) → string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a) ∧ u64(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a + 8) < 65535))",
+          "assumption_ids": [
+            "squads-names"
+          ]
+        },
+        {
+          "precondition_id": "squads-apart",
+          "statement": "The squads, their lists, the invitations and their texts share no memory with each other or with the table.",
+          "lean_expr": "disjoint((this_, 80), owned(map(this_, 16)), each(i, u64(this_ + 40), (ptr(entry(this_, 16, i) + 8), 40)), each(i, u64(this_ + 40), (ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)))), each(i, u64(this_ + 40), every(a, 8, owned(string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a)) if 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)))), (ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))), every(a, 64, owned(string(ptr(this_ + 48) + 40 * a)) if ptr(this_ + 48) ≠ null ∧ 40 * a < distance(ptr(this_ + 48), ptr(this_ + 56))))",
+          "assumption_ids": [
+            "squads-apart"
           ]
         },
         {
@@ -623,14 +783,6 @@
           ]
         },
         {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "map-entries"
-          ]
-        },
-        {
           "precondition_id": "player",
           "statement": "player is a live std::string of fewer than 65535 bytes.",
           "lean_expr": "aligned(player, 8) ∧ u64(player + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(player), u64(player + 8) + 1) ∧ u64(player + 8) < 65535",
@@ -640,8 +792,8 @@
         },
         {
           "precondition_id": "player-apart",
-          "statement": "player and its text are no part of the object.",
-          "lean_expr": "separate(this_, 80, player, 32) ∧ separate(this_, 80, ptr(player), u64(player + 8) + 1)",
+          "statement": "player and its text are no part of the object, of its maps or of anything that their entries hold.",
+          "lean_expr": "separate(this_, 80, player, 32) ∧ separate(this_, 80, ptr(player), u64(player + 8) + 1) ∧ apart(map(this_, 16), string(player)) ∧ each(i, u64(this_ + 40), apart(string(player), ptr(entry(this_, 16, i) + 8), 40) ∧ apart(string(player), ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32))) ∧ every(a, 8, 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) → apart(owned(string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a)), string(player))))",
           "assumption_ids": [
             "player-apart"
           ]
@@ -684,10 +836,34 @@
         },
         {
           "precondition_id": "squads",
-          "statement": "squads_ is a std::map with at most 16 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8) ∧ initialized(this_ + 72, 4)",
+          "statement": "squads_ is a valid std::map with at most 16 entries, each with a number and a squad.",
+          "lean_expr": "map(this_, 16) ∧ u64(this_ + 40) ≤ 16 ∧ plain(this_ + 72, 4) ∧ each(i, u64(this_ + 40), from_new(ptr(entry(this_, 16, i) + 8)) ∧ writable(ptr(entry(this_, 16, i) + 8), 40) ∧ ¬ writable(ptr(entry(this_, 16, i) + 8), 41) ∧ aligned(ptr(entry(this_, 16, i) + 8), 8) ∧ u32(ptr(entry(this_, 16, i) + 8)) = u32(entry(this_, 16, i)) ∧ 2 ≤ u64(ptr(entry(this_, 16, i) + 8) + 8) ∧ u64(ptr(entry(this_, 16, i) + 8) + 8) ≤ 8 ∧ initialized(ptr(entry(this_, 16, i) + 8) + 16, 24))",
           "assumption_ids": [
             "table-squads"
+          ]
+        },
+        {
+          "precondition_id": "squads-members",
+          "statement": "Each squad in squads_ has a list with at most as many members as its capacity.",
+          "lean_expr": "each(i, u64(this_ + 40), aligned(ptr(ptr(entry(this_, 16, i) + 8) + 16), 8) ∧ ¬ every(n, 9, distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) ≠ 32 * n ∨ u64(ptr(entry(this_, 16, i) + 8) + 8) < n) ∧ 0 ≤ distance(ptr(ptr(entry(this_, 16, i) + 8) + 24), ptr(ptr(entry(this_, 16, i) + 8) + 32)) ∧ from_new(ptr(ptr(entry(this_, 16, i) + 8) + 16)) ∧ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32))) ∧ ¬ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)) + 1))",
+          "assumption_ids": [
+            "squads-members"
+          ]
+        },
+        {
+          "precondition_id": "squads-names",
+          "statement": "Each member of a squad in squads_ is a live text.",
+          "lean_expr": "each(i, u64(this_ + 40), every(a, 8, 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) → string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a) ∧ u64(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a + 8) < 65535))",
+          "assumption_ids": [
+            "squads-names"
+          ]
+        },
+        {
+          "precondition_id": "squads-apart",
+          "statement": "The squads, their lists, the invitations and their texts share no memory with each other or with the table.",
+          "lean_expr": "disjoint((this_, 80), owned(map(this_, 16)), each(i, u64(this_ + 40), (ptr(entry(this_, 16, i) + 8), 40)), each(i, u64(this_ + 40), (ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)))), each(i, u64(this_ + 40), every(a, 8, owned(string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a)) if 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)))), (ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))), every(a, 64, owned(string(ptr(this_ + 48) + 40 * a)) if ptr(this_ + 48) ≠ null ∧ 40 * a < distance(ptr(this_ + 48), ptr(this_ + 56))))",
+          "assumption_ids": [
+            "squads-apart"
           ]
         },
         {
@@ -723,14 +899,6 @@
           ]
         },
         {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "map-entries"
-          ]
-        },
-        {
           "precondition_id": "leader",
           "statement": "leader is a live std::string of fewer than 65535 bytes.",
           "lean_expr": "aligned(leader, 8) ∧ u64(leader + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(leader), u64(leader + 8) + 1) ∧ u64(leader + 8) < 65535",
@@ -740,8 +908,8 @@
         },
         {
           "precondition_id": "leader-apart",
-          "statement": "leader and its text are no part of the object.",
-          "lean_expr": "separate(this_, 80, leader, 32) ∧ separate(this_, 80, ptr(leader), u64(leader + 8) + 1)",
+          "statement": "leader and its text are no part of the object, of its maps or of anything that their entries hold.",
+          "lean_expr": "separate(this_, 80, leader, 32) ∧ separate(this_, 80, ptr(leader), u64(leader + 8) + 1) ∧ apart(map(this_, 16), string(leader)) ∧ each(i, u64(this_ + 40), apart(string(leader), ptr(entry(this_, 16, i) + 8), 40) ∧ apart(string(leader), ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32))) ∧ every(a, 8, 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) → apart(owned(string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a)), string(leader))))",
           "assumption_ids": [
             "leader-apart"
           ]
@@ -792,10 +960,34 @@
         },
         {
           "precondition_id": "squads",
-          "statement": "squads_ is a std::map with at most 16 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8) ∧ initialized(this_ + 72, 4)",
+          "statement": "squads_ is a valid std::map with at most 16 entries, each with a number and a squad.",
+          "lean_expr": "map(this_, 16) ∧ u64(this_ + 40) ≤ 16 ∧ plain(this_ + 72, 4) ∧ each(i, u64(this_ + 40), from_new(ptr(entry(this_, 16, i) + 8)) ∧ writable(ptr(entry(this_, 16, i) + 8), 40) ∧ ¬ writable(ptr(entry(this_, 16, i) + 8), 41) ∧ aligned(ptr(entry(this_, 16, i) + 8), 8) ∧ u32(ptr(entry(this_, 16, i) + 8)) = u32(entry(this_, 16, i)) ∧ 2 ≤ u64(ptr(entry(this_, 16, i) + 8) + 8) ∧ u64(ptr(entry(this_, 16, i) + 8) + 8) ≤ 8 ∧ initialized(ptr(entry(this_, 16, i) + 8) + 16, 24))",
           "assumption_ids": [
             "table-squads"
+          ]
+        },
+        {
+          "precondition_id": "squads-members",
+          "statement": "Each squad in squads_ has a list with at most as many members as its capacity.",
+          "lean_expr": "each(i, u64(this_ + 40), aligned(ptr(ptr(entry(this_, 16, i) + 8) + 16), 8) ∧ ¬ every(n, 9, distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) ≠ 32 * n ∨ u64(ptr(entry(this_, 16, i) + 8) + 8) < n) ∧ 0 ≤ distance(ptr(ptr(entry(this_, 16, i) + 8) + 24), ptr(ptr(entry(this_, 16, i) + 8) + 32)) ∧ from_new(ptr(ptr(entry(this_, 16, i) + 8) + 16)) ∧ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32))) ∧ ¬ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)) + 1))",
+          "assumption_ids": [
+            "squads-members"
+          ]
+        },
+        {
+          "precondition_id": "squads-names",
+          "statement": "Each member of a squad in squads_ is a live text.",
+          "lean_expr": "each(i, u64(this_ + 40), every(a, 8, 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) → string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a) ∧ u64(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a + 8) < 65535))",
+          "assumption_ids": [
+            "squads-names"
+          ]
+        },
+        {
+          "precondition_id": "squads-apart",
+          "statement": "The squads, their lists, the invitations and their texts share no memory with each other or with the table.",
+          "lean_expr": "disjoint((this_, 80), owned(map(this_, 16)), each(i, u64(this_ + 40), (ptr(entry(this_, 16, i) + 8), 40)), each(i, u64(this_ + 40), (ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)))), each(i, u64(this_ + 40), every(a, 8, owned(string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a)) if 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)))), (ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))), every(a, 64, owned(string(ptr(this_ + 48) + 40 * a)) if ptr(this_ + 48) ≠ null ∧ 40 * a < distance(ptr(this_ + 48), ptr(this_ + 56))))",
+          "assumption_ids": [
+            "squads-apart"
           ]
         },
         {
@@ -831,14 +1023,6 @@
           ]
         },
         {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "map-entries"
-          ]
-        },
-        {
           "precondition_id": "leader",
           "statement": "leader is a live std::string of fewer than 65535 bytes.",
           "lean_expr": "aligned(leader, 8) ∧ u64(leader + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(leader), u64(leader + 8) + 1) ∧ u64(leader + 8) < 65535",
@@ -848,8 +1032,8 @@
         },
         {
           "precondition_id": "leader-apart",
-          "statement": "leader and its text are no part of the object.",
-          "lean_expr": "separate(this_, 80, leader, 32) ∧ separate(this_, 80, ptr(leader), u64(leader + 8) + 1)",
+          "statement": "leader and its text are no part of the object, of its maps or of anything that their entries hold.",
+          "lean_expr": "separate(this_, 80, leader, 32) ∧ separate(this_, 80, ptr(leader), u64(leader + 8) + 1) ∧ apart(map(this_, 16), string(leader)) ∧ each(i, u64(this_ + 40), apart(string(leader), ptr(entry(this_, 16, i) + 8), 40) ∧ apart(string(leader), ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32))) ∧ every(a, 8, 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) → apart(owned(string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a)), string(leader))))",
           "assumption_ids": [
             "leader-apart"
           ]
@@ -899,10 +1083,34 @@
         },
         {
           "precondition_id": "squads",
-          "statement": "squads_ is a std::map with at most 16 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8) ∧ initialized(this_ + 72, 4)",
+          "statement": "squads_ is a valid std::map with at most 16 entries, each with a number and a squad.",
+          "lean_expr": "map(this_, 16) ∧ u64(this_ + 40) ≤ 16 ∧ plain(this_ + 72, 4) ∧ each(i, u64(this_ + 40), from_new(ptr(entry(this_, 16, i) + 8)) ∧ writable(ptr(entry(this_, 16, i) + 8), 40) ∧ ¬ writable(ptr(entry(this_, 16, i) + 8), 41) ∧ aligned(ptr(entry(this_, 16, i) + 8), 8) ∧ u32(ptr(entry(this_, 16, i) + 8)) = u32(entry(this_, 16, i)) ∧ 2 ≤ u64(ptr(entry(this_, 16, i) + 8) + 8) ∧ u64(ptr(entry(this_, 16, i) + 8) + 8) ≤ 8 ∧ initialized(ptr(entry(this_, 16, i) + 8) + 16, 24))",
           "assumption_ids": [
             "table-squads"
+          ]
+        },
+        {
+          "precondition_id": "squads-members",
+          "statement": "Each squad in squads_ has a list with at most as many members as its capacity.",
+          "lean_expr": "each(i, u64(this_ + 40), aligned(ptr(ptr(entry(this_, 16, i) + 8) + 16), 8) ∧ ¬ every(n, 9, distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) ≠ 32 * n ∨ u64(ptr(entry(this_, 16, i) + 8) + 8) < n) ∧ 0 ≤ distance(ptr(ptr(entry(this_, 16, i) + 8) + 24), ptr(ptr(entry(this_, 16, i) + 8) + 32)) ∧ from_new(ptr(ptr(entry(this_, 16, i) + 8) + 16)) ∧ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32))) ∧ ¬ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)) + 1))",
+          "assumption_ids": [
+            "squads-members"
+          ]
+        },
+        {
+          "precondition_id": "squads-names",
+          "statement": "Each member of a squad in squads_ is a live text.",
+          "lean_expr": "each(i, u64(this_ + 40), every(a, 8, 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) → string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a) ∧ u64(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a + 8) < 65535))",
+          "assumption_ids": [
+            "squads-names"
+          ]
+        },
+        {
+          "precondition_id": "squads-apart",
+          "statement": "The squads, their lists, the invitations and their texts share no memory with each other or with the table.",
+          "lean_expr": "disjoint((this_, 80), owned(map(this_, 16)), each(i, u64(this_ + 40), (ptr(entry(this_, 16, i) + 8), 40)), each(i, u64(this_ + 40), (ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)))), each(i, u64(this_ + 40), every(a, 8, owned(string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a)) if 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)))), (ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))), every(a, 64, owned(string(ptr(this_ + 48) + 40 * a)) if ptr(this_ + 48) ≠ null ∧ 40 * a < distance(ptr(this_ + 48), ptr(this_ + 56))))",
+          "assumption_ids": [
+            "squads-apart"
           ]
         },
         {
@@ -938,14 +1146,6 @@
           ]
         },
         {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "map-entries"
-          ]
-        },
-        {
           "precondition_id": "player",
           "statement": "player is a live std::string of fewer than 65535 bytes.",
           "lean_expr": "aligned(player, 8) ∧ u64(player + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(player), u64(player + 8) + 1) ∧ u64(player + 8) < 65535",
@@ -955,8 +1155,8 @@
         },
         {
           "precondition_id": "player-apart",
-          "statement": "player and its text are no part of the object.",
-          "lean_expr": "separate(this_, 80, player, 32) ∧ separate(this_, 80, ptr(player), u64(player + 8) + 1)",
+          "statement": "player and its text are no part of the object, of its maps or of anything that their entries hold.",
+          "lean_expr": "separate(this_, 80, player, 32) ∧ separate(this_, 80, ptr(player), u64(player + 8) + 1) ∧ apart(map(this_, 16), string(player)) ∧ each(i, u64(this_ + 40), apart(string(player), ptr(entry(this_, 16, i) + 8), 40) ∧ apart(string(player), ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32))) ∧ every(a, 8, 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) → apart(owned(string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a)), string(player))))",
           "assumption_ids": [
             "player-apart"
           ]
@@ -999,10 +1199,34 @@
         },
         {
           "precondition_id": "squads",
-          "statement": "squads_ is a std::map with at most 16 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8) ∧ initialized(this_ + 72, 4)",
+          "statement": "squads_ is a valid std::map with at most 16 entries, each with a number and a squad.",
+          "lean_expr": "map(this_, 16) ∧ u64(this_ + 40) ≤ 16 ∧ plain(this_ + 72, 4) ∧ each(i, u64(this_ + 40), from_new(ptr(entry(this_, 16, i) + 8)) ∧ writable(ptr(entry(this_, 16, i) + 8), 40) ∧ ¬ writable(ptr(entry(this_, 16, i) + 8), 41) ∧ aligned(ptr(entry(this_, 16, i) + 8), 8) ∧ u32(ptr(entry(this_, 16, i) + 8)) = u32(entry(this_, 16, i)) ∧ 2 ≤ u64(ptr(entry(this_, 16, i) + 8) + 8) ∧ u64(ptr(entry(this_, 16, i) + 8) + 8) ≤ 8 ∧ initialized(ptr(entry(this_, 16, i) + 8) + 16, 24))",
           "assumption_ids": [
             "table-squads"
+          ]
+        },
+        {
+          "precondition_id": "squads-members",
+          "statement": "Each squad in squads_ has a list with at most as many members as its capacity.",
+          "lean_expr": "each(i, u64(this_ + 40), aligned(ptr(ptr(entry(this_, 16, i) + 8) + 16), 8) ∧ ¬ every(n, 9, distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) ≠ 32 * n ∨ u64(ptr(entry(this_, 16, i) + 8) + 8) < n) ∧ 0 ≤ distance(ptr(ptr(entry(this_, 16, i) + 8) + 24), ptr(ptr(entry(this_, 16, i) + 8) + 32)) ∧ from_new(ptr(ptr(entry(this_, 16, i) + 8) + 16)) ∧ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32))) ∧ ¬ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)) + 1))",
+          "assumption_ids": [
+            "squads-members"
+          ]
+        },
+        {
+          "precondition_id": "squads-names",
+          "statement": "Each member of a squad in squads_ is a live text.",
+          "lean_expr": "each(i, u64(this_ + 40), every(a, 8, 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) → string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a) ∧ u64(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a + 8) < 65535))",
+          "assumption_ids": [
+            "squads-names"
+          ]
+        },
+        {
+          "precondition_id": "squads-apart",
+          "statement": "The squads, their lists, the invitations and their texts share no memory with each other or with the table.",
+          "lean_expr": "disjoint((this_, 80), owned(map(this_, 16)), each(i, u64(this_ + 40), (ptr(entry(this_, 16, i) + 8), 40)), each(i, u64(this_ + 40), (ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)))), each(i, u64(this_ + 40), every(a, 8, owned(string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a)) if 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)))), (ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))), every(a, 64, owned(string(ptr(this_ + 48) + 40 * a)) if ptr(this_ + 48) ≠ null ∧ 40 * a < distance(ptr(this_ + 48), ptr(this_ + 56))))",
+          "assumption_ids": [
+            "squads-apart"
           ]
         },
         {
@@ -1035,14 +1259,6 @@
           "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, every(j, 64, i < j → 40 * j < distance(ptr(this_ + 48), ptr(this_ + 56)) → ptr(ptr(this_ + 48) + 40 * i) ≠ ptr(ptr(this_ + 48) + 40 * j))))",
           "assumption_ids": [
             "table-invite-texts"
-          ]
-        },
-        {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "map-entries"
           ]
         }
       ]
@@ -1067,10 +1283,34 @@
         },
         {
           "precondition_id": "squads",
-          "statement": "squads_ is a std::map with at most 16 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8) ∧ initialized(this_ + 72, 4)",
+          "statement": "squads_ is a valid std::map with at most 16 entries, each with a number and a squad.",
+          "lean_expr": "map(this_, 16) ∧ u64(this_ + 40) ≤ 16 ∧ plain(this_ + 72, 4) ∧ each(i, u64(this_ + 40), from_new(ptr(entry(this_, 16, i) + 8)) ∧ writable(ptr(entry(this_, 16, i) + 8), 40) ∧ ¬ writable(ptr(entry(this_, 16, i) + 8), 41) ∧ aligned(ptr(entry(this_, 16, i) + 8), 8) ∧ u32(ptr(entry(this_, 16, i) + 8)) = u32(entry(this_, 16, i)) ∧ 2 ≤ u64(ptr(entry(this_, 16, i) + 8) + 8) ∧ u64(ptr(entry(this_, 16, i) + 8) + 8) ≤ 8 ∧ initialized(ptr(entry(this_, 16, i) + 8) + 16, 24))",
           "assumption_ids": [
             "table-squads"
+          ]
+        },
+        {
+          "precondition_id": "squads-members",
+          "statement": "Each squad in squads_ has a list with at most as many members as its capacity.",
+          "lean_expr": "each(i, u64(this_ + 40), aligned(ptr(ptr(entry(this_, 16, i) + 8) + 16), 8) ∧ ¬ every(n, 9, distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) ≠ 32 * n ∨ u64(ptr(entry(this_, 16, i) + 8) + 8) < n) ∧ 0 ≤ distance(ptr(ptr(entry(this_, 16, i) + 8) + 24), ptr(ptr(entry(this_, 16, i) + 8) + 32)) ∧ from_new(ptr(ptr(entry(this_, 16, i) + 8) + 16)) ∧ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32))) ∧ ¬ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)) + 1))",
+          "assumption_ids": [
+            "squads-members"
+          ]
+        },
+        {
+          "precondition_id": "squads-names",
+          "statement": "Each member of a squad in squads_ is a live text.",
+          "lean_expr": "each(i, u64(this_ + 40), every(a, 8, 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) → string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a) ∧ u64(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a + 8) < 65535))",
+          "assumption_ids": [
+            "squads-names"
+          ]
+        },
+        {
+          "precondition_id": "squads-apart",
+          "statement": "The squads, their lists, the invitations and their texts share no memory with each other or with the table.",
+          "lean_expr": "disjoint((this_, 80), owned(map(this_, 16)), each(i, u64(this_ + 40), (ptr(entry(this_, 16, i) + 8), 40)), each(i, u64(this_ + 40), (ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)))), each(i, u64(this_ + 40), every(a, 8, owned(string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a)) if 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)))), (ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))), every(a, 64, owned(string(ptr(this_ + 48) + 40 * a)) if ptr(this_ + 48) ≠ null ∧ 40 * a < distance(ptr(this_ + 48), ptr(this_ + 56))))",
+          "assumption_ids": [
+            "squads-apart"
           ]
         },
         {
@@ -1103,14 +1343,6 @@
           "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, every(j, 64, i < j → 40 * j < distance(ptr(this_ + 48), ptr(this_ + 56)) → ptr(ptr(this_ + 48) + 40 * i) ≠ ptr(ptr(this_ + 48) + 40 * j))))",
           "assumption_ids": [
             "table-invite-texts"
-          ]
-        },
-        {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "map-entries"
           ]
         }
       ]
@@ -1154,10 +1386,34 @@
         },
         {
           "precondition_id": "squads",
-          "statement": "squads_ is a std::map with at most 16 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8) ∧ initialized(this_ + 72, 4)",
+          "statement": "squads_ is a valid std::map with at most 16 entries, each with a number and a squad.",
+          "lean_expr": "map(this_, 16) ∧ u64(this_ + 40) ≤ 16 ∧ plain(this_ + 72, 4) ∧ each(i, u64(this_ + 40), from_new(ptr(entry(this_, 16, i) + 8)) ∧ writable(ptr(entry(this_, 16, i) + 8), 40) ∧ ¬ writable(ptr(entry(this_, 16, i) + 8), 41) ∧ aligned(ptr(entry(this_, 16, i) + 8), 8) ∧ u32(ptr(entry(this_, 16, i) + 8)) = u32(entry(this_, 16, i)) ∧ 2 ≤ u64(ptr(entry(this_, 16, i) + 8) + 8) ∧ u64(ptr(entry(this_, 16, i) + 8) + 8) ≤ 8 ∧ initialized(ptr(entry(this_, 16, i) + 8) + 16, 24))",
           "assumption_ids": [
             "table-squads"
+          ]
+        },
+        {
+          "precondition_id": "squads-members",
+          "statement": "Each squad in squads_ has a list with at most as many members as its capacity.",
+          "lean_expr": "each(i, u64(this_ + 40), aligned(ptr(ptr(entry(this_, 16, i) + 8) + 16), 8) ∧ ¬ every(n, 9, distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) ≠ 32 * n ∨ u64(ptr(entry(this_, 16, i) + 8) + 8) < n) ∧ 0 ≤ distance(ptr(ptr(entry(this_, 16, i) + 8) + 24), ptr(ptr(entry(this_, 16, i) + 8) + 32)) ∧ from_new(ptr(ptr(entry(this_, 16, i) + 8) + 16)) ∧ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32))) ∧ ¬ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)) + 1))",
+          "assumption_ids": [
+            "squads-members"
+          ]
+        },
+        {
+          "precondition_id": "squads-names",
+          "statement": "Each member of a squad in squads_ is a live text.",
+          "lean_expr": "each(i, u64(this_ + 40), every(a, 8, 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) → string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a) ∧ u64(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a + 8) < 65535))",
+          "assumption_ids": [
+            "squads-names"
+          ]
+        },
+        {
+          "precondition_id": "squads-apart",
+          "statement": "The squads, their lists, the invitations and their texts share no memory with each other or with the table.",
+          "lean_expr": "disjoint((this_, 80), owned(map(this_, 16)), each(i, u64(this_ + 40), (ptr(entry(this_, 16, i) + 8), 40)), each(i, u64(this_ + 40), (ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)))), each(i, u64(this_ + 40), every(a, 8, owned(string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a)) if 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)))), (ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))), every(a, 64, owned(string(ptr(this_ + 48) + 40 * a)) if ptr(this_ + 48) ≠ null ∧ 40 * a < distance(ptr(this_ + 48), ptr(this_ + 56))))",
+          "assumption_ids": [
+            "squads-apart"
           ]
         },
         {
@@ -1190,14 +1446,6 @@
           "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, every(j, 64, i < j → 40 * j < distance(ptr(this_ + 48), ptr(this_ + 56)) → ptr(ptr(this_ + 48) + 40 * i) ≠ ptr(ptr(this_ + 48) + 40 * j))))",
           "assumption_ids": [
             "table-invite-texts"
-          ]
-        },
-        {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "map-entries"
           ]
         }
       ]
@@ -1222,10 +1470,34 @@
         },
         {
           "precondition_id": "squads",
-          "statement": "squads_ is a std::map with at most 16 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8) ∧ initialized(this_ + 72, 4)",
+          "statement": "squads_ is a valid std::map with at most 16 entries, each with a number and a squad.",
+          "lean_expr": "map(this_, 16) ∧ u64(this_ + 40) ≤ 16 ∧ plain(this_ + 72, 4) ∧ each(i, u64(this_ + 40), from_new(ptr(entry(this_, 16, i) + 8)) ∧ writable(ptr(entry(this_, 16, i) + 8), 40) ∧ ¬ writable(ptr(entry(this_, 16, i) + 8), 41) ∧ aligned(ptr(entry(this_, 16, i) + 8), 8) ∧ u32(ptr(entry(this_, 16, i) + 8)) = u32(entry(this_, 16, i)) ∧ 2 ≤ u64(ptr(entry(this_, 16, i) + 8) + 8) ∧ u64(ptr(entry(this_, 16, i) + 8) + 8) ≤ 8 ∧ initialized(ptr(entry(this_, 16, i) + 8) + 16, 24))",
           "assumption_ids": [
             "table-squads"
+          ]
+        },
+        {
+          "precondition_id": "squads-members",
+          "statement": "Each squad in squads_ has a list with at most as many members as its capacity.",
+          "lean_expr": "each(i, u64(this_ + 40), aligned(ptr(ptr(entry(this_, 16, i) + 8) + 16), 8) ∧ ¬ every(n, 9, distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) ≠ 32 * n ∨ u64(ptr(entry(this_, 16, i) + 8) + 8) < n) ∧ 0 ≤ distance(ptr(ptr(entry(this_, 16, i) + 8) + 24), ptr(ptr(entry(this_, 16, i) + 8) + 32)) ∧ from_new(ptr(ptr(entry(this_, 16, i) + 8) + 16)) ∧ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32))) ∧ ¬ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)) + 1))",
+          "assumption_ids": [
+            "squads-members"
+          ]
+        },
+        {
+          "precondition_id": "squads-names",
+          "statement": "Each member of a squad in squads_ is a live text.",
+          "lean_expr": "each(i, u64(this_ + 40), every(a, 8, 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) → string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a) ∧ u64(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a + 8) < 65535))",
+          "assumption_ids": [
+            "squads-names"
+          ]
+        },
+        {
+          "precondition_id": "squads-apart",
+          "statement": "The squads, their lists, the invitations and their texts share no memory with each other or with the table.",
+          "lean_expr": "disjoint((this_, 80), owned(map(this_, 16)), each(i, u64(this_ + 40), (ptr(entry(this_, 16, i) + 8), 40)), each(i, u64(this_ + 40), (ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)))), each(i, u64(this_ + 40), every(a, 8, owned(string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a)) if 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)))), (ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))), every(a, 64, owned(string(ptr(this_ + 48) + 40 * a)) if ptr(this_ + 48) ≠ null ∧ 40 * a < distance(ptr(this_ + 48), ptr(this_ + 56))))",
+          "assumption_ids": [
+            "squads-apart"
           ]
         },
         {
@@ -1258,14 +1530,6 @@
           "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, every(j, 64, i < j → 40 * j < distance(ptr(this_ + 48), ptr(this_ + 56)) → ptr(ptr(this_ + 48) + 40 * i) ≠ ptr(ptr(this_ + 48) + 40 * j))))",
           "assumption_ids": [
             "table-invite-texts"
-          ]
-        },
-        {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "map-entries"
           ]
         }
       ]
@@ -1422,7 +1686,7 @@
         {
           "precondition_id": "size",
           "statement": "The squad has a capacity from 2 to 8 and at most as many members.",
-          "lean_expr": "initialized(this_, 4) ∧ initialized(this_ + 8, 8) ∧ 2 ≤ u64(this_ + 8) ∧ u64(this_ + 8) ≤ 8 ∧ initialized(this_ + 16, 24) ∧ (ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∧ ptr(this_ + 32) = null ∨ aligned(ptr(this_ + 16), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 32)) ∧ (distance(ptr(this_ + 16), ptr(this_ + 24)) = 0 ∨ ¬ every(n, 8, distance(ptr(this_ + 16), ptr(this_ + 24)) ≠ 32 * n + 32)) ∧ from_new(ptr(this_ + 16)) ∧ writable(ptr(this_ + 16), distance(ptr(this_ + 16), ptr(this_ + 32))) ∧ ¬ writable(ptr(this_ + 16), distance(ptr(this_ + 16), ptr(this_ + 32)) + 1) ∧ separate(this_, 40, ptr(this_ + 16), distance(ptr(this_ + 16), ptr(this_ + 32))) ∧ different_objects(this_, ptr(this_ + 16))) ∧ (ptr(this_ + 16) = null ∨ distance(ptr(this_ + 16), ptr(this_ + 24)) ≤ 32 * u64(this_ + 8))",
+          "lean_expr": "plain(this_, 4) ∧ initialized(this_ + 8, 8) ∧ 2 ≤ u64(this_ + 8) ∧ u64(this_ + 8) ≤ 8 ∧ initialized(this_ + 16, 24) ∧ (ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∧ ptr(this_ + 32) = null ∨ aligned(ptr(this_ + 16), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 32)) ∧ (distance(ptr(this_ + 16), ptr(this_ + 24)) = 0 ∨ ¬ every(n, 8, distance(ptr(this_ + 16), ptr(this_ + 24)) ≠ 32 * n + 32)) ∧ from_new(ptr(this_ + 16)) ∧ writable(ptr(this_ + 16), distance(ptr(this_ + 16), ptr(this_ + 32))) ∧ ¬ writable(ptr(this_ + 16), distance(ptr(this_ + 16), ptr(this_ + 32)) + 1) ∧ separate(this_, 40, ptr(this_ + 16), distance(ptr(this_ + 16), ptr(this_ + 32))) ∧ different_objects(this_, ptr(this_ + 16))) ∧ (ptr(this_ + 16) = null ∨ distance(ptr(this_ + 16), ptr(this_ + 24)) ≤ 32 * u64(this_ + 8))",
           "assumption_ids": [
             "squad-size"
           ]
@@ -1472,10 +1736,26 @@
         },
         {
           "precondition_id": "squads",
-          "statement": "squads_ is a std::map with at most 16 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8) ∧ initialized(this_ + 72, 4)",
+          "statement": "squads_ is a valid std::map with at most 16 entries, each with a number and a squad.",
+          "lean_expr": "map(this_, 16) ∧ u64(this_ + 40) ≤ 16 ∧ plain(this_ + 72, 4) ∧ each(i, u64(this_ + 40), from_new(ptr(entry(this_, 16, i) + 8)) ∧ writable(ptr(entry(this_, 16, i) + 8), 40) ∧ ¬ writable(ptr(entry(this_, 16, i) + 8), 41) ∧ aligned(ptr(entry(this_, 16, i) + 8), 8) ∧ u32(ptr(entry(this_, 16, i) + 8)) = u32(entry(this_, 16, i)) ∧ 2 ≤ u64(ptr(entry(this_, 16, i) + 8) + 8) ∧ u64(ptr(entry(this_, 16, i) + 8) + 8) ≤ 8 ∧ initialized(ptr(entry(this_, 16, i) + 8) + 16, 24))",
           "assumption_ids": [
             "table-squads"
+          ]
+        },
+        {
+          "precondition_id": "squads-members",
+          "statement": "Each squad in squads_ has a list with at most as many members as its capacity.",
+          "lean_expr": "each(i, u64(this_ + 40), aligned(ptr(ptr(entry(this_, 16, i) + 8) + 16), 8) ∧ ¬ every(n, 9, distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) ≠ 32 * n ∨ u64(ptr(entry(this_, 16, i) + 8) + 8) < n) ∧ 0 ≤ distance(ptr(ptr(entry(this_, 16, i) + 8) + 24), ptr(ptr(entry(this_, 16, i) + 8) + 32)) ∧ from_new(ptr(ptr(entry(this_, 16, i) + 8) + 16)) ∧ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32))) ∧ ¬ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)) + 1))",
+          "assumption_ids": [
+            "squads-members"
+          ]
+        },
+        {
+          "precondition_id": "squads-names",
+          "statement": "Each member of a squad in squads_ is a live text.",
+          "lean_expr": "each(i, u64(this_ + 40), every(a, 8, 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) → string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a) ∧ u64(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a + 8) < 65535))",
+          "assumption_ids": [
+            "squads-names"
           ]
         },
         {
@@ -1531,10 +1811,26 @@
         },
         {
           "precondition_id": "squads",
-          "statement": "squads_ is a std::map with at most 16 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8) ∧ initialized(this_ + 72, 4)",
+          "statement": "squads_ is a valid std::map with at most 16 entries, each with a number and a squad.",
+          "lean_expr": "map(this_, 16) ∧ u64(this_ + 40) ≤ 16 ∧ plain(this_ + 72, 4) ∧ each(i, u64(this_ + 40), from_new(ptr(entry(this_, 16, i) + 8)) ∧ writable(ptr(entry(this_, 16, i) + 8), 40) ∧ ¬ writable(ptr(entry(this_, 16, i) + 8), 41) ∧ aligned(ptr(entry(this_, 16, i) + 8), 8) ∧ u32(ptr(entry(this_, 16, i) + 8)) = u32(entry(this_, 16, i)) ∧ 2 ≤ u64(ptr(entry(this_, 16, i) + 8) + 8) ∧ u64(ptr(entry(this_, 16, i) + 8) + 8) ≤ 8 ∧ initialized(ptr(entry(this_, 16, i) + 8) + 16, 24))",
           "assumption_ids": [
             "table-squads"
+          ]
+        },
+        {
+          "precondition_id": "squads-members",
+          "statement": "Each squad in squads_ has a list with at most as many members as its capacity.",
+          "lean_expr": "each(i, u64(this_ + 40), aligned(ptr(ptr(entry(this_, 16, i) + 8) + 16), 8) ∧ ¬ every(n, 9, distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) ≠ 32 * n ∨ u64(ptr(entry(this_, 16, i) + 8) + 8) < n) ∧ 0 ≤ distance(ptr(ptr(entry(this_, 16, i) + 8) + 24), ptr(ptr(entry(this_, 16, i) + 8) + 32)) ∧ from_new(ptr(ptr(entry(this_, 16, i) + 8) + 16)) ∧ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32))) ∧ ¬ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)) + 1))",
+          "assumption_ids": [
+            "squads-members"
+          ]
+        },
+        {
+          "precondition_id": "squads-names",
+          "statement": "Each member of a squad in squads_ is a live text.",
+          "lean_expr": "each(i, u64(this_ + 40), every(a, 8, 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) → string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a) ∧ u64(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a + 8) < 65535))",
+          "assumption_ids": [
+            "squads-names"
           ]
         },
         {
@@ -1568,14 +1864,6 @@
           "assumption_ids": [
             "table-invite-texts"
           ]
-        },
-        {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "map-entries"
-          ]
         }
       ]
     },
@@ -1598,10 +1886,26 @@
         },
         {
           "precondition_id": "squads",
-          "statement": "squads_ is a std::map with at most 16 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8) ∧ initialized(this_ + 72, 4)",
+          "statement": "squads_ is a valid std::map with at most 16 entries, each with a number and a squad.",
+          "lean_expr": "map(this_, 16) ∧ u64(this_ + 40) ≤ 16 ∧ plain(this_ + 72, 4) ∧ each(i, u64(this_ + 40), from_new(ptr(entry(this_, 16, i) + 8)) ∧ writable(ptr(entry(this_, 16, i) + 8), 40) ∧ ¬ writable(ptr(entry(this_, 16, i) + 8), 41) ∧ aligned(ptr(entry(this_, 16, i) + 8), 8) ∧ u32(ptr(entry(this_, 16, i) + 8)) = u32(entry(this_, 16, i)) ∧ 2 ≤ u64(ptr(entry(this_, 16, i) + 8) + 8) ∧ u64(ptr(entry(this_, 16, i) + 8) + 8) ≤ 8 ∧ initialized(ptr(entry(this_, 16, i) + 8) + 16, 24))",
           "assumption_ids": [
             "table-squads"
+          ]
+        },
+        {
+          "precondition_id": "squads-members",
+          "statement": "Each squad in squads_ has a list with at most as many members as its capacity.",
+          "lean_expr": "each(i, u64(this_ + 40), aligned(ptr(ptr(entry(this_, 16, i) + 8) + 16), 8) ∧ ¬ every(n, 9, distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) ≠ 32 * n ∨ u64(ptr(entry(this_, 16, i) + 8) + 8) < n) ∧ 0 ≤ distance(ptr(ptr(entry(this_, 16, i) + 8) + 24), ptr(ptr(entry(this_, 16, i) + 8) + 32)) ∧ from_new(ptr(ptr(entry(this_, 16, i) + 8) + 16)) ∧ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32))) ∧ ¬ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)) + 1))",
+          "assumption_ids": [
+            "squads-members"
+          ]
+        },
+        {
+          "precondition_id": "squads-names",
+          "statement": "Each member of a squad in squads_ is a live text.",
+          "lean_expr": "each(i, u64(this_ + 40), every(a, 8, 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) → string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a) ∧ u64(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a + 8) < 65535))",
+          "assumption_ids": [
+            "squads-names"
           ]
         },
         {
@@ -1657,10 +1961,26 @@
         },
         {
           "precondition_id": "squads",
-          "statement": "squads_ is a std::map with at most 16 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8) ∧ initialized(this_ + 72, 4)",
+          "statement": "squads_ is a valid std::map with at most 16 entries, each with a number and a squad.",
+          "lean_expr": "map(this_, 16) ∧ u64(this_ + 40) ≤ 16 ∧ plain(this_ + 72, 4) ∧ each(i, u64(this_ + 40), from_new(ptr(entry(this_, 16, i) + 8)) ∧ writable(ptr(entry(this_, 16, i) + 8), 40) ∧ ¬ writable(ptr(entry(this_, 16, i) + 8), 41) ∧ aligned(ptr(entry(this_, 16, i) + 8), 8) ∧ u32(ptr(entry(this_, 16, i) + 8)) = u32(entry(this_, 16, i)) ∧ 2 ≤ u64(ptr(entry(this_, 16, i) + 8) + 8) ∧ u64(ptr(entry(this_, 16, i) + 8) + 8) ≤ 8 ∧ initialized(ptr(entry(this_, 16, i) + 8) + 16, 24))",
           "assumption_ids": [
             "table-squads"
+          ]
+        },
+        {
+          "precondition_id": "squads-members",
+          "statement": "Each squad in squads_ has a list with at most as many members as its capacity.",
+          "lean_expr": "each(i, u64(this_ + 40), aligned(ptr(ptr(entry(this_, 16, i) + 8) + 16), 8) ∧ ¬ every(n, 9, distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) ≠ 32 * n ∨ u64(ptr(entry(this_, 16, i) + 8) + 8) < n) ∧ 0 ≤ distance(ptr(ptr(entry(this_, 16, i) + 8) + 24), ptr(ptr(entry(this_, 16, i) + 8) + 32)) ∧ from_new(ptr(ptr(entry(this_, 16, i) + 8) + 16)) ∧ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32))) ∧ ¬ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)) + 1))",
+          "assumption_ids": [
+            "squads-members"
+          ]
+        },
+        {
+          "precondition_id": "squads-names",
+          "statement": "Each member of a squad in squads_ is a live text.",
+          "lean_expr": "each(i, u64(this_ + 40), every(a, 8, 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) → string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a) ∧ u64(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a + 8) < 65535))",
+          "assumption_ids": [
+            "squads-names"
           ]
         },
         {
@@ -1696,14 +2016,6 @@
           ]
         },
         {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "map-entries"
-          ]
-        },
-        {
           "precondition_id": "player",
           "statement": "player is a live std::string of fewer than 65535 bytes.",
           "lean_expr": "aligned(player, 8) ∧ u64(player + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(player), u64(player + 8) + 1) ∧ u64(player + 8) < 65535",
@@ -1713,8 +2025,8 @@
         },
         {
           "precondition_id": "player-apart",
-          "statement": "player and its text are no part of the object.",
-          "lean_expr": "separate(this_, 80, player, 32) ∧ separate(this_, 80, ptr(player), u64(player + 8) + 1)",
+          "statement": "player and its text are no part of the object, of its maps or of anything that their entries hold.",
+          "lean_expr": "separate(this_, 80, player, 32) ∧ separate(this_, 80, ptr(player), u64(player + 8) + 1) ∧ apart(map(this_, 16), string(player)) ∧ each(i, u64(this_ + 40), apart(string(player), ptr(entry(this_, 16, i) + 8), 40) ∧ apart(string(player), ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32))) ∧ every(a, 8, 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) → apart(owned(string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a)), string(player))))",
           "assumption_ids": [
             "player-apart"
           ]
@@ -1938,15 +2250,17 @@
     {
       "assumption_id": "table-squads",
       "kind": "data_invariant",
-      "statement": "Between calls, squads_ is a std::map with at most 16 entries, one for each squad. create adds an entry only when there are fewer. A map without entries has no root, and its first and last links point back to its own header. squads_ is at offset 0, its number of entries at offset 40 and next_id_ at offset 72 in the analysed build.",
+      "statement": "Between calls, squads_ is a valid std::map with at most 16 entries, one for each squad. create adds an entry only when there are fewer. Each entry is in a block of its own from operator new. It holds the number of the squad and the address of a Squad of 40 bytes in a block of its own from operator new. The squad has the same number and a capacity from 2 to 8. squads_ is at offset 0, its number of entries at offset 40 and next_id_ at offset 72 in the analysed build. An entry has 16 bytes with the number at offset 0 and the address at offset 8, and in a squad the number is at offset 0, the capacity at 8 and the list of members at 16.",
       "guarantor": "component_owner",
       "guarantor_detail": "SquadTable: create, leave, merge and disband are its only functions that add or remove squads",
       "formal_role": "hypothesis",
-      "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8) ∧ initialized(this_ + 72, 4)",
+      "lean_expr": "map(this_, 16) ∧ u64(this_ + 40) ≤ 16 ∧ plain(this_ + 72, 4) ∧ each(i, u64(this_ + 40), from_new(ptr(entry(this_, 16, i) + 8)) ∧ writable(ptr(entry(this_, 16, i) + 8), 40) ∧ ¬ writable(ptr(entry(this_, 16, i) + 8), 41) ∧ aligned(ptr(entry(this_, 16, i) + 8), 8) ∧ u32(ptr(entry(this_, 16, i) + 8)) = u32(entry(this_, 16, i)) ∧ 2 ≤ u64(ptr(entry(this_, 16, i) + 8) + 8) ∧ u64(ptr(entry(this_, 16, i) + 8) + 8) ≤ 8 ∧ initialized(ptr(entry(this_, 16, i) + 8) + 16, 24))",
       "origin": "model",
       "source_refs": [
-        "gameserver/src/squad_table.hpp: class SquadTable, squads_, next_id_, create, kMaxSquads",
-        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h"
+        "gameserver/src/squad_table.hpp: struct Squad, class SquadTable, squads_, next_id_, create, kMaxSquads, kMaxSquadSize",
+        "gameserver/src/session_tools.hpp: SessionTools::on_squad",
+        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h",
+        "libstdc++ of GCC 13, bits/unique_ptr.h"
       ],
       "describes": [
         {
@@ -2005,6 +2319,56 @@
           "sha256": "bca1f96a56c20d09a4ce4891b0adf14df783fd4ba75acf16620b37ba83368a69"
         },
         {
+          "kind": "library",
+          "subject": "_ZNKSt17_Rb_tree_iteratorISt4pairIKjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS4_EEEEptEv",
+          "sha256": "af78793532908c7bc4b68af61baf9be3de26ce9c332f6cd1db962ef5e349a62e"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEE4sizeEv",
+          "sha256": "9909114181fa161dc7fc7399e0f3b6dfb35c19b4e4bf8676b2a35ae76138126f"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEE3endEv",
+          "sha256": "efa0e61c0b2351cacda4363b3ce23881046981ed5049e0b25e9722a6d5237d4a"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEE4findERS9_",
+          "sha256": "7e1bfbf5ec10eb293fc3e00625c0238c2a14a97b290f7ad1b213b8fd771c296a"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEE5eraseB5cxx11ESt17_Rb_tree_iteratorISA_E@gameserver/src/session_tools_test.cpp",
+          "sha256": "57ee2483b957179c180ee7500608ec8acc17c4aff1961c7811279bfa95446092"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEE5eraseB5cxx11ESt17_Rb_tree_iteratorISA_E@gameserver/src/udp_server.cpp",
+          "sha256": "4f3114a7128c4eb6b491a26f4aa87fe436fba08b4be32a4b69cf2299a743c0a9"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEED2Ev@gameserver/src/session_tools_test.cpp",
+          "sha256": "0ce4c88dfa317f3db5c69932f9497001b92b853c0064f12d3bb69e9018598800"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEED2Ev@gameserver/src/udp_server.cpp",
+          "sha256": "f83f501160aacfe1ab7d494ba51eb8ea1ee5d55caebdb55bbea476b9e99a0c97"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEEixERS9_@gameserver/src/session_tools_test.cpp",
+          "sha256": "9e833236be75875dd1f850bff7d6dbe565db772077cdfb01d4df7f988fa9d538"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEEixERS9_@gameserver/src/udp_server.cpp",
+          "sha256": "54352427ea560e994bc8dc5d339bcc01477937766acdfb8de54db0c9c4076aa2"
+        },
+        {
           "kind": "program",
           "subject": "program",
           "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
@@ -2012,7 +2376,493 @@
       ],
       "keepers": {
         "classes": [
-          "studio_udp::SquadTable"
+          "studio_udp::SquadTable",
+          "studio_udp::Squad"
+        ],
+        "established_by": [
+          "studio_udp.SquadTable.SquadTable:cd5031046c"
+        ],
+        "kept_by": [
+          "studio_udp.SquadTable.create:1a8dbbbf60",
+          "studio_udp.SquadTable.create:4b0de0c0ec",
+          "studio_udp.SquadTable.invite:cec83908fc",
+          "studio_udp.SquadTable.accept:a6c3966936",
+          "studio_udp.SquadTable.leave:58c31bf70c",
+          "studio_udp.SquadTable.leave:a6f9030908",
+          "studio_udp.SquadTable.merge:84d522f0f7",
+          "studio_udp.SquadTable.merge:85535e0224",
+          "studio_udp.SquadTable.disband:1fa3603964",
+          "studio_udp.SquadTable.disband:4d35acf631",
+          "studio_udp.SquadTable.find:ba13ea2f86",
+          "studio_udp.SquadTable.size:cd429c466f",
+          "studio_udp.SquadTable.pending_invites:3daa4419e8",
+          "studio_udp.SquadTable.squad_of:0ff4056cea",
+          "studio_udp.SquadTable.withdraw_invite:95125145e1",
+          "studio_udp.SquadTable.drop_invites:db4673e0ba",
+          "studio_udp.SquadTable.close_if_full:975a63665c"
+        ],
+        "ended_by": [
+          "studio_udp.SquadTable.-SquadTable:2f3f7d7b8a",
+          "studio_udp.SquadTable.-SquadTable:8947293e5e"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "squads-members",
+      "kind": "data_invariant",
+      "statement": "Between calls, the members of each squad in squads_ are a std::vector with at most as many texts as the capacity. The list has a block of its own from operator new with whole elements of 32 bytes, because create adds the leader. It is empty only while leave removes the squad. In a squad the capacity is at offset 8 and the list at offset 16 in the analysed build.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "SquadTable: create, accept, leave and merge write the members of a squad",
+      "formal_role": "hypothesis",
+      "lean_expr": "each(i, u64(this_ + 40), aligned(ptr(ptr(entry(this_, 16, i) + 8) + 16), 8) ∧ ¬ every(n, 9, distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) ≠ 32 * n ∨ u64(ptr(entry(this_, 16, i) + 8) + 8) < n) ∧ 0 ≤ distance(ptr(ptr(entry(this_, 16, i) + 8) + 24), ptr(ptr(entry(this_, 16, i) + 8) + 32)) ∧ from_new(ptr(ptr(entry(this_, 16, i) + 8) + 16)) ∧ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32))) ∧ ¬ writable(ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)) + 1))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/squad_table.hpp: struct Squad, class SquadTable, squads_, create, accept, leave, merge, kMaxSquadSize",
+        "gameserver/src/session_tools.hpp: SessionTools::on_squad",
+        "libstdc++ of GCC 13, bits/stl_vector.h"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10SquadTable5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/session_tools_test.cpp",
+          "sha256": "0a9045d1542e991e3f556c227a813988e3352c0e65857147de8d1eb55df71cfa"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10SquadTable5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "f3d063e53c9c03431719aa773eba97783d1fc3ea597667e1a09ad9c555d4649b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10SquadTable5mergeEjj@gameserver/src/session_tools_test.cpp",
+          "sha256": "8820695f3fb4f166767b84a46506a8fadd0f83ec06b7b2b694660f991a0687f9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10SquadTable5mergeEjj@gameserver/src/udp_server.cpp",
+          "sha256": "aaed247df9e80fb925c6db07e645735eb6ea323192f952a5d7d6d17a97665ab8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10SquadTable6acceptERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "93ead3b5c136d2552c9e463b5ac1aed0375537028d320f4191e40db4ba2ff92f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10SquadTable6createERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEm@gameserver/src/session_tools_test.cpp",
+          "sha256": "cb14a8da7cfd0c0cba1890119c479a6280295d3f0f8a7047846fa60b999c3d95"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10SquadTable6createERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEm@gameserver/src/udp_server.cpp",
+          "sha256": "b8f33f8debe1a0377f25636b2265d425c08b9373e0e0c2369a4495a92c4f60e5"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10SquadTable6inviteEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "4298484a54540dd7a540c0344b807d8eacab47c389b71dc6994bc703e5cf924d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10SquadTable7disbandEj@gameserver/src/session_tools_test.cpp",
+          "sha256": "b31c443908a6fe9bb13fb4b695a6ea681bc68da3d2fd984ce0087629ae660dc3"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10SquadTable7disbandEj@gameserver/src/udp_server.cpp",
+          "sha256": "58869906a63b0821f0f8fe5736f486360f4c2e90fa7e454f61801cf45a318725"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10SquadTableC2Ev",
+          "sha256": "bca1f96a56c20d09a4ce4891b0adf14df783fd4ba75acf16620b37ba83368a69"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt17_Rb_tree_iteratorISt4pairIKjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS4_EEEEptEv",
+          "sha256": "af78793532908c7bc4b68af61baf9be3de26ce9c332f6cd1db962ef5e349a62e"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEE4sizeEv",
+          "sha256": "9909114181fa161dc7fc7399e0f3b6dfb35c19b4e4bf8676b2a35ae76138126f"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEE3endEv",
+          "sha256": "efa0e61c0b2351cacda4363b3ce23881046981ed5049e0b25e9722a6d5237d4a"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEE4findERS9_",
+          "sha256": "7e1bfbf5ec10eb293fc3e00625c0238c2a14a97b290f7ad1b213b8fd771c296a"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEE5eraseB5cxx11ESt17_Rb_tree_iteratorISA_E@gameserver/src/session_tools_test.cpp",
+          "sha256": "57ee2483b957179c180ee7500608ec8acc17c4aff1961c7811279bfa95446092"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEE5eraseB5cxx11ESt17_Rb_tree_iteratorISA_E@gameserver/src/udp_server.cpp",
+          "sha256": "4f3114a7128c4eb6b491a26f4aa87fe436fba08b4be32a4b69cf2299a743c0a9"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEED2Ev@gameserver/src/session_tools_test.cpp",
+          "sha256": "0ce4c88dfa317f3db5c69932f9497001b92b853c0064f12d3bb69e9018598800"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEED2Ev@gameserver/src/udp_server.cpp",
+          "sha256": "f83f501160aacfe1ab7d494ba51eb8ea1ee5d55caebdb55bbea476b9e99a0c97"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEEixERS9_@gameserver/src/session_tools_test.cpp",
+          "sha256": "9e833236be75875dd1f850bff7d6dbe565db772077cdfb01d4df7f988fa9d538"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEEixERS9_@gameserver/src/udp_server.cpp",
+          "sha256": "54352427ea560e994bc8dc5d339bcc01477937766acdfb8de54db0c9c4076aa2"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::SquadTable",
+          "studio_udp::Squad"
+        ],
+        "established_by": [
+          "studio_udp.SquadTable.SquadTable:cd5031046c"
+        ],
+        "kept_by": [
+          "studio_udp.SquadTable.create:1a8dbbbf60",
+          "studio_udp.SquadTable.create:4b0de0c0ec",
+          "studio_udp.SquadTable.invite:cec83908fc",
+          "studio_udp.SquadTable.accept:a6c3966936",
+          "studio_udp.SquadTable.leave:58c31bf70c",
+          "studio_udp.SquadTable.leave:a6f9030908",
+          "studio_udp.SquadTable.merge:84d522f0f7",
+          "studio_udp.SquadTable.merge:85535e0224",
+          "studio_udp.SquadTable.disband:1fa3603964",
+          "studio_udp.SquadTable.disband:4d35acf631",
+          "studio_udp.SquadTable.find:ba13ea2f86",
+          "studio_udp.SquadTable.size:cd429c466f",
+          "studio_udp.SquadTable.pending_invites:3daa4419e8",
+          "studio_udp.SquadTable.squad_of:0ff4056cea",
+          "studio_udp.SquadTable.withdraw_invite:95125145e1",
+          "studio_udp.SquadTable.drop_invites:db4673e0ba",
+          "studio_udp.SquadTable.close_if_full:975a63665c"
+        ],
+        "ended_by": [
+          "studio_udp.SquadTable.-SquadTable:2f3f7d7b8a",
+          "studio_udp.SquadTable.-SquadTable:8947293e5e"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "squads-names",
+      "kind": "data_invariant",
+      "statement": "Between calls, each member of a squad in squads_ is a live text of fewer than 65535 bytes. In a squad the list of members is at offset 16 in the analysed build. A member comes from the JSON text of one datagram, which main receives into 65535 bytes, and decoding a JSON string never makes it longer.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "SquadTable: create, accept, leave and merge write the members of a squad",
+      "formal_role": "hypothesis",
+      "lean_expr": "each(i, u64(this_ + 40), every(a, 8, 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) → string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a) ∧ u64(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a + 8) < 65535))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/squad_table.hpp: struct Squad, class SquadTable, squads_, create, accept, leave, merge",
+        "gameserver/src/session_tools.hpp: SessionTools::on_squad",
+        "libstdc++ of GCC 13, bits/stl_vector.h",
+        "libstdc++ of GCC 13, bits/basic_string.h",
+        "gameserver/src/udp_server.cpp: main, recv_buf",
+        "gameserver/src/session_tools.hpp: field_text"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10SquadTable5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/session_tools_test.cpp",
+          "sha256": "0a9045d1542e991e3f556c227a813988e3352c0e65857147de8d1eb55df71cfa"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10SquadTable5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "f3d063e53c9c03431719aa773eba97783d1fc3ea597667e1a09ad9c555d4649b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10SquadTable5mergeEjj@gameserver/src/session_tools_test.cpp",
+          "sha256": "8820695f3fb4f166767b84a46506a8fadd0f83ec06b7b2b694660f991a0687f9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10SquadTable5mergeEjj@gameserver/src/udp_server.cpp",
+          "sha256": "aaed247df9e80fb925c6db07e645735eb6ea323192f952a5d7d6d17a97665ab8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10SquadTable6acceptERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "93ead3b5c136d2552c9e463b5ac1aed0375537028d320f4191e40db4ba2ff92f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10SquadTable6createERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEm@gameserver/src/session_tools_test.cpp",
+          "sha256": "cb14a8da7cfd0c0cba1890119c479a6280295d3f0f8a7047846fa60b999c3d95"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10SquadTable6createERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEm@gameserver/src/udp_server.cpp",
+          "sha256": "b8f33f8debe1a0377f25636b2265d425c08b9373e0e0c2369a4495a92c4f60e5"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10SquadTable6inviteEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "4298484a54540dd7a540c0344b807d8eacab47c389b71dc6994bc703e5cf924d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10SquadTable7disbandEj@gameserver/src/session_tools_test.cpp",
+          "sha256": "b31c443908a6fe9bb13fb4b695a6ea681bc68da3d2fd984ce0087629ae660dc3"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10SquadTable7disbandEj@gameserver/src/udp_server.cpp",
+          "sha256": "58869906a63b0821f0f8fe5736f486360f4c2e90fa7e454f61801cf45a318725"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10SquadTableC2Ev",
+          "sha256": "bca1f96a56c20d09a4ce4891b0adf14df783fd4ba75acf16620b37ba83368a69"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt17_Rb_tree_iteratorISt4pairIKjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS4_EEEEptEv",
+          "sha256": "af78793532908c7bc4b68af61baf9be3de26ce9c332f6cd1db962ef5e349a62e"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEE4sizeEv",
+          "sha256": "9909114181fa161dc7fc7399e0f3b6dfb35c19b4e4bf8676b2a35ae76138126f"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEE3endEv",
+          "sha256": "efa0e61c0b2351cacda4363b3ce23881046981ed5049e0b25e9722a6d5237d4a"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEE4findERS9_",
+          "sha256": "7e1bfbf5ec10eb293fc3e00625c0238c2a14a97b290f7ad1b213b8fd771c296a"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEE5eraseB5cxx11ESt17_Rb_tree_iteratorISA_E@gameserver/src/session_tools_test.cpp",
+          "sha256": "57ee2483b957179c180ee7500608ec8acc17c4aff1961c7811279bfa95446092"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEE5eraseB5cxx11ESt17_Rb_tree_iteratorISA_E@gameserver/src/udp_server.cpp",
+          "sha256": "4f3114a7128c4eb6b491a26f4aa87fe436fba08b4be32a4b69cf2299a743c0a9"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEED2Ev@gameserver/src/session_tools_test.cpp",
+          "sha256": "0ce4c88dfa317f3db5c69932f9497001b92b853c0064f12d3bb69e9018598800"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEED2Ev@gameserver/src/udp_server.cpp",
+          "sha256": "f83f501160aacfe1ab7d494ba51eb8ea1ee5d55caebdb55bbea476b9e99a0c97"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEEixERS9_@gameserver/src/session_tools_test.cpp",
+          "sha256": "9e833236be75875dd1f850bff7d6dbe565db772077cdfb01d4df7f988fa9d538"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEEixERS9_@gameserver/src/udp_server.cpp",
+          "sha256": "54352427ea560e994bc8dc5d339bcc01477937766acdfb8de54db0c9c4076aa2"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::SquadTable",
+          "studio_udp::Squad"
+        ],
+        "established_by": [
+          "studio_udp.SquadTable.SquadTable:cd5031046c"
+        ],
+        "kept_by": [
+          "studio_udp.SquadTable.create:1a8dbbbf60",
+          "studio_udp.SquadTable.create:4b0de0c0ec",
+          "studio_udp.SquadTable.invite:cec83908fc",
+          "studio_udp.SquadTable.accept:a6c3966936",
+          "studio_udp.SquadTable.leave:58c31bf70c",
+          "studio_udp.SquadTable.leave:a6f9030908",
+          "studio_udp.SquadTable.merge:84d522f0f7",
+          "studio_udp.SquadTable.merge:85535e0224",
+          "studio_udp.SquadTable.disband:1fa3603964",
+          "studio_udp.SquadTable.disband:4d35acf631",
+          "studio_udp.SquadTable.find:ba13ea2f86",
+          "studio_udp.SquadTable.size:cd429c466f",
+          "studio_udp.SquadTable.pending_invites:3daa4419e8",
+          "studio_udp.SquadTable.squad_of:0ff4056cea",
+          "studio_udp.SquadTable.withdraw_invite:95125145e1",
+          "studio_udp.SquadTable.drop_invites:db4673e0ba",
+          "studio_udp.SquadTable.close_if_full:975a63665c"
+        ],
+        "ended_by": [
+          "studio_udp.SquadTable.-SquadTable:2f3f7d7b8a",
+          "studio_udp.SquadTable.-SquadTable:8947293e5e"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "squads-apart",
+      "kind": "data_invariant",
+      "statement": "Between calls, the entries of squads_, the squads, their lists, the list of invitations and all texts in these lists share no memory with each other or with the table. Each squad and each list is a block of its own from operator new, and each text is stored inside its std::string or in a block of its own. create makes the squad and its list, and create, invite, accept and merge copy the names.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "SquadTable: its functions are the only ones that change the list and the map",
+      "formal_role": "hypothesis",
+      "lean_expr": "disjoint((this_, 80), owned(map(this_, 16)), each(i, u64(this_ + 40), (ptr(entry(this_, 16, i) + 8), 40)), each(i, u64(this_ + 40), (ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32)))), each(i, u64(this_ + 40), every(a, 8, owned(string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a)) if 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)))), (ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))), every(a, 64, owned(string(ptr(this_ + 48) + 40 * a)) if ptr(this_ + 48) ≠ null ∧ 40 * a < distance(ptr(this_ + 48), ptr(this_ + 56))))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/squad_table.hpp: struct Squad, struct SquadInvite, class SquadTable, squads_, invites_, create, invite, accept, merge",
+        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h",
+        "libstdc++ of GCC 13, bits/unique_ptr.h",
+        "libstdc++ of GCC 13, bits/stl_vector.h",
+        "libstdc++ of GCC 13, bits/basic_string.h"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10SquadTable5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/session_tools_test.cpp",
+          "sha256": "0a9045d1542e991e3f556c227a813988e3352c0e65857147de8d1eb55df71cfa"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10SquadTable5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "f3d063e53c9c03431719aa773eba97783d1fc3ea597667e1a09ad9c555d4649b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10SquadTable5mergeEjj@gameserver/src/session_tools_test.cpp",
+          "sha256": "8820695f3fb4f166767b84a46506a8fadd0f83ec06b7b2b694660f991a0687f9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10SquadTable5mergeEjj@gameserver/src/udp_server.cpp",
+          "sha256": "aaed247df9e80fb925c6db07e645735eb6ea323192f952a5d7d6d17a97665ab8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10SquadTable6acceptERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "93ead3b5c136d2552c9e463b5ac1aed0375537028d320f4191e40db4ba2ff92f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10SquadTable6createERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEm@gameserver/src/session_tools_test.cpp",
+          "sha256": "cb14a8da7cfd0c0cba1890119c479a6280295d3f0f8a7047846fa60b999c3d95"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10SquadTable6createERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEm@gameserver/src/udp_server.cpp",
+          "sha256": "b8f33f8debe1a0377f25636b2265d425c08b9373e0e0c2369a4495a92c4f60e5"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10SquadTable6inviteEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "4298484a54540dd7a540c0344b807d8eacab47c389b71dc6994bc703e5cf924d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10SquadTable7disbandEj@gameserver/src/session_tools_test.cpp",
+          "sha256": "b31c443908a6fe9bb13fb4b695a6ea681bc68da3d2fd984ce0087629ae660dc3"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10SquadTable7disbandEj@gameserver/src/udp_server.cpp",
+          "sha256": "58869906a63b0821f0f8fe5736f486360f4c2e90fa7e454f61801cf45a318725"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10SquadTableC2Ev",
+          "sha256": "bca1f96a56c20d09a4ce4891b0adf14df783fd4ba75acf16620b37ba83368a69"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt17_Rb_tree_iteratorISt4pairIKjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS4_EEEEptEv",
+          "sha256": "af78793532908c7bc4b68af61baf9be3de26ce9c332f6cd1db962ef5e349a62e"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEE4sizeEv",
+          "sha256": "9909114181fa161dc7fc7399e0f3b6dfb35c19b4e4bf8676b2a35ae76138126f"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEE3endEv",
+          "sha256": "efa0e61c0b2351cacda4363b3ce23881046981ed5049e0b25e9722a6d5237d4a"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEE4findERS9_",
+          "sha256": "7e1bfbf5ec10eb293fc3e00625c0238c2a14a97b290f7ad1b213b8fd771c296a"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEE5eraseB5cxx11ESt17_Rb_tree_iteratorISA_E@gameserver/src/session_tools_test.cpp",
+          "sha256": "57ee2483b957179c180ee7500608ec8acc17c4aff1961c7811279bfa95446092"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEE5eraseB5cxx11ESt17_Rb_tree_iteratorISA_E@gameserver/src/udp_server.cpp",
+          "sha256": "4f3114a7128c4eb6b491a26f4aa87fe436fba08b4be32a4b69cf2299a743c0a9"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEED2Ev@gameserver/src/session_tools_test.cpp",
+          "sha256": "0ce4c88dfa317f3db5c69932f9497001b92b853c0064f12d3bb69e9018598800"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEED2Ev@gameserver/src/udp_server.cpp",
+          "sha256": "f83f501160aacfe1ab7d494ba51eb8ea1ee5d55caebdb55bbea476b9e99a0c97"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEEixERS9_@gameserver/src/session_tools_test.cpp",
+          "sha256": "9e833236be75875dd1f850bff7d6dbe565db772077cdfb01d4df7f988fa9d538"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEEixERS9_@gameserver/src/udp_server.cpp",
+          "sha256": "54352427ea560e994bc8dc5d339bcc01477937766acdfb8de54db0c9c4076aa2"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::SquadTable",
+          "studio_udp::Squad"
         ],
         "established_by": [
           "studio_udp.SquadTable.SquadTable:cd5031046c"
@@ -2483,102 +3333,6 @@
       }
     },
     {
-      "assumption_id": "map-entries",
-      "kind": "library_behavior",
-      "statement": "squads_ holds each squad under its number. The C++ library keeps the entries of a std::map in a valid tree. Every entry is a live block of its own from operator new that holds the complete key and value, the links between the entries agree with each other and with the header, the keys are in order, and the map's count is the number of entries.",
-      "guarantor": "library",
-      "guarantor_detail": "std::map of the C++ library",
-      "formal_role": "ambient",
-      "lean_expr": null,
-      "origin": "model",
-      "source_refs": [
-        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h",
-        "gameserver/src/squad_table.hpp: class SquadTable, squads_"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "_ZNKSt17_Rb_tree_iteratorISt4pairIKjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS4_EEEEptEv",
-          "sha256": "af78793532908c7bc4b68af61baf9be3de26ce9c332f6cd1db962ef5e349a62e"
-        },
-        {
-          "kind": "library",
-          "subject": "_ZNKSt23_Rb_tree_const_iteratorISt4pairIKjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS4_EEEEdeEv",
-          "sha256": "c601c73a75a07e8c8095644b0c00c3c58bbea6882f944d89ef3bda5afd26d54d"
-        },
-        {
-          "kind": "library",
-          "subject": "_ZNKSt23_Rb_tree_const_iteratorISt4pairIKjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS4_EEEEptEv",
-          "sha256": "d9a158d2bdf7c326c01670a8fabb3ac91be0cdba13455356fe673085693e533d"
-        },
-        {
-          "kind": "library",
-          "subject": "_ZNKSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEE3endEv",
-          "sha256": "98a12a75db14bbe94f4bcf90d70e17992824f07a2dc41d29c3886b42e19e6789"
-        },
-        {
-          "kind": "library",
-          "subject": "_ZNKSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEE4findERS9_",
-          "sha256": "a973d7ccf16d28eefa7dea7f0ec0383500290e59afe2b303d50560f02533ed1a"
-        },
-        {
-          "kind": "library",
-          "subject": "_ZNKSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEE4sizeEv",
-          "sha256": "9909114181fa161dc7fc7399e0f3b6dfb35c19b4e4bf8676b2a35ae76138126f"
-        },
-        {
-          "kind": "library",
-          "subject": "_ZNKSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEE5beginEv",
-          "sha256": "6726d919f19e44349a7ebf18bdb6c1eda0fb434c980cb3ce7f326f8c15990c4c"
-        },
-        {
-          "kind": "library",
-          "subject": "_ZNSt23_Rb_tree_const_iteratorISt4pairIKjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS4_EEEEppEv",
-          "sha256": "0c4607275c20a0bedb1dea4cfe64130223427c17def20cb9687cdc80128113a0"
-        },
-        {
-          "kind": "library",
-          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEE3endEv",
-          "sha256": "efa0e61c0b2351cacda4363b3ce23881046981ed5049e0b25e9722a6d5237d4a"
-        },
-        {
-          "kind": "library",
-          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEE4findERS9_",
-          "sha256": "7e1bfbf5ec10eb293fc3e00625c0238c2a14a97b290f7ad1b213b8fd771c296a"
-        },
-        {
-          "kind": "library",
-          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEE5eraseB5cxx11ESt17_Rb_tree_iteratorISA_E@gameserver/src/session_tools_test.cpp",
-          "sha256": "57ee2483b957179c180ee7500608ec8acc17c4aff1961c7811279bfa95446092"
-        },
-        {
-          "kind": "library",
-          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEE5eraseB5cxx11ESt17_Rb_tree_iteratorISA_E@gameserver/src/udp_server.cpp",
-          "sha256": "4f3114a7128c4eb6b491a26f4aa87fe436fba08b4be32a4b69cf2299a743c0a9"
-        },
-        {
-          "kind": "library",
-          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEED2Ev@gameserver/src/session_tools_test.cpp",
-          "sha256": "0ce4c88dfa317f3db5c69932f9497001b92b853c0064f12d3bb69e9018598800"
-        },
-        {
-          "kind": "library",
-          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEED2Ev@gameserver/src/udp_server.cpp",
-          "sha256": "f83f501160aacfe1ab7d494ba51eb8ea1ee5d55caebdb55bbea476b9e99a0c97"
-        },
-        {
-          "kind": "library",
-          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEEixERS9_@gameserver/src/session_tools_test.cpp",
-          "sha256": "9e833236be75875dd1f850bff7d6dbe565db772077cdfb01d4df7f988fa9d538"
-        },
-        {
-          "kind": "library",
-          "subject": "_ZNSt3mapIjSt10unique_ptrIN10studio_udp5SquadESt14default_deleteIS2_EESt4lessIjESaISt4pairIKjS5_EEEixERS9_@gameserver/src/udp_server.cpp",
-          "sha256": "54352427ea560e994bc8dc5d339bcc01477937766acdfb8de54db0c9c4076aa2"
-        }
-      ]
-    },
-    {
       "assumption_id": "player",
       "kind": "caller_obligation",
       "statement": "player is a live std::string of fewer than 65535 bytes. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. The client chooses it. on_squad uses guest when the request has no name. It comes from the JSON text of one datagram, which main receives into 65535 bytes, and decoding a JSON string never makes it longer.",
@@ -2629,11 +3383,11 @@
     {
       "assumption_id": "player-apart",
       "kind": "caller_obligation",
-      "statement": "player and its text are no part of the object. player is a local variable or a temporary value of the caller with a text of its own.",
+      "statement": "player and its text are no part of the object, of its maps or of anything that their entries hold. player is a local variable or a temporary value of the caller with a text of its own.",
       "guarantor": "caller",
       "guarantor_detail": "SessionTools::on_squad, through the functions of SquadTable",
       "formal_role": "hypothesis",
-      "lean_expr": "separate(this_, 80, player, 32) ∧ separate(this_, 80, ptr(player), u64(player + 8) + 1)",
+      "lean_expr": "separate(this_, 80, player, 32) ∧ separate(this_, 80, ptr(player), u64(player + 8) + 1) ∧ apart(map(this_, 16), string(player)) ∧ each(i, u64(this_ + 40), apart(string(player), ptr(entry(this_, 16, i) + 8), 40) ∧ apart(string(player), ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32))) ∧ every(a, 8, 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) → apart(owned(string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a)), string(player))))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/session_tools.hpp: SessionTools::on_squad",
@@ -2748,11 +3502,11 @@
     {
       "assumption_id": "leader-apart",
       "kind": "caller_obligation",
-      "statement": "leader and its text are no part of the object. leader is a local variable or a temporary value of the caller with a text of its own.",
+      "statement": "leader and its text are no part of the object, of its maps or of anything that their entries hold. leader is a local variable or a temporary value of the caller with a text of its own.",
       "guarantor": "caller",
       "guarantor_detail": "SessionTools::on_squad",
       "formal_role": "hypothesis",
-      "lean_expr": "separate(this_, 80, leader, 32) ∧ separate(this_, 80, ptr(leader), u64(leader + 8) + 1)",
+      "lean_expr": "separate(this_, 80, leader, 32) ∧ separate(this_, 80, ptr(leader), u64(leader + 8) + 1) ∧ apart(map(this_, 16), string(leader)) ∧ each(i, u64(this_ + 40), apart(string(leader), ptr(entry(this_, 16, i) + 8), 40) ∧ apart(string(leader), ptr(ptr(entry(this_, 16, i) + 8) + 16), distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 32))) ∧ every(a, 8, 32 * a < distance(ptr(ptr(entry(this_, 16, i) + 8) + 16), ptr(ptr(entry(this_, 16, i) + 8) + 24)) → apart(owned(string(ptr(ptr(entry(this_, 16, i) + 8) + 16) + 32 * a)), string(leader))))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/session_tools.hpp: SessionTools::on_squad"
@@ -3012,7 +3766,7 @@
       "guarantor": "component_owner",
       "guarantor_detail": "SquadTable: create, accept, leave and merge write the members of a squad",
       "formal_role": "hypothesis",
-      "lean_expr": "initialized(this_, 4) ∧ initialized(this_ + 8, 8) ∧ 2 ≤ u64(this_ + 8) ∧ u64(this_ + 8) ≤ 8 ∧ initialized(this_ + 16, 24) ∧ (ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∧ ptr(this_ + 32) = null ∨ aligned(ptr(this_ + 16), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 32)) ∧ (distance(ptr(this_ + 16), ptr(this_ + 24)) = 0 ∨ ¬ every(n, 8, distance(ptr(this_ + 16), ptr(this_ + 24)) ≠ 32 * n + 32)) ∧ from_new(ptr(this_ + 16)) ∧ writable(ptr(this_ + 16), distance(ptr(this_ + 16), ptr(this_ + 32))) ∧ ¬ writable(ptr(this_ + 16), distance(ptr(this_ + 16), ptr(this_ + 32)) + 1) ∧ separate(this_, 40, ptr(this_ + 16), distance(ptr(this_ + 16), ptr(this_ + 32))) ∧ different_objects(this_, ptr(this_ + 16))) ∧ (ptr(this_ + 16) = null ∨ distance(ptr(this_ + 16), ptr(this_ + 24)) ≤ 32 * u64(this_ + 8))",
+      "lean_expr": "plain(this_, 4) ∧ initialized(this_ + 8, 8) ∧ 2 ≤ u64(this_ + 8) ∧ u64(this_ + 8) ≤ 8 ∧ initialized(this_ + 16, 24) ∧ (ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∧ ptr(this_ + 32) = null ∨ aligned(ptr(this_ + 16), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 32)) ∧ (distance(ptr(this_ + 16), ptr(this_ + 24)) = 0 ∨ ¬ every(n, 8, distance(ptr(this_ + 16), ptr(this_ + 24)) ≠ 32 * n + 32)) ∧ from_new(ptr(this_ + 16)) ∧ writable(ptr(this_ + 16), distance(ptr(this_ + 16), ptr(this_ + 32))) ∧ ¬ writable(ptr(this_ + 16), distance(ptr(this_ + 16), ptr(this_ + 32)) + 1) ∧ separate(this_, 40, ptr(this_ + 16), distance(ptr(this_ + 16), ptr(this_ + 32))) ∧ different_objects(this_, ptr(this_ + 16))) ∧ (ptr(this_ + 16) = null ∨ distance(ptr(this_ + 16), ptr(this_ + 24)) ≤ 32 * u64(this_ + 8))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/squad_table.hpp: struct Squad, class SquadTable, kMaxSquadSize",
@@ -3602,8 +4356,8 @@
   ],
   "exclusions": [
     {
-      "subject": "the entries of a std::map",
-      "reason": "The conditions describe the header of a map and its number of entries. What the entries hold is only said in words, so a result about a function that searches or changes a map stays open. A description of std::map that several contracts share can replace the condition in words."
+      "subject": "the order of the keys in a std::map",
+      "reason": "The conditions say that a std::map is a valid tree with the right links, colours and number of entries. They don't say that its keys are in order or differ from each other. A proof holds for any order. An input that fails can hold a map that no program builds, so its keys have to be checked before it confirms a finding."
     },
     {
       "subject": "what a client sends in a request",

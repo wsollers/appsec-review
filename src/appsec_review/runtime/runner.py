@@ -223,6 +223,7 @@ def _materialize_retrieval_manifest(
     consumes: Sequence[Artifact],
     *,
     snapshot: Any = None,
+    index_optional: bool = False,
 ) -> tuple[Path | None, str | None, str]:
     from appsec_review.retrieval.index import MANIFEST_SCHEMA, IndexIdentity, write_manifest
     from appsec_review.runtime.artifacts import completed_instances
@@ -260,6 +261,8 @@ def _materialize_retrieval_manifest(
 
         for artifact in consumes:
             if artifact.job == "job_review_data_indexing" and artifact.name == "index_manifest":
+                if index_optional and not completed_instances(resolved_run_root, artifact.job):
+                    return None, None, source_fingerprint
                 resolved = resolve_artifact_inputs(run_root, artifact)
                 if resolved:
                     manifest_path = resolved[0].path.resolve()
@@ -840,6 +843,7 @@ class JobRunner:
             target_root=effective_target_root,
             consumes=job.consumes,
             snapshot=snap_copy,
+            index_optional=job.index_optional,
         )
         if effective_snapshot == "none" and manifest_snapshot != "none":
             effective_snapshot = manifest_snapshot

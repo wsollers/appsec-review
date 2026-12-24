@@ -167,27 +167,6 @@ def server (b : Nat) : Mem := memory [
   option 1 (.loc (.dyn 0) 144) (start 4) (long 8 20) (short 3 64), option 0 (start 3) .null (short 4 32) (long 9 20),
   letters 20, letters 20, letters 20, letters 20, letters 20]
 
-set_option maxHeartbeats 0 in
-/-- Lean can compute a long condition as well, if it takes one precondition at a time. -/
-example : SERVER.Allowed (server 7) r := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
-/-- The second user shares the text of its key with the first one, or with an option. -/
-example : ¬ SERVER.Allowed (server 5) r := by
-  intro ⟨_, _, _, _, _, _, _, _, h, _⟩
-  exact absurd h (by decide +kernel)
-example : ¬ SERVER.Allowed (server 8) r := by
-  intro ⟨_, _, _, _, _, _, _, _, _, h⟩
-  exact absurd h (by decide +kernel)
-
-example : MEMBERS.Allowed (server 7) r := by
-  refine ⟨?_, ?_, ?_, ?_⟩ <;> decide +kernel
-example : ¬ MEMBERS.Allowed (server 5) r := by
-  intro ⟨_, _, _, h⟩
-  exact absurd h (by decide +kernel)
-example : ¬ MEMBERS.Allowed (server 8) r := by
-  intro ⟨_, _, _, h⟩
-  exact absurd h (by decide +kernel)
-
 /-- A proof gets both strings of any entry from the condition, however many there are. -/
 theorem texts (m : Mem) (p : Ptr) (h : TEXTS.Allowed m p) : ∀ e ∈ entries m 64 p,
     (CxxObjects.string m e).isSome = true ∧ (CxxObjects.string m (CxxObjects.moved e 32)).isSome = true := by
@@ -197,7 +176,48 @@ theorem texts (m : Mem) (p : Ptr) (h : TEXTS.Allowed m p) : ∀ e ∈ entries m 
   exact (every_entry (C := fun e => (CxxObjects.string m e).isSome = true ∧ (CxxObjects.string m (CxxObjects.moved e 32)).isSome = true)
     valid (entries_count valid)).mp fun i hi => each i hi
 """
+OPEN = """
+set_option maxRecDepth 10000
+open CxxModel CxxMaps
+"""
+# Lean can compute the longest conditions as well, if it takes one precondition at a time.
+LONGEST = {
+    "Early": OPEN + """
+set_option maxHeartbeats 0 in
+theorem early : SERVER.Allowed0 (server 7) r ∧ SERVER.Allowed1 (server 7) r ∧ SERVER.Allowed2 (server 7) r ∧
+    SERVER.Allowed3 (server 7) r := by
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> decide +kernel
+""",
+    "Late": OPEN + """
+set_option maxHeartbeats 0 in
+theorem late : SERVER.Allowed4 (server 7) r ∧ SERVER.Allowed5 (server 7) r ∧ SERVER.Allowed6 (server 7) r ∧
+    SERVER.Allowed7 (server 7) r := by
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> decide +kernel
+""",
+    "Whole": "import Early\nimport Late\n" + OPEN + """
+example : SERVER.Allowed (server 7) r := by
+  obtain ⟨⟨a, b, c, d⟩, e, f, g, h⟩ := And.intro early late
+  exact ⟨by decide +kernel, by decide +kernel, a, b, c, d, e, f, g, h⟩
+/-- The second user shares the text of its key with the first one, or with an option. -/
+example : ¬ SERVER.Allowed (server 5) r := by
+  intro ⟨_, _, _, _, _, _, _, _, h, _⟩
+  exact absurd h (by decide +kernel)
+example : ¬ SERVER.Allowed (server 8) r := by
+  intro ⟨_, _, _, _, _, _, _, _, _, h⟩
+  exact absurd h (by decide +kernel)
+""",
+    "Members": OPEN + """
+example : MEMBERS.Allowed (server 7) r := by
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> decide +kernel
+example : ¬ MEMBERS.Allowed (server 5) r := by
+  intro ⟨_, _, _, h⟩
+  exact absurd h (by decide +kernel)
+example : ¬ MEMBERS.Allowed (server 8) r := by
+  intro ⟨_, _, _, h⟩
+  exact absurd h (by decide +kernel)
+""",
+}
 
 
 def test_a_map_is_valid_only_if_all_of_it_fits_together(tmp_path: Path) -> None:
-    assert compiled(tmp_path, {"next": MODELS["next"]}, STATEMENTS, VERDICTS) == {}
+    assert compiled(tmp_path, {"next": MODELS["next"]}, STATEMENTS, VERDICTS, **LONGEST) == {}

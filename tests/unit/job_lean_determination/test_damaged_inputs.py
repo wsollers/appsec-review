@@ -76,6 +76,16 @@ def test_a_damaged_comparison_counts_as_none(tmp_path: Path, artifact: Artifact)
     assert (scope, artifact.name in reason, "can't be read" in reason) == ("packet", True, True)
 
 
+@pytest.mark.parametrize("wrong", [7, None, ["x"], "x"])
+def test_a_comparison_without_a_readable_environment_counts_as_none(tmp_path: Path, wrong: Any) -> None:
+    given = two()
+    items = {name: {**row, "native_environment_sha256": wrong}
+             for name, row in given.files[A.LEAN_CORRESPONDENCE_ROUND_ITEMS].items()}
+    done = run(tmp_path, given, files={A.LEAN_CORRESPONDENCE_ROUND_ITEMS: items})
+    assert set(done.decided.values()) == {("undecided", "correspondence_missing")}
+    assert "native_environment_sha256 is not a SHA-256 digest" in gaps(done)[-1][1]
+
+
 @pytest.mark.parametrize("left, decided", [
     ({"answer": "no"}, {"V-1": ("undecided", "statement_not_accepted"), "V-2": REFUTED}),
     ({}, dict.fromkeys(("V-1", "V-2"), ("undecided", "statement_not_accepted"))),

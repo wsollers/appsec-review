@@ -41,7 +41,7 @@ from appsec_review.lean.determination.claims import Claim, ClaimSet
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.dependencies import DecisionState
 from appsec_review.lean.determination.description_tests import ComparedPart, index_tests
-from appsec_review.lean.determination.disagreements import standing
+from appsec_review.lean.determination.disagreements import KnownDisagreements, ModeledPart
 from appsec_review.lean.determination.facts import FactProof, index_facts
 from appsec_review.lean.determination.identity import Agent, Tool
 from appsec_review.lean.determination.inventory import CallGraph
@@ -120,15 +120,21 @@ def _compared(reader: Reader) -> dict[str, tuple[Mapping[str, Any], dict[str, Fu
             LEAN_FUNCTION_CORRESPONDENCE, FunctionCorrespondence.from_mapping,
             "Their functions count as not compared, so no claim that rests on one of them can be refuted.")[0]:
         records.setdefault(folder_of(row), {})[record.function_id] = record
-    items = reader.records(LEAN_CORRESPONDENCE_ROUND_ITEMS, _mapping,
+    items = reader.records(LEAN_CORRESPONDENCE_ROUND_ITEMS, _round_items,
                            "The component counts as not compared, so no claim about it can be refuted or confirmed.")[0]
     return {folder_of(row): (document, records.get(folder_of(row), {})) for row, document in items}
 
 
-def _mapping(document: Any) -> Mapping[str, Any]:
+def _round_items(document: Any) -> Mapping[str, Any]:
     if not isinstance(document, Mapping):
         raise ValueError("it is not an object")
+    if not _is_digest(document["native_environment_sha256"]):
+        raise ValueError("native_environment_sha256 is not a SHA-256 digest")
     return document
+
+
+def _is_digest(value: Any) -> bool:
+    return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) is not None
 
 
 def published_tests(context: JobContext) -> dict[str, tuple[DescriptionTests, ...]]:
@@ -174,7 +180,7 @@ def _question(row: Any) -> str | None:
         digest = row.read_json()["subject_sha256"]
     except UNREADABLE:
         return None
-    return digest if isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest) else None
+    return digest if _is_digest(digest) else None
 
 
 def connected(grounds: Mapping[str, Ground]) -> Mapping[str, Ground]:
@@ -233,14 +239,19 @@ def load_inputs(context: JobContext, claims: ClaimSet, *, proof_checker: Callabl
             items.get("native_environment_sha256", _NOT_COMPARED), checks, proof_library_sha256=library,
             failures=failures))
     recorded = index_tests(parts, (row for earlier in rounds for row in contradicting(earlier.bundle)))
-    differing = standing((row for earlier in rounds for row in disagreeing(earlier.bundle)),
-                         (record for row in grounds.values() for record in row.state.correspondences.values()))
+    differing = KnownDisagreements.of((row for earlier in rounds for row in disagreeing(earlier.bundle)),
+                                      modeled_parts(grounds))
     grounds = {name: replace(row, state=replace(row.state, description_tests=recorded, disagreements=differing))
                for name, row in grounds.items()}
     inputs = Inputs(
         claims, connected(grounds), unmodeled, _planned(rounds, grounds, statement_checkers),
         MappingProxyType({row.build_profile: CallGraph(row) for row in load_inventories(context)}))
     return _divided(inputs, reader)
+
+
+def modeled_parts(grounds: Mapping[str, Ground]) -> tuple[ModeledPart, ...]:
+    return tuple(ModeledPart(row.state.manifest, row.state.graph, row.state.correspondences.values())
+                 for row in grounds.values())
 
 
 def with_facts(reader: Reader, inputs: Inputs) -> tuple[Inputs, FactRoundItems | None]:

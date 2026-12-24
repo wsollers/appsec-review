@@ -39,13 +39,15 @@ class FindingMark:
 class LeanMarks:
     """The mark of each finding. With ``move_refuted`` the refuted ones get a section of their own.
 
-    ``rejected`` has the claims that Lean confirmed although the review had rejected them.
+    ``rejected`` has the claims that Lean confirmed although the review had rejected them. ``missing_files``
+    has a sentence about each build with files that did not compile.
     """
 
     marks: Mapping[str, FindingMark]
     move_refuted: bool
     complete: bool
     rejected: tuple[str, ...] = ()
+    missing_files: tuple[str, ...] = ()
 
     def mark(self, finding_id: str) -> FindingMark:
         return self.marks.get(finding_id) or FindingMark(
@@ -66,16 +68,17 @@ class LeanMarks:
         if not self.complete:
             lines.append("The Lean jobs did not finish all their work, so some findings have no decision for that "
                          "reason alone.")
-        return tuple(lines)
+        return (*self.missing_files, *lines)
 
     def as_json(self) -> dict[str, Any]:
         return {"marks": {name: [row.label, row.text, row.refuted] for name, row in sorted(self.marks.items())},
-                "move_refuted": self.move_refuted, "complete": self.complete, "rejected": list(self.rejected)}
+                "move_refuted": self.move_refuted, "complete": self.complete, "rejected": list(self.rejected),
+                "missing_files": list(self.missing_files)}
 
     @classmethod
     def from_json(cls, value: Mapping[str, Any]) -> LeanMarks:
         return cls({name: FindingMark(*row) for name, row in value["marks"].items()},
-                   value["move_refuted"], value["complete"], tuple(value["rejected"]))
+                   value["move_refuted"], value["complete"], tuple(value["rejected"]), tuple(value["missing_files"]))
 
 
 @dataclass(frozen=True, slots=True)
