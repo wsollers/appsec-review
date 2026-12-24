@@ -168,8 +168,8 @@ A later run can still start from the earlier saved run in all of these cases.
 every job, and then ends it `COMPLETED_WITH_GAPS`, so the rest of the review goes on. The message is in the
 one `PRODUCER_REPORTED_GAP` of the job. `lean_run_record` and `lean_round_bundle` are then empty folders, and
 `next-run.toml` holds a placeholder instead of settings, so it cannot be used. The reports say that nothing
-was saved. A resume repeats the job only if one of the jobs before it ran again. After a repair of this job
-alone, rerun it explicitly. A direct run with `appsec-review run` ends as `FAILED`.
+was saved. A resume repeats the job if one of the jobs before it ran again or if the code of this job was
+repaired. In other cases, rerun it explicitly. A direct run with `appsec-review run` ends as `FAILED`.
 
 ## Acceptance
 
@@ -186,7 +186,8 @@ alone, rerun it explicitly. A direct run with `appsec-review run` ends as `FAILE
 
 ## Resume and invalidation
 
-The runtime reuses or reruns the whole job. The same inputs give the same rounds with the same hashes. Only the
+The runtime reuses or reruns the whole job. It reruns it when an input, a setting or its
+[code](recovery-repair.md#lean-jobs-repeat-when-their-code-changes) has changed. The same inputs give the same rounds with the same hashes. Only the
 paths in `next-run.toml` differ, because each attempt names its own folder. When any Lean job runs again, this
 job has to run again too. A later run that already started from the older files is not affected.
 
@@ -203,7 +204,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `publish` | `publish.round_record` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_round_record/job.py#L76) |
+| `publish` | `publish.round_record` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_round_record/job.py#L77) |
 
 ### Accepted input declarations
 

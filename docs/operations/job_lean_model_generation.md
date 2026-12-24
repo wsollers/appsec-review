@@ -1196,14 +1196,16 @@ Apply the [four walk checks](../processes/walk-charter.md#5-accepting-a-job-the-
 
 ## Resume and invalidation
 
-A resumed run repeats this job only if no component has a model and a tool or the host is the cause, for
-example a missing image. One extra gap with `retryable: true` says so. All other gaps are final for the run,
+Because of a gap, a resumed run repeats this job only if no component has a model and a tool or the host is the
+cause, for example a missing image. One extra gap with `retryable: true` says so. All other gaps are final for the run,
 because a repeat would make all models again and every later Lean job would run again too. To try again
 after a fix, start a new run or use a [targeted restart](recovery-repair.md#targeted-parent-re-execution)
 from this job.
 
-When a contract file or a shared library description changes, a resumed run makes the models again. Only
-models that the change affects are then `regenerated`.
+When a contract file, a shared library description or the
+[code](recovery-repair.md#lean-jobs-repeat-when-their-code-changes) of the job changes, a resumed run makes the
+models again. Only models that the change affects are then `regenerated`. The code includes the rules in
+`lean/determination/` that decide which models of an earlier round still hold.
 
 The job also runs again when its settings or the C++ build have changed. An interrupted job starts over.
 
@@ -1255,7 +1257,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L747) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L748) |
 
 ### Accepted input declarations
 

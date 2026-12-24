@@ -397,7 +397,8 @@ inventory of the round's build profile. The explanation then names the profile.
 
 ## Resume and invalidation
 
-The runtime reuses or reruns the whole job. A statement is carried over only through an earlier
+The runtime reuses or reruns the whole job. It also reruns it when its
+[code](recovery-repair.md#lean-jobs-repeat-when-their-code-changes) has changed. A statement is carried over only through an earlier
 round, never from a failed attempt of the same run. It is written again when its contract, model or
 claim has changed, and every later decision about it then has to be made again. The same happens if
 `job_lean_model_generation` publishes a new model record for unchanged source.
@@ -415,7 +416,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `publish` | `publish.statements` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_proposition_freeze/job.py#L188) |
+| `publish` | `publish.statements` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_proposition_freeze/job.py#L189) |
 
 ### Accepted input declarations
 

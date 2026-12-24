@@ -200,8 +200,8 @@ Apply the [four walk checks](../processes/walk-charter.md#5-accepting-a-job-the-
 ## Resume and invalidation
 
 The runtime reuses or reruns the whole job, and nothing is read from an earlier attempt. The job runs again
-when the target, its settings or a job it reads from has changed. New `previous_rounds` or a new
-`previous_run` count as well, because `job_lean_model_generation` then runs again first.
+when the target, its settings, its [code](recovery-repair.md#lean-jobs-repeat-when-their-code-changes)
+or a job it reads from has changed. New `previous_rounds` or a new `previous_run` count as well, because `job_lean_model_generation` then runs again first.
 
 A supplied file is known by the SHA-256 in the settings. After changing the file, change the setting too. Until
 then a finished job is still reused, and a job that runs refuses the file.
@@ -251,7 +251,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `collect` | `collect.claims` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_claim_intake/job.py#L272) |
+| `collect` | `collect.claims` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_claim_intake/job.py#L273) |
 
 ### Accepted input declarations
 
