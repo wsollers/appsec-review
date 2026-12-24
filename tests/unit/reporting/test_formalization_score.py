@@ -22,6 +22,7 @@ from appsec_review.lean.determination.facts import NOT_ATTEMPTED
 from appsec_review.lean.determination.finding_words import FindingWords
 from appsec_review.lean.determination.identity import Cost, Dependency, OutsideSource
 from appsec_review.lean.determination.inventory import IncompleteUnit
+from appsec_review.lean.determination.libraries import ThirdPartyCode
 from appsec_review.lean.determination.model import BoundaryBody, BoundaryFunction, ReturnReason
 from appsec_review.lean.determination.result import CheckUse, FactUse, ScriptedAnswer
 from appsec_review.lean.determination.rounds import RoundItem
@@ -739,6 +740,20 @@ def test_bundle_tells_described_functions_of_the_project_from_third_party_code()
         replace(row, outside=image) if row.linkage_name == "read_u16" else row for row in plain.functions))
     assert rests_on(replace(header, generated=(("parse", outside_fact("read_u16")),)), "read_u16") == (
         (), ("Packet library",))
+
+
+def test_bundle_names_the_libraries_that_a_limit_of_the_models_trusts() -> None:
+    target = Target()
+    row = claim(target)
+    proposition = freeze(target, row)
+    made = refuted(target, row, proposition)
+    trusted = ThirdPartyCode(V.ThirdPartyKind.LINKED, "libssl3", "3.0", "/usr/lib/libssl.so.3", "pkg:deb/libssl3@3.0",
+                             ("longjmp",))
+    for libraries, expected in (((trusted,), ("libssl3",)), ((), ())):
+        uses = (replace(made.assumptions[0], third_party=libraries), *made.assumptions[1:])
+        whole = finished(target, (row,), (proposition,), (replace(made, assumptions=uses),))
+        [found] = answers_from_parts("list-1", [[whole]], LISTED).rows.values()
+        assert (found.third_party, found.described) == (expected, ())
 
 
 def test_bundle_takes_a_stop_only_from_the_check_of_the_compiled_code() -> None:
