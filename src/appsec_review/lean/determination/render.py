@@ -131,7 +131,7 @@ from .named_reads import with_names
 from .outside import EXAMPLE, EXT, PREFIX, TERMINATE, Outside, Signature, ends_program, stop_name
 from .proposition import LONGEST, FrozenProposition, LeanStatement, Property, StatementModule, used_assumptions
 from .said_once import once_for_all_versions, one_proof, spaces
-from .stated_limits import beyond_use, leaves_the_whole, open_elements
+from .stated_limits import beyond_use, open_elements
 from .unmodeled import never_ends
 from .vocabulary import (
     AssumptionKind,
@@ -1574,7 +1574,7 @@ def _smaller_limits(question: Question, claim: Claim, kinds: Collection[ModelErr
                     manifest: ModelManifest, failure: str | None) -> Iterator[str]:
     is_open = question.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR
     if (text := open_elements(question.function)) is not None:
-        if leaves_array and not leaves_the_whole(claim, failure):
+        if leaves_array:
             yield (f"ACCESSES THAT LEAVE ONE ELEMENT OF AN ARRAY BUT STAY IN THE ARRAY. {text} The finding could be about such an "
                    "access, so the statement cannot dismiss it.")
         elif is_open:
