@@ -4985,6 +4985,76 @@ def _reference_weaknesses(scope: AcceptedScope) -> dict[str, tuple[str | None, s
     return dict(sorted(found.items()))
 
 
+def degraded_package_manifest(
+    scope: AcceptedScope,
+    settings: PackageSettings,
+    *,
+    cwe_reference: CweReference | None,
+    gaps: Sequence[ScopeGap] = (),
+) -> dict[str, Any]:
+    """Build a schema-valid empty package manifest when lane package assembly degrades."""
+    graph_settings = run_graph_settings(scope.run_root)
+    zero_sev = {sev: 0 for sev in REPORTED_SEVERITIES}
+    zero_admit = {sev: 0 for sev in settings.admit_severities}
+    document: dict[str, Any] = {
+        "schema": MANIFEST_SCHEMA,
+        "assembly_rule": ASSEMBLY_RULE,
+        "package_schema": PACKAGE_SCHEMA,
+        "run_id": scope.run_id,
+        "manifest_sha256": scope.manifest_sha256,
+        "target_snapshot": scope.target_snapshot,
+        "settings": settings.record(),
+        "graph_settings": asdict(graph_settings),
+        "admission": [],
+        "source_dispositions": scope.dispositions.record(),
+        "rules": {
+            "families": dict(FAMILY_RULES),
+            "rank": RANK_RULE,
+            "obligations": OBLIGATION_RULE,
+            "neighborhood": NEIGHBORHOOD_RULE,
+            "slice": SLICE_RULE,
+        },
+        "inputs": ShardSet.identities(scope.shards),
+        "evidence_map_sha256": sha256_hex(scope.evidence_map()),
+        "packages": [],
+        "unit_contexts": [],
+        "units": [],
+        "behavior_model": None,
+        "gaps": [gap.record() for gap in sorted_gaps(gaps)],
+        "cwe_reference": cwe_reference.record() if cwe_reference is not None else None,
+        "counts": {
+            "leads": {family: dict(zero_sev) for family in FAMILIES},
+            "admitted": {family: dict(zero_admit) for family in FAMILIES},
+            "kev_admitted": {family: 0 for family in FAMILIES},
+            "non_lead_observations": {},
+            "dispositions": {
+                "rule": DISPOSITION_RULE,
+                "files": scope.disposition_counts(),
+                "leads": {FIRST_PARTY: 0},
+            },
+            "packages": {"finding_lead": 0, "hunt": 0},
+            "units": {"total": 0, "hunted": 0, "below_cutoff": 0},
+            "neighborhood_bounds": {"call_depth": 0, "dataflow_path": 0},
+        },
+        "audit": {
+            "lane_a": {
+                "status": "passed",
+                "expected": 0,
+                "packaged": 0,
+                "by_family": {family: dict(zero_admit) for family in FAMILIES},
+                "suppressed": 0,
+                "duplicates": 0,
+                "kev_admitted": 0,
+            },
+            "lane_b": {"status": "passed", "listed_leads": 0},
+            "families_available": {family: False for family in FAMILIES},
+        },
+    }
+    validate_schema(MANIFEST_SCHEMA_FILE, document, "package manifest")
+    document["content_sha256"] = sha256_hex(document)
+    return document
+
+
 def publish_packages(assembly: Assembly, out_dir: Path, *, run_root: Path | None = None) -> Path:
     """Write package bytes and the manifest under a run-owned directory, then verify them."""
     out_dir = Path(out_dir)

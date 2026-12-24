@@ -15,7 +15,7 @@ model concurrency is the run-wide review-team semaphore. Ordinary failures becom
 """
 from __future__ import annotations
 
-from appsec_review.interchange import GapCode, bounded_gap_messages, producer_gap
+from appsec_review.interchange import GapCode, ProducerStatus, bounded_gap_messages, producer_gap
 
 from collections import defaultdict
 from dataclasses import dataclass
@@ -96,8 +96,8 @@ from appsec_review.review.ledger import LedgerWriter, project
 from appsec_review.review.models import CellStatus, ChainStatus, IntegrityError, Lane, Predicate
 from appsec_review.review.packages import (
     ASSEMBLY_RULE, Assembly, Package, PackageSettings, UnitContext as PackageUnitContext,
-    assemble_packages, publish_packages, resolve_package_document, resolve_sca_review_lens,
-    verify_package_manifest,
+    assemble_packages, degraded_package_manifest, publish_packages, resolve_package_document,
+    resolve_sca_review_lens, verify_package_manifest,
 )
 from appsec_review.review.packages import GraphContext, admitted_leads, rank_hunt_candidates, sorted_collection
 from appsec_review.review.references import load_cwe_reference
@@ -1079,33 +1079,45 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             gap_record: Mapping[str, Any] | None = None,
         ) -> Mapping[str, Any]:
             del gap_record
-            manifest_ref = unit.output("scope.accept_manifest")
-            manifest_path = unit.job.run_root / manifest_ref["manifest_path"]
-            manifest_doc = _read(unit.job.run_root, _artifact(unit.job.run_root, manifest_path))
+            settings = _settings(unit)
+            scope = _scope(unit)
+            _vocabulary, crosswalk = _taxonomy(repo(unit))
+            fallback_cwes = frozenset(
+                item
+                for item in (
+                    normalize_cwe(tag.split(":", 1)[1])
+                    for tag in crosswalk_tags(crosswalk)
+                    if tag.startswith("cwe:")
+                )
+                if item
+            )
+            reference = load_cwe_reference(unit.job.run_root).with_fallback(fallback_cwes)
             gap_msg = f"{lane.value}: degraded lane package assembly ({reason[:160]})"
+            manifest_doc = degraded_package_manifest(
+                scope,
+                PackageSettings.from_review_settings(settings),
+                cwe_reference=reference,
+                gaps=(ScopeGap(JOB_ID, lane.value, "failed", gap_msg),),
+            )
+            manifest_out_ref = _write(
+                unit,
+                f"{lane.value}-degraded-package-manifest.json",
+                manifest_doc,
+                artifact=INFERENCE_REVIEW_PACKAGES,
+            )
+            verify_package_manifest(unit.job.run_root / manifest_out_ref["path"], run_root=unit.job.run_root)
             document = {
                 "schema": "appsec-review/inference-review-lane-packages/1",
                 "lane": lane.value,
-                "package_manifest": _artifact(unit.job.run_root, manifest_path),
+                "package_manifest": manifest_out_ref,
                 "package_manifest_content_sha256": manifest_doc["content_sha256"],
                 "lane_counts": {item.value: 0 for item in Lane},
                 "packages": [],
-                "admission": manifest_doc.get("admission", []),
-                "accepted_cwe_ids": [],
-                "cwe_reference": base_reference.record(),
+                "admission": [],
+                "accepted_cwe_ids": sorted(item for item in reference.accepted_ids if item),
+                "cwe_reference": reference.record(),
                 "rule_predicates": {},
-                "units": [
-                    {
-                        "unit_key": row["unit_key"],
-                        "position": row["position"],
-                        "hunted": False if lane is Lane.HUNT else row["hunted"],
-                        "source_ids": row["source_ids"],
-                        "coverage_scope": row["coverage_scope"],
-                        "hunt_area": row.get("hunt_area"),
-                        "hunt_gap": f"assembly_degraded:{reason[:80]}" if lane is Lane.HUNT else row.get("hunt_gap"),
-                    }
-                    for row in manifest_doc.get("units", ())
-                ],
+                "units": [],
                 "hunt_plan": {"status": "degraded", "reason": reason[:160]},
             }
             out: dict[str, Any] = {
@@ -1115,13 +1127,32 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 "terminal_status": ProducerStatus.COMPLETED_WITH_GAPS.value,
             }
             if lane is Lane.LEAD:
+                from appsec_review.review.excluded_leads import SCHEMA as EXCLUDED_LEADS_SCHEMA
+
                 excluded_doc = {
-                    "schema": "appsec-review/excluded-leads/1",
+                    "schema": EXCLUDED_LEADS_SCHEMA,
                     "run_id": unit.job.run_id,
-                    "manifest_sha256": manifest_ref["manifest_sha256"],
-                    "excluded": [],
+                    "manifest_sha256": scope.manifest_sha256,
+                    "policy": {
+                        "lead_admission": list(settings.lanes.lead_admission),
+                        "lead_admission_basis": settings.lanes.lead_admission_basis,
+                        "lead_admission_kev": settings.lanes.lead_admission_kev,
+                        "exploration_enabled": settings.lanes.exploration_enabled,
+                        "exploration_reserve": settings.lanes.exploration_reserve,
+                    },
+                    "counts": {
+                        "observations": 0,
+                        "admitted": 0,
+                        "excluded": 0,
+                        "by_residual_coverage": {},
+                        "by_exclusion": {},
+                        "hunted": 0,
+                    },
+                    "leads": [],
                 }
-                out["excluded_leads"] = _write(unit, "excluded-leads.json", excluded_doc, artifact=INFERENCE_REVIEW_PACKAGES)
+                out["excluded_leads"] = _write(
+                    unit, "excluded-leads.json", excluded_doc, artifact=INFERENCE_REVIEW_PACKAGES
+                )
             return out
 
         handler.salvage_degraded = salvage_degraded  # type: ignore[attr-defined]

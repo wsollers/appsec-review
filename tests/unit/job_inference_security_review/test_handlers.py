@@ -562,3 +562,67 @@ def test_audit_publish_rejects_disagreeing_lane_warrants_and_obligations(_early_
             inputs=bad_ob_inputs,
             settings=audit_settings,
         )
+
+
+def test_assemble_salvage_degraded_completes_downstream_and_decision_audit(_packages_template, tmp_path, monkeypatch) -> None:
+    config_path, run_root = _clone_workspace(_packages_template.base, _packages_template.run_id, tmp_path)
+    base_settings = load_config(config_path).job(JOB_ID).typed_settings
+    fast_settings = _fast_settings(base_settings, triage_enabled=False, budget_packages=1)
+    job = build_job(infer=_fast_infer(ScriptedInfer({"ids": _packages_template.ids}), zero_claims=True), repository_root=ROOT)
+    shutil.rmtree(
+        run_root / "jobs" / JOB_ID / "default" / "attempt-u1" / "out" / "inference_review_packages",
+        ignore_errors=True,
+    )
+    job_ctx = _make_job_ctx(run_root, config_path, _packages_template.run_id, job, typed_settings=fast_settings)
+
+    outputs: dict[str, dict] = {k: v for k, v in _packages_template.outputs.items() if k in EARLY_UNITS[:4]}
+
+    for uid, expected_lane in (
+        ("packages.assemble_lead_packages", "lead"),
+        ("packages.assemble_hunt_packages", "hunt"),
+    ):
+        unit = next(item for item in job.units if item.unit_id == uid)
+        step_id, task_id = uid.split(".", 1)
+        unit_root = job_ctx.attempt_root / "steps" / step_id / "tasks" / task_id
+        unit_root.mkdir(parents=True, exist_ok=True)
+        u_ctx = UnitContext(
+            job=job_ctx,
+            unit_id=uid,
+            step_id=step_id,
+            task_id=task_id,
+            unit_root=unit_root,
+            outputs=outputs,
+        )
+        with publication_scope(job_ctx):
+            salvaged = dict(unit.handler.salvage_degraded(u_ctx, reason="simulated_assembly_fault"))
+        assert salvaged["terminal_status"] == "COMPLETED_WITH_GAPS"
+        assert salvaged["package_count"] == 0
+        assert salvaged["gaps"] == [f"{expected_lane}: degraded lane package assembly (simulated_assembly_fault)"]
+        lane_pkg_doc = _read(job_ctx.run_root, salvaged["artifact"])
+        assert lane_pkg_doc["lane"] == expected_lane
+        assert lane_pkg_doc["cwe_reference"]["accepted_count"] >= 1
+        outputs[uid] = salvaged
+
+    assert _read(job_ctx.run_root, outputs["packages.assemble_lead_packages"]["excluded_leads"])["schema"] == (
+        "appsec-review/inference-review-excluded-leads/1"
+    )
+
+    for uid in EARLY_UNITS[6:] + LATE_UNITS[:-1]:
+        outputs[uid] = _run_unit(job, job_ctx, uid, outputs)
+
+    audit_validated: list[bool] = []
+
+    def _capture_audit(*, run_root, attempt_root, origin, scope, collection, inputs, settings):
+        for ref in inputs.package_sets:
+            pkg_set = json.loads((run_root / ref["path"]).read_text(encoding="utf-8"))
+            m_doc = json.loads((run_root / pkg_set["package_manifest"]["path"]).read_text(encoding="utf-8"))
+            expected = origin.lead_package_manifest_sha256.value if pkg_set["lane"] == "lead" else origin.package_manifest_sha256
+            assert m_doc["schema"] == "appsec-review/review-package-manifest/1"
+            assert m_doc["content_sha256"] == expected
+        audit_validated.append(True)
+        raise AuditUnavailable("input_unavailable: skip enc")
+
+    monkeypatch.setattr(job_audit, "publish_decision_audit", _capture_audit)
+    outputs["publication.publish_handoff"] = _run_unit(job, job_ctx, "publication.publish_handoff", outputs)
+    assert outputs["publication.publish_handoff"]["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert audit_validated == [True]
