@@ -34,6 +34,7 @@
         "DN-0A8BE9": "be2fc49da610c1df7aed7d450f3e029984fdc432f24fecffc445f322a6d488f4",
         "DN-0AEB48": "dd2aaf201b795d0c03efd6b9cf1110f6ca1c594bc3b91ce940b583c503e8447d",
         "DN-0F8E41": "3444bc722aa547b138a3f2269b35d8581952bc3eac8277970d1f485bdbd60422",
+        "DN-137E4A": "3fa1c9f60f7ed68d53745999dedecb0ec34ee8256825d9c093d3d4a7a85d90f9",
         "DN-1E66AC": "d21cd269cec46511ef54bf6d83dca46b7f6bf5a9ba5bf42096d384c6636219cf",
         "DN-1EE31B": "071ffca006822d4ac8a72b515b4eb7adbde1395be21163984306de098d208da6",
         "DN-2414A0": "3873b52cb8a49bd0f7eca615bfb3556b68d8f8dd4ca71ffd0d9665a51362b79a",
@@ -365,6 +366,10 @@
       "continued_only": true
     },
     {
+      "commit": "090b7504630b20f1780a07a193860beb04253588",
+      "continued_only": true
+    },
+    {
       "commit": "28850e0f2a2c99eaac8aa5b8f920a5960614aa87",
       "continued_only": true
     },
@@ -382,7 +387,7 @@
     },
     {
       "commit": null,
-      "still_missing": "a passed repeated test of 561f4f406, which fixes three more gaps in the question about callers"
+      "still_missing": "the fix for the question about callers that 561f4f406 left open. The repeated test failed: 18 of 32 new cases ended in a wrong refutation. The fix comes with the change of which callers without source stop a yes, and a repeated test follows"
     },
     {
       "commit": null,
@@ -418,13 +423,17 @@
     },
     {
       "commit": null,
+      "still_missing": "the fix so that a contract condition isn't false for ordinary calls: in disjoint(...), a piece (p, distance(p, q)) makes the whole condition false if p is null, as with an empty std::vector. It needs the change in the library with a list of every such distance(...), the corrected contracts, and a repeated test"
+    },
+    {
+      "commit": null,
       "continued_only": true,
       "still_missing": "the fix so that the input that broke a description runs again with the corrected text"
     },
     {
       "commit": null,
       "continued_only": true,
-      "still_missing": "a passed repeated test of 516e69dcd, so that after a change of the code only new code of the function itself lets a recorded difference end"
+      "still_missing": "a passed repeated test of 516e69dcd, so that after a change of the code a recorded difference ends only with new code of the function itself, or because the input already agreed in an earlier round on the recorded code (090b75046)"
     },
     {
       "commit": null,

@@ -21,7 +21,8 @@ NEED = "plain(p, n.toNat)"
 SHORT = ensures("result.toNat ≤ n.toNat")
 STOPS = replace(NO_UB, may_abort=True)
 NO_MODEL: dict[str, Any] = {
-    "status": V.FunctionModelStatus.NOT_MODELED, "model_symbol": None, "model_sha256": None, "result_type": None,
+    "status": V.FunctionModelStatus.NOT_MODELED, "model_symbol": None, "model_sha256": None,
+    "model_text_sha256": None, "result_type": None,
     "not_modeled_reason": V.NotModeledReason.INLINE_ASSEMBLY, "not_modeled_detail": "asm at line 3",
     "unchecked_limits": None, "unchecked_elements": None, "unchecked_use": None}
 READ_U16 = SourceLocation(PATH, 4, None, None, "read_u16", sha("line"))
