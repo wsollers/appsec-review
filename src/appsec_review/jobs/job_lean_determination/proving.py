@@ -48,6 +48,8 @@ FIXED_TEXT = "lean-proof-writer"
 _FULL_ATTEMPTS = 2
 #: Room for the bodies of called functions. Of the others only the parameters are shown.
 _CALLED_CHARACTERS = 40_000
+#: A function that a lemma speaks about.
+_NAMED = re.compile(r"(Model\.[\w.]+)\.run\b")
 _EARLIER_CHARACTERS = 60_000
 _OUT_OF_MEMORY = "excessive memory consumption"
 _SPLIT_ADVICE = ("Lean ran out of memory or time, which says nothing about whether the lemma holds. Move the "
@@ -575,8 +577,7 @@ class ProofSearch:
         """What the writer sees besides its fixed text: this function, the lemmas it can use, its last attempts."""
         frozen, support = work.statement.statement, set(work.texts) - set(work.model)
         start = (*group.functions, *(frozen.imports if group.whole else work.contents))
-        called = dict.fromkeys(name for row in group.functions for name in IMPORT.findall(work.model[row])
-                               if name in work.model and name not in group.functions)
+        called = _callees(work, group.functions)
         group.offered = {name: work.offered(name) for name in called}
         lemmas = [row.shown(row.name in group.made) for row in work.kept
                   if row.name in group.made or row.offers and row.function in {*group.functions, *called}]
@@ -697,8 +698,25 @@ class ProofSearch:
             reply.agent.model, folder, reply.cache_tokens, reply.cache_write_tokens, reply.refused_by))
 
 
+def _callees(work: _Work, functions: Sequence[str]) -> list[str]:
+    """What these functions call, then what is behind that: the nearest first, and only what still has room.
+
+    Where there are lemmas about a function, its code is not needed: only what those lemmas name is followed.
+    """
+    found = list(dict.fromkeys(name for row in functions for name in IMPORT.findall(work.model[row])
+                               if name in work.model and name not in functions))
+    room = _CALLED_CHARACTERS - sum(len(work.model[name]) for name in found)
+    for name in found:
+        about = [text for row in work.kept if row.function == name and row.offers for text in row.shown(False)["lemmas"]]
+        for other in _NAMED.findall("\n".join(about)) if about else IMPORT.findall(work.model[name]):
+            if other in work.model and other not in (*functions, *found) and len(work.model[other]) <= room:
+                room -= len(work.model[other])
+                found.append(other)
+    return found
+
+
 def _called(texts: Mapping[str, str]) -> list[dict[str, str]]:
-    """The functions that are called directly, with their code as far as there is room, shortest first."""
+    """The called functions, with their code as far as there is room, shortest first."""
     room, shown = _CALLED_CHARACTERS, {}
     for name, text in sorted(texts.items(), key=lambda row: (len(row[1]), row[0])):
         room -= len(text)

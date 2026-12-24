@@ -19,6 +19,7 @@ from appsec_review.interchange import GapCode, ProducerStatus
 from ._fields import Document, Fields, optional_field, unique_by
 from .bundle import (
     ClaimHistory,
+    Opened,
     RoundBundle,
     SavedPart,
     follow_problems,
@@ -570,19 +571,19 @@ def complete_uncovered(current: UncoveredClaims, previous: UncoveredClaims | Non
 
 
 def save_run(directory: Path, run: SavedRun, bundles: Iterable[RoundBundle],
-             previous: Iterable[SavedPart] = ()) -> DocumentRef:
+             previous: Iterable[SavedPart] = (), opened: Opened | None = None) -> DocumentRef:
     """Write a run record to a new or empty directory, read it back, and return its reference."""
     rounds, part = tuple(bundles), run.uncovered
     require((*check_run(run, rounds), *check_followed_run(run, rounds, previous)), "the run cannot be saved")
     write_files(directory, RUN_NAME, run.record,
                 (run.claims, part.claims, *(row for name in _LISTS for row in getattr(part, name))), part.sources)
-    load_run(directory, run.ref.sha256)
+    load_run(directory, run.ref.sha256, opened)
     return run.ref
 
 
-def load_run(directory: Path, expected_sha256: str) -> SavedRun:
+def load_run(directory: Path, expected_sha256: str, opened: Opened | None = None) -> SavedRun:
     """Read a run record. Its bundles are not looked at, so use ``previous_parts`` before relying on it."""
-    saved = open_files(directory, RUN_NAME, RunRecord.from_mapping, expected_sha256)
+    saved = open_files(directory, RUN_NAME, RunRecord.from_mapping, expected_sha256, opened)
     record, one, many = saved.index, saved.one, saved.many
     row = record.uncovered
     uncovered = UncoveredClaims(

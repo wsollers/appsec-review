@@ -6,7 +6,7 @@ import json
 from pathlib import Path, PurePosixPath
 
 from appsec_review.jobs.artifacts import LEAN_ROUND_BUNDLE, LEAN_RUN_RECORD
-from appsec_review.lean.determination.bundle import RoundBundle, load_bundle
+from appsec_review.lean.determination.bundle import Opened, RoundBundle, load_bundle
 from appsec_review.lean.determination.run_record import RUN_NAME, RunRecord, SavedRun, load_run, previous_parts
 from appsec_review.runtime.artifacts import sanitize_instance_slug
 from appsec_review.runtime.job import JobContext
@@ -26,10 +26,11 @@ def round_folder(contract_id: str) -> str:
 def read_saved(run_folder: Path, rounds_folder: Path | None) -> tuple[SavedRun, tuple[RoundBundle, ...]]:
     """The saved run and all of its rounds, checked against each other."""
     digest = hashlib.sha256((run_folder / RUN_NAME).read_bytes()).hexdigest()
-    run = load_run(run_folder, digest)
+    opened: Opened = {}
+    run = load_run(run_folder, digest, opened)
     if rounds_folder is None and run.record.rounds:
         raise ValueError("the rounds of the run were not published")
-    rounds = tuple(load_bundle(rounds_folder / round_folder(row.contract.id), row.sha256)
+    rounds = tuple(load_bundle(rounds_folder / round_folder(row.contract.id), row.sha256, opened)
                    for row in run.record.rounds) if rounds_folder is not None else ()
     previous_parts(run, rounds)
     return run, rounds
