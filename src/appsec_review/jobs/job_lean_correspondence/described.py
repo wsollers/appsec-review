@@ -59,7 +59,7 @@ def descriptions(state: DecisionState) -> dict[str, Described]:
     """Every assumption that says in Lean what a function outside the model does, by ID."""
     described = checkable_descriptions(state.contract, state.manifest)
     libraries = {row.words.library_id for row in described_libraries(state.contract.libraries)}
-    variables = tuple({row.name: row for function in state.manifest.functions for row in function.variables}.values())
+    variables = state.manifest.variables
     out = {}
     for generated in state.manifest.generated_assumptions:
         name = generated.assumption_id

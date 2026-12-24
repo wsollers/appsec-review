@@ -18,8 +18,8 @@ program could have would make a failure look real. So the types decide what may 
   ``std::vector`` can change, and their count changes together with everything that records it.
 * A ``std::map`` can lose entries, and get copies of those that it has with other keys. Its nodes are linked again
   each time, with the keys in order. The other links and counts of library objects stay as generated.
-* A variable of the program can change like an object of its type, but not its size, and no pointer is led to
-  it. One without a debug type stays as generated.
+* A variable of the program can change like an object of its type, but not its size. A pointer
+  is led to it only where a condition names it. One without a debug type stays as generated.
 """
 
 from __future__ import annotations
@@ -163,6 +163,8 @@ class Attempt:
             n = self.value(t.args[0])
             return n <= ENTRIES and all(self.value(t.value.at(i)[0]) for i in range(n))
         args = [self.value(a) for a in t.args]
+        if op == "inVariable":
+            return args[0][0] == self.stored.get(PREFIX + t.value, NULL[0] - 1)
         if op == "¬":
             return not args[0]
         if op == "true":
@@ -433,7 +435,9 @@ class Attempt:
             return cell.nullable and to == NULL
         if self.types.numbers(cell.type):
             unit = self.types.size(cell.type) or 1
-            return to[0] in self.layout.arrays and 0 <= to[1] <= self.size_of(to) and to[1] % unit == 0
+            # A variable never grows, so it is no array here, but a condition can name it.
+            known = to[0] in self.layout.arrays or to[0] in self.stored.values()
+            return known and 0 <= to[1] <= self.size_of(to) and to[1] % unit == 0
         return to in self.layout.homes.get(cell.type, ())
 
     def grow(self, b: int, size: int) -> bool:
@@ -641,6 +645,9 @@ class Attempt:
             return False  # what says how many entries there are changes that
         if op == "notInVariable" and not want:
             return False  # no pointer is led to a variable
+        if op == "inVariable" and want:
+            at = self.stored.get(PREFIX + t.value)
+            return at is not None and self.put(args[0], (at, 0))
         if not want:
             at = 1 if op == "owned" else 0
             return self.put(args[at], NULL)
