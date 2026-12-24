@@ -26,6 +26,7 @@ from appsec_review.lean.determination.checker import (
     ProofModule,
     Question,
     Refusal,
+    SharedModels,
     UnusableQuestion,
 )
 from appsec_review.lean.determination.dependencies import proposition_dependencies
@@ -35,7 +36,8 @@ from appsec_review.lean.determination.proposition import LeanStatement, Statemen
 from appsec_review.lean.determination.render import Form
 from appsec_review.lean.determination.result import ProofPart, SatisfiabilityCheck
 from appsec_review.lean.determination.said_once import BY_PARTS
-from appsec_review.lean.extract.library import support_digest
+from appsec_review.lean.extract.compiled_modules import INDEX_NAME
+from appsec_review.lean.extract.library import support_digest, support_modules
 from appsec_review.lean.proof_library import proof_library_digest
 from tests.unit.lean_determination.examples import FACT, ROOT, Target, buffered, claim, freeze, function, sha
 from tests.unit.lean_determination.scenes import Scene, only
@@ -253,6 +255,8 @@ def listed(folder: Path, model: Mapping[str, str]) -> tuple[LeanModule, ...]:
 @dataclass(frozen=True)
 class Asked:
     checker: ProofChecker
+    package: Path
+    shared: SharedModels
     model: CompiledModel
     true: Question
     false: Question
@@ -281,8 +285,9 @@ def asked(tmp_path_factory: pytest.TempPathFactory) -> Asked:
     checker = ProofChecker(ROOT, root / "run")
     manifest = replace(TARGET.manifest, modules=listed(root, {"Model.Packet": MODEL}), functions=tuple(
         replace(row, model_symbol=SYMBOLS.get(row.function_id, row.model_symbol)) for row in TARGET.manifest.functions))
-    model = checker.compile_model(manifest, root)
-    return Asked(checker, model, ask(checker, model, TRUE), ask(checker, model, FALSE))
+    shared = SharedModels()
+    model = checker.compile_model(manifest, root, shared)
+    return Asked(checker, root, shared, model, ask(checker, model, TRUE), ask(checker, model, FALSE))
 
 
 @pytest.mark.parametrize("case", sorted(CASES))
@@ -328,6 +333,23 @@ def test_accepts_an_honest_proof_and_only_of_the_frozen_constant(asked: Asked) -
     same = FROZEN + f"abbrev Same : Prop := {STATEMENT}\ntheorem {THEOREM} : Same := by\n  show {STATEMENT}\n" + HONEST
     assert asked.check(same, asked.true).refusal is Refusal.DIFFERENT_STATEMENT
     assert asked.check(source).refusal is Refusal.DOES_NOT_COMPILE
+
+
+def test_a_model_that_another_run_compiled_counts_like_one_compiled_here(asked: Asked, tmp_path: Path) -> None:
+    checker, folder, manifest = ProofChecker(ROOT, tmp_path / "run"), asked.model.folder, asked.model.manifest
+    assert manifest is not None and asked.model.taken_over == {} and asked.checker.tool == checker.tool
+    asked.shared.modules.save(folder, asked.checker._lean)
+    index = hashlib.sha256((folder / INDEX_NAME).read_bytes()).hexdigest()
+    shared = checker.shared_models(folder, index)
+    model = checker.compile_model(manifest, asked.package, shared)
+    assert model.taken_over.keys() == {"Model.Packet", *support_modules()} and len(shared.modules.reused) == len(model.taken_over)
+
+    question = ask(checker, model, TRUE)
+    done = checker.check(question, THEOREM, FROZEN + f"theorem {THEOREM} : {STATEMENT} := by\n" + HONEST)
+    assert done.evidence is not None, done.detail
+    assert json.loads(done.log_path.read_text())["taken_over"]["index_sha256"] == index
+    other = checker.check(question, THEOREM, FROZEN + f"theorem {THEOREM} : True := trivial\n")
+    assert (other.evidence, other.refusal) == (None, Refusal.DIFFERENT_STATEMENT), other.detail
 
 
 def test_links_left_for_the_host_lead_nowhere(asked: Asked, tmp_path: Path) -> None:

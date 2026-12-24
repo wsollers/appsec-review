@@ -68,9 +68,10 @@ _MEANS = {
     "distinct": "no two of the objects have a byte or private memory in common.",
     "disjoint": "no two of the pieces of memory in it have a byte or private memory in common. each(i, n, X) and every(i, n, X) "
                 "stand for one piece for each whole number i from 0 to n - 1, or only for those for which C holds in 'X if C', "
-                "and string(p, n) for n pieces. A piece at null is empty. If something that says where a piece is is not "
-                "there, the whole condition is false; C is read first, and the piece only if C holds. Whether the objects "
-                "are valid is not part of it: one that is not valid owns nothing here.",
+                "and string(p, n) for n pieces. A piece at null is empty, whatever its size is and also if its size has no "
+                "value. If something else that says where a piece is is not there, the whole condition is false; C is read "
+                "first, and the piece only if C holds. Whether the objects are valid is not part of it: one that is not "
+                "valid owns nothing here.",
     "text": "p points to a std::string. The text is the number of characters it counts, from where it says they are. It "
             "has no value if one of them is missing or was never set.",
     "c_text": "p points to a zero-terminated string. The text is what comes before the first zero byte.",

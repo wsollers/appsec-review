@@ -14,7 +14,7 @@ from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.describing import LIBRARIES_DIR
 from appsec_review.lean.determination.inventory import CallGraph
 from appsec_review.lean.determination.libraries import (
-    LibraryDescriptions, LibraryFunction, LibraryLimit, LibrarySymbol, LibraryTerms, UnusedName,
+    LibraryDescriptions, LibraryFunction, LibraryLimit, LibrarySymbol, LibraryTerms, Package, UnusedName,
 )
 from appsec_review.lean.determination.searching import NameUse, ProgramSearch, WantedNames
 from appsec_review.lean.determination.vocabulary import AuthorKind
@@ -29,6 +29,7 @@ from tests.unit.job_lean_model_generation.test_job import FILES, NAME, Bench, be
 from tests.unit.job_lean_model_generation.test_uncaught import STARTS, programs
 
 NAMES = ("setvbuf", "stdout")
+TLS = Package("libtls1", "1.2", "pkg:deb/ubuntu/libtls1@1.2")
 
 
 def search(folder: Path, *lines: str, own: Collection[str] = ("parse",), names: Collection[str] = NAMES,
@@ -132,11 +133,57 @@ def test_a_program_without_known_callers_is_searched_and_open(tmp_path: Path) ->
     assert used(first) == [("setvbuf", "serve", "a.cpp", 2)] and not second.uses, "each program has its own answer"
 
 
+SETS = "%s = call ptr @signal(i32 2, ptr @stop) ; "
+
+
+@pytest.mark.parametrize(("lines", "counts"), [
+    pytest.param(["main call load"], False, id="no-handler"),
+    pytest.param([f"main ir {SETS % '%o'}%r = call i32 @load(i32 1) ; ret i32 0", "stop and 1"], False, id="handler-elsewhere"),
+    pytest.param([f"main ir {SETS % '%o'}%r = call i32 @load(i32 1) ; ret i32 0", "stop call load"], True, id="handler-reaches-it"),
+    pytest.param([f"main ir {SETS % '%o'}ret i32 0", "stop call longjmp"], True, id="handler-jumps"),
+    pytest.param([f"main ir {SETS % '%o'}%r = call i32 @load(i32 1) ; ret i32 0", f"stop ir {SETS % '%o'}ret i32 0"], False,
+                 id="handler-sets-itself-again"),
+    pytest.param([f"main ir {SETS % '%o'}%r = call i32 @load(i32 1) ; ret i32 0",
+                  "stop ir %o = call ptr @signal(i32 2, ptr @last) ; ret i32 0", "last call load"], True,
+                 id="handler-sets-another"),
+    pytest.param(["main ir %o = call ptr @signal(i32 13, ptr inttoptr (i64 1 to ptr)) ; %p = call ptr @signal(i32 2, ptr null) ; "
+                  "%r = call i32 @load(i32 1) ; ret i32 0"], False, id="ignored-and-default"),
+    pytest.param(["main ir %o = call ptr @signal(i32 13, ptr inttoptr (i64 8 to ptr)) ; %r = call i32 @load(i32 1) ; ret i32 0"],
+                 True, id="another-number"),
+    pytest.param(["main ir %h = load ptr, ptr @more ; %o = call ptr @signal(i32 2, ptr %h) ; %r = call i32 @load(i32 1) ; ret i32 0",
+                  "more top external global ptr"], True, id="handler-not-known"),
+    pytest.param(["main ir %o = call ptr @signal(i32 2, ptr @far) ; %r = call i32 @load(i32 1) ; ret i32 0"], True,
+                 id="handler-without-code"),
+    pytest.param([f"main ir {SETS % '%o'}%p = ptrtoint ptr @signal to i64 ; %r = call i32 @load(i32 1) ; ret i32 0", "stop and 1"],
+                 True, id="address-of-signal"),
+    pytest.param(["main ir %h = load ptr, ptr @hooks ; %r = call i32 @load(i32 1) ; ret i32 0", "hooks top global ptr @signal",
+                  "extra call signal"], True, id="signal-in-a-table"),
+    pytest.param(["main call load sigaction"], True, id="sigaction"),
+    pytest.param([f"main ir {SETS % '%o'}%r = call i32 @load(i32 1) ; ret i32 0", "stop call puts"], True, id="handler-calls-a-library"),
+    pytest.param([f"main ir {SETS % '%o'}%r = call i32 @load(i32 1) ; ret i32 0",
+                  "stop ir %h = load ptr, ptr @more ; %r = call i32 %h(i32 1) ; ret i32 0", "more top external global ptr"], True,
+                 id="handler-calls-a-pointer"),
+    pytest.param([f"main ir {SETS % '%o'}%r = call i32 @load(i32 1) ; ret i32 0",
+                  'stop ir call void asm "\\09nop\\0A", ""() ; ret i32 0'], True, id="handler-with-assembly"),
+    pytest.param(["main call load", "never_run ir %o = call ptr @signal(i32 2, ptr @load) ; ret i32 0"], False,
+                 id="set-where-nothing-runs"),
+])
+def test_a_jump_counts_if_a_signal_handler_may_reach_it(tmp_path: Path, lines: list[str], counts: bool) -> None:
+    found, = search(tmp_path, *lines, "load call longjmp", "parse and 1", names=("longjmp", "setvbuf"))
+    assert found.uses and {(row.name, row.outside_handlers) for row in found.uses} == {("longjmp", not counts)}
+    assert not found.missing
+
+
+def test_only_jumps_are_judged_by_the_handlers(tmp_path: Path) -> None:
+    found, = search(tmp_path, "main call load", "load call longjmp setvbuf", "parse and 1", names=("longjmp", "setvbuf"))
+    assert {row.name: row.outside_handlers for row in found.uses} == {"longjmp": True, "setvbuf": False}
+
+
 def libraries(*names: str, **homes: tuple[str, ...]) -> LibraryImports:
     """A C library, a library for TLS that needs a missing one and imports ``setvbuf``, and an archive."""
     return LibraryImports(frozenset(names or NAMES), ("libc",), homes, {
         "libc": LinkedFile("c" * 64, frozenset(), (), ()),
-        "libtls": LinkedFile("d" * 64, frozenset({"setvbuf"}), ("libc", "libdeep"), ("libgone.so.1",)),
+        "libtls": LinkedFile("d" * 64, frozenset({"setvbuf"}), ("libc", "libdeep"), ("libgone.so.1",), package=TLS),
         "libdeep": LinkedFile("e" * 64, frozenset({"stdout"}), (), ())})
 
 
@@ -145,7 +192,8 @@ def test_only_the_libraries_that_the_program_gets_count(tmp_path: Path) -> None:
     quiet, = search(tmp_path, *lines, libraries=libraries(puts=("libc",), connect=("libtls",)))
     assert not quiet.uses and not quiet.missing
     found, = search(tmp_path / "tls", "main call connect", *lines[1:], libraries=libraries(connect=("libtls",)))
-    assert found.uses == (NameUse("setvbuf", "libtls", None, None, "d" * 64), NameUse("stdout", "libdeep", None, None, "e" * 64))
+    assert found.uses == (NameUse("setvbuf", "libtls", None, None, "d" * 64, TLS),
+                          NameUse("stdout", "libdeep", None, None, "e" * 64))
     assert found.missing == ("The build image does not have libgone.so.1, which libtls needs.",)
 
 
@@ -188,6 +236,7 @@ def image(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, always: Sequence[str]
     monkeypatch.setattr(inside, "linked", lambda compiler: list(always))
     monkeypatch.setattr(inside, "nameable", lambda compiler: list(others))
     monkeypatch.setattr(inside, "folders", lambda compiler: ["/lib"])
+    monkeypatch.setattr(inside, "package", lambda path: plain(TLS) if path == "/lib/libtls.so" else None)
     monkeypatch.setattr(inside.os.path, "isfile", lambda path: path in SYMBOLS)
     monkeypatch.setattr(inside.os.path, "realpath", lambda path: path)
     monkeypatch.setattr(inside, "Path", lambda path: type("File", (), {"read_bytes": lambda self: path.encode()})())
@@ -206,6 +255,8 @@ def test_the_image_says_what_a_program_gets_with_each_symbol(monkeypatch: pytest
         "/lib/libtls.so": (["setvbuf", "stdout"], ["/lib/libdeep.so"], ["libgone.so"]),
         "/lib/libdeep.so": (["setvbuf"], [], [])}
     assert len({row["sha256"] for row in got["files"].values()}) == 5
+    assert {name: row["package"] for name, row in got["files"].items() if "package" in row} == {
+        "/lib/libpart.a(fork.o)": None, "/lib/libtls.so": plain(TLS), "/lib/libdeep.so": None}, "for the files that use a name"
 
 
 def test_a_library_of_every_program_comes_before_a_stand_in(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

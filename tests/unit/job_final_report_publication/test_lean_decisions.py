@@ -18,8 +18,10 @@ from appsec_review.jobs.artifacts import (
 from appsec_review.jobs.job_final_report_publication import build_job
 from appsec_review.jobs.job_final_report_publication import job as report_job
 from appsec_review.jobs.lean_decisions import PAGE_INPUTS, NoDecisions, read_decisions
+from appsec_review.observability.events import PipelineLog
 from appsec_review.orchestration.topology import wave1_dependencies
 from appsec_review.reporting.lean_marks import LABEL, PAGE_HTML, PAGE_MARKDOWN, SECTION, LeanReportError
+from appsec_review.reporting.linked_page import render_markdown
 from appsec_review.runtime import Job
 from appsec_review.runtime.registry import builtin_registry
 from tests.unit.lean_determination.published import (
@@ -98,6 +100,17 @@ def test_the_decisions_change_only_what_people_read(tmp_path: Path, monkeypatch:
                     f"Lean: {finding}. Rejected by the review and confirmed by Lean: V-2.") in shown.replace(r"\allowbreak{}", "").replace("{-}", "-")
     for files in (kept, moved):
         assert "## Refuted (1)" in files[PAGE_MARKDOWN] and "What it rests on" in files[PAGE_MARKDOWN]
+
+
+def test_the_page_has_the_job_times_from_the_log_of_the_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = _setup_run(tmp_path, monkeypatch)
+    publish(run.root, small_run(), {})
+    for event in ("JOB_STARTED", "JOB_SUCCEEDED"):
+        PipelineLog(run.root).write(event, run_id=run.root.name, job_id=LEAN_RUN_RECORD.job, attempt_id="attempt_0001")
+    found = read_decisions(run.job_ctx, move_refuted=False)
+    assert found
+    text = render_markdown(found.page(run.job_ctx, run.root / "out"))
+    assert re.search(rf"^\| `{LEAN_RUN_RECORD.job}` \| 1 \| \d+ms \|$", text, re.M)
 
 
 def test_a_run_without_a_saved_lean_run_reports_as_before(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

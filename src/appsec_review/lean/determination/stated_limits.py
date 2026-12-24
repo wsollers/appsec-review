@@ -9,114 +9,112 @@ and then a proof that nothing goes wrong does not answer it:
   ``size()`` of a vector. The rest is allocated, so the model reports nothing there. The generator lists in
   ``ModelFunction.unchecked_use`` where the code uses memory that can have such a rest. Behind a pointer
   parameter there is none if the contract promises exactly as many bytes as another parameter says.
+- A piece of a larger block. An allocator of the program gets one block from the system and hands out parts of it.
+  A write past such a part stays in the block. The manifest does not say where a returned pointer leads, so every
+  function of the program that hands out a pointer counts.
 
-What a claim means is decided by its words. They count as the smaller limit unless they clearly say that the
-whole array, block or object is left. A property that states the limit itself, such as a postcondition, could
-still answer a claim about the part in use, but the rules for a finding rarely allow one for a wrong access.
+What a claim means is decided by its words. They count as the smaller limit unless the claim is one sentence that
+only says that a whole array or block is left. A property that states the limit itself, such as a
+postcondition, could still answer a claim about the part in use, but the rules for a finding rarely allow one for a
+wrong access.
 """
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from typing import TYPE_CHECKING
 
 from .blind_spots import rule_of, words_of
 from .claims import Claim
-from .container_ends import called_directly, without_arguments
+from .container_ends import called_directly, is_library, without_arguments
 from .expressions import Term, parameters_of, reads_memory, show
 from .member_bounds import OF_A_NUMBER, ORDER, RANGES, moved_from, places_of, said_by
 from .model import ModelFunction, ModelManifest, ModelParameter
 from .stored_ties import plain
-from .vocabulary import LimitAccess
+from .vocabulary import LimitAccess, ModelErrorKind
 
 if TYPE_CHECKING:
     from .render import Question
 
-_DET = r"(?:(?:the|its|a|an|this|that|any|each|every|one|single|own|\w+'s) )*"
-_OUT = (r"(?:past|beyond|outside|behind|exceed\w*|leav(?:e|es|ing)|after (?:the )?(?:end|last)"
-        r"|over[- ]?(?:flow|r[ua]n|read|writ)\w*|overwr\w*|(?:more|longer|larger|greater|bigger|higher) than)")
-_LIMIT = r"(?:(?:the |its )?(?:end|bounds?|limits?|boundar\w+|sizes?|lengths?|extent|capacity|storage|memory) of )?"
-
-# A word for something that lies in an array, block or object. Then the limit can be its end, whatever else is said.
-_INNER = re.compile("|".join((
-    r"\b(?:rows?|columns?|cells?|entr(?:y|ies)|elements?|slots?|records?|items?|members?|fields?|nodes?|buckets?|parts?|portions?"
-    r"|pieces?|segments?|sections?|inner|nested|sub-?(?:arrays?|buffers?|objects?|structs?|structures?)|each|every|per)\b",
-    r"\b(?:next|following|neighbou?ring|adjacent|other|another|previous|subsequent|wrong|different) (?:[\w-]+ ){0,2}"
-    r"(?:structs?|structures?|objects?)\b")), re.I)
-# The limit is the outermost thing. An array or a buffer alone could be one inside an element, or a part in use.
-_ALL = r"(?:whole|entire|full|complete|outer) "
-_ALLOCATION = (rf"(?:(?:{_ALL})?(?:heap |memory )?allocations?|(?:{_ALL})?heap (?:blocks?|chunks?)|{_ALL}(?:memory )?blocks?"
-               rf"|(?:{_ALL})?allocated (?:memory|blocks?|region|storage))")
-_OBJECT = (rf"(?:{_ALL}(?:\w+ )?(?:arrays?|buffers?|objects?|structs?|structures?|tables?|variables?|memory)|heap objects?"
-           r"|(?:global|static|local|stack) (?:variables?|objects?)|stack frame)")
-_LEFT = (r"(?:past|beyond|outside|behind|off|exceed\w*|leav(?:e|es|ing)|after (?:the )?end|over[- ]?(?:flow|r[ua]n|read)\w*"
-         r"|(?:more|longer|larger|greater|bigger|higher) than)")
-_PLAIN = (r"(?:(?:the|a|an|this|that|any) )?(?:(?:small|large|fixed|fixed-(?:size|length)|\d+[- ]bytes?|shared|underlying|source"
-          r"|destination|target|output|input|temporary|dynamic|dynamically) )*")
-# The words must not go on to narrow the thing, as in "the heap block of the player" or "the local variable names[i]".
-_NO_MORE = (r"(?: (?:[`'\"][\w:]+[`'\"]|(?-i:(?=\w*[A-Z_\d])[\w:]+)))?(?=\s*(?:[,;:!?)]|\.(?!\w)|$)|\s+(?:-|\u2013|\u2014)\s"
-            r"|\s+(?:and|or|but|when|whenever|if|because|by|while|so|then|during|before|after|without|since|until|once|through|via|due"
-            r"|causing|leading|allowing|resulting|corrupting)\b)")
-
-
-def _leaving(thing: str) -> str:
-    return rf"\b{_LEFT} (?:of )?{_LIMIT}{_PLAIN}{thing}{_NO_MORE}"
-
-
-_LEAVES_ALLOCATION = re.compile("|".join((
-    _leaving(_ALLOCATION), rf"\b(?:adjacent|neighbou?ring) heap (?:memory|blocks?|chunks?|allocations?){_NO_MORE}")), re.I)
-_LEAVES_OBJECT = re.compile("|".join((
-    _leaving(_OBJECT),
-    rf"\b(?:overwr\w*|corrupt\w*|smash\w*|clobber\w*|replac\w*) {_DET}(?:saved (?:return address|registers?|\w+ pointer)"
-    r"|return address on the stack|(?:heap|allocator) metadata)\b")), re.I)
-_NOT = re.compile(r"(?:\b(?:not|never|no|nor|neither|without|cannot|instead of|rather than)|n't)(?: [\w-]+){0,3} $", re.I)
-
-_THING = (r"(?:packets?|datagrams?|messages?|payloads?|chunks?|frames?|records?|inputs?|requests?|responses?|repl(?:y|ies)|strings?"
-          r"|texts?|lines?|tokens?|bod(?:y|ies)|headers?|views?|spans?|vectors?|containers?|lists?|deques?|queues?|sequences?)")
-_IN_USE = (r"(?:(?:received|valid|used|filled|populated|occupied|active|live|declared|initiali[sz]ed|written|actual|current|logical"
-           r"|remaining|available|copied|parsed|stored|claimed|advertised|sent) (?:\w+ ){0,2}(?:data|bytes?|lengths?|sizes?|entries"
-           r"|elements?|items?|records?|part|portion|area|region|range|contents?|counts?)|data|counts?|number of|(?:size|length|count)\(\))")
-# What is in use is named. Then it can be the limit, even if the claim also says that the whole array is left.
-_USED = re.compile("|".join((
-    rf"\b{_OUT} (?:of )?{_LIMIT}{_DET}(?:[\w-]+ ){{0,3}}(?:{_THING}\b|{_IN_USE})",
-    r"\bthan (?:[\w-]+ ){0,4}(?:received|sent|read|available|remaining|present|left|used|filled|stored|held|contained|valid|counted)\b",
-    rf"\b(?:short(?:er)?|truncated|small(?:er)?|incomplete|empty|runt|undersized|tiny) (?:[\w-]+ ){{0,3}}{_THING}\b",
-    rf"\b{_THING} (?:[\w-]+ ){{0,5}}(?:shorter|smaller|less|fewer) than\b",
-    r"\b(?:unused|stale|populated|uncounted|pop_back|reserved?|resized?|erased?|iterators?)\b",
-    r"\b(?:never|not|n't|was|were|been|actually) (?:\w+ )?(?:received|sent|supplied|provided|transmitted|filled|written|used)\b"
-    r"|\bin use\b",
-    r"\b(?:size|empty|back|front|clear|length|count)\(\)")), re.I)
-_READS = re.compile(r"\b(?:over-?)?read\w*|\bdisclos\w*|\bleak\w*", re.I)
-_WRITES = re.compile(r"\bwr(?:ite|ote|itten|iting)\w*|\boverwr\w*|\bover(?:flow|r[ua]n)\w*|\bcop(?:y|ies|ied|ying)\b|\bmem(?:cpy|move|set)\b"
-                     r"|\bstr\w*(?:cpy|cat)\b|\bcorrupt\w*|\bsmash\w*|\bstor(?:e|es|ed|ing)\b|\bappend\w*", re.I)
+# One sentence that says only this: something goes past the end of a whole array or block. The words are listed instead
+# of those that are not allowed, because there is no end to the ways in which a finding can name a smaller limit.
+_COUNT = r"(?:index|offset|position|length|size|count)"
+_DOER = (rf"(?:it|(?:(?:the|a|an|this|that) )?(?:(?:long|large|crafted|invalid|unchecked|out-of-bounds) )?(?:{_COUNT}|access|write|read"
+         r"|copy|loop|code|function|parser|pointer|memcpy|strcpy|name|string|text|input|data|value|packet|message))")
+_DOES = (r"(?:(?:can|could|may|might|will|then|is|be) )*"
+         r"(?:(?:go(?:es)?|runs?|reach(?:es)?|writes?|reads?|cop(?:y|ies)|points?|written|read|copied|stored) )?")
+_LEAVES = (r"(?:(?:past|beyond|outside|exceeds?|leaves?|over(?:flow|run|read)s?)(?: the (?:end|bounds?|limits?|size) of)?"
+           r"|(?:more|longer|larger|greater|bigger) than the (?:size|length|end|capacity) of)")
+_WHOLE = r"(?:whole|entire|full|complete)"
+_ALLOCATION = rf"(?:heap (?:block|chunk|allocation)|{_WHOLE} (?:heap |memory )?(?:block|allocation)|allocated block)"
+_ONE_FAILURE = re.compile(
+    rf"(?:the {_COUNT} is (?:not|never) (?:checked|validated),? (?:and|so) )?{_DOER} {_DOES}{_LEAVES} (?:the|a|an) (?:\d+[- ]bytes? )?"
+    rf"(?:(?P<allocation>{_ALLOCATION})|(?P<array>{_WHOLE} (?:array|buffer|table)))(?: by (?:\d+|one|two|three|four|a few) bytes?)?\.?", re.I)
+# A title and the name of a rule can say something of their own, unless they consist of these words.
+_PLAIN_WORDS = frozenset((
+    "a an and array at block bounds buffer by check checked code copy cpp function heap in index invalid is length loop memory missing not of "
+    "offset out overflow overread overrun parser pointer range read safety size stack the unbounded unchecked validation write wrong").split())
+_FUNCTION = re.compile(r"\b(?:in|of) (?:\w+::)*\w+\(\)")
+# Words for code that can read or that can write. They only keep a rule from excluding the other access.
+_EITHER = (r"\baccess\w*|\bcop(?:y|ies|ied|ying)\w*|\bw?mem\w*(?:cpy|move|copy)\w*|\b(?:str|stp|wcs|lstr)\w*(?:cpy|cat|dup)\w*|\bconcat\w*"
+           r"|\bmov(?:e|es|ed|ing)\b|\bswap\w*|\bshift\w*|\b(?:de)?serial\w*|\b(?:en|de)cod\w*|\b(?:un)?pack(?:s|ed|ing)?\b"
+           r"|\bde?compress\w*|\b\w*printf\b")
+_READS = re.compile(_EITHER + (
+    r"|\b(?:over-?)?read\w*|\bdisclos\w*|\bleak\w*|\bexpos\w*|\bload\w*|\bfetch\w*|\bprint\w*|\bsen[dt]\w*|\btransmi\w*|\boutput\w*"
+    r"|\bdisplay\w*|\blog(?:s|ged|ging)?\b|\bsource\w*|\bcompar\w*|\bmem\w*(?:cmp|chr|mem)\b|\bstr\w*(?:cmp|chr|str|len)\b|\bcheck-?sum\w*"
+    r"|\bhash\w*|\bcrc\w*|\bsum(?:s|med|ming)?\b|\bscan\w*|\bsearch\w*|\blook\w*|\biterat\w*|\btravers\w*|\bdereferenc\w*"
+    r"|\binspect\w*|\breturn\w*|\bpars(?:e|es|ed|ing)\b"), re.I)
+_WRITES = re.compile(_EITHER + (
+    r"|\bwr(?:ite|ote|itten|iting)\w*|\bover-?wr\w*|\bover-?(?:flow|r[ua]n)\w*|\bmem\w*set\b|\bbzero\b|\bcorrupt\w*|\bsmash\w*|\bclobber\w*"
+    r"|\bstor(?:e|es|ed|ing)\b|\bsav(?:e|es|ed|ing)\b|\bappend\w*|\bset(?:s|ting)?\b|\bassign\w*|\bmodif\w*|\bupdat\w*|\bchang\w*"
+    r"|\breplac\w*|\bfill\w*|\bclear\w*|\bzero(?:s|es|ed|ing)?\b|\breset\w*|\binitiali[sz]\w*|\binsert\w*|\bput(?:s|ting)?\b|\bplac\w*"
+    r"|\badd(?:s|ed|ing)?\b|\bpush\w*|\b(?:in|de)crement\w*|\brecv\w*|\bdestination\w*|\bterminat\w*|\bpatch\w*"), re.I)
+# CWE-120 is about copies, which also read.
 _READ_RULES = frozenset({"CWE-125", "CWE-126", "CWE-127"})
-_WRITE_RULES = frozenset({"CWE-120", "CWE-121", "CWE-122", "CWE-123", "CWE-124", "CWE-787"})
+_WRITE_RULES = frozenset({"CWE-121", "CWE-122", "CWE-123", "CWE-124", "CWE-787"})
 
 # Functions that lead to an element or to the characters without a look at ``size()``. The models of
 # ``std::string`` check the index themselves.
-_CONTAINER = re.compile(r"std::(?:\w+::)*(vector|deque|span|basic_string_view|basic_string)::([^:]+)")
+_CONTAINER = re.compile(r"std::(?:\w+::)*(vector|deque|span|bitset|valarray|basic_string_view|basic_string)::([^:]+)")
 _HANDS_OUT = frozenset({
     "operator[]", "front", "back", "data", "c_str", "begin", "end", "cbegin", "cend", "rbegin", "rend", "crbegin", "crend",
     "pop_back", "remove_prefix", "remove_suffix", "first", "last", "subspan"})
+# These return the object that they were called for.
+_ASSIGNS = re.compile(r".*::operator(?:(?:[-+*/%&|^]|<<|>>)?=|\+\+|--)")
+# Functions of the library that hand out parts of a block, and those that return the address that they got.
+_SHARES = re.compile(r"std::(?:pmr::.*|align)")
+_PLACEMENT = frozenset({"_ZnwmPv", "_ZnamPv"})
+_TO_POINTER = re.compile(r"\*\s*(?:\*|&(?!&))")
 _TO_ONE = re.compile(r"[\w: ]+&{1,2}")
 _LENGTH_WORDS = frozenset({
     "n", "sz", "cnt", "num", "number", "used", "avail", "available", "fill", "filled", "limit", "max", "min", "cap", "capacity", "end"})
 _LENGTH_ENDS = ("len", "length", "size", "count", "bytes")
 _REST = "The model reports nothing when an access only reaches bytes that are there but not in use."
+_PIECE = "The memory there can be a piece of a larger block, and the model reports nothing when an access leaves only the piece."
 
 
 def leaves_the_whole(claim: Claim, derived_failure: str | None = None) -> bool:
-    """Whether the claim clearly says that the whole array, block or object is left, and names nothing inside it.
+    """Whether the claim says that a whole array or block is left, and nothing else.
 
-    Only its own words can say so. The words of an agent, or of a rule, only count for the smaller limit.
+    Any further words can name a smaller limit. "The only check is against writes past the heap block, so a long name
+    runs into the next client" also speaks of the heap block.
     """
-    return _says(_LEAVES_ALLOCATION, claim, derived_failure) or _says(_LEAVES_OBJECT, claim, derived_failure)
+    return _left(claim, derived_failure) is not None
 
 
-def _says(what: re.Pattern[str], claim: Claim, derived_failure: str | None) -> bool:
-    text = OF_A_NUMBER.sub(" ", f"{claim.title}. {claim.statement}")
-    return _INNER.search(words_of(claim, derived_failure)) is None and any(
-        _NOT.search(text[:found.start()]) is None for found in what.finditer(text))
+def _left(claim: Claim, derived_failure: str | None) -> str | None:
+    """The thing that is left, "allocation" or "array", or None if the claim does not say it clearly.
+
+    The words of an agent can only take this away. They have to say the same.
+    """
+    alert, title = claim.alert, claim.title if claim.statement is not None else ""
+    around = (title, claim.property_class, *(() if alert is None else (alert.rule_name, alert.rule_id)))
+    if not all(_PLAIN_WORDS.issuperset(re.findall(r"[^\W_]+", _FUNCTION.sub(" ", text).lower())) for text in filter(None, around)):
+        return None
+    said = [_ONE_FAILURE.fullmatch(" ".join(text.split()))
+            for text in (claim.statement or claim.title, derived_failure) if text is not None]
+    kinds = {None if row is None else row.lastgroup for row in said}
+    return kinds.pop() if len(kinds) == 1 else None
 
 
 def open_elements(function: ModelFunction) -> str | None:
@@ -129,32 +127,66 @@ def open_elements(function: ModelFunction) -> str | None:
             if rows else None)
 
 
-def beyond_use(question: Question, claim: Claim, manifest: ModelManifest,
-               derived_failure: str | None = None) -> tuple[str, ...]:
+def beyond_use(question: Question, claim: Claim, manifest: ModelManifest, derived_failure: str | None = None,
+               kinds: Collection[ModelErrorKind] = ()) -> tuple[str, ...]:
     """Why an access behind the part in use could be there although the model reports none, for a claim that could mean one.
 
-    Every claim about an access outside an array could, unless it clearly says that the whole array is left. If the
-    code uses a vector or the like, that array could be the vector, which ends at its ``size()``. Then only a claim
-    that names the allocation is clear.
+    ``kinds`` are the faults that someone read in the claim.
+
+    Every claim about an access outside an array could, unless it only says that the whole array is left. If the code
+    uses a vector or the like, that array could be the vector, which ends at its ``size()``. Then only a claim that
+    names the allocation is clear. An array or allocation can also be what an allocator of the program hands out.
     """
-    text = OF_A_NUMBER.sub(" ", words_of(claim, derived_failure))
-    if _USED.search(text) is None and leaves_the_whole(claim, derived_failure):
-        return () if _says(_LEAVES_ALLOCATION, claim, derived_failure) else tuple(_of_containers(question.function, manifest))
-    return unused_parts(question, manifest, _side(claim, text))
+    function, left = question.function, _left(claim, derived_failure)
+    if left is None:
+        return unused_parts(question, manifest, _side(claim, OF_A_NUMBER.sub(" ", words_of(claim, derived_failure)), kinds))
+    return tuple(pieces(function, manifest) if left == "allocation" else
+                 (*_of_containers(function, manifest), *pieces(function, manifest, itself=False)))
+
+
+def pieces(function: ModelFunction, manifest: ModelManifest, itself: bool = True) -> Iterator[str]:
+    """Where a block can be a piece of a larger one that an allocator of the program divides.
+
+    A function that is claimed itself counts only with ``itself``. It could be the allocator, and then "past the allocated
+    block" can mean the piece, but "past the whole buffer" means what it divides.
+    """
+    names = sorted({without_arguments(row.qualified_name) for row in manifest.closure(function.function_id)
+                    if row.function_id != function.function_id and _hands_out_memory(row)})
+    if names:
+        more = f" and {len(names) - 5} other functions" if len(names) > 5 else ""
+        yield f"The code gets a pointer from {', '.join(names[:5])}{more}. {_PIECE}"
+    if itself and _hands_out_memory(function):
+        yield f"{function.qualified_name} hands out a pointer. {_PIECE}"
+
+
+def _hands_out_memory(function: ModelFunction) -> bool:
+    """Whether this function of the program returns a pointer, or stores one where its caller says."""
+    name = without_arguments(function.qualified_name)
+    if _ASSIGNS.fullmatch(name) or function.linkage_name in _PLACEMENT or (is_library(function) and not _SHARES.fullmatch(name)):
+        return False
+    return re.search(r"\bPtr\b", function.result_type or "") is not None or any(
+        _TO_POINTER.search(row.source_type) for row in function.parameters)
 
 
 def unused_parts(question: Question, manifest: ModelManifest, other: LimitAccess | None = None) -> tuple[str, ...]:
     """Where memory that the function uses can be there without being in use. ``other`` is an access that does not count."""
     return tuple(dict.fromkeys((*_listed(question.function, other), *_behind_parameters(question, manifest),
-                                *_of_containers(question.function, manifest))))
+                                *_of_containers(question.function, manifest), *pieces(question.function, manifest, itself=False))))
 
 
-def _side(claim: Claim, text: str) -> LimitAccess | None:
-    """The access that no part of the claim is about, if it is clearly only about reading or only about writing."""
-    rules = {rule_of(claim), claim.cwe}
-    reads = _READS.search(text) is not None or bool(rules & _READ_RULES)
-    writes = _WRITES.search(text) is not None or bool(rules & _WRITE_RULES)
-    return None if reads is writes else LimitAccess.WRITE if reads else LimitAccess.READ
+def _side(claim: Claim, text: str, kinds: Collection[ModelErrorKind]) -> LimitAccess | None:
+    """The access that no part of the claim is about.
+
+    Only a rule can exclude one. Words and the faults that someone read in the claim can only keep it from doing so: "the
+    size is not checked after reading the header" does not say whether a read or a write goes out of bounds.
+    """
+    rules = {row for row in (rule_of(claim), claim.cwe) if row is not None}
+    for named, other, words, fault in (
+            (_READ_RULES, LimitAccess.WRITE, _WRITES, ModelErrorKind.OUT_OF_BOUNDS_WRITE),
+            (_WRITE_RULES, LimitAccess.READ, _READS, ModelErrorKind.OUT_OF_BOUNDS_READ)):
+        if rules and rules <= named:
+            return other if fault not in kinds and words.search(text) is None else None
+    return None
 
 
 def _listed(function: ModelFunction, other: LimitAccess | None) -> Iterator[str]:

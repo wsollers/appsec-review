@@ -823,14 +823,28 @@ def reported_input_task(claim: Claim, proposition: FrozenProposition, assumption
             (ConditionText.of(assumption),), tuple(excerpts), tuple(omitted), tuple(lists)))
 
 
+def outside_answer_sha256(answer: ScriptedAnswer, graph: CallGraph | None) -> str:
+    """The digest that a check of this answer is for.
+
+    If the target defines the function, what it can answer depends on its code, so the digest covers that code
+    with everything it calls. A library function is known by its name.
+    """
+    own = sorted(graph.digest(DependencyKind.FUNCTION_CLOSURE, row.key) for row in graph.inventory.functions
+                 if row.linkage_name == answer.symbol and row.in_target) if graph else ()
+    return canonical_json_sha256([answer.content_sha256, *own]) if own else answer.content_sha256
+
+
 def outside_answer_task(answer: ScriptedAnswer, author: Agent, excerpts: Iterable[Excerpt] = (),
-                        omitted: Iterable[str] = (), lists: Iterable[SourceList] = ()) -> CheckTask:
+                        omitted: Iterable[str] = (), lists: Iterable[SourceList] = (), *,
+                        graph: CallGraph | None = None) -> CheckTask:
     """Ask whether an outside function can really give the answer that a stand-in gave in a native run.
 
-    The contract's assumption is not shown, because the answer is known to agree with it.
+    The contract's assumption is not shown, because the answer is known to agree with it. ``graph`` is
+    needed for a function that the target may define.
     """
     return CheckTask(
-        CheckSubject.OUTSIDE_ANSWER, answer.answer_id, answer.content_sha256, None, author, StatementCheckRequest(
+        CheckSubject.OUTSIDE_ANSWER, answer.answer_id, outside_answer_sha256(answer, graph), None, author,
+        StatementCheckRequest(
             CheckSubject.OUTSIDE_ANSWER, _REAL_ANSWER, None, None, (),
             (f"The function: {answer.symbol}",
              *(f"Argument {index}: {text}" for index, text in enumerate(answer.arguments, 1)),

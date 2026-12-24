@@ -63,6 +63,7 @@ from enum import IntEnum
 import hashlib
 import re
 
+from .at_null import ruled_out
 from .blind_spots import why_unset
 from .claims import Claim
 from .component import ComponentContract, ExternalAssumption, Precondition, elsewhere_of
@@ -1219,7 +1220,7 @@ def describe(proposition: FrozenProposition, claim: Claim, contract: ComponentCo
         (*("Each of these for every version on its own.",) * several,
          f"At least one input is allowed{fitting}. In the Lean text: satisfiable.", *each(_must_occur)),
         (*_not_covered(versions), *each(lambda row: _unseen_accesses(row, leaves_array, past_end)),
-         *each(lambda row: _smaller_limits(row, claim, leaves_array, manifest, failure)),
+         *each(lambda row: _smaller_limits(row, claim, proposition.claimed_error_kinds, leaves_array, manifest, failure)),
          *each(lambda row: _absent_elements(row, claim, proposition.claimed_error_kinds, manifest, failure)),
          *(each(_unseen_unset) if unset else ()),
          *each(lambda row: _left_out(row, proposition, claim, contract, manifest, unset))),
@@ -1508,6 +1509,9 @@ def _left_out(question: Question, proposition: FrozenProposition, claim: Claim, 
             yield f"What takes the place of the program in {_and(dict.fromkeys(replaced))}, if anything, and what that does."
     yield (f"Calls to {function.qualified_name} that break a precondition above, and calls to other functions, "
            "including direct calls to functions that it also uses.")
+    if null := ruled_out(term for _, term in question.preconditions if term is not None):
+        yield (f"Calls in which {null[0] if len(null) == 1 else 'one of these pointers'} is null, even with a size of 0"
+               f"{'' if len(null) == 1 else ': ' + ', '.join(null)}. A precondition above is false then.")
     if question.outside:
         yield (f"What {_symbols(question)} may do outside the program's memory, such as to "
                "files, the network or a clock. Whether the assumptions about this are true, also for code that calls "
@@ -1566,8 +1570,8 @@ def _unseen_accesses(question: Question, claimed: bool, past_end: bool) -> Itera
             yield f"Accesses that leave an array or a member but stay inside the object around it. {text}"
 
 
-def _smaller_limits(question: Question, claim: Claim, leaves_array: bool, manifest: ModelManifest,
-                    failure: str | None) -> Iterator[str]:
+def _smaller_limits(question: Question, claim: Claim, kinds: Collection[ModelErrorKind], leaves_array: bool,
+                    manifest: ModelManifest, failure: str | None) -> Iterator[str]:
     is_open = question.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR
     if (text := open_elements(question.function)) is not None:
         if leaves_array and not leaves_the_whole(claim, failure):
@@ -1575,7 +1579,7 @@ def _smaller_limits(question: Question, claim: Claim, leaves_array: bool, manife
                    "access, so the statement cannot dismiss it.")
         elif is_open:
             yield f"Accesses that leave one element of an array but stay in the array. {text}"
-    for text in beyond_use(question, claim, manifest, failure) if leaves_array and is_open else ():
+    for text in beyond_use(question, claim, manifest, failure, kinds) if leaves_array and is_open else ():
         yield (f"ACCESSES TO A PART OF AN ARRAY OR BLOCK THAT IS NOT IN USE. {text} The finding could be about such an access, so "
                "the statement cannot dismiss it.")
 

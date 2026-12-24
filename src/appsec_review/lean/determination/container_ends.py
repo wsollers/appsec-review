@@ -23,13 +23,15 @@ from .model import ModelFunction, ModelManifest
 from .vocabulary import ModelErrorKind
 
 _LIBRARY = re.compile(r"(?:std|__gnu_cxx|__gnu_debug)::")
+# A member of std::string that only the installed library contains. A model has no function for it.
+_OF_STRING = re.compile(r"(?:library|external):_ZN[KRO]*(?:Ss|(?:Sb|S\w+?12basic_string)I\w+?E)(\d+)([a-z_]\w*)")
 _STEP = r"operator(?:\*|->|\+\+|--)"
 _READS_NODES = re.compile(
     rf"std::(?:_Rb_tree|_List|_Fwd_list)(?:_const)?_iterator::{_STEP}|std::(?:multi)?(?:map|set)::(?:erase|extract)"
     r"|std::(?:__cxx11::)?(?:forward_)?list::(?:front|back|pop_\w+|erase\w*|splice\w*)|std::reverse_iterator::operator(?:\*|->)")
 _READS_ELEMENTS = re.compile(
     r"__gnu_cxx::__normal_iterator::operator(?:\*|->|\[\])|std::_(?:Deque|Bit)(?:_const)?_iterator::operator(?:\*|->|\[\])"
-    r"|std::(?:vector|deque|span|basic_string_view|queue|stack|priority_queue)::(?:front|back|top|pop\w*)"
+    r"|std::(?:vector|deque|span|basic_string_view|queue|stack|priority_queue|(?:__cxx11::)?basic_string)::(?:front|back|top|pop\w*)"
     r"|std::(?:optional|expected)::(?:operator(?:\*|->)|error)")
 _NODES = re.compile(r"std::(?:__cxx11::)?(?:_Rb_tree|_List_|_Fwd_list_|list::|forward_list::)")
 _NODE_HEADERS = frozenset({"stl_tree.h", "stl_list.h", "list.tcc", "forward_list.h", "forward_list.tcc"})
@@ -42,11 +44,19 @@ def without_arguments(name: str) -> str:
     return name.strip()
 
 
+def is_library(function: ModelFunction) -> bool:
+    """Whether the function comes with the standard library. The program can also write one, such as for ``std::hash<Player>``."""
+    return function.outside is not None and _LIBRARY.match(function.qualified_name) is not None
+
+
 def called_directly(function: ModelFunction, manifest: ModelManifest) -> tuple[str, ...]:
     """The functions of the standard library that code outside it calls. What the library does inside is not meant."""
     names = {row.function_id: row.qualified_name for row in manifest.functions}
-    return tuple(sorted({name for row in manifest.closure(function.function_id) if _LIBRARY.match(row.qualified_name) is None
-                         for item in row.callees if _LIBRARY.match(name := without_arguments(names.get(item, "")))}))
+    callers = [row for row in manifest.closure(function.function_id) if not is_library(row)]
+    found = {without_arguments(names.get(item, "")) for row in callers for item in row.callees}
+    found |= {f"std::basic_string::{of[2][:int(of[1])]}" for row in callers for item in row.assumption_ids
+              if (of := _OF_STRING.match(item))}
+    return tuple(sorted(filter(_LIBRARY.match, found)))
 
 
 def why_absent(claim: Claim, kinds: Collection[ModelErrorKind], function: ModelFunction, manifest: ModelManifest,
