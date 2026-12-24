@@ -54,8 +54,13 @@ _INCLUDE = re.compile(r'\s*#\s*(?:include|import)\s*(?:"([^"]+)"|<([^>]*/[^>]+)>
 _REFERENCE = re.compile(r"(.+?):([1-9]\d{0,8})(?:-([1-9]\d{0,8}))?")
 _NAMES_IN = re.compile(r"([^\s:]+\.\w+)(?::\s*|\s+)(\S.*)", re.DOTALL)
 _LAMBDA = re.compile(r"\((?:unnamed|lambda)[^()]*\)::operator\(\)")
-_HAND_ON = "THESE NAME IT WITHOUT CALLING IT, SO THEY MAY GIVE IT TO A LIBRARY THAT CALLS IT"
-_PASSED_ON = re.compile(r"\b[A-Za-z_]\w*\b(?!\s*[(<])")
+_HAND_ON = "THESE NAME THE FUNCTION WITHOUT CALLING IT, SO THEY MAY GIVE IT TO A LIBRARY THAT CALLS IT"
+_IN_TABLE = "NAMED OUTSIDE EVERY FUNCTION, SUCH AS IN A TABLE, SO CODE THAT READS THIS MAY GIVE IT TO A LIBRARY THAT CALLS IT"
+# A name that no call follows, also with template arguments, and whether a scope stands before it.
+_PASSED_ON = re.compile(r"(::\s*)?\b([A-Za-z_]\w*)\b"
+                        r"(?!\s*(?:<[^<>;(){}]*(?:<[^<>;(){}]*>[^<>;(){}]*)*>)?\s*\()")
+# What the compiler calls the code that makes a unit's global objects before main, and that destroys their arrays.
+_START_UP = ("__cxx_global_var_init", "__cxx_global_array_dtor", "_GLOBAL__")
 _STARTS_THREAD = re.compile(r"thread_?(?:create|new|start|spawn)|create_?thread|thrd_create|_M_start_thread|_beginthread"
                             r"|GOMP_parallel|__kmpc_fork_call", re.IGNORECASE)
 _HANDLES_SIGNALS = re.compile(r"(?:bsd_|__sysv_)?signal|sigaction|sigset|timer_create|SetConsoleCtrlHandler")
@@ -128,6 +133,7 @@ class Code:
     _signatures: Signatures | None = field(init=False, default=None)
     _sure: dict[str, set[str]] | None = field(init=False, default=None)
     _handing: dict[str, set[str]] | None = field(init=False, default=None)
+    _tables: dict[str, list[tuple[str, int]]] | None = field(init=False, default=None)
 
     def __post_init__(self) -> None:
         problems = check_manifest(self.manifest, self.contract)
@@ -202,36 +208,74 @@ class Code:
         A library can call what it is given, and no list of callers has that.
         """
         if self._handing is None:
-            taken, self._handing = dict[str, list[str]](), {}
-            for row in self.graph.inventory.functions:
-                if row.in_target and row.address_taken:
-                    taken.setdefault(row.qualified_name.rsplit("::", 1)[-1], []).append(row.key)
+            taken, self._handing = self._address_taken(), {}
             for row in self.graph.inventory.functions if taken else ():
-                for word in self._named_only(row) & taken.keys():
-                    for named in taken[word]:
-                        self._handing.setdefault(named, set()).add(row.key)
+                for name in self._named_only(row) & taken.keys():
+                    for named in taken[name]:
+                        if self._can_name(row.source_path, named):
+                            self._handing.setdefault(named, set()).add(row.key)
         return frozenset(self._handing.get(key, ())) - {key}
+
+    def _address_taken(self) -> dict[str, list[str]]:
+        """The target's functions that a pointer can lead to, by how the source names them."""
+        taken: dict[str, list[str]] = {}
+        for row in self.graph.inventory.functions:
+            if row.in_target and row.address_taken:
+                for name in _named_as(row):
+                    taken.setdefault(name, []).append(row.key)
+        return taken
+
+    def _can_name(self, path: str | None, key: str) -> bool:
+        """C code has no name for a C++ function."""
+        return path is not None and not (path.endswith(".c") and self.graph.rows[key].linkage_name.startswith("_Z"))
 
     def _named_only(self, row: FunctionFingerprint) -> set[str]:
         if not row.in_target or row.source_path is None or row.start_line is None:
             return set()
         lines = self.files.lines(row.source_path) or ()
-        return set(_PASSED_ON.findall("\n".join(lines[row.start_line - 1:row.end_line or row.start_line])))
+        return _without_call("\n".join(lines[row.start_line - 1:row.end_line or row.start_line]))
 
     def passed_on(self, keys: Iterable[str]) -> tuple[str, ...]:
         """The target's functions that these name without calling them, such as a callback they hand over."""
-        words: set[str] = set()
-        for row in (self.graph.rows[key] for key in keys):
-            if row.in_target and row.source_path is not None and row.start_line is not None:
-                text = (self.files.lines(row.source_path) or ())[row.start_line - 1:row.end_line or row.start_line]
-                words.update(_PASSED_ON.findall("\n".join(text)))
+        names = {name for key in keys for name in self._named_only(self.graph.rows[key])}
         return tuple(sorted(row.key for row in self.graph.inventory.functions if row.in_target and row.address_taken
-                            and row.qualified_name.rsplit("::", 1)[-1] in words))
+                            and not names.isdisjoint(_named_as(row))))
+
+    def in_tables(self, key: str) -> list[tuple[str, int]]:
+        """Where a function is named outside every function without a call, such as in a table of handlers."""
+        if self._tables is None:
+            taken, self._tables = self._address_taken(), {}
+            pending = sorted({row.source_path for row in self.graph.inventory.functions if row.in_target and row.source_path})
+            paths = dict.fromkeys(pending)
+            while pending:
+                new = [path for path in self.files.included(pending.pop()) if path not in paths]
+                paths.update(dict.fromkeys(new))
+                pending += new
+            for path in sorted(paths):
+                text = self.files.lines(path) or ()
+                for number in self.outside_functions(path):
+                    line = text[number - 1].partition("//")[0]
+                    if line.lstrip().startswith("*"):
+                        continue
+                    for named in {key for name in _without_call(line) & taken.keys() for key in taken[name]}:
+                        if self._can_name(path, named):
+                            self._tables.setdefault(named, []).append((path, number))
+        return self._tables.get(key, [])
 
     def outside_functions(self, path: str) -> list[int]:
         """The lines of a file that belong to no function: includes, constants, types and globals."""
         written = self._written.get(path, set())
         return [number for number in range(1, len(self.files.lines(path) or ()) + 1) if number not in written]
+
+
+def _named_as(row: FunctionFingerprint) -> frozenset[str]:
+    """How C++ code writes a function to take its address. A member that gets an object needs its class for that."""
+    name = split_name(row.qualified_name)[1].split("<", 1)[0]
+    return frozenset({f"::{name}"} if row.receives_object else {name, f"::{name}"})
+
+
+def _without_call(text: str) -> set[str]:
+    return {("::" if scope else "") + name for scope, name in _PASSED_ON.findall(text)}
 
 
 def _name(row: FunctionFingerprint) -> str:
@@ -437,14 +481,10 @@ class _Shown:
         for unit in graph.inventory.incomplete_units:
             self.note(f"{unit.path} could not be compiled, so callers in it are not known.")
         for key in called:
-            row, handing = graph.rows[key], self._code.handing_on(key)
             if not graph.callers(key):
-                self.note(f"Nothing in the source calls {_name(row)}.")
-            if row.address_taken:
-                self.note(f"{_name(row)} may also be called through a pointer. Every function that makes "
-                          "such calls counts as a caller here.")
-            if handing:
-                self.note(_listing(f"{_HAND_ON}, {_name(row)}", [_place_of(graph.rows[item]) for item in sorted(handing)]))
+                self.note(f"Nothing in the source calls {_name(graph.rows[key])}.")
+            if graph.rows[key].address_taken:
+                self._address_taken(key)
         if all_of_them:
             sure = tuple(_nearest_first(called, lambda key: self._code.sure_callers(key) | self._code.handing_on(key)))
             passed_on = self._code.passed_on((*called, *sure))
@@ -459,6 +499,23 @@ class _Shown:
             handing_on = sorted({row for key in called for row in self._code.handing_on(key)} - set(called))
             self.functions(handing_on, "which hands on the function in question")
             self.sure.update(dict.fromkeys(handing_on))
+
+    def _address_taken(self, key: str) -> None:
+        """Says how code that no list of callers has could get to call a function."""
+        code, name = self._code, _name(self._code.graph.rows[key])
+        self.note(f"{name} may also be called through a pointer. Every function that makes such calls counts as a "
+                  "caller here. A library that gets its address can call it too, and no list of callers has that.")
+        handing, tables = code.handing_on(key), code.in_tables(key)
+        if handing:
+            self.note(_listing(f"{_HAND_ON} ({name})", [_place_of(code.graph.rows[item]) for item in sorted(handing)]))
+        if tables:
+            self.note(_listing(f"{_IN_TABLE} ({name})", [f"{path}:{line}" for path, line in tables]))
+        for path, line in tables[:_CALLERS_NAMED]:
+            last = min(line + _AROUND, len(code.files.lines(path) or ()))
+            self.lines(path, max(1, line - _AROUND), last, f"What names {name} outside every function")
+        if not handing and not tables:
+            self.note(f"No place was found that names {name} without calling it. Its address is still in the compiled "
+                      "code, as for a virtual function or a destructor, so a library that gets such an object can call it.")
 
     def _whole(self, key: str) -> bool:
         row = self._code.graph.rows[key]
@@ -674,17 +731,14 @@ def for_assumption(code: Code, assumption: ExternalAssumption, others: Mapping[s
         shown.below(having, "which code that has the object calls, and may hand it to")
         groups += _may_change(code, shown, having)
     direct, every = subjects(kind.DIRECT_CALLERS), subjects(kind.TRANSITIVE_CALLERS)
-    only_direct = set(direct).difference(every)
-    of_callers = assumption.kind is AssumptionKind.CALLER_OBLIGATION and bool(direct or every)
+    duty = assumption.kind is AssumptionKind.CALLER_OBLIGATION
     shown.callers(direct, all_of_them=False)
     shown.callers(every, all_of_them=True)
-    if of_callers:
+    if duty:
         rows = code.graph.rows
         callers = {row for key in direct if key in rows for row in code.graph.callers(key)}
         callers.update(_nearest_first((key for key in every if key in rows), code.graph.callers))
         shown.below(callers, "which one of the callers calls", all_of_them=False)
-        groups += _brings(code, shown, (key for key in (*direct, *every) if key in rows))
-        _name_without_source(code, shown, _without_source(code, {*direct, *every}))
     known = [key for key in (*subjects(kind.FUNCTION_CLOSURE), *compiled) if key in code.graph.rows]
     shown.below(known, "which the function in question calls")
     threads = assumption.kind is AssumptionKind.CONCURRENCY
@@ -694,19 +748,19 @@ def for_assumption(code: Code, assumption: ExternalAssumption, others: Mapping[s
         shown.callers(relying, all_of_them=True)
         if threads:
             _threads(code, shown, starts)
-        elif assumption.kind is AssumptionKind.CALLER_OBLIGATION and not of_callers:
-            groups += _brings(code, shown, relying)
-            _name_without_source(code, shown, _without_source(code, relying))
-        if not threads:
+        else:
             shown.note("This is about the whole program. Only the functions it lists, those that rely on it, and "
                        "what can reach them were chosen to be shown.")
     shown.functions(relying, "which relies on this")
     shown.declarations()
-    if not of_callers or not only_direct:
+    if not duty:
         return shown.result(*groups)
-    unreadable = [_place_of(code.graph.rows[key]) for key in _without_source(code, only_direct)]
-    return shown.result(*groups, lists=(SourceList.of(SourceListKind.CALLER_WITHOUT_SOURCE, unreadable),
-                                        _further_up(code, shown, only_direct)))
+    whole = relying if subjects(kind.PROGRAM) else ()
+    called, only_direct = {*direct, *every, *whole}, set(direct).difference(every)
+    if not called:
+        return shown.result(*groups)
+    groups += _brings(code, shown, called & code.graph.rows.keys())
+    return shown.result(*groups, lists=_unread_callers(code, shown, only_direct, called - only_direct))
 
 
 def _with_threads(code: Code, assumption: ExternalAssumption) -> Selection | None:
@@ -842,16 +896,32 @@ def _without_source(code: Code, called: Iterable[str]) -> list[str]:
                   key=lambda key: (called.isdisjoint(rows[key].callees), key))
 
 
-def _name_without_source(code: Code, shown: _Shown, callers: list[str]) -> None:
-    """Nobody can read what these do, so the agent is told which they are and what runs them."""
-    names = [_place_of(code.graph.rows[key]) for key in callers]
-    for number, key in enumerate(callers[:_CALLERS_NAMED]):
-        behind = _next_written(code, (key,), code.graph.callers)
-        if behind:
+def _unread_callers(code: Code, shown: _Shown, only_direct: set[str], every: set[str]) -> tuple[SourceList, ...]:
+    """Names the direct callers that nobody can read and what runs them. Lists those that rule out a yes.
+
+    For a duty of only the direct callers that is each of them. For one of every caller the code behind them
+    counts too, so it is only those that nothing in the source runs. A library may call these, and nobody
+    knows with what. The compiler's start-up code for global objects is no such caller.
+    """
+    rows, names, unknown = code.graph.rows, list[str](), list[str]()
+    unread = set(_without_source(code, only_direct))
+    for number, key in enumerate(_without_source(code, only_direct | every)):
+        behind, text = _next_written(code, (key,), code.graph.callers), _place_of(rows[key])
+        starts_up = rows[key].compiler_generated and rows[key].linkage_name.startswith(_START_UP)
+        if key in unread or not behind and not starts_up:
+            unknown.append(text)
+        if starts_up and not behind:
+            text += ", which makes or destroys global objects"
+        elif not behind:
+            text += ", which nothing in the source calls, so it is not known what it passes on"
+        elif number < _CALLERS_NAMED:
             more = f" and {len(behind) - _CALLERS_NAMED} more" if len(behind) > _CALLERS_NAMED else ""
-            names[number] += f", called by {', '.join(map(_place_of, behind[:_CALLERS_NAMED]))}{more}"
+            text += f", called by {', '.join(map(_place_of, behind[:_CALLERS_NAMED]))}{more}"
+        names.append(text)
     if names:
         shown.note(_listing(_NO_SOURCE, names))
+    lists = (SourceList.of(SourceListKind.CALLER_WITHOUT_SOURCE, unknown),)
+    return (*lists, _further_up(code, shown, only_direct)) if only_direct else lists
 
 
 def _further_up(code: Code, shown: _Shown, called: Iterable[str]) -> SourceList:
