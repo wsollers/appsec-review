@@ -926,15 +926,27 @@ _ON_A_MAP = re.compile(r"\b(?:map|entry)\s*\(")
 def map_problem(native: NativeReproduction, contract: ComponentContract) -> str | None:
     """Why a native run may have started with a ``std::map`` that no program can build, if it may.
 
-    ``map(p, SIZE)`` leaves the order of the keys open, because no access to memory depends on it. Code that looks
-    up or inserts then takes a path that it never takes in a real program. A run of the whole program builds its
-    maps itself. For any other run, what counts are the conditions of the function that it started in.
+    A run of the whole program builds its maps itself.
     """
-    scoped = None if native.level is ReproductionLevel.PROGRAM else contract.function(native.started_at)
+    return None if native.level is ReproductionLevel.PROGRAM else keys_problem(
+        native.map_keys_ascending, native.started_at, contract)
+
+
+def keys_problem(ascending: bool | None, started_at: str, contract: ComponentContract) -> str | None:
+    """Why no program may be able to build the maps that a call starts with, if that is so.
+
+    ``map(p, SIZE)`` leaves the order of the keys open, because no access to memory depends on it. Code that looks
+    up or inserts then takes a path that it never takes in a real program. ``ascending`` is what the search found
+    out about that order. Where it does not know, the conditions of the function say whether there is a map.
+    """
+    if ascending is not None:
+        return None if ascending else (
+            "the run started with a std::map whose keys are not in order, and no program can build one")
+    scoped = contract.function(started_at)
     named = [row.precondition_id for row in (scoped.preconditions if scoped else ())
              if row.lean_expr is not None and _ON_A_MAP.search(row.lean_expr)]
     return None if not named else (
-        f"the run started with a std::map ({', '.join(named)} of {native.started_at}), and nothing checked that its keys "
+        f"the run started with a std::map ({', '.join(named)} of {started_at}), and nothing checked that its keys "
         "are in order")
 
 

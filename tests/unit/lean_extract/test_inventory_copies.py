@@ -47,6 +47,13 @@ def test_position_independence_alone_does_not_make_a_version(
     assert found.is_ambiguous("caller.cpp", "twice") == (len(keys) > 1)
 
 
+@pytest.mark.parametrize("options", [("-include", "a.h"), ("-Xclang", "-include", "-Xclang", "a.h")],
+                         ids=["driver", "frontend"])
+def test_an_included_header_is_left_out_however_it_is_given(options: tuple[str, ...]) -> None:
+    """What it changes is visible in the code itself."""
+    assert code_arguments(("clang++", *options, "-Xclang", "-other", "-O0"), "a.cpp") == ("-Xclang", "-other", "-O0")
+
+
 @pytest.mark.parametrize("option", ["-fPIC", "-fpic", "-fPIE", "-fpie", "-fno-PIC", "-fno-pic", "-fno-PIE", "-fno-pie"])
 def test_only_the_whole_option_is_left_out(option: str) -> None:
     assert code_arguments(("clang++", option, f"{option}k", "-O0"), "a.cpp") == (f"{option}k", "-O0")
