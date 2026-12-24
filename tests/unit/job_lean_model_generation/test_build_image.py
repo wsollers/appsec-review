@@ -12,7 +12,12 @@ from typing import Any
 import pytest
 
 from appsec_review.jobs.job_lean_model_generation import project as jobs
-from appsec_review.jobs.job_lean_model_generation.project import ContainerTools, library_record, open_project
+from appsec_review.jobs.job_lean_model_generation.project import (
+    ContainerTools,
+    library_record,
+    linked_from,
+    open_project,
+)
 from appsec_review.lean.determination.model import LinkedLibrary, Package
 from appsec_review.lean.determination.searching import WantedNames
 from appsec_review.lean.extract.build_image import BuildImageError, build_image_request
@@ -148,6 +153,8 @@ def test_without_the_image_nothing_is_known_about_the_libraries(
     missing, = searched(program, graph, found)
     assert missing.startswith("The libraries of the program were not searched: ") and says in missing
     assert says in library_record(project, fakes.IMAGE, (), found)["not_searched"]
+    known = linked_from(project, fakes.IMAGE)
+    assert known is None if image == {} else known is not None and f"sha256:{known.sha256}" == BUILT_IN
 
 
 def test_an_old_answer_does_not_count(tmp_path: Path, tools: Callable[[Docker], ContainerTools]) -> None:
@@ -166,6 +173,7 @@ def test_a_project_built_without_its_own_image_uses_the_tool_image(
     found = made.imports(project, program, WANTED, tmp_path / "imports")
     assert isinstance(found, LibraryImports)
     assert library_record(project, fakes.IMAGE, (), found)["image"]["role"] == "tool image"
+    assert linked_from(project, fakes.IMAGE) == fakes.IMAGE
 
 
 @pytest.mark.parametrize(("installed", "machine", "command"), [

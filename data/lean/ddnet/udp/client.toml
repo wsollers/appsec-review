@@ -346,6 +346,16 @@ why = "CStun::OnPacket passes on its own datagram (network_stun.cpp:181), and th
 refs = ["src/engine/shared/network_stun.cpp:174-182", "src/engine/shared/network.h:222"]
 pins = ["direct_callers"]
 
+[[assumption]]
+id = "STUN-NOT-IN-VARIABLE"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "A CStun with its two protocol objects is never part of a global or static variable."
+why = """CNetClient::Open is the only place that creates a CStun, and it allocates it with new (network_client.cpp:26). The
+protocol objects exist only as the two members of a CStun (network.h:222)."""
+refs = ["src/engine/shared/network_client.cpp:13-31", "src/engine/shared/network_stun.cpp:143-146", "src/engine/shared/network.h:222"]
+pins = ["direct_callers:_ZN5CStunC2EP18NETSOCKET_INTERNAL", "direct_callers:_ZN5CStun9CProtocolC2EiP18NETSOCKET_INTERNAL"]
+
 # ------------------------------------------------------------------------------ both STUN protocol objects
 
 [[assumption]]
@@ -954,6 +964,17 @@ pins = ["direct_callers"]
 # ------------------------------------------------------------------------------ what the callers of a client guarantee
 
 [[assumption]]
+id = "CLIENT-NOT-IN-VARIABLE"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "A CNetClient is never part of a global or static variable."
+why = """Its constructor runs in three places: for the clients in a CClient (client.h:80), which CreateClient allocates with new
+(client.cpp:4731), for a local variable of twping (twping.cpp:27), and for the temporary object in CNetClient::Open
+(network_client.cpp:22)."""
+refs = ["src/engine/client/client.h:80", "src/engine/client/client.cpp:4729-4732", "src/tools/twping.cpp:16-40", "src/engine/shared/network_client.cpp:13-31"]
+pins = ["direct_callers:_ZN10CNetClientC2Ev", "direct_callers:_ZN7CClientC2Ev"]
+
+[[assumption]]
 id = "BIND-ADDRESS"
 kind = "caller_obligation"
 guarantor = "caller"
@@ -1018,9 +1039,11 @@ pins = ["direct_callers", "direct_callers:_ZN7CClient20DisconnectWithReasonEPKc"
 id = "SERVER-ADDRESSES"
 kind = "caller_obligation"
 guarantor = "caller"
-statement = "Connect and Connect7 get an array of 1 to 16 addresses and their number. The array is stored outside the client."
+statement = """Connect and Connect7 get an array of 1 to 16 addresses and their number. The array is stored outside the client and is no
+part of a global or static variable."""
 why = """CClient::Connect passes a local array of 16 addresses. It stores no more than fit and returns if there is none
-(client.cpp:640-724). CClient::DummyConnect passes one address, the peer address of another client (856-859)."""
+(client.cpp:640-724). CClient::DummyConnect passes one address, the peer address of another client (856-859), and no client is
+part of a variable (CLIENT-NOT-IN-VARIABLE)."""
 refs = ["src/engine/client/client.cpp:622-733", "src/engine/client/client.cpp:816-863", "src/engine/shared/network.h:612-655"]
 pins = ["direct_callers"]
 
@@ -1051,7 +1074,8 @@ id = "RECEIVED-CHUNK"
 kind = "caller_obligation"
 guarantor = "caller"
 statement = """Recv gets a CNetChunk to fill and a token of four bytes to set. They are separate, live and aligned, and no part of the
-client, its socket, its CStun or the memory of its token cache's lists. They may have no values yet."""
+client, its socket, its CStun, the memory of its token cache's lists, or a global or static variable. They may have no values
+yet."""
 why = "Both callers pass two local variables: CClient::PumpNetwork (client.cpp:2734-2738) and twping (twping.cpp:51, 68-69)."
 refs = ["src/engine/client/client.cpp:2672-2790", "src/tools/twping.cpp:47-88"]
 pins = ["direct_callers"]
@@ -1060,8 +1084,8 @@ pins = ["direct_callers"]
 id = "CHUNK-TO-SEND"
 kind = "caller_obligation"
 guarantor = "caller"
-statement = """Send gets a live, aligned CNetChunk that is no part of the client, its socket, its CStun or the memory of its token
-cache's lists. Its client ID, flags, size and data pointer are set."""
+statement = """Send gets a live, aligned CNetChunk that is no part of the client, its socket, its CStun, the memory of its token
+cache's lists, or a global or static variable. Its client ID, flags, size and data pointer are set."""
 why = """All callers pass a local variable: CClient::SendMsg (client.cpp:196-229), CServerBrowser::Refresh
 (serverbrowser.cpp:1031-1067), CServerBrowser::RequestImpl (1125-1151) and twping (twping.cpp:51-58). The first two fill it
 with zeros first, and the others set these members one by one."""
@@ -1086,7 +1110,8 @@ id = "CHUNK-DATA"
 kind = "caller_obligation"
 guarantor = "caller"
 statement = """The data pointer of the chunk that Send gets points to as many initialized bytes as the size says. They are no part of the
-client, its socket, its CStun or the memory of its token cache's lists. Their values are not limited in any way."""
+client, its socket, its CStun, the memory of its token cache's lists, or a global or static variable. Their values are not
+limited in any way."""
 why = """The data is a local packer or a local array: CClient::SendMsg (client.cpp:202-209), CServerBrowser::Refresh
 (serverbrowser.cpp:1030-1059), CServerBrowser::RequestImpl (1120-1146) and twping (twping.cpp:47-56). A packer's size counts
 only bytes that it wrote."""
@@ -1179,6 +1204,20 @@ refs = ["src/engine/shared/network_stun.cpp:184-189", "src/engine/shared/network
 pins = ["transitive_callers"]
 
 # ------------------------------------------------------------------------------ conditions
+
+[[require]]
+id = "not-in-variable"
+of = 'CStun::(CProtocol::)?(CStun|CProtocol|FeedStunServer|Refresh|Update|OnPacket|GetConnectivity)'
+text = "The object is no part of a global or static variable."
+lean = "not_in_variable(this_)"
+assumption = "STUN-NOT-IN-VARIABLE"
+
+[[require]]
+id = "not-in-variable"
+of = 'CNetClient::(Open|Close|Connect|Connect7|Disconnect|Flush|Update|Recv|Send|GotProblems|FeedStunServer|RefreshStun|GetConnectivity)'
+text = "The client is no part of a global or static variable."
+lean = "not_in_variable(this_)"
+assumption = "CLIENT-NOT-IN-VARIABLE"
 
 [[require]]
 id = "index"
@@ -1667,10 +1706,11 @@ assumption = "DISCONNECT-REASON"
 [[require]]
 id = "addresses"
 of = 'CNetClient::(Connect|Connect7)'
-text = "`pAddr` points to `NumAddrs` addresses that are separate from the client. There are 1 to 16."
+text = """`pAddr` points to `NumAddrs` addresses that are separate from the client and no part of a global or static variable. There
+are 1 to 16."""
 lean = """
 1 ≤ NumAddrs.toInt ∧ NumAddrs.toInt ≤ 16 ∧ readable(pAddr, NumAddrs.toInt * {NETADDR}) ∧ aligned(pAddr, 4)
-∧ separate(pAddr, NumAddrs.toInt * {NETADDR}, this_, {CNetClient})"""
+∧ separate(pAddr, NumAddrs.toInt * {NETADDR}, this_, {CNetClient}) ∧ not_in_variable(pAddr)"""
 assumption = "SERVER-ADDRESSES"
 
 [[require]]
@@ -1695,22 +1735,24 @@ assumption = "FIRST-SERVER-ADDRESS"
 id = "results"
 of = 'CNetClient::Recv'
 text = """`pChunk` points to a writable CNetChunk and `pResponseToken` to four writable bytes. Both are aligned, separate from each
-other, and no part of the client, its socket, its CStun or the memory of its token cache's lists."""
+other, and no part of the client, its socket, its CStun, the memory of its token cache's lists, or a global or static
+variable."""
 lean = """
 writable(pChunk, {CNetChunk}) ∧ aligned(pChunk, 8) ∧ writable(pResponseToken, 4) ∧ aligned(pResponseToken, 4)
 ∧ separate(pChunk, {CNetChunk}, pResponseToken, 4) ∧ {apart_from_client:pChunk|{CNetChunk}} ∧ {apart_from_client:pResponseToken|4}
-∧ {apart_from_lists:pChunk|{CNetChunk}} ∧ {apart_from_lists:pResponseToken|4}"""
+∧ {apart_from_lists:pChunk|{CNetChunk}} ∧ {apart_from_lists:pResponseToken|4}
+∧ not_in_variable(pChunk) ∧ not_in_variable(pResponseToken)"""
 assumption = "RECEIVED-CHUNK"
 
 [[require]]
 id = "chunk"
 of = 'CNetClient::Send'
-text = """`pChunk` points to a writable, aligned CNetChunk that is no part of the client, its socket, its CStun or the memory of its
-token cache's lists. Its client ID, flags, size and data pointer are set."""
+text = """`pChunk` points to a writable, aligned CNetChunk that is no part of the client, its socket, its CStun, the memory of its
+token cache's lists, or a global or static variable. Its client ID, flags, size and data pointer are set."""
 lean = """
 writable(pChunk, {CNetChunk}) ∧ aligned(pChunk, 8) ∧ {apart_from_client:pChunk|{CNetChunk}} ∧ {apart_from_lists:pChunk|{CNetChunk}}
 ∧ plain(pChunk + {CNetChunk.m_ClientId}, 4) ∧ plain(pChunk + {CNetChunk.m_Flags}, 4) ∧ plain(pChunk + {CNetChunk.m_DataSize}, 4)
-∧ initialized(pChunk + {CNetChunk.m_pData}, 8)"""
+∧ initialized(pChunk + {CNetChunk.m_pData}, 8) ∧ not_in_variable(pChunk)"""
 assumption = "CHUNK-TO-SEND"
 
 [[require]]
@@ -1728,10 +1770,10 @@ assumption = "CHUNK-LIMITS"
 id = "chunk-data"
 of = 'CNetClient::Send'
 text = """The chunk's data pointer points to as many initialized bytes with any values as its size says. They are no part of the client,
-its socket, its CStun or the memory of its token cache's lists."""
+its socket, its CStun, the memory of its token cache's lists, or a global or static variable."""
 lean = """
 plain({chunk_data:}, {chunk_size:}) ∧ {apart_from_client:{chunk_data:}|{chunk_size:}}
-∧ {apart_from_lists:{chunk_data:}|{chunk_size:}}"""
+∧ {apart_from_lists:{chunk_data:}|{chunk_size:}} ∧ not_in_variable({chunk_data:})"""
 assumption = "CHUNK-DATA"
 
 [[require]]

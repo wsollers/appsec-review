@@ -216,7 +216,8 @@ def _why_not_confirmed(case: Case, example: Counterexample, checks: Iterable[Che
     for row in checks:
         if (row.subject is CheckSubject.ASSUMPTION and row.answer is not CheckAnswer.YES
                 and row.subject_id in native.setup):
-            return UndecidedReason.ASSUMPTION_NOT_SUPPORTED, row.subject_id
+            return (UndecidedReason.CALLER_WITHOUT_SOURCE if row.caller_without_source
+                    else UndecidedReason.ASSUMPTION_NOT_SUPPORTED), row.subject_id
     # What is left are inputs that the contract's limits exclude. No reason says exactly that.
     return UndecidedReason.COUNTEREXAMPLE_OUTSIDE_CLAIM, native.started_at
 

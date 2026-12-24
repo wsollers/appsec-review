@@ -5,7 +5,7 @@ dismissing a real issue is the failure this pipeline must not make.
 """
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 import re
 from typing import Any
@@ -65,7 +65,7 @@ from .result import (
     SharedPart,
 )
 from .searching import why_not_met
-from .source_lists import asks_about_callers, left_out
+from .source_lists import left_out
 from .statement_check import FINDING, has_known_caller, input_limits_sha256, map_problem, reported_inputs, start_problem
 from .tracing import follow_claim, functions_at, may_be_generated, removal_neighbours
 from .unmodeled import may_wait, never_ends, not_modeled, why_may_wait
@@ -108,6 +108,10 @@ _REFUSED_BY = {
     CheckSubject.ASSUMPTION_KIND: UndecidedReason.OBJECT_STATE_ASSUMED,
     CheckSubject.REPORTED_INPUT: UndecidedReason.INPUT_NOT_RULED_OUT,
     CheckSubject.FAILURE_CLASS: UndecidedReason.FAILURE_CLASS_NOT_CONFIRMED,
+}
+_HANDED_ON: Mapping[CheckAnswer | None, str] = {
+    CheckAnswer.YES: ", and it said that a direct caller hands on something this depends on",
+    CheckAnswer.CANNOT_TELL: ", and it did not rule out that a direct caller hands on something this depends on",
 }
 _CALLERS = (DependencyKind.DIRECT_CALLERS, DependencyKind.TRANSITIVE_CALLERS)
 # When a statement is written, a claim about one of these gets a check that no later step repeats.
@@ -379,11 +383,17 @@ def _refused(row: CheckUse) -> str | None:
         return None
     said = ("was not made" if row.answer is None else "named no failure that the finding reports"
             if row.subject is CheckSubject.FAILURE_CLASS else f"answered {row.answer.value}")
-    handed_on = asks_about_callers(row.subject, row.missing) and row.passes_on is not CheckAnswer.NO
-    missing = [item.words for item in row.missing if item.decides or handed_on and item.kind is SourceListKind.CALLS_CALLER
-               ] if row.answer is CheckAnswer.CANNOT_TELL else []
-    why = f", and it was not shown {'; '.join(missing)}" if missing else ""
+    why = ""
+    if row.answer is CheckAnswer.CANNOT_TELL:
+        handed_on = row.subject is CheckSubject.ASSUMPTION and row.passes_on is not CheckAnswer.NO
+        missing = [item.words for item in row.missing if item.decides
+                   or handed_on and item.kind is SourceListKind.CALLS_CALLER]
+        why = (f", and it was not shown {'; '.join(missing)}" if missing else "") + _HANDED_ON.get(row.passes_on, "")
     return f"the independent check of {row.subject.value} {row.subject_id} {said}{why}"
+
+
+def _refused_by(row: CheckUse) -> UndecidedReason:
+    return UndecidedReason.CALLER_WITHOUT_SOURCE if row.caller_without_source else _REFUSED_BY[row.subject]
 
 
 def _not_accepted(result: DeterminationResult, *subjects: CheckSubject) -> tuple[str, ...]:
@@ -410,7 +420,7 @@ def refutation_obstacles(claim: Claim, proposition: FrozenProposition, state: De
     if state.manifest.generation is not ModelGeneration.MECHANICAL:
         found.append(Obstacle(R.FUNCTION_NOT_MODELED, proposition.function_id,
                               "refutation needs a mechanically generated model"))
-    found.extend(Obstacle(_REFUSED_BY[row.subject], row.subject_id, text)
+    found.extend(Obstacle(_refused_by(row), row.subject_id, text)
                  for row in check_uses(claim, proposition, state) if (text := _refused(row)))
     if misfit := not_covered(claim, proposition, state):
         found.append(misfit)
@@ -567,7 +577,7 @@ def _against_descriptions(ground: Grounds, state: DecisionState, prefix: str) ->
 
 
 def _against_models(ground: Grounds, state: DecisionState, kind: DisagreementKind) -> Iterable[Obstacle]:
-    """Functions whose compiled code did what their model does not do. Unknown counts against them."""
+    """Functions that ran where the compiled code did what the model does not do. Unknown counts against them."""
     differs = kind is DisagreementKind.DIFFERS
     for used, where in ((ground, state), *((part.ground, part.state) for part in ground.parts)):
         prefix = "" if used is ground else f"contract {where.contract.contract_id}: "
@@ -577,13 +587,12 @@ def _against_models(ground: Grounds, state: DecisionState, kind: DisagreementKin
                                f"{prefix}nobody looked whether a search saw the compiled code of {name} do something "
                                "else than its model")
             if found := [row for row in rows or () if row.kind is kind]:
-                more = f" (and {len(found) - 1} more)" if len(found) > 1 else ""
+                known, row = where.disagreements, where.manifest.function(name)
+                assert known is not None and row is not None
+                more = f". There are {len(found) - 1} more such records" if len(found) > 1 else ""
                 yield Obstacle(
                     UndecidedReason.MODEL_CONTRADICTED if differs else UndecidedReason.NATIVE_RESULT_NOT_MODELED, name,
-                    f"{prefix}the compiled code of {name} did " + (
-                        "something else than its model" if differs else
-                        "what none of the tried runs of its model did, where the language leaves the result open")
-                    + f". The search for claim {found[0].claim.id} found it: {found[0].seen}{more}")
+                    f"{prefix}{known.explain(found[0], row, where.graph)}{more}")
 
 
 def _limits_not_met(ground: Grounds, state: DecisionState) -> Iterable[tuple[str, str]]:
@@ -813,6 +822,9 @@ def _undecided_problems(result: DeterminationResult, claim: Claim, proposition: 
         yield f"nothing shows that {result.undecided_subject or 'the finding'} is {reason.value}"
     if (refused := _REFUSED.get(reason) if reason else None) and not _not_accepted(result, refused):
         yield f"the independent check accepted every {refused.value}"
+    if reason is UndecidedReason.CALLER_WITHOUT_SOURCE and not any(
+            row.caller_without_source and row.subject_id == result.undecided_subject for row in result.checks):
+        yield f"no check of {result.undecided_subject or 'the finding'} stayed open because a direct caller has no source"
     if reason is UndecidedReason.INPUT_LIMITS_NOT_ACCEPTED:
         entry = result.run_use.entry
         scoped = state.contract.function(entry) if entry else None

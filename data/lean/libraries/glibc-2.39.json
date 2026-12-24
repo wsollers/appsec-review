@@ -264,6 +264,21 @@
       ]
     },
     {
+      "entry_id": "connect",
+      "symbols": [
+        {
+          "symbol": "connect",
+          "compiled": "i32 (i32, ptr, i32)"
+        }
+      ],
+      "statement": "connect connects a socket with the address at arg2, whose arg3 bytes have to be set. It returns 0, or -1 if it did not connect, for example because arg1 is not a socket. It changes no memory except errno. Two calls with the same arguments and the same memory behind them can have different results.",
+      "lean_expr": "returns; requires initialized(arg2, arg3.toNat); ensures result.toInt = 0 ∨ result.toInt = -1",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Connecting.html#index-connect, https://manpages.ubuntu.com/manpages/noble/en/man2/connect.2.html",
+      "limits": [
+        "no-cancellation"
+      ]
+    },
+    {
       "entry_id": "errno-location",
       "symbols": [
         {
@@ -383,6 +398,21 @@
       ]
     },
     {
+      "entry_id": "freeaddrinfo",
+      "symbols": [
+        {
+          "symbol": "freeaddrinfo",
+          "compiled": "void (ptr)"
+        }
+      ],
+      "statement": "freeaddrinfo releases every entry of a list that getaddrinfo returned. An entry is one block from malloc, which also holds its address, and the pointer to the next one is 40 bytes from its start. The list has to end with a null pointer, and no entry may have a name of its own at offset 32. That is so if getaddrinfo was called without AI_CANONNAME. The call changes nothing else except errno. Two calls with the same arguments and the same memory behind them can have different results.",
+      "lean_expr": "returns; requires arg1 ≠ null ∧ linked(x, arg1, ptr(x + 40), from_malloc(x) ∧ ptr(x + 32) = null); releases linked(x, arg1, ptr(x + 40))",
+      "documentation": "https://manpages.ubuntu.com/manpages/noble/en/man3/getaddrinfo.3.html, https://github.com/bminor/glibc/blob/glibc-2.39/nss/getaddrinfo.c, https://github.com/bminor/glibc/blob/glibc-2.39/resolv/netdb.h",
+      "limits": [
+        "no-own-malloc"
+      ]
+    },
+    {
       "entry_id": "fstat",
       "symbols": [
         {
@@ -413,6 +443,22 @@
       ]
     },
     {
+      "entry_id": "getaddrinfo",
+      "symbols": [
+        {
+          "symbol": "getaddrinfo",
+          "compiled": "i32 (ptr, ptr, ptr, ptr)"
+        }
+      ],
+      "statement": "getaddrinfo looks up the addresses for a host name at arg1 and a service name or port number at arg2. Each is null or a zero-terminated string. arg3 points to an addrinfo that says what is wanted. This covers calls where its flags are 0 or AI_PASSIVE and everything after its first 16 bytes is 0, as the documentation asks for. If it succeeds, it returns 0 and stores the first entry of a new list at arg4. The list has at least one entry and ends with a null pointer. Each entry is one new block from the heap that holds an addrinfo of 48 bytes and behind it the address: a sockaddr_in of 16 bytes for family 2, or a sockaddr_in6 of 28 bytes for family 10. All of its numbers are set, and it has no name. The program may use it until it calls freeaddrinfo. If the call fails, it returns another number, and nothing is said about what is at arg4 then. It changes no other memory that the program can already reach, except errno. Two calls with the same arguments and the same memory behind them can have different results.",
+      "lean_expr": "returns; requires (arg1 = null ∨ terminated(arg1)) ∧ (arg2 = null ∨ terminated(arg2)) ∧ plain(arg3, 16) ∧ u32(arg3) ≤ 1 ∧ u32(arg3 + 16) = 0 ∧ ptr(arg3 + 24) = null ∧ ptr(arg3 + 32) = null ∧ ptr(arg3 + 40) = null ∧ aligned(arg4, 8); changes arg4, 8; creates; ensures result.toInt = 0 → ptr(arg4) ≠ null ∧ linked(x, ptr(arg4), ptr(x + 40), created(x) ∧ from_malloc(x) ∧ writable(x, 48) ∧ plain(x, 20) ∧ ptr(x + 24) = x + 48 ∧ ptr(x + 32) = null ∧ ((u32(x + 4) = 2 ∧ u32(x + 16) = 16) ∨ (u32(x + 4) = 10 ∧ u32(x + 16) = 28)) ∧ writable(x + 48, u32(x + 16)) ∧ plain(x + 48, u32(x + 16)))",
+      "documentation": "https://manpages.ubuntu.com/manpages/noble/en/man3/getaddrinfo.3.html, https://github.com/bminor/glibc/blob/glibc-2.39/nss/getaddrinfo.c, https://github.com/bminor/glibc/blob/glibc-2.39/resolv/netdb.h",
+      "limits": [
+        "no-own-malloc",
+        "no-cancellation"
+      ]
+    },
+    {
       "entry_id": "getenv",
       "symbols": [
         {
@@ -423,6 +469,18 @@
       "statement": "getenv returns null, or a zero-terminated text that belongs to the environment. It changes no memory. The caller passes a zero-terminated name. It must not write to the text, and the formal text does not say that it could. A later call to setenv, unsetenv, putenv or clearenv can change or replace the text. It is shorter than 2^56 bytes, because x86-64 Linux gives no process more addresses than that. Nothing is said about its content or about whether the variable is set.",
       "lean_expr": "returns; requires terminated(arg1); ensures result = null ∨ (terminated(result) ∧ strlen(result) < 0x100000000000000)",
       "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Environment-Access.html#index-getenv, https://manpages.ubuntu.com/manpages/noble/en/man3/getenv.3.html, https://docs.kernel.org/arch/x86/x86_64/5level-paging.html"
+    },
+    {
+      "entry_id": "getsockopt",
+      "symbols": [
+        {
+          "symbol": "getsockopt",
+          "compiled": "i32 (i32, i32, i32, ptr, ptr)"
+        }
+      ],
+      "statement": "getsockopt reads an option of a socket into the memory at arg4. This covers asking for SO_ERROR of SOL_SOCKET, the last error of the socket, with room for one int, so the number at arg5 has to be 4. It returns 0, and then the int is set and the number at arg5 is still 4. Or it returns -1, for example because arg1 is not a socket, and then nothing is said about what is there. It changes nothing else except errno. Two calls with the same arguments and the same memory behind them can have different results.",
+      "lean_expr": "returns; requires arg2.toInt = 1 ∧ arg3.toInt = 4 ∧ aligned(arg4, 4) ∧ aligned(arg5, 4) ∧ u32(arg5) = 4 ∧ separate(arg4, 4, arg5, 4); changes arg4, 4; changes arg5, 4; ensures result.toInt = -1 ∨ (result.toInt = 0 ∧ plain(arg4, 4) ∧ u32(arg5) = 4)",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Socket-Option-Functions.html#index-getsockopt, https://sourceware.org/glibc/manual/2.39/html_node/Socket_002dLevel-Options.html#index-SO_005fERROR, https://manpages.ubuntu.com/manpages/noble/en/man2/getsockopt.2.html, https://manpages.ubuntu.com/manpages/noble/en/man7/socket.7.html"
     },
     {
       "entry_id": "inet-ntop",
@@ -685,6 +743,37 @@
       ]
     },
     {
+      "entry_id": "socket",
+      "symbols": [
+        {
+          "symbol": "socket",
+          "compiled": "i32 (i32, i32, i32)"
+        }
+      ],
+      "statement": "socket creates a socket. It returns its file number, which is 0 or more, or -1 if it did not create one. The arguments can be any numbers. It changes no memory except errno. Two calls with the same arguments and the same memory behind them can have different results.",
+      "lean_expr": "returns; ensures result.toInt ≥ -1",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Creating-a-Socket.html#index-socket-1, https://manpages.ubuntu.com/manpages/noble/en/man2/socket.2.html"
+    },
+    {
+      "entry_id": "sscanf",
+      "symbols": [
+        {
+          "symbol": "__isoc99_sscanf",
+          "compiled": "i32 (ptr, ptr, ...)"
+        },
+        {
+          "symbol": "sscanf",
+          "compiled": "i32 (ptr, ptr, ...)"
+        }
+      ],
+      "statement": "sscanf reads numbers from the zero-terminated text at arg1. The format at arg2 says what it looks for, and each following argument says where it stores one number. This covers only a format that is a constant of the compiled code and stores nothing but numbers of type double, with %lg. Each place needs 8 writable bytes, aligned to 8. The places must not overlap each other or the text. It returns how many numbers it stored, from the first place on, and changes only those places and errno. It returns -1 if the text ended before anything matched, or if it had to stop because no memory was left. In that second case it can have stored some numbers already, again from the first place on. All other places keep what they held, so a place that nobody has set stays unset. Nothing is said about the value of a number: it can be infinite or not a number, and the manual does not say what is stored if the text holds a number out of range. What counts as a number can also depend on the locale of the program. For a long number it takes memory and gives it back before it returns. Two calls with the same arguments and the same memory behind them can have different results.",
+      "lean_expr": "returns; scan arg2, arg1",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Formatted-Input-Functions.html#index-sscanf, https://sourceware.org/glibc/manual/2.39/html_node/Numeric-Input-Conversions.html, https://manpages.ubuntu.com/manpages/noble/en/man3/sscanf.3.html",
+      "limits": [
+        "no-own-malloc"
+      ]
+    },
+    {
       "entry_id": "strcspn",
       "symbols": [
         {
@@ -704,8 +793,8 @@
           "compiled": "double (ptr, ptr)"
         }
       ],
-      "statement": "strtod reads a floating-point number from a zero-terminated string and stores in *arg2 where it stopped, which is inside the string or at its end. If arg2 is null, it stores nothing. If it found no number, it returns 0 and stores the start of the string, which cannot happen if the string starts with a digit. The result can be infinite or not a number. If the string starts with a digit, or with a sign that no i, I, n or N follows, that happens only if the number does not fit into a double. It leaves errno as it was, except that errno becomes 34, which is ERANGE, if a number in the string is too large or too small and can become 22, which is EINVAL, if there is no number. That is only said for an arg2 that does not point into errno. It changes nothing else. This covers a second argument that is null or an aligned pointer apart from the string. What counts as a number can also depend on the locale of the program.",
-      "lean_expr": "returns; requires terminated(arg1) ∧ (arg2 = null ∨ (aligned(arg2, 8) ∧ separate(arg1, strlen(arg1) + 1, arg2, 8))); changes arg2, 8 if arg2 ≠ null; ensures (arg2 = null ∨ (0 ≤ distance(arg1, ptr(arg2)) ∧ distance(arg1, ptr(arg2)) ≤ old(strlen(arg1)) ∧ (ptr(arg2) = arg1 → finite(result) ∧ trunc(result) = 0) ∧ (48 ≤ old(u8(arg1)) ∧ old(u8(arg1)) ≤ 57 → ptr(arg2) ≠ arg1))) ∧ ((arg2 = null ∨ separate(arg2, 8, errno, 4)) → (unchanged(errno, 4) ∨ u32(errno) = 34 ∨ (u32(errno) = 22 ∧ (arg2 = null ∨ ptr(arg2) = arg1) ∧ finite(result) ∧ trunc(result) = 0)) ∧ ((48 ≤ old(u8(arg1)) ∧ old(u8(arg1)) ≤ 57) ∨ ((old(u8(arg1)) = 43 ∨ old(u8(arg1)) = 45) ∧ old(u8(arg1 + 1)) ≠ 73 ∧ old(u8(arg1 + 1)) ≠ 105 ∧ old(u8(arg1 + 1)) ≠ 78 ∧ old(u8(arg1 + 1)) ≠ 110) → finite(result) ∨ u32(errno) = 34))",
+      "statement": "strtod reads a floating-point number from a zero-terminated string and stores in *arg2 where it stopped, which is inside the string or at its end. If arg2 is null, it stores nothing. If it found no number, it returns 0 and stores the start of the string, which cannot happen if the string starts with a digit. The result can be infinite, or a NaN, which stands for no number. If the string starts with a digit, or with a sign that no i, I, n or N follows, the result is never a NaN, and it is infinite only if the number does not fit into a double. It leaves errno as it was, except that errno becomes 34, which is ERANGE, if a number in the string is too large or too small and can become 22, which is EINVAL, if there is no number. That is only said for an arg2 that does not point into errno. It changes nothing else. This covers a second argument that is null or an aligned pointer apart from the string. What counts as a number can also depend on the locale of the program.",
+      "lean_expr": "returns; requires terminated(arg1) ∧ (arg2 = null ∨ (aligned(arg2, 8) ∧ separate(arg1, strlen(arg1) + 1, arg2, 8))); changes arg2, 8 if arg2 ≠ null; ensures (arg2 = null ∨ (0 ≤ distance(arg1, ptr(arg2)) ∧ distance(arg1, ptr(arg2)) ≤ old(strlen(arg1)) ∧ (ptr(arg2) = arg1 → finite(result) ∧ trunc(result) = 0) ∧ (48 ≤ old(u8(arg1)) ∧ old(u8(arg1)) ≤ 57 → ptr(arg2) ≠ arg1))) ∧ ((48 ≤ old(u8(arg1)) ∧ old(u8(arg1)) ≤ 57) ∨ ((old(u8(arg1)) = 43 ∨ old(u8(arg1)) = 45) ∧ old(u8(arg1 + 1)) ≠ 73 ∧ old(u8(arg1 + 1)) ≠ 105 ∧ old(u8(arg1 + 1)) ≠ 78 ∧ old(u8(arg1 + 1)) ≠ 110) → ¬ nan(result)) ∧ ((arg2 = null ∨ separate(arg2, 8, errno, 4)) → (unchanged(errno, 4) ∨ u32(errno) = 34 ∨ (u32(errno) = 22 ∧ (arg2 = null ∨ ptr(arg2) = arg1) ∧ finite(result) ∧ trunc(result) = 0)) ∧ ((48 ≤ old(u8(arg1)) ∧ old(u8(arg1)) ≤ 57) ∨ ((old(u8(arg1)) = 43 ∨ old(u8(arg1)) = 45) ∧ old(u8(arg1 + 1)) ≠ 73 ∧ old(u8(arg1 + 1)) ≠ 105 ∧ old(u8(arg1 + 1)) ≠ 78 ∧ old(u8(arg1 + 1)) ≠ 110) → finite(result) ∨ u32(errno) = 34))",
       "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Parsing-of-Floats.html#index-strtod, https://manpages.ubuntu.com/manpages/noble/en/man3/strtod.3.html, https://pubs.opengroup.org/onlinepubs/9699919799/functions/strtod.html"
     },
     {

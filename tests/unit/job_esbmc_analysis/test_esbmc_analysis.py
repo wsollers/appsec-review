@@ -73,6 +73,18 @@ def test_a_failure_behind_a_missing_callee_names_the_stub(tmp_path):
     assert result["dependencies"]["stubbed"] == ["lookup"]
 
 
+def test_a_failure_that_can_come_from_another_files_variable_says_so(tmp_path):
+    [result], _ = check(tmp_path, "scaled")
+    assert result["judgment"] == "counterexample_candidate" and result["counterexample_basis"] == "external_variable"
+    assert result["dependencies"]["external_variables"] == ["scale"] and result["stubs_reached"] == []
+
+
+def test_an_unsigned_length_in_cpp_bounds_its_buffer(tmp_path):
+    # ESBMC calls this type "unsigned" in C++ and "unsigned int" in C.
+    [result], _ = check(tmp_path, "last_byte")
+    assert result["judgment"] == "bounded_pass" and "data: buffer of exactly size elements" in result["input_limits"]
+
+
 def test_object_state_decides_what_a_method_result_means(tmp_path):
     results, executor = check(tmp_path, "push", "last", "at")
     push, last, at = (next(item for item in results if item["function"] == f"Window::{name}")

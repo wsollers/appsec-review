@@ -4,7 +4,7 @@
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import json
@@ -13,6 +13,7 @@ import time
 
 import pytest
 
+from appsec_review.container_runtime.executor import Mount
 from appsec_review.lean.determination import checker as C
 from appsec_review.lean.determination.checker import ProofModule, Refusal
 from appsec_review.lean.determination.identity import Tool
@@ -228,6 +229,54 @@ def test_a_lemma_library_that_does_not_compile_says_nothing_about_the_proof(
     build.failed = {"CxxProof": "unknown name"}
     with pytest.raises(C.CheckerUnavailable, match="CxxProof of the lemma library does not compile: unknown name"):
         lean[1].check(question(tmp_path, target=WITH_LIBRARY), THEOREM, (replace(MAIN, text="import CxxProof\n"),))
+
+
+def test_a_package_of_the_library_and_of_the_statement_is_read_from_one_folder(
+        lean: tuple[FakeLean, C.ProofChecker], tmp_path: Path, build: type[FakeBuild],
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    fake, checker = lean
+    package = ("CxxModel", "CxxProof", "CxxProof.Helpers", "Helpers.both", "Helpers.newer")
+
+    def add(self: FakeBuild, _: object) -> None:
+        put(self.folder, *package)
+
+    def put(folder: Path, *modules: str) -> None:
+        for name in modules:
+            path = folder.joinpath("out", *name.split(".")).with_suffix(".olean")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"{name} in {folder.name}")
+
+    monkeypatch.setattr(build, "add", add)
+    asked = question(tmp_path, target=WITH_LIBRARY)
+    model = replace(asked.model, folder=tmp_path / "model")
+    asked, proof = replace(asked, model=model), replace(MAIN, text="import CxxProof\nimport Frozen.V1\n")
+    put(model.folder, "CxxModel", "Model.t.parse", "Helpers.both")
+    read: list[tuple[list[str], dict[str, str]]] = []
+
+    def compiling(mounts: Sequence[Mount]) -> None:
+        library = next(mount.source for mount in mounts if mount.target == "/library")
+        read.append(([mount.target for mount in mounts],
+                     {path.stem: path.read_text() for path in library.rglob("*.olean")}))
+
+    fake.compiling_with = compiling
+    assert checker.check(asked, THEOREM, (proof,)).evidence is not None
+    # The library has everything the two share, so it is read as it was compiled.
+    assert [order for order, _ in read] == [["/library", "/model", "/statement"]]
+    assert read[0][1].keys() == {"CxxModel", "CxxProof", "Helpers", "both", "newer"}
+    put(model.folder, "Helpers.older")
+    assert checker.check(asked, THEOREM, (replace(proof, text=f"{proof.text}-- again\n"),)).evidence is not None
+    assert read[1][0] == read[0][0] and read[1][1] == {**read[0][1], "older": "Helpers.older in model"}
+
+
+def test_a_proof_imports_helpers_only_through_the_library_or_with_the_statement(
+        lean: tuple[FakeLean, C.ProofChecker], tmp_path: Path, build: type[FakeBuild],
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(C, "proof_library_modules", lambda: {"CxxProof": "import Helpers.newer\n", "Helpers.newer": ""})
+    monkeypatch.setattr(build, "add", lambda *_: None)
+    asked = question(tmp_path, target=WITH_LIBRARY)
+    for name, refusal in (("CxxProof", None), ("Helpers.newer", Refusal.IMPORT_NOT_ALLOWED)):
+        done = lean[1].check(asked, THEOREM, (replace(MAIN, text=f"import {name}\n"),))
+        assert done.refusal is refusal, name
 
 
 def said(severity: str, data: str, line: int = 1, **more: str) -> str:
