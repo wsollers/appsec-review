@@ -37,6 +37,7 @@ from appsec_review.lean.determination.bundle import (
     INDEX_NAME,
     BundleIndex,
     CorrespondencePart,
+    Opened,
     load_correspondence_part,
     open_files,
 )
@@ -117,6 +118,7 @@ class _Round:
              for row in context.inputs(LEAN_COMPONENT_CONTRACT)),
             key=lambda row: (modeled.get(row[1].ref, 0), row[1].contract_id))
         self.graphs: dict[DocumentRef, CallGraph] = {}
+        self.opened: Opened = {}
         self.saved = SavedModels(
             {row.relative_path: row.path for row in context.inputs(LEAN_MODEL_GENERATION_TOOL_IO)},
             Path(context.run_root))
@@ -141,7 +143,7 @@ class _Round:
         row = next((row for row in self.shared.previous_rounds if row.contract_id == contract_id), None)
         if row is None:
             return None
-        return load_correspondence_part(Path(self.context.repository_root) / row.path, row.sha256)
+        return load_correspondence_part(Path(self.context.repository_root) / row.path, row.sha256, self.opened)
 
     def _earlier(self) -> tuple[tuple[ModelDisagreement, ...], tuple[DescriptionTests, ...], list[dict[str, Any]]]:
         """Where a model and its code differed in earlier rounds of any contract, their tests with a contradicted

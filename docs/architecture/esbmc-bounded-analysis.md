@@ -84,6 +84,8 @@ and the check counts as undecided rather than as a pass.
 - **`counterexample_candidate`**: a failure in the target's code with a trace. Its basis is recorded:
   `direct`, `external_variable`, `stubbed_callee` or `arbitrary_object_state`. It isn't proof that an
   attacker can reach the function with that input.
+  Lengths are matched to pointers by name and position. An unrelated count can therefore make a buffer
+  too small and cause a false candidate; `input_limits` shows the match.
 - **`bounded_pass`**: every check passed and the end of the function was reached, within the recorded
   limits.
 - **`inconclusive`**: a timeout, an unfinished loop, a parse failure or a failure ESBMC can't explain

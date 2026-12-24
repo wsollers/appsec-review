@@ -74,8 +74,7 @@ takes a source path instead. `--json` names the function that contains each bloc
 `scripts/lean-answerable-findings.py` reads the contracts and model manifests that the job
 `lean_model_generation` wrote, from one or more folders. For each contract it counts the functions with a
 model, those for which "no undefined behavior" can be stated, and those where a proof of that could refute a
-finding: one that clearly goes past the end of a whole heap block or array, one about an access outside an array in
-less clear words, and one about something else. Below the table it lists the most common reasons. `--contract`
+finding: one about a read outside an array, one about a write outside an array, and one about something else. Below the table it lists the most common reasons. `--contract`
 selects contracts by name and `--json` writes one row for each function. It proves nothing and starts no
 container.
 

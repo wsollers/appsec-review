@@ -15,7 +15,7 @@ A proof is made in pieces. Each question is about one function of the model and 
 | Field | What it has |
 | --- | --- |
 | `model` | the Lean module of this function, generated from the program. If a statement is about several compiled versions, it has all of them. |
-| `called` | the functions it calls directly: the name of the `module`, and its code or only its parameters. The function itself is `<module>.run`. |
+| `called` | the functions it calls, and those they call in turn if no lemma covers them and there is room: the name of the `module`, and its code or only its parameters. The function itself is `<module>.run`. |
 | `library` | definitions that this question needs besides the module `CxxModel`. Your fixed instructions have the files of `CxxModel`: memory, integers and library functions |
 | `map_lemmas` | only if the statement is about a `std::map` or `std::set`: the names, conditions and uses of proved lemmas about its nodes, in `CxxMaps` |
 | `lemmas` | the pieces that are already proved, each with its `namespace`, what it is `about`, its `definitions` and its `lemmas` |
@@ -65,7 +65,7 @@ There is no Mathlib. The other tactics are those of Lean itself, such as `simp`,
    - what it returns
    - which memory stays as it was
 
-   Write it in Lean with the full names, or in precise words. A function of a few lines without a loop can also be unfolded in the caller.
+   Write it in Lean with the full names, or in precise words. A function of a few lines without a loop needs no lemma of its own: unfold it in the caller, together with the small functions it calls. If such functions only hand on their argument, `wp_of_ok rfl` takes the whole call.
 3. **Then each loop**, as a lemma of its own: what holds before every round, and why the rounds end.
 4. **Then the function itself**, with one lemma for each longer part.
 5. **Then what `Allowed` says**, as facts about numbers and blocks. For example, a readable range means that the block exists, is alive, and is at least that long.

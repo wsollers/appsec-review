@@ -23,7 +23,7 @@ from appsec_review.lean.determination.finding_words import FindingWords
 from appsec_review.lean.determination.identity import Cost, Dependency, OutsideSource
 from appsec_review.lean.determination.inventory import IncompleteUnit
 from appsec_review.lean.determination.libraries import ThirdPartyCode
-from appsec_review.lean.determination.model import BoundaryBody, BoundaryFunction, ReturnReason
+from appsec_review.lean.determination.model import BoundaryBody, BoundaryFunction, ComparedPlaces, ReturnReason
 from appsec_review.lean.determination.result import CheckUse, FactUse, ScriptedAnswer
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.run_record import GapCount, JobState, save_run
@@ -454,6 +454,20 @@ def test_a_ruled_out_input_is_accepted_only_by_a_yes_to_both_questions(
     said = [sum(row[name] == "yes" for row in items if row["kind"] == "wrong") for name in ("condition", "left_out")]
     assert list(found["wrong_accepted_by_question"].values()) == said
     assert found["by_passed_by"]["on_a_rare_path"]["accepted"] == accepted
+
+
+def test_refutations_with_code_that_no_comparison_ran_are_counted_apart_and_change_no_verdict() -> None:
+    def scored(untried: bool) -> dict[str, Any]:
+        rows = [case(about=label(key, real), pipeline=says_refuted(key, untried_code=untried and key != "C"))
+                for key, real in (("A", False), ("B", True), ("C", False))]
+        return score([FindingSet("L", "demo", "fix_history", 0, tuple(rows), {})])
+
+    found, other = scored(True), scored(False)
+    shown = found["refutations"][0]["untried_code"]["certain"]
+    assert {name: (row["count"], row["of"]) for name, row in shown.items()} == {"untried_code": (1, 2), "others": (0, 1)}
+    assert (found["verdicts"], found["safety"]) == (other["verdicts"], other["safety"])
+    title = "Refutations whose models have code that no comparison ran"
+    assert [title in render({**row, "corrections": []}) for row in (found, other)] == [True, False]
 
 
 def test_refutations_on_facts_about_objects_are_listed_beside_memory_findings_of_the_same_program() -> None:
@@ -894,6 +908,21 @@ def test_bundle_refutation_rests_on_a_fact_about_an_object_wherever_it_is_kept(t
     proposition = freeze(target, row)
     whole = finished(target, (row,), (proposition,), (refuted(target, row, proposition),))
     assert answers_from_parts("list-1", [[whole]], LISTED).rows["V-1"].object_facts is relies
+
+
+@pytest.mark.parametrize(("ran", "untried"), [
+    ({}, False),
+    ({"places": (ComparedPlaces(PATH, (1, 2), (3,)),)}, True),
+    ({"places": (ComparedPlaces(PATH, (1, 2, 3), (3,)),)}, False),
+    ({"places": None}, True),
+], ids=["all", "not-all", "one-line-partly", "not-recorded"])
+def test_bundle_refutation_says_whether_code_it_rests_on_never_ran_in_a_comparison(ran: dict[str, Any], untried: bool) -> None:
+    target = Target(reached=(("read_u16", ran),))
+    row = claim(target)
+    proposition = freeze(target, row)
+    whole = finished(target, (row,), (proposition,), (refuted(target, row, proposition),))
+    found = answers_from_parts("list-1", [[whole]], LISTED).rows["V-1"]
+    assert (found.outcome, found.problems, found.untried_code) == ("refuted", (), untried)
 
 
 def test_bundle_shows_a_duty_that_may_be_object_state_as_an_unsupported_assumption() -> None:

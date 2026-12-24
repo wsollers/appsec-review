@@ -1134,7 +1134,7 @@
     },
     "own_object": {
       "type": "object",
-      "description": "A parameter that points to an object of a class with size bytes.",
+      "description": "A parameter that points to an object of a type with size bytes.",
       "additionalProperties": false,
       "required": [
         "parameter",
@@ -1421,6 +1421,18 @@
             "$ref": "#/$defs/own_object"
           }
         },
+        "object_sizes": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "description": "The size of what each pointer or reference parameter points to, by its type. Has no row for void, for a type that is only declared, for an array, also one behind an alias, and where the debug information does not say. Absent when there is none, and for a function that is not modeled.",
+          "minItems": 1,
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/own_object"
+          }
+        },
         "model_text_sha256": {
           "type": [
             "string",
@@ -1542,6 +1554,19 @@
           ],
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$",
           "description": "The caller_obligation that says who outside every contract creates the object with the fact already true."
+        },
+        "needs": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true,
+          "description": "Other facts of this contract that every function in kept_by may use on entry too. Each has to hold whenever this one does. Left out when there are none."
         }
       }
     },
