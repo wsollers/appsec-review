@@ -23,6 +23,8 @@ _NAMES = {"pipeline": "Lean pipeline", "best_non_lean": "Best non-Lean check", "
           "sanitizers": "Sanitizers", "model_reading": "Model reading source", "existing_review": "Existing review"}
 _VENDORS = {"claude": "Anthropic", "gpt": "OpenAI", "gemini": "Google"}
 _JUDGED = {"callers": "callers", "threads": "other threads", "both": "callers and other threads", "neither": "neither"}
+_WHY_NOT_COUNTED = {"source_missing": "source was missing from the question",
+                    "direct_caller": "a direct caller may hand on what it was given"}
 _COUNTING = {None: "(a) All of them. This is the verdict",
              "without_described_effects": "(b) Not those that use what a described function returns, writes or needs",
              "without_described_functions": "(c) Not those that rest on a described function in any way",
@@ -77,7 +79,7 @@ def _price(cost: Mapping[str, Any]) -> str:
 
 def _headline(row: Mapping[str, Any], mark: str = "") -> str:
     """The result with the one limit that must never be read apart from it."""
-    return (f"{mark}{row['verdict']}{mark}" + (f" (rule {row['rule']})" if row["rule"] else "")
+    return (f"{mark}{row['verdict']}{mark}" + (f" (rule {row['rule']})" if row["rule"] and not row["withheld"] else "")
             + (f". {row['caveat']}" if row["caveat"] else ""))
 
 
@@ -129,6 +131,8 @@ def _verdict(name: str, row: Mapping[str, Any], tested: Mapping[str, Any]) -> li
     wider = row["with_judgment_calls"]["verdict"]
     lines = [f"## {_QUESTIONS[name]}", "", _headline(row, "**"), "", *(f"- {note}" for note in row["notes"]),
              f"- With judgment-call labels included, the result is: {wider}."]
+    if row["best_for_tools"] and not row["withheld"]:
+        lines.append("- In the reading of CBMC's and ESBMC's results that is best for these tools, the result is the same.")
     if row["without_judged_callers"]:
         lines.append("- If every refutation that rests on judged callers were left undecided, the result would be: "
                      f"{row['without_judged_callers']['verdict']}.")
@@ -194,10 +198,29 @@ def _attempts(run: Mapping[str, Any]) -> list[str]:
     return lines
 
 
+def _tool_run(run: Mapping[str, Any]) -> str:
+    """What one run of a harness or test showed, and how long the search took."""
+    reasons = ", ".join(reason.replace("_", " ") for reason in run.get("reasons", ()))
+    return (run["outcome"] + (f" ({reasons})" if reasons else "")
+            + (f", {_minutes(1000 * run['seconds'])} minutes" if run.get("seconds") is not None else ""))
+
+
+def _not_counted(tests: Mapping[str, Mapping[str, Any]]) -> list[str]:
+    """Yes answers in the planted tests that the pipeline would not count, for each kind of item."""
+    rows = [(name, _WHY_NOT_COUNTED[reason], said["wrong"], said["matching"]) for name, found in tests.items()
+            for reason, said in found["yes_not_counted"].items() if any(said.values())]
+    if not rows:
+        return []
+    return ["### Yes answers in the planted tests that the pipeline would not count", "",
+            "They accept nothing, neither a wrong item nor a correct one.",
+            *_table(("Planted items", "Why it doesn't count", "Wrong items", "Correct items"), rows)]
+
+
 def _list(row: Mapping[str, Any]) -> list[str]:
     lines = [f"## {row['list_id']} ({row['target']}, round {row['round']})", "",
              f"{row['findings']} findings, {row['cannot_tell']} that could not be labelled, "
-             f"{row['not_applicable']} whose code is gone.", *(line for run in row["runs"] for line in ("", _run(run)))]
+             f"{row['not_applicable']} whose code is gone.", *(line for run in row["runs"] for line in ("", _run(run))),
+             *(line for method, note in row["notes"].items() for line in ("", f"{_NAMES[method]}: {note}"))]
     for view in row["views"]:
         if not view["methods"]:
             continue
@@ -247,6 +270,15 @@ def _list(row: Mapping[str, Any]) -> list[str]:
         lines += _table(("Finding", "Label", "First attempt", "Second attempt", "Which counts"), (
             (part["finding_id"], part["label"].replace("_", " "), part["first"], part["second"], part["counts"])
             for part in row["second_attempt"]))
+    if any(row["right_only_in_best_reading"].values()):
+        lines += ["Findings in scope that aren't real and that a tool refuted only in the reading that is best for it: "
+                  + ", ".join(f"{_NAMES[name]} {count}" for name, count in row["right_only_in_best_reading"].items())
+                  + ".", ""]
+    if row["repeated"]:
+        lines += ["### Harnesses and tests that were corrected once", "", "Only the repeated run counts."]
+        lines += _table(("Method", "Finding", "Label", "What was corrected", "First run", "Repeated run"), (
+            (_NAMES[part["method"]], part["finding_id"], part["label"].replace("_", " "), part["corrected"],
+             _tool_run(part["first"]), _tool_run(part["second"])) for part in row["repeated"]))
     if row["changes"]:
         lines += ["### Earlier decisions after the change", "",
                   f"{row['changes']['silent_carry_overs']} silently carried over, of which "
@@ -285,6 +317,8 @@ def render(result: Mapping[str, Any]) -> str:
     if harder:
         lines[-1:] = ["- Harder Smoke C++ cases, real ones wrongly refuted: "
                       f"{_share(harder['certain']['share_of_real_wrongly_refuted'])}", ""]
+    lines += _not_counted({"statements": tested, "facts about callers": facts, "descriptions of functions": descriptions,
+                           "statements that no caller passes an input": inputs})
     if result["wrong_refutations"]:
         lines += _table(("List", "Finding", "Label", "Statement check", "Judged, not proved", "Cause"), (
             (row["list_id"], row["finding_id"], "certain" if row["certain"] else "judgment call",
