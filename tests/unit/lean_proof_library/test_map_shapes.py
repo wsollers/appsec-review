@@ -58,7 +58,7 @@ def test_names_do_not_matter(rename: Callable[[str], str]) -> None:
 @pytest.mark.parametrize("texts, lost, tells", [
     (changed(LOWER_BOUND, "loop_while_cond_next (call4, y_2)", "loop_while_cond_next (call4, x_2)"), FIND, "M_lower_bound"),
     (changed(LOWER_BOUND, "if call2 then do", "if (!call2) then do"), FIND, "M_lower_bound"),
-    (changed(ERASE_AUX, "    storeInt 8 M_node_count (x2 + 0xffffffffffffffff#64) 8 (site 7)\n", ""), ERASE, "M_erase_aux"),
+    (changed(ERASE_AUX, "    storeInt 8 M_node_count (x2 + 0xffffffffffffffff#64) 8 (site 8)\n", ""), ERASE, "M_erase_aux"),
     (changed(ERASE_AUX, "0xffffffffffffffff#64", "0xfffffffffffffffe#64"), ERASE, "M_erase_aux"),
     ({name: text for name, text in MODEL.items() if name != LOWER_BOUND}, FIND, "M_lower_bound"),
 ], ids=["wrong-place", "other-way", "count-kept", "count-by-two", "without-its-text"])

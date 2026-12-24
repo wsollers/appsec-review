@@ -9,6 +9,7 @@ a contract nor a body becomes an uninterpreted external function.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from appsec_review.lean.extract.mir import Ty
@@ -131,12 +132,29 @@ for _sym, _ty in {
 
 _NODE = "St18_Rb_tree_node_base"
 _WALKS = f"follows the links that the nodes hold, as {LIBSTDCXX} does; links that never end leave the model without an answer"
+_ENDS = "; an iterator that is already at that end of its tree may not be moved"
 _CHANGES = f"changes links and colors in the same steps as {LIBSTDCXX}; nothing checks that the nodes form a valid tree"
 for _of in ("P", "PK"):
-    LIBC[f"_ZSt18_Rb_tree_increment{_of}{_NODE}"] = _c("StdTree.increment", "p", "p", _WALKS)
-    LIBC[f"_ZSt18_Rb_tree_decrement{_of}{_NODE}"] = _c("StdTree.decrement", "p", "p", _WALKS)
+    LIBC[f"_ZSt18_Rb_tree_increment{_of}{_NODE}"] = _c("StdTree.increment", "p", "p", _WALKS + _ENDS)
+    LIBC[f"_ZSt18_Rb_tree_decrement{_of}{_NODE}"] = _c("StdTree.decrement", "p", "p", _WALKS + _ENDS)
 LIBC[f"_ZSt29_Rb_tree_insert_and_rebalancebP{_NODE}S0_RS_"] = _c("StdTree.insertAndRebalance", "wppp", "u", _CHANGES)
-LIBC[f"_ZSt28_Rb_tree_rebalance_for_eraseP{_NODE}RS_"] = _c("StdTree.rebalanceForErase", "pp", "p", _CHANGES)
+LIBC[f"_ZSt28_Rb_tree_rebalance_for_eraseP{_NODE}RS_"] = _c(
+    "StdTree.rebalanceForErase", "pp", "p", f"{_CHANGES}; the end of the tree may not be removed")
+#: What has to hold before a rule may run: a check of the rule's first argument.
+CHECKS = {
+    "StdTree.increment": "StdTree.checkElement",
+    "StdTree.decrement": "StdTree.checkPrevious",
+    "StdTree.rebalanceForErase": "StdTree.checkElement",
+}
+#: The member function of a tree node that every use of its element goes through. The header of a tree
+#: has the type of such a node only by a cast.
+_TREE_ELEMENT = re.compile(r"_ZNK?St13_Rb_tree_nodeI.+E9_M_valptrEv")
+
+
+def element_check(symbol: str) -> str | None:
+    """The check that the object of a member function is a node with an element, if that function needs one."""
+    return "StdTree.checkElement" if _TREE_ELEMENT.fullmatch(symbol) else None
+
 
 _S = "St7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE"
 _LAYOUT = (

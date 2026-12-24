@@ -322,7 +322,7 @@ theorem Shape.first (h : Shape m d up x ns) (hx : x ≠ .null) :
 def After (m : Mem) (d : Side) (a b : Ptr) : Prop := ∀ s,
   (∃ c, StdTree.child d a s m = .ok c m ∧ c.isNull = false ∧ StdTree.furthest d.other c s m = .ok b m) ∨
   (StdTree.child d a s m = .ok .null m ∧ ∃ x c, StdTree.climb d a s m = .ok (x, b) m ∧
-    StdTree.child d x s m = .ok c m ∧ Place m c ∧ c ≠ b)
+    StdTree.child d x s m = .ok c m ∧ Place m c ∧ c ≠ b ∧ ∃ u, x = start u)
 
 /-- From each node of a tree to the next, and from the last one up to where the tree hangs. -/
 theorem Shape.after {n : Nat} (hn : StdTree.nodes m = .ok n m) (h : Shape m d up x ns) (hd : ns.Nodup) (enough : ns.length + 2 ≤ n) :
@@ -349,6 +349,7 @@ theorem Shape.after {n : Nat} (hn : StdTree.nodes m = .ok n m) (h : Shape m d up
         obtain rfl : b = e := by simpa using he
         have hx : k d.other ≠ .null := fun e => by rw [hl.empty.mp e] at h2; simp at h2
         obtain ⟨c', k', rs', hk, hs, sub⟩ := hl.links hx
+        have node : ∃ u, k d.other = start u := hl.root.elim (fun e => absurd e.1 hx) fun ⟨u, _, e⟩ => ⟨u, e⟩
         have ne : k d.other ≠ k d := by
           rcases hl.root with ⟨e, _⟩ | ⟨u, hu, e⟩
           · exact absurd e hx
@@ -357,7 +358,7 @@ theorem Shape.after {n : Nat} (hn : StdTree.nodes m = .ok n m) (h : Shape m d up
             · rw [e, e']; exact fun e => far u hu v (by simp [hv]) (start_inj e)
         obtain ⟨null, ups⟩ := ll a (by rw [List.getLast?_eq_getElem?, ← h2]; exact ha)
         intro s
-        refine .inr ⟨null s, k d.other, k' d, ?_, hk.child d s, hs.place, ?_⟩
+        refine .inr ⟨null s, k d.other, k' d, ?_, hk.child d s, hs.place, ?_, node⟩
         · rw [climb_eq hn]
           exact ups 1 _ (Ups.stop hk.parent (h.child d) hl.place hr.place ne) n s (by omega)
         · rcases hs.root with ⟨e, _⟩ | ⟨u, hu, e⟩
@@ -498,7 +499,7 @@ theorem increment_ok {m : Mem} {p : Ptr} {size i a : Nat} {ns : List Nat} (h : n
   | some b =>
     have pb := (sh.member b (List.mem_of_getElem? hb)).1
     simp only [startOr]
-    rcases inner i a b ha hb s with ⟨c, h1, h2, h3⟩ | ⟨h1, x, c, h2, h3, pc, ne⟩
+    rcases inner i a b ha hb s with ⟨c, h1, h2, h3⟩ | ⟨h1, x, c, h2, h3, pc, ne, _⟩
     · simp only [StdTree.increment, M.bind_apply, h1, h2, Bool.not_false, ite_run, ite_true]
       exact h3
     · simp only [StdTree.increment, M.bind_apply, h1, null_is, Bool.not_true, Bool.false_eq_true, ite_run, ite_false, h2, h3,
@@ -591,5 +592,49 @@ theorem decrement_end {m : Mem} {p : Ptr} {size a : Nat} {ns : List Nat} (h : no
   simp only [kids, ha, startOr] at right
   simp only [StdTree.decrement, M.bind_apply, hh.color, show (BitVec.ofNat 32 0 == StdTree.red) = true from rfl, ite_true, hh.parent,
     hr.parent, compares ph ph, decide_true, right]
+
+/-! ### The checks before a node is used or left
+
+A node starts its block, and a header does not. So only a step back needs to know the tree. -/
+
+theorem no_header (b : Nat) (s : Site) (m : Mem) : StdTree.isHeader (start b) s m = false := rfl
+
+/-- Only the first node has the end before it. -/
+theorem not_first {m : Mem} {p : Ptr} {size i a b : Nat} {ns : List Nat} (h : nodes m size p = some ns) (ha : ns[i]? = some a)
+    (hb : ns[i + 1]? = some b) (s : Site) : StdTree.isFirst (start b) s m = false := by
+  obtain ⟨root, n, _, _, _, _, sl, hd, _, hn, enough⟩ := nodes_links h
+  have hi : i + 1 < ns.length := (List.getElem?_eq_some_iff.mp hb).1
+  have hd' : ns.reverse.Nodup := by simpa [List.Nodup, List.pairwise_reverse, eq_comm] using hd
+  obtain ⟨inner, _⟩ := sl.after hn hd' (by rw [List.length_reverse]; omega)
+  have step := inner (ns.length - 1 - (i + 1)) b a
+    (by rw [List.getElem?_reverse (by omega), show ns.length - 1 - (ns.length - 1 - (i + 1)) = i + 1 by omega]; exact hb)
+    (by rw [List.getElem?_reverse (by omega), show ns.length - 1 - (ns.length - 1 - (i + 1) + 1) = i by omega]; exact ha) s
+  rcases step with ⟨c, h1, h2, _⟩ | ⟨h1, _, c, h2, _, _, _, u, rfl⟩
+  · simp only [StdTree.isFirst, StdTree.answer, M.bind_apply, h1, h2, Bool.not_false, ite_run, ite_true, M.pure_apply, Bool.and_false]
+  · simp only [StdTree.isFirst, StdTree.answer, M.bind_apply, h1, null_is, Bool.not_true, Bool.false_eq_true, ite_run, ite_false,
+      no_header]
+    first
+      | (rw [M.bind_of_ok h2]; rfl)
+      | (erw [M.bind_of_ok h2]; rfl)
+      | (simp only [M.bind_of_ok h2]; rfl)
+      | (simp [M.bind_of_ok h2, no_header]; done)
+
+/-- The end is not the first node. -/
+theorem end_not_first {m : Mem} {p : Ptr} {size : Nat} {ns : List Nat} (h : nodes m size p = some ns) (hx : ns ≠ []) (s : Site) :
+    StdTree.isFirst (moved p 8) s m = false := by
+  obtain ⟨root, _, hh, ph, _, sh, _⟩ := nodes_links h
+  have hx : root ≠ .null := fun e => hx (sh.empty.mp e)
+  obtain ⟨_, _, _, hr, _⟩ := sh.links hx
+  obtain ⟨_, _, _, _, _, _, _, _, hr', _⟩ := nodes_parts h
+  have inside : StdTree.atStart (moved p 8) = false := by
+    simp only [room, writable, Bool.and_eq_true] at hr'
+    obtain ⟨b, i, _, rfl, _, _, _, i0, _⟩ := readable_block hr'.1.1
+    simp only [moved, StdTree.atStart, beq_eq_false_iff_ne]
+    omega
+  have header : StdTree.isHeader (moved p 8) s m = true := by
+    simp only [StdTree.isHeader, inside, StdTree.answer, StdTree.looksLikeHeader, M.bind_apply, hh.color,
+      show (BitVec.ofNat 32 0 != StdTree.red) = false from rfl, Bool.false_eq_true, ite_run, ite_false, hh.parent, isNull_of hx, hr.parent,
+      compares ph ph, decide_true, Bool.not_false, Bool.and_self]
+  simp only [StdTree.isFirst, header, Bool.not_true, Bool.false_and]
 
 end CxxMaps

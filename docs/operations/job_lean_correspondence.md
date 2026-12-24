@@ -293,7 +293,8 @@ does not test it.
 
 The shared C++ library has no checks of its own, so the sanitizers miss errors inside it. For the trees under
 `std::map` and `std::set` the harness therefore has its own copy of each step in `native_tree.h`, which reports
-null, misaligned, freed and uninitialized nodes. The build with AddressSanitizer runs the library's function on
+null, misaligned, freed and uninitialized nodes and [the end of the tree](job_lean_model_generation.md#the-end-of-a-map-or-set)
+where only an entry is allowed. A small header adds the same check to the library's own access to an entry. The build with AddressSanitizer runs the library's function on
 the same nodes as well, and a difference between the two is an error of the harness. For `strcpy`, `strncat` and
 `atoi` the MemorySanitizer build checks the characters that they read before it calls them.
 

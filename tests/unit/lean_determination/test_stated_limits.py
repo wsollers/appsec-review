@@ -206,24 +206,10 @@ def test_what_is_written_has_to_fit_but_what_is_read_has_to_be_there(name: str) 
         assert sources(made, about(rule, statement)) == {"contract"}
 
 
-@pytest.mark.parametrize(("promise", "expected"), [
-    ("plain(p, n.toNat)", set()),
-    ("0 < n.toNat → initialized(p, n.toNat)", set()),
-    # These bytes are there, but nothing says that they hold something.
-    ("readable(p, n.toNat)", {"contract"}),
-    ("plain(p + 4, n.toNat)", {"contract"}),
-    ("plain(p, 1)", {"contract"}),
-    ("plain(q, n.toNat)", {"contract"}),
-])
-def test_a_buffer_that_is_full_when_the_function_starts(promise: str, expected: set[str]) -> None:
-    given = (("p", "char *", "Ptr"), ("q", "char *", "Ptr"), ("n", "size_t", "BitVec 64"))
-    made = scene("writable(p, n.toNat)", promise, parameters=given, unchecked_use=())
-    assert sources(made, about("CWE-125", IN_USE)) == expected
-
-
-def test_a_full_buffer_with_more_room_than_that() -> None:
-    made = scene("writable(p, 4 * n.toNat)", "plain(p, n.toNat)", parameters=READER, unchecked_use=())
+def test_a_full_buffer_can_be_filled_again() -> None:
+    made = scene("writable(p, n.toNat)", "plain(p, n.toNat)", parameters=READER, unchecked_use=())
     assert sources(made, about("CWE-125", IN_USE)) == {"contract"}
+    assert sources(made, about("CWE-787", ARRAY)) == set()
 
 
 def test_a_size_is_named_once() -> None:

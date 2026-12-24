@@ -61,6 +61,7 @@ theorem entry_ref {b : Nat} (hn : Blk m (.dyn b) .new 16 48) (hb : Blk m r .stac
   cxx_step wp_checkRef
   rw [wp_invoke]
   unfold M_valptr_24642a60.run M_ptr_5ec2a852.run M_addr_186a2356.run
+  cxx_step wp_checkElement
   cxx_step wp_ptrAdd hn
   exact ⟨rfl, rfl⟩
 
@@ -70,6 +71,7 @@ theorem next_ok {b j : Nat} (h : nodes m 16 (.loc c i) = some ns) (hj : ns[j]? =
       (fun _ m' => Has m' r 0 (ptrBytes (startOr (.loc c (i + 8)) ns[j + 1]?)) ∧ Same (outside r 0 8) m m') E m := by
   unfold operator_055123e7.run
   cxx_step wp_loadPtr hb v
+  cxx_step wp_checkElement
   cxx_step wp_increment h hj
   cxx_step wp_storePtr hb with m1 v1 s1
   exact ⟨v1, s1⟩

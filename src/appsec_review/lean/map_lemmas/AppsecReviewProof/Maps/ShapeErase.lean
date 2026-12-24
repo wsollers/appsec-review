@@ -104,14 +104,16 @@ def Erase (D : Ptr → M Unit) (f : Ptr → Ptr → M Ptr) : Prop := ∀ ⦃m E 
 
 def next.run (site : Nat → Site) (this_ : Ptr) : M Ptr := do
   let x0 : Ptr ← loadPtr this_ 8 (site 0)
-  let call : Ptr ← StdTree.increment x0 (site 1)
-  storePtr this_ call 8 (site 2)
+  StdTree.checkElement x0 (site 1)
+  let call : Ptr ← StdTree.increment x0 (site 2)
+  storePtr this_ call 8 (site 3)
   pure this_
 
 theorem next.ok (site : Nat → Site) : Next (next.run site) := by
   intro m E size c i ns r j a h ha hb v
   unfold next.run
   cxx_step wp_loadPtr hb v
+  cxx_step wp_checkElement
   cxx_step wp_increment h ha
   cxx_step wp_storePtr hb with m1 v1 s1
   exact ⟨rfl, v1, s1⟩
@@ -257,12 +259,13 @@ def erase_aux.run (site : Nat → Site) (drop_node : Ptr → Ptr → M Unit) (th
     storePtr position_2 position 8 (site 0)
     let x0 : Ptr ← loadPtr position_2 8 (site 1)
     let add_ptr : Ptr ← ptrAdd this_ 8 (site 2)
-    let call : Ptr ← StdTree.rebalanceForErase x0 add_ptr (site 3)
+    StdTree.checkElement x0 (site 3)
+    let call : Ptr ← StdTree.rebalanceForErase x0 add_ptr (site 4)
     drop_node this_ call
-    let add_ptr3 : Ptr ← ptrIndex this_ 8 (site 4)
-    let M_node_count : Ptr ← ptrField add_ptr3 32 (site 5)
-    let x2 : BitVec 64 ← loadInt 8 M_node_count 8 (site 6)
-    storeInt 8 M_node_count (x2 + 0xffffffffffffffff#64) 8 (site 7)
+    let add_ptr3 : Ptr ← ptrIndex this_ 8 (site 5)
+    let M_node_count : Ptr ← ptrField add_ptr3 32 (site 6)
+    let x2 : BitVec 64 ← loadInt 8 M_node_count 8 (site 7)
+    storeInt 8 M_node_count (x2 + 0xffffffffffffffff#64) 8 (site 8)
     pure ()
 
 set_option maxHeartbeats 1600000 in
@@ -283,6 +286,7 @@ theorem erase_aux.ok (site : Nat → Site) {drop_node} (h1 : Drop D drop_node) :
   cxx_step wp_loadPtr b1 v1
   cxx_step wp_ptrAdd hc
   have k : Quiet m m2 := quiet_then s1 s2
+  cxx_step wp_checkElement
   cxx_step wp_erase (nodes_quiet h k) with m3 g hn s3
   replace ends := (ends.keep k (fun _ _ => trivial) fun _ _ _ => trivial).keep s3
     (fun j hj => around_of (p := .loc c i) (fun i' e => absurd (by cases e; rfl) (nc b hb)) fun _ _ _ => .inr hj)

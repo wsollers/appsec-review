@@ -485,6 +485,20 @@ theorem wp_set_count {m : Mem} {size : Nat} {c : BlockId} {i o : Int} {ns : List
 section
 variable {m : Mem} {size : Nat} {p : Ptr} {ns : List Nat} {s : Site} {E : Ends}
 
+/-- The check before `*it`, `it->`, `++it` and `erase(it)`: `it` is at a node and not at the end. -/
+theorem wp_checkElement {Q : Unit → Mem → Prop} {b : Nat} (q : Q () m) : wp (StdTree.checkElement (start b) s) Q E m :=
+  wp_of_ok rfl q
+
+/-- The check before `--it`, for any node but the first. -/
+theorem wp_checkPrevious {Q : Unit → Mem → Prop} {i a b : Nat} (h : nodes m size p = some ns) (ha : ns[i]? = some a)
+    (hb : ns[i + 1]? = some b) (q : Q () m) : wp (StdTree.checkPrevious (start b) s) Q E m :=
+  wp_of_ok (by simp only [StdTree.checkPrevious, not_first h ha hb s, Bool.false_eq_true, ite_false]) q
+
+/-- The check before `--end()`, in a container that is not empty. -/
+theorem wp_checkPrevious_end {Q : Unit → Mem → Prop} (h : nodes m size p = some ns) (hx : ns ≠ []) (q : Q () m) :
+    wp (StdTree.checkPrevious (moved p 8) s) Q E m :=
+  wp_of_ok (by simp only [StdTree.checkPrevious, end_not_first h hx s, Bool.false_eq_true, ite_false]) q
+
 /-- `++it`. -/
 theorem wp_increment {Q : Ptr → Mem → Prop} {i a : Nat} (h : nodes m size p = some ns) (ha : ns[i]? = some a)
     (q : Q (startOr (moved p 8) ns[i + 1]?) m) : wp (StdTree.increment (start a) s) Q E m := wp_of_ok (increment_ok h ha s) q

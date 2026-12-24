@@ -10,7 +10,7 @@ from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.acceptance import check_determination, refutation_obstacles
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.container_ends import called_directly, reads_nodes, without_arguments, why_absent
-from appsec_review.lean.determination.model import UncheckedLimit
+from appsec_review.lean.determination.model import ModelParameter, UncheckedLimit
 from tests.unit.lean_determination.examples import FUNCTIONS, Target, claim, confirmed, freeze, refuted
 from tests.unit.lean_determination.scenes import NO_UB, Scene, ensures
 from tests.unit.lean_determination.test_acceptance import reopened
@@ -64,6 +64,18 @@ def test_every_claim_counts_where_an_element_is_read_without_a_check(kinds: tupl
 def test_the_first_element_can_be_missing_however_it_is_read(name: str, expected: bool) -> None:
     for statement in ("The code assumes that at least one player is there.", "A removed session is used again."):
         assert (text_of(calling(name), about(None, statement)) is not None) is expected
+
+
+@pytest.mark.parametrize("container", ["std::vector<int, std::allocator<int> >", "std::deque<int, std::allocator<int> >"])
+def test_removing_one_element_needs_one_but_a_range_can_be_empty(container: str) -> None:
+    row = about(None, "The code removes a player that is not in the list.")
+    for names, expected in (("this_", "position"), True), (("this_", "first", "last"), False):
+        made = calling(f"{container}::erase")
+        given = tuple(ModelParameter(name, "int *", "Ptr") for name in names)
+        made = replace(made, manifest=replace(made.manifest, functions=tuple(
+            replace(function, parameters=given) if function.function_id == "read_u16" else function
+            for function in made.manifest.functions)))
+        assert (text_of(made, row) is not None) is expected
 
 
 @pytest.mark.parametrize(("rule", "statement", "kind", "expected"), [

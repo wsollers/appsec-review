@@ -18,6 +18,7 @@ variable {m : Mem} {E : Ends} {c r : BlockId} {i : Int} {ns : List Nat} {x : Ptr
 theorem valptr {Q : Ptr → Mem → Prop} (hn : Blk m (.dyn b) .new 16 48) (q : Q (.loc (.dyn b) 32) m) :
     wp (M_valptr_24642a60.run (start b)) Q E m := by
   unfold M_valptr_24642a60.run M_ptr_5ec2a852.run M_addr_186a2356.run
+  cxx_step wp_checkElement
   cxx_step wp_ptrAdd hn
   exact q
 

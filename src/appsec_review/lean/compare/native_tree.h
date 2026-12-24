@@ -4,6 +4,10 @@
 // address build runs both on the same nodes: first these, which report a bad access, and then those of the
 // library, which have to give the same result and leave the same links and colors.
 //
+// The end of a tree has no element. What lies behind it belongs to the map or to the object around it, so no
+// sanitizer reports a program that reads an element there. Both builds check for it, here and in the header
+// that `run.TREE_HEADER_TEXT` puts in front of the one of the library.
+//
 // Included by native_runtime.cpp. StdTree.lean describes the nodes and does the same steps in the same order.
 
 namespace tree {
@@ -122,6 +126,56 @@ static void *decrement(void *x) {
   if (color(x) == LX_RED && parent(parent(x)) == x) return child(LX_RIGHT, x);
   if (void *l = child(LX_LEFT, x)) return furthest(LX_RIGHT, l);
   return climb(LX_LEFT, x);
+}
+
+// ---- the end of a tree, as in StdTree.lean
+
+static const char LX_NO_ELEMENT[] = "no element at this end of a tree";
+
+/// Whether the program may read the `n` bytes at `p`, and has given them a value.
+RAW static bool known(const char *p, size_t n) {
+  const uintptr_t at = reinterpret_cast<uintptr_t>(p);
+  if (at < 4096 || at >> 47 || at % n) return false;
+#if LX_MEMORY
+  return __msan_test_shadow(p, n) < 0;
+#else
+  return !__asan_region_is_poisoned(const_cast<char *>(p), n);
+#endif
+}
+
+RAW static const char *link(const char *p) { return reinterpret_cast<const char *>(raw_value(p, 8)); }
+
+RAW static bool is_header(const char *x) {
+  if (__sanitizer_get_allocated_begin(x) == x) return false;  // A header never starts a block: the comparison object lies before it.
+  if (!known(x, 4) || raw_value(x, 4) != LX_RED || !known(x + 8, 8)) return false;
+  const char *root = link(x + 8), *back = root ? root + 8 : x + 16;
+  return known(back, 8) && link(back) == x;
+}
+
+RAW static bool is_first(const char *x) {
+  if (is_header(x) || !known(x + 16, 8) || link(x + 16)) return false;
+  for (size_t steps = 0; steps < 1 << 20; steps++) {
+    if (!known(x + 8, 8)) return false;
+    const char *y = link(x + 8);
+    if (!known(y + 16, 8)) return false;
+    if (link(y + 16) != x) return is_header(x) || is_header(y);
+    x = y;
+  }
+  return false;
+}
+
+static void check_element(const void *x) {
+  if (is_header(static_cast<const char *>(x))) fault(LX_NO_ELEMENT);
+}
+
+static void check_previous(const void *x) {
+  if (is_first(static_cast<const char *>(x))) fault(LX_NO_ELEMENT);
+}
+
+/// Every use of the element of a node adds this to its address.
+extern "C" long lx_tree_element(const void *x) noexcept {
+  check_element(x);
+  return 0;
 }
 
 // ---- changing
@@ -263,15 +317,16 @@ static void *erase(void *z, void *header) {
 
 // ---- in place of the library
 
-#define LX_WALK(name, step)                                                    \
+#define LX_WALK(name, step, check)                                             \
   extern "C" void *__real_##name(void *);                                      \
   extern "C" void *__wrap_##name(void *x) {                                    \
+    check(x);                                                                  \
     return both([&] { return step(x); }, [&] { return __real_##name(x); });    \
   }
-LX_WALK(_ZSt18_Rb_tree_incrementPSt18_Rb_tree_node_base, increment)
-LX_WALK(_ZSt18_Rb_tree_incrementPKSt18_Rb_tree_node_base, increment)
-LX_WALK(_ZSt18_Rb_tree_decrementPSt18_Rb_tree_node_base, decrement)
-LX_WALK(_ZSt18_Rb_tree_decrementPKSt18_Rb_tree_node_base, decrement)
+LX_WALK(_ZSt18_Rb_tree_incrementPSt18_Rb_tree_node_base, increment, check_element)
+LX_WALK(_ZSt18_Rb_tree_incrementPKSt18_Rb_tree_node_base, increment, check_element)
+LX_WALK(_ZSt18_Rb_tree_decrementPSt18_Rb_tree_node_base, decrement, check_previous)
+LX_WALK(_ZSt18_Rb_tree_decrementPKSt18_Rb_tree_node_base, decrement, check_previous)
 
 extern "C" void __real__ZSt29_Rb_tree_insert_and_rebalancebPSt18_Rb_tree_node_baseS0_RS_(bool, void *, void *, void *);
 extern "C" void __wrap__ZSt29_Rb_tree_insert_and_rebalancebPSt18_Rb_tree_node_baseS0_RS_(
@@ -282,6 +337,7 @@ extern "C" void __wrap__ZSt29_Rb_tree_insert_and_rebalancebPSt18_Rb_tree_node_ba
 
 extern "C" void *__real__ZSt28_Rb_tree_rebalance_for_erasePSt18_Rb_tree_node_baseRS_(void *, void *);
 extern "C" void *__wrap__ZSt28_Rb_tree_rebalance_for_erasePSt18_Rb_tree_node_baseRS_(void *z, void *header) {
+  check_element(z);
   return both([&] { return erase(z, header); },
               [&] { return __real__ZSt28_Rb_tree_rebalance_for_erasePSt18_Rb_tree_node_baseRS_(z, header); });
 }
