@@ -101,6 +101,7 @@ from appsec_review.lean.determination.model import (
     UncheckedLimit,
     assumption_index,
 )
+from appsec_review.lean.determination.object_access import AccessWay, FactAccess, FoundObject, FunctionAccess, ObjectKind
 from appsec_review.lean.determination.other_builds import OtherBuild
 from appsec_review.lean.determination.proposition import (
     ClaimMapping,
@@ -241,6 +242,8 @@ class Target:
     searches: tuple[ProgramSearch, ...] = ()
     #: What other projects compile. None means that nothing looked.
     builds: tuple[OtherBuild, ...] | None = ()
+    #: Which functions can change an object. None means that nobody looked.
+    access: tuple[FactAccess, ...] | None = None
     #: The folder of the analysed project.
     project: str | None = None
     #: The lemma library that is current, and that every proof used.
@@ -329,7 +332,7 @@ class Target:
                              str(row.model_sha256)) for row in rows if row.modeled),
             tuple(rows), tuple({item.assumption_id: item for _, item in self.generated}.values()), Cost(wall_ms=5),
             uncaught_exceptions=self.uncaught, searches=self.searches, other_builds=self.builds,
-            boundary_functions=self.boundary, named_functions=tuple(NamedFunction(name, tuple(
+            boundary_functions=self.boundary, fact_access=self.access, named_functions=tuple(NamedFunction(name, tuple(
                 key for key, row in graph.rows.items() if row.linkage_name == name)) for name in named)))
 
     @cached_property
@@ -352,7 +355,7 @@ class Target:
         return tuple(closed(replace(DescriptionTests(
             tests_id(name, record), record.snapshot, DocumentRef(name, described[name].content_sha256),
             record.native_build, "random", 7, 40, 2, (), None, sha("transcript"), Cost(container_ms=5),
-            basis=basis_of(described[name], self.component, record)), **(special.get(function_id) or {})))
+            basis=basis_of(described[name], self.contract, record)), **(special.get(function_id) or {})))
             for function_id, record in sorted(self.compared.correspondences.items())
             if special.get(function_id, {}) is not None
             for name in needed(self.manifest, function_id, described))
@@ -484,6 +487,23 @@ def shared(*functions: FunctionFingerprint, packet: Mapping[str, Any] | None = N
     ours = replace(FACT, keepers=FactKeepers(("net::Buffer",), (), ("parse",), (), contracts=("buffers",)))
     return replace(Target(functions=tuple(rows.values()), facts=(ours,), on_entry=(HOLDS,),
                           beside=(replace(second, **(buffers or {})),)), **(packet or {}))
+
+
+def looked(target: Target, *changing: FunctionAccess, **changes: Any) -> Target:
+    """The target after its compiled code was searched for functions that can change its objects.
+
+    ``changing`` are the ones found beside those that the contract lists.
+    """
+    rows = []
+    for fact in target.contract.assumptions:
+        if fact.keepers is not None:
+            listed = tuple(sorted({name for part in (target, *target.beside) for row in part.contract.assumptions
+                                   if row.assumption_id == fact.assumption_id and row.keepers for name in row.keepers.listed}))
+            rows.append(replace(FactAccess(
+                target.component, fact.assumption_id, fact.content_sha256, listed, (PATH,),
+                (FoundObject(ObjectKind.LOCAL, "serve", 201),),
+                (*(FunctionAccess(name, (AccessWay.WRITE,), ()) for name in listed), *changing), (), (), ()), **changes))
+    return replace(target, access=tuple(rows))
 
 
 def throwing(*answers: tuple[str, bool | None], caller: str = "parse", **settings: Any) -> dict[str, Any]:
@@ -619,7 +639,8 @@ def _decided(target: Target, row: Claim, proposition: FrozenProposition, outcome
         parts["counterexample"], None, made["depends_on"],
         V.DecisionBasis.FRESH, "First decision.", None, None, Cost(wall_ms=90, container_ms=80, cost_microusd=0),
         made["facts"], made["build"], made["remaining_effects"], shared=made["shared"],
-        ruled_out_inputs=made["ruled_out_inputs"], standing_assumptions=made["standing_assumptions"])
+        ruled_out_inputs=made["ruled_out_inputs"], standing_assumptions=made["standing_assumptions"],
+        unchanging=made["unchanging"])
 
 
 def refuted(target: Target, row: Claim, proposition: FrozenProposition, *, state: DecisionState | None = None,

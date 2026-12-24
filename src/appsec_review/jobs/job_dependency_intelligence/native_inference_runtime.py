@@ -95,6 +95,7 @@ class NativeProposer:
         self.unit_id = unit_id
         self.output_dir = Path(output_dir) if output_dir is not None else None
         self.metrics = dict.fromkeys(TRANSPORT_COUNTERS, 0)
+        self.fallback_calls = 0  # answers of refusal fallback models; they don't use up `bounds.max_calls`
         self._usage: list[Usage] = []
         self.artifacts: list[dict[str, Any]] = []
         self.guidance_hashes: list[str] = []
@@ -356,7 +357,7 @@ class NativeProposer:
         while True:
             try:
                 safety.check_running()
-                if self.metrics["model_calls"] >= self.bounds.max_calls:
+                if self.metrics["model_calls"] - self.fallback_calls >= self.bounds.max_calls:
                     raise NativeInferenceError("bounds", "native inference model call bound reached")
                 if len(canonical_json(asdict(request))) > request.max_input_tokens * 4:
                     raise NativeInferenceError("bounds", "native request exceeds its token-derived byte bound")
@@ -369,7 +370,7 @@ class NativeProposer:
                         role=ROLE_ID,
                         cell_id=str(self.unit_id or stage),
                         provider=base_request.provider,
-                        model=base_request.model,
+                        model=(engine.last_request or base_request).model,
                         context=engine.context,
                         run_root=self.run_root,
                         job_id="job_dependency_intelligence",
@@ -387,7 +388,7 @@ class NativeProposer:
             over_cap: ModelTokenCapExceeded | None = None
             retry_error: BaseException | FailureCategory = FailureCategory.SCHEMA
             parsed_for_diag: Any = None
-            receipt_count = len(engine.receipts)
+            receipt_count, fallback_calls = len(engine.receipts), engine.fallback_calls
             def dispatch(request, *, timeout_seconds):
                 nonlocal result
                 assert self.infer is not None
@@ -411,9 +412,10 @@ class NativeProposer:
                 error.__cause__ = exc
                 retry_error = exc
             finally:
-                if len(engine.receipts) > receipt_count:
-                    self.metrics["model_calls"] += int(engine.receipts[-1].dispatched)
-                    usage = self._account_usage(engine.receipts[-1].usage)
+                self.fallback_calls += engine.fallback_calls - fallback_calls
+                for call in engine.receipts[receipt_count:]:
+                    self.metrics["model_calls"] += int(call.dispatched)
+                    usage = self._account_usage(call.usage)
             response_ref = None
             cap_record = ({f"{over_cap.dimension}_tokens": over_cap.tokens,
                            f"max_{over_cap.dimension}_tokens": over_cap.cap}
@@ -473,6 +475,8 @@ class NativeProposer:
                 "known_usage_subtotals": {key: self.metrics[key] for key in self.usage_totals},
                 "status": "FAILED" if error is not None else "SUCCEEDED",
             }
+            if engine.last_call_fallback is not None:
+                receipt["refusal_fallback"] = engine.last_call_fallback
             if error is not None:
                 message = str(error.__cause__ or error)
                 receipt["error"] = {
@@ -494,7 +498,7 @@ class NativeProposer:
                         role=ROLE_ID,
                         cell_id=str(self.unit_id or stage),
                         provider=base_request.provider,
-                        model=base_request.model,
+                        model=(engine.last_request or base_request).model,
                         context=engine.context,
                         run_root=self.run_root,
                         job_id="job_dependency_intelligence",
@@ -555,7 +559,7 @@ class NativeProposer:
                                 role=ROLE_ID,
                                 cell_id=str(self.unit_id or stage),
                                 provider=base_request.provider,
-                                model=base_request.model,
+                                model=(engine.last_request or base_request).model,
                                 context=engine.context,
                                 run_root=self.run_root,
                                 job_id="job_dependency_intelligence",
@@ -578,7 +582,7 @@ class NativeProposer:
                         role=ROLE_ID,
                         cell_id=str(self.unit_id or stage),
                         provider=base_request.provider,
-                        model=base_request.model,
+                        model=(engine.last_request or base_request).model,
                         context=engine.context,
                         run_root=self.run_root,
                         job_id="job_dependency_intelligence",
@@ -602,7 +606,7 @@ class NativeProposer:
                         role=ROLE_ID,
                         cell_id=str(self.unit_id or stage),
                         provider=base_request.provider,
-                        model=base_request.model,
+                        model=(engine.last_request or base_request).model,
                         context=engine.context,
                         run_root=self.run_root,
                         job_id="job_dependency_intelligence",
@@ -623,7 +627,7 @@ class NativeProposer:
                         role=ROLE_ID,
                         cell_id=str(self.unit_id or stage),
                         provider=base_request.provider,
-                        model=base_request.model,
+                        model=(engine.last_request or base_request).model,
                         context=engine.context,
                         run_root=self.run_root,
                         job_id="job_dependency_intelligence",

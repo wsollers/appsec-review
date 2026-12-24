@@ -1,12 +1,16 @@
 """What the proof writer is asked, which of its answers are checked, and which earlier proofs are tried."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
-from appsec_review.jobs.job_lean_determination.proving import THEOREM, read_answer
+from appsec_review.guidance.compose import text_sha256
+from appsec_review.inference.request import FixedTextRequest
+from appsec_review.jobs.job_lean_determination.proving import THEOREM, reached, read_answer
 from appsec_review.lean.determination.checker import Refusal
+from appsec_review.lean.extract.library import support_modules
 from tests.unit.job_lean_determination.run import (
     PROOF,
     Given,
@@ -72,6 +76,22 @@ def test_the_writer_sees_its_refused_attempts(tmp_path: Path) -> None:
     shown = [request.summary["attempts"] for request in done.writer.requests]
     assert [len(rows) for rows in shown] == [0, 1, 2]
     assert "omega could not prove the goal" in shown[1][0]["message"] and shown[1][0]["lemmas"][0]["proof"] == PROOF
+
+
+def test_a_question_does_not_repeat_its_fixed_text(tmp_path: Path) -> None:
+    (request,) = one(tmp_path).writer.requests
+    assert isinstance(request, FixedTextRequest)
+    message = f"{request.guidance}\n{json.dumps(request.summary, ensure_ascii=False)}"
+    files = {row["path"]: (ROOT / row["path"]).read_text(encoding="utf-8") for row in request.fixed_text.files}
+    assert len(files) > 3 and not [path for path, text in files.items() if text.strip() in message]
+    assert "appsec-review/lean-proof-answer/2" in request.guidance and len(request.guidance) < 1_000
+
+
+def test_the_fixed_text_has_every_module_that_comes_with_the_model_library(tmp_path: Path) -> None:
+    """Otherwise the same text would be in every question."""
+    (request,) = one(tmp_path).writer.requests
+    given, modules = {row["sha256"] for row in request.fixed_text.files}, support_modules()
+    assert [name for name in reached(modules, ["CxxModel"]) if text_sha256(modules[name]) not in given] == []
 
 
 def test_the_writer_gets_advice_only_after_a_proof_reached_a_limit(tmp_path: Path) -> None:

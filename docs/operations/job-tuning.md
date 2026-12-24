@@ -91,6 +91,10 @@ response-remediation defaults (`turn_limits.min_requests_per_turn`,
 `turn_limits.max_requests_per_turn`, `turn_limits.max_window_lines`, and execution-category
 `turn_limits.response_remediation_attempts = 3` in `0..16`, see
 [LLM response remediation](../architecture/llm-response-remediation.md)) inherited by worker jobs;
+the models that get a request after a Copilot model refuses it, in this order, one call each
+(`inference.refusal_fallback_models`, category `execution`, default `gemini-4-neon`, `gemini-helium`,
+`gemini-4-hydrogen`, `claude-opus-5.5`; an empty list switches it off, see
+[When a Copilot model refuses](model-profiles.md#when-a-copilot-model-refuses));
 and telemetry-render waits/output ceilings. Each still passes its typed parser and resource
 admission. Resource tuning cannot resize or bypass incompatible active, persistent or
 quarantined leases.

@@ -30,6 +30,7 @@ from .inventory import Program
 from .llir import PTR, Function, IRSyntaxError, Module, Type, Value
 from .pointers import (
     ANYWHERE,
+    FOR_LATER,
     INLINE,
     RESULT,
     STRING,
@@ -235,10 +236,14 @@ class Objects:
         self.unknown = self.node()
         self.rules[self.unknown][("escape",)] = None
         self.add(self.unknown, {self.place(self.library, ANYWHERE)})
-        self.exceptions = self.node()
         #: Holds what is never an address: null, other constants, and text that is loaded as a number.
         self.nothing = self.node()
         self.add(self.nothing, {self.place(Thing("constant", "nothing", text=True), ZERO)})
+        #: What a library keeps for certain later calls. Nothing at all is like null, except for exceptions.
+        self.kept = {what: self.node() for what in FOR_LATER}
+        for what, n in self.kept.items():
+            if what != "exception":
+                self.edge(self.nothing, n)
         self.waiting: list[Instance] = []
 
     # -- reading ----------------------------------------------------------------------
@@ -954,9 +959,9 @@ class Objects:
                 self.rule(first, "to", between, _copies_aligned(e, 0))
         elif op == "keep":
             if first is not None:
-                self.edge(first, self.exceptions if e.what == "exception" else self.unknown)
+                self.edge(first, self.kept.get(e.what, self.unknown))
         elif op == "recall":
-            kept = {"exception": self.exceptions, "kept": self.unknown}.get(e.what)
+            kept = self.unknown if e.what == "kept" else self.kept.get(e.what)
             if kept is None:
                 kept = self.known(self.own if e.what == "own" else self.library, ANYWHERE)
             self.edge(kept, dst)  # type: ignore[arg-type]

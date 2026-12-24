@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, ClassVar
 
-from appsec_review.lean.determination._fields import Document, Fields, unique_by
+from appsec_review.lean.determination._fields import Document, Fields, optional_field, unique_by
 from appsec_review.lean.determination.identity import Cost, DocumentRef, read_cost, read_ref
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.vocabulary import PropertyTemplate, UndecidedReason
@@ -49,6 +49,7 @@ class StatementTry:
     ``refusal`` is why the choice was not allowed. The claim's own reason does not show it when a later try
     is frozen or ends for another reason.
     ``folder`` holds the request, the answer and the Lean source in ``lean_proposition_freeze_tool_io``.
+    ``refused_by`` has the models that refused the question, so ``model`` was asked instead of them.
     """
 
     number: int
@@ -65,6 +66,7 @@ class StatementTry:
     may_abort: bool | None
     statement_sha256: str | None
     folder: str
+    refused_by: tuple[str, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> StatementTry:
@@ -77,10 +79,13 @@ class StatementTry:
             read.optional("template", lambda name: read.enum(name, PropertyTemplate)),
             read.optional("function_id", read.identifier), read.optional("may_throw", read.boolean),
             read.optional("may_abort", read.boolean),
-            read.optional("statement_sha256", read.sha256), read.text("folder"))
+            read.optional("statement_sha256", read.sha256), read.text("folder"),
+            tuple(read.optional("refused_by", lambda name: read.scalars(name, "text")) or ()))
         read.done()
         if (result.refusal is not None) != (result.result is TryResult.REFUSED):
             raise ValueError(f"{where} requires refusal exactly when the choice was refused")
+        if result.cost.model_calls != 1 and not (result.cost.model_calls and result.refused_by):
+            raise ValueError(f"{where} requires one model call, or more when a model refused")
         return result
 
 
@@ -106,8 +111,9 @@ class ClaimRow:
             read.optional("undecided_reason", lambda name: read.enum(name, UndecidedReason)),
             read.text("explanation", 20_000), read_cost(read), read.items("tries", StatementTry.from_mapping))
         read.done()
-        if result.cost.model_calls != len(result.tries):
-            raise ValueError(f"{where} counts {result.cost.model_calls} model calls but lists {len(result.tries)}")
+        calls = sum(row.cost.model_calls for row in result.tries)
+        if result.cost.model_calls != calls:
+            raise ValueError(f"{where} counts {result.cost.model_calls} model calls but lists {calls}")
         if (result.route is Route.WRITTEN) != bool(result.tries):
             raise ValueError(f"{where} requires tries exactly when a model was asked")
         if result.route is Route.KEPT and result.undecided_reason is not None:

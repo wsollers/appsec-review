@@ -11,6 +11,7 @@ from appsec_review.inference import ModelOutputError, ReviewModelRequest
 from appsec_review.inference.errors import CopilotRoutingError, ExecutionLimit, FailureCategory, ProviderError
 from appsec_review.inference.execution import CallContext, Execution
 from appsec_review.inference.recording import MODE_ENVIRONMENT
+from appsec_review.inference.refusal_fallback import with_refusals
 from appsec_review.inference.response_remediation import (
     emit_remediation_exhausted,
     emit_remediation_started,
@@ -230,8 +231,8 @@ def compare_question(ctx: ReviewContext, work: PackageWork, question: ClubQuesti
             except ProviderError as exc:
                 if safety.active():
                     raise
-                outcome["reason"] = f"provider_error:{type(exc).__name__}"
-                if execution.receipts and execution.receipts[-1].dispatched:
+                outcome["reason"] = with_refusals(f"provider_error:{type(exc).__name__}", exc)
+                if any(call.dispatched for call in execution.last_call_receipts):
                     outcome["execution"] = "exhausted"
                 break
             except ExecutionLimit as exc:
@@ -254,7 +255,7 @@ def compare_question(ctx: ReviewContext, work: PackageWork, question: ClubQuesti
                         role=ROLE.value,
                         cell_id=cell_id,
                         provider=profile.provider,
-                        model=profile.model,
+                        model=(execution.last_request or base_request).model,
                         context=context,
                     )
                     raise
@@ -281,7 +282,7 @@ def compare_question(ctx: ReviewContext, work: PackageWork, question: ClubQuesti
                     role=ROLE.value,
                     cell_id=cell_id,
                     provider=profile.provider,
-                    model=profile.model,
+                    model=(execution.last_request or base_request).model,
                     context=context,
                 )
                 current_request = replace(
@@ -303,7 +304,7 @@ def compare_question(ctx: ReviewContext, work: PackageWork, question: ClubQuesti
                         role=ROLE.value,
                         cell_id=cell_id,
                         provider=profile.provider,
-                        model=profile.model,
+                        model=(execution.last_request or base_request).model,
                         context=context,
                     )
                 outcome["answer"], outcome["cited_evidence_ids"] = validated
@@ -328,7 +329,7 @@ def compare_question(ctx: ReviewContext, work: PackageWork, question: ClubQuesti
                     role=ROLE.value,
                     cell_id=cell_id,
                     provider=profile.provider,
-                    model=profile.model,
+                    model=(execution.last_request or base_request).model,
                     context=context,
                 )
                 raise val_exc
@@ -355,7 +356,7 @@ def compare_question(ctx: ReviewContext, work: PackageWork, question: ClubQuesti
                 role=ROLE.value,
                 cell_id=cell_id,
                 provider=profile.provider,
-                model=profile.model,
+                model=(execution.last_request or base_request).model,
                 context=context,
             )
             current_request = replace(
@@ -367,8 +368,12 @@ def compare_question(ctx: ReviewContext, work: PackageWork, question: ClubQuesti
     finally:
         # The shared engine writes this immutable receipt even for a denied reservation or a failed call.
         if execution.receipt_refs:
-            receipt = execution.receipts[-1]
-            ref = execution.receipt_refs[-1]
+            # A denied refusal fallback call leaves its own receipt; the comparison ends with the last sent one.
+            sent = [index for index, call in enumerate(execution.last_call_receipts, -len(execution.last_call_receipts))
+                    if call.dispatched]
+            last = sent[-1] if sent and execution.last_call_fallback is not None else -1
+            receipt = execution.receipts[last]
+            ref = execution.receipt_refs[last]
             if accounting.active_started:
                 ctx.budget.pause_execution(accounting.owner_id, cessation_evidence=f"{ref['path']}#sha256={ref['sha256']}")
             outcome["receipt"] = {**ref, "execution_id": receipt.execution_id, "invocation_id": receipt.invocation_id,
@@ -376,6 +381,8 @@ def compare_question(ctx: ReviewContext, work: PackageWork, question: ClubQuesti
                                   "transport_invoked": receipt.dispatched, "usage_source": receipt.usage.source,
                                   "requested_provider": receipt.requested_provider, "requested_model": receipt.requested_model,
                                   "served_provider": receipt.served_provider, "served_model": receipt.served_model}
+            if execution.last_call_fallback is not None:
+                outcome["refusal_fallback"] = execution.last_call_fallback
             if (receipt.dispatched and receipt.usage.source != "replay"
                     and os.environ.get(MODE_ENVIRONMENT) == "record" and receipt.response_sha256 is None):
                 # Record mode can replay a previously saved exception without a ModelResult.

@@ -20,6 +20,7 @@ from appsec_review.lean.determination.dependencies import Grounds
 from appsec_review.lean.determination.facts import NOT_ATTEMPTED
 from appsec_review.lean.determination.finding_words import FindingWords
 from appsec_review.lean.determination.identity import Cost, Dependency, OutsideSource
+from appsec_review.lean.determination.inventory import IncompleteUnit
 from appsec_review.lean.determination.model import BoundaryBody, BoundaryFunction, ReturnReason
 from appsec_review.lean.determination.result import CheckUse, FactUse, ScriptedAnswer
 from appsec_review.lean.determination.rounds import RoundItem
@@ -1079,6 +1080,36 @@ def test_run_on_other_source_than_the_list_is_no_result(tmp_path: Path) -> None:
                   {"claims": str(intake / "out")}):
         with pytest.raises(ValueError, match="no finding on list-1 is about the source"):
             read_runs("list-1", named(made), [entry], tmp_path)
+
+
+@pytest.mark.parametrize("round_saved", [True, False])
+def test_first_run_that_could_not_read_most_files_is_no_result_and_the_next_one_counts(
+        tmp_path: Path, round_saved: bool) -> None:
+    def read(unread: int, *before: dict[str, Any]) -> Answers:
+        target = Target(files=4, incomplete=tuple(IncompleteUnit(f"src/{at}.cpp", "no such header") for at in range(unread)))
+        row = claim(target)
+        made = make_run(target, (row,), (), (no_contract(row),))
+        run = tmp_path / str(len(list(tmp_path.iterdir()))) / made.saved.record.run_id
+        intake = attempt(run, "job_lean_claim_intake", 1, "SUCCEEDED")
+        took_in(intake, target, row)
+        model = attempt(run, "job_lean_model_generation", 1, "COMPLETED_WITH_GAPS")
+        write(model / "out/lean_snapshot_inventory/release/snapshot-inventory.json", target.graph.inventory.to_dict())
+        last = attempt(run, ROUND, 1, "COMPLETED_WITH_GAPS", job_lean_claim_intake=1, job_lean_model_generation=1)
+        known = named(made)
+        known["runs"][0]["snapshot_id"] = "v1"
+        return read_runs("list-1", {**known, "runs": [*before, *known["runs"]]}, [
+            saved_in(last, made) if round_saved else {"claims": str(intake / "out")}], tmp_path)
+
+    assert read(2).rows
+    with pytest.raises(ValueError, match="is no result: it could not read 3 of 4 files of release$"):
+        read(3)
+    refused = {"run_id": "run-0", "snapshot_id": "v1", "no_result": "Its build failed.", "builds_unread": True}
+    for other in ({**refused, "snapshot_id": "v2"}, {key: refused[key] for key in refused if key != "builds_unread"}):
+        with pytest.raises(ValueError, match="is no result"):
+            read(3, other)
+    found = read(3, refused)
+    text = render({**scored_on(found), "corrections": []})
+    assert ("It could not read most files of release, like the run before it." in text) == round_saved
 
 
 def test_run_that_compared_other_projects_in_another_image_is_no_result(tmp_path: Path) -> None:
