@@ -15,7 +15,7 @@ from tests.unit.lean_determination.examples import FUNCTIONS, Target, claim, con
 from tests.unit.lean_determination.scenes import NO_UB, Scene, ensures
 from tests.unit.lean_determination.test_acceptance import reopened
 from tests.unit.lean_determination.test_member_bounds import about
-from tests.unit.lean_determination.test_stated_limits import calling
+from tests.unit.lean_determination.test_stated_limits import HEADERS, calling
 
 E = V.ModelErrorKind
 R = V.UndecidedReason
@@ -82,7 +82,7 @@ def test_which_calls_read_a_node(name: str, expected: bool) -> None:
 def test_the_library_may_step_through_its_own_nodes() -> None:
     made = calling(MAP_STEP)
     inside = replace(made.manifest, functions=tuple(
-        replace(row, qualified_name="std::map<int, int>::count") if row.function_id == "parse" else row
+        replace(row, qualified_name="std::map<int, int>::count", outside=HEADERS) if row.function_id == "parse" else row
         for row in made.manifest.functions))
     function = inside.function("parse")
     assert function is not None and called_directly(function, inside) == ()

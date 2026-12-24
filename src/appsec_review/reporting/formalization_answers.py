@@ -432,6 +432,7 @@ def _rests_on(run: _Run, part: SavedPart, result: DeterminationResult,
     A function whose compiled body the models leave out counts as described even if the contract calls its
     assumption a library fact. A function of a library, linked or bundled, is third-party code instead. If the
     models leave out a body that is not known, the function counts as described, so doubt cannot help the pipeline.
+    A library that a limit of the models trusts is third-party code too.
     A described function only stops the program if its compiled code confirms that it never returns and the
     assumption states nothing else for the proof. The result lists the conditions that leave out the reported
     input; of these, only a judged one about callers makes them rule out the input. The result also says that it
@@ -462,6 +463,7 @@ def _rests_on(run: _Run, part: SavedPart, result: DeterminationResult,
         stops = {(said, name) for row, all_names in names if row.never_returns for name in all_names
                  for said in row.said_to_end if known[said].lean_expr is None}
         for use in uses:
+            libraries.update(row.name for row in use.third_party)
             item = known.get(use.assumption_id)
             if item is None or item.internal:
                 continue
