@@ -106,8 +106,9 @@ ENDS = ["_exit", "_Exit", "quick_exit"]
 #: Functions that each build calls through the runtime, which corrects what the sanitizer does with them.
 WRAPPED = {
     "address": [
-        *("malloc", "calloc", *SIGNS, *TREES, *ENDS, "__asan_memcpy", "__asan_memmove", "__asan_memset"),
-        *("__asan_set_shadow_f8", "__asan_alloca_poison", *(f"__asan_stack_malloc_{size}" for size in range(11))),
+        *("malloc", "calloc", "realloc", *SIGNS, *TREES, *ENDS, "__asan_memcpy", "__asan_memmove", "__asan_memset"),
+        *("__cxa_allocate_exception", "__asan_set_shadow_f8", "__asan_alloca_poison"),
+        *(f"__asan_stack_malloc_{size}" for size in range(11)),
     ],
     "memory": ["_Znwm", "_Znam", *SIGNS, *TREES, *ENDS, *UNSEEN, "__msan_memcpy", "__msan_memmove", "__msan_memset"],
 }

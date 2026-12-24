@@ -56,6 +56,34 @@ int counted(int want) {
   return n;
 }
 
+int handed(int x) {
+  Node *a = static_cast<Node *>(malloc(sizeof(Node))), *b = static_cast<Node *>(malloc(sizeof(Node)));
+  if (!a || !b) {
+    free(a);
+    free(b);
+    return 0;
+  }
+  *b = {x, x, nullptr};
+  *a = {x, x, b};
+  drop(a);
+  return x > 3 ? 1 : 2;
+}
+
+int pay(int x);
+int grown(int x) {
+  int *p = static_cast<int *>(malloc(4));
+  if (!p) return 0;
+  *p = x;
+  int *q = static_cast<int *>(realloc(p, 8));
+  if (!q) {
+    free(p);
+    return 0;
+  }
+  int r = pay(q[0]) > 3 ? q[0] : 1;
+  free(q);
+  return r;
+}
+
 int resolved(const char *host) {
   addrinfo hints{};
   addrinfo *all = nullptr;
@@ -92,10 +120,12 @@ MADE_UP = {
     "make": ("i32 (ptr)", MAKE),
     "take": ("i32 (ptr, ptr, ptr)", TAKE),
     "find": ("i32 (ptr)", FIND),
+    "pay": ("i32 (i32)", "returns"),
     "drop": ("void (ptr)", "returns; requires arg1 ≠ null; releases linked(x, arg1, ptr(x + 8))"),
 }
 REAL = {"getaddrinfo": "i32 (ptr, ptr, ptr, ptr)", "freeaddrinfo": "void (ptr)"}
 LATEST = ModelVariable("latest", "latest", "int *", 8, False)
+FREE, LOST = "storage is not freed", "what outside code writes is lost"
 #: By function: the function that it calls, a wrong model of it that only a new object can show, and the number of
 #: inputs. The objects of ``take`` are large, so each input with one takes long, and every second one can show it.
 WRONG = {
@@ -143,3 +173,18 @@ def test_both_sides_agree(comparer: Comparer, name: str) -> None:
     assert (r.reason, r.mismatches, dict(r.failed)) == ("", [], {})
     assert r.agreed > sum(r.inconclusive.values())
     assert not any(r.untried.values()) and r.covered == r.regions
+
+
+@pytest.mark.parametrize(
+    ("name", "wrong"),
+    [("opened", FREE), ("counted", LOST), ("handed", LOST), ("grown", FREE)],
+    ids=["given-and-freed", "given-and-released", "own-and-released", "own-and-freed"],
+)
+def test_storage_that_stays_behind_is_noticed(comparer: Comparer, name: str, wrong: str) -> None:
+    """Nothing leads to such a block any more, so only a count of the live ones can show it."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(run, "choose", with_wrong(wrong))
+        (r,) = comparer.compare(UNIT, [name], count=200, seed=1)
+    assert (r.reason, r.mismatches, dict(r.failed)) == ("", [], {})
+    assert r.agreed > sum(r.inconclusive.values())
+    assert [(c.name, c.detected) for c in r.wrong_models] == [(wrong, True)]

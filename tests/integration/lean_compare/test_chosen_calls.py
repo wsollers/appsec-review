@@ -69,6 +69,17 @@ int use_pay(short cents, int *paid) {
   if (got == 0) *paid = 0;
   return got;
 }
+// Gives room for n numbers, or null.
+long *grab(long n) {
+  if (system("grab") == n) return nullptr;
+  return static_cast<long *>(malloc(n * sizeof(long)));
+}
+int use_grab(unsigned char n) {
+  long *p = grab(n);
+  if (!p) return -1;
+  if (n) p[n - 1] = 7;
+  return n;
+}
 int use_remove(const char *p) { return remove(p); }
 void note(int v) {
   if (system("note") == v) abort();
@@ -80,7 +91,7 @@ int use_late(int x) {
 }
 }
 """
-NAMES = ("use_system", "use_read", "use_unread", "use_fcntl", "use_file", "use_open", "use_pay")
+NAMES = ("use_system", "use_read", "use_unread", "use_fcntl", "use_file", "use_open", "use_pay", "use_grab")
 #: The types of the calls. What they may do is in the description of the C library.
 CALLED = {
     "system": "i32 (ptr)",
@@ -102,6 +113,8 @@ def descriptions() -> list[Outside]:
     pay = "returns or ends; ensures result.toInt = 0 \u2228 result.toInt = -1"
     rows.append(Outside.read("pay", Signature.of("pay", "i32 (i32)"), (), pay))
     rows.append(Outside.read("note", Signature.of("note", "void (i32)"), (), "returns"))
+    room = "returns; creates; ensures result = null \u2228 (created(result) \u2227 writable(result, arg1.toNat * 8))"
+    rows.append(Outside.read("grab", Signature.of("grab", "ptr (i64)"), (), room))
     return [row.with_errno() for row in rows]
 
 
@@ -232,8 +245,12 @@ def test_both_sides_agree(results: dict[str, Comparison], name: str) -> None:
 
 
 def test_the_answers_lead_to_both_success_and_failure(results: dict[str, Comparison]) -> None:
-    for name in ("use_read", "use_file", "use_system"):
+    for name in ("use_read", "use_file", "use_system", "use_grab"):
         assert results[name].covered == results[name].regions, name
+
+
+def test_a_new_object_can_have_the_size_that_the_call_asks_for(results: dict[str, Comparison]) -> None:
+    assert "creates" not in results["use_grab"].untried.get("grab", ())
 
 
 def test_an_unset_byte_that_a_description_leaves_is_reported(results: dict[str, Comparison]) -> None:

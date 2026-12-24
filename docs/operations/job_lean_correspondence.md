@@ -50,15 +50,17 @@ could not start. Such a record says nothing about the function, and the next rou
 
 - **How the function ends:** a return with its value, an error, a stop of the program, or an exception
   with its type. A class derived from `std::runtime_error` or `std::logic_error` also has its message
-  compared, if the model describes that text.
+  compared, if the model describes that text. A stop by `abort`, `std::terminate` or a failed assertion
+  differs from one by `exit` or `_exit`. The exit status is not compared.
 - **Memory** that the caller can still reach through the arguments, the result and global data. This also
   holds where the function stops the program, for example in a failed assertion or with `_exit`.
-- **What the function leaves behind:** heap storage that it allocated and that nothing reaches any more,
-  and how many exceptions are still being handled. A handler that never ends, or a model that forgets to
-  free something, is visible only here.
+- **What the function leaves behind:** heap storage that nothing reaches any more, and how many exceptions are
+  still being handled. A handler that never ends, or a model that forgets to free something, is visible only
+  here. Storage counts if the function requested it with `new`, `malloc`, `calloc` or `realloc`, or if an outside
+  function handed it over. What an outside function allocates and keeps for itself is on neither side.
 
-The last part is left out when the model calls outside functions, when the function makes more than 4,096
-allocations, or when the function ends with an exception whose destructor is the project's own.
+The last part is left out when the function makes more than 4,096 allocations, or when it ends with an exception
+whose destructor is the project's own.
 
 ### Which lines the inputs reached
 
@@ -99,14 +101,26 @@ At each call the arguments and the memory behind them must agree:
 - **Bytes that were never set** count too, also in local variables. If the program stored a value and the model
   did not, that is a disagreement. A zero byte in a local variable that the model never set can be padding, which
   the compiler may clear. Such an input is inconclusive.
-- **Pointers.** If the model does not show the block behind a pointer, for example an exception object, the
-  compiled program must not have a null pointer or another object there.
+- **Pointers.** If the model does not show the block behind a pointer, the compiled program must not have a null
+  pointer or another object there.
+- **Exception objects** that the function threw, in every byte that the model knows. If a library threw the object,
+  the model knows none of them, and the input is inconclusive.
+- **A structure passed by value.** The compiled code passes on its own copy, so the copy counts and not the
+  original. If the program does not show the copy, the input is inconclusive.
+- **Bytes of a library**, for example a pointer to storage that only the library knows. The model has no value for them.
+  The program must have the same kind of byte there: one of such a pointer, or one that was never set.
 - **The number of calls**, also before an error. Only errors that the compiled program cannot notice, such as an
   index past the end of an array inside a structure, may stop the model after fewer calls. The model may never
   make more calls than the program.
 - **The calls before a value that was never set is read.** The build with AddressSanitizer runs on after such a
   read, so the build with MemorySanitizer counts here. It records its calls too. If it makes one that the model
-  leaves out, that is a disagreement, although both sides then report the same error.
+  leaves out, that is a disagreement, although both sides then report the same error. If it makes fewer calls, the
+  input is inconclusive: this build reuses freed storage, and an outside function may answer it differently.
+
+An outside function can also change memory that the call does not lead to, because it kept a pointer from an
+earlier call. The answer then says nothing about the change, so the input is inconclusive. Changes to memory of the
+library that the program cannot name are left out of the answer. If the function later uses such memory, the model
+stops there and the input is inconclusive.
 
 The deliberately wrong models of such a function always include three about the outside code: its answer is off
 by one, what it writes is lost, and it gets a changed argument.
@@ -126,7 +140,8 @@ Such a record says that the model and the code agree when the outside functions 
 says nothing about whether they really do, so their descriptions keep `not_run`.
 
 The numbers in the answers are random, come from the assumption, are arguments of the call, or are ones that the
-function itself compares with, because a wrong comparison shows only there. If the assumption allows it, an answer
+function itself compares with, because a wrong comparison shows only there. The size of a new object comes from the
+assumption too: a number, or what it calculates from the arguments of the call. If the assumption allows it, an answer
 can hand over new objects as the result, behind an argument or in a variable, link up to 4 of them to a list, and
 release a whole list. For such a description, every second call looks first for an answer with a new object. Never
 chosen are an exception, an object that a library keeps for itself, and what a call reads. A change behind two
@@ -187,6 +202,9 @@ then names the description, the function and the input, in every later round.
 An input over 4 MB is never kept. Its contradiction counts against every later text of the same description, because
 nothing can show that the text allows the call. That ends when the function's code changes, or with a new contract if
 the description is not from a library. If the function is gone, nobody can tell, and it keeps counting.
+
+The checks use the answers as the model received them, in a run in which it goes on after errors that the compiled
+program cannot notice. A call after such an error is therefore checked too.
 
 `basis` names the description, the contract, the function, its code and the comparison that the record is about.
 A record without it, or with another one, is made again.

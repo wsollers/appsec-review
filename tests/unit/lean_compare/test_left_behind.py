@@ -23,7 +23,7 @@ def test_an_unreachable_block_must_be_left_by_both(end: str) -> None:
     assert verdict(end + " L 0 24 -1", end + " L 0 24 5")[0] == "value"
     assert verdict(end + " L 0", end + " L 0 24 5") == (
         "mismatch",
-        "unreachable blocks from operator new: sizes [24] in the model, [] in native",
+        "heap blocks that nothing leads to any more: sizes [24] in the model, [] in native",
     )
     assert verdict(end + " L 0 24 -1", end + " L 0 25 5")[0] == "mismatch"
 

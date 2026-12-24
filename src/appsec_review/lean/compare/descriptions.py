@@ -14,6 +14,7 @@ from appsec_review.lean.determination.expressions import (
     ExpressionError,
     Term,
     following,
+    has_output,
     lean,
     lean_condition,
     show,
@@ -135,7 +136,8 @@ def result_letters(d: Description) -> str:
         return "?"
 
 
-#: A place in a call: an argument or variable by its name, or any new object under ``OBJECT``, and an offset.
+#: A place in a call: an argument or variable by its name, any new object under ``OBJECT``, and an offset. With
+#: ``RESULT`` it is no place but the returned address plus the offset.
 Spot = tuple[str, int]
 OBJECT = "a new object"
 
@@ -144,7 +146,8 @@ OBJECT = "a new object"
 class Used:
     """What chosen answers did in the calls that one description is about."""
 
-    #: Where a pointer to a new object went. ``OBJECT`` stands for another object of the same answer.
+    #: Where a pointer to a new object went. ``OBJECT`` stands for another object of the same answer, and
+    #: ``RESULT`` for an object that starts so far after the returned address.
     objects: set[Spot] = field(default_factory=set)
     #: The variables that got a pointer.
     variables: set[str] = field(default_factory=set)
@@ -157,6 +160,7 @@ class Used:
             return isinstance(value, At) and value.space == "o" and value.number >= before
 
         self.released = max(self.released, len(answer.released))
+        self.objects |= {(RESULT, -value.offset) for value in answer.values if new(value)}  # type: ignore[union-attr]
         for write in answer.writes:
             place = write.place
             if not isinstance(place, At) or place.space == "o":
@@ -173,9 +177,12 @@ class Used:
 
 
 def _spots(d: Description) -> set[Spot | None]:
-    """Where the description says that a pointer to a new object can be, other than in the result. None stands for
-    a place that ``Used`` can't tell."""
+    """Where the description says that a pointer to a new object can be. None stands for a place that ``Used``
+    can't tell."""
     def spot(pointer: Term) -> Spot | None:
+        base, offset = _apart(pointer)
+        if base.op == "result":
+            return RESULT, offset
         if pointer.op != "fact" or pointer.name != "ptr":
             return None
         base, offset = _apart(pointer.args[0])
@@ -186,10 +193,10 @@ def _spots(d: Description) -> set[Spot | None]:
     out: set[Spot | None] = set()
     said = [*d.ensures.walk()] if d.ensures else []
     for row in said:
-        if row.op == "fact" and row.name == "created" and row.args[0].op not in ("result", "index"):
+        if row.op == "fact" and row.name == "created" and row.args[0].op != "index":
             out.add(spot(row.args[0]))
         elif row.op == "linked" and _makes_entries(row):
-            out |= {spot(place) for place in row.args[:2] if place.op != "result"}
+            out |= {spot(place) for place in row.args[:2]}
     return out
 
 
@@ -224,8 +231,8 @@ def untried(d: Description, pointers: Collection[str] = (), used: Used | None = 
 
     ``CxxModel.Choose`` changes only places that it can name from the call: where an argument points, where a
     pointer stored there points, and the buffers of the input. It never ends a call by an exception. It finds new
-    objects behind a pointer, lists of them and other pointers for the variables ``pointers`` only by chance, so
-    ``used`` has to say whether that happened."""
+    objects, lists of them and other pointers for the variables ``pointers`` only by chance, so ``used`` has to say
+    whether that happened. A call that asks for a very large object, for example, only ever gets null."""
     used = used or Used()
     rows = []
     for start, size, _ in d.changes:
@@ -238,11 +245,8 @@ def untried(d: Description, pointers: Collection[str] = (), used: Used | None = 
         rows.append(f"changes variables (the pointers in {', '.join(kept)})")
     if d.release_list is not None and used.released < 2:
         rows.append(f"releases {show(d.release_list)}")
-    if d.creates and (spots := _spots(d)):
-        missing = not spots <= used.objects
-    else:
-        missing = d.creates and LETTER["Ptr"] not in result_letters(d) and not used.objects
-    if missing:
+    spots = _spots(d) if d.creates else set()
+    if d.creates and not (spots <= used.objects if spots else used.objects):
         rows.append("creates")
     return (*rows, "throws") if d.throws else tuple(rows)
 
@@ -283,8 +287,9 @@ class _Said:
         return f"({self.offset - start}, {self.text.format(self.own - start)})"
 
 
-def _said(d: Description) -> tuple[list[_Said], set[str], list[int]]:
-    """What the condition on the result can say about bytes, the pointers to new objects in it, and their sizes.
+def _said(d: Description) -> tuple[list[_Said], set[str], list[int], list[str]]:
+    """What the condition on the result can say about bytes, the pointers to new objects in it, and their sizes: as
+    numbers, and as texts for Lean if they depend on the call.
 
     A condition can have several cases, so not all of this has to hold together. It only helps to find answers that
     fit, and Lean checks each of them."""
@@ -321,7 +326,7 @@ def _said(d: Description) -> tuple[list[_Said], set[str], list[int]]:
                     base, own = _apart(other)
                     if show(base) == show(_apart(read.args[0])[0]):
                         add(read.args[0], ".own ({})", own)
-    sizes = set()
+    sizes, asked = set(), {}
     for row in rows:
         if row.op == "fact" and row.name in ("readable", "writable", "initialized", "plain"):
             base, offset = _apart(row.args[0])
@@ -331,12 +336,14 @@ def _said(d: Description) -> tuple[list[_Said], set[str], list[int]]:
             elif show(base) in news and size.op == "fact" and size.name in SIZES:
                 place, at = _apart(size.args[0])
                 sizes |= {offset + n for n in known.get((show(place), at), ())}
-    return list(said), news, sorted(n for n in sizes if n > 0)
+            elif show(base) in news and not has_output(size) and not any(t.op == "index" for t in size.walk()):
+                asked[f"({offset} + ({lean(size)} : Int))"] = None
+    return list(said), news, sorted(n for n in sizes if n > 0), list(asked)
 
 
 def _rule(d: Description, taken: str, given: str) -> str:
     """What ``CxxModel.Choose`` needs to make up answers that fit the description."""
-    said, news, sizes = _said(d)
+    said, news, sizes, asked = _said(d)
     starts = [_apart(start) for start, _, _ in d.changes]
     about = [[x.shown(at) for x in said if x.base == show(base) and x.offset >= at] for base, at in starts]
     if d.creates and not _spots(d) and LETTER["Ptr"] not in result_letters(d):
@@ -362,6 +369,9 @@ def _rule(d: Description, taken: str, given: str) -> str:
   creates := {str(d.creates).lower()}
   numbers := [{', '.join(map(str, numbers))}]
   sizes := [{', '.join(map(str, sizes))}]
+  asked := fun
+    | {taken}, {BEFORE} => {given}[{', '.join(asked)}]
+    | _, _ => []
   inside := [{', '.join(x.shown() for x in said if x.base in news and x.offset >= 0)}]"""
 
 
