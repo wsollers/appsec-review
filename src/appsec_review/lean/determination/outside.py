@@ -378,12 +378,12 @@ class Outside:
                 found[word] = rest
         if first == "throws" and "ensures" in found:
             raise ExpressionError("ensures: it says what is true once the call has returned, and with 'throws' it never does")
-        if first == "throws" and code.returns is not None and "requires" not in found:
-            raise ExpressionError(f"throws: the compiled code of {signature.symbol} can return. {code.returns}")
         if elsewhere and first not in ("returns", "returns or ends"):
             raise ExpressionError(f"changes elsewhere: nothing says what holds there when an exception leaves "
                                   f"{signature.symbol}, so the text has to start with 'returns' or 'returns or ends'")
         said = required(clause("requires", condition, found["requires"], before)) if "requires" in found else []
+        if first == "throws" and code.returns is not None and all(truth(row) == {True} for row in said):
+            raise ExpressionError(f"throws: the compiled code of {signature.symbol} can return. {code.returns}")
         freed = clause("releases", to_release, found["releases"], before) if "releases" in found else None
         release_list = freed if freed is not None and freed.op == "linked" else None
         releases: Term | None = freed if release_list is None else release_list.args[0]
