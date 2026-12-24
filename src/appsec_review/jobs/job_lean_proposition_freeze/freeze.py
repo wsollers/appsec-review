@@ -509,7 +509,7 @@ class Freezer:
             reply.agent.provider, reply.agent.model, chosen.template if chosen else None,
             answer.function_id if answer else None, chosen.may_throw if chosen else None,
             chosen.may_abort if chosen else None,
-            verdict.proposition.statement_sha256 if verdict.proposition else None, folder))
+            verdict.proposition.statement_sha256 if verdict.proposition else None, folder, reply.refused_by))
         self.record(folder, {"request": reply.asked, "answer": reply.answered, "statement": source,
                              "outcomes": verdict.compiled.outcomes})
 

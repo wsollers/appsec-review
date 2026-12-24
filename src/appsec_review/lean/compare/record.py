@@ -3,12 +3,15 @@
 A record says how strong the evidence is that one model function behaves like the native function.
 The strongest level reached here is ``tested``: both sides agreed on every generated input that the
 comparison can judge, and it noticed every deliberately wrong model that behaves differently.
+
+An input on which they differ is also kept in a record of its own, because the next comparison may not
+come across it again. That record names it until the same input gives the same result on both sides.
 """
 
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -17,23 +20,32 @@ from appsec_review.lean.determination.dependencies import (
     compare_dependencies,
     correspondence_dependencies,
 )
+from appsec_review.lean.determination.disagreements import model_disagreement
 from appsec_review.lean.determination.identity import Cost, OutsideSource, Tool
 from appsec_review.lean.determination.model import (
     AgreedErrors,
     Coverage,
     FunctionCorrespondence,
     InconclusiveCases,
+    ModelDisagreement,
     ModelFunction,
     NativeBuild,
+    Rechecked,
     ReplacedCalls,
     TestedEvidence,
 )
-from appsec_review.lean.determination.vocabulary import CorrespondenceLevel, ModelErrorKind, ModelLimitKind
+from appsec_review.lean.determination.vocabulary import (
+    CorrespondenceLevel,
+    DisagreementKind,
+    ModelErrorKind,
+    ModelLimitKind,
+)
 from appsec_review.lean.extract.inventory import Program, digest, printable, tool
+from appsec_review.lean.extract.library import Key
 from appsec_review.lean.extract.manifest import model_digest
 from appsec_review.lean.extract.outcomes import ERROR_KINDS
 
-from .run import Comparer, Comparison
+from .run import AGREED, DIFFERS, Comparer, Comparison
 
 GENERATOR = "boundary-and-random/1"
 #: Reason list items kept in a record. The transcript holds all of them.
@@ -122,17 +134,56 @@ def _agreed_errors(result: Comparison) -> tuple[AgreedErrors, ...]:
 
 def _replaced(result: Comparison) -> tuple[ReplacedCalls, ...]:
     """The functions outside the model that it can call, with the number of answers that stood in for each and the
-    assumption if only one is about it."""
+    assumptions about it."""
     about: dict[str, list[str]] = {}
-    for name, checks in result.described.items():
+    for name, checks in sorted(result.described.items()):
         about.setdefault(checks.symbol, []).append(name)
-    only = {symbol: names[0] for symbol, names in about.items() if len(names) == 1}
-    return tuple(ReplacedCalls(symbol, only.get(symbol), result.recorded[symbol], result.chosen[symbol])
-                 for symbol in sorted({*result.recorded, *result.chosen}))
+    rows = []
+    for symbol in sorted({*result.recorded, *result.chosen}):
+        names = about.get(symbol, [])
+        one, more = (names[0], ()) if len(names) == 1 else (None, tuple(names))
+        left = sorted({printable(x, 2000) for name in names for x in result.untried.get(name, ())}) if result.chosen[symbol] else ()
+        rows.append(ReplacedCalls(symbol, one, result.recorded[symbol], result.chosen[symbol], more, tuple(left)))
+    return tuple(rows)
 
 
-def tested_evidence(result: Comparison) -> TestedEvidence:
-    """The evidence of a comparison that ran."""
+def rechecked(result: Comparison, again: Iterable[ModelDisagreement], names: Mapping[Key, str]) -> tuple[Rechecked, ...]:
+    """What came of the inputs on which the model and the code differed before.
+
+    An input that differs again has no row, because ``differences`` has it. ``names`` are the function IDs of
+    the manifest. Only functions that were seen to run are listed."""
+    rows = []
+    for item in again:
+        tried = result.repeated.get(item.case) if item.case is not None else None
+        if tried is None or tried.result == DIFFERS:
+            continue
+        if tried.result == AGREED:
+            rows.append(Rechecked(item.ref.sha256, _named(tried.sure, names) or None))
+        else:
+            rows.append(Rechecked(item.ref.sha256, problem=printable(tried.why, 2000)))
+    return tuple(sorted(rows, key=lambda row: row.disagreement))
+
+
+def _named(keys: Collection[Key] | None, names: Mapping[Key, str]) -> tuple[str, ...]:
+    return tuple(sorted({names[key] for key in keys or () if key in names}))
+
+
+def differences(state: DecisionState, function_id: str, result: Comparison, harness: Harness,
+                names: Mapping[Key, str]) -> tuple[ModelDisagreement, ...]:
+    """The inputs of this comparison that a later one has to run again: the smallest new one on which the model and
+    the code differ, and every earlier one on which they still do."""
+    found = [*([result.difference] if result.difference else []),
+             *(tried for tried in result.repeated.values() if tried.result == DIFFERS)]
+    return tuple(
+        model_disagreement(
+            DisagreementKind.DIFFERS, function_id, state.manifest, state.graph, test_sha256=harness.sha256,
+            seen=printable(tried.why, 4000), case=tried.case, log_sha256=result.transcript_sha256 or None,
+            ran=None if tried.possible is None else _named(tried.possible, names))
+        for tried in found)
+
+
+def tested_evidence(result: Comparison, again: tuple[Rechecked, ...] = ()) -> TestedEvidence:
+    """The evidence of a comparison that ran. ``again`` is what ``rechecked`` found."""
     wrong = result.wrong_models
     missed = result.regions - result.covered
     return TestedEvidence(
@@ -154,6 +205,7 @@ def tested_evidence(result: Comparison) -> TestedEvidence:
         unjudged_controls=tuple(result.unjudged),
         transcript_sha256=result.transcript_sha256,
         replaced=_replaced(result),
+        rechecked=again,
     )
 
 
@@ -192,6 +244,7 @@ def correspondence(
     harness: Harness,
     reason: str = "",
     unfinished: bool = False,
+    again: tuple[Rechecked, ...] = (),
 ) -> FunctionCorrespondence:
     """The record for one modeled function. ``reason`` explains a missing ``result``.
 
@@ -202,7 +255,7 @@ def correspondence(
         raise ValueError(f"{function_id} is not modeled")
     evidence = build = None
     if result is not None and not result.reason:
-        evidence = tested_evidence(result)
+        evidence = tested_evidence(result, again)
         reason = shortfall(result, evidence)
         build = NativeBuild(harness.compiler, result.arguments, harness.image.name, result.binaries["address"])
     elif result is not None:

@@ -302,6 +302,12 @@ max_window_lines = 240
 # Dedicated structured-output remediation retries per LLM turn/request before faulting or degrading.
 response_remediation_attempts = 3
 
+# A request that a Copilot model refuses goes unchanged to these models, one call each, in this
+# order, until one answers. The model that refused is skipped. An empty list switches this off,
+# for example to compare models. Other providers and other errors are not affected.
+[inference]
+refusal_fallback_models = ["gemini-4-neon", "gemini-helium", "gemini-4-hydrogen", "claude-opus-5.5"]
+
 [jobs.job_third_party_data_sync]
 name = "third_party_data_sync"
 workers = 3
@@ -2051,10 +2057,12 @@ workers = 1
 # docs/operations/job_lean_model_generation.md. previous_rounds names the saved round of an earlier
 # run for each contract: contract_id, path and the SHA-256 of its bundle.json. previous_run names the
 # record of that run: path and the SHA-256 of its run.json. It is needed when the rounds do not have
-# every claim. boundary_functions is for experiments: the contract's external:<symbol> assumptions
-# already say what gets no model. other_projects_tool_id names the image that configures and compiles
-# the other C++ projects of the target for the comparison, if they need packages that tool-native-cpp
-# lacks. The image has to be built on tool-native-cpp. If it is empty, tool-native-cpp itself is used.
+# every claim. previous_models names what that run compiled: path and the SHA-256 of its
+# compiled-models.json. It only saves time. boundary_functions is for experiments: the contract's
+# external:<symbol> assumptions already say what gets no model. other_projects_tool_id names the
+# image that configures and compiles the other C++ projects of the target for the comparison, if
+# they need packages that tool-native-cpp lacks. The image has to be built on tool-native-cpp. If
+# it is empty, tool-native-cpp itself is used.
 [jobs.job_lean_model_generation]
 name = "lean_model_generation"
 description = "Generate Lean models from compiled C and C++ for contracted components and keep what did not change."

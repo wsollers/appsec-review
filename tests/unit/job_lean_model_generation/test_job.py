@@ -366,6 +366,44 @@ def test_contracts_with_the_same_functions_compile_each_model_once(bench: Bench)
     assert built == before and built
 
 
+def compiled_by(outcome: Outcome, sha256: str = "") -> str:
+    """The setting with which a later run takes over what this one compiled."""
+    index = outcome.out / "lean_model_generation_tool_io" / "compiled-models.json"
+    return (f'previous_models = {{ path = "{index.parent}", '
+            f'sha256 = "{sha256 or hashlib.sha256(index.read_bytes()).hexdigest()}" }}')
+
+
+def test_a_later_run_compiles_only_the_models_that_changed(bench: Bench) -> None:
+    contract, changed = bench.contract(CALLS, ("low", "next", "last")), {**CALLS, "a.c": CALLS["a.c"].replace("and 1", "and 3")}
+    before = bench.run({NAME: contract}, CALLS)
+    again, less = FakeLean(), FakeLean()
+    same = bench.run({NAME: contract}, CALLS, compiled_by(before), lean=fakes.lean(again))
+    third = bench.run({NAME: contract}, changed, compiled_by(same), lean=fakes.lean(less))
+    alone = bench.run({NAME: contract}, changed)
+
+    first = before.result["compiled_models"]
+    assert first == {"compiled": first["compiled"], "reused": 0, "previous_unusable": None} and first["compiled"] > 3
+    assert again.compiled == [] and same.result["compiled_models"] == {**first, "compiled": 0, "reused": first["compiled"]}
+    assert {name.rsplit("/", 1)[-1] for name in less.compiled} == {"low", "next"}
+    assert third.result["compiled_models"]["compiled"] == len(less.compiled)
+    # Reuse changes nothing in what the run publishes.
+    for artifact in ("lean_model_package", "lean_model_manifest", "lean_model_generation_tool_io/packets/lean/out"):
+        assert files_of(third.out / artifact) == files_of(alone.out / artifact) != {}
+
+
+@pytest.mark.parametrize("sha256, tool, reason", [
+    ("0" * 64, fakes.LEAN, "its SHA-256 differs"), ("", replace(fakes.LEAN, sha256="b" * 64), "another Lean compiled them")],
+    ids=["another list", "another image"])
+def test_compiled_models_that_do_not_fit_are_made_again(bench: Bench, sha256: str, tool: Any, reason: str) -> None:
+    contracts, lean = {NAME: bench.contract()}, FakeLean()
+    before = bench.run(contracts)
+    got = bench.run(contracts, settings=compiled_by(before, sha256), lean=fakes.lean(lean, tool))
+
+    said = got.result["compiled_models"]
+    assert said["compiled"] == len(lean.compiled) > 0 and said["reused"] == 0 and reason in said["previous_unusable"]
+    assert got.component(NAME)["status"] == "generated" and got.messages == before.messages
+
+
 def test_the_contract_and_the_setting_name_the_functions_left_to_an_assumption(bench: Bench) -> None:
     contract = fakes.describing(bench.contract(entries=("next", "last"), files=CALLS), "low")
     settings = f'boundary_functions = [{{ contract_id = "{NAME}", functions = ["other"] }}]'
@@ -558,6 +596,8 @@ def test_who_can_change_what_a_fact_speaks_of_is_worked_out_once_for_all_contrac
         fact = next(item for item in published.assumptions if item.assumption_id == row.assumption_id)
         assert row.answers(fact.content_sha256, row.listed) and row.listed == (row.contract_id,), "it is about the fact as the later jobs read it"
         assert {item.key: item.ways for item in row.functions} == {"set": (AccessWay.WRITE,), "bump": (AccessWay.WRITE,)}
+        assert manifest_of(got, row.contract_id).fact_access == (row,)
+    assert manifest_of(got, "plain").fact_access == (), "somebody looked, and this contract has no such fact"
     assert got.result["object_facts"] == {fakes.PROFILE: {"facts": 2, "answered": 2, "obstacles": {}}}
 
 

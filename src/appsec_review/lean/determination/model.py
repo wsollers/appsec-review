@@ -26,6 +26,7 @@ from .identity import (
     symbol_key,
 )
 from .expressions import function_names
+from .object_access import FactAccess
 from .other_builds import OtherBuild
 from .outside import ends_program
 from .searching import ProgramSearch
@@ -743,6 +744,8 @@ class ModelManifest(LargeDocument):
     ``searches`` has a row for each program when some condition of the contract is about names that no
     program uses. ``other_builds`` has a row for each function that another project of the target compiles from
     a file of these functions. It is empty if there is none, and None if nothing looked for other projects.
+    ``fact_access`` has the row of ``lean_object_access`` for each fact of the contract about an object, with
+    every function that can change the object. It is None if nobody looked.
     """
 
     SCHEMA: ClassVar[str] = MODEL_MANIFEST_SCHEMA
@@ -768,6 +771,7 @@ class ModelManifest(LargeDocument):
     variable_starts: tuple[VariableStart, ...] = optional_field(())
     searches: tuple[ProgramSearch, ...] = optional_field(())
     other_builds: tuple[OtherBuild, ...] | None = optional_field(None)
+    fact_access: tuple[FactAccess, ...] | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> ModelManifest:
@@ -789,6 +793,7 @@ class ModelManifest(LargeDocument):
             read.optional("variable_starts", lambda name: read.items(name, VariableStart.from_mapping, limit=100_000)) or (),
             read.optional("searches", lambda name: read.items(name, ProgramSearch.from_mapping)) or (),
             read.optional("other_builds", lambda name: read.items(name, OtherBuild.from_mapping, limit=100_000)),
+            read.optional("fact_access", lambda name: read.items(name, FactAccess.from_mapping, limit=MODEL_LIST_LIMIT)),
         )
         read.done()
         unique_by(result.modules, lambda row: row.module, "manifest.modules")
@@ -800,6 +805,7 @@ class ModelManifest(LargeDocument):
         unique_by(result.searches, lambda row: row.program_id, "manifest.searches")
         unique_by(result.linked_libraries, lambda row: row.file, "manifest.linked_libraries")
         unique_by(result.named_functions, lambda row: row.name, "manifest.named_functions")
+        unique_by(result.fact_access or (), lambda row: row.assumption_id, "manifest.fact_access")
         _check_starts(result)
         linked: set[str] = set()
         for library in result.linked_libraries:
@@ -912,6 +918,10 @@ def check_manifest(manifest: ModelManifest, contract: ComponentContract) -> tupl
                     for row in manifest.searches if programs.get(row.program_id) != row.main_path)
     problems.extend(f"the code of project {row.project} at {row.place} was compared with unknown function {item}"
                     for row in manifest.other_builds or () for item in row.function_ids if item not in listed)
+    facts = {row.assumption_id for row in contract.assumptions if row.keepers is not None}
+    problems.extend(f"the functions that can change an object are listed for fact {row.assumption_id} of "
+                    f"{row.contract_id}, which is not a fact of the contract" for row in manifest.fact_access or ()
+                    if row.contract_id != contract.contract_id or row.assumption_id not in facts)
     problems.extend(f"the contract names library {row.library_id} without its terms, so its descriptions are missing"
                     for row in contract.libraries if row.terms is None)
     return tuple(problems)
@@ -983,21 +993,33 @@ class ReplacedCalls:
     ``recorded`` counts answers that the real function had given to the same call. ``chosen`` counts
     answers that were picked because they satisfy the description. Both count agreed inputs only, so a
     function with neither was never part of the evidence.
+
+    ``assumption_id`` is the description of the function. Where several are about it, as when files declare
+    it with different types, ``assumption_ids`` has them all instead. ``untried`` has the clauses that chosen
+    answers may never have used: the evidence doesn't show what the caller does when the function does that.
     """
 
     symbol: str
     assumption_id: str | None
     recorded: int
     chosen: int
+    assumption_ids: tuple[str, ...] = optional_field(())
+    untried: tuple[str, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> ReplacedCalls:
         read = Fields(raw, where)
         result = cls(read.text("symbol", 5000), read.optional("assumption_id", read.identifier),
-                     read.integer("recorded"), read.integer("chosen"))
+                     read.integer("recorded"), read.integer("chosen"),
+                     read.optional("assumption_ids", lambda name: read.scalars(name, "identifier")) or (),
+                     read.optional("untried", lambda name: read.scalars(name, "text")) or ())
         read.done()
-        if result.chosen and result.assumption_id is None:
+        if result.assumption_ids and (result.assumption_id is not None or len(result.assumption_ids) < 2):
+            raise ValueError(f"{where} has to name one assumption about {result.symbol}, or several")
+        if result.chosen and result.assumption_id is None and not result.assumption_ids:
             raise ValueError(f"{where} has chosen answers for {result.symbol}, which no assumption describes")
+        if result.untried and not result.chosen:
+            raise ValueError(f"{where} has no chosen answers for {result.symbol}, so none left anything untried")
         return result
 
 
@@ -1127,7 +1149,8 @@ class Contradiction:
 class DescriptionBasis:
     """What was tested, in which code, and with what. A later round needs it to tell which description a contradiction counts against.
 
-    ``description_sha256`` covers only what a call can contradict: the function, whatever its type, and the Lean text.
+    ``description_sha256`` covers only what a call can contradict: the function, whatever its type, the Lean text, and
+    the table of the memory it changes elsewhere if it has one.
     ``code_sha256`` and ``environment_sha256`` are those of the correspondence record. Null is unknown.
     """
 

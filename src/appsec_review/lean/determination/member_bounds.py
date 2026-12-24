@@ -11,6 +11,7 @@ can be excluded:
   after the bytes that the contract promises, and there the same access is an error. This fails when a
   condition ties the pointer to a larger object, as in ``arg2 = arg1 + 16``. Ties between a parameter and
   pointers that are kept in memory do no harm if nothing is reached through those: see ``stored_ties``.
+  Neither does a pointer that is ``errno``, or a function that returns the very object it was called on.
 
 Whether a claim is about such an access is decided by its rule and its words. Unclear words count.
 """
@@ -23,7 +24,7 @@ from typing import TYPE_CHECKING
 
 from .blind_spots import NAMES_NO_FAILURE, failure_of, hint_of, rule_of, words_of
 from .claims import Claim
-from .expressions import Scope, Sort, Term, alternatives, condition, required, show
+from .expressions import ERRNO, Scope, Sort, Term, alternatives, condition, required, show
 from .model import ModelFunction, UncheckedLimit
 from .stored_ties import counted, harmless_ties, leaves_object, plain
 from .vocabulary import ModelErrorKind, PropertyTemplate
@@ -95,11 +96,22 @@ _STRING = re.compile(
 _STRING_SIZE, _INLINE_AT, _LENGTH_AT = 32, 16, 8
 _FROM_HEAP = ("from_heap", "from_new", "from_new_array", "from_malloc")
 
-# C functions that return a pointer into the array they were given, or store one. It is the same array.
+# Library functions that return a pointer into the array they were given, or store one. It is the same array.
 _SAME_ARRAY = re.compile(
     r"(?:__)?(?:isoc\d+_)?(?:w?mem(?:p?cpy|move|set|r?chr|mem|ccpy)|rawmemchr|stp?n?cpy|str(?:n?cpy|n?cat|lcpy|lcat|r?chr|chrnul"
     r"|str|casestr|pbrk|tok(?:_r)?|sep|to(?:u?ll?|[dfl]|[iu]max))|fgets|gets|getcwd|realpath|inet_ntop|ctime_r|asctime_r"
-    r"|strerror_r)(?:_l|_chk)?")
+    r"|strerror_r)(?:_l|_chk)?"
+    # A string view, whose characters stay where they are.
+    r"|_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE(?:17_S_to_string_view|12__sv_wrapperC[12])ESt17basic_string_view\w+")
+# C++ functions that return the stream, string or JSON value they were called on, by reference. It keeps its type.
+# A function that returns a pointer to the first member of its argument looks the same to a caller, so no other
+# function is taken for one of these.
+_SAME_OBJECT = re.compile("|".join((
+    r"_ZSt\d*\w+?I\w*ERSt13basic_[io]streamI\w+",
+    r"_ZNSo(?:ls|3put|5write|5flush|5seekp)\w+",
+    r"_ZNSi(?:rs|3get|4read|5unget|5seekg|6ignore|7getline|7putback)\w+",
+    r"_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE(?:aS|pL|6append|6assign|7replace|5eraseEmm|6insertEm)\w+",
+    r"_ZN8nlohmann4jsonaSE(?:OS0_|RKS0_|S0_)")))
 _RANGES = ("readable", "writable", "initialized", "plain")
 _TEXTS = ("terminated", "strlen", "lacks")
 _ORDER = ("≤", "<", "≥", ">")
@@ -171,7 +183,7 @@ def unseen(question: Question, *, only_past_end: bool) -> tuple[str, ...]:
     found = [f"The contract says {row}" for row in tied]
     for item in question.outside:
         if item.ensures is not None and _SAME_ARRAY.fullmatch(item.symbol) is None:
-            found.extend(f"The contract says about {item.symbol} that {row}" for row in _tied((item.ensures,), ())[0])
+            found.extend(f"The contract says about {item.symbol} that {row}" for row in ties_of(item.symbol, item.ensures))
     lost = lost_track(question.function)
     larger = [row for row in question.function.own_objects if leaves_object(question.allowed, row.parameter, row.size)]
     return tuple(dict.fromkeys((
@@ -184,6 +196,22 @@ def unseen(question: Question, *, only_past_end: bool) -> tuple[str, ...]:
         *(f"The contract says that the text of {name} is stored inside the string itself. The model does not report an "
           "access before the first byte of the text there, because it only reaches the length of the string."
           for name in inline if not only_past_end))))
+
+
+def ties_of(symbol: str, ensures: Term) -> list[str]:
+    """Where the description of a function outside the model puts one pointer into the object of another one.
+
+    It does not say how large that object is. The contract can promise more bytes of it than the description
+    names, so no such place is harmless.
+    """
+    links, problems = _links(list(_said(ensures)), (), _same_object(ensures) if _SAME_OBJECT.fullmatch(symbol) else ())[:2]
+    return list(dict.fromkeys((*problems, *(show(row.leaf) for row in links if _name(row.left) != _name(row.right)))))
+
+
+def _same_object(ensures: Term) -> set[Term]:
+    """What it says about the result being the first argument itself."""
+    return {row for leaf, holds in _said(ensures) if holds and (row := plain(leaf)).op == "="
+            and {show(side) for side in row.args} == {"result", "arg1"}}
 
 
 def promises_bytes(question: Question) -> bool:
@@ -254,10 +282,29 @@ class _Link:
 
 def _tied(terms: Collection[Term], texts: Collection[str],
           harmless: Collection[Term] = ()) -> tuple[list[str], tuple[str, ...]]:
+    rows = [row for term in terms for row in _said(term)]
+    links, problems, inline = _links(rows, texts, harmless)
+    ranges = list(_ranges(rows))
+    # A variable has all bytes of its type, so another pointer into it can always lead to a part of something larger.
+    problems.extend(show(group[0].leaf) for group in _groups(links) if _with_variable(group) or not (
+        _is_one_thing(group, ranges) or _is_one_array(group, ranges)))
+    seen = []
+    for text, leaves in inline.items():
+        if any(at is None or size.high is None or not 0 <= at <= at + size.high <= _STRING_SIZE
+               for start, size in ranges for root, at in (_root(start),) if root == text):
+            problems.append(show(leaves[0]))
+        elif not _may_be_on_heap(text, leaves, terms):
+            seen.append(text.name)
+    return list(dict.fromkeys(problems)), tuple(seen)
+
+
+def _links(rows: Iterable[tuple[Term, bool]], texts: Collection[str],
+           harmless: Collection[Term]) -> tuple[list[_Link], list[str], dict[Term, list[Term]]]:
+    """What the conditions say about two pointers into one object: what can be harmless, what cannot, and which
+    strings have their text inside."""
     problems: list[str] = []
     inline: dict[Term, list[Term]] = {}
     links: list[_Link] = []
-    rows = [row for term in terms for row in _said(term)]
     for leaf, holds in rows:
         if plain(leaf) in harmless:
             continue
@@ -278,23 +325,14 @@ def _tied(terms: Collection[Term], texts: Collection[str],
         if left.name == "ptr" and left.args == (root,) and at == _INLINE_AT and root.op == "parameter" and root.name in texts:
             inline.setdefault(root, []).append(leaf)
         elif not _is_moved(right):
-            links.append(_Link(leaf, holds, left, right))
+            # ``errno`` is an object of its own, so what is equal to it is a part of nothing larger.
+            if ERRNO not in (left.name, right.name):
+                links.append(_Link(leaf, holds, left, right))
         elif moved_once and at is None:
             links.append(_Link(leaf, holds, right.args[0], left, right.args[1]))
         else:
             problems.append(show(leaf))
-    ranges = list(_ranges(rows))
-    # A variable has all bytes of its type, so another pointer into it can always lead to a part of something larger.
-    problems.extend(show(group[0].leaf) for group in _groups(links) if _with_variable(group) or not (
-        _is_one_thing(group, ranges) or _is_one_array(group, ranges)))
-    seen = []
-    for text, leaves in inline.items():
-        if any(at is None or size.high is None or not 0 <= at <= at + size.high <= _STRING_SIZE
-               for start, size in ranges for root, at in (_root(start),) if root == text):
-            problems.append(show(leaves[0]))
-        elif not _may_be_on_heap(text, leaves, terms):
-            seen.append(text.name)
-    return list(dict.fromkeys(problems)), tuple(seen)
+    return links, problems, inline
 
 
 _UNKNOWN = Term("unknown", Sort.NUMBER)

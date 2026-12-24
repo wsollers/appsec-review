@@ -12,6 +12,7 @@ from appsec_review.jobs.job_lean_correspondence.correspond import ComponentRound
 from appsec_review.jobs.job_lean_correspondence.described import LATER, NEVER_CALLED, descriptions, readable
 from appsec_review.lean.compare.descriptions import CallChecks, Contradiction
 from appsec_review.lean.determination.bundle import CorrespondencePart
+from appsec_review.lean.determination.component import ElsewhereRow
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.model import (
     BoundaryBody,
@@ -143,6 +144,21 @@ def test_a_description_that_cannot_be_read_is_not_handed_to_the_comparison() -> 
 
     assert known == []
     assert "can't be read" in (by_function(done)["parse"].not_run or "")
+
+
+def test_a_call_that_changes_memory_elsewhere_is_not_tested() -> None:
+    """The recorded calls don't have the parameters that name this memory."""
+    table = replace(RECV, assumption_id="RECV-REACHES", lean_expr=None, ends_by_exception=False,
+                    elsewhere=(ElsewhereRow(SCOPE, "changes p, 4"),))
+    described = replace(RECV, lean_expr="returns; changes elsewhere", ends_by_exception=False, limits=("RECV-REACHES",))
+    scene = target(facts=(described, table))
+
+    known, _ = readable(descriptions(state_of(scene)).values())
+    done = run(scene, Fake(ALL_GOOD))
+
+    assert known == []
+    document = by_function(done)["parse"]
+    assert document.checked == 0 and "depends on the function whose call leads to it" in (document.not_run or "")
 
 
 def test_only_a_description_that_says_so_leaves_out_calls_that_throw() -> None:
@@ -282,6 +298,51 @@ def test_a_record_with_chosen_answers_stays_while_the_description_says_the_same(
     reworded = target(facts=(replace(RECV, statement="The same in other words."),))
     second = run(reworded, Fake({"parse": UNNOTICED, "serve": BOOM}), saved(target(), first))
     assert second.records == first.records
+
+
+#: Another file declares ``recv`` with other arguments, so two descriptions are about it.
+SECOND = "external:recv/0123456789"
+NOT_RUN = "calls recv, which no run may call"
+BOTH = {"chosen": Counter(recv=100), "externals": {"recv": ("i32 (ptr)", "i64 (ptr, i64)")},
+        "described": {name: CallChecks("recv", not_run=NOT_RUN) for name in (RECV.assumption_id, SECOND)}}
+
+
+def declared_twice(first: str = "returns or ends", second: str | None = "returns or ends") -> Target:
+    """``parse`` calls ``recv`` with both types. The second one has no description if ``second`` is None."""
+    settings = throwing(("server", True))
+    (_, unknown), = settings["generated"]
+    other = replace(unknown, assumption_id=SECOND, statement="recv, compiled as i64 (ptr, i64), is not modeled.")
+    facts = tuple(replace(RECV, assumption_id=name, lean_expr=text, ends_by_exception="ends" in text)
+                  for name, text in ((RECV.assumption_id, first), (SECOND, second)) if text is not None)
+    return Target(**{**settings, "facts": facts, "generated": (("parse", unknown), ("parse", other))})
+
+
+@pytest.mark.parametrize("before, after, again", [
+    ({}, {}, False),
+    ({}, {"first": "returns"}, True),
+    ({}, {"second": "returns"}, True),
+    ({"second": None}, {}, True),
+    ({}, {"second": None}, True),
+], ids=["same", "first", "second", "added", "removed"])
+def test_answers_chosen_from_several_descriptions_need_all_of_them(
+        before: dict[str, Any], after: dict[str, Any], again: bool) -> None:
+    """A change of either decides whether the record stays. The agreed inputs cannot be told apart."""
+    plan = {"parse": BOTH}
+    first = run(declared_twice(**before), Fake(plan))
+    assert first.records["parse"].tested and first.records["read_u16"].tested, "both can be saved"
+    fake = Fake(plan)
+    second = run(declared_twice(**after), fake, saved(declared_twice(**before), first))
+    assert ([call for call in fake.calls if "parse" in call] != []) is again
+    assert (dispositions(second)["parse"] is Disposition.REUSED) is not again
+
+
+def test_a_result_that_cannot_be_written_costs_only_its_function() -> None:
+    """Chosen answers without any description would be answers from nowhere, and no document may have them."""
+    done = run(target(), Fake({**ALL_GOOD, "parse": {"chosen": Counter(recv=100)}}))
+
+    assert done.records["serve"].level.value == done.records["read_u16"].level.value == "tested"
+    assert done.records["parse"].level.value == "none"
+    assert "parse" in done.failed and any("no assumption describes" in reason for reason in gaps(done))
 
 
 UNDESCRIBED = {"reason": "calls recv, and no assumption says in Lean what it may answer"}

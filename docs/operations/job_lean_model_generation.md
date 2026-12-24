@@ -37,6 +37,7 @@ One unit, `generate.component_models`, does all of the work:
 5. Compile every module in the Lean image. A function whose module Lean rejects is listed as not modeled.
    Components often call the same library functions. The job compiles a module once if its text, its imports,
    the options and the Lean version are the same, and links the result into the folder of each component.
+   With `previous_models` it also [takes over what an earlier run compiled](#compiled-models-of-an-earlier-run).
 6. If the settings name an earlier round of the component, [compare with it](#what-is-kept-from-an-earlier-round).
 7. Write the documents and `summary.json`, and a gap for everything that has no model or is in doubt.
 
@@ -100,7 +101,7 @@ file of the manifest:
 | `project`, `build_unit_id` | the other project |
 | `source_path`, `start_line`, `end_line`, `qualified_name` | the function there. Without lines and name, the row is about the whole file |
 | `code_elsewhere` | more lines that the function runs, such as the default value of a member |
-| `function_ids` | the functions of the manifest it was compared with. Empty if only the other project has code there |
+| `function_ids` | the functions of the manifest it was compared with. Empty if the row is only about its lines, for example because only the other project has code there |
 | `result` | `same`, `different` or `not_compared` |
 | `reason` | the nearest difference, or why there was no comparison. Null for `same` |
 | `main_paths` | the project's files with a `main`. Empty if they are not known |
@@ -108,6 +109,8 @@ file of the manifest:
 - **`different` or `not_compared`:** a finding at this place, or one whose proof uses one of these functions, cannot
   be refuted. It stays undecided with `other_build_not_covered`. It can still be confirmed, and the decision then names
   the project whose code failed.
+- **More than one version:** the main build can have several versions of a function, for example from a header that two
+  files compile with other macros. If the other project has one that is not in the manifest, that counts as `different`.
 - **`same`:** the refutation holds for both. If it rests on the callers, every file in `main_paths` also has to be a
   program of the contract. Otherwise the finding is undecided with `callers_not_covered`.
 - **An empty list** means that no other project compiles these files. A manifest without the list, such as one from an
@@ -115,7 +118,8 @@ file of the manifest:
 
 **If a project can't be configured,** for example because a package is missing, every manifest file that it may
 compile gets a row for the whole file with the error. To find these files, the job follows `#include` lines and
-compares only the last part of the path. It finds too many files rather than too few. A single file that does not
+compares only the last part of the path. It finds too many files rather than too few. A file that only the build writes counts as one that can
+include every header. A single file that does not
 compile, or was built with another compiler than Clang, is treated the same way.
 
 **The image.** Projects are configured in the compiler image, or in the image that the setting
@@ -163,15 +167,19 @@ of the build has an option that loads code into the compiler or takes more optio
 that `job_cpp_compiled_analysis` left out of the command. A response file (`@file`) is not expanded, even
 if the build capture saved its contents, so a build that uses response files gets no models for those files.
 
-A header that CMake precompiled is included as text, with the file's own options. The precompiled file itself
-fits only the build's options: Clang refuses one made with `-O2` in a compile without optimization. The text
-is known if the command also includes the header that the precompiled file is named after, as CMake writes it
-(`cmake_pch.hxx` for `cmake_pch.hxx.pch`). A file counts as not compiled, with the reason in the gap, if
+A file that CMake built with a precompiled header is compiled with the text of the headers that this was made
+from, in the same order and with the file's own options. The precompiled file itself fits only the build's
+options: Clang refuses one made with `-O2` in a compile without optimization. `job_cpp_compiled_analysis` puts
+the headers into the command ([C++ compiled analysis](cpp-compiled-analysis.md)). A command that it published
+before it did so names CMake's wrapper, whose headers can't be found here, and the file then counts as not
+compiled. Repeating `job_cpp_compiled_analysis` corrects that. A file also counts as not compiled, with the
+reason in the gap, if its command loads a precompiled header without naming the header it was made from.
 
-- its command names a precompiled header without including that header,
-- the text of the header is missing, or
-- its command includes other headers as well. Clang loads the precompiled file before all of them, so their
-  order would not be the same.
+For every other header that a command includes with `-include`, Clang gets the text too, even if a precompiled
+file (`.pch` or `.gch`) lies next to it.
+
+The files of a project are compiled in as many container runs as they need. The image ends a run after 600
+seconds, so a run begins no other file after 240, and the next run does the files that are left.
 
 ### Whether the build has the same code
 
@@ -645,7 +653,13 @@ assumption. Two changes don't show in these pins:
 A contract can state a fact about an object that several functions share, for example that a counter never
 goes above 4. Such an assumption has `keepers`, the functions that keep it true. This job follows the pointers of
 each program that the contract names and lists every compiled function that can write, release or create such an
-object. The [statement check](job_lean_statement_check.md) needs that list.
+object. The [statement check](job_lean_statement_check.md) needs that list. Each manifest repeats the answers about
+its own contract in `fact_access` (null if nobody looked), because a member of the object's class that cannot change
+the object then needs no proof.
+
+Code outside the build is not followed. What such a function does with memory comes from a hand-written rule in
+`lean/extract/pointers.py`, also for memory it keeps and uses in a later call, such as the buffer given to `setvbuf`
+or a value that SQLite releases later. A function without a rule counts as able to change everything it can reach.
 
 It is worked out once for all contracts of a build profile, and only if one of them has such a fact. An answer
 belongs to the exact text of the fact. It has `obstacles` where something could not be followed, for example a file
@@ -945,6 +959,21 @@ changed in the source:
   functions of the target that the previous rounds did not have and that no contract names. A gap names
   the first 20.
 
+### Compiled models of an earlier run
+
+Compiling takes Lean about a third of this job's time on Smoke C++: 34 of 113 minutes for 6,184 modules. So the job
+lists every module it compiled in `lean_model_generation_tool_io/compiled-models.json`, and a later run can take
+over the modules that are still the same. The setting `previous_models` names that folder and the SHA-256 of the list.
+
+- **What counts as the same:** the text, everything it imports, the Lean options and the Lean image. A changed
+  function costs its own module and those of the functions that call it, directly or through others.
+- **What is checked:** the list has the SHA-256 of each compiled file, and a file with another content is not used.
+- **The results are the same with and without it.** Models are generated and compared as always. If the earlier
+  folder is gone, damaged or from another Lean image, the job compiles everything and reports no gap.
+  `compiled_models` in `summary.json` counts the modules that were `compiled` and `reused`, without those that Lean
+  rejected. `previous_unusable` has the reason if nothing could be reused.
+- **The files are copies.** The earlier run can be deleted afterwards.
+
 ## Settings
 
 | Setting | Meaning |
@@ -954,6 +983,7 @@ changed in the source:
 | `target` | Target name the contracts use, when it differs from the run's own target name. See the example below. |
 | `previous_rounds` | One entry for each contract with an earlier round: `contract_id`, `path` and the SHA-256 of its `bundle.json`. `path` is the round's folder or that file. |
 | `previous_run` | The record of the run those rounds are from: `path` and the SHA-256 of its `run.json`. `path` is the record's folder or that file. Not set by default. It has the claims that no contract covers. |
+| `previous_models` | What an earlier run compiled: `path` and the SHA-256 of its `compiled-models.json`. `path` is the folder or that file. Not set by default. It [only saves time](#compiled-models-of-an-earlier-run). |
 | `other_projects_tool_id` | Image for configuring and compiling the [other projects of the target](#other-projects-that-compile-the-same-files). It has to be built on `tool-native-cpp`. Empty by default, which means `tool-native-cpp` itself. |
 | `boundary_functions` | For experiments: more compiled functions to leave out of the model, without changing the contract. One entry for each contract: `contract_id` and `functions`, a list of linker names. |
 | `tool_id`, `memory`, `memory_swap`, `lean_*` | Lean container and its limits, the same as `job_lean_formalization`. |
@@ -972,11 +1002,12 @@ says so in a sentence. `run_target_names` has the names that the job looked for,
 those in the contracts.
 
 Set `previous_run` and `previous_rounds` from the same earlier run. A saved run comes with a file `next-run.toml` that has them
-ready to copy. The other Lean jobs read them here too, and refuse rounds that leave out some claims of
+ready to copy, together with `previous_models`. The other Lean jobs read them here too, and refuse rounds that leave out some claims of
 their run.
 
 ```toml
 previous_run = { path = "runs/?/out/lean_run_record", sha256 = "?" }
+previous_models = { path = "runs/?/out/lean_model_generation_tool_io", sha256 = "?" }
 previous_rounds = [
   { contract_id = "smoke-udp", path = "runs/?/out/lean_round_bundle/smoke-udp", sha256 = "?" },
 ]
@@ -1070,7 +1101,7 @@ folder name.
 | `lean_model_package` | `<component>/**/*.lean`: the models, the `CxxModel` library they import, and what variables hold at the start (`ModelStart/`) |
 | `lean_model_source_map` | `<component>/model-source-map.json`: the source line of each check in a model |
 | `lean_model_round_items` | `<component>/model-round-items.json`: [what is kept from the previous round](#what-is-kept-from-an-earlier-round), and what happened to each function |
-| `lean_model_generation_tool_io` | `summary.json`, `<build profile>/capture/`, `<build profile>/libraries.json`, `<component>/lean/`, `failures/` and receipts |
+| `lean_model_generation_tool_io` | `summary.json`, `compiled-models.json`, `<build profile>/capture/`, `<build profile>/libraries.json`, `<component>/lean/`, `failures/` and receipts |
 
 `capture/` has the IR and the exact command of every file. `lean/` has the compiled modules. It is complete for
 its component, but components can share files as hard links, so never change a file in place. The output of Lean is
@@ -1096,7 +1127,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L691) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L714) |
 
 ### Accepted input declarations
 

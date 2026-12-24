@@ -14,6 +14,7 @@ from typing import Any
 
 from appsec_review.guidance.workers import publish_worker_guidance
 from appsec_review.inference import Infer, ModelRequest
+from appsec_review.inference.refusal_fallback import RefusalFallback, refusal_fallback_of, with_refusals
 from appsec_review.inference.response_contract import compile_response_contract
 from appsec_review.interchange import ProducerStatus
 from appsec_review.jobs.artifacts import (
@@ -63,6 +64,7 @@ from .obligations import (
     discover_lean_modules,
     find_unsafe_lean_constructs,
     locate_lake_package_root,
+    measured,
     safe_claim_slug,
     slice_bounded_source_windows,
     strip_lean_comments,
@@ -526,6 +528,9 @@ def kernel_verify_unit(
             else 0
         )
         kernel_repairs_used = 0
+        refusals = RefusalFallback()
+        repair_by: dict[str, Any] | None = None
+        repair_gaps: list[str] = []
         active_proposal: dict[str, Any] = dict(proposal)
 
         def _run_kernel_once(cur_imports: list[str], cur_src: str, cur_decl: str):
@@ -668,7 +673,11 @@ def kernel_verify_unit(
                         prior_response=json.dumps(active_proposal, sort_keys=True),
                         remediation_attempt=kernel_repairs_used,
                     )
-                    rep_res = infer(rep_req, timeout_seconds=prof.timeout_seconds)
+                    ask_repair = measured(infer, unit)
+                    rep_res = refusals.call(
+                        lambda req: ask_repair(req, timeout_seconds=prof.timeout_seconds), rep_req,
+                    )
+                    repair_by = refusal_fallback_of(rep_res)
                     repaired = validate_obligation_proposal(
                         rep_res.proposal,
                         repository_root=repository_root,
@@ -739,7 +748,11 @@ def kernel_verify_unit(
                     ):
                         break
                     continue
-                except Exception:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001
+                    refused = refusal_fallback_of(exc)
+                    if refused is not None:
+                        repair_by = refused
+                        repair_gaps = [with_refusals("the Lean repair got no usable answer", exc)]
                     break
             break
 
@@ -749,6 +762,7 @@ def kernel_verify_unit(
             "declaration_name": decl_name,
             "obligation_kind": ob_kind,
             "kernel_repairs_used": kernel_repairs_used,
+            **({"refusal_fallback": repair_by} if repair_by else {}),
             "lean_check": {
                 "ok": lean_out.ok,
                 "status": lean_out.status,
@@ -810,7 +824,7 @@ def kernel_verify_unit(
                 forbidden_axioms=[],
                 witness_ref=None,
                 summary_text=f"Lean kernel check did not succeed ({lean_out.status}): {diag_tail}",
-                finding_gaps=[infra_gap] if infra_gap else [f"lean_{lean_out.status}: {diag_tail}"[:512]],
+                finding_gaps=[infra_gap or f"lean_{lean_out.status}: {diag_tail}"[:512], *repair_gaps],
             )
             return s_item, infra_gap
 

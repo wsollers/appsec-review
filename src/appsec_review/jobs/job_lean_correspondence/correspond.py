@@ -10,6 +10,10 @@ A comparison also shows whether the descriptions of functions outside the model 
 did. When that is not known for a kept record, its function is compared again. The record stays, unless
 the model and the code now disagree, or the function could not be compared before. A record is not kept
 if answers in its comparison were chosen from a description that may say something else now.
+
+An input on which the model and the code differed in an earlier round runs again with every new model or test
+program, and a record that doesn't know such an input is not kept. Each difference of this run is published
+with its input, so that later rounds do the same.
 """
 from __future__ import annotations
 
@@ -17,18 +21,25 @@ from collections import Counter, deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
+from functools import cache
 import time
 from typing import Any, Protocol
 
 from appsec_review.interchange import GapCode, producer_gap
-from appsec_review.lean.compare.record import Harness, correspondence
+from appsec_review.lean.compare.record import Harness, correspondence, differences, rechecked
 from appsec_review.lean.compare.run import Comparison
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.bundle import CorrespondencePart
 from appsec_review.lean.determination.dependencies import DecisionState
 from appsec_review.lean.determination.description_tests import needed, tests_id
+from appsec_review.lean.determination.disagreements import to_run_again
 from appsec_review.lean.determination.identity import Cost
-from appsec_review.lean.determination.model import DescriptionTests, FunctionCorrespondence, ModelFunction
+from appsec_review.lean.determination.model import (
+    DescriptionTests,
+    FunctionCorrespondence,
+    ModelDisagreement,
+    ModelFunction,
+)
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.upkeep import UpkeepAction, UpkeepItem, plan_correspondences
 from appsec_review.lean.determination.vocabulary import CorrespondenceLevel, Disposition, ItemKind
@@ -55,7 +66,8 @@ class Comparisons(Protocol):
     def key(self, row: ModelFunction) -> Key:
         """The compiled unit and linker name of a function, or ``ModelMismatch``."""
 
-    def compare(self, unit: str, symbols: Sequence[str]) -> list[Comparison]: ...
+    def compare(self, unit: str, symbols: Sequence[str], again: Mapping[str, Sequence[str]]) -> list[Comparison]:
+        """``again`` has saved inputs, by function, that have to run besides the usual ones."""
 
     @property
     def notes(self) -> Sequence[str]:
@@ -109,6 +121,20 @@ class ComponentRound:
     #: Functions whose kept record gave way to a new one, because comparing them again showed a disagreement or was
     #: possible for the first time.
     overturned: tuple[str, ...] = ()
+    #: Inputs on which a model and its code differ, by the ID of the record.
+    disagreements: dict[str, ModelDisagreement] = field(default_factory=dict)
+
+
+def _open_inputs(row: ModelFunction, state: DecisionState, harness: Harness, earlier: Sequence[ModelDisagreement],
+                 record: FunctionCorrespondence | None = None) -> tuple[ModelDisagreement, ...]:
+    """The earlier differences whose input the function has to run now.
+
+    One that has already differed again with this model and this test program is not among them, because it
+    would do so every time."""
+    asked = to_run_again(row, state.graph, earlier, harness.sha256, record)
+    known = {item.case for item in earlier if (item.model_sha256, item.test_sha256) == (row.model_sha256, harness.sha256)
+             } if asked else set()
+    return tuple(item for item in asked if item.case not in known)
 
 
 @dataclass
@@ -122,26 +148,39 @@ class _Results:
     out: ComponentRound
     rows: Mapping[str, Described]
     keep: Callable[[str, str], None]
+    #: The earlier differences that each comparison had to run again, by function ID.
+    again: Mapping[str, tuple[ModelDisagreement, ...]] = field(default_factory=dict)
+    #: The function IDs of the manifest by compiled unit and linker name.
+    names: Callable[[], Mapping[Key, str]] = dict
 
     def done(self, name: str, result: Comparison, extra_ms: int = 0) -> None:
-        """``extra_ms`` is the time of failed attempts, which the comparison library does not know about."""
-        out = self.out
-        if name in out.kept and self._gives_way(name, result):
-            out.kept = tuple(row for row in out.kept if row != name)
-            out.overturned = (*out.overturned, name)
+        """``extra_ms`` is the time of failed attempts, which the comparison library does not know about.
+
+        Changes nothing if the outcome can't be written, because then only this function may stay without one."""
+        out, described = self.out, self.out.described
+        overturned = name in out.kept and self._gives_way(name, result)
+        names = self.names() if result.repeated or result.difference else {}
+        if overturned:
             # The new record has the ID of the old one. What its calls showed takes the place of reasons for not knowing.
             old = {tests_id(item, out.records[name]) for item in needed(self.state.manifest, name, self.rows)}
-            out.described = {k: row for k, row in out.described.items() if k not in old or row.not_run is None}
-        if name in out.kept:
+            described = {k: row for k, row in described.items() if k not in old or row.not_run is None}
+        if name in out.kept and not overturned:
             record, spent = out.records[name], round(result.seconds * 1000) + extra_ms
         else:
-            record, spent = _timed(correspondence(self.state, name, result, self.harness), extra_ms), 0
+            again = rechecked(result, self.again.get(name, ()), names)
+            record, spent = _timed(correspondence(self.state, name, result, self.harness, again=again), extra_ms), 0
         found = [from_comparison(self.state, self.harness, self.rows[item], record, result, cost)
-                 for item, cost in self._missing(name, record, spent)]
+                 for item, cost in self._missing(name, record, spent, described)]
+        differ = {row.disagreement_id: row for row in differences(self.state, name, result, self.harness, names)}
+        _read_back({name: record}, {row.tests_id: row for row in found}, differ)
         if result.transcript:
             self.keep(result.transcript_sha256, result.transcript)
+        if overturned:
+            out.kept = tuple(row for row in out.kept if row != name)
+            out.overturned = (*out.overturned, name)
         out.records[name] = record
-        out.described |= {row.tests_id: row for row in found}
+        out.described = described | {row.tests_id: row for row in found}
+        out.disagreements |= differ
 
     def _gives_way(self, name: str, result: Comparison) -> bool:
         tested = self.out.records[name].tested
@@ -155,16 +194,31 @@ class _Results:
         else:
             out.records[name] = unfinished(self.state, name, self.harness, why, spent_ms)
         record = out.records[name]
-        for item, cost in self._missing(name, record, spent_ms if kept else 0):
+        for item, cost in self._missing(name, record, spent_ms if kept else 0, out.described):
             row = not_run(self.state, self.rows[item], record, self.rows[item].why or LATER + why, cost)
             out.described[row.tests_id] = row
         return not kept
 
-    def _missing(self, name: str, record: FunctionCorrespondence, spent_ms: int) -> list[tuple[str, Cost]]:
-        """The descriptions still without a document, each with its share of time that no record counts."""
-        found = [item for item in needed(self.state.manifest, name, self.rows) if tests_id(item, record) not in self.out.described]
+    def _missing(self, name: str, record: FunctionCorrespondence, spent_ms: int,
+                 described: Mapping[str, DescriptionTests]) -> list[tuple[str, Cost]]:
+        """The descriptions without a document in ``described``, each with its share of time that no record counts."""
+        found = [item for item in needed(self.state.manifest, name, self.rows) if tests_id(item, record) not in described]
         share = round(spent_ms / max(1, len(found)))
         return [(item, Cost(wall_ms=share, container_ms=share)) for item in found]
+
+
+def _read_back(records: Mapping[str, FunctionCorrespondence], described: Mapping[str, DescriptionTests],
+               disagreements: Mapping[str, ModelDisagreement]) -> None:
+    """Raise if one of them breaks its format, so that it stops here and not in a later job."""
+    for name, record in records.items():
+        if FunctionCorrespondence.from_mapping(record.to_dict()) != record:
+            raise ValueError(f"the record of {name} does not survive being written")
+    for name, tests in described.items():
+        if DescriptionTests.from_mapping(tests.to_dict()) != tests:
+            raise ValueError(f"the record of {name} does not survive being written")
+    for name, difference in disagreements.items():
+        if ModelDisagreement.from_mapping(difference.to_dict()) != difference:
+            raise ValueError(f"the record of {name} does not survive being written")
 
 
 @dataclass
@@ -258,12 +312,14 @@ class ComponentUpdate:
     """Makes a record for every modeled function of the manifest, in one or more passes.
 
     ``start`` prepares the comparison. It is called only when some function needs one and time is left.
-    ``shared`` has what other contracts compared in this run.
+    ``shared`` has what other contracts compared in this run. ``earlier`` are the differences between a model and
+    its code that earlier rounds of any contract saw. ``names`` is called once there is one to write down.
     """
 
     def __init__(self, state: DecisionState, harness: Harness, start: Callable[[], Comparisons],
                  previous: CorrespondencePart | None, shared: ContractComparisons,
-                 keep: Callable[[str, str], None]) -> None:
+                 keep: Callable[[str, str], None], names: Callable[[], Mapping[Key, str]] = dict,
+                 earlier: Sequence[ModelDisagreement] = ()) -> None:
         if state.native_environment_sha256 != harness.sha256:
             raise ValueError("the decision state names a different native environment")
         self.state, self.start, self.shared = state, start, shared
@@ -279,18 +335,26 @@ class ComponentUpdate:
             saved = {row.tests_id: row for row in previous.description_tests}
         rows = descriptions(state)
         for name, record in list(kept.items()):
-            if outdated := outdated_answers(record, rows, saved):
+            if outdated := outdated_answers(state, record, rows, saved):
                 del kept[name]
                 self.planned[name] = replace(
                     self.planned[name], action=UpkeepAction.REDO,
                     reason=f"answers in the comparison were chosen from a description that may say something else now: "
                            f"{', '.join(outdated)}")
+            elif (row := state.manifest.function(name)) and _open_inputs(row, state, harness, earlier, record):
+                del kept[name]
+                self.planned[name] = replace(
+                    self.planned[name], action=UpkeepAction.REDO,
+                    reason="inputs on which the model and the code differed before have to run again")
         self.out = ComponentRound(records=dict(kept), kept=tuple(sorted(kept)))
-        self.results = _Results(state, harness, self.out, rows, keep)
+        self.results = _Results(state, harness, self.out, rows, keep, names=cache(names))
         unknown = _carry_over(self.results, saved)
         #: Functions without a result so far.
         self.left = {row.function_id: row for row in state.manifest.functions
                      if row.modeled and (row.function_id not in kept or row.function_id in unknown)}
+        # Also those that a kept record already answers: its function may get a new one.
+        self.results.again = {name: asked for name, row in self.left.items()
+                              if (asked := _open_inputs(row, state, harness, earlier))}
         #: Why a function has no result although it was tried alone, or its model is another one.
         self.failed: dict[str, str] = {}
         self.mismatched: dict[str, str] = {}
@@ -299,6 +363,10 @@ class ComponentUpdate:
         #: The time and the reason of failed attempts.
         self.spent: Counter[str] = Counter()
         self.why: dict[str, str] = {}
+
+    def _again(self, name: str) -> tuple[str, ...]:
+        """The saved inputs that a comparison of the function has to run."""
+        return tuple(dict.fromkeys(item.case for item in self.results.again.get(name, ()) if item.case is not None))
 
     @property
     def waiting(self) -> list[ModelFunction]:
@@ -314,7 +382,7 @@ class ComponentUpdate:
             if name in self.mismatched:
                 continue
             try:
-                if (made := self.shared.find(row)) is None:
+                if (made := self.shared.find(row, self._again(name))) is None:
                     continue
                 self.results.done(name, made.result, self.spent[name])
             except Exception:  # noqa: BLE001 - the function is then compared here, which reports what is wrong
@@ -354,8 +422,9 @@ class ComponentUpdate:
         """Compare one group. Returns what has to be tried again."""
         start, failure, image, notes = clock(), "", "", len(comparisons.notes)
         results: dict[str, Comparison] = {}
+        inputs = {symbol: asked for symbol, name in group.functions.items() if (asked := self._again(name))}
         try:
-            results = {r.key[1]: r for r in comparisons.compare(group.unit, sorted(group.functions))}
+            results = {r.key[1]: r for r in comparisons.compare(group.unit, sorted(group.functions), inputs)}
         except Exception as e:  # noqa: BLE001 - whatever went wrong, the other groups must still run
             failure = f"{type(e).__name__}: {e}"
             image = str(e) if isinstance(e, ImageNotUsable) else ""
@@ -380,7 +449,7 @@ class ComponentUpdate:
                 else:
                     if not weaker:
                         with suppress(Exception):  # Then the others compare it again.
-                            self.shared.add(self.left[name], results[symbol])
+                            self.shared.add(self.left[name], results[symbol], self._again(name))
                     self._settled(name)
                     continue
             self.spent[name] += share
@@ -426,13 +495,7 @@ class ComponentUpdate:
         out.without_image = self.without_image
         out.blocked = self.blocked if self.left.keys() - self.failed.keys() - self.mismatched.keys() else ""
         out.items = _items(out, self.planned)
-        # Read every record back, so that one that breaks the format stops here and not in a later job.
-        for name, record in out.records.items():
-            if FunctionCorrespondence.from_mapping(record.to_dict()) != record:
-                raise ValueError(f"the record of {name} does not survive being written")
-        for name, tests in out.described.items():
-            if DescriptionTests.from_mapping(tests.to_dict()) != tests:
-                raise ValueError(f"the record of {name} does not survive being written")
+        _read_back(out.records, out.described, out.disagreements)
         for item in out.items:
             RoundItem.from_mapping(plain(item), "item")
         return out

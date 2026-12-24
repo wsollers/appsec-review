@@ -13,6 +13,7 @@ from appsec_review.inference import Infer, ModelRequest
 from appsec_review.inference.cyber_filter import is_json_embedded_cyber_refusal
 from appsec_review.inference.errors import CopilotRoutingError, ExecutionLimit, ModelOutputError, ProviderError, failure_category
 from appsec_review.inference.execution import Execution, RetryPolicy
+from appsec_review.inference.refusal_fallback import refusal_fallback_of
 from appsec_review.storage import canonical_json
 
 from .resolution import allowed_evidence_refs, apply_model_resolution
@@ -58,11 +59,24 @@ def _candidate_key(summary: Mapping[str, Any]) -> str:
         "candidate", "allowed_evidence_refs", "supported_repository_hosts")})).hexdigest()
 
 
+def _answered(dependency: Mapping[str, Any], fallback: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The dependency, naming the models that refused when another one answered for it."""
+    return {**dependency, "resolution_refusal_fallback": dict(fallback)} if fallback else dict(dependency)
+
+
+def _resolved(dependency: Mapping[str, Any], proposal: Mapping[str, Any],
+              fallback: Mapping[str, Any] | None, *, supported_hosts: tuple[str, ...]) -> dict[str, Any]:
+    return _answered(apply_model_resolution(dependency, proposal, supported_hosts=supported_hosts), fallback)
+
+
 def _reuse(dependency: Mapping[str, Any], dependency_id: str, outcome: tuple[str, Any], *,
            supported_hosts: tuple[str, ...]) -> tuple[dict[str, Any], dict[str, Any] | None]:
     kind, value = outcome
     if kind == "proposal":
-        return apply_model_resolution(dependency, value, supported_hosts=supported_hosts), None
+        proposal, fallback = value
+        return _resolved(dependency, proposal, fallback, supported_hosts=supported_hosts), None
+    if kind == "none":
+        return _answered(dependency, value), None
     if kind == "gap":
         return dict(dependency), {**value, "dependency_id": dependency_id,
                                   "detail": (value["detail"] + " (identical candidate set already asked; "
@@ -201,16 +215,17 @@ def resolve_with_inference(dependency: Mapping[str, Any], *, repository_root: Pa
                         role=ROLE_ID,
                         cell_id=dependency_id,
                         provider=base_request.provider,
-                        model=base_request.model,
+                        model=(engine.last_request or base_request).model,
                         context=engine.context,
                         run_root=run_root,
                         job_id="job_dependency_intelligence",
                     )
                 if budget is not None:
-                    budget.outcomes[key] = ("none", None)
-                return dict(dependency), None
+                    budget.outcomes[key] = ("none", refusal_fallback_of(result))
+                return _answered(dependency, refusal_fallback_of(result)), None
             try:
-                resolved = apply_model_resolution(dependency, proposal, supported_hosts=supported_hosts)
+                resolved = _resolved(dependency, proposal, refusal_fallback_of(result),
+                                     supported_hosts=supported_hosts)
             except ValueError as exc:
                 validation_reasons = (str(exc),)
                 raise ModelOutputError(str(exc), raw_response=result.raw_response) from exc
@@ -223,13 +238,13 @@ def resolve_with_inference(dependency: Mapping[str, Any], *, repository_root: Pa
                     role=ROLE_ID,
                     cell_id=dependency_id,
                     provider=base_request.provider,
-                    model=base_request.model,
+                    model=(engine.last_request or base_request).model,
                     context=engine.context,
                     run_root=run_root,
                     job_id="job_dependency_intelligence",
                 )
             if budget is not None:
-                budget.outcomes[key] = ("proposal", dict(proposal))
+                budget.outcomes[key] = ("proposal", (dict(proposal), refusal_fallback_of(result)))
             return resolved, None
         except (ModelOutputError, CopilotRoutingError, ProviderError, TimeoutError, subprocess.TimeoutExpired, ExecutionLimit) as exc:
             if isinstance(exc, CopilotRoutingError) and exc.__cause__ is not None:
@@ -269,7 +284,7 @@ def resolve_with_inference(dependency: Mapping[str, Any], *, repository_root: Pa
                         role=ROLE_ID,
                         cell_id=dependency_id,
                         provider=base_request.provider,
-                        model=base_request.model,
+                        model=(engine.last_request or base_request).model,
                         context=engine.context,
                         run_root=run_root,
                         job_id="job_dependency_intelligence",
@@ -293,7 +308,7 @@ def resolve_with_inference(dependency: Mapping[str, Any], *, repository_root: Pa
                         role=ROLE_ID,
                         cell_id=dependency_id,
                         provider=base_request.provider,
-                        model=base_request.model,
+                        model=(engine.last_request or base_request).model,
                         context=engine.context,
                         run_root=run_root,
                         job_id="job_dependency_intelligence",
@@ -312,7 +327,7 @@ def resolve_with_inference(dependency: Mapping[str, Any], *, repository_root: Pa
                         role=ROLE_ID,
                         cell_id=dependency_id,
                         provider=base_request.provider,
-                        model=base_request.model,
+                        model=(engine.last_request or base_request).model,
                         context=engine.context,
                         run_root=run_root,
                         job_id="job_dependency_intelligence",
