@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
 
+import appsec_review
 from appsec_review.interchange import ProducerStatus
 from appsec_review.lean.determination.claims import ClaimSet
 from appsec_review.reporting.lean_marks import (
@@ -29,9 +30,10 @@ from appsec_review.reporting.suite.lean_determination_pages import TITLE, Places
 from appsec_review.reporting.suite.lean_nothing_judged import Cause, NothingJudged, Supplied, group
 from appsec_review.reporting.suite.library_advisories import LibraryAdvisories
 from appsec_review.review.models import ClaimState
-from appsec_review.runtime.artifacts import Artifact, ResolvedInput
+from appsec_review.runtime.artifacts import Artifact, ResolvedInput, completed_instances
 from appsec_review.runtime.job import JobContext
 from appsec_review.storage import atomic_bytes
+from appsec_review.storage.atomic import canonical_json_sha256, platform_file_sha256
 
 from .artifacts import (
     DEPENDENCY_HANDOFF,
@@ -51,6 +53,31 @@ PAGE_INPUTS = (*INPUTS, DEPENDENCY_HANDOFF, NATIVE_ADVISORY_LOOKUP)
 # What the final report counts as an explicit negative. A claim without enough evidence was not rejected.
 REJECTED = frozenset({ClaimState.CONTRADICTED, ClaimState.NOT_REACHABLE,
                       ClaimState.NOT_EXPLOITABLE_IN_OBSERVED_CONFIGURATION})
+
+# The code that says how a report shows a decision. The Lean code that it uses is not here: it is in the key of a
+# Lean job that both report jobs read, and they repeat after that job.
+SHOWN_BY = ("jobs/lean_decisions.py", "reporting/lean_marks.py", "reporting/linked_page.py",
+            "reporting/suite/lean_determination*.py", "reporting/suite/lean_nothing_judged.py",
+            "reporting/suite/library_advisories.py")
+
+
+def shown_by(repository_root: Path) -> dict[str, str]:
+    """The files of ``SHOWN_BY`` with their digests."""
+    package = Path(repository_root) / "src" / "appsec_review"
+    if not (package / "jobs" / "lean_decisions.py").is_file():
+        package = Path(appsec_review.__file__).parent
+    return {path.relative_to(package).as_posix(): platform_file_sha256(path)
+            for pattern in SHOWN_BY for path in sorted(package.glob(pattern))}
+
+
+def decisions_shown_identity(_target: Path | None, run_root: Path, repository_root: Path) -> str | None:
+    """The input identity of both report jobs, so that a resumed run shows no decision the way older code did.
+
+    A run without a result of the Lean jobs has none: its reports show no decision, and they stay as they are.
+    """
+    if not any(completed_instances(run_root, row.job) for row in (LEAN_RUN_RECORD, LEAN_CLAIM_INTAKE)):
+        return None
+    return canonical_json_sha256({"shown_by": shown_by(repository_root)})
 
 
 @dataclass(frozen=True, slots=True)

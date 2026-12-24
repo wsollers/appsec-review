@@ -83,15 +83,23 @@ such a file counts, even a comment.
 - Container images. After an image change, restart from the first Lean job that uses the image.
 - `job_lean_finding_verification`, `job_lean_formalization` and `job_lean_history`. No finding is dismissed because
   of them, so they follow the general rule.
-- How the reports show a decision: `jobs/lean_decisions.py`, `reporting/lean_marks.py` and `reporting/suite/`. The two
-  report jobs have no key. After a fix there, restart from `job_lean_coverage_indexing`, which both read. Otherwise
-  the reports keep the old marks.
+- How the reports show a decision. No Lean job repeats after such a change, only the reports.
+
+**The two report jobs.** `job_final_report_publication` and `job_detailed_finding_report` run again after a change in
+the code that shows Lean decisions, so a report doesn't keep a "refuted" that the code would no longer show. That
+code is `jobs/lean_decisions.py`, `reporting/lean_marks.py`, `reporting/linked_page.py`,
+`reporting/suite/lean_determination*.py`, `reporting/suite/lean_nothing_judged.py` and
+`reporting/suite/library_advisories.py` in `src/appsec_review/` (`SHOWN_BY` in `jobs/lean_decisions.py`). A change in
+other report code repeats nothing, also where that code places a mark or counts it, such as `reporting/executive_report.py`.
+The key only exists in runs in which `job_lean_claim_intake` or `job_lean_round_record` has finished. Without the Lean
+jobs, both reports are reused as before.
 
 **Before you resume:**
 
 - Model generation can take over an hour on a large project. The freeze, the statement check, the fact proof and
   the determination ask a model, and a repeated job asks everything again that it cannot take from an earlier *round*.
-- Attempts that were recorded before these jobs had the key have none, so the first resume repeats them once.
+- Attempts that were recorded before these jobs had the key have none, so the first resume repeats them once. The
+  same holds for the two reports of a run with Lean results.
 - A Dagster restart from a chosen job doesn't run the jobs before it and doesn't compare their code. `plan-repair`
   only looks at their status. Use `plan-resume` to see which Lean job has to run first, and restart from there.
 

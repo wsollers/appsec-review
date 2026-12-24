@@ -6,6 +6,7 @@ from dataclasses import replace
 from functools import lru_cache
 import importlib
 from importlib.util import resolve_name
+import json
 from pathlib import Path
 import shutil
 import sys
@@ -16,10 +17,17 @@ import pytest
 
 from appsec_review.config import load_config
 from appsec_review.guidance.workers import SPECIALIZED_WORKERS
-from appsec_review.jobs import job_lean_determination, lean_code
-from appsec_review.jobs.artifacts import LEAN_DETERMINATION_ROUND_ITEMS
+from appsec_review.jobs import (
+    job_detailed_finding_report,
+    job_final_report_publication,
+    job_lean_determination,
+    lean_code,
+    lean_decisions,
+)
+from appsec_review.jobs.artifacts import LEAN_CLAIM_INTAKE, LEAN_DETERMINATION_ROUND_ITEMS, LEAN_RUN_RECORD
 from appsec_review.jobs.lean_code import lean_code as code_of
 from appsec_review.runtime import GraphRunner, Job, Unit, UnitExecutor
+from appsec_review.runtime.artifacts import INSTANCE_STATUS_SCHEMA
 from appsec_review.runtime.registry import builtin_registry
 from appsec_review.runtime.resume import ResumePlanner
 from tests.test_job_runtime import write_config
@@ -290,3 +298,102 @@ def test_a_resumed_run_drops_a_decision_that_older_code_made(copy: Path) -> None
     resume(run_id)
     assert answers == [] and "undecided" in published() and "refuted" not in published()
     assert plan().action == "REUSE"
+
+
+# --- the reports, which show the decisions
+
+
+REPORTS = {job.job_id: job for job in (job_detailed_finding_report.build_job(), job_final_report_publication.build_job())}
+SHOWS_A_DECISION = ("jobs/lean_decisions.py", "reporting/lean_marks.py", "reporting/suite/lean_determination_pages.py")
+REST_OF_THE_REPORT = ("jobs/job_final_report_publication/render.py", "reporting/executive_report.py",
+                      "reporting/suite/_common.py")
+REPORT_FRAME = {"reporting/__init__.py", "reporting/suite/__init__.py", "reporting/suite/_common.py"}
+"""What the code that shows decisions uses of every report: text and layout, nothing about a decision."""
+
+
+def test_the_key_of_the_reports_has_all_code_that_shows_a_decision() -> None:
+    shown = set(lean_decisions.shown_by(ROOT))
+    read = {row.job for job in REPORTS.values() for row in job.consumes}
+    known = shown.union(REPORT_FRAME, *(files for job_id, files in _keys().items() if job_id in read))
+    for name in sorted(shown):
+        homes = {home for row in _imports(name) for home in _homes(*row) if not home.startswith(GENERAL)}
+        assert homes <= known, f"{name}: add the missing files to SHOWN_BY in jobs/lean_decisions.py"
+
+
+SETTINGS = {LEAN_CLAIM_INTAKE.job: f"""
+[jobs.{LEAN_CLAIM_INTAKE.job}.settings]
+enabled = true
+run_findings = true
+run_states = []
+lists = []
+sarif = []
+"""}
+
+
+def _resumed(copy: Path, *jobs: Job) -> tuple[Path, Any, Any]:
+    """A finished run of these jobs, with what plans and what does a resume."""
+    settings = write_config(copy)
+    settings.write_text(settings.read_text(encoding="utf-8") + "".join(
+        f'\n[jobs.{job.job_id}]\nname = "{job.name}"\nworkers = 1\n' for job in jobs) + SETTINGS.get(
+            jobs[0].job_id, ""), encoding="utf-8")
+    config, target = load_config(settings), copy / "target"
+    target.mkdir()
+
+    def resume(run_id: str | None = None) -> str:
+        return GraphRunner(config, jobs).run(target_root=target, source_fingerprint="a" * 64, run_id=run_id)["run_id"]
+
+    root = copy / "runs" / resume()
+
+    def plan() -> dict[str, tuple[str, bool]]:
+        rows = ResumePlanner(config, root, jobs, "a" * 64, target_root=target).plan(emit_event=False)
+        return {row.job_id: (row.action, "input identity changed" in row.reasons) for row in rows}
+
+    return root, plan, lambda: resume(root.name)
+
+
+def _report(job_id: str, after: tuple[str, ...] = ()) -> Job:
+    """The real job with its real key. Only its work is replaced."""
+    units = (Unit("publish.report", lambda _unit: {"done": True}),)
+    return replace(REPORTS[job_id], handler=UnitExecutor(units).execute, units=units, consumes=(), produces=(),
+                   input_validators=(), output_validators=(), result_transform=None, schedule_after=after)
+
+
+@pytest.mark.parametrize("report", sorted(REPORTS))
+def test_a_resumed_run_shows_its_decisions_again_after_that_code_changed(copy: Path, report: str) -> None:
+    intake = LEAN_CLAIM_INTAKE.job
+    _, plan, resume = _resumed(copy, Job(intake, "lean_claim_intake", lambda _context: {"read": True}),
+                               _report(report, (intake,)))
+    kept = {intake: ("REUSE", False), report: ("REUSE", False)}
+    assert plan() == kept
+    for name in REST_OF_THE_REPORT:
+        _append(copy / SOURCES / name)
+    assert plan() == kept, "other report code repeats nothing"
+    for name in SHOWS_A_DECISION:
+        _append(copy / SOURCES / name)
+        assert plan() == {**kept, report: ("RUN", True)}, name
+        resume()
+        assert plan() == kept
+
+
+@pytest.mark.parametrize(("job_id", "status", "keyed"), (
+    (LEAN_CLAIM_INTAKE.job, "COMPLETED_WITH_GAPS", True), (LEAN_RUN_RECORD.job, "SUCCEEDED", True),
+    (LEAN_RUN_RECORD.job, "NOT_APPLICABLE", True), (LEAN_RUN_RECORD.job, "FAILED", False),
+    ("job_lean_finding_verification", "SUCCEEDED", False)))
+def test_the_reports_have_a_key_once_a_job_finished_that_they_show(
+        tmp_path: Path, job_id: str, status: str, keyed: bool) -> None:
+    attempt = tmp_path / "jobs" / job_id / "default" / "attempt_0001"
+    attempt.mkdir(parents=True)
+    (attempt.parent / "current").symlink_to(attempt.name)
+    (attempt / "status.json").write_text(json.dumps(
+        {"schema": INSTANCE_STATUS_SCHEMA, "terminal_status": status}), encoding="utf-8")
+    assert (lean_decisions.decisions_shown_identity(None, tmp_path, ROOT) is not None) == keyed
+
+
+@pytest.mark.parametrize("report", sorted(REPORTS))
+def test_the_reports_of_a_run_without_the_lean_jobs_stay(copy: Path, report: str) -> None:
+    root, plan, _ = _resumed(copy, _report(report))
+    [claim] = root.glob(f"jobs/{report}/*/current/claim.json")
+    assert json.loads(claim.read_bytes())["input_identity"] is None, "the same as before the reports had a key"
+    for name in SHOWS_A_DECISION:
+        _append(copy / SOURCES / name)
+    assert plan() == {report: ("REUSE", False)}

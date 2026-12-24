@@ -254,3 +254,6 @@ unlinks `current` on `job_detailed_finding_report` while keeping valid upstream 
 symlinks and historical `attempt_<NNNN>` directories intact, executing any rerun inside a fresh
 `jobs/job_detailed_finding_report/default/attempt_<NNNN>/` directory, sealing `out/` read-only
 (`chmod a-w`), and atomically flipping `current -> attempt_<NNNN>`.
+
+In a run with Lean results, `input_identity` covers the code that shows Lean decisions, so the job repeats after a
+change there ([recovery](recovery-repair.md#lean-jobs-repeat-when-their-code-changes)). Without them it is empty.
