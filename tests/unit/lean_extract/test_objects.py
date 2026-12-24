@@ -754,3 +754,38 @@ def test_the_single_bucket_of_a_hash_table_is_one_field(tmp_path: Path) -> None:
 def test_a_hash_table_with_more_buckets_uses_all_of_them(tmp_path: Path, place: str) -> None:
     assert written(tmp_path, "%made", "initialized(node, 4)", place=place)
     assert not written(tmp_path, "%made", "initialized(apart, 4)", place=place)
+
+
+STARTED = """declare ptr @malloc(i64)
+declare void @outside(...)
+define void @kept(ptr %object) {
+  ret void
+}
+define void @may(ptr %given) {
+  %back = load ptr, ptr %given
+  store i32 1, ptr %back
+  ret void
+}
+define i32 @main(i32 %count, ptr %argv, ptr %environment) {
+  %object = call ptr @malloc(i64 64)
+  call void @kept(ptr %object)
+  MAIN
+  ret i32 0
+}
+"""
+
+
+@pytest.mark.parametrize(("main", "changes", "unclear"), [
+    ("%text = load ptr, ptr %argv\n  store i8 0, ptr %text\n  call void (...) @outside(ptr %text)", set(), set()),
+    ("%next = getelementptr ptr, ptr %argv, i64 1\n  store ptr %object, ptr %next\n  call void @may(ptr %argv)", {"may"}, set()),
+    ("store ptr %object, ptr %argv\n  call void (...) @outside()", set(), set()),
+    ("store ptr %object, ptr %argv\n  call void (...) @outside(ptr %argv)", set(), {"main"}),
+    ("%text = load ptr, ptr %argv\n  store ptr %object, ptr %text\n  call void @may(ptr %text)", {"may"}, set()),
+    ("store ptr %object, ptr %environment\n  call void (...) @outside()", set(), {"main"}),
+], ids=["read", "own", "kept", "given", "text", "environment"])
+def test_outside_code_does_not_change_the_arguments_of_main_without_their_address(
+        tmp_path: Path, main: str, changes: set[str], unclear: set[str]) -> None:
+    found = Changes(objects(tmp_path, of_the_target(STARTED.replace("MAIN", main)), ("kept",))).about(
+        [Listed("kept", "u32(object) \u2264 4")])
+    assert {name for name, how in found.changes.items() if how - {"create"}} == changes
+    assert set(found.unclear) == unclear

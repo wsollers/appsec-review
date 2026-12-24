@@ -84,6 +84,8 @@ MERGE = 2_000
 
 #: Kinds of things that a program calls. It keeps no address in them.
 CODE = ("function", "versions")
+#: The name of the memory that ``main`` is given.
+ARGUMENTS = "the arguments of main"
 
 Key = tuple[str, str]
 Reg = int | Address | None
@@ -230,6 +232,8 @@ class Objects:
         self.big: dict[int, None] = {}
         self.huge: dict[int, None] = {}
         self.instances: dict[tuple[str, str], Instance] = {}
+        #: The same for each function, whoever uses the copy.
+        self.copies: dict[str, list[Instance]] = defaultdict(list)
         self.fixed: dict[tuple[Thing, Shift], int] = {}
         self.accesses: list[tuple[str, Effect, int]] = []
         self.calls: list[tuple[str, Effect, int]] = []
@@ -878,13 +882,14 @@ class Objects:
             for _ in range(len(code.names)):
                 self.node()
             found = self.instances[(owner, key)] = Instance(code, base, owner, key)
+            self.copies[key].append(found)
             self.waiting.append(found)
         return found
 
     def solve(self) -> Objects:
         for unit, d in self.units.items():
             for key in self.bodies(unit, "main")[:1] if "main" in d.m.defines else ():
-                self.start(key)
+                self.start(key, main=True)
             if "llvm.global_ctors" in d.m.globals_text:
                 g = d.m.global_var("llvm.global_ctors")
                 for _, a, _ in self.addresses(unit, g.init, g.ty):
@@ -1016,11 +1021,22 @@ class Objects:
         if len(now) > HUGE:
             self.huge[one] = None
 
-    def start(self, key: str) -> None:
+    def start(self, key: str, main: bool = False) -> None:
         """A function that the system calls."""
         i = self.instance(key, "")
         for k in range(i.code.parameters):
-            self.edge(self.known(self.library, ANYWHERE), i.base + k)
+            self.edge(self.arguments() if main and k == 1 else self.known(self.library, ANYWHERE), i.base + k)
+
+    def arguments(self) -> int:
+        """What ``main`` is given as ``argv``.
+
+        The array and its texts keep what the program last stored in them until it ends (C17 5.1.2.2.1), so no
+        code outside the build changes them unless it is given their address.
+        """
+        texts = self.shared(("arguments", "texts"), lambda: Thing("arguments", ARGUMENTS))
+        array = self.shared(("arguments", "array"), lambda: Thing("arguments", ARGUMENTS, element=WORD))
+        self.edge(self.known(texts, ANYWHERE), self.cell(array, ZERO))
+        return self.known(array)
 
     def replaced(self) -> None:
         """Functions of the build that take the place of a library function, such as ``operator new``."""
@@ -1332,15 +1348,14 @@ class Objects:
         """Everything that argument ``k`` of a function can point at, for all of its callers. Here and below, a place
         in a group stands for the one in each member."""
         out: set[int] = set()
-        for (_, name), i in self.instances.items():
-            if name == key and k < i.code.parameters:
+        for i in self.copies.get(key, ()):
+            if k < i.code.parameters:
                 out |= self.leads(i.base + k)
         return out
 
     def returned(self, key: str) -> set[int]:
         """Everything that the result of a function can point at."""
-        found = [i for (_, name), i in self.instances.items() if name == key]
-        return set().union(*(self.leads(i.base + i.code.names[RESULT]) for i in found))
+        return set().union(*(self.leads(i.base + i.code.names[RESULT]) for i in self.copies.get(key, ())))
 
     def variable(self, name: str) -> Thing:
         """A variable by the name it has in the model, which has the file of one that only its file can use."""
@@ -1355,6 +1370,8 @@ class Objects:
 
     def held(self, thing: Thing, at: Shift, size: int | None = WORD) -> set[int]:
         """The addresses stored in a part of an object, or of every object of a group."""
+        if thing is self.outside:  # all of them have the same contents, and the library is one of them
+            return set(self.leads(self.unknown))
         things = tuple(thing.whole()) if isinstance(thing, Group) else (thing,)
         self.spend(len(things))
         cells = {self.find(n) for t in things for c, n in t.cells.items() if c.meets(WORD, at, size)}
