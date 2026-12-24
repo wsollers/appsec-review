@@ -179,7 +179,9 @@ own caller gave it, or that code not shown sets, and that the condition depends 
 condition holds? Its answer is saved as `passes_on`. Only a `no` there lets a `yes` count. With `yes`, `cannot_tell` or
 no answer, the `yes` is saved as `cannot_tell` in the same way. The question is asked even if nothing calls the direct
 callers yet: the decision isn't reopened when such a function is added later, so each direct caller has to make the
-condition true by itself.
+condition true by itself. The same goes for the limit in a check: a check against a member, a global or a computed
+constant doesn't make a condition true if another value there could make it false, because nothing records the code
+that sets it.
 
 A condition can also record who calls one of the direct callers, as `direct_callers:<that function>`. Then the decision
 is reopened when those functions change. The request names such a direct caller under `READ EACH OF THESE AS PART OF
