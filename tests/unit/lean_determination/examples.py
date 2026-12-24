@@ -239,6 +239,8 @@ class Target:
     component: str = "packet"
     beside: tuple[Target, ...] = ()
     limits: tuple[UncheckedLimit, ...] | None = ()
+    elements: tuple[UncheckedLimit, ...] | None = ()
+    use: tuple[UncheckedLimit, ...] | None = ()
     uncaught: tuple[ProgramExceptions, ...] = ()
     boundary: tuple[BoundaryFunction, ...] = ()
     searches: tuple[ProgramSearch, ...] = ()
@@ -326,7 +328,9 @@ class Target:
                 (V.ModelErrorKind.OUT_OF_BOUNDS_READ,),
                 None if modeled else V.NotModeledReason.INLINE_ASSEMBLY, None if modeled else "asm at line 3",
                 model_dependencies(row.key, (), contract, graph, self.translator, self.support),
-                unchecked_limits=(self.limits if key == self.scope[0] else ()) if modeled else None))
+                **{field: (places if key == self.scope[0] else ()) if modeled else None for field, places in (
+                    ("unchecked_limits", self.limits), ("unchecked_elements", None if self.limits is None else self.elements),
+                    ("unchecked_use", self.use))}))
         return closed(ModelManifest(
             f"model-{self.name}", self.snapshot, contract.ref, graph.inventory.ref, V.ModelGeneration.MECHANICAL,
             V.RepresentationKind.LLVM_IR,
