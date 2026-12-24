@@ -414,7 +414,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `publish` | `publish.statements` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_proposition_freeze/job.py#L185) |
+| `publish` | `publish.statements` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_proposition_freeze/job.py#L188) |
 
 ### Accepted input declarations
 
@@ -426,6 +426,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_lean_model_generation` | `lean_snapshot_inventory` | `appsec-review/lean-snapshot-inventory/1` | current_out | optional | gap |
 | `job_lean_model_generation` | `lean_model_manifest` | `appsec-review/lean-model-manifest/1` | current_out | optional | gap |
 | `job_lean_model_generation` | `lean_model_package` | `appsec-review/lean-source/1` | current_out | optional | gap |
+| `job_lean_model_generation` | `lean_generated_sources` | `appsec-review/lean-generated-source/1` | current_out | optional | gap |
 
 ### Published dataset declarations
 
@@ -520,6 +521,11 @@ flowchart LR
   input_schema5["appsec-review/lean-source/1"]
   producer5 --> input5 --> job
   input5 -. schema .-> input_schema5
+  producer6["job_lean_model_generation"]
+  input6["lean_generated_sources"]
+  input_schema6["appsec-review/lean-generated-source/1"]
+  producer6 --> input6 --> job
+  input6 -. schema .-> input_schema6
   output0["lean_freeze_round_items"]
   output_schema0["appsec-review/lean-freeze-round-items/1"]
   job --> output0

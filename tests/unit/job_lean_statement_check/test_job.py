@@ -19,6 +19,7 @@ from appsec_review.jobs.job_lean_statement_check.records import QuestionResult, 
 from appsec_review.lean.determination.acceptance import refutation_obstacles
 from appsec_review.lean.determination.bundle import RoundBundle, save_bundle
 from appsec_review.lean.determination.claims import Claim
+from appsec_review.lean.determination.identity import FileRef
 from appsec_review.lean.determination.proposition import FrozenProposition, Property
 from appsec_review.lean.determination.statement_check import StatementCheck, index_checks
 from appsec_review.lean.determination.vocabulary import (
@@ -31,7 +32,7 @@ from appsec_review.runtime.artifacts import Artifact, artifact_output_dir, flip_
 from tests.unit.job_lean_statement_check.scene import (
     BUFFER_SOURCE, SOURCE, Model, buffer_target, configuration, finding, functions_in, says, target, write_source,
 )
-from tests.unit.lean_determination.examples import ROOT, Target, claim_set, finished, freeze, refuted
+from tests.unit.lean_determination.examples import PATH, ROOT, Target, claim_set, finished, freeze, refuted, sha
 
 FINDINGS = (finding(1), finding(2, statement="parse reads two bytes from a one byte packet."))
 Published = Mapping[Artifact, Mapping[str, Any]]
@@ -44,8 +45,8 @@ def publish(run_root: Path, files: Published) -> None:
             if artifact.job == job_id:
                 folder = artifact_output_dir(attempt, artifact)
                 for name, document in documents.items():
-                    (folder / name).parent.mkdir(exist_ok=True)
-                    (folder / name).write_text(json.dumps(document))
+                    (folder / name).parent.mkdir(parents=True, exist_ok=True)
+                    (folder / name).write_text(document if isinstance(document, str) else json.dumps(document))
         write_instance_status(attempt, run_id=run_root.name, job_id=job_id, instance="default",
                               attempt_id="attempt_0001", terminal_status="SUCCEEDED",
                               started_at="2026-01-01T00:00:00+00:00", completed_at="2026-01-01T00:00:01+00:00",
@@ -90,12 +91,15 @@ class Ran:
                      for row in self.documents(A.LEAN_STATEMENT_CHECK_ROUND_ITEMS).values())
 
     def check_output(self) -> None:
+        for row in self.result["units"].values():
+            if row["status"] == "FAILED":
+                raise RuntimeError(row["error"]["message"])
         for validate in build_job().output_validators:
             validate(self.context, self.result)
 
 
 def run(root: Path, files: Published, model: Model | None = None, *, name: str = "run-1",
-        previous: tuple[RoundBundle, ...] = (), named: str = "", source: str = SOURCE, **settings: Any) -> Ran:
+        previous: tuple[RoundBundle, ...] = (), named: str = "", source: str | None = SOURCE, **settings: Any) -> Ran:
     """Run the job with its validators. Each saved round of ``previous`` is configured, oldest first.
 
     ``named`` is the file in its folder that the configured path names, if any.
@@ -281,6 +285,27 @@ def test_the_command_asks_the_same_about_the_files_the_job_read(tmp_path: Path) 
     requests = sorted((tmp_path / "command" / A.LEAN_STATEMENT_CHECK_REQUEST.name).glob("*.json"))
     assert len(requests) == 4
     assert done.documents(A.LEAN_STATEMENT_CHECK_REQUEST) == {row.name: json.loads(row.read_bytes()) for row in requests}
+
+
+def excerpts(done: Ran) -> list[str]:
+    return sorted(json.dumps(row.summary["check"]["excerpts"], default=str) for row in done.model.requests)
+
+
+def test_code_that_the_build_generated_is_shown_like_the_targets_own(tmp_path: Path) -> None:
+    own, scene = run(tmp_path, inputs()), replace(target(), build_wrote=(FileRef(PATH, sha(SOURCE)),))
+    files = {**inputs(scene=scene), A.LEAN_GENERATED_SOURCES: {f"release/{PATH}": SOURCE, f"debug/{PATH}": "int x;\n"}}
+    (tmp_path / "source" / PATH).unlink()
+    done = run(tmp_path, files, name="run-2", source=None)
+
+    assert excerpts(done) == excerpts(own)
+    folder = done.context.run_root / "jobs/job_lean_model_generation/default/current/out/lean_generated_sources/release"
+    command(done, tmp_path, "--requests-only", "--generated", str(folder))
+    assert len(list((tmp_path / "command" / A.LEAN_STATEMENT_CHECK_REQUEST.name).glob("*.json"))) == 4
+    for options, texts in ((), {}), (("--generated", str(folder.parent / "debug")), {f"release/{PATH}": "int x;\n"}):
+        with pytest.raises(ValueError, match="1 generated files of inventory-one are missing or have another text"):
+            command(done, tmp_path, "--requests-only", *options)
+        with pytest.raises(RuntimeError, match="1 generated files of inventory-one are missing or have another text"):
+            run(tmp_path, {**files, A.LEAN_GENERATED_SOURCES: texts}, name=f"run-{len(texts) + 3}", source=None)
 
 
 def test_without_a_contract_it_does_not_apply(tmp_path: Path) -> None:

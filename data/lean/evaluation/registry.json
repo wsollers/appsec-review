@@ -316,11 +316,11 @@
     },
     {
       "commit": null,
-      "still_missing": "the repeated test of 358f7465d and ac5ffb071, for callers that are missing and functions that are handed to a library"
+      "still_missing": "the fix for three more gaps that the repeated test of 358f7465d and ac5ffb071 found in the question about callers, and another repeated test"
     },
     {
       "commit": null,
-      "still_missing": "the repeated test of 63d4fdf18 and 828c4d780, for recorded differences between a model and its compiled code, also for those that the comparison itself found, and evidence that a function that runs inlined is always listed"
+      "still_missing": "evidence that a function that runs inlined is always listed, so that a recorded difference between a model and its compiled code reaches it"
     },
     {
       "commit": null,
@@ -328,20 +328,26 @@
     },
     {
       "commit": null,
-      "still_missing": "the repeated test of a001e9929, for functions described as always throwing whose body can't be read or whose condition is always true"
-    },
-    {
-      "commit": null,
       "still_missing": "the fix so that an outside function that returns a new object through a pointer argument is also compared with an object"
     },
     {
       "commit": null,
-      "still_missing": "the fix so that a description that a real function broke during the search stops every finding that rests on it, not only those whose functions the searched one can reach"
+      "still_missing": "the fix so that a description that a real function broke during the search stops every finding that rests on it, not only those whose functions the searched one can reach. If the list of differences of one contract is damaged and its record is missing, no claim of another contract may be refuted either"
     },
     {
       "commit": null,
       "continued_only": true,
       "still_missing": "the fix so that the input that broke a description runs again with the corrected text"
+    },
+    {
+      "commit": null,
+      "continued_only": true,
+      "still_missing": "the fix so that after a change of the code only new code of the function itself lets a recorded difference end, not a changed translator or support library alone"
+    },
+    {
+      "commit": null,
+      "continued_only": true,
+      "still_missing": "the fix so that a new initial value of a global variable that can change asks the questions about callers and the program again"
     },
     {
       "commit": null,
@@ -352,6 +358,11 @@
       "commit": null,
       "target": "ddnet",
       "still_missing": "the contract conditions for memory that lines of the log change, for packet, connection and server"
+    },
+    {
+      "commit": null,
+      "target": "ddnet",
+      "still_missing": "the fix so that the search for a counterexample can place variables that only a condition of the contract names (in_variable, from bee15604e)"
     },
     {
       "commit": null,

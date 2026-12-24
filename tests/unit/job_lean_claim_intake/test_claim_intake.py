@@ -15,12 +15,13 @@ from appsec_review.jobs.job_lean_claim_intake.current_code import CommitBasis, e
 from appsec_review.lean.claim_intake_settings import LeanClaimIntakeSettings
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.component import ComponentContract
+from appsec_review.lean.determination.identity import FileRef
 from appsec_review.lean.determination.inventory import CallGraph
 from appsec_review.lean.determination.model import ModelManifest
 from tests.unit.lean_determination.examples import sha
 from tests.unit.lean_determination.runs import Decided, Run, make_run, no_contract
 
-from .review import COMMIT, PARSE, READ, SERVE, SOURCE, Checkout, Review, code, finding, listed, published, scan
+from .review import COMMIT, PARSE, READ, SERVE, SOURCE, Checkout, Review, code, compiled, finding, listed, published, scan
 
 IDLE = code("serve", "return n;")
 OTHER = "d" * 40
@@ -328,6 +329,19 @@ def test_a_target_that_changed_during_the_run_is_refused(review: Review) -> None
     with pytest.raises(RuntimeError, match="changed"):
         review.run(target, lists=[review.supply("list.json", listed(finding()))],
                    before=lambda: (target.root / "src/packet.cpp").write_text("int x;\n"))
+
+
+def test_code_that_the_build_generated_is_checked_against_its_published_text(review: Review) -> None:
+    path, text = "build/codec.cpp", code("encode", "return parse(p, n);")
+    target = review.checkout()
+    made = replace(target, functions=(*target.functions, *(replace(row, source_path=path) for row in compiled(text))),
+                   build_wrote=(FileRef(path, sha(text)),))
+    lists = [review.supply("list.json", listed(finding()))]
+
+    assert review.run(made, lists=lists, build_wrote={path: text}).gaps == ()
+    for wrote in ({}, {path: text + "\n"}):
+        with pytest.raises(Exception, match="1 generated files of .* are missing or have another text"):
+            review.run(made, lists=lists, build_wrote=wrote)
 
 
 def test_a_list_about_another_target_is_refused(review: Review) -> None:

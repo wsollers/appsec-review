@@ -12,6 +12,7 @@ from appsec_review.jobs.artifacts import (
     LEAN_CLAIM_SET,
     LEAN_COMPONENT_CONTRACT,
     LEAN_CONTRACT_CHOICE,
+    LEAN_GENERATED_SOURCES,
     LEAN_MODEL_MANIFEST,
     LEAN_MODEL_PACKAGE,
     LEAN_SNAPSHOT_INVENTORY,
@@ -45,7 +46,7 @@ from appsec_review.runtime import JobContext
 from appsec_review.runtime.artifacts import ResolvedInput
 
 CONSUMES = (LEAN_CLAIM_SET, LEAN_COMPONENT_CONTRACT, LEAN_CONTRACT_CHOICE, LEAN_SNAPSHOT_INVENTORY, LEAN_MODEL_MANIFEST,
-            LEAN_MODEL_PACKAGE)
+            LEAN_MODEL_PACKAGE, LEAN_GENERATED_SOURCES)
 _MODEL_JOB = LEAN_MODEL_MANIFEST.job
 # Statements do not depend on the proof checker or its settings. The job that decides plans again with them.
 _NO_CHECKER = Tool("not-used-for-statements", "0", "0" * 64)

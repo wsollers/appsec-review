@@ -16,6 +16,7 @@ from appsec_review.jobs.artifacts import (
     HISTORY_DOCUMENTS,
     LEAN_CLAIM_INTAKE,
     LEAN_CLAIM_SET,
+    LEAN_GENERATED_SOURCES,
     LEAN_SNAPSHOT_INVENTORY,
     REVIEW_INDEX_MANIFEST,
     REVIEW_INTAKE,
@@ -169,7 +170,9 @@ class Review:
     def run(self, target: Checkout, *, inventories: Sequence[Mapping[str, Any]] | None = None,
             record: Mapping[str, Any] | None = None, ledger: Sequence[Mapping[str, Any]] = (),
             rounds: Sequence[Mapping[str, str]] = (), before: Any = None,
-            previous_run: Mapping[str, str] | None = None, review_index: bool = True, **settings: Any) -> Intake:
+            previous_run: Mapping[str, str] | None = None, review_index: bool = True,
+            build_wrote: Mapping[str, str] = {}, **settings: Any) -> Intake:
+        """``build_wrote`` has the published text of generated files."""
         intake = {"schema": REVIEW_INTAKE.schema, "fingerprint": {
             "algorithm": target.snapshot.content_algorithm, "sha256": target.snapshot.content_sha256,
             "acquisition": acquired(target) if record is None else record}}
@@ -178,6 +181,7 @@ class Review:
             (REVIEW_INTAKE, "review-intake.json", json.dumps(intake).encode())]
         for index, row in enumerate([published(target)] if inventories is None else inventories):
             inputs.append((LEAN_SNAPSHOT_INVENTORY, f"part-{index}/snapshot-inventory.json", json.dumps(row).encode()))
+        inputs += [(LEAN_GENERATED_SOURCES, f"part-0/{path}", text.encode()) for path, text in build_wrote.items()]
         for index, row in enumerate(self.history):
             inputs.append((HISTORY_DOCUMENTS, f"binding-{index}.json", json.dumps(row).encode()))
         if ledger:

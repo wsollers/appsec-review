@@ -96,9 +96,10 @@ def functions_in(text: str, calls: Mapping[str, tuple[str, ...]]) -> tuple[Funct
     return tuple(found)
 
 
-def write_source(root: Path, text: str = SOURCE) -> Path:
+def write_source(root: Path, text: str | None = SOURCE) -> Path:
     (root / PATH).parent.mkdir(parents=True, exist_ok=True)
-    (root / PATH).write_text(text)
+    if text is not None:
+        (root / PATH).write_text(text)
     return root
 
 
