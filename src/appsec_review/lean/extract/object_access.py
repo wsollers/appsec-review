@@ -282,6 +282,7 @@ class Names:
     def __init__(self, objects: Objects, target: str) -> None:
         self.program, self.homes, self.target = objects.program, objects.homes, PurePosixPath(target)
         self.variables: dict[str, str] = {}
+        self.numbers: dict[tuple[str, int | None], int | None] = {}
 
     def object(self, thing: Thing) -> FoundObject:
         kind = _KINDS.get(thing.kind)
@@ -297,9 +298,12 @@ class Names:
 
     def number(self, key: str, reference: int | None) -> int | None:
         """The line of code in this function, if it was not written elsewhere, such as in a header."""
-        m = self.program.digests[self.homes[key][0]].m
-        place, own = m.location(reference), m.location(m.function(self.homes[key][1]).dbg)
-        return place[1] or None if place and own and posixpath.normpath(place[0]) == posixpath.normpath(own[0]) else None
+        if (key, reference) not in self.numbers:
+            m = self.program.digests[self.homes[key][0]].m
+            place, own = m.location(reference), m.location(m.function(self.homes[key][1]).dbg)
+            here = place and own and posixpath.normpath(place[0]) == posixpath.normpath(own[0])
+            self.numbers[key, reference] = place[1] or None if here else None
+        return self.numbers[key, reference]
 
     def variable(self, name: str) -> str:
         if name not in self.variables:

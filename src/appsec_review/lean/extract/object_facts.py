@@ -65,17 +65,13 @@ class Region:
 
 @dataclass
 class Found:
-    regions: set[Region] = field(default_factory=set)
+    things: set[Thing] = field(default_factory=set)
     #: What each function can do to them: ``write``, ``release``, ``create``.
     changes: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
     #: Functions that could not be followed, with the reasons.
     unclear: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
     #: Listed functions that no object reaches.
     unreached: list[str] = field(default_factory=list)
-
-    @property
-    def things(self) -> set[Thing]:
-        return {r.thing for r in self.regions}
 
 
 def parameters(fn: Function) -> tuple[tuple[str, str], ...]:
@@ -131,7 +127,9 @@ class Changes:
             objects.spend(len(callers))
             for caller in callers:
                 self.callees[caller].add(key)
-        self.above: dict[str, set[str]] = {}
+        self.above: dict[frozenset[str], set[str]] = {}
+        #: The functions behind each write or release.
+        self.users: dict[tuple[Thing, Access], frozenset[str]] = {}
 
     def about(self, listed: Iterable[Listed]) -> Found:
         out, regions = Found(), set()
@@ -141,24 +139,43 @@ class Changes:
             if not look.reached:
                 out.unreached.append(row.key)
             regions |= look.regions
-        out.regions = {part for r in regions for part in self._parts(r)}
-        things = out.things
-        changes = {t: self.accesses[t] for t in things}
-        for r in out.regions:
-            self.objects.spend(len(changes[r.thing]))
-            for a, users in changes[r.thing].items():
-                if r.meets(a):
-                    for function, _ in users:
-                        out.changes[function].add("release" if a.op == "free" else "write")
-        for thing in things:
+        # The objects of a group share its writes, so each of these is compared once with the same bytes.
+        seen: set[tuple[Thing, Shift | None, Shift, int | None, bool, bool]] = set()
+        for r in (part for region in regions for part in self._parts(region)):
+            out.things.add(r.thing)
+            released = r.thing.kind not in UNRELEASED
+            for start, thing in ((None, r.thing), *r.thing.texts.items()):
+                self.objects.spend(1 + len(thing.groups))
+                for holder in (thing, *thing.groups):
+                    key = holder, start, r.at, r.size, r.contents, released
+                    if key not in seen:
+                        seen.add(key)
+                        self._compare(r, holder, start, out.changes)
+        for thing in out.things:
             if thing.owner:
                 out.changes[thing.owner].add("create")
         for function, reasons in self.blind.items():
             out.unclear[function] |= reasons
-        if any(t.escaped or t.kind == "library" for t in things):
+        if any(t.escaped or t.kind == "library" for t in out.things):
             for function, reasons in self.objects.lost.items():
                 out.unclear[function] |= reasons
         return out
+
+    def _compare(self, r: Region, holder: Thing, start: Shift | None, changes: dict[str, set[str]]) -> None:
+        """Note who writes or releases these bytes through ``holder``: the object, the text of a string in it that starts
+        at ``start``, or a group with one of them."""
+        rows = self.accesses.direct.get(holder, {})
+        self.objects.spend(len(rows))
+        for access, users in rows.items():
+            a = access if start is None else self.accesses.part(access, start)
+            if a is None or not r.meets(a):
+                continue
+            functions = self.users.get((holder, access))
+            if functions is None:
+                functions = self.users[holder, access] = frozenset(function for function, _ in users)
+            self.objects.spend(len(functions))
+            for function in functions:
+                changes[function].add("release" if a.op == "free" else "write")
 
     def _parts(self, r: Region) -> Iterator[Region]:
         """The same bytes in the objects themselves, for a region in a group or in the text of a string."""
@@ -180,60 +197,73 @@ class Changes:
         running then is the function that made the object or that called the turning one, or a caller of those,
         for as long as the object outlives the functions in between. A variable exists from the start.
         """
-        objects, existing, above = self.objects, defaultdict(set), self._above(listed)
-        open_ = [(thing.owner, {thing}) for thing in things if thing.owner]
-        if turning:
-            open_ += [(key, {thing}) for thing in things if not thing.owner for key in above]
-        here = set(things)
+        objects, above = self.objects, self._above(listed)
+        # An object is gone when ``ends`` of it returns: the function with a local variable, or nobody.
+        ends = {t: t.owner if t.kind == "local" and t.owner and not self._calls_itself(t.owner) else "" for t in things}
+        starts: dict[str, set[str]] = defaultdict(set)
+        for thing in things:
+            if thing.owner:
+                starts[thing.owner].add(ends[thing])
+            elif turning:
+                for key in above:
+                    starts[key].add("")
+        known: dict[int, set[str]] = {}
         for site in {site for key in turning for site in (*self.sites[key], *(objects.open if key in self.given else ()))}:
-            found = set().union(*(self._among(n, here) for n in objects.ends[site][1] if n is not None))
-            open_.append((objects.calls[site][0], found or here))
+            found = set().union(*(self._ends(objects.find(n), ends, known) for n in objects.ends[site][1] if n is not None))
+            if found or ends:
+                starts[objects.calls[site][0]] |= found or set(ends.values())
+        existing = {key for key, found in starts.items() if "" in found}
+        existing |= self._closed(existing, self.callers)
+        # Where one exists that is never gone, nothing else matters.
+        open_ = [(key, found) for key, found in starts.items() if key not in existing]
+        some: dict[str, set[str]] = defaultdict(set)
         while open_:
-            owner, here = open_.pop()
-            new = here - existing[owner]
-            if not new:
+            key, found = open_.pop()
+            if key in existing:
                 continue
-            existing[owner] |= new
-            own = {t for t in new if t.kind == "local" and t.owner == owner}
-            if own and not self._calls_itself(owner):
-                new -= own
-            callers = self.callers.get(owner, ()) if new else ()
-            objects.spend(len(new) * (1 + len(callers)))
+            new = found - some[key]
+            some[key] |= new
+            new.discard(key)
+            callers = self.callers.get(key, ()) if new else ()
+            objects.spend(1 + len(new) * len(callers))
             open_ += [(caller, new) for caller in callers]
-        between = _closed(existing, self.callees) | existing.keys()
+        existing |= some.keys()
+        between = self._closed(existing, self.callees) | existing
         direct = [self.direct.get(key, ()) for key in listed]
         if not self.given.isdisjoint(listed):
             direct.append(self.through)
         return set().union(*direct, between & above) - {OUTSIDE}
 
-    def _among(self, n: int, things: Collection[Thing]) -> set[Thing]:
-        """Which of these a register can lead to."""
-        out, open_ = set(), [self.objects.places[p][0] for p in self.objects.leads(n)]
-        self.objects.spend(len(open_))
-        for thing in open_:
-            out |= thing.members.keys() & things if isinstance(thing, Group) else {thing} & things
-        return out
+    def _ends(self, n: int, ends: Mapping[Thing, str], known: dict[int, set[str]]) -> set[str]:
+        """The ``ends`` of those that a register can lead to."""
+        if n not in known:
+            out = known[n] = set()
+            for thing in {self.objects.places[p][0] for p in self.objects.leads(n)}:
+                found = thing.members.keys() & ends.keys() if isinstance(thing, Group) else {thing} & ends.keys()
+                self.objects.spend(1 + len(found))
+                out |= {ends[t] for t in found}
+        return known[n]
 
     def _calls_itself(self, key: str) -> bool:
-        if key not in self.above:
-            self.above[key] = self._above((key,))
-        return key in self.above[key]
+        return key in self._above((key,))
 
     def _above(self, keys: Iterable[str]) -> set[str]:
-        out = _closed(keys, self.callers)
-        self.objects.spend(len(out))
+        keys = frozenset(keys)
+        if keys not in self.above:
+            self.above[keys] = self._closed(keys, self.callers)
+        return self.above[keys]
+
+    def _closed(self, keys: Iterable[str], following: Mapping[str, Collection[str]]) -> set[str]:
+        """Everything that follows from these in one step or more."""
+        out: set[str] = set()
+        open_ = list(keys)
+        while open_:
+            found = following.get(open_.pop(), ())
+            self.objects.spend(1 + len(found))
+            new = set(found) - out
+            out |= new
+            open_ += new
         return out
-
-
-def _closed(keys: Iterable[str], following: Mapping[str, Collection[str]]) -> set[str]:
-    """Everything that follows from these in one step or more."""
-    out: set[str] = set()
-    open_ = list(keys)
-    while open_:
-        new = set(following.get(open_.pop(), ())) - out
-        out |= new
-        open_ += new
-    return out
 
 
 class _Look:

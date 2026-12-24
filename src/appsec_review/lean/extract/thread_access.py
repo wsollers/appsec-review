@@ -61,11 +61,16 @@ def _threads(objects: Objects, inventory: SnapshotInventory, main_path: str, ask
         found = threads.about(key)
         counts = {why: sum(row.why == why for row in found.used) for why in ("own", "thread")}
         contested: dict[Contested, None] = {}
+        # Many objects are used and written by the same code.
+        same: dict[int, tuple[tuple[CodeLines, ...], tuple[CodeLines, ...], tuple[Route, ...]]] = {}
         for row in found.used:
             if row.writes:
-                users = {user for some in row.writes.values() for user in some}
-                contested.setdefault(Contested(tell.names.object(row.thing), tell.lines(u for some in row.uses.values() for u in some),
-                                           tell.lines(users), routes(threads.runs(users, found.others), {node for node, _ in users})))
+                if id(row.writes) not in same:
+                    users = {user for some in row.writes.values() for user in some}
+                    same[id(row.writes)] = (
+                        tell.lines(user for some in row.uses.values() for user in some), tell.lines(users),
+                        routes(threads.runs(users, found.others), {node for node, _ in users}))
+                contested.setdefault(Contested(tell.names.object(row.thing), *same[id(row.writes)]))
         return FunctionThreads(
             key, routes(found.on, found.nodes), counts["own"], counts["thread"],
             _objects(tell.names.object(row.thing) for row in found.used if row.why == "quiet"),

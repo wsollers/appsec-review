@@ -101,7 +101,7 @@ def test_code_outside_the_build_is_named_only_for_objects_it_was_given(changes: 
 def test_a_fact_about_an_object_that_never_exists_is_not_answered(changes: Changes) -> None:
     key = next(k for k in changes.objects.program.by_key if k.startswith("_Z10never_runs"))
     found = changes.about([Listed(key, "initialized(c, 4)")])
-    assert found.unreached == [key] and not found.regions
+    assert found.unreached == [key] and not found.things
 
 
 @pytest.fixture(scope="module")
@@ -117,7 +117,7 @@ def apart(tmp_path_factory: pytest.TempPathFactory) -> Changes:
 ], ids=["one-map", "the-other-map", "beside-a-text"])
 def test_objects_of_the_same_kind_stay_apart(apart: Changes, key: str, text: str, expected: set[str]) -> None:
     found = apart.about([Listed(key, text)])
-    assert plain(found.changes) == expected and found.regions
+    assert plain(found.changes) == expected and found.things
 
 
 def test_a_library_function_only_known_at_run_time_may_release_what_it_is_given(apart: Changes) -> None:
