@@ -2105,7 +2105,7 @@ def defined(term: Term, known: frozenset[str] = frozenset(), every: bool = False
         return None if inside is None else _repeated(term, inside)
     if term.op == "range":
         return None
-    if _is_sized_piece(term):
+    if is_sized_piece(term):
         # At null there is nothing, so then its size need not have a value: an empty vector has no start and no end.
         start, size = term.args
         needed = defined(size, known | _told(start, False, every), every)
@@ -2127,14 +2127,14 @@ def _always_read(term: Term) -> Iterator[Term]:
     of a piece of memory counts only if the piece is not at null.
     """
     yield term
-    if term.op in ("∧", "→", "∨") or _is_sized_piece(term):
+    if term.op in ("∧", "→", "∨") or is_sized_piece(term):
         yield from _always_read(term.args[0])
     elif term.op not in ("range", *_OPEN, *_REPEATED):
         for row in term.args:
             yield from _always_read(row)
 
 
-def _is_sized_piece(term: Term) -> bool:
+def is_sized_piece(term: Term) -> bool:
     """Whether this is a start and a size in ``disjoint``: a range, or several objects in a row."""
     return term.op == "fact" and term.sort is Sort.MEMORY and len(term.args) == 2
 
