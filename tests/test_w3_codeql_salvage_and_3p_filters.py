@@ -484,7 +484,7 @@ def test_cpp_compiled_analysis_excludes_third_party_from_cppcheck_and_infer_reta
             )
 
     exec_out = cpp_job._run_infer(unit, case_id, catalog, executor_factory=lambda _u: _FakeInferExecutor())
-    assert len(captured_requests) == 1
+    assert [request.argv[1] for request in captured_requests] == ["capture", "analyze"]
     req_argv = captured_requests[0].argv
     assert "--skip-analysis-in-path" in req_argv
     skip_regex = req_argv[req_argv.index("--skip-analysis-in-path") + 1]

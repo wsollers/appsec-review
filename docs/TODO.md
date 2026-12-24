@@ -527,6 +527,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5293 | [Model the code of app that its own Dockerfile builds](#t-5293-model-the-code-of-app-that-its-own-dockerfile-builds) | native | open |
 | T-5294 | [Let a repaired comparison end a contradiction it checked again](#t-5294-let-a-repaired-comparison-end-a-contradiction-it-checked-again) | native | open |
 | T-5295 | [Finish the fallback for refused model calls](#t-5295-finish-the-fallback-for-refused-model-calls) | review | open |
+| T-5296 | [Complete the source-only judgment after its first reviews](#t-5296-complete-the-source-only-judgment-after-its-first-reviews) | review | open |
 
 ## Active entries
 
@@ -6964,6 +6965,14 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** use `RefusalFallback` in the question loop of `job_lean_statement_check`, with its own rule for a yes from another model than the configured one. `index_checks` counts only the answers of the configured checker, so it must learn about those models too. Add a unit test for the bridge of the independent review club, whose own second model must not get a request that a Copilot model refused. Read the counts per job after the next review that meets a refusal.
 - **Done when:** a unit test shows a refused question of the statement check answered by the next model under that rule, the bridge has its test, and the metrics of a live review show which models refused and which answered.
 - **Refs:** `src/appsec_review/inference/refusal_fallback.py`, `src/appsec_review/jobs/job_lean_statement_check/asking.py`, `src/appsec_review/lean/determination/statement_check.py`, `src/appsec_review/jobs/job_independent_review_club/manager.py`, `docs/operations/model-profiles.md`
+### T-5296 — Complete the source-only judgment after its first reviews
+
+- **State:** open
+- **Area:** review
+- **Why:** `job_source_only_judgment` records one blind verdict per finding. It has been tested with scripted answers and with a few real calls on made-up code, not in a review. It has no visual dossier, because the generator needs a browser for the PDF.
+- **Scope:** Generate the dossier page and PDF with `scripts/generate-job-dossiers.py`; after the first reviews, compare verdicts, gaps, tokens and time with the review's own results, and ask the user whether the verdict may do more than stand beside them.
+- **Done when:** The job has its dossier, and the user has decided on the future role of the verdict from real runs.
+- **Refs:** `docs/operations/job_source_only_judgment.md`, `src/appsec_review/jobs/job_source_only_judgment/judge.py`, `scripts/generate-job-dossiers.py`.
 
 ## Legacy backlog
 

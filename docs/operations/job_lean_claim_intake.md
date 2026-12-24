@@ -251,7 +251,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `collect` | `collect.claims` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_claim_intake/job.py#L269) |
+| `collect` | `collect.claims` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_claim_intake/job.py#L272) |
 
 ### Accepted input declarations
 
@@ -356,6 +356,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_inference_security_review` | `claim_ledger` | `appsec-review/ledger-event/1` | current_out | required | reject |
 | `job_inference_security_review` | `independent_club_verification` | `appsec-review/independent-club-verification/1` | current_out | optional | gap |
 | `job_lean_model_generation` | `lean_snapshot_inventory` | `appsec-review/lean-snapshot-inventory/1` | current_out | optional | gap |
+| `job_lean_model_generation` | `lean_generated_sources` | `appsec-review/lean-generated-source/1` | current_out | optional | gap |
 
 ### Published dataset declarations
 
@@ -885,6 +886,11 @@ flowchart LR
   input_schema98["appsec-review/lean-snapshot-inventory/1"]
   producer98 --> input98 --> job
   input98 -. schema .-> input_schema98
+  producer99["job_lean_model_generation"]
+  input99["lean_generated_sources"]
+  input_schema99["appsec-review/lean-generated-source/1"]
+  producer99 --> input99 --> job
+  input99 -. schema .-> input_schema99
   output0["lean_claim_intake"]
   output_schema0["appsec-review/lean-claim-intake/1"]
   job --> output0

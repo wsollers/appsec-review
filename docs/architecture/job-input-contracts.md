@@ -10,7 +10,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 
 First-class Python `Artifact` objects ([`src/appsec_review/runtime/artifacts.py`](../../src/appsec_review/runtime/artifacts.py)
 and [`src/appsec_review/jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py)) are the
-single input, output, and dependency authority across all 51 registered jobs (`T-5275`).
+single input, output, and dependency authority across all 65 registered jobs (`T-5275`).
 Producers declare `PRODUCES: tuple[Artifact, ...]` (`Job.produces`), and consumers import those
 exact `Artifact` Python objects to declare `CONSUMES: tuple[Artifact, ...]` (`Job.consumes`).
 There are no per-job `datasets.py` files, no `handoff.json` or `latest.json` pointer envelopes,
@@ -46,7 +46,7 @@ tables and `docs/generated/inventory.json` directly from those live `Job` object
 ## Registry validation, dispatch classes, and DAG derivation
 
 [`runtime/registry.py`](../../src/appsec_review/runtime/registry.py) (`validate_registry_contracts`,
-invoked by `builtin_registry()`) validates the 51-job graph at import/build time:
+invoked by `builtin_registry()`) validates the 65-job graph at import/build time:
 
 1. Every artifact in `job.produces` declares `artifact.job == job.job_id` with a unique `artifact.name`
    within that producer, and no job consumes its own artifact.
@@ -65,7 +65,7 @@ Dagster `wave1_review` execute the exact same dependency projection.
 operational enums alongside `Artifact` edges:
 
 - **`DispatchClass`**:
-  - `REVIEW_GRAPH` (`"review_graph"`): the 49 review-graph jobs (enabled or disabled via
+  - `REVIEW_GRAPH` (`"review_graph"`): the 63 review-graph jobs (enabled or disabled via
     `[jobs.<job_id>.settings].enabled`).
   - `BUILD_CONTROLLER_CHILD` (`"internal_transaction"`): `job_build_iteration`, invoked per node
     transaction by the language-build iteration controller rather than as an unconditional top-level
@@ -151,5 +151,5 @@ The legacy handoff/admission stack has been deleted rather than wrapped:
   no `read_receipts` task-receipt injection, no recursive SHA-256 `tree_manifest` directory walks,
   and no `MAX_MANIFEST_BYTES` / `MAX_REFERENCES` ceilings.
 
-The [consumer read-path inventory](job-consumer-read-paths.md) lists all 51 jobs and their
+The [consumer read-path inventory](job-consumer-read-paths.md) lists all 65 jobs and their
 principal `Artifact` read boundaries.

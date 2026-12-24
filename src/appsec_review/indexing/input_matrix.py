@@ -164,6 +164,8 @@ INPUT_SOURCES: tuple[tuple[str, tuple[str, ...], str, tuple[str, ...], tuple[str
     # Proof-of-concept unit-test functions for the claims the judge agreed with: developer-facing files, hash-bound
     # by the handoff and shown by the final report; compile-checked, never linked or run.
     ("poc_generation", ("job_poc_generation",), "artifact_only", (), ("coverage",)),
+    # Verdicts reached from the source alone. Reports and metrics read them; no agent may.
+    ("source_only_judgment", ("job_source_only_judgment",), "protected", (), ("coverage",)),
     ("lean_formalization", ("job_lean_formalization",), "artifact_only", (), ("coverage",)),
     ("lean_history", ("job_lean_history",), "artifact_only", (), ("coverage",)),
     ("lean_model_generation", ("job_lean_model_generation",), "artifact_only", (), ("coverage",)),

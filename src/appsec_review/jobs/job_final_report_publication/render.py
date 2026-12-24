@@ -12,6 +12,7 @@ from collections import Counter
 import re
 from typing import Any, Iterable, Mapping, Sequence
 
+from appsec_review.jobs import source_only_view
 from appsec_review.observability.funnel import (
     COST_BASIS,
     FUNNEL_STAGE_ORDER,
@@ -479,6 +480,25 @@ def _effectiveness_funnel_lines(funnel: Mapping[str, Any]) -> list[str]:
     return lines
 
 
+def _source_only_lines(document: Mapping[str, Any] | None) -> list[str]:
+    """Both verdicts on every finding. The findings on which they differ come first and are marked."""
+    if document is None:
+        return []
+    lines = [f"## {source_only_view.TITLE}", "", source_only_view.NOTE, ""]
+    lines += [f"- {label.lower()}: {plain(text)}" for label, text in source_only_view.summary_lines(document)]
+    lines += [f"- gap: {plain(gap)}" for gap in source_only_view.general_gaps(document)]
+    rows = source_only_view.ordered_rows(document)
+    if rows:
+        lines += ["", "| | Finding | Review | Source only | Statement and reason |", "|---|---|---|---|---|"]
+    for row in rows:
+        lines.append(" | ".join((
+            "| **differs**" if row.get("comparison") == "differ" else "| ", plain(row.get("claim_id")),
+            plain(source_only_view.review_words(row)),
+            source_only_view.VERDICT_WORDS.get(row.get("verdict"), "unknown"),
+            f"{plain(row.get('statement'))} — {plain(source_only_view.row_reason(row))} |")))
+    return [*lines, ""]
+
+
 def _lean_verification_lines(lean_context: Any) -> list[str]:
     if lean_context is None:
         return []
@@ -592,7 +612,8 @@ def _lean_verification_lines(lean_context: Any) -> list[str]:
 
 def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: int,
                     dossier_formats: Mapping[str, Mapping[str, Mapping[str, str]] | None] | None = None,
-                    lean_context: Any | None = None) -> str:
+                    lean_context: Any | None = None,
+                    source_only: Mapping[str, Any] | None = None) -> str:
     settings = {"evidence": evidence_ids, "gaps": gap_ids}
     status, summary = report["status"], report["summary"]
     counts, accounting = summary["package_counts"], summary["accounting"]
@@ -683,6 +704,7 @@ def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: in
     lines += [""]
     lines += ["Execution and negative controls: **not performed by policy**. Compilation is not runtime proof.", ""]
     lines += _lean_verification_lines(lean_context)
+    lines += _source_only_lines(source_only)
     for key, title, artifact_key in (("remediation_planning", "Remediation proposals", "plan"),
                                      ("remediation_validation", "Remediation validation", "validation")):
         section = report[key]

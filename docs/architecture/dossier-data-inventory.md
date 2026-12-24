@@ -423,7 +423,7 @@ the pin a finding used. See [dependency intelligence](dependency-intelligence.md
 
 ## 6. Per-dataset visibility and retention
 
-All 51 registered jobs now declare first-class Python `Artifact` constants in
+All 65 registered jobs now declare first-class Python `Artifact` constants in
 [`src/appsec_review/jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py) (`ARTIFACTS_BY_JOB`,
 defined via [`src/appsec_review/runtime/artifacts.py`](../../src/appsec_review/runtime/artifacts.py)
 and bound on each job's `PRODUCES` / `Job.produces` tuple), replacing the retired per-job

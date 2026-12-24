@@ -68,6 +68,15 @@
       "description": "How many files the build compiles, with the incomplete ones. Absent in older inventories.",
       "minimum": 0,
       "maximum": 9223372036854775807
+    },
+    "generated_sources": {
+      "type": "array",
+      "description": "The files that the build wrote and compiled or included. The checkout does not have them. Absent when there are none, and in older inventories.",
+      "minItems": 1,
+      "maxItems": 100000,
+      "items": {
+        "$ref": "#/$defs/file"
+      }
     }
   },
   "$defs": {
@@ -160,7 +169,7 @@
     },
     "function_fingerprint": {
       "type": "object",
-      "description": "Digests leave out paths, line numbers and debug data. start_line and end_line may be missing only when compiler_generated is true, and source_path only when they are missing too. A row with outside set is never target code. unit is set only when the linkage name alone is ambiguous; callees then use linkage_name@unit. interface_sha256 covers the types of the parameters, the result and the variables that the function uses, following pointers once; a missing one is unknown, never equal. code_elsewhere lists lines of the target that are compiled into the function and stand outside its own, such as the initial values of members in a constructor; an older inventory does not have it. receives_object says whether a member function gets its object as this: false only for a static one, and missing if it is no member or this is unknown.",
+      "description": "Digests leave out paths, line numbers and debug data. start_line and end_line may be missing only when compiler_generated is true, and source_path only when they are missing too. A row with outside set is never target code. unit is set only when the linkage name alone is ambiguous; callees then use linkage_name@unit. interface_sha256 covers the types of the parameters, the result and the variables that the function uses, following pointers once; a missing one is unknown, never equal. code_elsewhere lists lines of the target that are compiled into the function and stand outside its own, such as the initial values of members in a constructor; an older inventory does not have it. receives_object says whether a member function gets its object as this: false only for a static one, and missing if it is no member or this is unknown. values_elsewhere_sha256 covers the initial values of changeable variables that the function names and another file defines; only the digests of callers and of the program include it, and it is missing if there is no such variable or in an older inventory.",
       "additionalProperties": false,
       "required": [
         "linkage_name",
@@ -324,6 +333,13 @@
             "boolean",
             "null"
           ]
+        },
+        "values_elsewhere_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
         }
       }
     },
@@ -346,6 +362,26 @@
           "minLength": 1,
           "maxLength": 2000,
           "pattern": "\\S"
+        }
+      }
+    },
+    "file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
         }
       }
     }

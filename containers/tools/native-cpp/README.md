@@ -81,7 +81,10 @@ pinning and live validation remain outstanding operator work, not results of off
 
 Replay now uses each accepted normalized command's working directory. Whole-program AST replay
 does not guess a declaration filter from the source text; seeded filters remain explicit
-per-command inputs. Replay receipts name output truncation. Binary inspection retains
+per-command inputs. With a filter, the AST dump is read as text and only the selected declarations
+are decoded; the result is the same as decoding the whole dump. A top-level declaration that isn't
+printed in Clang's usual layout is decoded in full. A replay runs up to four files at a time. Replay
+receipts name output truncation. Binary inspection retains
 per-artifact `nm` and `readelf` outcomes (including bounded stderr, timeouts and output cuts) and
 returns a partial-failure exit when either inspection fails. A successful empty symbol table is
 different from missing or failed inspection.

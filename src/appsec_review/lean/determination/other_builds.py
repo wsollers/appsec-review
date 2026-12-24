@@ -21,7 +21,8 @@ class OtherBuild:
     """What another project compiles at one place, compared with the functions of ours.
 
     ``project`` is the folder of the project, and ``.`` stands for the top folder. ``function_ids`` names our
-    functions there and is empty where only the other project has code. ``main_paths`` lists the files in which
+    functions there. It is empty where only the other project has code, or a version of a function that ours
+    has not while it also has each of ours. ``main_paths`` lists the files in which
     the other project has a ``main``. A row without lines and name is about the whole file: the other project
     compiles it, or may do so, and nothing could be compared. ``code_elsewhere`` has the target's lines that are
     compiled into the function and stand outside the row's own, as in the inventory.
