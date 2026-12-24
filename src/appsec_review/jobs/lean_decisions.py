@@ -27,6 +27,7 @@ from appsec_review.reporting.lean_marks import (
 from appsec_review.reporting.linked_page import Block, render_html, render_markdown
 from appsec_review.reporting.suite.lean_determination import LeanDecisions, make_marks, words
 from appsec_review.reporting.suite.lean_determination_pages import TITLE, Places, decision_page
+from appsec_review.reporting.suite.lean_determination_times import job_times
 from appsec_review.reporting.suite.lean_nothing_judged import Cause, NothingJudged, Supplied, group
 from appsec_review.reporting.suite.library_advisories import LibraryAdvisories
 from appsec_review.review.models import ClaimState
@@ -105,7 +106,8 @@ class PublishedDecisions:
             _from(folder, context.inputs(LEAN_RUN_RECORD)[0], context),
             {row.contract.id: f"{beside}/{round_folder(row.contract.id)}" for row in self.decisions.record.rounds}
             if beside else {}),
-            LibraryAdvisories(_context(context, DEPENDENCY_HANDOFF), _context(context, NATIVE_ADVISORY_LOOKUP)))
+            LibraryAdvisories(_context(context, DEPENDENCY_HANDOFF), _context(context, NATIVE_ADVISORY_LOOKUP)),
+            job_times(context.run_root, (*(row.job_id for row in self.decisions.record.jobs), LEAN_RUN_RECORD.job)))
 
 
 @dataclass(frozen=True, slots=True)

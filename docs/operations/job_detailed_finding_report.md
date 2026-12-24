@@ -76,7 +76,7 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 | acceptance | None declared |
 | integration | None declared |
 | live | None declared |
-| unit | `tests/unit/job_detailed_finding_report/test_contract_and_settings.py`<br>`tests/unit/job_detailed_finding_report/test_detailed_finding_report.py`<br>`tests/unit/job_detailed_finding_report/test_lean_decisions.py`<br>`tests/unit/lean_determination/test_decision_report.py`<br>`tests/unit/lean_determination/test_library_advisories.py`<br>`tests/unit/lean_determination/test_nothing_judged.py` |
+| unit | `tests/unit/job_detailed_finding_report/test_contract_and_settings.py`<br>`tests/unit/job_detailed_finding_report/test_detailed_finding_report.py`<br>`tests/unit/job_detailed_finding_report/test_lean_decisions.py`<br>`tests/unit/lean_determination/test_decision_report.py`<br>`tests/unit/lean_determination/test_determination_times.py`<br>`tests/unit/lean_determination/test_library_advisories.py`<br>`tests/unit/lean_determination/test_nothing_judged.py` |
 
 ### Dagster placement
 
