@@ -50,6 +50,7 @@ _CAN_CALL = "NOT SHOWN, BUT THEY CAN CALL THE FUNCTION"
 _ALL_AROUND = "THE ONLY FUNCTIONS IN WHICH THE ORDER MATTERS"
 _IS_CALLED = "NOT SHOWN, BUT SHOWN CODE CALLS THEM"
 _CALLS_CALLER = "NOT SHOWN, BUT THEY CALL ONE OF THE CALLERS"
+_PART_OF_CALLERS = "READ EACH OF THESE AS PART OF EVERY FUNCTION THAT CALLS IT"
 _NO_SOURCE = "NO SOURCE HERE, BUT THEY CALL THE FUNCTION DIRECTLY"
 _NO_SOURCE_ABOVE = "NO SOURCE HERE, BUT THEY CAN REACH THE FUNCTION THROUGH ONE OF ITS CALLERS"
 _INCLUDE = re.compile(r'\s*#\s*(?:include|import)\s*(?:"([^"]+)"|<([^>]*/[^>]+)>)')
@@ -789,8 +790,13 @@ def for_assumption(code: Code, assumption: ExternalAssumption, others: Mapping[s
     called, only_direct = {*direct, *every, *whole}, set(direct).difference(every)
     if not called:
         return shown.result(*groups)
-    groups += _brings(code, shown, called & code.graph.rows.keys())
-    return shown.result(*groups, lists=_unread_callers(code, shown, only_direct, called - only_direct))
+    alone = not every and not subjects(kind.PROGRAM)
+    groups += _brings(code, shown, called & code.graph.rows.keys(), alone=alone)
+    lists = _unread_callers(code, shown, only_direct, called - only_direct)
+    if only_direct:
+        _part_of_callers(code, shown, only_direct)
+        lists += (_further_up(code, shown, only_direct, alone=alone),)
+    return shown.result(*groups, lists=lists)
 
 
 def _with_threads(code: Code, assumption: ExternalAssumption) -> Selection | None:
@@ -907,10 +913,20 @@ def _may_change(code: Code, shown: _Shown, having: set[str]) -> tuple[_Group, ..
             _Group(kind.CAN_CALL, _CAN_CALL, set(shown.access.around).__contains__, settled=True))
 
 
-def _brings(code: Code, shown: _Shown, called: Iterable[str]) -> tuple[_Group, ...]:
-    """Of the functions not shown, those that can reach ``called``, and those that shown code calls."""
+def _calling(code: Code, key: str) -> frozenset[str]:
+    """The functions that call this one, directly or perhaps through a pointer, or that hand it to other code."""
+    return frozenset(code.graph.callers(key)) | code.handing_on(key)
+
+
+def _brings(code: Code, shown: _Shown, called: Iterable[str], *, alone: bool = False) -> tuple[_Group, ...]:
+    """Of the functions not shown, those that can reach ``called``, and those that shown code calls.
+
+    With ``alone`` a condition records nobody but the direct callers. Then only these count as callers here,
+    because each of them has to make the condition true whoever calls it.
+    """
     called = tuple(called)
-    callers = {*_nearest_first(called, code.graph.callers), *shown.sure}
+    callers = ({row for key in called for row in _calling(code, key)} if alone
+               else {*_nearest_first(called, code.graph.callers), *shown.sure})
     below = {*shown.called(but=called), *shown.passed_on}
     return (_Group(SourceListKind.CAN_CALL, _CAN_CALL, callers.__contains__, also=_not_compiled(code)),
             _Group(SourceListKind.IS_CALLED, _IS_CALLED, below.__contains__))
@@ -995,20 +1011,38 @@ def _unread_callers(code: Code, shown: _Shown, only_direct: set[str], every: set
     for heading, names in ((_NO_SOURCE, direct), (_NO_SOURCE_ABOVE, further)):
         if names:
             shown.note(_listing(heading, names))
-    lists = (SourceList.of(SourceListKind.CALLER_WITHOUT_SOURCE, unknown),)
-    return (*lists, _further_up(code, shown, only_direct)) if only_direct else lists
+    return (SourceList.of(SourceListKind.CALLER_WITHOUT_SOURCE, unknown),)
 
 
-def _further_up(code: Code, shown: _Shown, called: Iterable[str]) -> SourceList:
+def _part_of_callers(code: Code, shown: _Shown, called: Iterable[str]) -> None:
+    """Names the direct callers whose own callers the condition records as well.
+
+    Such a caller may hand on what it was given, because the decision is made again when one of its callers
+    changes. The agent then asks these callers whether they do. A caller that nobody calls, or that recorded
+    calls lead back to, stays in the question, so that somebody is always asked.
+    """
+    recorded = code.graph.rows.keys() & set(called)
+    above = {key: _calling(code, key) for key in recorded}
+
+    def returns(key: str) -> bool:
+        return any(key in above[item] for item in (key, *_nearest_first((key,), lambda item: above[item] & recorded)))
+
+    calling = frozenset().union(*above.values())
+    inner = sorted(key for key in recorded & calling if above[key] and not returns(key))
+    for text in _listings(_PART_OF_CALLERS, [_place_of(code.graph.rows[key]) for key in inner]) if inner else ():
+        shown.note(text)
+
+
+def _further_up(code: Code, shown: _Shown, called: Iterable[str], *, alone: bool) -> SourceList:
     """Who calls the direct callers of ``called``, for a condition that is only about these callers.
 
     They are named and not shown, because an answer must not rest on code that the condition does not record.
-    They matter when a caller only hands on what it was given.
+    They matter when a caller only hands on what it was given. Unless the condition is about these callers
+    ``alone``, a function that did not fit is already named as one that can call the function.
     """
-    callers = {row for key in code.graph.rows.keys() & set(called)
-               for row in code.graph.callers(key) | code.handing_on(key)}
+    callers = {row for key in code.graph.rows.keys() & set(called) for row in _calling(code, key)}
     names = [_place_of(row) for row in sorted(_next_written(code, callers, code.graph.callers), key=lambda row: row.key)
-             if shown.is_missing(row.key) and not shown.is_named(row.key)]
+             if shown.is_missing(row.key) and (alone or not shown.is_named(row.key))]
     if names:
         shown.note(_listing(_CALLS_CALLER, names))
     return SourceList.of(SourceListKind.CALLS_CALLER, names)

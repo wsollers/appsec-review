@@ -142,7 +142,7 @@ Some missing functions are listed by name, because the answer can depend on them
 | List | What is in it | Effect |
 | --- | --- | --- |
 | `NOT SHOWN, BUT THEY MAY CHANGE IT` | For a fact about an object: functions that can get the object, or for which the source doesn't clearly show that they can't | `yes` is ruled out |
-| `NOT SHOWN, BUT THEY CAN CALL THE FUNCTION` | Callers | `yes` is ruled out |
+| `NOT SHOWN, BUT THEY CAN CALL THE FUNCTION` | Callers at every step up. For a condition about the direct callers only: just these, and functions that hand the function on | `yes` is ruled out |
 | `NO SOURCE HERE, BUT THEY CALL THE FUNCTION DIRECTLY` | Direct callers that the compiler made or that belong to a library, with the target's functions that lead to them | For a condition about the direct callers only: `yes` is ruled out. For one about every caller or the whole program: only if nothing in the target's source leads to one of them |
 | `NOT SHOWN, BUT SHOWN CODE CALLS THEM` | Functions that shown code calls | `yes` is ruled out if one of them makes or changes the value in question |
 | `NOT SHOWN, BUT THEY CALL ONE OF THE CALLERS` | For a condition about the direct callers only: who calls these. They are named and never shown | `yes` is ruled out unless the model says that no direct caller hands on something the condition depends on |
@@ -177,6 +177,13 @@ condition holds? Its answer is saved as `passes_on`. Only a `no` there lets a `y
 no answer, the `yes` is saved as `cannot_tell` in the same way. The question is asked even if nothing calls the direct
 callers yet: the decision isn't reopened when such a function is added later, so each direct caller has to make the
 condition true by itself.
+
+A condition can also record who calls one of the direct callers, as `direct_callers:<that function>`. Then the decision
+is reopened when those functions change. The request names such a direct caller under `READ EACH OF THESE AS PART OF
+EVERY FUNCTION THAT CALLS IT`, and the model asks the second question about it together with each of its callers. What
+that caller sets itself for the call is then decided. A global or a member that neither of the two sets isn't, because
+nothing records the code that sets it. The recorded callers have to be shown like any direct caller. A direct caller
+that nothing calls, or that recorded calls lead back to, is asked about by itself.
 
 For the other lists, and for writes by other threads that aren't shown, the model's answer counts. Each saved answer
 has `lists`: every list its question had, how many entries were missing and up to 50 of their names. The decision

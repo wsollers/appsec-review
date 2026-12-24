@@ -62,7 +62,8 @@ _ESTABLISHED = "Does the source shown make this condition true in every case it 
 _HANDS_ON = ("Look at each direct caller by itself, as if nothing were known about the code that calls it, even where that "
              "code is shown. Does one of them hand on something that its own caller gave it, or that code outside it and "
              "outside what it calls sets, and that this condition depends on, without first making sure that the condition "
-             "holds?")
+             "holds? If `omitted` names callers to read as part of every function that calls them, do not ask this about "
+             "such a caller alone. Ask it about each function that calls it, with the caller's code in place of the call.")
 _OUTSIDE = ("Is this condition really about something outside the source shown, and does nothing in "
             "the source shown contradict it?")
 _THROUGH_WRAPPER = ("Does the source shown, together with the documented behaviour of what it calls outside "
