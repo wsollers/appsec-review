@@ -766,6 +766,11 @@ the object then needs no proof.
 Code outside the build is not followed. What such a function does with memory comes from a hand-written rule in
 `lean/extract/pointers.py`, also for memory it keeps and uses in a later call, such as the buffer given to `setvbuf`
 or a value that SQLite releases later. A function without a rule counts as able to change everything it can reach.
+The arguments that `main` gets in `argv` belong to the program: C keeps what the program last stored in them, so outside
+code changes them only if it is given their address. The environment (`envp`) counts as memory of the library.
+Files, directory entries, times, results of `getenv`, requests of curl, and connections and statements of SQLite are
+memory of the library too, but hold no address of the program unless the program stores it there itself. What the
+program gives a library for later, such as an option of curl, is in the rules.
 
 It is worked out once for all contracts of a build profile, and only if one of them has such a fact. An answer
 belongs to the exact text of the fact. It has `obstacles` where something could not be followed, for example a file

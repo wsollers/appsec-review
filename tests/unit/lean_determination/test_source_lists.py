@@ -31,7 +31,8 @@ WRITTEN = [{"kind": row.kind.value, "settled": row.settled, "count": row.count, 
 
 
 def about_the_callers(*lists: SourceList) -> CheckTask:
-    return assumption_task(Target().assumption, (EXCERPT,), (), lists)
+    target = Target()
+    return assumption_task(target.assumption, (EXCERPT,), (), lists, contract=target.contract)
 
 
 def answer(task: CheckTask, said: V.CheckAnswer = YES, passes_on: V.CheckAnswer | None = NO) -> StatementCheck:
@@ -130,11 +131,13 @@ def test_a_refutation_is_stopped_and_the_reason_names_what_was_not_shown(
         missing: tuple[SourceList, ...], passes_on: V.CheckAnswer, reason: V.UndecidedReason, words: str) -> None:
     target = Target()
     row, frozen, state = asked_again(
-        target, lambda lists: assumption_task(target.assumption, (EXCERPT,), (), lists), missing, passes_on=passes_on)
+        target, lambda lists: assumption_task(target.assumption, (EXCERPT,), (), lists, contract=target.contract),
+        missing, passes_on=passes_on)
     (found,) = refutation_obstacles(row, frozen, state)
     assert found.reason is reason
     assert found.text.endswith(words)
-    row, frozen, state = asked_again(target, lambda lists: assumption_task(target.assumption, (EXCERPT,), (), lists))
+    row, frozen, state = asked_again(target, lambda lists: assumption_task(
+        target.assumption, (EXCERPT,), (), lists, contract=target.contract))
     assert refutation_obstacles(row, frozen, state) == ()
 
 
