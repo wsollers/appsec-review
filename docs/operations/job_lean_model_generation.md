@@ -911,6 +911,36 @@ the caller and gives only results that the standard or the named version of the 
 | `std::string`: copying, assigning, appending, inserting and replacing text | Copying exactly one character without a value is `uninitRead`, because libstdc++ loads it. It copies longer texts with `memcpy`, which no sanitizer reports, so there the C++ standard is broken but the program goes on: `libPrecondition`. | Nothing: a proof needs a condition that the copied text is set, also if it comes from another string |
 | `atoi` | White space, a sign and digits. A number that does not fit an `int` is undefined behavior `libPrecondition`. | Any locale but the C locale |
 
+## The end of a map or set
+
+`end()` of a `std::map` leads to a part of the map object that is laid out like the start of a node. So
+`m.find(k)->second` for a missing key reads or overwrites the map itself or the members behind it. That memory is
+there, so without a check a model would report nothing, and neither would the sanitizers.
+
+The models therefore check that a node is not the end of its tree before they use it. A wrong use is undefined
+behavior `noElement`, which counts as invalid pointer arithmetic. The manifest says so with `tree_end` in
+`container_checks`. A manifest without it comes from a generator without the check.
+
+| Use of `std::map`, `multimap`, `set` or `multiset` | Reported |
+| --- | --- |
+| `*it` and `it->` at `end()`, also as `begin()` of an empty map, after `find`, `lower_bound` or a move, and in a node handle | `noElement` |
+| `++it`, `erase(it)` and `extract(it)` at `end()` | `noElement` |
+| `--it` at `begin()` | `noElement`, or `nullDeref` in an empty map |
+
+A node counts as the end if it is red and is its parent's parent, or if it is red, has no parent and is its own left
+neighbor. In a valid tree only the end is like that, because the root is black. A node at the start of a memory block
+is never the end. So the check doesn't report correct code, wherever the nodes come from.
+
+It doesn't cover these:
+
+- **`std::list` and `std::forward_list`:** nothing in memory tells the end of a list with entries from a node. The end
+  of a `forward_list` is a null pointer, so its use is reported anyway.
+- **A map that no longer exists** in an object that still does, such as `(*o).begin()->second` after `o.reset()` for a
+  `std::optional<std::map<...>>`: its memory may hold anything.
+- **Links that aren't those of a valid tree.** A contract that uses the word `map` rules them out.
+- **C++98 and other libraries than libstdc++.** For C++98 the models have the check, but the sanitizer builds don't, so
+  such an input shows up as a disagreement.
+
 ## Accesses that may leave a member
 
 A model checks every access against the whole object. It checks the end of a member only where it knows for which
@@ -982,6 +1012,9 @@ The list can't show these, so they need the reader's attention:
 - **A plain pointer from outside:** a `char *` or `void *` that the function receives may lead into an element of
   its caller. Only a claim about the caller shows that place.
 - **A conversion to a derived class** is taken at its word: `static_cast<RowNode *>(node)` counts as a whole `RowNode`.
+  If the pointer was made from a member that is smaller, the access is in `unchecked_limits`. If it comes from memory
+  that the function received, as in a list of the target's own whose end is no whole node, nothing shows it. A
+  contract that says how many bytes are readable there has to say so for the end too.
 
 ### Memory of which only a part may be in use
 

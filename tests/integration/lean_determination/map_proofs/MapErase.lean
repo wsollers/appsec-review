@@ -155,6 +155,7 @@ theorem erase_aux (h : nodes m 16 (.loc c i) = some (l1 ++ b :: l2)) (low : rank
   cxx_step wp_loadPtr b1 v1
   cxx_step wp_ptrAdd hc
   have q : Quiet m m2 := quiet_then s1 s2
+  cxx_step wp_checkElement
   cxx_step wp_erase (nodes_quiet h q) with m3 g hn s3
   replace hn : Blk m3 (.dyn b) .new 16 48 := hn
   have s3 : Same (fun d _ => (base : Int) ≤ rank d) m2 m3 := s3.mono fun d j _ hd =>

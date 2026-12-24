@@ -9,6 +9,10 @@ A node starts with its colour and the addresses of its parent, its left child an
 header of a tree has the root as its parent and the first and the last node as its children. The library
 does not check that it is given such a tree. Neither do these definitions: with other links they do the
 same steps, and report the first access that is not allowed.
+
+The header stands for the end of the tree and has no element. What lies behind it is part of the map or of
+the object around it, so reading an element there need not be an access that is not allowed. A model
+therefore runs `checkElement` or `checkPrevious` before it uses or moves an iterator.
 -/
 
 namespace CxxModel.StdTree
@@ -85,6 +89,47 @@ def decrement (x : Ptr) (s : Site) : M Ptr := do
     else
       let (_, y) ← climb .left x s
       pure y
+
+/-! ## The end of a tree -/
+
+/-- The header and the root are the only two that have each other as parent, and the root is black. The
+header of an empty tree has no root and is its own first node. -/
+def looksLikeHeader (x : Ptr) (s : Site) : M Bool := do
+  if (← color x s) != red then pure false
+  else
+    let root ← parent x s
+    if root.isNull then ptrEq (← child .left x s) x s else ptrEq (← parent root s) x s
+
+/-- The answer of a look at memory that changes nothing. Links that cannot be read answer no. -/
+def answer (look : M Bool) (m : Mem) : Bool :=
+  match look m with
+  | .ok b _ => b
+  | _ => false
+
+/-- Whether `x` is where a block starts. A header never is, because the comparison object of the map lies
+before it. A node that comes from `new` always is. -/
+def atStart : Ptr → Bool
+  | .loc _ i => i == 0
+  | .null => false
+
+/-- Whether `x` is the end of a tree and not one of its nodes. -/
+def isHeader (x : Ptr) (s : Site) (m : Mem) : Bool := !atStart x && answer (looksLikeHeader x s) m
+
+/-- Whether going back from `x` leads to the header. -/
+def isFirst (x : Ptr) (s : Site) (m : Mem) : Bool :=
+  !isHeader x s m && answer (do
+    if !(← child .left x s).isNull then pure false
+    else
+      let (x, y) ← climb .left x s
+      fun m => .ok (isHeader x s m || isHeader y s m) m) m
+
+/-- `x` has an element, and a next node or the end behind it. -/
+def checkElement (x : Ptr) (s : Site) : M Unit := fun m =>
+  if isHeader x s m then .ub .noElement s else .ok () m
+
+/-- A node comes before `x`. -/
+def checkPrevious (x : Ptr) (s : Site) : M Unit := fun m =>
+  if isFirst x s m then .ub .noElement s else .ok () m
 
 /-! ## Changing -/
 

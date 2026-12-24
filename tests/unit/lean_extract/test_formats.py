@@ -94,6 +94,13 @@ def test_a_wrong_argument_can_be_undefined_behavior_when_the_model_runs() -> Non
     assert "libPrecondition" in library_errors(support_modules())["CxxModel.Libc.formatAt"]
 
 
+def test_an_error_that_a_look_at_memory_keeps_to_itself_is_not_listed() -> None:
+    """The check looks at links that may be unreadable and only ever reports that there is no element."""
+    errors = library_errors(support_modules())
+    assert errors["CxxModel.StdTree.checkElement"] == errors["CxxModel.StdTree.checkPrevious"] == {"noElement"}
+    assert {"nullDeref", "oobRead"} <= errors["CxxModel.StdTree.looksLikeHeader"]
+
+
 def to_text(printer: str) -> str:
     return (
         '@format = private unnamed_addr constant [3 x i8] c"%f\\00", align 1\n'

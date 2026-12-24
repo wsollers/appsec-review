@@ -36,6 +36,7 @@ ERROR_KINDS: dict[str, frozenset[Kind]] = {
         "badEnum": (Kind.INVALID_CONVERSION,),
         "floatCast": (Kind.INVALID_CONVERSION,),
         "nullArith": (Kind.INVALID_POINTER_ARITHMETIC,),
+        "noElement": (Kind.INVALID_POINTER_ARITHMETIC,),
         "ptrArith": (Kind.INVALID_POINTER_ARITHMETIC,),
         "ptrCompare": (Kind.INVALID_POINTER_ARITHMETIC,),
         "inexactDiv": (Kind.INVALID_POINTER_ARITHMETIC,),
@@ -200,11 +201,17 @@ def _errors_named(text: str) -> set[str]:
     return {name for name in CONSTRUCTOR.findall(text) if name in ERROR_KINDS}
 
 
+def _is_yes_or_no(body: str) -> bool:
+    signature = body.partition(":=")[0]
+    return signature.rstrip().endswith(") : Bool") and signature.count("(") == signature.count(")")
+
+
 def library_errors(modules: Mapping[str, str]) -> dict[str, frozenset[str]]:
     """Every definition of the support library and the undefined behaviour its text can report.
 
     This reads the text and can only list too much. A name counts for every definition it could
     mean: one visible from the enclosing namespaces, or for ``x.f`` any ``f`` that belongs to a type.
+    A definition that is just a yes or no reports nothing, whatever it looked at.
     """
     own: dict[str, set[str]] = {}
     called: dict[str, set[str]] = {}
@@ -222,6 +229,10 @@ def library_errors(modules: Mapping[str, str]) -> dict[str, frozenset[str]]:
             if found:
                 name = ".".join([*inside, found[1]])
                 body = part[found.end() :]
+                if _is_yes_or_no(body):
+                    own.setdefault(name, set())
+                    called.setdefault(name, set())
+                    continue
                 own.setdefault(name, set()).update(_errors_named(body))
                 words = called.setdefault(name, set())
                 words |= {f".{w.rsplit('.', 1)[-1]}" for w in WORD.findall(body) if "." in w}

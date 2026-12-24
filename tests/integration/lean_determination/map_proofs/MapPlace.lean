@@ -73,6 +73,7 @@ theorem back_ok {a b j : Nat} (h : nodes m 16 (.loc c i) = some ns) (ha : ns[j]?
       (fun x m' => x = .loc r 0 ∧ Has m' r 0 (ptrBytes (start a)) ∧ Same (outside r 0 8) m m') E m := by
   unfold operator_246bc81d.run
   cxx_step wp_loadPtr hr v
+  cxx_step wp_checkPrevious h ha hb
   cxx_step wp_decrement h ha hb
   cxx_step wp_storePtr hr with m1 v1 s1
   exact ⟨rfl, v1, s1⟩

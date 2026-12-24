@@ -94,6 +94,26 @@ STRINGS_TEXT = """#include_next <bits/c++config.h>
 #undef _GLIBCXX_EXTERN_TEMPLATE
 #define _GLIBCXX_EXTERN_TEMPLATE -1
 """
+#: The header of the trees under std::map and std::set, in which each use of a node's element first checks that
+#: the node has one (``native_tree.h``). It keeps the lines of the library, because only a macro is put before it.
+#: The headers it includes come first, because they use the same name for something else. Before C++11 the
+#: library gets the element in another way, so nothing is checked there.
+TREE_HEADER = "strings/bits/stl_tree.h"
+TREE_HEADER_TEXT = """#include <bits/stl_algobase.h>
+#include <bits/allocator.h>
+#include <bits/stl_function.h>
+#include <ext/alloc_traits.h>
+#if __cplusplus >= 201103L
+#include <ext/aligned_buffer.h>
+extern "C" __PTRDIFF_TYPE__ lx_tree_element(const void *) noexcept;
+#endif
+#if __cplusplus > 201402L
+#include <bits/node_handle.h>
+#endif
+#define _M_ptr() _M_ptr() + lx_tree_element(this)
+#include_next <bits/stl_tree.h>
+#undef _M_ptr
+"""
 #: Flags of the two native builds. The first two of each are also used to link.
 SANITIZE = {
     "address": [
@@ -635,6 +655,7 @@ class Comparer:
             shutil.copyfile(Path(__file__).resolve().parent / file, folder / file)
         (folder / STRINGS).parent.mkdir(parents=True, exist_ok=True)
         (folder / STRINGS).write_text(STRINGS_TEXT)
+        (folder / TREE_HEADER).write_text(TREE_HEADER_TEXT)
         (folder / "cases.txt").write_text("\n".join(lines) + "\n")
         result = native_request(
             self.executor,

@@ -131,6 +131,16 @@
         "$ref": "#/$defs/variable"
       }
     },
+    "container_checks": {
+      "type": "array",
+      "description": "Wrong uses of standard containers that these models report although the memory is there. Without tree_end, a model may let the end of a std::map, multimap, set or multiset pass as an element. With it, a model reports a value read or written there, ++, erase and extract at the end and -- at the first element as invalid pointer arithmetic, or as a null pointer for -- in an empty tree. Lists are not covered. Absent means that nothing is checked.",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "tree_end"
+        ]
+      }
+    },
     "variable_starts": {
       "type": "array",
       "description": "What the variables of the models hold before any code of the program runs. There is a row for each variable of a function that is not constant, and for those that the contents of another row lead to. Absent when there are none.",

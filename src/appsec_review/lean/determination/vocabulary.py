@@ -428,6 +428,17 @@ class BuildComparisonResult(StrEnum):
     NOT_COMPARED = "not_compared"
 
 
+class ContainerCheck(StrEnum):
+    """A wrong use of a standard container that the models of a manifest report, although the memory is there.
+
+    ``tree_end``: the end of a std::map, multimap, set or multiset is used as an element. That is its value read,
+    written or formed a reference to, ``++``, ``erase`` and ``extract`` at the end, and ``--`` at the first element.
+    It is reported as invalid pointer arithmetic, or as a null pointer for ``--`` in an empty tree.
+    """
+
+    TREE_END = "tree_end"
+
+
 class DisagreementKind(StrEnum):
     """How the compiled code did something that the model of a function does not do on the same input.
 

@@ -112,6 +112,7 @@ theorem next' {b j : Nat} (h : nodes m 16 (.loc c i) = some ns) (hj : ns[j]? = s
       (fun x m' => x = .loc r 0 ∧ Has m' r 0 (ptrBytes (startOr (.loc c (i + 8)) ns[j + 1]?)) ∧ Same (outside r 0 8) m m') E m := by
   unfold operator_d73eea4e.run
   cxx_step wp_loadPtr hr v
+  cxx_step wp_checkElement
   cxx_step wp_increment h hj
   cxx_step wp_storePtr hr with m1 v1 s1
   exact ⟨rfl, v1, s1⟩
@@ -192,6 +193,7 @@ theorem lower_search {t : Ptr} (vals : ∀ b ∈ ns, Nums m (.dyn b) 32 16) (hx 
 theorem valptr' {Q : Ptr → Mem → Prop} (hn : Blk m (.dyn b) .new 16 48) (q : Q (.loc (.dyn b) 32) m) :
     wp (M_valptr_01c30cdf.run (start b)) Q E m := by
   unfold M_valptr_01c30cdf.run M_ptr_42747b6c.run M_addr_5921856b.run
+  cxx_step wp_checkElement
   cxx_step wp_ptrAdd hn
   exact q
 
