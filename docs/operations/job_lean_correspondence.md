@@ -158,13 +158,16 @@ reports no error and the function breaks a rule of C, returns something else or 
 | --- | --- | --- | --- | --- |
 | `checked_tile_bytes` | 8 bytes | no difference | 8 of 8 | 108 s |
 | `legacy_copy` | 8 bytes | no difference | 2 of 3 | 69 s |
+| `valid_flat_name` | 6, 10 and 52 bytes | not decided | not looked at | over 600 s each |
+| `frame_fill` | 80 bytes | not decided | not looked at | over 1,300 s |
 
 The third wrong rule for `legacy_copy` drops the limit of an array member, and that function has none. The check also
 lists every way through a function that no input within the bounds takes. `checked_tile_bytes` has one, `total == 0`
 after its factors were checked, which can never be true.
 
-- **A copy is expensive.** With 16 bytes `legacy_copy` was not decided in 90 seconds, so 8 to 16 bytes is what this
-  can do for a copy of any length. When time or memory runs out, the result says "not decided" and never "no difference".
+- **It is slow for loops and copies.** With 16 bytes `legacy_copy` was not decided in 90 seconds, and
+  `valid_flat_name`, a loop over the characters of a name, not in ten minutes even with 6 bytes. When time or memory
+  runs out, the result says "not decided" and never "no difference".
 - **It does not check the Lean text or the Lean library.** The C text is a second reading of the same form, so it
   finds errors made before that form, such as a wrong operator, size or offset.
 - **It does not show that an error the model reports is real.** Those inputs are left out.
