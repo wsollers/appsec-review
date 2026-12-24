@@ -3659,6 +3659,7 @@ stack_rule = "stack-routing/1"
 enabled_providers = ["cvss_v4", "application_risk_matrix", "ssvc_decision"]
 priority_policy = "organization_default/1"
 override_policy = "review_lead_only/1"
+assume_real = true
 
 [jobs.job_inference_security_review.settings.scoring.providers.cvss_v4]
 implementation = "first-reference-compatible/1"

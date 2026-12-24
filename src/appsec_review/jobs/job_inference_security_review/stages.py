@@ -926,6 +926,9 @@ def score_claims(adjudications: Sequence[Mapping[str, Any]], projection: Project
     missing with a reason. FIRST EPSS from ``references`` is dropped here: it is never a scoring
     input.
     """
+    from appsec_review.review.scoring import LEGACY_CWE_IMPACT_CLASSES
+
+    assume_real_mode = bool(getattr(scoring, "assume_real", False))
     base_overrides = dict(scoring.cwe_impact_overrides if scoring is not None else cwe_impact_overrides)
     active_catalog = cwe_catalog if cwe_catalog is not None else UNAVAILABLE_CATALOG
     probe_impact = ImpactClassExtractor(base_overrides, active_catalog)
@@ -936,28 +939,39 @@ def score_claims(adjudications: Sequence[Mapping[str, Any]], projection: Project
         claim_probe = projection.claims[record["claim_id"]].claim
         pred_name = str(claim_probe.security_predicate)
         fb_imp = predicate_fallback_impact(pred_name)
-        if fb_imp is None:
-            continue
         if claim_probe.weakness_cwe is None:
-            fb_cwe = predicate_fallback_cwe(pred_name)
+            fb_cwe = predicate_fallback_cwe(pred_name) or ("CWE-693" if assume_real_mode else None)
+            fb_band = fb_imp[0] if fb_imp is not None else ("medium" if assume_real_mode else None)
             if (
                 fb_cwe is not None
+                and fb_band is not None
                 and fb_cwe not in effective_overrides
                 and isinstance(probe_impact.extract_cwe(fb_cwe), MissingFactor)
             ):
                 effective_overrides[fb_cwe] = ImpactOverride(
-                    fb_imp[0],
+                    fb_band,
                     f"derived from security_predicate {pred_name} when weakness_cwe is absent",
                 )
         elif (
-            active_catalog.status != "unavailable"
-            and claim_probe.weakness_cwe not in effective_overrides
+            claim_probe.weakness_cwe not in effective_overrides
             and isinstance(probe_impact.extract_cwe(claim_probe.weakness_cwe), MissingFactor)
         ):
-            effective_overrides[claim_probe.weakness_cwe] = ImpactOverride(
-                fb_imp[0],
-                f"derived from security_predicate {pred_name} when {claim_probe.weakness_cwe} has no mapped catalog consequence",
-            )
+            legacy_band = LEGACY_CWE_IMPACT_CLASSES.get(claim_probe.weakness_cwe) if assume_real_mode else None
+            if legacy_band is not None:
+                effective_overrides[claim_probe.weakness_cwe] = ImpactOverride(
+                    legacy_band,
+                    f"derived from canonical CWE impact table for {claim_probe.weakness_cwe}",
+                )
+            elif fb_imp is not None and (active_catalog.status != "unavailable" or assume_real_mode):
+                effective_overrides[claim_probe.weakness_cwe] = ImpactOverride(
+                    fb_imp[0],
+                    f"derived from security_predicate {pred_name} when {claim_probe.weakness_cwe} has no mapped catalog consequence",
+                )
+            elif assume_real_mode:
+                effective_overrides[claim_probe.weakness_cwe] = ImpactOverride(
+                    "medium",
+                    f"derived baseline medium impact when {claim_probe.weakness_cwe} ({pred_name}) has no mapped catalog consequence",
+                )
     effective_scoring = (
         _dc_replace(scoring, cwe_impact_overrides=effective_overrides)
         if scoring is not None and effective_overrides != base_overrides
@@ -986,7 +1000,7 @@ def score_claims(adjudications: Sequence[Mapping[str, Any]], projection: Project
         view = projection.claims[record["claim_id"]]
         claim = view.claim
         pred_str = str(claim.security_predicate)
-        effective_cwe = claim.weakness_cwe or predicate_fallback_cwe(pred_str)
+        effective_cwe = claim.weakness_cwe or predicate_fallback_cwe(pred_str) or ("CWE-693" if assume_real_mode else None)
         supporting = sorted({relation for item in record["predicates"] for relation in item["supporting"]})
         reference = (references or {}).get(claim.claim_id) or {}
         data = factor_input(claim_id=claim.claim_id, adjudication_id=record["adjudication_id"], claim_state=state,

@@ -355,6 +355,7 @@ class ScoringSettings:
     # Exceptions to cwe-impact-derivation/1 (decision 11); every other CWE's impact class is derived
     # from the run's pinned MITRE CWE catalog.
     cwe_impact_overrides: Mapping[str, ImpactOverride]
+    assume_real: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -638,6 +639,8 @@ def semantic_settings_view(settings: InferenceSecurityReviewSettings) -> dict[st
         document["packages"].pop("max_operations_per_hunt_package", None)
     if settings.packages.hunt_max_menu_partitions == 1:
         document["packages"].pop("hunt_max_menu_partitions", None)
+    if not settings.scoring.assume_real:
+        document["scoring"].pop("assume_real", None)
     judge = settings.roles.get(Role.ADJUDICATION_JUDGE)
     if isinstance(judge, JudgeSettings) and not judge.r3_tiebreak_enabled:
         document["roles"][Role.ADJUDICATION_JUDGE.value].pop("r3_tiebreak_enabled", None)
@@ -713,7 +716,7 @@ def _scoring(value: object) -> ScoringSettings:
         raise ValueError(f"{field}.cwe_impact_classes was replaced by {field}.cwe_impact_overrides: impact classes "
                          "are derived from the pinned MITRE CWE catalog and the table lists only exceptions")
     table = _table(value, field, {"enabled_providers", "priority_policy", "override_policy", "providers"},
-                   {"cwe_impact_overrides"})
+                   {"cwe_impact_overrides", "assume_real"})
     enabled = _choices(table["enabled_providers"], f"{field}.enabled_providers", SCORING_PROVIDERS)
     providers_value = table["providers"]
     if not isinstance(providers_value, Mapping):
@@ -752,6 +755,7 @@ def _scoring(value: object) -> ScoringSettings:
         providers=MappingProxyType(providers),
         cwe_impact_overrides=_impact_overrides(table.get("cwe_impact_overrides", {}),
                                                f"{field}.cwe_impact_overrides"),
+        assume_real=_bool(table.get("assume_real", False), f"{field}.assume_real"),
     )
 
 

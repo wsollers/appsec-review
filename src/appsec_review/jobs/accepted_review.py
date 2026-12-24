@@ -1098,6 +1098,11 @@ def merge_promoted_club_into_verified_review(
         if pair not in seen_bindings:
             seen_bindings.add(pair)
             extra_bindings.append(pair)
+    for s_ref in promoted.score_refs:
+        spair = (str(s_ref["path"]), str(s_ref["sha256"]))
+        if spair not in seen_bindings:
+            seen_bindings.add(spair)
+            extra_bindings.append(spair)
     if promoted.manifest_ref is not None:
         mpair = (str(promoted.manifest_ref["path"]), str(promoted.manifest_ref["sha256"]))
         if mpair not in seen_bindings:

@@ -121,7 +121,7 @@ from appsec_review.review.streaming_pipeline import (
     ReanalysisTicket,
     evaluate_reanalysis_eligibility,
 )
-from appsec_review.jobs.accepted_review import accepted_handoff_binding, project_finding, read_job_outputs
+from appsec_review.jobs.accepted_review import accepted_handoff_binding, project_finding, project_score, read_job_outputs
 from appsec_review.jobs.artifacts import EMBEDDED_BLUE_CHALLENGES, INDEPENDENT_CLUB_VERIFICATION
 from appsec_review.review.claims import normalize_cwe
 from appsec_review.review.scoring.application_matrix import LEGACY_CWE_IMPACT_CLASSES
@@ -132,7 +132,7 @@ from appsec_review.review.scope import AcceptedScope
 from appsec_review.review.warrants import PredicateWarrant, WarrantScope, warrant_from_json, warrant_json
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from appsec_review.runtime.units import UnitContext
-from appsec_review.storage import atomic_json, canonical_json, file_sha256
+from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
 from appsec_review.storage.shared import (
     current as current_shared_owner,
     publish_named,
@@ -997,6 +997,7 @@ class SynthesizedPromotedClubFinding:
     poc_candidate: PocCandidate
     confirmed_relations: list[dict[str, Any]]
     relations_ref: dict[str, str] | None
+    score_refs: tuple[dict[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1006,6 +1007,8 @@ class PromotedClubFindings:
     package_records: dict[str, dict[str, Any]] = field(default_factory=dict)
     relations_by_claim: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     manifest_ref: dict[str, str] | None = None
+    score_refs: tuple[dict[str, str], ...] = ()
+    score_records: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 def _read_declared_club_json(
@@ -1313,6 +1316,11 @@ def synthesize_promoted_club_finding(
     ship_block_settings: ShipBlockSettings = ShipBlockSettings(),
     require_distinct_model: bool = True,
     proposition_severity: str | None = None,
+    policy_sha256: str | None = None,
+    scoring_settings: Any | None = None,
+    cwe_catalog: Any | None = None,
+    evidence: Any | None = None,
+    warrants: Sequence[PredicateWarrant] | None = None,
 ) -> SynthesizedPromotedClubFinding | None:
     """Synthesize hash-bound downstream review-package, finding-package/2, PocCandidate, and relations."""
     from appsec_review.jobs.job_poc_generation.candidates import (
@@ -1572,19 +1580,206 @@ def synthesize_promoted_club_finding(
         if state_val == ClaimState.CONFIRMED.value or verifier_independent
         else None
     )
-    club_severity = _derive_club_finding_severity(
-        proposition,
-        explicit_severity=proposition_severity,
+    del proposition_severity
+    from appsec_review.jobs.job_inference_security_review import stages as isr_stages
+    from appsec_review.review.references import load_cwe_reference
+    from appsec_review.review.scoring import (
+        UNAVAILABLE_CATALOG,
+        ImpactCatalog,
+        ImpactOverride,
+        ScoreRequest,
+        consumed_factors,
+        default_registry,
+        registry_from_settings,
     )
-    sb_inputs = ShipBlockInputs(
+    from appsec_review.review.scoring.factors import (
+        ImpactClassExtractor,
+        MissingFactor,
+        factor_input,
+        predicate_fallback_cwe,
+    )
+
+    active_catalog = cwe_catalog
+    if active_catalog is None:
+        try:
+            active_catalog = ImpactCatalog.from_reference(load_cwe_reference(resolved_run))
+        except Exception:  # noqa: BLE001
+            active_catalog = UNAVAILABLE_CATALOG
+
+    base_overrides: dict[str, Any] = (
+        dict(scoring_settings.cwe_impact_overrides)
+        if scoring_settings is not None and hasattr(scoring_settings, "cwe_impact_overrides")
+        else {cwe_k: ImpactOverride(imp_v, "default club CWE impact override")
+              for cwe_k, imp_v in _CLUB_CWE_IMPACT_OVERRIDES.items()}
+    )
+    assume_real_mode = (
+        bool(getattr(scoring_settings, "assume_real", True))
+        if scoring_settings is not None
+        else True
+    )
+    probe_impact = ImpactClassExtractor(base_overrides, active_catalog)
+    effective_overrides = dict(base_overrides)
+    pred_str = proposition.security_predicate.value
+    norm_claim_cwe = normalize_cwe(claim.weakness_cwe) if claim.weakness_cwe else (
+        normalize_cwe(proposition.cwe_id) if proposition.cwe_id else None
+    )
+    fb_imp = predicate_fallback_impact(pred_str)
+    if norm_claim_cwe is None:
+        effective_cwe = predicate_fallback_cwe(pred_str) or ("CWE-693" if assume_real_mode else None)
+        fb_band = fb_imp[0] if fb_imp is not None else ("medium" if assume_real_mode else None)
+        if (
+            effective_cwe is not None
+            and fb_band is not None
+            and effective_cwe not in effective_overrides
+            and isinstance(probe_impact.extract_cwe(effective_cwe), MissingFactor)
+        ):
+            effective_overrides[effective_cwe] = ImpactOverride(
+                fb_band,
+                f"derived from security_predicate {pred_str} when weakness_cwe is absent",
+            )
+    else:
+        effective_cwe = norm_claim_cwe
+        if (
+            effective_cwe not in effective_overrides
+            and isinstance(probe_impact.extract_cwe(effective_cwe), MissingFactor)
+        ):
+            legacy_band = LEGACY_CWE_IMPACT_CLASSES.get(effective_cwe) if assume_real_mode else None
+            if legacy_band is not None:
+                effective_overrides[effective_cwe] = ImpactOverride(
+                    legacy_band,
+                    f"derived from canonical CWE impact table for {effective_cwe}",
+                )
+            elif fb_imp is not None and (active_catalog.status != "unavailable" or assume_real_mode):
+                effective_overrides[effective_cwe] = ImpactOverride(
+                    fb_imp[0],
+                    f"derived from security_predicate {pred_str} when {effective_cwe} has no mapped catalog consequence",
+                )
+            elif assume_real_mode:
+                effective_overrides[effective_cwe] = ImpactOverride(
+                    "medium",
+                    f"derived baseline medium impact when {effective_cwe} ({pred_str}) has no mapped catalog consequence",
+                )
+
+    if scoring_settings is not None and hasattr(scoring_settings, "enabled_providers"):
+        eff_scoring = (
+            replace(scoring_settings, cwe_impact_overrides=effective_overrides, assume_real=assume_real_mode)
+            if hasattr(scoring_settings, "__dataclass_fields__")
+            else scoring_settings
+        )
+        score_registry = registry_from_settings(eff_scoring, active_catalog)
+    else:
+        score_registry = default_registry(
+            effective_overrides,
+            catalog=active_catalog,
+            assume_real=assume_real_mode,
+        )
+
+    valid_support_ids = {r.relation_id for r in relations if r.kind is RelationKind.SUPPORTS}
+    if predicates:
+        score_predicates = [
+            {
+                **dict(p),
+                "supporting": [
+                    str(rid)
+                    for rid in (p.get("supporting") or ())
+                    if str(rid) in valid_support_ids
+                ],
+            }
+            for p in predicates
+        ]
+    else:
+        score_predicates = [
+            {
+                "predicate": pred_k.value,
+                "required": True,
+                "outcome": "satisfied",
+                "supporting": [
+                    r.relation_id
+                    for r in counted_relations
+                    if r.predicate is pred_k and r.relation_id in valid_support_ids
+                ],
+            }
+            for pred_k in dict.fromkeys(r.predicate for r in counted_relations)
+        ]
+
+    supporting_rel_ids = sorted({
+        rid
+        for item in score_predicates
+        for rid in item.get("supporting", ())
+    })
+    warrants_for_score: list[PredicateWarrant] | None = None
+    if warrants is not None:
+        warrant_by_rel = {w.relation_id: w for w in warrants if w.claim_id == claim.claim_id}
+        if all(rid in warrant_by_rel for rid in supporting_rel_ids):
+            warrants_for_score = list(warrant_by_rel.values())
+
+    scope_threats_by_path, source_paths_by_id = isr_stages._load_scope_threat_and_source_maps(evidence)
+    threat_extractor = isr_stages._StageThreatExtractor({}, scope_threats_by_path)
+    factor_registry = isr_stages._stage_factor_registry(effective_overrides, active_catalog, threat_extractor)
+    f_data = factor_input(
+        claim_id=claim.claim_id,
+        adjudication_id=adjudication_id,
         claim_state=ClaimState(state_val),
-        technical_severity=None,
-        severity_score_id=None,
-        lead_families=(),
+        weakness_cwe=effective_cwe,
+        affected_entities=claim.affected_entities,
+        predicates=score_predicates,
+        relations=relations,
+        source=evidence,
         kev_listed=None,
-        verifier_model_distinct=bool(verifier_model_distinct),
-        severity_missing_factors=("unscored_independent_club_finding",),
-        severity_floor=club_severity,
+        warrants=warrants_for_score,
+        security_predicate=pred_str,
+    )
+    f_data = isr_stages._enrich_factor_input_tags(f_data, claim, {}, evidence, source_paths_by_id)
+
+    eff_policy_sha = policy_sha256 or sha256_hex({"adjudication_policy": "r5", "cohort": COHORT_ID})
+    claim_score_entries: list[dict[str, Any]] = []
+    projected_scores: list[dict[str, Any]] = []
+    score_refs_list: list[dict[str, str]] = []
+
+    for provider_id in score_registry.ids():
+        provider_obj = score_registry.get(provider_id)
+        wanted_factors = consumed_factors(provider_obj)
+        s_req = ScoreRequest(
+            claim_id=claim.claim_id,
+            adjudication_id=adjudication_id,
+            claim_state=ClaimState(state_val),
+            weakness_cwe=effective_cwe,
+            evidence_relation_ids=tuple(supporting_rel_ids),
+            environment_sha256=None,
+            policy_sha256=eff_policy_sha,
+            scorer_actor_id=isr_stages.scorer_actor(provider_obj.implementation_version),
+            factors=factor_registry.extract(f_data, wanted_factors) if wanted_factors else None,
+        )
+        s_outcome = score_registry.score(provider_id, s_req)
+        if isinstance(s_outcome, Gap):
+            continue
+        score_pkg_doc = isr_stages.score_package_json(s_outcome)
+        if schemas is not None:
+            schemas.validate("score-package", score_pkg_doc)
+        score_path = promoted_dir / "scores" / f"{score_pkg_doc['score_id']}.json"
+        atomic_bytes(score_path, canonical_json(score_pkg_doc))
+        s_ref = _bound_sidecar_ref(resolved_run, score_path)
+        score_refs_list.append(s_ref)
+        projected_scores.append(project_score(s_ref, score_pkg_doc))
+        sev_dim = score_pkg_doc["technical_severity"]
+        claim_score_entries.append({
+            "score_id": score_pkg_doc["score_id"],
+            "claim_id": claim.claim_id,
+            "sha256": s_ref["sha256"],
+            "file": score_path.name,
+            "provider": s_outcome.implementation_version,
+            "band": score_pkg_doc["native"].get("rating"),
+            "missing_factors": score_pkg_doc["missing_factors"],
+            "technical_severity": sev_dim["rating"] if sev_dim else None,
+            "severity_assessment": score_pkg_doc["severity_assessment"],
+        })
+
+    sb_inputs, sb_displayed = isr_stages._ship_block_inputs(
+        ClaimState(state_val),
+        claim_score_entries,
+        {},
+        (),
+        bool(verifier_model_distinct),
     )
     sb_decision = ship_block.decide(
         sb_inputs,
@@ -1595,7 +1790,7 @@ def synthesize_promoted_club_finding(
         sb_inputs,
         adjudication_id=adjudication_id,
         verification_review_id=verification_review_id,
-        displayed_context={"reference_cvss": [], "non_deciding_scores": []},
+        displayed_context=sb_displayed,
     )
     valid_gap_ids = sorted({
         str(g)
@@ -1607,6 +1802,7 @@ def synthesize_promoted_club_finding(
         fallback=proposition.security_predicate.value,
         limit=200,
     )
+    dedup_score_ids = sorted({entry["score_id"] for entry in claim_score_entries if entry.get("score_id")})[:16]
 
     finding_body: dict[str, Any] = {
         "schema": FINDING_PACKAGE_SCHEMA,
@@ -1620,7 +1816,7 @@ def synthesize_promoted_club_finding(
         "analyst_assessed_evidence": analyst_assessed,
         "missing_predicates": missing_predicates,
         "verification_review_id": verification_review_id,
-        "scores": [],
+        "scores": dedup_score_ids,
         "poc": None,
         "attack_chains": [],
         "remediation_inputs": {"safe_regression_artifact": None},
@@ -1656,8 +1852,11 @@ def synthesize_promoted_club_finding(
     atomic_json(finding_path, finding_package_doc)
     finding_ref = _bound_sidecar_ref(resolved_run, finding_path)
 
+    ordered_proj_scores = sorted(projected_scores, key=lambda s: str(s["score_id"]))
+    scored_rating = sb_inputs.technical_severity
+    scored_floor = sb_inputs.severity_floor or scored_rating
     finding_projection: dict[str, Any] = {
-        **project_finding(finding_ref, finding_package_doc, ()),
+        **project_finding(finding_ref, finding_package_doc, ordered_proj_scores),
         "schema": FINDING_PACKAGE_SCHEMA,
         "package_id": package_id,
         "cohort": COHORT_ID,
@@ -1669,9 +1868,15 @@ def synthesize_promoted_club_finding(
         "verifier_independent": bool(verifier_independent),
         "origin_lanes": [Lane.HUNT.value],
         "proposal_packages": [package_id],
-        "severity": club_severity,
-        "technical_severity": club_severity,
-        "severity_floor": club_severity,
+        **(
+            {
+                "severity": scored_rating,
+                "technical_severity": scored_rating,
+                "severity_floor": scored_floor,
+            }
+            if scored_rating is not None
+            else ({"severity_floor": scored_floor} if scored_floor is not None else {})
+        ),
     }
 
     def _clean_locator(raw_loc: Any) -> str:
@@ -1840,6 +2045,7 @@ def synthesize_promoted_club_finding(
         poc_candidate=poc_candidate,
         confirmed_relations=confirmed_relations,
         relations_ref=relations_ref,
+        score_refs=tuple(sorted(score_refs_list, key=lambda r: r["path"])),
     )
 
 
@@ -1971,6 +2177,8 @@ def load_promoted_club_findings(run_root: Path) -> PromotedClubFindings:
     findings: dict[str, dict[str, Any]] = {}
     package_records: dict[str, dict[str, Any]] = {}
     relations_by_claim: dict[str, list[dict[str, Any]]] = {}
+    all_score_refs: list[dict[str, str]] = []
+    score_records: dict[str, dict[str, str]] = {}
 
     for item in raw_items:
         if not isinstance(item, Mapping):
@@ -2014,14 +2222,41 @@ def load_promoted_club_findings(run_root: Path) -> PromotedClubFindings:
         ):
             raise IntegrityError(f"promoted club finding_package artifact disagrees with {f_id}")
 
-        projected_f = project_finding(f_ref, f_doc, ())
+        item_proj_scores: list[dict[str, Any]] = []
+        raw_score_refs = item.get("score_packages")
+        if isinstance(raw_score_refs, list):
+            for raw_s_ref in raw_score_refs:
+                if not isinstance(raw_s_ref, Mapping) or not ({"path", "sha256"} <= set(raw_s_ref)):
+                    raise IntegrityError(f"promoted club score reference for {f_id} is malformed")
+                s_ref = {"path": str(raw_s_ref["path"]), "sha256": str(raw_s_ref["sha256"])}
+                s_doc = read_bound_json(resolved_root, s_ref)
+                if not isinstance(s_doc, Mapping) or s_doc.get("claim_id") != claim_id:
+                    raise IntegrityError(f"promoted club score artifact disagrees with {claim_id}")
+                sid = str(s_doc.get("score_id") or "")
+                if not sid:
+                    raise IntegrityError(f"promoted club score artifact lacks score_id for {claim_id}")
+                score_records[sid] = s_ref
+                all_score_refs.append(s_ref)
+                item_proj_scores.append(project_score(s_ref, s_doc))
+        elif f_doc.get("scores"):
+            for sid in f_doc["scores"]:
+                cand_s_path = (resolved_root / raw_f_ref["path"]).resolve().parent.parent / "scores" / f"{sid}.json"
+                if cand_s_path.is_file():
+                    s_ref = artifact_ref(resolved_root, cand_s_path)
+                    s_doc = read_bound_json(resolved_root, s_ref)
+                    score_records[str(sid)] = s_ref
+                    all_score_refs.append(s_ref)
+                    item_proj_scores.append(project_score(s_ref, s_doc))
+        item_proj_scores.sort(key=lambda s: str(s["score_id"]))
+
+        projected_f = project_finding(f_ref, f_doc, item_proj_scores)
         sb_proj = projected_f.get("ship_block") if isinstance(projected_f.get("ship_block"), Mapping) else {}
         loaded_sev = (
-            _clean_club_severity(item.get("technical_severity"))
+            _clean_club_severity(sb_proj.get("technical_severity"))
+            or _clean_club_severity(item.get("technical_severity"))
             or _clean_club_severity(item.get("severity"))
-            or _clean_club_severity(item.get("severity_floor"))
-            or _clean_club_severity(sb_proj.get("technical_severity"))
             or _clean_club_severity(sb_proj.get("technical_severity_floor"))
+            or _clean_club_severity(item.get("severity_floor"))
             or _derive_club_cwe_predicate_severity(item.get("weakness_cwe"), item.get("security_predicate"))
         )
         findings[f_id] = {
@@ -2106,12 +2341,18 @@ def load_promoted_club_findings(run_root: Path) -> PromotedClubFindings:
         if cand.package_id not in package_records:
             raise IntegrityError(f"promoted club poc_candidate {cand.claim_id} references unknown package {cand.package_id}")
 
+    dedup_s_refs = tuple(
+        {"path": p_s, "sha256": sha_s}
+        for p_s, sha_s in sorted({(r["path"], r["sha256"]) for r in all_score_refs})
+    )
     return PromotedClubFindings(
         poc_candidates=poc_candidates,
         findings=findings,
         package_records=package_records,
         relations_by_claim=relations_by_claim,
         manifest_ref=manifest_ref,
+        score_refs=dedup_s_refs,
+        score_records=score_records,
     )
 
 
@@ -3828,6 +4069,35 @@ def finalize_independent_club_verification(
     bridge_gaps = [str(g) for g in preverified_doc.get("gaps", ())]
     ordered_items = sorted(preverified_doc.get("items", ()), key=lambda item: int(item["idx"]))
 
+    from appsec_review.review.references import load_cwe_reference
+    from appsec_review.review.scoring import UNAVAILABLE_CATALOG, ImpactCatalog
+    from appsec_review.review.scoring.evidence_source import AcceptedEvidenceSource
+
+    try:
+        club_cwe_catalog = ImpactCatalog.from_reference(load_cwe_reference(run_root))
+    except Exception:  # noqa: BLE001
+        club_cwe_catalog = UNAVAILABLE_CATALOG
+
+    club_score_core: RetrievalCore | None = None
+    club_evidence_source: AcceptedEvidenceSource | None = None
+    scope_manifest_path = getattr(scope, "manifest_path", None)
+    scope_run_id = getattr(scope, "run_id", None)
+    if (
+        ordered_items
+        and isinstance(scope_manifest_path, Path)
+        and scope_manifest_path.is_file()
+        and isinstance(scope_run_id, str)
+    ):
+        with contextlib.suppress(Exception):
+            club_score_core = RetrievalCore(
+                run_root.parent,
+                scope_run_id,
+                manifest_sha256=scope.manifest_sha256,
+                manifest_path=scope_manifest_path,
+                limits=RetrievalLimits(timeout_ms=10_000),
+            )
+            club_evidence_source = AcceptedEvidenceSource(club_score_core, scope)
+
     seen_club_claim_ids: set[str] = set()
     promoted_claim_ids: set[str] = set()
     proposition_records: list[dict[str, Any]] = []
@@ -3837,190 +4107,201 @@ def finalize_independent_club_verification(
     independent_count = 0
     disputed_verified_count = 0
 
-    for raw_item in ordered_items:
-        prop = _parse_proposition(raw_item["proposition"])
-        claim = claim_from_json(raw_item["claim"])
-        area_paths = tuple(str(p) for p in raw_item.get("area_paths", ()))
-        caller_ids = tuple(str(c) for c in raw_item.get("caller_ids", ()))
-        granted_entities = tuple(str(e) for e in raw_item.get("granted_entities", ()))
-        v_meta = {str(k): dict(v) for k, v in dict(raw_item.get("entity_meta") or {}).items()}
-        relations = [relation_from_json(r) for r in raw_item.get("relations", ())]
-        rel_gaps = [gap_from_json(g) for g in raw_item.get("rel_gaps", ())]
-        outcome_gaps = [gap_from_json(g) for g in raw_item.get("outcome_gaps", ())]
-        ind_gaps = [gap_from_json(g) for g in raw_item.get("ind_gaps", ())]
-        claim_warrants = {
-            str(k): warrant_from_json(v)
-            for k, v in dict(raw_item.get("claim_warrants") or {}).items()
-        }
-        verifier_worker_gap = (
-            None
-            if raw_item.get("verifier_worker_gap") is None
-            else gap_from_json(raw_item["verifier_worker_gap"])
-        )
-        request_check_ref = (
-            None
-            if raw_item.get("request_check_ref") is None
-            else {str(k): str(v) for k, v in dict(raw_item["request_check_ref"]).items()}
-        )
-        receipt_ref = (
-            None
-            if raw_item.get("verifier_receipt_ref") is None
-            else {str(k): str(v) for k, v in dict(raw_item["verifier_receipt_ref"]).items()}
-        )
-        independent = bool(raw_item["verifier_independent"])
-        cid = str(raw_item["verifier_cell_id"])
-        verifier_status = str(raw_item["verifier_status"])
-        v_model_distinct = bool(raw_item["v_model_distinct"])
-        v_provider_distinct = bool(raw_item["v_provider_distinct"])
-        bounces_executed = int(raw_item.get("bounces_executed", 0))
+    try:
+      for raw_item in ordered_items:
+          prop = _parse_proposition(raw_item["proposition"])
+          claim = claim_from_json(raw_item["claim"])
+          area_paths = tuple(str(p) for p in raw_item.get("area_paths", ()))
+          caller_ids = tuple(str(c) for c in raw_item.get("caller_ids", ()))
+          granted_entities = tuple(str(e) for e in raw_item.get("granted_entities", ()))
+          v_meta = {str(k): dict(v) for k, v in dict(raw_item.get("entity_meta") or {}).items()}
+          relations = [relation_from_json(r) for r in raw_item.get("relations", ())]
+          rel_gaps = [gap_from_json(g) for g in raw_item.get("rel_gaps", ())]
+          outcome_gaps = [gap_from_json(g) for g in raw_item.get("outcome_gaps", ())]
+          ind_gaps = [gap_from_json(g) for g in raw_item.get("ind_gaps", ())]
+          claim_warrants = {
+              str(k): warrant_from_json(v)
+              for k, v in dict(raw_item.get("claim_warrants") or {}).items()
+          }
+          verifier_worker_gap = (
+              None
+              if raw_item.get("verifier_worker_gap") is None
+              else gap_from_json(raw_item["verifier_worker_gap"])
+          )
+          request_check_ref = (
+              None
+              if raw_item.get("request_check_ref") is None
+              else {str(k): str(v) for k, v in dict(raw_item["request_check_ref"]).items()}
+          )
+          receipt_ref = (
+              None
+              if raw_item.get("verifier_receipt_ref") is None
+              else {str(k): str(v) for k, v in dict(raw_item["verifier_receipt_ref"]).items()}
+          )
+          independent = bool(raw_item["verifier_independent"])
+          cid = str(raw_item["verifier_cell_id"])
+          verifier_status = str(raw_item["verifier_status"])
+          v_model_distinct = bool(raw_item["v_model_distinct"])
+          v_provider_distinct = bool(raw_item["v_provider_distinct"])
+          bounces_executed = int(raw_item.get("bounces_executed", 0))
 
-        if prop.disputed_by_embedded_blue:
-            disputed_verified_count += 1
-        if independent:
-            independent_count += 1
+          if prop.disputed_by_embedded_blue:
+              disputed_verified_count += 1
+          if independent:
+              independent_count += 1
 
-        scope_entities = set(granted_entities) | all_board_entities
-        adj = adjudicate(
-            claim,
-            relations,
-            verifier_independent=independent,
-            scope_entities=scope_entities,
-            existing_claim_ids=seen_club_claim_ids,
-            verifier_gap=verifier_worker_gap,
-            round=bounces_executed,
-            warrants=list(claim_warrants.values()) if warrants_enabled else None,
-            warrant_policy_enabled=warrants_enabled,
-        )
-        seen_club_claim_ids.add(claim.claim_id)
-        state_counts[adj.state.value] += 1
+          scope_entities = set(granted_entities) | all_board_entities
+          adj = adjudicate(
+              claim,
+              relations,
+              verifier_independent=independent,
+              scope_entities=scope_entities,
+              existing_claim_ids=seen_club_claim_ids,
+              verifier_gap=verifier_worker_gap,
+              round=bounces_executed,
+              warrants=list(claim_warrants.values()) if warrants_enabled else None,
+              warrant_policy_enabled=warrants_enabled,
+          )
+          seen_club_claim_ids.add(claim.claim_id)
+          state_counts[adj.state.value] += 1
 
-        existing_view = projection.claims.get(claim.claim_id)
-        overlapping_lanes = (
-            sorted({lane.value for lane in (existing_view.origin_lanes or (existing_view.claim.lane,))})
-            if existing_view is not None
-            else []
-        )
+          existing_view = projection.claims.get(claim.claim_id)
+          overlapping_lanes = (
+              sorted({lane.value for lane in (existing_view.origin_lanes or (existing_view.claim.lane,))})
+              if existing_view is not None
+              else []
+          )
 
-        prop_gaps = [gap_json(g) for g in (*outcome_gaps, *rel_gaps, *ind_gaps, *adj.gaps)]
-        predicates_json = [
-            {
-                "predicate": ps.predicate.value,
-                "required": ps.required,
-                "outcome": ps.outcome.value,
-                "supporting": list(ps.supporting),
-                "contradicting": list(ps.contradicting),
-            }
-            for ps in adj.predicates
-        ]
+          prop_gaps = [gap_json(g) for g in (*outcome_gaps, *rel_gaps, *ind_gaps, *adj.gaps)]
+          predicates_json = [
+              {
+                  "predicate": ps.predicate.value,
+                  "required": ps.required,
+                  "outcome": ps.outcome.value,
+                  "supporting": list(ps.supporting),
+                  "contradicting": list(ps.contradicting),
+              }
+              for ps in adj.predicates
+          ]
 
-        synthesized: SynthesizedPromotedClubFinding | None = None
-        if (
-            adj.state in {ClaimState.CONFIRMED, ClaimState.SUPPORTED}
-            and not overlapping_lanes
-            and claim.claim_id not in promoted_claim_ids
-        ):
-            synthesized = synthesize_promoted_club_finding(
-                run_root=run_root,
-                out_dir=out_dir,
-                run_id=unit.job.run_id,
-                manifest_sha256=scope.manifest_sha256,
-                ledger_head_sha256=projection.head,
-                proposition=prop,
-                claim=claim,
-                adjudication_id=adj.adjudication_id,
-                state=adj.state,
-                deciding_row=adj.deciding_row.value,
-                counted_relation_ids=adj.counted_relation_ids,
-                relations=relations,
-                predicates=predicates_json,
-                verifier_cell_id=cid,
-                verifier_independent=independent,
-                provider_distinct=v_provider_distinct,
-                verifier_model_distinct=v_model_distinct,
-                gap_ids=adj.gap_ids,
-                granted_entities=granted_entities,
-                locator_paths=area_paths,
-                admitted_indexes=admitted_indexes,
-                caller_ids=caller_ids,
-                entity_meta=v_meta,
-                core=None,
-                schemas=schemas,
-                ship_block_settings=settings.ship_block,
-                require_distinct_model=bool(settings.verification.require_distinct_model_for_ship_blocking),
-            )
-            if synthesized is not None:
-                promoted_claim_ids.add(claim.claim_id)
-                promoted_items.append({
-                    "proposition_id": synthesized.proposition_id,
-                    "claim_id": synthesized.claim_id,
-                    "package_id": synthesized.package_id,
-                    "finding_package_id": synthesized.finding_package_id,
-                    "cohort": COHORT_ID,
-                    "state": synthesized.state,
-                    "deciding_row": adj.deciding_row.value,
-                    "weakness_cwe": prop.cwe_id,
-                    "security_predicate": prop.security_predicate.value,
-                    "statement": prop.neutral_predicate,
-                    "severity": synthesized.finding_projection.get("severity"),
-                    "technical_severity": synthesized.finding_projection.get("technical_severity"),
-                    "severity_floor": synthesized.finding_projection.get("severity_floor"),
-                    "affected_entities": list(prop.affected_entities),
-                    "verifier_independent": independent,
-                    "package": synthesized.package_ref,
-                    "finding_package": synthesized.finding_ref,
-                    "relations": synthesized.relations_ref,
-                })
-                promoted_poc_entries.append(synthesized.poc_candidate_entry)
+          synthesized: SynthesizedPromotedClubFinding | None = None
+          if (
+              adj.state in {ClaimState.CONFIRMED, ClaimState.SUPPORTED}
+              and not overlapping_lanes
+              and claim.claim_id not in promoted_claim_ids
+          ):
+              with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_claim_scoring", if_unset=True):
+                  synthesized = synthesize_promoted_club_finding(
+                      run_root=run_root,
+                      out_dir=out_dir,
+                      run_id=unit.job.run_id,
+                      manifest_sha256=scope.manifest_sha256,
+                      ledger_head_sha256=projection.head,
+                      proposition=prop,
+                      claim=claim,
+                      adjudication_id=adj.adjudication_id,
+                      state=adj.state,
+                      deciding_row=adj.deciding_row.value,
+                      counted_relation_ids=adj.counted_relation_ids,
+                      relations=relations,
+                      predicates=predicates_json,
+                      verifier_cell_id=cid,
+                      verifier_independent=independent,
+                      provider_distinct=v_provider_distinct,
+                      verifier_model_distinct=v_model_distinct,
+                      gap_ids=adj.gap_ids,
+                      granted_entities=granted_entities,
+                      locator_paths=area_paths,
+                      admitted_indexes=admitted_indexes,
+                      caller_ids=caller_ids,
+                      entity_meta=v_meta,
+                      core=None,
+                      schemas=schemas,
+                      ship_block_settings=settings.ship_block,
+                      require_distinct_model=bool(settings.verification.require_distinct_model_for_ship_blocking),
+                      policy_sha256=adj.policy_sha256,
+                      scoring_settings=getattr(settings, "scoring", None),
+                      cwe_catalog=club_cwe_catalog,
+                      evidence=club_evidence_source,
+                      warrants=list(claim_warrants.values()) if warrants_enabled else None,
+                  )
+              if synthesized is not None:
+                  promoted_claim_ids.add(claim.claim_id)
+                  promoted_items.append({
+                      "proposition_id": synthesized.proposition_id,
+                      "claim_id": synthesized.claim_id,
+                      "package_id": synthesized.package_id,
+                      "finding_package_id": synthesized.finding_package_id,
+                      "cohort": COHORT_ID,
+                      "state": synthesized.state,
+                      "deciding_row": adj.deciding_row.value,
+                      "weakness_cwe": prop.cwe_id,
+                      "security_predicate": prop.security_predicate.value,
+                      "statement": prop.neutral_predicate,
+                      "severity": synthesized.finding_projection.get("severity"),
+                      "technical_severity": synthesized.finding_projection.get("technical_severity"),
+                      "severity_floor": synthesized.finding_projection.get("severity_floor"),
+                      "affected_entities": list(prop.affected_entities),
+                      "verifier_independent": independent,
+                      "package": synthesized.package_ref,
+                      "finding_package": synthesized.finding_ref,
+                      "relations": synthesized.relations_ref,
+                      "score_packages": list(synthesized.score_refs),
+                  })
+                  promoted_poc_entries.append(synthesized.poc_candidate_entry)
 
-        proposition_records.append({
-            "proposition_id": prop.proposition_id,
-            "claim_id": claim.claim_id,
-            "cohort": COHORT_ID,
-            "area_id": prop.area_id,
-            "component_id": prop.component_id,
-            "security_predicate": prop.security_predicate.value,
-            "cwe_id": prop.cwe_id,
-            "required_predicates": [p.value for p in prop.required_predicates],
-            "affected_entities": list(prop.affected_entities),
-            "disputed_by_embedded_blue": prop.disputed_by_embedded_blue,
-            "blue_disposition": None if prop.blue_disposition is None else prop.blue_disposition.value,
-            "embedded_blue_challenges": list(blue_challenges_by_prop.get(prop.proposition_id, ())),
-            "verifier_cell_id": cid,
-            "verifier_status": verifier_status,
-            "verifier_receipt": receipt_ref,
-            "verifier_request_check": request_check_ref,
-            "verifier_independent": independent,
-            "provider_distinct": v_provider_distinct,
-            "verifier_model_distinct": v_model_distinct,
-            "adjudication_id": adj.adjudication_id,
-            "state": adj.state.value,
-            "deciding_row": adj.deciding_row.value,
-            "policy_sha256": adj.policy_sha256,
-            "counted_relation_ids": list(adj.counted_relation_ids),
-            "resolved_relations": [
-                {
-                    "relation_id": r.relation_id,
-                    "claim_id": r.claim_id,
-                    "predicate": r.predicate.value,
-                    "kind": r.kind.value,
-                    "entity_id": r.entity_id,
-                    "entity_kind": r.entity_kind,
-                    "shard_id": r.shard_id,
-                    "content_sha256": r.content_sha256,
-                    "admissibility": r.admissibility.value,
-                    "complete": r.complete,
-                    "locator": r.locator,
-                }
-                for r in relations
-            ],
-            "predicates": predicates_json,
-            "already_in_claim_ledger": existing_view is not None,
-            "overlapping_lanes": overlapping_lanes,
-            "promoted_finding_package_id": None if synthesized is None else synthesized.finding_package_id,
-            "promoted_package_id": None if synthesized is None else synthesized.package_id,
-            "gap_ids": list(adj.gap_ids),
-            "gaps": prop_gaps,
-        })
+          proposition_records.append({
+              "proposition_id": prop.proposition_id,
+              "claim_id": claim.claim_id,
+              "cohort": COHORT_ID,
+              "area_id": prop.area_id,
+              "component_id": prop.component_id,
+              "security_predicate": prop.security_predicate.value,
+              "cwe_id": prop.cwe_id,
+              "required_predicates": [p.value for p in prop.required_predicates],
+              "affected_entities": list(prop.affected_entities),
+              "disputed_by_embedded_blue": prop.disputed_by_embedded_blue,
+              "blue_disposition": None if prop.blue_disposition is None else prop.blue_disposition.value,
+              "embedded_blue_challenges": list(blue_challenges_by_prop.get(prop.proposition_id, ())),
+              "verifier_cell_id": cid,
+              "verifier_status": verifier_status,
+              "verifier_receipt": receipt_ref,
+              "verifier_request_check": request_check_ref,
+              "verifier_independent": independent,
+              "provider_distinct": v_provider_distinct,
+              "verifier_model_distinct": v_model_distinct,
+              "adjudication_id": adj.adjudication_id,
+              "state": adj.state.value,
+              "deciding_row": adj.deciding_row.value,
+              "policy_sha256": adj.policy_sha256,
+              "counted_relation_ids": list(adj.counted_relation_ids),
+              "resolved_relations": [
+                  {
+                      "relation_id": r.relation_id,
+                      "claim_id": r.claim_id,
+                      "predicate": r.predicate.value,
+                      "kind": r.kind.value,
+                      "entity_id": r.entity_id,
+                      "entity_kind": r.entity_kind,
+                      "shard_id": r.shard_id,
+                      "content_sha256": r.content_sha256,
+                      "admissibility": r.admissibility.value,
+                      "complete": r.complete,
+                      "locator": r.locator,
+                  }
+                  for r in relations
+              ],
+              "predicates": predicates_json,
+              "already_in_claim_ledger": existing_view is not None,
+              "overlapping_lanes": overlapping_lanes,
+              "promoted_finding_package_id": None if synthesized is None else synthesized.finding_package_id,
+              "promoted_package_id": None if synthesized is None else synthesized.package_id,
+              "gap_ids": list(adj.gap_ids),
+              "gaps": prop_gaps,
+          })
+    finally:
+        if club_score_core is not None:
+            club_score_core.close()
 
     claims_by_state = {st.value: int(state_counts.get(st.value, 0)) for st in ClaimState}
     counts = {

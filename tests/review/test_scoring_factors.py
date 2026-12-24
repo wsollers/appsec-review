@@ -1030,3 +1030,127 @@ def test_stage_publishes_unavailable_providers_and_an_unrated_package(tmp_path: 
     (entry,) = document["scores"]
     assert entry["technical_severity"] is None and entry["severity_assessment"]["assessment"] == "unrated"
     assert entry["severity_assessment"]["unresolved_factors"]
+
+
+
+def test_assume_real_scores_every_finding_as_if_real_including_supported_and_unmapped(tmp_path: Path) -> None:
+    from appsec_review.config import load_config
+    from appsec_review.review.models import Claim, SecurityPredicate
+
+    repo_root = Path(__file__).resolve().parents[2]
+    real_scoring = load_config(repo_root / "appsec-review.toml").job("job_inference_security_review").typed_settings.scoring
+    assert real_scoring.assume_real is True
+
+    real_scorer = ApplicationRiskMatrixV3Provider(TABLE, DEFAULT_RISK_MODEL, assume_real=True)
+    # Supported critical CWE with missing proof factors scores critical ("if real, how bad would it be")
+    sup_crit = real_scorer.score(
+        request(
+            factors_for(data([rel(Predicate.AFFECTED_CONSTRUCT)], state=ClaimState.SUPPORTED, cwe="CWE-78")),
+            state=ClaimState.SUPPORTED,
+            cwe="CWE-78",
+        )
+    )
+    assert sup_crit.technical_severity.rating == "critical"
+    assert sup_crit.severity_assessment.unresolved_factors == ()
+    assert any("assume_real:" in a for a in sup_crit.assumptions)
+
+    # Explicitly internal attacker control with local exposure stays bounded to high on a critical CWE
+    internal_factors = FactorSet(
+        values=(
+            FactorValue(FactorId.VERIFICATION, "supported", (Citation(CitationKind.ADJUDICATION, "adjudication-" + "1" * 64),)),
+            FactorValue(FactorId.TAINT_PATH, "code_evidence", (Citation(CitationKind.ENTITY, "asr:symbol:" + "a" * 64),)),
+            FactorValue(FactorId.ATTACKER_CONTROL, "internal", (Citation(CitationKind.ENTITY, "asr:entry_point:" + "b" * 64),)),
+            FactorValue(FactorId.GUARD_ABSENT, "code_evidence", (Citation(CitationKind.ENTITY, "asr:guard_fact:" + "c" * 64),)),
+            FactorValue(FactorId.EXPOSURE, "local", (Citation(CitationKind.TAG_ASSIGNMENT, "asr:tag_assignment:" + "d" * 64),)),
+            real_scorer._impact.extract_cwe("CWE-78"),
+        ),
+        missing=(MissingFactor(FactorId.PRIVILEGE, "none"), MissingFactor(FactorId.DATA_SENSITIVITY, "none"), MissingFactor(FactorId.THREAT, "none")),
+    )
+    internal_res = real_scorer.score(request(internal_factors, state=ClaimState.SUPPORTED, cwe="CWE-78"))
+    assert internal_res.technical_severity.rating == "high"
+
+    # Stage scoring with assume_real=True rates even security_predicate='other' with unmapped/absent CWE
+    c_other_none = Claim(
+        claim_id="claim-" + "a" * 64,
+        lane=Lane.HUNT,
+        package_id="hunt-" + "b" * 64,
+        affected_entities=("asr:symbol:" + "c" * 64,),
+        weakness_cwe=None,
+        security_predicate=SecurityPredicate.OTHER,
+        preconditions=(),
+        statement="Unmapped predicate defect",
+    )
+    c_other_940 = Claim(
+        claim_id="claim-" + "d" * 64,
+        lane=Lane.HUNT,
+        package_id="hunt-" + "e" * 64,
+        affected_entities=("asr:symbol:" + "f" * 64,),
+        weakness_cwe="CWE-940",
+        security_predicate=SecurityPredicate.OTHER,
+        preconditions=(),
+        statement="Origin verification defect",
+    )
+    r1 = EvidenceRelation(
+        relation_id=make_id("evidence_relation", 1, {"c": c_other_none.claim_id}),
+        claim_id=c_other_none.claim_id,
+        predicate=Predicate.AFFECTED_CONSTRUCT,
+        kind=RelationKind.SUPPORTS,
+        entity_id="asr:symbol:" + "c" * 64,
+        entity_kind="symbol",
+        admissibility=Admissibility.DIRECT,
+        shard_id="s1",
+        content_sha256="1" * 64,
+        locator="src/a.cpp:1-2#b0-10@" + "2" * 64,
+        complete=True,
+        producing_cell_id="cell-" + "3" * 64,
+        retrieval_receipt_sha256="4" * 64,
+    )
+    r2 = EvidenceRelation(
+        relation_id=make_id("evidence_relation", 1, {"c": c_other_940.claim_id}),
+        claim_id=c_other_940.claim_id,
+        predicate=Predicate.AFFECTED_CONSTRUCT,
+        kind=RelationKind.SUPPORTS,
+        entity_id="asr:symbol:" + "f" * 64,
+        entity_kind="symbol",
+        admissibility=Admissibility.DIRECT,
+        shard_id="s1",
+        content_sha256="1" * 64,
+        locator="src/b.cpp:1-2#b0-10@" + "2" * 64,
+        complete=True,
+        producing_cell_id="cell-" + "3" * 64,
+        retrieval_receipt_sha256="4" * 64,
+    )
+    proj = Projection(
+        head="9" * 64,
+        claims={
+            c_other_none.claim_id: ClaimView(c_other_none, (), ()),
+            c_other_940.claim_id: ClaimView(c_other_940, (), ()),
+        },
+        relations={c_other_none.claim_id: (r1,), c_other_940.claim_id: (r2,)},
+        gaps=(),
+        cells={},
+    )
+    adjs = [
+        {
+            "adjudication_id": "adjudication-" + "7" * 64,
+            "claim_id": c_other_none.claim_id,
+            "state": "supported",
+            "policy_sha256": "8" * 64,
+            "predicates": [{"predicate": "affected_construct", "required": True, "outcome": "satisfied", "supporting": [r1.relation_id], "contradicting": []}],
+        },
+        {
+            "adjudication_id": "adjudication-" + "6" * 64,
+            "claim_id": c_other_940.claim_id,
+            "state": "supported",
+            "policy_sha256": "8" * 64,
+            "predicates": [{"predicate": "affected_construct", "required": True, "outcome": "satisfied", "supporting": [r2.relation_id], "contradicting": []}],
+        },
+    ]
+    out_scores = tmp_path / "scores_assume_real"
+    out_scores.mkdir()
+    doc = stages.score_claims(
+        adjs, proj, {}, out_scores, tmp_path / "ledger_ar.jsonl", "scoring", SCHEMAS, scoring=real_scoring
+    )
+    assert len(doc["scores"]) == 2
+    assert all(s["technical_severity"] == "medium" for s in doc["scores"])
+    assert all(s["severity_assessment"]["unresolved_factors"] == [] for s in doc["scores"])

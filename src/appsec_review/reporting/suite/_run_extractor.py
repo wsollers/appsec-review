@@ -3185,6 +3185,21 @@ def _read_isr_bundle(
                     "rating": sc.get("technical_severity") or sc.get("band"),
                     "floor": sa.get("severity_floor"),
                 }
+        prom_scores_dir = out_dir / "independent_club_verification" / "promoted" / "scores"
+        if prom_scores_dir.is_dir():
+            for ps_file in sorted(prom_scores_dir.glob("score-*.json")):
+                ps_doc = read_json_ro(ps_file)
+                if not isinstance(ps_doc, Mapping):
+                    continue
+                cid = str(ps_doc.get("claim_id") or "").strip()
+                if not cid or cid in scores_by_claim:
+                    continue
+                ts_dim = ps_doc.get("technical_severity") if isinstance(ps_doc.get("technical_severity"), Mapping) else {}
+                sa = ps_doc.get("severity_assessment") if isinstance(ps_doc.get("severity_assessment"), Mapping) else {}
+                scores_by_claim[cid] = {
+                    "rating": ts_dim.get("rating") or (ps_doc.get("native") or {}).get("rating"),
+                    "floor": sa.get("severity_floor"),
+                }
 
         proj_doc = read_json_ro(out_dir / "claim_ledger" / "projection.json")
         if isinstance(proj_doc, Mapping):
@@ -4483,10 +4498,12 @@ def extract_findings_bundle(
         )
 
         tech_sev_raw = isr.get("technical_severity")
-        severity = _norm_sev(
-            tech_sev_raw or hunt.get("severity") or sast.get("severity") or ver.get("severity"),
-            isr.get("lead_severities"),
-        )
+        if isr.get("finding_package_id"):
+            severity = _norm_sev(tech_sev_raw or isr.get("technical_severity_floor"))
+        else:
+            severity = _norm_sev(
+                tech_sev_raw or isr.get("technical_severity_floor") or hunt.get("severity") or sast.get("severity") or ver.get("severity"),
+            )
 
         raw_title = (
             hunt.get("topic")

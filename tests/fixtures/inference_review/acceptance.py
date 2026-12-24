@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[3]
 JOB = "job_inference_security_review"
 OVERRIDES = {
     "review_teams": 1, "hunt_max_units": 2, "hunt_max_claims_per_package": 2, "lead_budget_share": 0.9,
-    "budget_team_packages": 10, "incomplete_gap_ratio": 0.4,
+    "budget_team_packages": 10, "incomplete_gap_ratio": 0.4, "assume_real": False,
 }
 
 

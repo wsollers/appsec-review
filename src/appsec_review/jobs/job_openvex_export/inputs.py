@@ -1105,6 +1105,8 @@ def _findings(reader: BoundedInputReader, gate: Mapping[str, Any], review: Mappi
         load_promoted_club_findings,
     )
     promoted_club = load_promoted_club_findings(reader.root)
+    for sid, s_ref in promoted_club.score_records.items():
+        scores.setdefault(sid, ArtifactRef(s_ref["path"], s_ref["sha256"]))
     promoted_club_rels = promoted_club.relations_by_claim
     promoted_supported_fids = {
         fid for fid, fdoc in promoted_club.findings.items() if fdoc.get("state") == "supported"

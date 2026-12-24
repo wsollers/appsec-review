@@ -906,10 +906,14 @@ def stream_cpg_slice_index(
     return index
 
 def _extract_severity(package: Mapping[str, Any], dossier: Mapping[str, Any]) -> tuple[str, int]:
+    sb = package.get("ship_block") if isinstance(package.get("ship_block"), Mapping) else {}
+    sb_in = sb.get("inputs") if isinstance(sb.get("inputs"), Mapping) else {}
+    sb_ts = sb_in.get("technical_severity") if isinstance(sb_in.get("technical_severity"), Mapping) else {}
     candidates: list[Any] = [
+        sb.get("technical_severity"),
+        sb_ts.get("rating"),
+        package.get("technical_severity"),
         package.get("severity"),
-        (package.get("ship_block") or {}).get("technical_severity")
-        if isinstance(package.get("ship_block"), Mapping) else None,
         (dossier.get("classification_badge") or {}).get("severity")
         if isinstance(dossier.get("classification_badge"), Mapping) else None,
         dossier.get("severity"),
@@ -921,6 +925,7 @@ def _extract_severity(package: Mapping[str, Any], dossier: Mapping[str, Any]) ->
             tech = first.get("technical_severity")
             if isinstance(tech, Mapping):
                 candidates.append(tech.get("rating"))
+    candidates.extend((sb.get("technical_severity_floor"), sb_ts.get("severity_floor")))
     for raw in candidates:
         if isinstance(raw, str) and raw.strip():
             norm = raw.strip().upper()

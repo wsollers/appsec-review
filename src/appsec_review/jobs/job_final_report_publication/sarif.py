@@ -109,7 +109,7 @@ def gate_sarif(run_root: Path, gate: Mapping[str, Any], report: Mapping[str, Any
             "finding_package_id": package["finding_package_id"],
             "claim_id": package["claim_id"],
             "title": package["title"],
-            "severity": package["ship_block"]["technical_severity"],
+            "severity": package["ship_block"]["technical_severity"] or package["ship_block"].get("technical_severity_floor"),
             "cwe": dossier.get("weakness_cwe"),
             "security_predicate": dossier.get("security_predicate"),
             "path": source.get("path"),

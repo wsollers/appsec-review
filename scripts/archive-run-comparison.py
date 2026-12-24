@@ -260,10 +260,17 @@ def _collect_findings_rows(run_root: Path) -> tuple[list[dict[str, Any]], Counte
         c_doc = claims_by_id.get(cid, {})
         state = str(doc.get("state") or c_doc.get("state") or "unknown")
         by_state[state] += 1
+        sb = doc.get("ship_block") if isinstance(doc.get("ship_block"), Mapping) else {}
+        sb_in = sb.get("inputs") if isinstance(sb.get("inputs"), Mapping) else {}
+        sb_ts = sb_in.get("technical_severity") if isinstance(sb_in.get("technical_severity"), Mapping) else {}
         sev_raw = (
-            doc.get("technical_severity")
+            sb.get("technical_severity")
+            or sb_ts.get("rating")
+            or doc.get("technical_severity")
             or ((doc.get("severity") or {}).get("technical_severity") if isinstance(doc.get("severity"), Mapping) else None)
             or doc.get("severity")
+            or sb.get("technical_severity_floor")
+            or sb_ts.get("severity_floor")
         )
         severity = str(sev_raw) if isinstance(sev_raw, str) and sev_raw.strip() else "unrated"
         cwe = str(doc.get("weakness_cwe") or doc.get("cwe") or c_doc.get("weakness_cwe") or "").strip()
