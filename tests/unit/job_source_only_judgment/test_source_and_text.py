@@ -72,6 +72,16 @@ def test_listing_and_searching_say_when_there_is_more(desk: SourceDesk) -> None:
     assert desk.was_shown("src/a.c", 1, 3) and not desk.was_shown("src/a.c", 1, 4)
 
 
+def test_a_match_that_was_cut_must_be_read_before_it_counts(desk: SourceDesk) -> None:
+    (whole,) = ask(desk, "search_text", text="beta")["matches"]
+    assert "cut" not in whole and desk.was_shown("src/b.c", 2, 2)
+
+    (cut,) = ask(desk, "search_text", text="xxx")["matches"]
+    assert cut["cut"] is True and cut["text"].endswith("is not shown]") and not desk.was_shown("lib/a.c", 1, 1)
+    ask(desk, "read_lines", path="lib/a.c", start_line=1, end_line=1)
+    assert desk.was_shown("lib/a.c", 1, 1)
+
+
 @pytest.mark.parametrize(("path", "is_source"), [
     ("src/main.c", True), ("docs/protocol.md", True), ("tests/test_main.py", True), ("scripts/build.sh", True),
     ("AGENTS.md", False), (".claude/skills/x/SKILL.md", False), ("results/scan.sarif", False),
