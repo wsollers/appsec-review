@@ -675,6 +675,18 @@
         "calls": {
           "$ref": "#/$defs/recorded_calls",
           "description": "Left out for an assumption that no recorded call can contradict, and while nobody looked at the calls."
+        },
+        "untried": {
+          "type": "array",
+          "maxItems": 1024,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          },
+          "description": "What the comparisons behind the decision do not show about the calls that this describes, each with the compared functions. Left out when empty."
         }
       }
     },
@@ -731,6 +743,18 @@
           "minimum": 0,
           "maximum": 9223372036854775807,
           "description": "Compared functions whose tests of it are gone. A contradiction may be lost with them."
+        },
+        "unchecked": {
+          "type": "array",
+          "maxItems": 1024,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          },
+          "description": "Clauses that none of the checked calls could contradict. Left out without checked calls, and when a comparison did not record them."
         }
       }
     },

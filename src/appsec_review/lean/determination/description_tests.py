@@ -99,6 +99,8 @@ class DescriptionRecord:
 
     ``missing`` has the contract and function of each comparison that ran but whose tests of it are gone.
     A contradiction may have been lost with them. Without any entry no compared function calls it.
+    ``unchecked`` has the clauses that no checked call of any comparison could contradict, and is None when that is
+    not known.
     """
 
     assumption_id: str
@@ -107,6 +109,7 @@ class DescriptionRecord:
     undecided: int = 0
     not_run: list[str] = field(default_factory=list)
     missing: list[tuple[str, str]] = field(default_factory=list)
+    unchecked: tuple[str, ...] | None = None
 
 
 def still_counting(earlier: Iterable[DescriptionTests],
@@ -143,14 +146,22 @@ def index_tests(parts: Iterable[ComparedPart],
     for _, (tests, item) in sorted(seen.items(), key=lambda row: row[0]):
         of(tests.basis, tests.assumption.id).contradictions.append(FoundContradiction(tests.basis.contract_id, item))
     reasons: dict[str, set[str]] = {}
+    unchecked: dict[str, list[tuple[str, ...] | None]] = {}
     for tests in current:
         record = of(tests.basis, tests.assumption.id)
         record.checked += tests.checked
         record.undecided += tests.undecided
         if tests.not_run is not None:
             reasons.setdefault(tests.basis.description_sha256, set()).add(tests.not_run)
+        if tests.checked:
+            unchecked.setdefault(tests.basis.description_sha256, []).append(tests.unchecked)
     for key, texts in reasons.items():
         found[key].not_run = sorted(texts)[:_REASONS]
+    for key, lists in unchecked.items():
+        told = [{*row} for row in lists if row is not None]
+        left = set.intersection(*told) if told else None
+        # A comparison that didn't record them may have checked more, but no less than nothing is left.
+        found[key].unchecked = None if left is None or left and len(told) < len(lists) else tuple(sorted(left))
     for part in rows:
         described = checkable_descriptions(part.contract, part.manifest)
         known = {row.tests_id: row for row in part.documents if row.basis is not None}

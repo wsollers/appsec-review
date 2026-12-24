@@ -134,7 +134,7 @@
         "maxLength": 2000,
         "pattern": "\\S"
       },
-      "description": "Clauses that no call here could contradict, such as keeps variable(X) where the compared model has no X. Left out when empty."
+      "description": "Clauses that no call here could contradict, such as keeps variable(X) where the compared model has no X. Left out when nobody recorded them."
     }
   },
   "$defs": {

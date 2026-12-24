@@ -1296,7 +1296,7 @@ class DescriptionTests(Document):
     whose value the model does not know, such as a library's own.
     ``case`` of a contradiction is its input, or null if that was not kept. ``not_run`` says why the
     real function could not be called, and that never counts as passed. ``unchecked`` has the clauses that
-    no call here could contradict, so the calls that passed say nothing about them.
+    no call here could contradict, so the calls that passed say nothing about them. None if nobody recorded them.
     """
 
     SCHEMA: ClassVar[str] = DESCRIPTION_TESTS_SCHEMA
@@ -1315,7 +1315,7 @@ class DescriptionTests(Document):
     cost: Cost
     undecided: int = optional_field(0)
     basis: DescriptionBasis | None = optional_field(None)
-    unchecked: tuple[str, ...] = optional_field(())
+    unchecked: tuple[str, ...] | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> DescriptionTests:
@@ -1329,13 +1329,14 @@ class DescriptionTests(Document):
             read.optional("not_run", read.text), read.optional("transcript_sha256", read.sha256), read_cost(read),
             read.optional("undecided", read.integer) or 0,
             read.optional("basis", lambda name: DescriptionBasis.from_mapping(read.take(name), f"tests.{name}")),
-            read.optional("unchecked", lambda name: read.scalars(name, "text")) or ())
+            read.optional("unchecked", lambda name: read.scalars(name, "text")))
         read.done()
         run = (result.native_build, result.generator, result.seed, result.transcript_sha256)
         if any((item is None) != (result.not_run is not None) for item in run):
             raise ValueError("tests require native_build, generator, seed and transcript_sha256 exactly when "
                              "not_run is null")
-        if result.not_run is not None and (result.checked or result.not_covered or result.undecided or result.unchecked):
+        if result.not_run is not None and (result.checked or result.not_covered or result.undecided
+                                           or result.unchecked is not None):
             raise ValueError("tests that did not run have no calls")
         if len(result.contradictions) > result.checked:
             raise ValueError("tests have more contradictions than checked calls")

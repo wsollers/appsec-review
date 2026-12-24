@@ -359,6 +359,8 @@ class RecordedCalls:
     ``checked`` counts the calls that fit or contradict it, and ``undecided`` those that could not be
     judged. ``contradictions`` and ``not_run`` keep at most 20 texts each. ``missing`` counts the
     compared functions whose tests of it are gone. All of it empty means that no compared function calls it.
+    ``unchecked`` has the clauses that none of the checked calls could contradict. It is null without such calls,
+    and when a comparison didn't record it.
     """
 
     checked: int
@@ -366,12 +368,14 @@ class RecordedCalls:
     contradictions: tuple[str, ...]
     not_run: tuple[str, ...]
     missing: int
+    unchecked: tuple[str, ...] | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> RecordedCalls:
         read = Fields(raw, where)
         result = cls(read.integer("checked"), read.integer("undecided"), read.scalars("contradictions", "text", limit=20),
-                     read.scalars("not_run", "text", limit=20), read.integer("missing"))
+                     read.scalars("not_run", "text", limit=20), read.integer("missing"),
+                     read.optional("unchecked", lambda name: read.scalars(name, "text")))
         read.done()
         return result
 
@@ -383,6 +387,8 @@ class AssumptionUse:
     ``callers`` are the functions of the target that call what the assumption is about. Any of them
     could break a ``judged`` one, and only the independent check in ``checks`` read them. ``calls`` is
     null for an assumption that no recorded call can contradict, and while nobody looked at the calls.
+    ``untried`` has what the comparisons behind the decision don't show about the calls that this describes, each
+    with the compared functions: that no agreed input makes one, or a clause that no chosen answer used.
     """
 
     assumption_id: str
@@ -390,13 +396,15 @@ class AssumptionUse:
     support: AssumptionSupport
     callers: tuple[str, ...]
     calls: RecordedCalls | None = optional_field(None)
+    untried: tuple[str, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> AssumptionUse:
         read = Fields(raw, where)
         result = cls(read.identifier("assumption_id"), read.sha256("content_sha256"),
                      read.enum("support", AssumptionSupport), read.keys("callers"),
-                     read.optional("calls", lambda name: RecordedCalls.from_mapping(read.take(name), f"{where}.{name}")))
+                     read.optional("calls", lambda name: RecordedCalls.from_mapping(read.take(name), f"{where}.{name}")),
+                     read.optional("untried", lambda name: read.scalars(name, "text")) or ())
         read.done()
         if result.callers and result.support is not AssumptionSupport.JUDGED:
             raise ValueError(f"{where} names callers, so it is judged")

@@ -98,6 +98,10 @@ a description that such a call contradicted. The claim is then undecided with `d
 - **A missing record** can hide a contradiction. If a function was compared but has no readable record for a
   description, the claim is undecided with `description_tests_missing`, and a gap gives the number for each
   contract.
+- **What the comparisons didn't show** doesn't stop a refutation, but the result says it for each assumption.
+  `untried` lists what an outside function may do and never did when the functions of the decision were compared,
+  for example `throws (compared: parse)`. `any call` means that no agreed input called it. `calls.unchecked` lists the
+  clauses that none of the checked calls could contradict. It is left out when a comparison didn't record them.
 - **Calls that were not checked** don't stop a refutation. The result shows them.
 - **A confirmation** never depends on these records, because the native code failed as well.
 
