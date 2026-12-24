@@ -136,6 +136,16 @@ def test_every_definition_and_an_alias_count(tmp_path: Path) -> None:
     assert None not in found and len(set(found[:3])) == 3 and found[3] != found[4]
 
 
+@pytest.mark.parametrize("linkage", ["weak dso_local", "common dso_local", "linkonce"])
+def test_a_definition_that_another_file_replaces_counts(tmp_path: Path, linkage: str) -> None:
+    serve = SERVE.replace("external global i32", f"{linkage} global i32 0")
+    alone, two, one = (graph(tmp_path / str(n), serve=serve, **units) for n, units in enumerate(
+        [{}, {"config": SIZE.format(2)}, {"config": SIZE.format(1)}]))
+    for kind in CALLERS:
+        assert len({code.digest(kind, "parse") for code in (alone, two, one)}) == 3
+    assert len({code.rows["serve"].own_digest for code in (alone, two, one)}) == 1
+
+
 def test_an_inventory_without_these_digests_asks_again(tmp_path: Path) -> None:
     code = graph(tmp_path / "new", serve=SERVE, config=SIZE.format(2))
     rows = tuple(replace(row, values_elsewhere_sha256=None) for row in code.inventory.functions)

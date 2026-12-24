@@ -48,6 +48,8 @@ PLACEMENT = re.compile(
 )
 #: The start of a variable that this unit does not define.
 DECLARED = re.compile(r"(?:\w+ )*(?:external|extern_weak) ")
+#: The start of a variable whose definition here gives way to one of another unit.
+REPLACEABLE = re.compile(r"(?:\w+ )*(?:weak|common|linkonce) ")
 COMDAT = re.compile(r',? ?\bcomdat(?:\(\$(?:"(?:[^"\\]|\\.)*"|[-\w$.]+)\))?')
 LAMBDA_PLACE = re.compile(r"\(((?:lambda|unnamed [a-z]+|anonymous [a-z]+)) at [^()]*?:\d+:\d+\)")
 SYMBOL_LIMIT = 4096
@@ -88,7 +90,7 @@ class Definition:
     #: of the types and variables that ``Layouts`` has to look up.
     interface: str | None = None
     interface_uses: frozenset[str] = frozenset()
-    #: Variables that its body or the variables in it name and that this unit only declares.
+    #: Variables that its body or the variables in it name and that another unit can give their value.
     declared: frozenset[str] = frozenset()
 
 
@@ -130,7 +132,7 @@ class UnitDigests:
 
     def constant(self, name: str) -> tuple[str, frozenset[str], bool, frozenset[str]]:
         """Digest of a global with everything it refers to, the functions among those, whether a
-        file-local variable is among them, and those that this unit only declares."""
+        file-local variable is among them, and those that another unit can give their value."""
         if name in self._globals:
             return self._globals[name]
         order, types, functions = _Names(), _Names(), set()
@@ -157,8 +159,9 @@ class UnitDigests:
             text = re.sub(r", !dbg !\d+", "", self.m.globals_text[current])
             outside = ""
             if DECLARED.match(text):
-                declared.add(current)
                 outside = self.elsewhere(current) or ""
+            if DECLARED.match(text) or REPLACEABLE.match(text):
+                declared.add(current)
             head, sep, rest = re.split(r"\b(global|constant)\b", text, maxsplit=1)
             thread = "thread_local " if "thread_local" in head else ""
             own_state |= sep == "global" and head.startswith(("internal ", "private "))
@@ -178,7 +181,7 @@ class UnitDigests:
 
     def given(self, name: str) -> tuple[str | None, frozenset[str]] | None:
         """What this unit gives a variable for all units: its content if it can change later, and the variables
-        in it that this unit only declares. None if this unit does not define it."""
+        in it that another unit can give their value. None if this unit does not define it."""
         found = self.m.resolve(name)
         text = self.m.globals_text.get(found)
         local = name in self.m.internal_aliases or name == found and (text or "").startswith(("internal ", "private "))
@@ -607,7 +610,7 @@ class Program:
         return self._given[name]
 
     def values_elsewhere(self, key: Key) -> str | None:
-        """Digest of the initial values of changeable variables that a function names but its unit does not define,
+        """Digest of the initial values of changeable variables that a function names and another unit can define,
         and of those that they lead to. The representation has only the names of these variables, because no
         model relies on such a value. None if there are none. One that no unit defines is not mentioned."""
         seen: set[str] = set()

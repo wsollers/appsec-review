@@ -968,6 +968,16 @@ over the modules that are still the same. The setting `previous_models` names th
 
 - **What counts as the same:** the text, everything it imports, the Lean options and the Lean image. A changed
   function costs its own module and those of the functions that call it, directly or through others.
+- **What it saves:** all 831 functions of Smoke C++ at `944563f` need 8,345 modules. These numbers count changed
+  modules, not time:
+
+  | Earlier version | To compile again | Share of the text |
+  | --- | --- | --- |
+  | The same without `src/protocol.cpp` | 25 | 1% |
+  | The same without `app/src/economy.cpp` | 516 | 30% |
+  | The same without `app/src/api.cpp` | 1,372 | 60% |
+  | `60a3030`, which had 404 functions | 3,442 | 70% |
+
 - **What is checked:** the list has the SHA-256 of each compiled file, and a file with another content is not used.
 - **The results are the same with and without it.** Models are generated and compared as always. If the earlier
   folder is gone, damaged or from another Lean image, the job compiles everything and reports no gap.
