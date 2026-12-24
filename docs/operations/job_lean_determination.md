@@ -126,14 +126,19 @@ is wrong, and a proof about it shows nothing about the program. The search publi
   record. An agreement counts only for the model that was compared.
 - **How long an unmatched result counts:** The same, but a new model of a function also ends it for that function.
   The compiled code may have been right all along, with a value that wasn't tried.
-- **New names:** A static function is named after a file that contains it, and a lambda after its position. If a
-  recorded function is no longer there unchanged, every function with the same symbol or the same compiled code counts
-  as the recorded one. A copy with the same code as the function that was run always counts. If no build has the
-  recorded function any more, a gap names it.
+- **New names:** A static function is named after a file that contains it, and a lambda after its position, which is
+  also in the names of the templates that get the lambda. If a recorded function is no longer there unchanged, every
+  function with the same symbol counts as the recorded one. Names that differ only in such a position count as the
+  same even if it is there, because another lambda may have the old position now. If no build has the recorded
+  function any more, a gap names it, until every function that may be it agreed for the same input.
+- **Copies:** A function with the same compiled code as a recorded one also counts, for example another instance of a
+  template. For a copy of the function that was run, the comparison runs the input as well. The input can't be run
+  for a copy of a called function, so it ends together with that function, but only if neither uses variables and
+  the models of what both call are equal.
 - **What nothing ends:** The claims stay undecided if the input wasn't kept because it is over 4 MiB, if it no longer
-  fits the parameters, or if the function that was run is gone. The same holds for a called function if the code
-  changed and the comparison doesn't show that it still runs for the input. The result says which it is. The way out is
-  a run that continues no earlier round.
+  fits the parameters, or if the function that was run is gone. The same holds for a called function if the comparison
+  lists the functions that ran and this one isn't among them, or if the code changed and there is no such list. The
+  result says which it is. The way out is a run that continues no earlier round.
 
 > **Not there yet:** The model comparison doesn't run these inputs again so far. Until it does, only a run without
 > earlier rounds ends a difference.
