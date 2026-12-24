@@ -32,7 +32,7 @@ def script(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
 
 def scene(*needs: str, component: str = "packet", **changes: Any) -> Scene:
     return Scene.of(*(needs or WHOLE), target=Target(component=component), **{
-        "unchecked_limits": (), "possible_errors": tuple(sorted(V.ModelErrorKind)), **changes})
+        "unchecked_limits": (), "unchecked_elements": (), "unchecked_use": (), "possible_errors": tuple(sorted(V.ModelErrorKind)), **changes})
 
 
 def without_formal_text() -> Scene:
@@ -55,11 +55,17 @@ def test_what_keeps_a_finding_open(script: ModuleType) -> None:
     def parse(made: Scene) -> Any:
         return next(row for row in script.rows(made.contract, made.manifest) if row.function == "parse")
 
-    assert parse(scene()).counted() == (True,) * 5
+    assert parse(scene()).counted() == (True,) * 7
     both = parse(scene(unchecked_limits=(LIMIT, CALLED)))
     assert both.past_end == both.any == tuple(sorted((script.OWN, script.CALLED)))
     assert both.places == ("src/packet.cpp:40",)
-    assert parse(scene(unchecked_limits=None)).any == (script.UNCHECKED,)
+    assert parse(scene(unchecked_limits=None, unchecked_elements=None)).any == (script.UNCHECKED,)
+    for places, cause in ((LIMIT,), script.ELEMENT), (None, script.UNCHECKED_ELEMENTS):
+        assert parse(scene(unchecked_elements=places)).counted() == (*(True,) * 5, False, False)
+        assert parse(scene(unchecked_elements=places)).element == (cause,)
+    for places, begin in ((LIMIT,), "Only a part "), (None, "Nobody checked "):
+        assert parse(scene(unchecked_use=places)).counted() == (*(True,) * 6, False)
+        assert parse(scene(unchecked_use=places)).in_use == (script.IN_USE[begin],)
     assert parse(scene(*TIE, parameters=READER)).any == (script.TIED,)
     inline = parse(scene(INLINE, parameters=TEXT))
     assert (inline.past_end, inline.any) == ((), (script.INLINE,))
@@ -74,10 +80,10 @@ def test_the_table_counts_each_contract_and_all_of_them(script: ModuleType, tmp_
     assert script.main([str(tmp_path / "run"), "--json", str(tmp_path / "rows.json")]) == 0
     lines = {line.split()[0]: line.split()[1:] for line in capsys.readouterr().out.partition("\n\n")[0].splitlines()}
     size = len(scene().contract.functions)
-    assert lines["clean"] == [str(size)] * 5
-    assert lines["lost"] == [str(size)] * 3 + [str(size - 1)] * 2
-    assert lines["informal"] == [str(size)] * 2 + ["0"] * 3
-    assert lines["total"] == [str(number) for number in (3 * size, 3 * size, 2 * size, 2 * size - 1, 2 * size - 1)]
+    assert lines["clean"] == [str(size)] * 7
+    assert lines["lost"] == [str(size)] * 3 + [str(size - 1)] * 4
+    assert lines["informal"] == [str(size)] * 2 + ["0"] * 5
+    assert lines["total"] == [str(number) for number in (3 * size, 3 * size, 2 * size, *(2 * size - 1,) * 4)]
     assert len(json.loads((tmp_path / "rows.json").read_text(encoding="utf-8"))) == 3 * size
     assert script.main([str(tmp_path / "run"), "--contract", "clea"]) == 0
     assert "lost" not in capsys.readouterr().out.partition("\n\n")[0]

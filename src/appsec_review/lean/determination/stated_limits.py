@@ -138,7 +138,12 @@ def beyond_use(question: Question, claim: Claim, manifest: ModelManifest,
             (rule_of(claim), claim.cwe))
         if not names_length or _NAMES_ARRAY.search(_own(claim)) is not None:
             return tuple(_of_containers(question.function, manifest))
-    return tuple(dict.fromkeys((*_listed(question.function, _side(claim, text)), *_behind_parameters(question, manifest),
+    return unused_parts(question, manifest, _side(claim, text))
+
+
+def unused_parts(question: Question, manifest: ModelManifest, other: LimitAccess | None = None) -> tuple[str, ...]:
+    """Where memory that the function uses can be there without being in use. ``other`` is an access that does not count."""
+    return tuple(dict.fromkeys((*_listed(question.function, other), *_behind_parameters(question, manifest),
                                 *_of_containers(question.function, manifest))))
 
 

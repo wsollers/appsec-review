@@ -8,7 +8,10 @@ contract. Nothing is compiled or proved, so a count says what could be tried, no
 
 The columns count the functions that a contract lists: all, those with a model, those for which "no undefined
 behavior" can be stated, and those where that statement would answer a finding about an access outside an
-array. ``past end`` is for a finding that is only about accesses behind the last byte, ``any`` for the rest.
+array. ``past end`` is for a finding that is only about accesses behind the last byte of the whole array or
+block, and ``any`` for one that can also be about accesses before it. The last two are for a finding about
+accesses past the end of something smaller: ``element`` if it is about one element of an array, or doesn't
+clearly say that the whole array is left, and ``in use`` if it is about the bytes, entries or characters in use.
 ``--contract`` takes a part of a contract's name and can be repeated. ``--json`` writes one row for each function.
 """
 from __future__ import annotations
@@ -29,13 +32,23 @@ from appsec_review.lean.determination.member_bounds import unseen
 from appsec_review.lean.determination.model import ModelManifest
 from appsec_review.lean.determination.proposition import Property
 from appsec_review.lean.determination.render import NotRendered, read_versions
+from appsec_review.lean.determination.stated_limits import open_elements, unused_parts
 
 CONTRACT, MANIFEST = "component-contract.json", "model-manifest.json"
 NO_UB = Property(V.PropertyTemplate.NO_UNDEFINED_BEHAVIOR)
-COLUMNS = ("functions", "model", "statement", "past end", "any")
+COLUMNS = ("functions", "model", "statement", "past end", "any", "element", "in use")
 OWN, CALLED = "limit lost in the function", "limit lost in a called function"
 UNCHECKED = "manifest without a list of lost limits"
 TIED, INLINE = "pointers tied by the contract", "text inside a short string"
+ELEMENT, UNCHECKED_ELEMENTS = "limit of an element lost", "manifest without a list of lost limits of elements"
+#: How the texts about memory that is there but not in use begin.
+IN_USE = {
+    "Nobody checked ": "manifest without a list of memory of which a part can be in use",
+    "Only a part ": "array or block of which a part can be in use",
+    "The code uses ": "functions of a container that do not check its size",
+    "The contract promises ": "contract does not say how much of the memory is in use",
+    "The parameter ": "contract does not say how much of the memory is in use",
+}
 
 
 @dataclass(frozen=True)
@@ -49,12 +62,16 @@ class Row:
     #: What stands in the way of an answer to a finding about an access outside an array.
     past_end: tuple[str, ...] = ()
     any: tuple[str, ...] = ()
+    #: The same for accesses past the end of one element, and past the part in use.
+    element: tuple[str, ...] = ()
+    in_use: tuple[str, ...] = ()
     #: The places in called functions where the limit is lost.
     places: tuple[str, ...] = ()
 
     def counted(self) -> tuple[bool, ...]:
         stated = self.has_model and self.not_stated is None
-        return True, self.has_model, stated, stated and not self.past_end, stated and not self.any
+        return (True, self.has_model, stated, *(
+            stated and not causes for causes in (self.past_end, self.any, self.element, self.in_use)))
 
 
 def pairs(folders: Iterable[Path]) -> Iterator[tuple[ComponentContract, ModelManifest]]:
@@ -97,7 +114,13 @@ def rows(contract: ComponentContract, manifest: ModelManifest) -> Iterator[Row]:
             found = {cause for text in texts for cause in kinds(text, limits)}
             return tuple(sorted(found))
 
-        yield Row(start.contract, start.function, start.name, True, None, causes(True), causes(False),
+        past_end = causes(True)
+        elements = {UNCHECKED_ELEMENTS if question.function.unchecked_elements is None else ELEMENT
+                    for question in questions if open_elements(question.function) is not None}
+        in_use = {cause for question in questions for text in unused_parts(question, manifest)
+                  for begin, cause in IN_USE.items() if text.startswith(begin)}
+        yield Row(start.contract, start.function, start.name, True, None, past_end, causes(False),
+                  tuple(sorted({*past_end, *elements})), tuple(sorted({*past_end, *elements, *in_use})),
                   tuple(sorted({f"{limit.source_path}:{limit.line}" for limit in lost if limit.called_from})))
 
 
@@ -129,7 +152,9 @@ def reasons(found: Sequence[Row], most: int) -> Iterator[str]:
     yield "\nWithout a statement, by reason:"
     yield from listed(Counter(shape(row.not_stated) for row in found if row.not_stated is not None), most)
     for title, chosen in (("past the end", [row.past_end for row in stated]),
-                          ("in any direction", [row.any for row in stated])):
+                          ("in any direction", [row.any for row in stated]),
+                          ("past the end of one element", [row.element for row in stated]),
+                          ("past the part in use", [row.in_use for row in stated])):
         causes = Counter(cause for part in chosen for cause in part)
         alone = Counter(part[0] for part in chosen if len(part) == 1)
         yield f"\nA finding {title} stays open, by cause (functions / functions with no other cause):"
