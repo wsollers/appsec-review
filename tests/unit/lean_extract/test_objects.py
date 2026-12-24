@@ -13,7 +13,7 @@ from appsec_review.lean.extract.capture import Capture, CapturedUnit
 from appsec_review.lean.extract.inventory import Program
 from appsec_review.lean.extract.object_facts import Changes, Found, Listed, parameters
 from appsec_review.lean.extract.objects import Objects
-from appsec_review.lean.extract.pointers import Address
+from appsec_review.lean.extract.pointers import TABLES, Address, outside
 from appsec_review.lean.extract.translate import Project, Translated
 
 from .programs import TARGET
@@ -789,3 +789,118 @@ def test_outside_code_does_not_change_the_arguments_of_main_without_their_addres
         [Listed("kept", "u32(object) \u2264 4")])
     assert {name for name, how in found.changes.items() if how - {"create"}} == changes
     assert set(found.unclear) == unclear
+
+
+#: The object of the last call is any address in the table of ``Log``, so it can be what describes the class.
+DESCRIBED = """@_ZTVN10__cxxabiv117__class_type_infoE = external global [0 x ptr]
+@_ZTI3Log = DESCRIPTION
+@_ZTV3Log = constant { [3 x ptr] } { [3 x ptr] [ptr null, ptr @_ZTI3Log, ptr @run] }
+define void @run(ptr %self) {
+  ret void
+}
+define i32 @main(i32 %count) {
+  %n = zext i32 %count to i64
+  %slot = getelementptr ptr, ptr @_ZTV3Log, i64 %n
+  %object = load ptr, ptr %slot, align 8
+  %table = load ptr, ptr %object, align 8
+  %f = load ptr, ptr %table, align 8
+  call void %f(ptr %object)
+  ret i32 0
+}
+"""
+
+
+def led_to(solved: Objects) -> list[set[str]]:
+    """Where each call through a pointer can lead."""
+    return [{key.rsplit("\0", 1)[-1] for key in solved.targets[site]}
+            for site, (_, e, _) in enumerate(solved.calls) if not isinstance(e.callee, Address)]
+
+
+@pytest.mark.parametrize("description", [
+    "constant { ptr, ptr } { ptr getelementptr inbounds (ptr, ptr @_ZTVN10__cxxabiv117__class_type_infoE, i64 2), ptr null }",
+    "external constant ptr",
+], ids=["own", "of-a-library"])
+def test_a_call_that_meets_the_description_of_a_class_is_known(tmp_path: Path, description: str) -> None:
+    solved = objects(tmp_path, of_the_target(TARGET + DESCRIBED.replace("DESCRIPTION", description)), [])
+    assert not solved.lost and not solved.blind()
+    assert "_ZN10__cxxabiv117__class_type_infoD1Ev" in led_to(solved)[-1]
+
+
+def test_every_virtual_function_of_a_library_class_has_a_rule() -> None:
+    assert [name for table in TABLES.values() for name in table.split() if outside(name) is None] == []
+
+
+#: ``main`` has an address of a library in ``%handle`` and calls what it finds there.
+HANDLES = """@stdout = external global ptr, align 8
+declare ptr @curl_easy_init()
+declare ptr @getenv(ptr)
+declare i32 @sqlite3_open(ptr, ptr)
+declare ptr @elsewhere()
+define void @run(ptr %self) {
+  ret void
+}
+define void @other(ptr %self) {
+  ret void
+}
+define i32 @main() {
+  %place = alloca ptr, align 8
+  %name = alloca i64, align 8
+  GET
+  STORE
+  %f = load ptr, ptr %handle, align 8
+  call void %f(ptr %handle)
+  ret i32 0
+}
+"""
+
+
+@pytest.mark.parametrize("get", [
+    "%handle = load ptr, ptr @stdout, align 8", "%handle = call ptr @curl_easy_init()", "%handle = call ptr @getenv(ptr %name)",
+    "%done = call i32 @sqlite3_open(ptr %name, ptr %place)\n  %handle = load ptr, ptr %place, align 8",
+], ids=["file", "curl", "environment", "sqlite"])
+@pytest.mark.parametrize(("store", "ran"), [
+    ("", False), ("store ptr @run, ptr %handle, align 8", True),
+    ("%unknown = call ptr @elsewhere()\n  store ptr @run, ptr %unknown, align 8", True),
+], ids=["nothing", "stored", "stored-somewhere"])
+def test_a_handle_of_a_library_holds_only_what_the_program_stores_there(
+        tmp_path: Path, get: str, store: str, ran: bool) -> None:
+    solved = objects(tmp_path, of_the_target(TARGET + HANDLES.replace("GET", get).replace("STORE", store)), [])
+    assert led_to(solved) == [{"run"} if ran else set()]
+    assert not solved.lost or "elsewhere" in store
+
+
+SIGNALS = """declare ptr @signal(i32, ptr)
+declare i32 @sigaction(i32, ptr, ptr)
+declare void @outside(ptr)
+define void @first(i32 %signal) {
+  ret void
+}
+define void @second(i32 %signal) {
+  ret void
+}
+define void @third(i32 %signal) {
+  ret void
+}
+define i32 @main() {
+  %action = alloca [152 x i8], align 8
+  %old = alloca [152 x i8], align 8
+  %before = call ptr @signal(i32 2, ptr @first)
+  store ptr @second, ptr %action, align 8
+  %done = call i32 @sigaction(i32 2, ptr %action, ptr %old)
+  MORE
+  GET
+  call void %handler(i32 2)
+  ret i32 0
+}
+"""
+
+
+@pytest.mark.parametrize("get", ["%handler = call ptr @signal(i32 2, ptr null)", "%handler = load ptr, ptr %old, align 8"],
+                         ids=["signal", "sigaction"])
+@pytest.mark.parametrize("given", [False, True], ids=["own", "of-a-library"])
+def test_the_signal_handler_before_can_be_one_of_the_program(tmp_path: Path, get: str, given: bool) -> None:
+    text = SIGNALS.replace("GET", get).replace("MORE", "call void @outside(ptr @third)" if given else "")
+    solved = objects(tmp_path, of_the_target(TARGET + text), [])
+    assert led_to(solved)[-1] >= {"first", "second"}
+    outside_too = {key.rsplit("\0", 1)[-1] for key in solved.known_outside()} if solved.open else led_to(solved)[-1]
+    assert ("third" in outside_too) is given
