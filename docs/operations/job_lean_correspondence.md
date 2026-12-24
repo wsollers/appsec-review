@@ -290,6 +290,10 @@ Some inputs cannot decide anything. They are counted as inconclusive with the re
   If a loop of the model needs more memory than there is before its steps run out, Lean starts again with the next
   input. If only one side finishes, the function has no level.
 - Both sides call the same outside function, and it does not come back.
+- A null pointer to an object becomes a pointer to a base class further into it, as in `map.find(key)->second` for a
+  missing key. The model stops there. No sanitizer checks this step, so the program goes on and crashes near
+  address 0 at the first use. If that is at the same line, both sides agree on the error. Otherwise nothing says
+  which came first.
 
 ## Settings
 

@@ -91,6 +91,8 @@ ANOTHER_ERROR = "the address check stopped at another error, which may come befo
 
 NO_PLACE = "neither side says where in the source the error is"
 
+NULL_BASE = "computes an address from a null pointer, which no check reports before native uses the address"
+
 #: Source files of the comparison itself. No report blames them.
 HARNESS = ("native_runtime.cpp", "native_outside.h", "native_tree.h", "native_calls.cpp")
 
@@ -490,6 +492,10 @@ _ADDRESS = re.compile(r"0x[0-9a-f]+")
 _STOPPED = re.compile(r"(?:ABRT|ILL|TRAP) ")
 #: A jump to address 0. The comparison build links only the units it needs, and a missing one is 0.
 _UNLINKED = re.compile(r"^SEGV .*\(pc 0x0+ ")
+#: The address of a crash.
+_CRASHED_AT = re.compile(r"^SEGV on unknown address (0x[0-9a-f]+)")
+#: No object lies below this address.
+LOWEST = 1 << 16
 _NOT_NULL = re.compile(r"null pointer passed as argument (\d+), which is declared to never be null")
 NOT_BUILT = "native called a function that is not part of the comparison build"
 _KIND_END = re.compile(r" on (?:unknown )?address\b|: | \(")
@@ -522,6 +528,12 @@ def native_kind(run: Run) -> str:
         return str(report["tool"])
     kind = re.sub(r"\d+", "N", _KIND_END.split(_said(report))[0]).strip()[:120]
     return f"{kind} ({report['access']})" if "access" in report else kind
+
+
+def near_null(report: dict) -> bool:
+    """Whether the program crashed at an address that is a null pointer plus a small offset."""
+    at = _CRASHED_AT.match(report.get("message", ""))
+    return at is not None and int(at[1], 16) < LOWEST
 
 
 def report_location(report: dict, contracts: Set[str]) -> tuple[str, int] | None:
@@ -839,6 +851,15 @@ def judge_error(native: Run, model: Run, relaxed: Run | None, case: Case) -> Ver
         # another range is too short.
         if there == here and here and not more:
             return Verdict("error", f"{kind}, reported as out of bounds")
+    if native.status == "report" and kind == "nullArith" and near_null(native.report):
+        # No sanitizer checks a null pointer that is converted to a base class further into the object,
+        # as in ``map.find(key)->second``. The program goes on until it uses the address.
+        if _UNLINKED.search(native.report["message"]):
+            return Verdict("failed", NOT_BUILT)
+        if there == here and here and not more:
+            return Verdict("error", f"{kind}, reported at its use")
+        # Nothing says that the crash came after the model's stop, so this is no agreement either.
+        return Verdict("inconclusive", NULL_BASE)
     if kind == "overlap" and case.prints(model.site):
         return Verdict("inconclusive", PRINTED)
     said = _said(native.report) if native.status == "report" else "no error"
