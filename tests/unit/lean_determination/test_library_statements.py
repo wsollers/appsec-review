@@ -174,6 +174,25 @@ def test_a_list_of_memory_with_nothing_in_common_can_be_described(need: str, sai
     assert [row for row in said if row not in allowed] == []
 
 
+@pytest.mark.parametrize("piece", ["{}", "each(i, u64(q), {})"], ids=["once", "for-each"])
+def test_the_size_of_a_piece_at_null_need_not_have_a_value(piece: str) -> None:
+    start, end = ("ptr(b)", "ptr(b + 8)") if piece == "{}" else ("ptr(b + 16 * i)", "ptr(b + 16 * i + 8)")
+    size = f"distance({start}, {end})"
+
+    def needed(more: str) -> str:
+        need = f"disjoint((q, 8), {piece.format(f'({start}, {size})')}){more}"
+        return definition(Scene.of(need, parameters=BOX).statement(NO_UB).source, "Allowed")
+    first = needed("")
+    unless_null, valued = r"≠ CxxModel\.Ptr\.null\) → ", r"\(distance' [^=]*\)\.isSome = true"
+    asked = re.search(f"{unless_null}.*?{valued}", first)
+    assert asked is not None and len(re.findall(valued, first)) == 1
+    # The start is read whether it is null or not.
+    assert re.search(r"\(pointer' [^=]*\)\.isSome = true", first[:asked.start()]) is not None
+    # That only a start that is not null asks for the size is no answer to a later question about the same size.
+    if piece == "{}":
+        assert len(re.findall(valued, needed(f" ∧ {size} = 8"))) == 2
+
+
 @pytest.mark.parametrize("need, why", [
     ("disjoint(string(b))", "at least two pieces of memory, or one for each index"),
     ("disjoint(string(b), q, 8)", r"takes a range in brackets: \(q, 8\)"),
