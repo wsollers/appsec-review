@@ -16,7 +16,7 @@ from .blind_spots import STACK_ASSUMPTION, about_a_stop, hint_of, out_of_stack, 
 from .claims import Claim, ClaimSet
 from .component import ExternalAssumption
 from .container_ends import why_absent
-from .description_tests import DescriptionRecord, FoundContradiction
+from .description_tests import ENDS_WITHOUT_INPUT, DescriptionRecord, FoundContradiction, told
 from .dependencies import (
     DecisionState,
     Grounds,
@@ -73,7 +73,15 @@ from .result import (
 )
 from .searching import third_party_code, why_not_met
 from .source_lists import left_out
-from .statement_check import FINDING, has_known_caller, input_limits_sha256, map_problem, reported_inputs, start_problem
+from .statement_check import (
+    FINDING,
+    has_known_caller,
+    input_limits_sha256,
+    map_problem,
+    reported_inputs,
+    start_problem,
+    state_problem,
+)
 from .tracing import follow_claim, functions_at, removal_neighbours, why_unclear
 from .unmodeled import may_wait, never_ends, not_modeled, why_may_wait
 from .vocabulary import (
@@ -253,16 +261,13 @@ def _claimed(claim: Claim, proposition: FrozenProposition,
 
 def claimed_lines(claim: Claim, proposition: FrozenProposition, state: DecisionState) -> ClaimedLines | None:
     """What the comparisons leave open at the claimed places without standing in the way of a refutation."""
-    partly, silent = set[CodeLines](), set[CodeLines]()
+    silent = set[CodeLines]()
     for place, rows in _claimed(claim, proposition, state):
-        partly.update(item for _, code in rows for item in code.partly)
         if rows and place.start_line is not None:
             lines = {*range(place.start_line, (place.end_line or place.start_line) + 1)}
             silent.update(ranges(place.path, lines.difference(*(code.coded for _, code in rows))))
-    if not partly and not silent:
-        return None
-    return ClaimedLines(*(tuple(sorted(rows, key=lambda row: (row.source_path, row.start_line, row.end_line)))
-                          for rows in (partly, silent)))
+    return ClaimedLines(tuple(sorted(silent, key=lambda row: (row.source_path, row.start_line, row.end_line)))
+                        ) if silent else None
 
 
 def _callers(assumption: ExternalAssumption, ground: Grounds, state: DecisionState) -> tuple[str, ...]:
@@ -340,12 +345,17 @@ def _recorded(row: DescriptionRecord | None) -> RecordedCalls | None:
     if row is None:
         return None
     return RecordedCalls(row.checked, row.undecided, tuple(dict.fromkeys(map(_contradiction, row.contradictions)))[:20],
-                         tuple(row.not_run), len(row.missing), row.unchecked)
+                         tuple(row.not_run), len(row.missing), row.unchecked,
+                         tuple(text for _, text in told(row.open)[:20]))
 
 
 def _contradiction(row: FoundContradiction) -> str:
     found = row.found
     text = f"call {found.call} of {found.function_id} in contract {row.contract_id}: {found.seen} ({found.clause})"
+    if row.outdated:
+        # The end of a long text is cut off, and this has to stay.
+        text = (f"{text[:1700]}. It broke an earlier text, and its input was too long to be kept, so it counts "
+                "against this one as well")
     return text if len(text) <= 2000 else text[:1997] + "..."
 
 
@@ -674,14 +684,27 @@ def _against_described(ground: Grounds, state: DecisionState, prefix: str) -> It
         elif row.contradictions:
             more = f", and {len(row.contradictions) - 1} more" if len(row.contradictions) > 1 else ""
             yield Obstacle(UndecidedReason.DESCRIPTION_CONTRADICTED, name,
-                           f"{prefix}a real call contradicts {name}: {_contradiction(row.contradictions[0])}{more}. "
-                           "This ends when the contract describes the function differently")
+                           f"{prefix}a real call contradicts {name}: {_contradiction(row.contradictions[0])}{more}. " + _ends(row))
+        elif row.open:
+            texts = told(row.open)
+            more = f". There are {len(texts) - 1} more such reasons" if len(texts) > 1 else ""
+            yield Obstacle(UndecidedReason.DESCRIPTION_TESTS_MISSING, name, f"{prefix}{texts[0][1]}{more}")
         elif row.missing:
             contract_id, function_id = row.missing[0]
             more = f" and {len(row.missing) - 1} more" if len(row.missing) > 1 else ""
             yield Obstacle(UndecidedReason.DESCRIPTION_TESTS_MISSING, name,
                            f"{prefix}the recorded calls that {name} was checked against are missing for "
                            f"{function_id} in contract {contract_id}{more}, so a contradiction may be lost")
+
+
+def _ends(row: DescriptionRecord) -> str:
+    """What has to change before the contradictions of a description stop counting."""
+    lost = sum(item.found.case is None for item in row.contradictions)
+    if not lost:
+        return "This ends when the contract describes the function differently"
+    if lost == len(row.contradictions):
+        return ENDS_WITHOUT_INPUT
+    return f"For {lost} of them the input was too long to be kept. {ENDS_WITHOUT_INPUT}"
 
 
 def _against_models(ground: Grounds, state: DecisionState, kind: DisagreementKind) -> Iterable[Obstacle]:
@@ -892,7 +915,8 @@ def _confirmation_problems(result: DeterminationResult, claim: Claim, propositio
     if example.native is None or not example.native.reproduced:
         yield "the counterexample was not reproduced in the native code"
     else:
-        for problem in (start_problem(example.native, state.contract), map_problem(example.native, state.contract)):
+        for problem in (start_problem(example.native, state.contract), map_problem(example.native, state.contract),
+                        state_problem(example.native)):
             if problem is not None:
                 yield problem
         yield from why_no_program_ends(example, proposition, state)
@@ -948,6 +972,10 @@ def _undecided_problems(result: DeterminationResult, claim: Claim, proposition: 
             example is None or example.native is None or not example.native.reproduced
             or map_problem(example.native, state.contract) is None):
         yield "the result keeps no failure of a run that started with an unchecked std::map"
+    if reason is UndecidedReason.LIBRARY_STATE_NOT_CHECKED and (
+            example is None or example.native is None or not example.native.reproduced
+            or state_problem(example.native) is None):
+        yield "the result keeps no failure of a run that started with an unchecked library object in a variable"
     if reason is UndecidedReason.EXCEPTION_MAY_BE_CAUGHT and (
             example is None or not why_no_program_ends(example, proposition, state)):
         yield "the result keeps no exception that is not shown to end a program"

@@ -36,6 +36,7 @@ from appsec_review.lean.compare.descriptions import check_calls, lean_module, mo
 from appsec_review.lean.compare.inputs import Buffer, parameters
 from appsec_review.lean.compare.inputs import Case as Input
 from appsec_review.lean.compare.judge import (
+    NULL_BASE,
     Case,
     NotLinked,
     Run,
@@ -48,7 +49,7 @@ from appsec_review.lean.compare.judge import (
     parse,
 )
 from appsec_review.lean.compare.run import ALLOCATION_LIMIT_MB, SANITIZE, Comparer, Comparison, recorded, step_limit
-from appsec_review.lean.compare.variables import PREFIX, SIZE_LIMIT, places, variables
+from appsec_review.lean.compare.variables import PREFIX, SIZE_LIMIT, Variable, places, variables
 from appsec_review.lean.extract.capture import Capture, CaptureError, CompileUnit, capture
 from appsec_review.lean.extract.debuginfo import pointee, sizeof, strip
 from appsec_review.lean.extract.held import Registers
@@ -82,7 +83,8 @@ from .repair import Attempt as Changing
 from .repair import parts, repaired
 from .result import Counterexample, NativeReproduction, SatisfiabilityCheck, SensitivityCheck, VersionEvidence
 from .scripted import scripted_answers
-from .statement_check import keys_problem, map_problem
+from .set_up import unproven
+from .statement_check import keys_problem, map_problem, state_problem
 from .vocabulary import (
     AssumptionKind,
     DisagreementKind,
@@ -368,6 +370,10 @@ def examine(run: Run, relaxed: Run | None, native: Run, case: Case, claimed: Col
         if used_null(native, place):
             also = f"; memory build: {said(native.memory)}" if native.memory is not None else ""
             return Failure(K.NULL_DEREFERENCE, place, True, f"Native: {said(native)}{also}.")
+    if K.NULL_DEREFERENCE in claimed and last.kind == "nullArith" and (
+            verdict.result == "error" or verdict.why == NULL_BASE) and (place := null_crash(native)) is not None:
+        # The model stops at an address made from the null pointer, and the native code where it uses that address.
+        return Failure(K.NULL_DEREFERENCE, place, True, f"Native: {said(native)}.")
     if verdict.result == "error":
         loaded = last.kind == "uninitRead" and native.memory is not None
         blamed = native.memory if loaded and native.memory is not None else native
@@ -1011,27 +1017,36 @@ class Typed:
     """The types of what a function receives, for reading and changing its cases.
 
     ``rows`` are the parameters, with ``None`` for each object that the function does not receive. ``held`` has
-    the type of each variable whose contents a type describes.
+    the type of each variable whose contents a type describes. ``files`` are the types of each file that the model
+    has code from, the function's own file first, and ``found`` are all variables of the model.
     """
 
     types: Types
     rows: tuple[Any, ...]
     held: Mapping[str, Held]
+    files: tuple[Types, ...]
+    found: tuple[Variable, ...]
 
     @classmethod
     def of(cls, comparer: Comparer, start: Entry, translated: Translated) -> Typed:
-        unit = comparer.library.project.units[translated.unit]
+        units = comparer.library.project.units
+        unit = units[translated.unit]
         types = Types(unit.module)
         state = {**comparer.library.state(start.key), **beside(comparer, start)}
         files, held = {id(unit.module): types}, dict[str, Held]()
-        for v in variables(comparer.library.project.statics, state):
+        for where, _ in comparer.library.closure(start.key):
+            if id(module := units[where].module) not in files:
+                files[id(module)] = Types(module)
+        found = tuple(variables(comparer.library.project.statics, state))
+        for v in found:
             if id(v.module) not in files:
                 files[id(v.module)] = Types(v.module)
             own = files[id(v.module)]
             if v.type is not None and own.size(v.type) == v.storage.size:
                 held[v.kind] = v.type if own is types else (own, v.type)
         return cls(types, (*parameters(unit.module, unit.layout, translated.function),
-                           *(None for _ in unreceived(start.statement, start.space, translated))), held)
+                           *(None for _ in unreceived(start.statement, start.space, translated))), held,
+                   tuple(files.values()), found)
 
 
 def planned(comparer: Comparer, start: Entry, count: int, seed: int) -> Any:
@@ -1196,6 +1211,8 @@ class _Runs(_Asked):
     unanswered: dict[str, str] = field(default_factory=dict)
     #: Whether the maps of each input that was asked about have their keys in order.
     ordered: dict[str, bool | None] = field(default_factory=dict)
+    #: The variables of each such input that may hold a library object as no program has it.
+    states: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     @property
     def calls_outside(self) -> bool:
@@ -1465,6 +1482,8 @@ class _Runs(_Asked):
             return counts and not answer.refused and self.start == self.question.start
         runs = [r for r in (answer.run, answer.relaxed) if r is not None and r.status == "ub"]
         for r in runs:
+            if r.kind == "nullArith" and K.NULL_DEREFERENCE in self.question.claimed:
+                return True  # The native code can use the null pointer on a later line.
             here = r.site and self.locate(r.site)
             place = here and in_target(*here)
             # Only the native run tells whether a library function used the null pointer.
@@ -1510,11 +1529,19 @@ class _Runs(_Asked):
                                                      random.Random(0), typed.held))
         return self.ordered[given]
 
+    def unproven(self, cid: str) -> tuple[str, ...]:
+        """The variables of an input that may hold a library object as no program has it."""
+        given, typed = input_of(cid), self.typed
+        if given not in self.states:
+            self.states[given] = unproven(self.cases[given], typed.files, typed.held, typed.found)
+        return self.states[given]
+
     def ruled_out(self, cid: str) -> bool:
-        """Whether no failure of a run can confirm: its input breaks the contract's limits, or has a map that no
-        program is known to build."""
+        """Whether no failure of a run can confirm: its input breaks the contract's limits, or has a map or another
+        library object that no program is known to have."""
         return self.answers[cid].within is False or keys_problem(
-            self.keys_ascending(cid), self.start.function_id, self.question.contract) is not None
+            self.keys_ascending(cid), self.start.function_id, self.question.contract) is not None or bool(
+            self.unproven(cid))
 
     def reproduction(self, cid: str, failure: Failure) -> NativeReproduction:
         folder = self.folders[input_of(cid)]
@@ -1526,7 +1553,7 @@ class _Runs(_Asked):
         return NativeReproduction(level, self.start.function_id, self.question.setup(self.start),
                                   failure.reproduced, failure.observation[:1900] + how,
                                   _digest(folder / name), _digest(folder / f"{name}.out"), scripted,
-                                  self.keys_ascending(cid))
+                                  self.keys_ascending(cid), self.unproven(cid))
 
     @property
     def files(self) -> tuple[Path, ...]:
@@ -1653,7 +1680,8 @@ def _shortfall(result: SearchResult, contract: ComponentContract) -> tuple[bool,
     assert example is not None
     native = example.native
     return (not result.as_claimed,
-            example.satisfies_limits is False or native is not None and map_problem(native, contract) is not None,
+            example.satisfies_limits is False or native is not None and (
+                map_problem(native, contract) or state_problem(native)) is not None,
             native is None or not native.reproduced,
             native is None or native.level is ReproductionLevel.FUNCTION_HARNESS, not example.satisfies_preconditions)
 
@@ -1712,8 +1740,8 @@ def _search(question: Question, budget: Budget, work: Path) -> SearchResult:
 def _best(runs: _Runs, failures: Mapping[str, Failure], log_sha256: str) -> tuple[Counterexample | None, bool]:
     """The most useful failing input: the claimed failure, then another native failure, then the rest.
 
-    Among equals, an input that can confirm comes first: one within the contract's limits, with maps that a
-    program can build. Then comes the one with the fewest answers that the independent check has to judge.
+    Among equals, an input that can confirm comes first: one within the contract's limits, with library objects
+    that a program can have. Then comes the one with the fewest answers that the independent check has to judge.
     """
     question = runs.question
     rows = []
@@ -1736,8 +1764,9 @@ def _from_entry(question: Question, budget: Budget, example: Counterexample,
     """Make the failure of an internal function happen again from an entry function.
 
     Returns the example with the native run that starts at the entry and the files of that run, or
-    the unchanged example with the reasons. A run that breaks the limits of its entry, or has a map that no
-    program is known to build, is used only when no other was found, and the reasons then say so.
+    the unchanged example with the reasons. A run that breaks the limits of its entry, or has a map or
+    another library object that no program is known to have, is used only when no other was found, and the reasons
+    then say so.
     """
     if example.ending is RunEnding.THROWS:
         return example, ("a native run does not say where an exception was thrown, so none was followed from an entry",), ()
@@ -1781,8 +1810,8 @@ def _from_entry(question: Question, budget: Budget, example: Counterexample,
                     return found, (), (log, *runs.files)
                 beyond, ruled_out = beyond or (found, (log, *runs.files)), True
         tried = len(inputs_of(runs.allowed))
-        notes.append(f"{entry.function_id}: only inputs that break the contract's limits, or whose maps are not known "
-                     "to be in order, led to the same failure" if ruled_out else
+        notes.append(f"{entry.function_id}: only inputs that break the contract's limits, or have library objects that "
+                     "no program is known to have, led to the same failure" if ruled_out else
                      f"{entry.function_id}: none of {tried} allowed inputs led to the same failure")
     if beyond is not None:
         return beyond[0], tuple(notes), beyond[1]

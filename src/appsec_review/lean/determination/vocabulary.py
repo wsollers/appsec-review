@@ -421,6 +421,7 @@ class UndecidedReason(StrEnum):
     COUNTEREXAMPLE_NOT_REPRODUCED = "counterexample_not_reproduced"
     COUNTEREXAMPLE_NOT_FROM_ENTRY = "counterexample_not_from_entry"
     MAP_ORDER_NOT_CHECKED = "map_order_not_checked"
+    LIBRARY_STATE_NOT_CHECKED = "library_state_not_checked"
     EXCEPTION_MAY_BE_CAUGHT = "exception_may_be_caught"
     INPUT_LIMITS_NOT_ACCEPTED = "input_limits_not_accepted"
     COUNTEREXAMPLE_OUTSIDE_CLAIM = "counterexample_outside_claim"

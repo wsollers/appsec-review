@@ -67,7 +67,8 @@ static void forbid(void *p, size_t n) {
 
 // ---- allocation
 
-static bool g_log;  // whether a recorded call is running, whose blocks are noted
+static bool g_log;     // whether a recorded call is running, whose blocks are noted
+static bool g_inside;  // whether a call to a function outside the model is running
 #if !LX_MEMORY
 // ASan turns a request for no bytes into one for a readable byte. Take that byte back, and remember the
 // block so its size is reported as asked. The build passes --wrap for the two C functions.
@@ -75,7 +76,7 @@ static const int MAX_EMPTY = 256;
 static void *g_empty[MAX_EMPTY];
 static int g_nempty;  // may exceed MAX_EMPTY, and the case then has no answer
 
-// What the target requested from `operator new`, to find what it left behind.
+// The heap blocks that the target itself requested, to find what it left behind.
 struct Made {
   void *base;
   size_t size;
@@ -86,7 +87,7 @@ static int g_nmade;  // may exceed MAX_MADE, and what is left behind is then not
 static bool g_active, g_spacing;
 
 static void made(void *p, size_t n) {
-  if (!g_active || !g_spacing) return;
+  if (!p || !g_active || !g_spacing || g_inside) return;
   for (int i = 0; i < g_nmade && i < MAX_MADE; i++)
     if (g_made[i].base == p) {
       g_made[i].size = n;
@@ -114,8 +115,22 @@ static void *asked(void *p, size_t n, char kind = 'm') {
 }
 extern "C" void *__real_malloc(size_t);
 extern "C" void *__real_calloc(size_t, size_t);
-extern "C" void *__wrap_malloc(size_t n) { return asked(__real_malloc(n), n); }
-extern "C" void *__wrap_calloc(size_t n, size_t each) { return asked(__real_calloc(n, each), n && each); }
+extern "C" void *__real_realloc(void *, size_t);
+extern "C" void *__wrap_malloc(size_t n) {
+  void *p = __real_malloc(n);
+  made(p, n);
+  return asked(p, n);
+}
+extern "C" void *__wrap_calloc(size_t n, size_t each) {
+  void *p = __real_calloc(n, each);
+  made(p, n * each);
+  return asked(p, n && each);
+}
+extern "C" void *__wrap_realloc(void *old, size_t n) {
+  void *p = __real_realloc(old, n);
+  made(p, n);
+  return asked(p, n);
+}
 
 // A failed request must throw as the standard says, rather than end the process as ASan does. The
 // nothrow form keeps the allocation tagged as `operator new` for mismatch checks.
@@ -130,6 +145,26 @@ void *operator new[](size_t n) {
   if (!p) throw std::bad_alloc();
   made(p, n);
   return asked(p, n, 'a');
+}
+
+// Exception objects of the target. The C++ runtime keeps data of its own before each, in the same heap block.
+struct Thrown {
+  const void *block;
+  uint8_t *at;
+  size_t size;
+};
+static const int MAX_THROWN = 64;
+static Thrown g_thrown[MAX_THROWN];  // the last ones
+static int g_nthrown;
+
+extern "C" void *__real___cxa_allocate_exception(size_t) noexcept;
+extern "C" void *__wrap___cxa_allocate_exception(size_t n) noexcept {
+  void *p = __real___cxa_allocate_exception(n), *block = nullptr;
+  char name[256] = "";
+  size_t size = 0;
+  const char *what = g_active ? __asan_locate_address(p, name, sizeof name, &block, &size) : nullptr;
+  if (what && !strcmp(what, "heap")) g_thrown[g_nthrown++ % MAX_THROWN] = {block, static_cast<uint8_t *>(p), n};
+  return p;
 }
 #else
 static bool g_active, g_spacing;
@@ -397,8 +432,6 @@ static bool read_code(const char *path) {
 
 // ---- indeterminate values
 
-static bool g_inside;  // whether a recorded call is running
-
 #if LX_MEMORY
 // MemorySanitizer waits until a value decides a branch. The model stops at the load, so check there. The
 // load of a structure can include bytes that belong to no member. The driver lists the addresses that the
@@ -522,7 +555,7 @@ struct Region {
   uint8_t *base;
   size_t size;
   /// 'b' input buffer, 'v' variable of the case, 'h' other heap block, 'g' other global, 's' stack
-  /// variable, 'l' storage of the library.
+  /// variable, 'e' exception object, 'l' storage of the library.
   char kind;
   int object;  // its number among the objects that recorded calls returned, or -1
   char made;   // the function that made this object, as in an answer
@@ -530,6 +563,21 @@ struct Region {
 static Region g_region[MAX_REGIONS];
 static int g_nregion;
 static bool g_stack;  // whether stack variables count as regions
+
+// Pointers that recorded calls stored to memory that the program has no name for. An answer gives them no value.
+struct Opaque {
+  const uint8_t *at;
+  uint64_t value;
+};
+static const int MAX_OPAQUE = 256;
+static Opaque g_opaque[MAX_OPAQUE];
+static int g_nopaque;
+
+static bool opaque(uint64_t value) {
+  for (int i = 0; i < g_nopaque; i++)
+    if (g_opaque[i].value == value) return true;
+  return false;
+}
 
 static char *g_cur;
 static char *word() {
@@ -621,6 +669,15 @@ RAW static int region_of(uintptr_t v, int64_t *off) {
   if (!what || !base) return -1;
   char kind = !strcmp(what, "heap") ? 'h' : !strcmp(what, "global") ? 'g' : g_stack && !strcmp(what, "stack") ? 's' : 0;
   if (!kind) return -1;
+#if !LX_MEMORY
+  const uint8_t *end = static_cast<uint8_t *>(base) + size;
+  for (const Thrown &t : g_thrown)
+    if (kind == 'h' && t.block == base && t.at + t.size == end && v >= reinterpret_cast<uintptr_t>(t.at)) {
+      base = t.at;
+      size = t.size;
+      kind = 'e';
+    }
+#endif
   *off = int64_t(v - reinterpret_cast<uintptr_t>(base));
   for (int i = 0; i < g_nregion; i++)
     if (g_region[i].base == base) return i;
@@ -640,7 +697,12 @@ RAW static int region_of(uintptr_t v, int64_t *off) {
 RAW static bool live(const Region &r) {
   if (strchr("glv", r.kind)) return true;
 #if !LX_MEMORY
-  if (r.kind == 's') return !__asan_address_is_poisoned(r.base);
+  if (r.kind == 's') {
+    // A frame too large for the sanitizer's own stack stays readable after its function has returned.
+    uintptr_t at = reinterpret_cast<uintptr_t>(r.base), here = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
+    if (at < here && here - at < size_t(1) << 23) return false;
+  }
+  if (strchr("se", r.kind)) return !__asan_address_is_poisoned(r.base);
 #endif
   return __sanitizer_get_ownership(r.base);
 }
@@ -653,6 +715,32 @@ static int put_pointer(uint64_t v, int64_t *off) {
   else put(" p %d %lld", r, static_cast<long long>(*off));
   if (v) put(" @%llx", static_cast<unsigned long long>(v));
   return r;
+}
+
+/// Print which bytes of a region belong to pointers without a name: those in place, and copies of whole ones.
+RAW static void put_opaque(const Region &r) {
+  const uint8_t *here[MAX_OPAQUE];
+  uint64_t held[MAX_OPAQUE];
+  int n = 0;
+  for (int i = 0; i < g_nopaque; i++)
+    if (g_opaque[i].at >= r.base && g_opaque[i].at < r.base + r.size) {
+      here[n] = g_opaque[i].at;
+      held[n++] = g_opaque[i].value;
+    }
+  size_t start = 0, count = 0, whole = 0;
+  for (size_t i = 0; i < r.size && g_nopaque; i++) {
+    const uint8_t *p = r.base + i;
+    uint64_t v = i + 8 <= r.size ? *reinterpret_cast<const volatile uint64_t *>(p) : 0;
+    if (v >= 65536 && !(v >> 47) && opaque(v)) whole = i + 8;
+    bool found = i < whole;
+    for (int j = 0; j < n && !found; j++)
+      found = p >= here[j] && p < here[j] + 8 && *(const volatile uint8_t *)p == uint8_t(held[j] >> (8 * (p - here[j])));
+    if (found && !count++) start = i;
+    if (count && (!found || i + 1 == r.size)) {
+      put(" %zu ** %zu", start, count);
+      count = 0;
+    }
+  }
 }
 
 RAW static void dump_state() {
@@ -672,6 +760,7 @@ RAW static void dump_state() {
       int t = region_of(v, &off);
       if (t >= 0) put(" %zu %d %lld", k, t, static_cast<long long>(off));
     }
+    put_opaque(r);
     put(" ]");
   }
 }
@@ -693,7 +782,8 @@ void lx_refuse(const char *symbol) {
 }
 
 /// Write down what a finished call left behind: whether the C++ runtime still counts an exception as
-/// being handled, and the size and region of each live block from `operator new`.
+/// being handled, and the size and region of each live heap block that the target requested or that a
+/// function outside the model gave to it.
 RAW static void dump_left() {
 #if !LX_MEMORY
   if (g_nmade > MAX_MADE) return;
@@ -704,6 +794,8 @@ RAW static void dump_left() {
     while (r >= 0 && g_region[r].base != g_made[i].base) r--;
     put(" %zu %d", g_made[i].size, r);
   }
+  for (int r = 0; r < g_nregion; r++)
+    if (g_region[r].object >= 0 && g_region[r].made != 'l' && live(g_region[r])) put(" %zu %d", g_region[r].size, r);
 #endif
 }
 

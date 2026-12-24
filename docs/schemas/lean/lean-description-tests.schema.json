@@ -172,6 +172,10 @@
             }
           ],
           "description": "Why its calls don't show whether the text now allows them. Null if they were checked."
+        },
+        "no_call": {
+          "type": "boolean",
+          "description": "Whether the input ran to the end and led to no such call. Left out if not. Only with a problem."
         }
       }
     },

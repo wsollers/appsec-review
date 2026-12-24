@@ -9,9 +9,14 @@ import pytest
 from appsec_review.lean.compare.descriptions import CallChecks
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.acceptance import check_determination, refutation_obstacles, undecided
-from appsec_review.lean.determination.bundle import RoundBundle, contradicting, load_bundle, save_bundle
-from appsec_review.lean.determination.description_tests import description_sha256, index_tests, still_counting
-from appsec_review.lean.determination.model import Contradiction, DescriptionTests, ReplacedCalls
+from appsec_review.lean.determination.bundle import RoundBundle, contradicting, load_bundle, recorded_tests, save_bundle
+from appsec_review.lean.determination.description_tests import (
+    description_sha256,
+    index_tests,
+    input_sha256,
+    still_counting,
+)
+from appsec_review.lean.determination.model import Contradiction, DescriptionTests, RepeatedInput, ReplacedCalls
 from appsec_review.lean.determination.upkeep import UpkeepAction as A
 from appsec_review.lean.determination.upkeep import plan_upkeep
 from tests.unit.lean_determination import examples
@@ -290,6 +295,97 @@ def test_a_contradiction_outlasts_a_round_that_does_not_use_the_description(
     three = Target(name="three", scope=SCOPE, **describing("parse"))
     (known,) = index_tests((three.part,), contradicting(middle)).values()
     assert [row.found.function_id for row in known.contradictions] == ["serve"]
+
+
+CORRECTED = {"facts": (replace(describing("parse")["facts"][0], lean_expr="returns; changes arg1"),)}
+NO_CALL = {"problem": "the input led to no such call", "no_call": True}
+OTHER_CODE = function("parse", 11, "other", ("read_u16",))
+
+
+def again(problem: str | None = None, **changes: Any) -> tuple[RepeatedInput, ...]:
+    return (RepeatedInput(input_sha256("n = 1"), problem, **changes),)
+
+
+def corrected(recorded: Any, *changed: Any, before: tuple[str, dict[str, Any]] = WRONG) -> Target:
+    """A round whose contract says something else about ``recv`` than the one before, which a real call broke."""
+    first = Target(name="one", recorded=(before,), **describing("parse"))
+    return first.changed("two", *changed, recorded=(("parse", recorded),), **CORRECTED)
+
+
+@pytest.mark.parametrize("recorded, changed", [
+    ({"repeated": again("the call could not be judged: byte 3")}, ()),
+    ({**SILENT, "repeated": again("The function needs a terminal.")}, ()),
+    ({**SILENT}, ()),
+    ({"repeated": again("the input led to no such call: time limit")}, (OTHER_CODE,)),
+    ({}, ()),
+    ({"repeated": again(**NO_CALL)}, ()),
+    (None, ()),
+], ids=["undecided", "not compared", "not compared yet", "stopped", "not reported", "not made by the same code",
+        "tests missing"])
+def test_nothing_is_refuted_with_a_corrected_description_until_the_call_that_broke_it_was_judged(
+        recorded: dict[str, Any] | None, changed: tuple[Any, ...]) -> None:
+    target = corrected(recorded, *changed)
+    assert reasons(target) == [(LOST, RECV.assumption_id)]
+    text, = recv(target).calls.unsettled
+    assert "calls of parse broke an earlier text of external:recv" in text and input_sha256("n = 1")[:12] in text
+    row = claim(target)
+    obstacle, = refutation_obstacles(row, freeze(target, row), target.checked(row, freeze(target, row)))
+    assert text in obstacle.text
+    third = target.changed("three", recorded=(("parse", {"repeated": again()}),))
+    assert reasons(third) == [] and recv(third).calls.unsettled == ()
+
+
+@pytest.mark.parametrize("recorded, changed", [
+    ({"repeated": again()}, ()),
+    ({"repeated": again(**NO_CALL)}, (OTHER_CODE,)),
+    ({**SILENT, "repeated": again(**NO_CALL)}, (OTHER_CODE,)),
+], ids=["judged", "not made by other code", "nothing called it in other code"])
+def test_a_call_that_was_judged_or_cannot_happen_any_more_does_not_stand_against_a_corrected_description(
+        recorded: dict[str, Any], changed: tuple[Any, ...]) -> None:
+    assert reasons(corrected(recorded, *changed)) == []
+
+
+def test_a_function_that_no_longer_makes_the_call_says_nothing_about_a_corrected_description() -> None:
+    before = Target(name="one", scope=SCOPE, recorded=(examples.contradicting("serve"),), **describing("parse", "serve"))
+    after = before.changed("two", function("serve", 21, "other"), recorded=(), generated=describing("parse")["generated"],
+                           **CORRECTED)
+    assert reasons(after) == []
+
+
+def test_a_call_that_was_not_judged_reopens_a_refutation_but_no_confirmation() -> None:
+    settled, unsettled = corrected({"repeated": again()}), corrected({"repeated": again("time limit")})
+    later = settled.changed("three", recorded=unsettled.recorded)
+    assert [(row.kind, row.subject) for row in plan(decided(settled), later).decision.changes] == [
+        (V.DependencyKind.DESCRIPTION_TESTS, RECV.assumption_id)]
+    assert plan(decided(settled, confirmed), later).decision.action is A.KEEP
+
+
+def test_a_broken_text_whose_input_was_not_kept_counts_against_every_later_text_of_the_same_code() -> None:
+    lost = WRONG[0], {"contradictions": (replace(WRONG[1]["contradictions"][0], case=None),)}
+    target = corrected({}, before=lost)
+    assert reasons(target) == [(CONTRADICTED, RECV.assumption_id)]
+    row = claim(target)
+    obstacle, = refutation_obstacles(row, freeze(target, row), target.checked(row, freeze(target, row)))
+    assert "too long to be kept" in obstacle.text and "Only a change of the function's code ends this" in obstacle.text
+    assert "broke an earlier text, and its input was too long to be kept" in recv(target).calls.contradictions[0]
+    assert reasons(corrected({}, OTHER_CODE, before=lost)) == []
+    same = Target(**describing("parse"), recorded=(lost,))
+    row = claim(same)
+    obstacle, = refutation_obstacles(row, freeze(same, row), same.checked(row, freeze(same, row)))
+    assert "Only a change of the function's code ends this" in obstacle.text
+
+
+def test_what_is_open_does_not_depend_on_the_order_of_the_contracts_and_is_in_every_later_round(tmp_path: Any) -> None:
+    target = corrected({"repeated": again("time limit")})
+    other = Target(component="server", scope=("serve",), called=("serve",), **{**describing("serve"), **CORRECTED})
+    found = index_tests((target.part, other.part), target.told_before)
+    assert found == index_tests((other.part, target.part), reversed(target.told_before))
+    assert [row.found.function_id for item in found.values() for row in item.open] == ["parse"]
+    first = Target(name="one", recorded=(WRONG,), **describing("parse"))
+    after = stopped(target, stopped(first))
+    saved = save_bundle(tmp_path, after)
+    digest, = (digest for digest, item in found.items() if item.open)
+    assert recorded_tests((load_bundle(tmp_path, saved.sha256),))[digest].open == found[digest].open
 
 
 def named(assumption_id: str, *callers: str) -> dict[str, Any]:

@@ -119,6 +119,7 @@
         "counterexample_not_reproduced",
         "counterexample_not_from_entry",
         "map_order_not_checked",
+        "library_state_not_checked",
         "exception_may_be_caught",
         "input_limits_not_accepted",
         "outside_answer_not_supported",
@@ -839,6 +840,18 @@
             "pattern": "\\S"
           },
           "description": "Clauses that none of the checked calls could contradict. Left out without checked calls, and when a comparison did not record them."
+        },
+        "unsettled": {
+          "type": "array",
+          "maxItems": 20,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          },
+          "description": "Calls that broke an earlier text while nothing shows that this one allows them. At most 20. With any, no refutation may rest on it. Left out if there are none."
         }
       }
     },
@@ -1185,6 +1198,18 @@
         "map_keys_ascending": {
           "type": "boolean",
           "description": "Whether the keys of each std::map in the input were in ascending order under the map's own comparison. Left out when the statement names no map, when a map could not be checked, and for a run of the whole program."
+        },
+        "unproven_state": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true,
+          "description": "Variables in the input that may hold a library object as no program has it, each with that object. Empty when all were checked and passed. Left out when nothing checked them, and for a run of the whole program."
         }
       }
     },
@@ -1930,19 +1955,10 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "partly_reached",
         "no_code"
       ],
-      "description": "Claimed code that a refutation rests on although its comparison shows less than all of it.",
+      "description": "Claimed lines about which the comparisons behind a refutation say nothing.",
       "properties": {
-        "partly_reached": {
-          "type": "array",
-          "maxItems": 32768,
-          "items": {
-            "$ref": "#/$defs/code_lines"
-          },
-          "description": "Agreed inputs ran only a part of the code on these lines."
-        },
         "no_code": {
           "type": "array",
           "maxItems": 32768,

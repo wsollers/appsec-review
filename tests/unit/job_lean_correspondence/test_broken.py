@@ -11,16 +11,19 @@ from typing import Any
 import pytest
 
 from appsec_review.jobs.job_lean_correspondence import job as correspondence_job
-from appsec_review.jobs.job_lean_correspondence.broken import Checked, Replay, input_sha256, open_inputs
+from appsec_review.jobs.job_lean_correspondence.broken import Replay, open_gaps
 from appsec_review.jobs.job_lean_correspondence.correspond import ComponentRound
 from appsec_review.jobs.job_lean_correspondence.shared import SharedComparisons
 from appsec_review.lean.compare.descriptions import CallChecks, Contradiction
 from appsec_review.lean.determination.bundle import save_bundle
 from appsec_review.lean.determination.description_tests import (
     ComparedPart,
+    DescriptionRecord,
     checkable_descriptions,
     description_sha256,
     index_tests,
+    input_sha256,
+    told,
 )
 from appsec_review.lean.determination.model import DescriptionTests, RepeatedInput
 from tests.unit.job_lean_claim_intake.review import undecided_round
@@ -49,8 +52,12 @@ def wrong(old: Target = OLD, **changes: Any) -> DescriptionTests:
     return replace(found, contradictions=(replace(found.contradictions[0], **changes),))
 
 
+def part_of(done: ComponentRound, now: Target = NEW) -> ComparedPart:
+    return ComparedPart(now.contract, now.manifest, done.records, tuple(done.described.values()))
+
+
 def left(done: ComponentRound, *earlier: DescriptionTests, now: Target = NEW) -> list[str]:
-    rows = open_inputs(earlier, [Checked(now.contract, now.manifest, tuple(done.described.values()))], "compare.x")
+    rows = open_gaps([part_of(done, now)], earlier, "compare.x")
     assert not any(row["retryable"] for row in rows)
     assert {row["scope_id"] for row in rows} <= {RECV.assumption_id}
     return [row["reason"] for row in rows]
@@ -58,9 +65,13 @@ def left(done: ComponentRound, *earlier: DescriptionTests, now: Target = NEW) ->
 
 def contradicted(done: ComponentRound, *earlier: DescriptionTests, now: Target = NEW) -> list[str | None]:
     """The inputs that count against the description as it is now."""
-    part = ComparedPart(now.contract, now.manifest, done.records, tuple(done.described.values()))
+    return [row.found.case for row in known(done, *earlier, now=now).contradictions]
+
+
+def known(done: ComponentRound, *earlier: DescriptionTests, now: Target = NEW) -> DescriptionRecord:
+    """What the decisions of this round know about the description as it is now."""
     text = checkable_descriptions(now.contract, now.manifest)[RECV.assumption_id]
-    return [row.found.case for row in index_tests([part], earlier)[description_sha256(text, now.contract)].contradictions]
+    return index_tests([part_of(done, now)], earlier)[description_sha256(text, now.contract)]
 
 
 def test_a_call_that_breaks_the_corrected_text_as_well_counts_against_it() -> None:
@@ -92,10 +103,12 @@ def test_a_corrected_text_that_allows_the_call_is_free_of_the_contradiction() ->
 @pytest.mark.parametrize("result, why", [
     (ran(case="another"), "the comparison did not report on the input"),
     ({"transcript": json.dumps({"again": DIGEST, "result": "open", "why": "it has 2 parameters"})}, "it has 2 parameters"),
+    (ran([RECV.assumption_id, 1, "undecided", "", "byte 3 is not set"]), "could not be judged: byte 3 is not set"),
+    (ran(), "led to no such call"),
     ({"transcript": "", **checks(not_run="calls recv, which no run may call")}, "calls recv, which no run may call"),
     ({"reason": "no input generator for a callback"}, "no input generator for a callback"),
-], ids=["lost", "does-not-fit", "not-callable", "not-compared"])
-def test_an_input_that_cannot_run_any_more_is_named_and_blocks_nothing(result: dict[str, Any], why: str) -> None:
+], ids=["lost", "does-not-fit", "undecided", "same-code-without-the-call", "not-callable", "not-compared"])
+def test_an_input_that_was_not_judged_again_stands_against_the_corrected_text(result: dict[str, Any], why: str) -> None:
     before = wrong()
     done = run(NEW, Fake({**ALL_GOOD, "parse": {**ALL_GOOD["parse"], **result}}), broken=[before])
 
@@ -103,7 +116,9 @@ def test_an_input_that_cannot_run_any_more_is_named_and_blocks_nothing(result: d
     assert row.input_sha256 == DIGEST and why in (row.problem or "")
     gap, = left(done, before)
     assert RECV.assumption_id in gap and "parse" in gap and DIGEST[:12] in gap and why in gap
-    assert contradicted(done, before) == []
+    assert "Nothing is refuted" in gap
+    item = known(done, before)
+    assert item.contradictions == [] and [text for _, text in told(item.open)] == [gap], "both say the same"
     fake = Fake()
     run(NEW, fake, saved(NEW, done), broken=[before])
     assert fake.calls == []
@@ -120,7 +135,8 @@ def test_an_input_that_cannot_run_any_more_is_named_and_blocks_nothing(result: d
 def test_each_call_that_broke_the_old_text_needs_an_answer(calls: list[tuple[int, str]], problem: str | None) -> None:
     rows = tuple(("recv", number, result, "bytes" if result == "undecided" else "") for number, result in calls)
     other = ("send", 3, "undecided", "another function")
-    assert Replay((*rows, other), "stopped").problem("recv", {1, 3} if problem or len(calls) > 1 else {1}) == problem
+    answer = Replay((*rows, other), "stopped", True).answer(DIGEST, "recv", {1, 3} if problem or len(calls) > 1 else {1})
+    assert answer == RepeatedInput(DIGEST, problem, "no such call" in (problem or ""))
 
 
 @pytest.mark.parametrize("changes, now, why", [
@@ -131,7 +147,31 @@ def test_a_function_that_no_longer_makes_the_call_is_named(changes: dict[str, An
     before, fake = wrong(**changes), Fake(ALL_GOOD)
     done = run(now, fake, broken=[before])
     gap, = left(done, before)
-    assert fake.again == [] and why in gap and DIGEST[:12] in gap
+    assert fake.again == [] and why in gap and DIGEST[:12] in gap and "refuted" not in gap
+    assert known(done, before).open == []
+
+
+@pytest.mark.parametrize("row, blocks", [
+    ({}, False), ({"result": "error"}, False), ({"result": "inconclusive", "why": "time limit"}, True),
+    ({"result": "mismatch"}, True),
+], ids=["returned", "same-error", "stopped", "ended-differently"])
+def test_changed_code_that_no_longer_makes_the_call_ends_what_the_call_said(row: dict[str, Any], blocks: bool) -> None:
+    before = wrong()
+    before = replace(before, basis=replace(before.basis, code_sha256="0" * 64))
+    done = run(NEW, Fake({**ALL_GOOD, "parse": {**ALL_GOOD["parse"], **ran(**row)}}), broken=[before])
+    gap, = left(done, before)
+    assert "led to no such call" in gap and ("refuted" in gap) == blocks == bool(known(done, before).open)
+
+
+def test_only_the_function_that_made_the_call_can_answer_for_it() -> None:
+    before = wrong(function_id="serve")
+    before = replace(before, basis=replace(before.basis, function_id="serve"))
+    done = run(NEW, Fake(ALL_GOOD), broken=[before])
+    assert [row.repeated for row in by_function(done).values()].count(()) == len(done.described) - 1
+    mine = by_function(done)["serve"]
+    other = {name: replace(row, repeated=(RepeatedInput(DIGEST),) if row is not mine else ())
+             for name, row in done.described.items()}
+    assert known(replace(done, described=other), before).open
 
 
 def test_a_call_without_its_input_counts_against_the_corrected_text_as_well() -> None:
@@ -139,7 +179,17 @@ def test_a_call_without_its_input_counts_against_the_corrected_text_as_well() ->
     done = run(NEW, fake, broken=[before])
     assert fake.again == [] and contradicted(done, before) == [None]
     gap, = left(done, before)
-    assert "was not kept" in gap and "counts against the new text" in gap
+    assert "too long to be kept" in gap and "counts against the new text" in gap
+    assert [row.outdated for row in known(done, before).contradictions] == [True]
+
+
+def test_a_lost_input_of_code_that_has_changed_says_nothing_about_the_corrected_text() -> None:
+    before = wrong(case=None)
+    before = replace(before, basis=replace(before.basis, code_sha256="0" * 64))
+    done = run(NEW, Fake(ALL_GOOD), broken=[before])
+    gap, = left(done, before)
+    assert contradicted(done, before) == [] and known(done, before).open == []
+    assert "has changed since" in gap and "refuted" not in gap
 
 
 def test_a_result_taken_over_from_another_contract_brings_its_answers() -> None:

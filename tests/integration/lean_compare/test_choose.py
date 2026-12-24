@@ -20,7 +20,7 @@ from appsec_review.lean.extract.library import LeanBuild
 from appsec_review.lean.runner import LeanContainerRunner
 
 ROOT = Path(__file__).resolve().parents[3]
-COUNT = 40
+COUNT = 120
 
 
 def text(value: str, size: int = 0) -> Buffer:
@@ -90,7 +90,7 @@ def program(names: list[str]) -> str:
     out += [f"  | {len(CALLS)}, [.ptr p, .ptr q] => file ext p q", '  | _, _ => M.stuck "no such function" default', "",
             f"def rules := [{', '.join(f'{m}.rule' for m in imports)}]", "",
             "def main (args : List String) : IO UInt32 :=",
-            "  if args.length == 2 then Choose.main table rules [] 1048576 args",
+            "  if args.length == 2 then Choose.main table rules [] 1048576 (fun _ => []) args",
             "  else Answers.main table (rules.map (\u00b7.description)) [] 1048576 args", ""]
     return "\n".join(out)
 

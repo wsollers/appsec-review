@@ -221,16 +221,27 @@ def test_what_no_chosen_answer_did_is_listed(text: str, left: tuple[str, ...]) -
     assert untried(described("i32 (ptr)", text)) == left
 
 
+SIZED = "returns; creates; ensures result = null \u2228 (created(result) \u2227 writable(result, arg1.toNat * 8))"
+#: ``make(n)`` or ``make(p)``, which returns something and has made a new object of 8 bytes.
+RETURNS = "1 make {}>p r 1 {} 0 0 1 m 16 8 0000000000000000 0 0"
+
+
 @pytest.mark.parametrize(
-    ("text", "left"),
+    ("kind", "text", "result", "left"),
     [
-        ("returns; creates; ensures created(result)", ()),
-        ("returns; creates", ()),
-        ("returns; changes arg1, 8; creates; ensures created(result) \u2227 created(ptr(arg1))", ("creates",)),
+        ("ptr (i64)", SIZED, "n", ("creates",)),
+        ("ptr (i64)", SIZED, "o 0 0", ()),
+        ("ptr (i64)", SIZED, "o 0 4", ("creates",)),
+        ("ptr (ptr)", "returns; creates", "n", ("creates",)),
+        ("ptr (ptr)", "returns; creates", "o 0 0", ()),
+        ("ptr (ptr)", "returns; creates; ensures created(result + -4)", "o 0 4", ()),
+        ("ptr (ptr)", "returns; changes arg1, 8; creates; ensures created(result) \u2227 created(ptr(arg1))", "o 0 0", ("creates",)),
     ],
 )
-def test_a_new_object_that_is_the_result_needs_no_answer_that_shows_it(text: str, left: tuple[str, ...]) -> None:
-    assert untried(described("ptr (ptr)", text)) == left
+def test_a_new_object_that_is_the_result_counts_once_an_answer_returned_one(kind: str, text: str, result: str, left: tuple) -> None:
+    d = described(kind, text)
+    assert untried(d, (), Used()) == ("creates",)
+    assert untried(d, (), used(RETURNS.format("l" if "i64" in kind else "p", result))) == left
 
 
 def test_a_pointer_in_a_variable_that_the_call_may_change_is_listed() -> None:
@@ -310,6 +321,14 @@ def test_the_choice_learns_where_a_new_object_goes_and_what_is_in_it() -> None:
     changes, _, news = text.partition("released := ")
     assert all(x in changes for x in ("(8, .object)", "(0, .number 2 (2))", "(16, .null)"))
     assert "creates := true" in news and "sizes := [48]" in news and "inside := [(4, .number 4 (7))]" in news
+
+
+def test_the_choice_learns_how_large_an_object_the_call_asks_for() -> None:
+    asked = rule(SIZED, "ptr (i64)").partition("asked := fun")[2]
+    assert "| [.int 64 arg1], mem' => [(0 + (((BitVec.toNat arg1 : Int) * (8 : Int)) : Int))]" in asked
+    # What the call returns is not known yet when its answer is made up.
+    late = rule("returns; creates; ensures created(result) \u2227 writable(result, u32(result))", "ptr (i64)")
+    assert "mem' => []" in late.partition("asked := fun")[2]
 
 
 def test_the_choice_learns_how_a_list_goes_on() -> None:

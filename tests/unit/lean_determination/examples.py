@@ -650,7 +650,8 @@ def freeze(target: Target, row: Claim, *, function_id: str = "parse", disputed: 
 def native(started_at: str = "parse", level: V.ReproductionLevel = V.ReproductionLevel.COMPONENT_ENTRY,
            setup: tuple[str, ...] = (), reproduced: bool = True) -> NativeReproduction:
     return NativeReproduction(level, started_at, setup, reproduced,
-                              "AddressSanitizer: heap-buffer-overflow", sha("binary"), sha("native log"))
+                              "AddressSanitizer: heap-buffer-overflow", sha("binary"), sha("native log"),
+                              unproven_state=None if level is V.ReproductionLevel.PROGRAM else ())
 
 
 def _decided(target: Target, row: Claim, proposition: FrozenProposition, outcome: V.Outcome,
