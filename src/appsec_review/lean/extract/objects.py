@@ -143,6 +143,10 @@ class Group(Thing):
     #: Groups that have all members of this one.
     above: dict[Group, None] = field(default_factory=dict)
 
+    def whole(self) -> Iterator[Thing]:
+        """Its members, with those of a group that belongs to it."""
+        return (thing for thing in self.members if not isinstance(thing, Group))
+
 
 @dataclass(frozen=True)
 class Access:
@@ -236,9 +240,20 @@ class Objects:
         self.library = Thing("library", "library")
         self.own = Thing("library", "library of a thread")
         self.text = Thing("constant", "constant", text=True)
-        self.unknown = self.node()
-        self.rules[self.unknown][("escape",)] = None
-        self.add(self.unknown, {self.place(self.library, ANYWHERE)})
+        #: Everything that code outside the build has the address of. Such code can store any of it in all of it,
+        #: so one place stands for the whole: see ``escape``.
+        self.outside = Group("group", "outside", sort="outside")
+        self.all_outside = self.place(self.outside, ANYWHERE)
+        #: What such code can load and store. It leads to ``all_outside`` and to nothing else.
+        self.unknown = self.hub = self.node()
+        self.add(self.unknown, {self.all_outside})
+        #: What has come there since.
+        self.leaving: dict[Thing, None] = {self.library: None}
+        #: Stands for the memory in ``outside`` where bytes are copied.
+        self.abroad = Thing("copy", "", escaped=True)
+        self.cell(self.abroad, ANYWHERE)
+        #: The calls that can lead to every function in ``outside``.
+        self.open: dict[int, None] = {}
         #: Holds what is never an address: null, other constants, and text that is loaded as a number.
         self.nothing = self.node()
         self.add(self.nothing, {self.place(Thing("constant", "nothing", text=True), ZERO)})
@@ -366,8 +381,8 @@ class Objects:
         return self.points[self.find(n)]
 
     def place(self, thing: Thing, at: Shift) -> int:
-        if thing.kind in CODE:
-            at = ZERO  # a register that also holds data adds distances, and a call ignores them
+        if thing.kind in CODE or thing.kind == "constant":
+            at = ZERO  # a register that also holds data adds distances, and nothing asks for them here
         elif thing.element:
             at = shift(at.at, gcd(at.every, thing.element))
         k = self.ids.get((thing, at))
@@ -382,6 +397,8 @@ class Objects:
         n = self.find(n)
         now = self.points[n]
         new = places - now
+        if n == self.hub:
+            new = self.left(new)
         if not new:
             return
         held = self.grouped.get(n)
@@ -409,10 +426,21 @@ class Objects:
                 self.fresh[n] = new
             else:
                 waiting |= new
-        if len(now) > MANY or tokens:
+        if len(now) > MANY or len(tokens) > (self.all_outside in tokens):
             self.big[n] = None
         if len(now) > HUGE:
             self.huge[n] = None
+
+    def left(self, places: Iterable[int]) -> set[int]:
+        """Note what code outside the build gets, and return what is no address."""
+        here = set()
+        for p in places:
+            thing = self.places[p][0]
+            if thing is self.outside or thing.kind == "constant":
+                here.add(p)
+            elif thing not in self.outside.members:
+                self.leaving[thing] = None
+        return here
 
     def edge(self, a: int, b: int) -> None:
         a, b = self.find(a), self.find(b)
@@ -527,8 +555,16 @@ class Objects:
         held: dict[object, list[int]] = defaultdict(list)
         single: dict[object, list[int]] = defaultdict(list)
         self.spend(len(self.points[n]))
+        if self.all_outside in self.points[n]:
+            gone = {p for p in self.points[n] if self.within(p, (self.all_outside,))}
+            self.points[n] -= gone
+            self.grouped[n] -= gone
+            if n in self.fresh:
+                self.fresh[n] -= gone
         for p in self.points[n]:
             thing = self.places[p][0]
+            if thing is self.outside:
+                continue
             if isinstance(thing, Group):
                 held[thing.sort].append(p)
             elif thing.kind in ("local", "heap", "variable", "text"):
@@ -797,7 +833,7 @@ class Objects:
 
     def settle(self) -> None:
         """Pass on every address until nothing new comes in."""
-        while self.fresh or self.waiting or self.big:
+        while self.fresh or self.waiting or self.big or self.leaving:
             self.prepare()
             if len(self.linked) > self.links:
                 self.merge()
@@ -823,7 +859,9 @@ class Objects:
             raise TooLarge(f"more than {WORK:,} steps are needed")
 
     def prepare(self) -> None:
-        while self.waiting or self.big:
+        while self.waiting or self.big or self.leaving:
+            while self.leaving:
+                self.escape(self.leaving.popitem()[0])
             while self.huge:  # before a new link copies all of it again
                 n = self.huge.popitem()[0]
                 self.big.pop(n, None)
@@ -901,6 +939,9 @@ class Objects:
         for q in held:
             now -= self.under[q]
         now = {p for p in now if not self.within(p, held)}
+        if self.find(self.hub) == one:
+            self.hub = one
+            now = self.left(now)
         self.points[one] = now
         self.out[one] = [b for b in dict.fromkeys(map(self.find, out)) if b != one]
         if fresh := now - passed if passed else now:
@@ -1025,6 +1066,8 @@ class Objects:
                     continue
                 if thing.text:
                     self.edge(self.nothing, rule[1])
+                elif thing is self.outside:
+                    self.edge(self.unknown, rule[1])
                 elif isinstance(thing, Group):
                     self.edge(self.exit(thing, at, rule[2], kind == "text"), rule[1])
                 elif thing.kind == "library":
@@ -1040,17 +1083,17 @@ class Objects:
                 thing, at = places[p]
                 if thing.text or thing.kind in CODE:
                     continue
-                if isinstance(thing, Group):
-                    self.edge(rule[1], self.entry(thing, at, rule[2]))
-                elif thing.kind == "library":
+                if thing.kind == "library" or thing is self.outside:
                     self.edge(rule[1], self.unknown)
+                elif isinstance(thing, Group):
+                    self.edge(rule[1], self.entry(thing, at, rule[2]))
                 else:
                     self.enters(thing, at, rule[1], rule[2])
         elif kind == "inline":
             for p in new:
                 thing, at = places[p]
-                if thing.text or thing.kind in ("library", *CODE):
-                    continue
+                if thing.text or thing.kind in ("library", *CODE) or thing is self.outside:
+                    continue  # whoever has the string has the address of its own text
                 if isinstance(thing, Group):
                     if at not in thing.inlines:
                         thing.inlines[at] = None
@@ -1063,7 +1106,9 @@ class Objects:
                 thing, at = places[p]
                 if thing.text or thing.kind in CODE:
                     continue
-                if isinstance(thing, Group):
+                if thing is self.outside:
+                    self.copy(self.abroad, ZERO, rule[2], rule[1], ZERO)
+                elif isinstance(thing, Group):
                     self.copy(self.source(thing, at, rule[2], rule[3]), ZERO, rule[2], rule[1], ZERO)
                 else:
                     self.copy_from(thing, at, rule[2], rule[1], rule[3])
@@ -1072,7 +1117,9 @@ class Objects:
                 thing, at = places[p]
                 if thing.text or thing.kind in CODE:
                     continue
-                if isinstance(thing, Group):
+                if thing is self.outside:
+                    self.copy(rule[1], ZERO, None, self.abroad, ANYWHERE)
+                elif isinstance(thing, Group):
                     self.copy(rule[1], ZERO, None, self.sink(thing, at, rule[2]), ZERO)
                 else:
                     self.copy_to(rule[1], thing, at, rule[2])
@@ -1084,9 +1131,6 @@ class Objects:
                 if thing not in done:
                     done.add(thing)
                     self.reach(site, owner, dst, src, thing)
-        elif kind == "escape":
-            for p in new:
-                self.escape(places[p][0])
 
     def add_few(self, n: int, moved: set[int]) -> None:
         """Add addresses, joining the offsets of one object when there are many."""
@@ -1115,8 +1159,10 @@ class Objects:
         elif thing.kind == "function":
             self.library_call(site, owner, dst, src, thing.name)
             return
-        elif thing.kind == "library":
-            # A virtual function of a library class, or a function that the library returned.
+        elif thing.kind == "library" or thing is self.outside:
+            # A virtual function of a library class, a function that the library returned, or one that it was given.
+            if thing is self.outside:
+                self.open[site] = None
             self.targets[site].add("library")
             self.lost[owner].add("a function of the library that is only known when the program runs")
             for x in src:
@@ -1164,8 +1210,15 @@ class Objects:
         self.link(i)
 
     def escape(self, thing: Thing) -> None:
-        """Code outside the build has the address of ``thing``."""
-        if thing.escaped or thing.kind in ("constant", "library"):
+        """Code outside the build has the address of ``thing``.
+
+        It can load all addresses from there and store all that it has, at every distance. So all these objects
+        have the same contents, ``unknown``, and an address in one of them leads as far as one in any other."""
+        if thing in self.outside.members or thing.kind == "constant":
+            return
+        self.outside.members[thing] = None
+        thing.groups.append(self.outside)
+        if thing.kind == "library":
             return
         thing.escaped = True
         if isinstance(thing, Group):
@@ -1184,7 +1237,6 @@ class Objects:
                     self.edge(i.base + i.code.names[RESULT], self.unknown)
             return
         self.cell(thing, ANYWHERE)  # none for a text
-        self.add(self.unknown, {self.place(thing, ANYWHERE)})
         for n in list(thing.cells.values()):
             self.edge(n, self.unknown)
             self.edge(self.unknown, n)
@@ -1202,7 +1254,7 @@ class Objects:
         for p in points:
             thing, at = self.places[p]
             if isinstance(thing, Group):
-                out |= {self.place(member, at) for member in thing.members}
+                out |= {self.place(member, at) for member in thing.whole()}
             else:
                 out.add(p)
         return out
