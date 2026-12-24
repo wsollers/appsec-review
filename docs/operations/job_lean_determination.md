@@ -96,6 +96,8 @@ such a failure could be impossible.
   all, also in later rounds. The worst answer to a question counts. `lean_outside_answer_check` holds the answers of
   this run, and [`job_lean_round_record`](job_lean_round_record.md) saves each of them with every contract. A renamed
   or new contract gets the earlier answers too.
+- **Functions of the target:** An answer about one holds for its code only. When the function or anything it calls
+  changes, the next round asks again. Answers about library functions stay valid.
 
 A `yes` can only confirm a claim. It never helps to refute one.
 
