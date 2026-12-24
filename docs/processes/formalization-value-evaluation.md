@@ -599,10 +599,10 @@ in place still needs its condition check. A test executable linked to the librar
 not qualify.
 
 <a id="order-of-work"></a>
-**Order of work.** For the pipeline, the answers come before any search. For CBMC, ESBMC and the sanitizers, the
-search comes first. This was changed on 2026-12-23, before any tool had run, to save time: their harnesses and tests
-are finished, and the step that gives the answers isn't. What a result needs in order to count stays the same, and so
-do all thresholds.
+**Order of work.** For the pipeline, the answers come before any search, with [one exception](#chosen-answers). For
+CBMC, ESBMC and the sanitizers, the search comes first. This was changed on 2026-12-23, before any tool had run, to
+save time: their harnesses and tests are finished, and the step that gives the answers isn't. What a result needs in
+order to count stays the same, and so do all thresholds.
 
 - **The results stay sealed.** A script runs the tools, writes the results to files and shows only that a run has
   ended. Nobody opens these files before the checking agent has answered for every finding of the list that has a
@@ -624,6 +624,14 @@ do all thresholds.
   separately and does not use up a tool's budget.
 - **What this weakens:** the evaluator could open a sealed file, and the hash would not show it. The checking agent
   never sees a result in either order.
+
+<a id="chosen-answers"></a>
+**One question of the pipeline comes after the search.** The search may choose what a function outside the target
+returns. A failure that depends on such an answer confirms a finding only if the checking agent says that the real
+function can answer that. This is part of the setup check above. Nobody knows the answer before the search has chosen
+it, so the question can't come earlier. From `7cc27bcf6` on, the pipeline asks it, and only if a `yes` would confirm
+the finding. The agent sees the call and the answer, but not the finding. A `yes` never helps to refute. Without a `yes`
+the finding stays undecided. None of the planted tests covers this question.
 
 **A refutation must be about something that can happen.** The pipeline has to show that an allowed input
 reaches the situation the statement is about. A CBMC or ESBMC refutation has to show the same: the tool
@@ -1455,9 +1463,10 @@ for each finding.
   | `63d4fdf1854b927a5dd5515134c97a0a9820c7c4` | After a change of the code, an agreement also ended a recorded difference for called functions that were unchanged. Equal code with other types counted as the same function, and a local class that got another name lost its record |
   | `e1d9196b4e48cbc2e8ecdd9fed338e032ae20266` | A description can say that an outside function returns one of its arguments. The function may instead return the address of a member, and an overrun of that member stays inside the object, so the model doesn't show it. Now such a description stops a refutation |
   | `358f7465d4b2e986db5610e362333103fa5bfd33`, `ac5ffb071e2b8685038523011fc0a909fe238625` | A `yes` counted although a caller was missing, if the condition was tied only to the whole program. Functions that the program hands to a library were not named to the checking agent |
-  | `561f4f40675fb8daf655eb2f9579f90330e32501` | A `yes` about every caller, or about the whole program, still counted in three cases: nobody called a caller without source further up, only a pointer led to the direct caller, or the text of start-up code wasn't shown |
+  | `561f4f40675fb8daf655eb2f9579f90330e32501` | A `yes` about every caller, or about the whole program, still counted in three cases: nobody called a caller without source further up, only a pointer led to the direct caller, or the text of start-up code wasn't shown. This commit alone isn't enough: 18 of 32 new cases still ended in a wrong refutation |
   | `8b800d7140ddc63572aeb606080d042610e687ca` | A description that a real function broke during the search stopped only findings whose functions the searched one can reach. Others that rest on the same description could still be refuted. The same happened if a contract's list of differences was damaged and its record was missing |
   | `c2ae8a4923385994bf4217e5ad1fa9bd25332e9b` | Nothing listed the accesses that may run from one element of an array into the next. A finding about such an access could be refuted by "no undefined behavior", which doesn't cover it. The rule that uses the list is still to come |
+  | `862195e277d5c8b5454b74c91ecec2a9b405a33a`, `33ea2255be305a71843d57b76c4791390af55424` | The search for a counterexample could start with a `std::map` or `std::string` in a variable that was all zeros, as before its constructor ran. It could also start with a map whose keys were in the wrong order. No real call finds them like that, so a finding that is false could be confirmed |
   | `fd89b5e7387bb9f1f19a900f71da7ea06f22deb6`, `6b2312ad014a0ab107da12355f0e32572e4797a2`, `d31c2bb7a3e1e4e1d4fae4186377d580d3cf912d`, `4ee1b70cf7fa6146514384fcd56b789f9259dd3b` | Only for DDNet: its C++ build was refused, or most of its files had no syntax tree or no compiler output, so no model could be made |
   | `1d962823dfce1e15a04f189af94c2d10abf788c0` | Only for DDNet: seven descriptions in its contracts name library functions behind a function of DDNet. Those library functions had no digest, so no statement that rests on such a description could be decided |
   | `db63c7f02d603738b8d62b98717d5f9d41d9c9ad`, `5c5a38d862d752fa6f022038add821dd588aaa8f` | Only for DDNet: the analysis of its compiled C++ never got past one file, and reported neither an error nor a gap. Now it reads that file, and any file that takes too long ends as a gap of its own |
@@ -1469,6 +1478,8 @@ for each finding.
   | `7b5b2ff234eecfdf8b344395d1e60d258f3713b5` | Only for Smoke C++: the root project compiles the files of `app` and `gameserver` too, but the Dockerfiles build those two on their own, with other macros and headers. A finding could be refuted from the root project's code although one of the other two builds has different code there |
   | `40b9981d6455bd2f7afbb078dc055dc0287a0f4c`, `f0563267c44e43cf08f29a0c1fbbd484e8120cfd` | Only for runs that continue an earlier round: a new initial value of a global variable that is defined in another file changed no digest. A `yes` about callers that was given with the old value still counted. Now such a change asks the questions about callers and the program again |
   | `516e69dcd3b58eaf8f5c19a19caaccd5162dbe7a` | Only for runs that continue an earlier round: after a change of the code, a new translator or support library was enough to end a recorded difference between a model and its compiled code |
+  | `090b7504630b20f1780a07a193860beb04253588` | Only for runs that continue an earlier round: if a corrected model had ended a recorded difference, the next change of the code brought it back, so findings stayed undecided without need. Now the round that ended it is remembered |
+  | `28850e0f2a2c99eaac8aa5b8f920a5960614aa87` | Only for runs that continue an earlier round: a changed value that is set before `main` didn't ask the questions about every caller again. Such a value comes from an initializer that calls a function, the constructor of a global object or a `constructor` function |
 
   More fixes are still to come. Their commits are added here before the first run that needs them. Until then the
   script refuses every such run.
@@ -1478,7 +1489,8 @@ for each finding.
     limit that isn't shown leaves a refutation undecided and never affects a confirmation.
   - **Every run:** the fix so that the statement check asks the fallback models too. A `yes` of such a model
     [supports no refutation](#testing-the-checking-agent).
-  - **Every run:** a passed repeated test of `561f4f406`, which fixes three more gaps in the question about callers.
+  - **Every run:** the rest of the fix for the question about callers. The repeated test of `561f4f406` failed: 18 of 32
+    new cases ended in a wrong refutation. The fix comes together with the next point, and then the test is repeated.
     The report counts `caller_without_source` separately, like every other reason.
   - **Every run:** a change of which callers without source stop a `yes` to a condition about direct callers, and its
     test. The statement check isn't final before that, so the planted tests wait for it too.
@@ -1500,13 +1512,23 @@ for each finding.
   - **Every run:** the fix for findings about a read through an end iterator, or from an empty map, set or list. The
     rule that should stop a wrong refutation doesn't recognize most of them. Whether the model reports such a read
     itself is being tested. A repeated test follows the fix.
+  - **Every run:** the fix so that the search never starts with other library types in a variable, such as
+    `unordered_map`, `list` or `deque`, as they are before their constructor ran. It also needs a check that a
+    `std::string` in a variable is valid before its input may confirm anything. `33ea2255b` does this for maps.
+    The gap was found by reading the code and hasn't been reproduced yet. Without the fix, a finding that is false
+    could be confirmed.
+  - **Every run:** the fix for contract conditions that are false for ordinary calls. In `disjoint(...)`, a piece
+    `(p, distance(p, q))` makes the whole condition false if `p` is null, as with an empty `std::vector`. A statement
+    that assumes the condition says nothing about such calls, so a real finding could be refuted. Three things are
+    needed: a change in the library, with a list of every `distance(...)` that has no answer for null, then the
+    corrected contracts, then a repeated test.
   - **Only runs that continue an earlier round:** the fix so that the input that broke a description runs again with
     the corrected text.
-  - **Only runs that continue an earlier round:** a passed repeated test of `516e69dcd`. After a change of the code,
-    only new code of the function itself may let a recorded difference end.
-  - **Only runs that continue an earlier round:** the fix so that a value that is set before `main` asks the questions
-    about every caller again. Such a value comes from an initializer that calls a function, the constructor of a
-    global object or a `constructor` function.
+  - **Only runs that continue an earlier round:** a passed repeated test of `516e69dcd`. After a change of the code, a
+    recorded difference may end only as described below under "What ends a contradiction".
+  - **Only runs that continue an earlier round:** a passed repeated test of `28850e0f2`, about values that are set
+    before `main`. Conditions about direct callers only aren't asked again for such a change. That is intended: the
+    statement check asks separately about values that other code sets.
   - **Only runs that are repaired:** the fix so that a resumed run repeats finished Lean results if the code that made
     them has changed. Today it keeps them. This doesn't stop a run from being named, because a restart avoids the
     problem ([see the rule for repairs](#which-pipeline-run-counts)). The script prints it as a reminder.
@@ -1515,9 +1537,9 @@ for each finding.
     named `f7f21112f`, which changed nothing for DDNet.
   - **DDNet:** the contract conditions for memory that lines of the log change, in the contracts for `packet`,
     `connection` and `server`.
-  - **DDNet:** the fix so that the search for a counterexample can place variables that only a condition of the
-    contract names (`in_variable`, from `bee15604e`). Until then, a finding stays undecided if a condition of its
-    function always needs such a variable.
+  - **DDNet:** a passed repeated test of `862195e27` and `33ea2255b`. With them, the search for a counterexample can
+    place variables that only a condition of the contract names (`in_variable`, from `bee15604e`). No statement in the
+    published contracts needs such a variable yet, so this was only shown on small test programs.
   - **DDNet:** the fix for the limit of the object analysis, which `DDNet-Server` reaches.
   - **DDNet:** a check on the whole build that `19c608201` and `b6f640cb7` change only what they should: every
     contract keeps its models, and the inventory differs only as intended. So far the first was checked on the 8
@@ -1541,9 +1563,14 @@ for each finding.
   scored run doesn't need it. Without it, the report says that this count is missing.
 - **What ends a contradiction**, as the coordinator decided:
     - *A difference in results* between a model and its compiled code ends for a function only after the same input
-      ran again and both agreed. If any code has changed since, the function's own code must also be new. A new
-      translator or support library isn't enough then. Otherwise the findings that rest on it stay undecided. A
-      corrected description doesn't end such a difference.
+      ran again and both agreed. If any code has changed since, one more thing is needed: the function's own code is
+      new, or the input already agreed in an earlier round on the recorded code. A new translator or support library
+      alone isn't enough then. Otherwise the findings that rest on it stay undecided. A corrected description doesn't
+      end such a difference.
+    - *An agreement of an earlier round* counts only as long as the text of the function's own model and the support
+      library are the same as in that round, and the input still runs the function and agrees. That round must have
+      been saved by `090b75046` or later code. After such a round, the translator, the support library and the test
+      program should stay as they are. If one of them changes later, the difference can count again.
     - *A description that the real function broke* is recorded with its text, and ends when the text is corrected.
 - **The run must have reviewed the source the list is about.** The scorer refuses a run if none of the list's findings
   belongs to the source it reviewed. Such a run is no result, for the same reason as a run without contracts (below).
@@ -1868,3 +1895,5 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | At the coordinator's request: one more commit is required for every run, and it still needs a repeated test. Two entries are new: which callers without source stop a `yes` about direct callers, and for DDNet an assumption about third-party libraries that use names a limit rules out. A refutation that needs this assumption is reported with those that rest on third-party code. The coordinator also agreed with the changed rule for functions without a body. Labels, lists, outcomes and thresholds are unchanged | The first two gaps could let a wrong refutation stand. The third blocked refutations without need. CBMC, ESBMC and the sanitizers were running, and nobody had opened a result |
 | 2026-12-23 | At the coordinator's and the design session's request: two more commits are required for every run, one for DDNet and one for runs that continue an earlier round. Each still needs a test or a further part. Two entries are new: findings about a read through an end iterator or from an empty container, and finished Lean results that a repaired run keeps. Until the second is fixed, such a repair must restart the run from that job. Labels, lists, outcomes and thresholds are unchanged | The gaps could let a wrong refutation stand, or keep a result that the repair should have replaced. CBMC, ESBMC and the sanitizers were running, and nobody had opened a result |
 | 2026-12-23 | The scorer now does four things that this plan already promised. It works out every verdict in the reading that is best for CBMC and ESBMC as well, and withholds a verdict that this changes. It lists the harnesses that were corrected, with both results. It shows a note about how a set of answers came about. It counts the `yes` answers in planted tests that the pipeline wouldn't count, which accept nothing. Rules and thresholds are unchanged. The hash of one more DDNet result is registered | These parts were missing. CBMC, ESBMC and the sanitizers were running, and nobody had opened a result |
+| 2026-12-23 | At the coordinator's request: two more commits are required for every run and one for runs that continue an earlier round. The entries about variables that only a condition names and about values set before `main` now wait only for a repeated test. One entry for every run is new: other library types that the search could start with as they are before their constructor ran. Labels, lists, outcomes and thresholds are unchanged | The gaps in the search could confirm a finding that is false. CBMC, ESBMC and the sanitizers were running, and nobody had opened a result |
+| 2026-12-23 | At the coordinator's request: one more commit is required for runs that continue an earlier round. A recorded difference between a model and its compiled code can now also end because an earlier round agreed on the recorded code, under the conditions given in the text. One entry for every run is new: contract conditions that are false for ordinary calls. The repeated test of `561f4f406` failed, so its entry stays open and needs another fix. The plan now also names the one question that the pipeline asks after the search: whether an outside function can give the answer that a failing input needs. A scorer test covers the ended differences. The hash of one more DDNet result is registered. Labels, lists, outcomes and thresholds are unchanged | The first point left findings undecided without need. The second and third could let a wrong refutation stand. The question after the search is new in the pipeline. CBMC, ESBMC and the sanitizers were running, and nobody had opened a result |

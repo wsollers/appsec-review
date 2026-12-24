@@ -22,7 +22,7 @@ from pathlib import Path
 import re
 
 from .expressions import DOUBLE, ExpressionError, Scope, is_long
-from .helper_module import NAMESPACE, shared_modules
+from .helper_module import MAPS, NAMESPACE, OBJECTS, shared_modules
 from .libraries import LibraryDescriptions, LibraryQuestion, LibraryUse
 from .library_calls import LibraryCall
 from .library_words import LibraryWords
@@ -32,7 +32,6 @@ from .proposition import StatementModule, LeanStatement
 from .vocabulary import AnswerKind
 
 SUPPORT = Path(__file__).resolve().parent / "support"
-OBJECTS, MAPS = "CxxObjects", "CxxMaps"
 _ROOT = "Library"
 _MEMORY, _POINTER, _OWNS = "CxxModel.Mem", "CxxModel.Ptr", "CxxObjects.Owns"
 _PLAIN = {"text": "List (BitVec 8)", "number": "Int", "pointer": _POINTER}

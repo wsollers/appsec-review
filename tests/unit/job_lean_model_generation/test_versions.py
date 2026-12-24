@@ -28,9 +28,12 @@ from appsec_review.lean.determination.inventory import CallGraph, FileVersion, S
 from appsec_review.lean.extract import library
 from appsec_review.lean.extract.capture import Capture
 from appsec_review.lean.extract.inventory import Program, build_inventory
+from appsec_review.lean.extract.object_access import follow
+from appsec_review.lean.extract.uncaught import Exceptions
 from tests.unit.job_lean_model_generation import fakes
 from tests.unit.job_lean_model_generation.fakes import FakeNative, project_in
 from tests.unit.job_lean_model_generation.harness import identity_of, run_job, scope_of
+from tests.unit.job_lean_model_generation.test_uncaught import ONCE
 from tests.unit.lean_determination.examples import closed
 
 SNAPSHOT = SnapshotRef(fakes.TARGET, fakes.COMMIT, CONTENT_ALGORITHM, "0" * 64, fakes.COMMIT)
@@ -224,6 +227,60 @@ def test_code_of_a_listed_program_is_no_unlisted_use(tmp_path: Path) -> None:
     found = looked(tmp_path / "one", USED, programs, "main.c")
     assert found == {"programs": ["build/other"], "units_without_program": 0, "uses": []} and unlisted_use(found) is None
     assert looked(tmp_path / "two", USED, programs) is None, "a contract without programs says nothing about them"
+
+
+#: Like DDNet's ``config_store`` and ``config_retrieve``: both files include the header that has the text of ``main``.
+IN_A_HEADER = {"store.c": "header main call STEP\n", "load.c": "header main call STEP\n", "low.c": "low and 1\n",
+               "high.c": "high and 1\n", "tool.c": "main call low\n"}
+
+
+@pytest.mark.parametrize("steps", [("low", "high"), ("low", "low")], ids=["different", "same"])
+def test_two_programs_with_their_main_in_one_header_are_told_apart(tmp_path: Path, steps: tuple[str, str]) -> None:
+    programs = {name: {f"{name}.c": (f"-DSTEP={step}",), f"{step}.c": PLAIN}
+                for name, step in zip(("store", "load"), steps, strict=True)}
+    project, built = made(tmp_path, IN_A_HEADER, {**programs, "tool": {"tool.c": PLAIN, "low.c": PLAIN}})
+    program, graph = graph_of(project, built)
+    contract = contract_of(graph, "store.c", "load.c")
+
+    assert {program.keys[key] for path in ("store.c", "load.c", "tool.c") for key in program.mains(path)} == {
+        "main@store.c", "main@load.c", "main@tool.c"}
+    assert [graph.rows[f"main@{path}"].source_path for path in ("store.c", "load.c", "tool.c")] == [
+        "inc/shared.h", "inc/shared.h", "tool.c"]
+    assert not any(program_unseen(replace(row, callers_checked=True), graph) for row in contract.programs)
+    [store], [load] = (program.mains(path) for path in ("store.c", "load.c"))
+    assert (program.callees(store), program.callees(load)) == ((steps[0],), (steps[1],))
+    found = unlisted_programs(contract, program, graph, built.programs(project.outputs))
+    assert found is not None and found["programs"] == ["build/tool"]
+    assert [(row["name"], row["source_path"], row["programs"]) for row in found["uses"]] == [
+        ("main", "tool.c", ["build/tool"])]
+    only_one = unlisted_programs(contract_of(graph, "store.c"), program, graph, built.programs(project.outputs))
+    assert only_one is not None and only_one["programs"] == ["build/load", "build/tool"]
+    assert (("main", "inc/shared.h", ["build/load"]) in [
+        (row["name"], row["source_path"], row["programs"]) for row in only_one["uses"]]) == (steps[1] == "low")
+
+
+def test_the_only_main_names_its_file_if_its_text_is_in_a_header(tmp_path: Path) -> None:
+    project, built = made(tmp_path, IN_A_HEADER, {"store": {"store.c": ("-DSTEP=low",), "low.c": PLAIN}})
+    program, graph = graph_of(project, built)
+    own, header = (replace(row, callers_checked=True) for row in contract_of(graph, "store.c", "inc/shared.h").programs)
+
+    assert [program.keys[key] for key in program.mains("store.c")] == ["main@store.c"] and not program.mains("inc/shared.h")
+    assert program_unseen(own, graph) is None
+    assert graph.rows["main@store.c"].unit == "store.c" and "inc/shared.h" in str(program_unseen(header, graph))
+
+
+def test_all_versions_of_a_main_file_are_part_of_its_program(tmp_path: Path) -> None:
+    """Both have the same ``main``, but other code runs before it."""
+    files = {"main.c": f"main and 1\ninit and STEP\nllvm.global_ctors top appending {ONCE}\n"}
+    project, built = made(tmp_path, files, {"one": {"main.c": ("-DSTEP=1",)}, "two": {"main.c": ("-DSTEP=2",)}})
+    program, graph = graph_of(project, built)
+    first, second = sorted(built.captured.units)
+
+    assert program.mains("main.c") == ((first, "main"), (second, "main"))
+    assert {program.keys[key] for key in program.mains("main.c")} == {"main"}
+    ran = Exceptions(program, graph, origins_of(project, fakes.IMAGE)).reached("main.c")
+    assert {program.keys[key] for key in ran} == {"main", f"init@{first}", f"init@{second}"}
+    assert set(follow(program, "main.c", (), "/target").units) == {first, second}
 
 
 def test_units_that_no_known_program_contains_are_counted(tmp_path: Path) -> None:

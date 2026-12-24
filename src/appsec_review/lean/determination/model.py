@@ -274,6 +274,9 @@ class ModelFunction:
     behind a pointer that the code reads. Null means for all three lists that nobody looked.
     ``registers`` has one entry for each parameter or result of the Lean type ``Held n``.
 
+    ``model_text_sha256`` covers only the generated text of the function itself and the support library, not the
+    text of what it calls. It is null when nobody recorded it.
+
     ``uses_stored_pointers`` also covers everything it calls. It is false only when every access goes
     through a parameter, a variable, or memory that the code creates itself. It is true when the code uses
     memory, or may do so, through a pointer that it reads from memory, makes from a number, or gets from
@@ -307,6 +310,7 @@ class ModelFunction:
     own_objects: tuple[OwnObject, ...] = optional_field(())
     unchecked_elements: tuple[UncheckedLimit, ...] | None = optional_field(None)
     unchecked_use: tuple[UncheckedLimit, ...] | None = optional_field(None)
+    model_text_sha256: str | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> ModelFunction:
@@ -328,6 +332,7 @@ class ModelFunction:
             read.optional("own_objects", lambda name: read.items(name, OwnObject.from_mapping, minimum=1)) or (),
             read.optional("unchecked_elements", lambda name: read.items(name, UncheckedLimit.from_mapping, limit=10_000)),
             read.optional("unchecked_use", lambda name: read.items(name, UncheckedLimit.from_mapping, limit=10_000)),
+            read.optional("model_text_sha256", read.sha256),
         )
         read.done()
         types = {**{item.name: item.lean_type for item in result.parameters}, None: result.result_type}
@@ -347,6 +352,8 @@ class ModelFunction:
             raise read.fail("unchecked_elements", "must not repeat unchecked_limits")
         if result.uses_stored_pointers is not None and not result.modeled:
             raise read.fail("uses_stored_pointers", "requires a model")
+        if result.model_text_sha256 is not None and not result.modeled:
+            raise read.fail("model_text_sha256", "requires a model")
         unique_by(result.own_objects, lambda row: row.parameter, f"{where}.own_objects")
         if result.own_objects and result.unchecked_limits is None:
             raise read.fail("own_objects", "requires unchecked_limits")

@@ -32,11 +32,11 @@ ADD_SCORE, ADD_LIMIT, COUNT, RELEASE, NEVER_SET = (
 )
 
 
-def objects(folder: Path, text: str, asked: Collection[str]) -> Objects:
+def objects(folder: Path, text: str, asked: Collection[str], path: str = "0.cpp") -> Objects:
     ir = folder / "0.ll"
     ir.write_text(text, "utf-8")
-    unit = CapturedUnit("0.cpp", ("clang++", "-c", "0.cpp"), "/target", None, ir)
-    program = Program(Capture(folder, {"clang++": "clang 18"}, {"0.cpp": unit}))
+    unit = CapturedUnit(path, ("clang++", "-c", path), "/target", None, ir)
+    program = Program(Capture(folder, {"clang++": "clang 18"}, {path: unit}))
     found = Objects(program, asked)
     found.solve()
     return found
@@ -44,7 +44,7 @@ def objects(folder: Path, text: str, asked: Collection[str]) -> Objects:
 
 @pytest.fixture(scope="module")
 def changes(tmp_path_factory: pytest.TempPathFactory) -> Changes:
-    return Changes(objects(tmp_path_factory.mktemp("ir"), COMPILED.read_text("utf-8"), MADE))
+    return Changes(objects(tmp_path_factory.mktemp("ir"), COMPILED.read_text("utf-8"), MADE, "src/objects.cpp"))
 
 
 def about(changes: Changes, case: int, text: str) -> Found:
@@ -141,7 +141,7 @@ def test_describing_objects_together_loses_no_change(
 ) -> None:
     for name, value in (("MANY", many), ("GROUPS", groups), ("FEW", few), ("HUGE", huge)):
         monkeypatch.setattr(solver, name, value)
-    together = Changes(objects(tmp_path, COMPILED.read_text("utf-8"), MADE))
+    together = Changes(objects(tmp_path, COMPILED.read_text("utf-8"), MADE, "src/objects.cpp"))
     assert any(isinstance(t, solver.Group) for t, _ in together.objects.places)
     for case, text in [(k, HITS) for k in range(9)] + [(8, CELLS), (8, OWNED), (8, NAME)]:
         exact, got = about(changes, case, text), about(together, case, text)

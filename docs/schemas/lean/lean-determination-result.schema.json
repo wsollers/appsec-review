@@ -764,6 +764,14 @@
               "type": "null"
             }
           ]
+        },
+        "ended": {
+          "type": "array",
+          "maxItems": 100000,
+          "description": "Inputs on which the compiled code and an earlier model differed and that no longer count for this function. Without the key there are none.",
+          "items": {
+            "$ref": "#/$defs/ended_disagreement"
+          }
         }
       }
     },
@@ -1704,6 +1712,24 @@
           "minLength": 1,
           "maxLength": 5000,
           "pattern": "\\S"
+        }
+      }
+    },
+    "ended_disagreement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "disagreement",
+        "record"
+      ],
+      "description": "disagreement is the digest of the recorded disagreement. record is the comparison in which model and code agreed on its input; it can be from an earlier round.",
+      "properties": {
+        "disagreement": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "record": {
+          "$ref": "#/$defs/reference"
         }
       }
     }

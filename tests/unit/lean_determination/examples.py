@@ -330,7 +330,10 @@ class Target:
                 model_dependencies(row.key, (), contract, graph, self.translator, self.support),
                 **{field: (places if key == self.scope[0] else ()) if modeled else None for field, places in (
                     ("unchecked_limits", self.limits), ("unchecked_elements", None if self.limits is None else self.elements),
-                    ("unchecked_use", self.use))}))
+                    ("unchecked_use", self.use))},
+                model_text_sha256=sha(f"text {row.key} {row.representation_sha256} {row.types_sha256} {row.build_sha256} "
+                                f"{self.support.sha256} {[name for name in row.callees if name in self.not_modeled]}"
+                                + " rewritten" * (key in self.rewritten)) if modeled else None))
         return closed(ModelManifest(
             f"model-{self.name}", self.snapshot, contract.ref, graph.inventory.ref, V.ModelGeneration.MECHANICAL,
             V.RepresentationKind.LLVM_IR,
