@@ -23,9 +23,12 @@ This leaves three things to the independent check of the assumption: whether any
 these functions can change what the fact speaks of, whether no function that needs the fact starts
 after an ending function and before the fact is true again, and whether each wording for one function
 says the same as the fact.
-``facts_needed`` finds by itself every member of the named classes that is in none of the lists. A
-static one receives no object, so it does not have to be in a list. It could still change an object
-that it is passed or finds, like any function outside the class, and is part of the first question.
+``facts_needed`` finds by itself every member of the named classes that is in none of the lists. Each is
+something left to prove, with two exceptions. A static one receives no object. It could still change an
+object that it is passed or finds, like any function outside the class, and is part of the first question.
+The other exception is a member that cannot change the object: ``ModelManifest.fact_access`` has the
+functions that can, found by following every pointer in the compiled programs. A decision names every
+member that was left out for this reason.
 """
 from __future__ import annotations
 
@@ -37,15 +40,16 @@ from typing import Any, ClassVar, NamedTuple, Protocol
 from appsec_review.storage.atomic import canonical_json_sha256
 
 from ._fields import MODEL_DEPENDENCY_LIMIT, MODEL_LIST_LIMIT, Document, Fields, optional_field, plain, read_lines
-from .component import ComponentContract, ExternalAssumption, Precondition, split_name
+from .component import ComponentContract, ExternalAssumption, Precondition, constructed_class, split_name
 from .expressions import ERRNO, ExpressionError, Term, condition, parameters_of, say, show, variables_of
 from .identity import Cost, Dependency, DocumentRef, Tool, read_cost, read_dependencies, read_ref
 from .inventory import CallGraph
 from .library_module import described_libraries, scope_with
 from .model import ModelManifest, assumption_index
+from .object_access import ObjectKind
 from .proposition import LeanStatement, used_assumptions
 from .render import ALLOCATIONS_SUCCEED, NotRendered, fact_question, render_statement
-from .result import ProofEvidence, SatisfiabilityCheck
+from .result import ProofEvidence, SatisfiabilityCheck, UnchangingMember
 from .vocabulary import (
     AssumptionKind,
     DependencyKind,
@@ -181,6 +185,25 @@ class FactNeed:
     problem: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class LeftOut:
+    """Members that no contract lists for one fact, and that need no proof because they cannot change the object.
+
+    This was found for the fact with ``content_sha256`` and the ``listed`` functions, given by inventory key.
+    """
+
+    content_sha256: str
+    listed: tuple[str, ...]
+    members: tuple[UnchangingMember, ...]
+
+
+class Work(NamedTuple):
+    """What one contract has to prove for one fact."""
+
+    needs: tuple[FactNeed, ...]
+    left_out: LeftOut | None
+
+
 class Modeled(Protocol):
     """A contract with its model and the build that both are about."""
 
@@ -206,6 +229,7 @@ class ContractNeeds:
 
     facts: tuple[str, ...]
     needs: tuple[FactNeed, ...]
+    left_out: tuple[LeftOut, ...] = ()
 
 
 def relying_on_facts(relies: bool) -> tuple[StandingAssumption, ...]:
@@ -268,7 +292,7 @@ def fact_statement(fact: ExternalAssumption, function_id: str, contract: Compone
 
 
 def facts_needed(relied: Mapping[str, Iterable[str]], components: Mapping[str, Modeled],
-                 known: dict[tuple[str, str], tuple[FactNeed, ...]] | None = None) -> dict[str, ContractNeeds]:
+                 known: dict[tuple[str, str], Work] | None = None) -> dict[str, ContractNeeds]:
     """Everything to prove, in every contract, for the facts among the assumptions relied on in each.
 
     ``components`` holds every contract of the round by its ID. That includes the facts that the proofs
@@ -276,7 +300,7 @@ def facts_needed(relied: Mapping[str, Iterable[str]], components: Mapping[str, M
     worked out before for one contract and fact, because every statement is rendered for it.
     """
     known = {} if known is None else known
-    found: dict[str, dict[str, tuple[FactNeed, ...]]] = {name: {} for name in relied}
+    found: dict[str, dict[str, Work]] = {name: {} for name in relied}
     pending = [(name, item) for name, ids in relied.items() for item in ids]
     while pending:
         contract_id, name = pair = pending.pop()
@@ -285,14 +309,16 @@ def facts_needed(relied: Mapping[str, Iterable[str]], components: Mapping[str, M
         if fact is None or fact.keepers is None or name in found.setdefault(contract_id, {}):
             continue
         if pair not in known:
-            known[pair] = tuple(_needs_of(fact, component, components))
+            known[pair] = _needs_of(fact, component, components)
         found[contract_id][name] = known[pair]
-        pending.extend((contract_id, item) for row in known[pair] if row.statement is not None
+        pending.extend((contract_id, item) for row in known[pair].needs if row.statement is not None
                        for item in row.statement.assumption_ids)
         pending.extend((other, name) for other in fact.keepers.contracts if other in components)
     return {name: ContractNeeds(tuple(sorted(rows)), tuple(sorted(
-        (row for part in rows.values() for row in part),
-        key=lambda row: (row.fact, row.function_id or "", row.problem or "")))) for name, rows in sorted(found.items())}
+        (row for part in rows.values() for row in part.needs),
+        key=lambda row: (row.fact, row.function_id or "", row.problem or ""))), tuple(
+            part.left_out for _, part in sorted(rows.items()) if part.left_out is not None))
+        for name, rows in sorted(found.items())}
 
 
 def fact_needs(assumption_ids: Iterable[str], contract: ComponentContract, manifest: ModelManifest,
@@ -327,7 +353,19 @@ def _shared(fact: ExternalAssumption, component: Modeled,
     return parts, problems
 
 
-def _needs_of(fact: ExternalAssumption, component: Modeled, components: Mapping[str, Modeled]) -> list[FactNeed]:
+def _changing(fact: ExternalAssumption, manifest: ModelManifest, listed: set[str]) -> set[str] | None:
+    """Every function that can change the object, by inventory key, or None if that is not known.
+
+    Nobody can say what code outside the build does with memory of its own.
+    """
+    found = next((row for row in manifest.fact_access or () if row.assumption_id == fact.assumption_id), None)
+    if found is None or not found.answers(fact.content_sha256, listed) or any(
+            row.kind is ObjectKind.OUTSIDE for row in found.objects):
+        return None
+    return {row.key for row in found.functions}
+
+
+def _needs_of(fact: ExternalAssumption, component: Modeled, components: Mapping[str, Modeled]) -> Work:
     contract, manifest, graph = component.contract, component.manifest, component.graph
     name, keepers = fact.assumption_id, fact.keepers
     assert keepers is not None
@@ -336,11 +374,19 @@ def _needs_of(fact: ExternalAssumption, component: Modeled, components: Mapping[
     listed = {row.key for part, said in keeping for item in said.listed
               if (row := part.manifest.function(item)) is not None}
     rows = [FactNeed(name, None, None, text) for text in problems]
-    rows += [FactNeed(name, None, None, f"{row.qualified_name} ({key}) is a member of {split_name(row.qualified_name)[0]}, "
-                     "and the contract does not say what it does to the fact")
-            for key, row in sorted(graph.rows.items())
-            if key not in listed and row.receives_object is not False
-            and split_name(row.qualified_name)[0] in keepers.classes]
+    changing, unchanging = _changing(fact, manifest, listed), []
+    for key, row in sorted(graph.rows.items()):
+        kind = split_name(row.qualified_name)[0]
+        if key in listed or row.receives_object is False or kind not in keepers.classes:
+            continue
+        # A new object holds nothing yet, so a constructor that writes nothing matters too. What generated and
+        # library code writes is in ``changing`` under the functions that call it.
+        if changing is not None and key not in changing and row.receives_object and row.in_target \
+                and not row.compiler_generated and constructed_class(row.qualified_name) is None:
+            unchanging.append(UnchangingMember(name, key, row.qualified_name))
+        else:
+            rows.append(FactNeed(name, None, None, f"{row.qualified_name} ({key}) is a member of {kind}, "
+                                 "and the contract does not say what it does to the fact"))
     if graph.inventory.incomplete_units:
         rows.append(FactNeed(name, None, None, "part of the target did not compile, so other functions that can change "
                              "the object are unknown"))
@@ -355,7 +401,7 @@ def _needs_of(fact: ExternalAssumption, component: Modeled, components: Mapping[
             rows.append(FactNeed(name, item, fact_statement(fact, item, contract, manifest, graph), None))
         except NotRendered as error:
             rows.append(FactNeed(name, item, None, error.explanation))
-    return rows
+    return Work(tuple(rows), LeftOut(fact.content_sha256, tuple(sorted(listed)), tuple(unchanging)) if unchanging else None)
 
 
 def _unpinned(fact: ExternalAssumption, component: Modeled) -> Iterator[str]:

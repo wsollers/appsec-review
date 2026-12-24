@@ -19,6 +19,7 @@ from appsec_review.inference import (
     ModelOutputError,
     ModelRequest,
     ModelResult,
+    ProviderError,
     compile_request_response_contract,
 )
 from appsec_review.inference.request import plan_prompt
@@ -1037,3 +1038,80 @@ def test_independent_club_promoted_and_claim_ledger_fallback_selection(tmp_path:
     assert by_claim["claim-club-promoted"]["verdict"] == "refuted_by_proof"
     assert by_claim["claim-ledger-fallback"]["finding_package_id"] is None
     assert by_claim["claim-ledger-fallback"]["verdict"] == "unmodeled_scope"
+
+
+_OPUS, _NEON, _HELIUM = "claude-opus-5.6", "gemini-4-neon", "gemini-helium"
+_EVERY_MODEL = (_OPUS, _NEON, _HELIUM, "gemini-4-hydrogen", "claude-opus-5.5")
+
+
+@pytest.mark.parametrize("stage", ["formulation", "kernel-repair"])
+@pytest.mark.parametrize("refusing", [(_OPUS, _NEON), _EVERY_MODEL], ids=["answered", "all-refuse"])
+def test_a_refused_obligation_goes_to_the_fallback_models(
+    tmp_path: Path, stage: str, refusing: tuple[str, ...],
+) -> None:
+    runner = make_job_runner(tmp_path, {
+        "models": {"default": {"provider": "copilot-sdk", "model": _OPUS, "reasoning": "high"}},
+        "retry": {"max_attempts": 2, "retry_on_timeout": True, "retry_on_provider_error": True,
+                  "retry_on_invalid_output": True},
+    })
+    run_id, run_root = runner.runs.create(datetime(2026, 12, 23, tzinfo=timezone.utc))
+    seed_upstream_attempt(
+        run_root,
+        "job_lean_formalization",
+        files={
+            "lean_formalization_summary/summary.json": formalization_summary_fixture(run_id),
+            "lean_formalization_coverage/coverage.json": formalization_coverage_fixture(run_id),
+        },
+        dirs={"lean_build_cache": lake_cache_fixture()},
+    )
+    seed_review_findings(run_root, [{"claim_id": "claim-axis", "locators": ["src/axis.cpp:12-20"]}])
+
+    def proposal(name: str) -> dict[str, Any]:
+        return {
+            "schema": LEAN_OBLIGATION_PROPOSAL_SCHEMA, "disposition": "formulated",
+            "obligation_kind": "counterexample_witness", "lean_imports": ["TargetSpec.Axis"],
+            "declaration_name": name,
+            "lean_source": (
+                f"theorem {name} : ∃ p : TargetSpec.Point2D, "
+                "TargetSpec.Admitted p ∧ TargetSpec.swapAxes p ≠ p := by\n"
+                "  refine ?{ x := 1, y := 2 }, ?_, ?_? <;> decide"
+            ),
+            "modeled_symbols": ["TargetSpec.swapAxes"],
+            "witness_bindings": [{"parameter": "p", "lean_value": "{ x := 1, y := 2 }",
+                                  "concrete_summary": "Point (1, 2) swaps to (2, 1)."}],
+            "rationale": "Counterexample for the coordinate swap.",
+        }
+
+    refused_stage: list[ModelRequest] = []
+
+    def models(req: ModelRequest, *, timeout_seconds: int) -> ModelResult:
+        if (stage == "kernel-repair") != bool(req.remediation_attempt):
+            return ModelResult(proposal("does_not_compile"))
+        refused_stage.append(req)
+        if req.model in refusing:
+            raise ProviderError(
+                "The model returned no content because the response was blocked by content filtering.",
+                retryable=True, code="content_filter")
+        return ModelResult(proposal("axis_witness"), served_model=req.model)
+
+    fake_lean = FakeLeanRunner(fail_decls=frozenset({"does_not_compile"}))
+    runner.run(build_job(infer=models, runner_factory=lambda: fake_lean, repository_root=ROOT), run_id=run_id)
+
+    answered = _HELIUM if refusing != _EVERY_MODEL else None
+    # Every model gets the unchanged request once, although the job allows two attempts.
+    assert [req.model for req in refused_stage] == list(_EVERY_MODEL if answered is None else _EVERY_MODEL[:3])
+    assert {plan_prompt(req) == plan_prompt(refused_stage[0]) for req in refused_stage} == {True}
+
+    name = "formulation-receipt.json" if stage == "formulation" else "kernel-receipt.json"
+    receipt = json.loads(next((run_root / "jobs" / JOB_ID).rglob(name)).read_text(encoding="utf-8"))
+    assert receipt["refusal_fallback"] == {
+        "requested_model": _OPUS, "answered_model": answered, "refused_models": list(refusing), "failed_models": []}
+
+    item, = resolve_artifact_inputs(run_root, LEAN_FINDING_RESULTS)
+    finding = item.read_json()
+    assert (finding["verdict"] == "inconclusive") == (answered is None)
+    assert any(", ".join(_EVERY_MODEL) in gap for gap in finding["gaps"]) == (answered is None)
+
+    events, _ = PipelineLog(run_root).read()
+    ended = [event["details"]["model"] for event in events if event["event_type"] == "MODEL_CALL_COMPLETED"]
+    assert ended == ([_OPUS] if stage == "kernel-repair" else []) + [req.model for req in refused_stage]

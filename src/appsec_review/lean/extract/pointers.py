@@ -461,6 +461,9 @@ class Reader:
 #: What ``what`` says about a call that does not run where it is written: on a new thread, at the end of that
 #: thread, in a signal handler, or when the program ends.
 ELSEWHERE = ("thread", "threadend", "signal", "exit")
+#: What some functions of a library keep for others, which are not given the address again: exceptions, buffers of
+#: files and of streams, and the values and functions to release them that a SQL statement has.
+FOR_LATER = ("exception", "stdio", "stream", "sqlite", "sqlitefree")
 
 
 def _rule(text: str) -> Effects:
@@ -475,6 +478,9 @@ def _rule(text: str) -> Effects:
     inside the same object, ``>new:0`` a new object of as many bytes as argument 0 says, ``>libc``
     memory of a library, ``>own`` such memory that each thread has for itself, and ``>kept`` any address
     that code outside the build has.
+    ``k1stdio`` also keeps the address for the functions that write to such memory later: see ``FOR_LATER``.
+    ``w@stdio`` writes to it, and ``x@sqlitefree(sqlite)`` calls what is kept under the first name with
+    what is kept under the second.
     """
     out = Effects(tuple(str(k) for k in range(12)))
     ops = {"r": "read", "w": "write", "f": "free", "k": "keep", "c": "copy", "s": "store"}
@@ -491,6 +497,13 @@ def _rule(text: str) -> Effects:
                 out.steps.append(Effect(ops[m[1]], None, src, size, length=m[5], what=what))
         elif m := re.fullmatch(r"x(\d+)\((\d*)\)([a-z]*)", word):
             out.steps.append(Effect("call", None, (m[2],) if m[2] else (), callee=m[1], what=m[3]))
+        elif m := re.fullmatch(r"k(\d+)([a-z]+)", word):
+            out.steps += [Effect("keep", None, (m[1],), what=what) for what in ("library", m[2])]
+        elif m := re.fullmatch(r"w@([a-z]+)", word):
+            out.steps += [Effect("recall", f" {m[1]}", what=m[1]), Effect("write", None, (f" {m[1]}",))]
+        elif m := re.fullmatch(r"x@([a-z]+)\(([a-z]+)\)", word):
+            out.steps += [Effect("recall", f" {what}", what=what) for what in m.groups()]
+            out.steps.append(Effect("call", None, (f" {m[2]}",), callee=f" {m[1]}"))
         elif m := re.fullmatch(r"l(\d+)", word):
             out.steps.append(Effect("recall", " l", what="library"))
             out.steps.append(Effect("store", None, (m[1], " l"), 8))
@@ -525,8 +538,8 @@ RULES = {
     "memcmp bcmp timingsafe_bcmp CRYPTO_memcmp": "r0:2 r1:2",
     "memchr memrchr": "r0:2 >0",
     # text
-    "strlen strspn strcspn strcmp strcoll strcasecmp puts atoi atof atol atoll access unlink remove rename mkdir rmdir"
-    " mkfifo chdir perror _ZSt20__throw_length_errorPKc system chmod inet_addr __assert_fail": 'r0" r1"',
+    "strlen strspn strcspn strcmp strcoll strcasecmp atoi atof atol atoll access unlink remove rename mkdir rmdir"
+    " mkfifo chdir _ZSt20__throw_length_errorPKc system chmod inet_addr __assert_fail": 'r0" r1"',
     "strnlen": "r0:1",
     "strncmp strncasecmp": "r0:2 r1:2",
     "strchr strrchr strstr strpbrk strcasestr index rindex strchrnul": 'r0" r1" >0',
@@ -547,17 +560,22 @@ RULES = {
     # files, processes and sockets
     "fopen fopen64 freopen popen": 'r0" r1" >libc',
     "fdopen": 'r1" >libc',
-    "fclose pclose fflush ferror feof fileno fgetc getc rewind clearerr ftell ftello fseek fseeko fseeko64 ftello64"
-    " setbuf": "w0",
-    "ungetc fputc putc": "w1",
-    "fgets": "w0:1 w2 =0",
-    "fputs": 'r0" w1',
-    "fread": "w0 w3",
-    "fwrite": "r0 w3",
-    "fprintf": 'w0 r1" r2+',
-    "vfprintf": 'w0 r1" r2',
-    "printf": 'r0" r1+',
-    "putchar getchar": "",
+    "ferror feof fileno clearerr ftell ftello ftello64": "w0",
+    "fclose pclose fflush fgetc getc rewind fseek fseeko fseeko64": "w0 w@stdio",
+    # A buffer for the standard output is also used by std::cout.
+    "setbuf setvbuf setbuffer": "w0 k1stdio k1stream",
+    "fmemopen": 'k0stdio r2" >libc',
+    "open_memstream": "l0 k0stdio k1stdio >libc",
+    "ungetc fputc putc": "w1 w@stdio",
+    "fgets": "w0:1 w2 w@stdio =0",
+    "fputs": 'r0" w1 w@stdio',
+    "puts perror": 'r0" w@stdio',
+    "fread": "w0 w3 w@stdio",
+    "fwrite": "r0 w3 w@stdio",
+    "fprintf": 'w0 r1" r2+ w@stdio',
+    "vfprintf": 'w0 r1" r2 w@stdio',
+    "printf": 'r0" r1+ w@stdio',
+    "putchar getchar": "w@stdio",
     "open open64 openat openat64 creat": 'r0" r1"',
     "close dup dup2 pipe2 lseek lseek64 fsync ftruncate ftruncate64 isatty": "",
     "pipe": "w0=8",
@@ -669,22 +687,22 @@ RULES = {
     "_ZNSt9basic_iosIcSt11char_traitsIcEE8setstateESt12_Ios_Iostate": "w0",
     # The buffer of a stream is part of it, or one that the program gave to the library.
     "_ZNKSt9basic_iosIcSt11char_traitsIcEE5rdbufEv": "r0 >0 >kept",
-    "_ZNSi6sentryC1ERSib": "w0=1 w1",
+    "_ZNSi6sentryC1ERSib": "w0=1 w1 w@stream",
     "_ZSt9use_facetINSt7__cxx118time_getIcSt19istreambuf_iteratorIcSt11char_traitsIcEEEEERKT_RKSt6locale": ">libstdcxx",
     "_ZNKSt7__cxx118time_getIcSt19istreambuf_iteratorIcSt11char_traitsIcEEE3getES4_S4_RSt8ios_baseRSt12_Ios_IostateP2tmPKcSD_": (
         "w1 w3 w5 w6=4 w7=56 r8 r9 =1"
     ),
-    "_ZNSirsERi _ZNSirsERl _ZNSirsERm _ZNSirsERj": "w0 w1 =0",
+    "_ZNSirsERi _ZNSirsERl _ZNSirsERm _ZNSirsERj": "w0 w1 w@stream =0",
     "_ZNSolsEi _ZNSolsEj _ZNSolsEl _ZNSolsEm _ZNSolsEt _ZNSolsEs _ZNSolsEd _ZNSolsEf _ZNSolsEb _ZNSolsEPKv"
     " _ZSt4endlIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_"
     " _ZStlsISt11char_traitsIcEERSt13basic_ostreamIcT_ES5_c"
     " _ZStlsIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_St5_Setw"
-    " _ZStlsIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_St8_SetfillIS3_E _ZNSo5flushEv": "w0 =0",
-    "_ZNSolsEPFRSoS_E _ZNSolsEPFRSt8ios_baseS0_E _ZNSirsEPFRSt8ios_baseS0_E": "w0 x1(0) =0",
-    "_ZStlsISt11char_traitsIcEERSt13basic_ostreamIcT_ES5_PKc": 'w0 r1" =0',
-    "_ZNSo5writeEPKcl": "w0 r1:2 =0",
+    " _ZStlsIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_St8_SetfillIS3_E _ZNSo5flushEv": "w0 w@stream =0",
+    "_ZNSolsEPFRSoS_E _ZNSolsEPFRSt8ios_baseS0_E _ZNSirsEPFRSt8ios_baseS0_E": "w0 x1(0) w@stream =0",
+    "_ZStlsISt11char_traitsIcEERSt13basic_ostreamIcT_ES5_PKc": 'w0 r1" w@stream =0',
+    "_ZNSo5writeEPKcl": "w0 r1:2 w@stream =0",
     "_ZNSt7__cxx1119basic_istringstreamIcSt11char_traitsIcESaIcEEC1ERKNS_12basic_stringIcS2_S3_EESt13_Ios_Openmode": "w0 r1",
-    "_ZStlsIcSt11char_traitsIcESaIcEERSt13basic_ostreamIT_T0_ES7_RKNSt7__cxx1112basic_stringIS4_S5_T1_EE": "w0 r1 =0",
+    "_ZStlsIcSt11char_traitsIcESaIcEERSt13basic_ostreamIT_T0_ES7_RKNSt7__cxx1112basic_stringIS4_S5_T1_EE": "w0 r1 w@stream =0",
     "_ZNSt7__cxx1119basic_ostringstreamIcSt11char_traitsIcESaIcEEC1Ev"
     " _ZNSt7__cxx1119basic_ostringstreamIcSt11char_traitsIcESaIcEED1Ev"
     " _ZNSt7__cxx1119basic_istringstreamIcSt11char_traitsIcESaIcEED1Ev": "w0",
@@ -700,14 +718,17 @@ RULES = {
     "compress uncompress": "w0 w1=8 r2:3",
     "compress2": "w0 w1=8 r2:3",
     "compressBound": "",
-    # SQLite: its objects belong to the library. It reads a value until the function given with it releases it.
+    # SQLite: its objects belong to the library. It reads a value until the function given with it releases it, which
+    # can be in any later call for the statement.
     "sqlite3_open": 'r0" l1',
-    "sqlite3_close sqlite3_finalize": "w0 f0",
+    "sqlite3_close": "w0 f0",
+    "sqlite3_finalize": "w0 f0 x@sqlitefree(sqlite)",
     "sqlite3_free": "f0",
     "sqlite3_exec": 'w0 r1" x2(3) l4',
     "sqlite3_prepare_v2": 'w0 r1" l3 s4<1',
-    "sqlite3_bind_blob sqlite3_bind_text": "w0 r2 x4(2) k4",
-    "sqlite3_bind_double sqlite3_bind_int sqlite3_bind_int64 sqlite3_bind_null sqlite3_busy_timeout sqlite3_changes"
+    "sqlite3_bind_blob sqlite3_bind_text": "w0 r2 x4(2) k2sqlite k4sqlitefree x@sqlitefree(sqlite)",
+    "sqlite3_bind_double sqlite3_bind_int sqlite3_bind_int64 sqlite3_bind_null": "w0 x@sqlitefree(sqlite)",
+    "sqlite3_busy_timeout sqlite3_changes"
     " sqlite3_column_bytes sqlite3_column_double sqlite3_column_int sqlite3_column_int64 sqlite3_column_type"
     " sqlite3_reset sqlite3_step": "w0",
     "sqlite3_column_blob sqlite3_column_text sqlite3_errmsg sqlite3_expanded_sql": "w0 >sqlite",
@@ -728,6 +749,8 @@ RULES = {
     "curl_slist_append": 'w0 r1" >curl',
     "curl_slist_free_all": "w0 f0",
 }
+#: The class that puts together what a stream reads or writes.
+BUFFER = "basic_streambufIcSt11char_traitsIcEE"
 BASIC_STRING = "St7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE"
 #: Members of ``std::string`` that only read it and return no address.
 ONLY_READ = frozenset(
@@ -988,8 +1011,15 @@ def _written_out(name: str) -> Effects | None:
         b.add("read", None, "1")
     elif re.match(r"_ZSt7getlineIcSt11char_traitsIcESaIcEE|_ZStrsIcSt11char_traitsIcESaIcEE", name):
         b.add("write", None, "0")
+        b.add("write", None, b.add("recall", b.temp(), what="stream"))
         b.changed("1")
         b.add("join", RESULT, "0")
+    elif re.match(rf"_ZNSt15{BUFFER}(C[12]Ev|4set[pg]E|9pubsetbufE)|_ZNS[io]C[12]EPSt15{BUFFER}"
+                  rf"|_ZNSt9basic_iosIcSt11char_traitsIcEE(4init|5rdbuf)EPSt15{BUFFER}", name):
+        # The program gives a stream a buffer of its own. What else the stream does with it is not described.
+        for k in "01":
+            b.add("keep", None, k, what="stream")
+        b.add("lost", RESULT, *"0123", what=f"{name} is not part of the build")
     else:
         return None
     return b.out

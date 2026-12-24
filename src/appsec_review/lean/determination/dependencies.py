@@ -16,6 +16,8 @@ from .facts import (
     ContractNeeds,
     FactNeed,
     FactProof,
+    LeftOut,
+    Work,
     facts_needed,
     relied_assumptions,
     relied_functions,
@@ -126,7 +128,7 @@ class DecisionState:
     failures: Mapping[str, tuple[StatementCheck, ...]] = field(default_factory=dict)
     description_tests: Mapping[str, DescriptionRecord] | None = None
     disagreements: KnownDisagreements | None = None
-    _needs: dict[tuple[str, str], tuple[FactNeed, ...]] = field(
+    _needs: dict[tuple[str, str], Work] = field(
         default_factory=dict, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -163,7 +165,7 @@ class Grounds:
     ``stated`` are the functions that the statement or one of those proofs is about. ``proved`` are
     the facts with nothing left to prove: not for this contract's functions, not for another contract
     that keeps the same fact, and not for a fact that one of the proofs relies on. ``parts`` holds what
-    those other contracts add.
+    those other contracts add. ``left_out`` are the members for which a fact needs no proof.
     """
 
     needs: tuple[FactNeed, ...]
@@ -173,6 +175,7 @@ class Grounds:
     stated: tuple[str, ...]
     proved: frozenset[str]
     parts: tuple[Part, ...] = ()
+    left_out: tuple[LeftOut, ...] = ()
 
     @classmethod
     def of(cls, proposition: FrozenProposition, state: DecisionState) -> Grounds:
@@ -190,7 +193,7 @@ class Grounds:
             return cls(needs, uses[name], relied_assumptions((*assumptions, *facts), needs, states[name].contract),
                        relied_functions(functions, needs),
                        tuple(sorted({*stated, *(row.function_id for row in needs if row.function_id)})),
-                       frozenset(fact for where, fact in proved if where == name), parts)
+                       frozenset(fact for where, fact in proved if where == name), parts, needed[name].left_out)
 
         return ground(own, proposition.assumption_ids, proposition.model_functions, proposition.stated_functions,
                       tuple(Part(states[name], needed[name].facts, ground(name, (), (), ()))
@@ -490,12 +493,15 @@ def _run_dependencies(used: RunUse, proposition: FrozenProposition, state: Decis
 
 
 def _fact_dependencies(ground: Grounds) -> list[Dependency]:
-    """One row for each fact: everything that has to be proved for it, and what came of that."""
+    """One row for each fact: everything that has to be proved for it, what came of that, and why the rest needs no proof."""
     rows: dict[str, list[object]] = {}
     for need, use in zip(ground.needs, ground.facts):
         rows.setdefault(need.fact, []).append([
             need.function_id, need.statement.ref.sha256 if need.statement else None,
             use.proof.sha256 if use.proof else None, use.problem])
+    for left in ground.left_out:
+        rows.setdefault(left.members[0].fact, []).append([
+            left.content_sha256, *left.listed, None, *(row.key for row in left.members)])
     return [Dependency(K.FACT_PROOF, name, canonical_json_sha256(found)) for name, found in rows.items()]
 
 

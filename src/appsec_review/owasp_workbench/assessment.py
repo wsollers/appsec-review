@@ -18,7 +18,7 @@ from typing import Any
 
 from appsec_review.config.owasp import OwaspSettings, ReviewFlow
 from appsec_review.inference import Infer, ModelResult, ReviewModelRequest
-from appsec_review.inference.cyber_filter import is_json_embedded_cyber_refusal
+from appsec_review.inference.cyber_filter import is_cyber_refusal_exception, is_json_embedded_cyber_refusal
 from appsec_review.inference.errors import (
     CopilotRoutingError,
     ExecutionLimit,
@@ -36,6 +36,7 @@ from appsec_review.inference.execution import (
     step_down_gemini_reasoning_on_timeout,
 )
 from appsec_review.inference.recording import recorded
+from appsec_review.inference.refusal_fallback import FALLBACK_PROVIDER
 from appsec_review.inference.response_remediation import (
     emit_remediation_exhausted,
     emit_remediation_started,
@@ -621,9 +622,26 @@ def _request(view: Mapping[str, Any], *, batch: Mapping[str, Any], role: str, gu
         remediation_attempt=remediation_attempt)
 
 
+def _model_calls(attempts: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The attempts and, before each, the calls of the same request that other models refused."""
+    calls: list[Mapping[str, Any]] = []
+    for attempt in attempts:
+        estimate = attempt.get("estimated_input_tokens")
+        for call in (attempt.get("refusal_fallback") or {}).get("earlier_calls", ()):
+            measured = call["input_tokens"]
+            calls.append({
+                "dispatched": True, "usage_source": attempt.get("usage_source"),
+                "estimated_input_tokens": estimate, "input_tokens": measured,
+                "output_tokens": call["output_tokens"], "cache_tokens": call["cache_tokens"],
+                "input_tokens_reported": measured, "output_tokens_reported": call["output_tokens"],
+                "input_estimate_delta": estimate - measured if None not in (estimate, measured) else None})
+        calls.append(attempt)
+    return calls
+
+
 def _calibration(attempts: Sequence[Mapping[str, Any]]) -> dict[str, int | None]:
     """Compare like-for-like dispatch totals; verified reuse and replay are not new provider work."""
-    dispatched = [a for a in attempts if a.get("dispatched") and a.get("usage_source") != "replay"]
+    dispatched = [a for a in _model_calls(attempts) if a.get("dispatched") and a.get("usage_source") != "replay"]
     return {key: total_reported([a.get(key) for a in dispatched]) for key in
             ("estimated_input_tokens", "input_tokens", "output_tokens", "cache_tokens", "input_estimate_delta")}
 
@@ -1238,7 +1256,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
     current_view = part.view
     cleaned_current_view = _clean(current_view)
     cleaned_consider_view = _clean(question_view(current_view)) if staged else None
-    is_copilot_sdk = str(profile.get("provider") or "").strip() == "copilot-sdk"
+    is_copilot_sdk = str(profile.get("provider") or "").strip() == FALLBACK_PROVIDER
     max_tokens = int(profile["max_input_tokens"])
     part_tag: int | str | None = part_label if part_label is not None else (number if parts > 1 else None)
     min_requests = _min_requests_per_turn(settings)
@@ -1246,6 +1264,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
     compaction_retries_used = 0
     output_cap_stepdowns_used = 0
     output_cap_reasoning_override: str | None = None
+    refused = False
     for turn in range(settings.max_turns):
         retry_reason = None
         repair_errors: tuple[str, ...] = ()
@@ -1462,6 +1481,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                                     "usage_unavailable_reason": call.usage.unavailable_reason,
                                     "dispatched": call.dispatched,
                                     **{key + "_reported": value for key, value in call.usage.actual.items()}})
+                    if engine.last_call_fallback is not None:
+                        attempt["refusal_fallback"] = engine.last_call_fallback
                 if salvaged_cap_exc is not None:
                     if (
                         attempt["input_tokens_reported"] is None
@@ -1492,6 +1513,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                            input_estimate_delta=estimate - measured if measured is not None else None)
             attempt["duration_ms"] = max(0, int((time.monotonic() - call_started) * 1000))
             attempts.append(attempt)
+            refused = retry_error is not None and is_cyber_refusal_exception(retry_error)
+            asked_model = (engine.last_request or request).model
             log.write("OWASP_MODEL_ATTEMPT", **correlation, details={
                 **{key: value for key, value in attempt.items() if key != "error"},
                 "batch_id": batch["batch_id"], "cell_id": request.cell_id})
@@ -1512,7 +1535,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                         role=role,
                         cell_id=request.cell_id,
                         provider=request.provider,
-                        model=request.model,
+                        model=asked_model,
                         run_root=run_root,
                         context=engine.context,
                     )
@@ -1777,7 +1800,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                         role=role,
                         cell_id=request.cell_id,
                         provider=request.provider,
-                        model=request.model,
+                        model=asked_model,
                         run_root=run_root,
                         context=engine.context,
                     )
@@ -1793,7 +1816,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                         role=role,
                         cell_id=request.cell_id,
                         provider=request.provider,
-                        model=request.model,
+                        model=asked_model,
                         run_root=run_root,
                         context=engine.context,
                     )
@@ -1886,6 +1909,9 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
     if (
         not is_rescue
         and rescue_profile is not None
+        # A refused Copilot request has already been to every model of the refusal fallback, or the
+        # fallback is switched off. The rescue is for timeouts and other errors.
+        and not (refused and is_copilot_sdk)
         and (
             terminal != "execution_deadline"
             or any(item.get("dispatched") for item in attempts)
@@ -2176,8 +2202,9 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
             "interpretation": "analyst_assessed; underlying evidence required for every downstream security predicate",
         })
     attempts = [*worker["attempts"], *reviewer["attempts"]]
-    known_input = [item["input_tokens_reported"] for item in attempts if item["input_tokens_reported"] is not None]
-    known_output = [item["output_tokens_reported"] for item in attempts if item["output_tokens_reported"] is not None]
+    calls = _model_calls(attempts)
+    known_input = [item["input_tokens_reported"] for item in calls if item["input_tokens_reported"] is not None]
+    known_output = [item["output_tokens_reported"] for item in calls if item["output_tokens_reported"] is not None]
     retrieval = {key: value - retrieval_before.get(key, 0) + (validation_retrieval or {}).get(key, 0)
                  for key, value in retrieval_metrics.items()}
     return {
@@ -2187,15 +2214,15 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         if worker["proposal"] is not None or any(item.get("dispatched") for item in worker["attempts"])
         else "not_dispatched",
         "results": results, "worker": worker, "independent_review": reviewer,
-        "metrics": {**_calibration(attempts), "model_calls": sum(item.get("dispatched", True) for item in attempts), "attempts": attempts,
+        "metrics": {**_calibration(attempts), "model_calls": sum(item.get("dispatched", True) for item in calls), "attempts": attempts,
                     "model_requested_retrievals": sum(
                         result.get("retrieval_requests", 0) for result in (worker, reviewer)),
                     "retrieval": retrieval, "cost_usd": None,
                     "reused_model_results": sum(item["status"] == "reused" for item in (worker, reviewer)),
-                    "input_tokens_reported": sum(known_input) if attempts and len(known_input) == len(attempts) else None,
-                    "output_tokens_reported": sum(known_output) if attempts and len(known_output) == len(attempts) else None,
+                    "input_tokens_reported": sum(known_input) if calls and len(known_input) == len(calls) else None,
+                    "output_tokens_reported": sum(known_output) if calls and len(known_output) == len(calls) else None,
                     "known_input_tokens_subtotal": sum(known_input) if known_input else None,
                     "known_output_tokens_subtotal": sum(known_output) if known_output else None,
                     "unknown_usage_attempts": sum(item["input_tokens_reported"] is None
-                                                  or item["output_tokens_reported"] is None for item in attempts)},
+                                                  or item["output_tokens_reported"] is None for item in calls)},
     }

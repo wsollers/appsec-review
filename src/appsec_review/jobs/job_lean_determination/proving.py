@@ -620,7 +620,7 @@ class ProofSearch:
             printable(explanation, 20_000), piece.module.sha256 if piece is not None else None, kept,
             total_cost([reply, checked]) if checked is not None else reply.cost,
             checked.lean if checked is not None else LeanUse(), reply.usage_reported, reply.agent.provider,
-            reply.agent.model, folder))
+            reply.agent.model, folder, reply.refused_by))
 
 
 def _called(texts: Mapping[str, str]) -> list[dict[str, str]]:
