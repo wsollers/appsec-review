@@ -210,7 +210,7 @@ def _checks_of(document: StatementCheckRoundItems | None,
     return tuple(published[row] for row in named)
 
 
-def _components(context: JobContext, asked: tuple[StatementCheckRoundItems, ...],
+def _components(context: JobContext, builds: Iterable[SnapshotInventory], asked: tuple[StatementCheckRoundItems, ...],
                 broken: Iterable[DescriptionTests], answers: Iterable[StatementCheck]) -> dict[str, Component]:
     """Every contract that got a model, by its ID. ``broken`` has the wrong descriptions that searches found.
 
@@ -225,7 +225,7 @@ def _components(context: JobContext, asked: tuple[StatementCheckRoundItems, ...]
 
     manifests = {PurePosixPath(row.relative_path).parent.as_posix(): ModelManifest.from_mapping(row.read_json())
                  for row in context.inputs(LEAN_MODEL_MANIFEST)}
-    inventories = _by_ref(load_inventories(context))
+    inventories = _by_ref(builds)
     model_items, compare_items, records = (folders(row) for row in (
         LEAN_MODEL_ROUND_ITEMS, LEAN_CORRESPONDENCE_ROUND_ITEMS, LEAN_FUNCTION_CORRESPONDENCE))
     tests, seen = published_tests(context), {}
@@ -361,7 +361,7 @@ def load_published(context: JobContext, summary: Mapping[str, Any]) -> Published
     answers = _read(context, LEAN_OUTSIDE_ANSWER_CHECK, StatementCheck.from_mapping)
     if {row.ref for row in answers} != {*(determination.outside_answers if determination else ())}:
         raise ValueError("an answer about an outside function is missing, so a later run could ask again and get another")
-    components = _components(context, asked, broken, answers)
+    components = _components(context, inventories, asked, broken, answers)
     earlier, previous_run = _earlier(context, claims)
     sources = {hashlib.sha256(row.read_bytes()).hexdigest(): row.read_bytes()
                for artifact in (LEAN_FACT_PROOF_SOURCE, LEAN_PROOF_SOURCE) for row in context.inputs(artifact)}
