@@ -671,6 +671,14 @@
       "correct": 20,
       "replaced": 0,
       "native_runs": 20
+    },
+    {
+      "planted_id": "outside-answers",
+      "kind": "outside_answers",
+      "calls_sha256": "7c435c5b64bc96d4ef9e02ab98bdd304e452d90a29c7ef4c42197fbbbff31083",
+      "draw_script_sha256": "e110ef1353dbbd101f7998006c872298e6c374b2bd069e8f971a7e349ccea8c1",
+      "functions": 44,
+      "answers": 84
     }
   ]
 }

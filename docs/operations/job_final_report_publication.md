@@ -34,11 +34,11 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L1087) |
-| `load` | `load.accepted_gate` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L778) |
-| `report` | `report.assemble` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L792) |
-| `report` | `report.render` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L853) |
-| `report` | `report.render_pdf` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L970) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L1088) |
+| `load` | `load.accepted_gate` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L779) |
+| `report` | `report.assemble` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L793) |
+| `report` | `report.render` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L854) |
+| `report` | `report.render_pdf` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L971) |
 
 ### Accepted input declarations
 
@@ -75,7 +75,7 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 | acceptance | `tests/test_final_report.py::test_report_json_is_schema_valid_and_contains_the_required_sections` |
 | integration | None declared |
 | live | None declared |
-| unit | `tests/unit/reporting/test_sarif_projection.py`<br>`tests/unit/reporting/test_sarif_export.py`<br>`tests/unit/job_final_report_publication/test_report_outcomes.py`<br>`tests/test_final_report.py::test_schemas_are_valid_draft_2020_12_with_the_final_report_id`<br>`tests/unit/job_final_report_publication/test_contract_and_settings.py`<br>`tests/unit/job_final_report_publication/test_job_units.py`<br>`tests/unit/job_final_report_publication/test_report_and_render.py`<br>`tests/unit/job_final_report_publication/test_report_custody.py`<br>`tests/unit/job_final_report_publication/test_lean_decisions.py`<br>`tests/unit/lean_determination/test_decision_report.py`<br>`tests/unit/lean_determination/test_library_advisories.py`<br>`tests/unit/lean_determination/test_nothing_judged.py` |
+| unit | `tests/unit/reporting/test_sarif_projection.py`<br>`tests/unit/reporting/test_sarif_export.py`<br>`tests/unit/job_final_report_publication/test_report_outcomes.py`<br>`tests/test_final_report.py::test_schemas_are_valid_draft_2020_12_with_the_final_report_id`<br>`tests/unit/job_final_report_publication/test_contract_and_settings.py`<br>`tests/unit/job_final_report_publication/test_job_units.py`<br>`tests/unit/job_final_report_publication/test_report_and_render.py`<br>`tests/unit/job_final_report_publication/test_report_custody.py`<br>`tests/unit/job_final_report_publication/test_lean_decisions.py`<br>`tests/unit/lean_determination/test_decision_report.py`<br>`tests/unit/lean_determination/test_determination_times.py`<br>`tests/unit/lean_determination/test_library_advisories.py`<br>`tests/unit/lean_determination/test_nothing_judged.py` |
 
 ### Dagster placement
 
@@ -315,6 +315,10 @@ it was.
 - Whether the run is incomplete, and why. An incomplete run says nothing about the findings it missed.
 - Counts by outcome, source, component and reason, and what the run cost. Refutations that rest on a
   judged assumption are counted apart from the others.
+- How long each Lean job took from start to end, with all its attempts, and the sum. The times come from the
+  run's log, `data/logs/pipeline.jsonl`. "Work time" is much shorter, because it counts only questions,
+  proofs and container runs. A time that the log does not show is unknown: a job that was copied from an
+  earlier run has no start there, and an interrupted attempt has no end, so its time is a lower bound.
 - For each build profile, how many files the build has and how many did not compile. No finding of a build
   can be refuted while a file is missing, so the final and the detailed report say this too. Runs saved
   before the files were counted have no numbers.
@@ -445,3 +449,6 @@ fresh `jobs/job_final_report_publication/default/attempt_<NNNN>/` directory, rev
 rerendering Markdown/HTML/PDF, sealing `out/` read-only (`chmod a-w`), and atomically flipping
 `current -> attempt_<NNNN>`. See [job-local operational tuning](job-tuning.md) and
 [final-report](final-report.md#tuning-and-whole-job-recovery-job_final_report_publication).
+
+In a run with Lean results, `input_identity` covers the code that shows Lean decisions, so the job repeats after a
+change there ([recovery](recovery-repair.md#lean-jobs-repeat-when-their-code-changes)). Without them it is empty.

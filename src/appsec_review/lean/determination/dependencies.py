@@ -38,6 +38,7 @@ from .statement_check import (
     input_limits_sha256,
     kind_sha256,
     kinds_to_check,
+    outside_answer_sha256,
     reported_input_sha256,
     reported_inputs,
 )
@@ -470,7 +471,8 @@ def questions(claim: Claim, proposition: FrozenProposition, state: DecisionState
         *((CheckSubject.REPORTED_INPUT, item, reported_input_sha256(
             proposition, row, contract, state.manifest, state.graph, state.others))
           for item in reported_inputs(proposition, contract) if (row := contract.assumption(item)) is not None),
-        *((CheckSubject.OUTSIDE_ANSWER, row.answer_id, row.content_sha256) for row in used.scripted))
+        *((CheckSubject.OUTSIDE_ANSWER, row.answer_id, outside_answer_sha256(row, state.graph))
+          for row in used.scripted))
 
 
 def _run_dependencies(used: RunUse, proposition: FrozenProposition, state: DecisionState) -> list[Dependency]:

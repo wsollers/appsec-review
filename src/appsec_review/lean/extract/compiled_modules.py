@@ -82,7 +82,7 @@ def load_compiled(folder: Path, sha256: str, tool: Tool) -> dict[str, EarlierMod
     """
     raw = (folder / INDEX_NAME).read_bytes()
     if hashlib.sha256(raw).hexdigest() != sha256:
-        raise ValueError(f"{INDEX_NAME} is not the file that the settings name: its SHA-256 differs")
+        raise ValueError(f"{INDEX_NAME} is not the expected file: its SHA-256 differs")
     read = Fields(json.loads(raw), INDEX_NAME)
     read.schema(SCHEMA)
     made_by, modules = Tool.from_mapping(read.take("lean_toolchain"), "lean_toolchain"), read.take("modules")

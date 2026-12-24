@@ -74,7 +74,7 @@ from appsec_review.jobs.job_final_report_publication.pdf import (
     valid_pdf,
 )
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
-from appsec_review.jobs.lean_decisions import INPUTS, read_decisions, with_decisions
+from appsec_review.jobs.lean_decisions import INPUTS, decisions_shown_identity, read_decisions, with_decisions
 from appsec_review.lean.consumer import load_lean_verification_context
 from appsec_review.lean.coverage.report import write_defects
 from appsec_review.reporting.detailed_finding_report import (
@@ -1554,4 +1554,5 @@ def build_job(
         target_access=TargetAccess.ACCEPTED_EVIDENCE,
         strict_gaps=True,
         propagate_handoff=True,
+        external_input_identity=decisions_shown_identity,
     )
