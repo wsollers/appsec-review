@@ -74,7 +74,7 @@ from .result import (
 from .searching import third_party_code, why_not_met
 from .source_lists import left_out
 from .statement_check import FINDING, has_known_caller, input_limits_sha256, map_problem, reported_inputs, start_problem
-from .tracing import follow_claim, functions_at, may_be_generated, removal_neighbours
+from .tracing import follow_claim, functions_at, removal_neighbours, why_unclear
 from .unmodeled import may_wait, never_ends, not_modeled, why_may_wait
 from .vocabulary import (
     AssumptionKind,
@@ -212,7 +212,7 @@ def uncovered_locations(claim: Claim, proposition: FrozenProposition,
     covered = {row.key for item in proposition.model_functions if (row := state.manifest.function(item))}
     return tuple(place for place in claim.locations
                  if not (found := functions_at(place, state.graph)) or not found <= covered
-                 or may_be_generated(place, state.graph))
+                 or why_unclear(place, state.graph) is not None)
 
 
 def correspondence_use(function_id: str, state: DecisionState) -> CorrespondenceUse:

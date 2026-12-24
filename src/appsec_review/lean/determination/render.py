@@ -63,6 +63,7 @@ from enum import IntEnum
 import hashlib
 import re
 
+from .at_null import ruled_out
 from .blind_spots import why_unset
 from .claims import Claim
 from .component import ComponentContract, ExternalAssumption, Precondition, elsewhere_of
@@ -1508,6 +1509,9 @@ def _left_out(question: Question, proposition: FrozenProposition, claim: Claim, 
             yield f"What takes the place of the program in {_and(dict.fromkeys(replaced))}, if anything, and what that does."
     yield (f"Calls to {function.qualified_name} that break a precondition above, and calls to other functions, "
            "including direct calls to functions that it also uses.")
+    if null := ruled_out(term for _, term in question.preconditions if term is not None):
+        yield (f"Calls in which {null[0] if len(null) == 1 else 'one of these pointers'} is null, even with a size of 0"
+               f"{'' if len(null) == 1 else ': ' + ', '.join(null)}. A precondition above is false then.")
     if question.outside:
         yield (f"What {_symbols(question)} may do outside the program's memory, such as to "
                "files, the network or a clock. Whether the assumptions about this are true, also for code that calls "

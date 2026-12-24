@@ -60,16 +60,20 @@ a whole, and so does every job that reads from it, including the two report jobs
 | --- | --- |
 | A contract, library description or stand-in in `data/lean/`, the generator in `src/appsec_review/lean/extract/`, or the C and C++ files in `src/appsec_review/lean/compare/` | All nine |
 | The rules that decide a finding, such as `rules.py`, `acceptance.py` and `facts.py` in `src/appsec_review/lean/determination/` | All nine. Model generation uses the same rules to decide what still holds from an earlier round |
-| The comparison: `job_lean_correspondence/`, or the Python files in `src/appsec_review/lean/compare/` except `pointees.py` and `answers.py` | All except model generation |
-| Checking and searching: for example `checker.py`, `counterexample.py`, `source_search.py` and `intake.py` in `src/appsec_review/lean/determination/`, the proof libraries, the Lean schemas | All except model generation and the comparison |
-| The folder of claim intake, the freeze, the statement check, the determination or the round record, or a prompt or skill of a Lean worker | All except model generation and the comparison |
-| Only `job_lean_fact_proof/` | The fact proof, the determination, the round record and the coverage index |
+| Claim intake: its folder, or what it shares with later jobs, such as `intake.py` and `source_search.py` in `src/appsec_review/lean/determination/`, the Lean schemas and `job_lean_finding_verification/` | All except model generation and the comparison |
+| The freeze: its folder, or the prompts and skills of the statement author | The freeze and the statement check, and the four jobs of the row for proofs |
+| The statement check: its folder, or its prompts and skills | The statement check, and the four jobs of the row for proofs |
+| The comparison: `job_lean_correspondence/`, or the Python files in `src/appsec_review/lean/compare/` except `pointees.py` | The comparison, and the four jobs of the row for proofs |
+| Proofs and counterexamples: for example `checker.py` and `counterexample.py` in `src/appsec_review/lean/determination/`, the proof libraries, the prompts and skills of the proof writer, `job_lean_determination/` or `job_lean_fact_proof/` | The fact proof, the determination, the round record and the coverage index |
+| Only `job_lean_round_record/` | The round record and the coverage index |
 | Only `job_lean_coverage_indexing/` | The coverage index |
 
-**What counts as code.** The key covers the Python files in the job's folder and all project code they import, directly
-or through other files, also from the folders of other jobs. It also covers the headers, Lean files and scripts beside
-the Lean code, the files in `data/lean/` that this code names, the Lean schemas, and the instructions, skills and
-answer formats of the Lean workers. Any change to such a file counts, even a comment.
+**What counts as code.** The key covers the Python files in the job's folder and all project code they import,
+directly or through other files, also from the folders of other jobs. A Lean job that needs the source context
+therefore imports `jobs/source_context.py` and not `jobs/accepted_review.py`, which leads to the review and report
+jobs. The key also covers the headers, Lean files and scripts beside the Lean code, the files in `data/lean/` that
+this code names, the Lean schemas, and the instructions, skills and answer formats of the Lean workers. Any change to
+such a file counts, even a comment.
 
 **What doesn't count:**
 
@@ -79,12 +83,23 @@ answer formats of the Lean workers. Any change to such a file counts, even a com
 - Container images. After an image change, restart from the first Lean job that uses the image.
 - `job_lean_finding_verification`, `job_lean_formalization` and `job_lean_history`. No finding is dismissed because
   of them, so they follow the general rule.
+- How the reports show a decision. No Lean job repeats after such a change, only the reports.
+
+**The two report jobs.** `job_final_report_publication` and `job_detailed_finding_report` run again after a change in
+the code that shows Lean decisions, so a report doesn't keep a "refuted" that the code would no longer show. That
+code is `jobs/lean_decisions.py`, `reporting/lean_marks.py`, `reporting/linked_page.py`,
+`reporting/suite/lean_determination*.py`, `reporting/suite/lean_nothing_judged.py` and
+`reporting/suite/library_advisories.py` in `src/appsec_review/` (`SHOWN_BY` in `jobs/lean_decisions.py`). A change in
+other report code repeats nothing, also where that code places a mark or counts it, such as `reporting/executive_report.py`.
+The key only exists in runs in which `job_lean_claim_intake` or `job_lean_round_record` has finished. Without the Lean
+jobs, both reports are reused as before.
 
 **Before you resume:**
 
 - Model generation can take over an hour on a large project. The freeze, the statement check, the fact proof and
   the determination ask a model, and a repeated job asks everything again that it cannot take from an earlier *round*.
-- Attempts that were recorded before these jobs had the key have none, so the first resume repeats them once.
+- Attempts that were recorded before these jobs had the key have none, so the first resume repeats them once. The
+  same holds for the two reports of a run with Lean results.
 - A Dagster restart from a chosen job doesn't run the jobs before it and doesn't compare their code. `plan-repair`
   only looks at their status. Use `plan-resume` to see which Lean job has to run first, and restart from there.
 

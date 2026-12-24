@@ -13,6 +13,7 @@ from appsec_review.jobs.job_lean_correspondence.saved import SavedModels
 from appsec_review.jobs.job_lean_correspondence.settings import CorrespondenceSettings
 from appsec_review.jobs.job_lean_model_generation.settings import JOB_ID as MODEL_JOB_ID, ModelGenerationSettings
 from appsec_review.lean.determination import counterexample
+from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.acceptance import shared_classes
 from appsec_review.lean.determination.checker import (
     Compiled,
@@ -21,6 +22,7 @@ from appsec_review.lean.determination.checker import (
     ProofChecker,
     ProofModule,
     Question,
+    SharedModels,
 )
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.counterexample import (
@@ -39,6 +41,7 @@ from appsec_review.lean.determination.result import SatisfiabilityCheck
 from appsec_review.lean.images import LeanVersions
 from appsec_review.lean.saved_capture import SavedCapture
 from appsec_review.runtime import UnitContext
+from appsec_review.runtime.artifacts import ResolvedInput
 
 from .inputs import Ground
 from .measure import Meter
@@ -48,6 +51,9 @@ T = TypeVar("T")
 
 #: Where each job that proves something keeps what was run for it.
 TOOL_IO = {row.job: row for row in (LEAN_DETERMINATION_TOOL_IO, LEAN_FACT_TOOL_IO)}
+
+#: Where the model job says what it did.
+SUMMARY_NAME = "summary.json"
 
 
 class ToolsUnavailable(RuntimeError):
@@ -85,24 +91,17 @@ class ComponentTools:
     """
 
     def __init__(self, ground: Ground, start: Callable[[], LibraryComparisons], native: Callable[[], SavedCapture],
-                 checker: ProofChecker, package: Path, budget: Budget) -> None:
-        self.ground, self.checker, self.package, self.budget = ground, checker, package, budget
+                 model: Callable[[], CompiledModel], checker: ProofChecker, budget: Budget) -> None:
+        self.ground, self.checker, self.budget = ground, checker, budget
         self._native = native
         self._comparisons = _Opened(start)
-        self._model = _Opened(self._compile)
+        self._model = _Opened(model)
 
     def open_search(self) -> None:
         self._comparisons.open()
 
     def open_checker(self) -> None:
         self._model.open()
-
-    def _compile(self) -> CompiledModel:
-        for row in self.ground.component.manifest.modules:
-            path = self.package / row.path
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(self.ground.component.modules[row.module], "utf-8", newline="")
-        return self.checker.compile_model(self.ground.component.manifest, self.package)
 
     def _question(self, claim: Claim, proposition: FrozenProposition,
                   entries: Iterable[tuple[str, LeanStatement]] = ()) -> counterexample.Question:
@@ -150,6 +149,21 @@ class ComponentTools:
         return self.checker.compile_module(question or self._model.get(), modules)
 
 
+def _compiled_by_the_model_job(summary: ResolvedInput | None) -> tuple[Path, str]:
+    """The folder with the modules it compiled, and the digest of their list from its own accepted result.
+
+    A digest of the list as it lies there would fit any list.
+    """
+    if summary is None:
+        raise ValueError(f"the model job left no {SUMMARY_NAME}")
+    said = summary.read_json()
+    models = said.get("compiled_models") if isinstance(said, dict) else None
+    digest = models.get("index_sha256") if isinstance(models, dict) else None
+    if not isinstance(digest, str):
+        raise ValueError("the model job recorded no digest of what it compiled")
+    return Path(summary.path).parent, digest
+
+
 class Workshop:
     """Makes the tools of every component, times their containers and keeps their receipts."""
 
@@ -157,8 +171,9 @@ class Workshop:
         job = unit.job
         self.unit, self.resolved, self.budget, self.meter = unit, resolved, budget, meter
         self.shared = ModelGenerationSettings.from_mapping(resolved["jobs"][MODEL_JOB_ID]["settings"])
-        self.saved = SavedModels({row.relative_path: row.path for row in job.inputs(LEAN_MODEL_GENERATION_TOOL_IO)},
-                                 Path(job.run_root))
+        left = {row.relative_path: row for row in job.inputs(LEAN_MODEL_GENERATION_TOOL_IO)}
+        self.saved = SavedModels({name: row.path for name, row in left.items()}, Path(job.run_root))
+        self._summary = left.get(SUMMARY_NAME)
         self.checker = ProofChecker(Path(job.repository_root), Path(job.run_root), resolved)
         meter.watch(self.checker._runner, "lean")
         self.work = Path(unit.unit_root) / "work"
@@ -166,6 +181,8 @@ class Workshop:
         self._limits = compared.cases, compared.seed, compared.controls
         self._receipts: dict[str, int] = {}
         self._versions = LeanVersions()
+        self._models: SharedModels | None = None
+        self._models_unusable: str | None = None
         shutil.rmtree(self.work, ignore_errors=True)
 
     def proof_checker(self) -> Tool:
@@ -174,8 +191,35 @@ class Workshop:
 
     def tools(self, ground: Ground) -> ComponentTools:
         return ComponentTools(ground, lambda: self._start(ground),
-                              lambda: self.saved.capture(ground.component.manifest.inventory), self.checker,
-                              self.work / ground.folder / "package", self.budget)
+                              lambda: self.saved.capture(ground.component.manifest.inventory),
+                              lambda: self._compile(ground), self.checker, self.budget)
+
+    def _compile(self, ground: Ground) -> CompiledModel:
+        component, package = ground.component, self.work / ground.folder / "package"
+        for row in component.manifest.modules:
+            path = package / row.path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(component.modules[row.module], "utf-8", newline="")
+        model = self.checker.compile_model(component.manifest, package, self._shared_models())
+        self.unit.job.write_json(TOOL_IO[self.unit.job.config.job_id], f"{ground.folder}/taken-over-models.json", {
+            "manifest": plain(component.manifest.ref), "index_sha256": model.index_sha256, "modules": model.taken_over})
+        return model
+
+    def _shared_models(self) -> SharedModels:
+        """What the model job compiled. If that cannot be used, Lean compiles each model once for all components."""
+        if self._models is None:
+            try:
+                self._models = self.checker.shared_models(*_compiled_by_the_model_job(self._summary))
+            except (OSError, ValueError) as error:
+                self._models_unusable = str(error)
+                self._models = SharedModels()
+        return self._models
+
+    def compiled_models(self) -> dict[str, Any]:
+        """How many modules of models Lean compiled for the proofs of this job, and how many it did not have to."""
+        modules = (self._models or SharedModels()).modules
+        return {"compiled": len(modules.places) - len(modules.reused), "reused": len(modules.reused),
+                "previous_unusable": self._models_unusable}
 
     def _start(self, ground: Ground) -> LibraryComparisons:
         if not ground.compared:

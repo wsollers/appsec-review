@@ -563,13 +563,33 @@ def _limits(assumption: ExternalAssumption, contract: ComponentContract,
     return {name: row for name, row in found.items() if row is not None}
 
 
+def _called_from_outside(assumption: ExternalAssumption, contract: ComponentContract) -> tuple[str, ...]:
+    """For a condition on callers: the functions that something outside the source calls, and what does.
+
+    The code cannot tell this. All of them are named, because each can lead to the function in question."""
+    if assumption.kind is not AssumptionKind.CALLER_OBLIGATION:
+        return ()
+    named = {row.function_id: row.qualified_name for row in contract.functions}
+    return tuple(f"Called from outside the source: {', '.join(named.get(item, item) for item in row.calls)}. {row.description}"
+                 for row in contract.interfaces if row.calls)
+
+
 def assumption_sha256(assumption: ExternalAssumption, contract: ComponentContract,
                       others: Mapping[str, Modeled] = {}, manifest: ModelManifest | None = None) -> str:
     """What an answer about an assumption is for: its content, and whatever else the question quotes.
 
-    That is more only for a fact about an object that names callers' duties or other contracts, for a
-    description outside the shared ones that takes something for granted, and for the memory that calls change elsewhere.
+    That is more only for a condition on callers in a contract that says what calls its functions from outside,
+    for a fact about an object that names callers' duties or other contracts, for a description outside the
+    shared ones that takes something for granted, and for the memory that calls change elsewhere.
     """
+    content = _content_sha256(assumption, contract, others, manifest)
+    outside = _called_from_outside(assumption, contract)
+    return content if not outside else canonical_json_sha256(
+        {"subject": CheckSubject.ASSUMPTION.value, "assumption": content, "called_from_outside": sorted(outside)})
+
+
+def _content_sha256(assumption: ExternalAssumption, contract: ComponentContract, others: Mapping[str, Modeled],
+                    manifest: ModelManifest | None) -> str:
     def texts(rows: Mapping[str, ExternalAssumption]) -> dict[str, str]:
         return {name: row.text_sha256 for name, row in rows.items()}
 
@@ -625,6 +645,7 @@ def assumption_task(assumption: ExternalAssumption, excerpts: Iterable[Excerpt],
     formal text, because its author's words may promise less than a statement takes from it. A fact that
     names a caller's duty or other contracts needs its own ``contract``, and ``others`` with the rest. So
     does a description that takes something for granted, which its reader must know is decided apart from it.
+    A condition on callers also gets what the contract says about calls from outside the source.
 
     For a condition that is only about the direct callers, the agent is also asked whether one of them hands
     on what it was given. If one does, the condition rests on code that it does not record.
@@ -639,7 +660,8 @@ def assumption_task(assumption: ExternalAssumption, excerpts: Iterable[Excerpt],
     granted = [_granted(row) for row in (_limits(assumption, contract, manifest) if contract is not None else {}).values()]
     said = (*_keepers(assumption, manifest, contract, others),
             *(describe_outside(assumption, manifest, contract) if manifest is not None else ()),
-            *(describe_elsewhere(assumption, contract, manifest) if contract is not None and manifest is not None else ()))
+            *(describe_elsewhere(assumption, contract, manifest) if contract is not None and manifest is not None else ()),
+            *(_called_from_outside(assumption, contract) if contract is not None else ()))
     if any(map(_claims_granted, said)):
         raise ValueError(f"a text about {assumption.assumption_id} contains {_GRANTED!r}, which only code may write there")
     lists = tuple(lists)
@@ -801,14 +823,28 @@ def reported_input_task(claim: Claim, proposition: FrozenProposition, assumption
             (ConditionText.of(assumption),), tuple(excerpts), tuple(omitted), tuple(lists)))
 
 
+def outside_answer_sha256(answer: ScriptedAnswer, graph: CallGraph | None) -> str:
+    """The digest that a check of this answer is for.
+
+    If the target defines the function, what it can answer depends on its code, so the digest covers that code
+    with everything it calls. A library function is known by its name.
+    """
+    own = sorted(graph.digest(DependencyKind.FUNCTION_CLOSURE, row.key) for row in graph.inventory.functions
+                 if row.linkage_name == answer.symbol and row.in_target) if graph else ()
+    return canonical_json_sha256([answer.content_sha256, *own]) if own else answer.content_sha256
+
+
 def outside_answer_task(answer: ScriptedAnswer, author: Agent, excerpts: Iterable[Excerpt] = (),
-                        omitted: Iterable[str] = (), lists: Iterable[SourceList] = ()) -> CheckTask:
+                        omitted: Iterable[str] = (), lists: Iterable[SourceList] = (), *,
+                        graph: CallGraph | None = None) -> CheckTask:
     """Ask whether an outside function can really give the answer that a stand-in gave in a native run.
 
-    The contract's assumption is not shown, because the answer is known to agree with it.
+    The contract's assumption is not shown, because the answer is known to agree with it. ``graph`` is
+    needed for a function that the target may define.
     """
     return CheckTask(
-        CheckSubject.OUTSIDE_ANSWER, answer.answer_id, answer.content_sha256, None, author, StatementCheckRequest(
+        CheckSubject.OUTSIDE_ANSWER, answer.answer_id, outside_answer_sha256(answer, graph), None, author,
+        StatementCheckRequest(
             CheckSubject.OUTSIDE_ANSWER, _REAL_ANSWER, None, None, (),
             (f"The function: {answer.symbol}",
              *(f"Argument {index}: {text}" for index, text in enumerate(answer.arguments, 1)),

@@ -384,7 +384,9 @@ def test_a_later_run_compiles_only_the_models_that_changed(bench: Bench) -> None
     alone = bench.run({NAME: contract}, changed)
 
     first = before.result["compiled_models"]
-    assert first == {"compiled": first["compiled"], "reused": 0, "previous_unusable": None} and first["compiled"] > 3
+    index = hashlib.sha256((before.out / "lean_model_generation_tool_io" / "compiled-models.json").read_bytes()).hexdigest()
+    assert first == {"compiled": first["compiled"], "reused": 0, "previous_unusable": None, "index_sha256": index}
+    assert first["compiled"] > 3
     assert again.compiled == [] and same.result["compiled_models"] == {**first, "compiled": 0, "reused": first["compiled"]}
     assert {name.rsplit("/", 1)[-1] for name in less.compiled} == {"low", "next"}
     assert third.result["compiled_models"]["compiled"] == len(less.compiled)
