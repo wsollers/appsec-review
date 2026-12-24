@@ -218,12 +218,14 @@ def test_a_change_after_the_freeze_keeps_the_statements(copy: Path, changed: str
     assert code_of(DECISION, copy) != decisions
 
 
-def test_a_change_in_the_review_or_the_reports_repeats_no_lean_job(copy: Path) -> None:
-    before = {job_id: code_of(job_id, copy) for job_id in KEYED}
+@pytest.mark.parametrize("part", range(3))
+def test_a_change_in_the_review_or_the_reports_repeats_no_lean_job(copy: Path, part: int) -> None:
+    jobs = KEYED[part::3]
+    before = {job_id: code_of(job_id, copy) for job_id in jobs}
     for name in ("jobs/accepted_review.py", "jobs/job_inference_security_review/job.py",
                  "jobs/job_dossier_publication/job.py", "jobs/lean_decisions.py", "reporting/linked_page.py"):
         _append(copy / SOURCES / name)
-    assert {job_id: code_of(job_id, copy) for job_id in KEYED} == before
+    assert before and {job_id: code_of(job_id, copy) for job_id in jobs} == before
 
 
 def test_a_file_that_is_added_or_removed_changes_the_key(copy: Path) -> None:

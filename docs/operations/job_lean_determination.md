@@ -295,8 +295,10 @@ those with this field in at least one assumption. Which uses are third-party is 
 
 A proof consists of groups of lemmas. Each group is about one function and is a Lean module of its own.
 
-1. **The question:** The writer gets the statement, the model of the claimed function, the signatures of
-   the functions it calls, and every lemma that was already proved about them.
+1. **The question:** The writer gets the statement, the model of the claimed function, the functions it
+   calls, and every lemma that was already proved about them. The code of called functions has 40,000
+   characters of room. If some is left, the functions behind the called ones follow, nearest first. Where a
+   function already has a lemma, only the functions that the lemma names follow.
 2. **Its answer** is one of three:
    - *Lemmas* for the statement or for a loop on the way to it. The job compiles them.
    - *What it needs* to know about a called function. The job asks for lemmas about that function first, in

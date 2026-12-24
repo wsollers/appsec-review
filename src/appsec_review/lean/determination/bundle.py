@@ -17,7 +17,7 @@ from typing import Any, ClassVar, Generic, Protocol, Self, TypeVar
 
 from appsec_review.storage.atomic import atomic_bytes, canonical_json
 
-from ._fields import Document, Fields, optional_field, unique_by
+from ._fields import Document, Fields, LargeDocument, optional_field, unique_by
 from .acceptance import check_complete, check_removal
 from .claims import Claim, ClaimSet
 from .component import ComponentContract
@@ -654,6 +654,9 @@ class FileList(Protocol):
 
 
 L = TypeVar("L", bound=FileList)
+# Large records that were read and checked, by the digest of their file. Each round of a run has a copy of the same
+# inventory. Whoever reads several folders passes one of these, so that a copy is hashed but not parsed again.
+Opened = dict[str, LargeDocument]
 
 
 def write_files(directory: Path, name: str, index: FileList, documents: Iterable[_Record],
@@ -670,7 +673,7 @@ def write_files(directory: Path, name: str, index: FileList, documents: Iterable
     atomic_bytes(root / name, canonical_json(index.to_dict()))
 
 
-def save_bundle(directory: Path, bundle: RoundBundle) -> DocumentRef:
+def save_bundle(directory: Path, bundle: RoundBundle, opened: Opened | None = None) -> DocumentRef:
     """Write a bundle to a new or empty directory, read it back, and return its reference."""
     require(check_bundle(bundle), "the bundle cannot be saved")
     write_files(directory, INDEX_NAME, bundle.index, (
@@ -680,7 +683,7 @@ def save_bundle(directory: Path, bundle: RoundBundle) -> DocumentRef:
         *bundle.description_tests, *bundle.kept_description_tests, *bundle.disagreements, *bundle.kept_disagreements),
         bundle.sources)
     ref = bundle.ref
-    load_bundle(directory, ref.sha256)
+    load_bundle(directory, ref.sha256, opened)
     return ref
 
 
@@ -711,15 +714,19 @@ class SavedFiles(Generic[L]):
 
     files: Mapping[str, Path]
     index: L
+    opened: Opened
     loaded: dict[DocumentRef, _Record] = field(default_factory=dict)
 
     def one(self, kind: type[R], ref: DocumentRef) -> R:
         if ref not in self.loaded:
-            self.loaded[ref] = kind.from_mapping(
-                json.loads(_read(self.files, _document_path(ref.sha256), ref.sha256)))
+            # Every copy is read and compared with its digest, also if the record is known from another folder.
+            payload = _read(self.files, _document_path(ref.sha256), ref.sha256)
+            self.loaded[ref] = self.opened.get(ref.sha256) or kind.from_mapping(json.loads(payload))
         row = self.loaded[ref]
         if not isinstance(row, kind) or row.ref != ref:
             raise ValueError(f"bundle record {ref.id} is not what its list says")
+        if isinstance(row, LargeDocument):
+            self.opened[ref.sha256] = row
         return row
 
     def many(self, kind: type[R], refs: tuple[DocumentRef, ...]) -> tuple[R, ...]:
@@ -731,7 +738,7 @@ class SavedFiles(Generic[L]):
 
 
 def open_files(directory: Path, name: str, read: Callable[[Mapping[str, Any]], L],
-               expected_sha256: str) -> SavedFiles[L]:
+               expected_sha256: str, opened: Opened | None = None) -> SavedFiles[L]:
     """Check the list ``name`` of a saved directory, and that nothing else is in there.
 
     ``directory`` may also be the path of the list itself, because a setting gives the digest of that file.
@@ -744,12 +751,12 @@ def open_files(directory: Path, name: str, read: Callable[[Mapping[str, Any]], L
     extra = sorted(files.keys() - listed)
     if extra:
         raise ValueError(f"bundle has {len(extra)} files that are not listed, such as {extra[0]}")
-    return SavedFiles(files, index)
+    return SavedFiles(files, index, {} if opened is None else opened)
 
 
-def load_bundle(directory: Path, expected_sha256: str) -> RoundBundle:
+def load_bundle(directory: Path, expected_sha256: str, opened: Opened | None = None) -> RoundBundle:
     """Read a bundle whose reference is already known, refusing it if anything is not as it was saved."""
-    saved = open_files(directory, INDEX_NAME, BundleIndex.from_mapping, expected_sha256)
+    saved = open_files(directory, INDEX_NAME, BundleIndex.from_mapping, expected_sha256, opened)
     index, one, many = saved.index, saved.one, saved.many
     bundle = RoundBundle(
         one(MaintenanceRound, index.record), one(ComponentContract, index.contract),
@@ -787,12 +794,12 @@ class CorrespondencePart:
     disagreements: tuple[ModelDisagreement, ...] = ()
 
 
-def load_correspondence_part(directory: Path, expected_sha256: str) -> CorrespondencePart:
+def load_correspondence_part(directory: Path, expected_sha256: str, opened: Opened | None = None) -> CorrespondencePart:
     """Read only the list of a bundle and the records returned here, checking the digest of each.
 
     Other files may be damaged or absent without this noticing. ``load_bundle`` checks the whole round.
     """
-    saved = open_files(directory, INDEX_NAME, BundleIndex.from_mapping, expected_sha256)
+    saved = open_files(directory, INDEX_NAME, BundleIndex.from_mapping, expected_sha256, opened)
     index, many = saved.index, saved.many
     return CorrespondencePart(
         index.round_id, saved.one(ComponentContract, index.contract), saved.one(SnapshotInventory, index.inventory),
