@@ -322,6 +322,8 @@ appsec-review --profile copilot-prod-neon lean check-statement \
   facts are asked as in a run without that record.
 - `--thread-access` takes the `thread-access.json` that belongs to the inventory. Without it, questions about
   threads are asked as in a run without that record.
+- `--generated DIR` takes the folder of the build profile in `lean_generated_sources`. It is needed when the
+  inventory lists files under `generated_sources`, because the target's checkout does not have them.
 - `--earlier` takes the output of an earlier run and keeps the answers that still hold. An interrupted
   run can be continued this way.
 - `--requests-only` writes the requests without calling a model.
@@ -350,7 +352,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `check` | `check.statement_questions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_statement_check/job.py#L269) |
+| `check` | `check.statement_questions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_statement_check/job.py#L272) |
 
 ### Accepted input declarations
 
@@ -361,6 +363,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_lean_model_generation` | `lean_component_contract` | `appsec-review/lean-component-contract/1` | current_out | optional | gap |
 | `job_lean_model_generation` | `lean_model_manifest` | `appsec-review/lean-model-manifest/1` | current_out | optional | gap |
 | `job_lean_model_generation` | `lean_snapshot_inventory` | `appsec-review/lean-snapshot-inventory/1` | current_out | optional | gap |
+| `job_lean_model_generation` | `lean_generated_sources` | `appsec-review/lean-generated-source/1` | current_out | optional | gap |
 | `job_lean_model_generation` | `lean_object_access` | `appsec-review/lean-object-access/1` | current_out | optional | gap |
 | `job_lean_model_generation` | `lean_thread_access` | `appsec-review/lean-thread-access/1` | current_out | optional | gap |
 
@@ -455,15 +458,20 @@ flowchart LR
   producer4 --> input4 --> job
   input4 -. schema .-> input_schema4
   producer5["job_lean_model_generation"]
-  input5["lean_object_access"]
-  input_schema5["appsec-review/lean-object-access/1"]
+  input5["lean_generated_sources"]
+  input_schema5["appsec-review/lean-generated-source/1"]
   producer5 --> input5 --> job
   input5 -. schema .-> input_schema5
   producer6["job_lean_model_generation"]
-  input6["lean_thread_access"]
-  input_schema6["appsec-review/lean-thread-access/1"]
+  input6["lean_object_access"]
+  input_schema6["appsec-review/lean-object-access/1"]
   producer6 --> input6 --> job
   input6 -. schema .-> input_schema6
+  producer7["job_lean_model_generation"]
+  input7["lean_thread_access"]
+  input_schema7["appsec-review/lean-thread-access/1"]
+  producer7 --> input7 --> job
+  input7 -. schema .-> input_schema7
   output0["lean_statement_check"]
   output_schema0["appsec-review/lean-statement-check/1"]
   job --> output0

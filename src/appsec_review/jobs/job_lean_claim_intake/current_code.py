@@ -77,10 +77,9 @@ def established_commit(review_intake: Mapping[str, Any], history: Iterable[objec
                         row["tree_entry_count"])
 
 
-def read_inventory(raw: Mapping[str, Any], snapshot: SnapshotRef, tree: SourceTree, commit: CommitRecord
-                   ) -> SnapshotInventory:
+def check_inventory(inventory: SnapshotInventory, snapshot: SnapshotRef, tree: SourceTree, commit: CommitRecord
+                    ) -> SnapshotInventory:
     """The inventory, refused unless it is of this source and every function's text is where it says."""
-    inventory = SnapshotInventory.from_mapping(raw)
     if not inventory.snapshot.same_source(snapshot):
         about = inventory.snapshot.git_sha or inventory.snapshot.content_sha256
         raise ValueError(f"the function inventory is of {inventory.snapshot.target} {about}, and this run is not "

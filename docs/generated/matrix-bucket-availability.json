@@ -754,6 +754,7 @@
           "generated_tm7",
           "independent_club_verification",
           "lead_triage",
+          "lean_broken_description",
           "lean_coverage",
           "lean_coverage_index",
           "lean_coverage_manifest",
@@ -814,6 +815,8 @@
           "review_verification_coverage",
           "scores_and_findings",
           "sealed_observations",
+          "source_only_judgment_summary",
+          "source_only_judgments",
           "tag_assignments",
           "tagging_documents",
           "threat_model_documents",
@@ -878,6 +881,7 @@
           "job_review_package_assembly",
           "job_review_prioritization",
           "job_security_tagging",
+          "job_source_only_judgment",
           "job_threat_model_generation",
           "job_threat_model_report"
         ]
@@ -1098,6 +1102,7 @@
         "values": [
           "catalog_documents",
           "components",
+          "lean_generated_sources",
           "review_intake",
           "source_files",
           "target_acquisition",
@@ -1135,6 +1140,7 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "job_lean_model_generation",
           "job_review_intake",
           "job_target_acquisition",
           "job_target_catalog"
@@ -8679,6 +8685,60 @@
       "access": "sanitized_metadata_only",
       "authority": "producer_evidence",
       "bucket": "review_products",
+      "dataset": "lean_broken_description",
+      "description": "Calls in which a real function outside the model did what its description rules out, seen by a search for a counterexample. One file for each, named after its content.",
+      "family": "formal_verification",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_lean_determination",
+      "producer_languages": {
+        "basis": "job_lean_determination: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/lean-description-tests/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_lean_determination.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "checkout"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "review_products",
       "dataset": "lean_determination_result",
       "description": "Whether each claim is refuted, confirmed, removed or undecided. One file for each claim, named after its content.",
       "family": "formal_verification",
@@ -11343,6 +11403,114 @@
       "stage": "artifact_only",
       "store": "retrieval",
       "target_access": "checkout"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "review_products",
+      "dataset": "source_only_judgment_summary",
+      "description": "Verdict of the source-only judge on every finding beside the review's own state; read by reports and metrics, never by an agent.",
+      "family": "inference_review",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": true,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_source_only_judgment",
+      "producer_languages": {
+        "basis": "job_source_only_judgment: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=protected; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/source-only-judgment-summary/1",
+      "sensitivity": "sensitive",
+      "source": "docs/generated/inventory.json: jobs.job_source_only_judgment.datasets",
+      "stage": "protected",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "review_products",
+      "dataset": "source_only_judgments",
+      "description": "One record per finding judged from the source alone: verdict, reason, source places, what was read, model, tokens and time.",
+      "family": "inference_review",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": true,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_source_only_judgment",
+      "producer_languages": {
+        "basis": "job_source_only_judgment: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=protected; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/source-only-judgment/1",
+      "sensitivity": "sensitive",
+      "source": "docs/generated/inventory.json: jobs.job_source_only_judgment.datasets",
+      "stage": "protected",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
     },
     {
       "access": "sanitized_metadata_only",
@@ -14519,6 +14687,60 @@
       "sensitivity": "internal",
       "source": "docs/generated/inventory.json: jobs.job_threat_model_generation.datasets",
       "stage": "indexed",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "source_snapshot",
+      "dataset": "lean_generated_sources",
+      "description": "Source files that the build generated and compiled or included, one folder for each build profile.",
+      "family": "formal_verification",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_lean_model_generation",
+      "producer_languages": {
+        "basis": "job_lean_model_generation: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/lean-generated-source/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_lean_model_generation.datasets",
+      "stage": "artifact_only",
       "store": "retrieval",
       "target_access": "accepted_evidence"
     },
@@ -26802,6 +27024,7 @@
         "job_inference_security_review/scores_and_findings",
         "job_lean_coverage_indexing/lean_coverage_index",
         "job_lean_coverage_indexing/lean_coverage_manifest",
+        "job_lean_determination/lean_broken_description",
         "job_lean_determination/lean_determination_result",
         "job_lean_determination/lean_determination_round_items",
         "job_lean_determination/lean_determination_tool_io",
@@ -26851,6 +27074,8 @@
         "job_review_prioritization/priority_items",
         "job_security_tagging/tag_assignments",
         "job_security_tagging/tagging_documents",
+        "job_source_only_judgment/source_only_judgment_summary",
+        "job_source_only_judgment/source_only_judgments",
         "job_threat_model_generation/generated_dfd",
         "job_threat_model_generation/generated_model_evidence",
         "job_threat_model_generation/generated_model_views",
@@ -26884,6 +27109,7 @@
         "job_review_package_assembly",
         "job_review_prioritization",
         "job_security_tagging",
+        "job_source_only_judgment",
         "job_threat_model_generation",
         "job_threat_model_report"
       ]
@@ -26977,6 +27203,7 @@
         "job_inference_security_review/scores_and_findings",
         "job_lean_coverage_indexing/lean_coverage_index",
         "job_lean_coverage_indexing/lean_coverage_manifest",
+        "job_lean_determination/lean_broken_description",
         "job_lean_determination/lean_determination_result",
         "job_lean_determination/lean_determination_round_items",
         "job_lean_determination/lean_determination_tool_io",
@@ -27026,6 +27253,8 @@
         "job_review_prioritization/priority_items",
         "job_security_tagging/tag_assignments",
         "job_security_tagging/tagging_documents",
+        "job_source_only_judgment/source_only_judgment_summary",
+        "job_source_only_judgment/source_only_judgments",
         "job_threat_model_generation/generated_dfd",
         "job_threat_model_generation/generated_model_evidence",
         "job_threat_model_generation/generated_model_views",
@@ -27059,6 +27288,7 @@
         "job_review_package_assembly",
         "job_review_prioritization",
         "job_security_tagging",
+        "job_source_only_judgment",
         "job_threat_model_generation",
         "job_threat_model_report"
       ]
@@ -27152,6 +27382,7 @@
         "job_inference_security_review/scores_and_findings",
         "job_lean_coverage_indexing/lean_coverage_index",
         "job_lean_coverage_indexing/lean_coverage_manifest",
+        "job_lean_determination/lean_broken_description",
         "job_lean_determination/lean_determination_result",
         "job_lean_determination/lean_determination_round_items",
         "job_lean_determination/lean_determination_tool_io",
@@ -27201,6 +27432,8 @@
         "job_review_prioritization/priority_items",
         "job_security_tagging/tag_assignments",
         "job_security_tagging/tagging_documents",
+        "job_source_only_judgment/source_only_judgment_summary",
+        "job_source_only_judgment/source_only_judgments",
         "job_threat_model_generation/generated_dfd",
         "job_threat_model_generation/generated_model_evidence",
         "job_threat_model_generation/generated_model_views",
@@ -27234,6 +27467,7 @@
         "job_review_package_assembly",
         "job_review_prioritization",
         "job_security_tagging",
+        "job_source_only_judgment",
         "job_threat_model_generation",
         "job_threat_model_report"
       ]
@@ -27327,6 +27561,7 @@
         "job_inference_security_review/scores_and_findings",
         "job_lean_coverage_indexing/lean_coverage_index",
         "job_lean_coverage_indexing/lean_coverage_manifest",
+        "job_lean_determination/lean_broken_description",
         "job_lean_determination/lean_determination_result",
         "job_lean_determination/lean_determination_round_items",
         "job_lean_determination/lean_determination_tool_io",
@@ -27376,6 +27611,8 @@
         "job_review_prioritization/priority_items",
         "job_security_tagging/tag_assignments",
         "job_security_tagging/tagging_documents",
+        "job_source_only_judgment/source_only_judgment_summary",
+        "job_source_only_judgment/source_only_judgments",
         "job_threat_model_generation/generated_dfd",
         "job_threat_model_generation/generated_model_evidence",
         "job_threat_model_generation/generated_model_views",
@@ -27409,6 +27646,7 @@
         "job_review_package_assembly",
         "job_review_prioritization",
         "job_security_tagging",
+        "job_source_only_judgment",
         "job_threat_model_generation",
         "job_threat_model_report"
       ]
@@ -27502,6 +27740,7 @@
         "job_inference_security_review/scores_and_findings",
         "job_lean_coverage_indexing/lean_coverage_index",
         "job_lean_coverage_indexing/lean_coverage_manifest",
+        "job_lean_determination/lean_broken_description",
         "job_lean_determination/lean_determination_result",
         "job_lean_determination/lean_determination_round_items",
         "job_lean_determination/lean_determination_tool_io",
@@ -27551,6 +27790,8 @@
         "job_review_prioritization/priority_items",
         "job_security_tagging/tag_assignments",
         "job_security_tagging/tagging_documents",
+        "job_source_only_judgment/source_only_judgment_summary",
+        "job_source_only_judgment/source_only_judgments",
         "job_threat_model_generation/generated_dfd",
         "job_threat_model_generation/generated_model_evidence",
         "job_threat_model_generation/generated_model_views",
@@ -27584,6 +27825,7 @@
         "job_review_package_assembly",
         "job_review_prioritization",
         "job_security_tagging",
+        "job_source_only_judgment",
         "job_threat_model_generation",
         "job_threat_model_report"
       ]
@@ -27677,6 +27919,7 @@
         "job_inference_security_review/scores_and_findings",
         "job_lean_coverage_indexing/lean_coverage_index",
         "job_lean_coverage_indexing/lean_coverage_manifest",
+        "job_lean_determination/lean_broken_description",
         "job_lean_determination/lean_determination_result",
         "job_lean_determination/lean_determination_round_items",
         "job_lean_determination/lean_determination_tool_io",
@@ -27726,6 +27969,8 @@
         "job_review_prioritization/priority_items",
         "job_security_tagging/tag_assignments",
         "job_security_tagging/tagging_documents",
+        "job_source_only_judgment/source_only_judgment_summary",
+        "job_source_only_judgment/source_only_judgments",
         "job_threat_model_generation/generated_dfd",
         "job_threat_model_generation/generated_model_evidence",
         "job_threat_model_generation/generated_model_views",
@@ -27759,6 +28004,7 @@
         "job_review_package_assembly",
         "job_review_prioritization",
         "job_security_tagging",
+        "job_source_only_judgment",
         "job_threat_model_generation",
         "job_threat_model_report"
       ]
@@ -27852,6 +28098,7 @@
         "job_inference_security_review/scores_and_findings",
         "job_lean_coverage_indexing/lean_coverage_index",
         "job_lean_coverage_indexing/lean_coverage_manifest",
+        "job_lean_determination/lean_broken_description",
         "job_lean_determination/lean_determination_result",
         "job_lean_determination/lean_determination_round_items",
         "job_lean_determination/lean_determination_tool_io",
@@ -27901,6 +28148,8 @@
         "job_review_prioritization/priority_items",
         "job_security_tagging/tag_assignments",
         "job_security_tagging/tagging_documents",
+        "job_source_only_judgment/source_only_judgment_summary",
+        "job_source_only_judgment/source_only_judgments",
         "job_threat_model_generation/generated_dfd",
         "job_threat_model_generation/generated_model_evidence",
         "job_threat_model_generation/generated_model_views",
@@ -27934,6 +28183,7 @@
         "job_review_package_assembly",
         "job_review_prioritization",
         "job_security_tagging",
+        "job_source_only_judgment",
         "job_threat_model_generation",
         "job_threat_model_report"
       ]
@@ -28027,6 +28277,7 @@
         "job_inference_security_review/scores_and_findings",
         "job_lean_coverage_indexing/lean_coverage_index",
         "job_lean_coverage_indexing/lean_coverage_manifest",
+        "job_lean_determination/lean_broken_description",
         "job_lean_determination/lean_determination_result",
         "job_lean_determination/lean_determination_round_items",
         "job_lean_determination/lean_determination_tool_io",
@@ -28076,6 +28327,8 @@
         "job_review_prioritization/priority_items",
         "job_security_tagging/tag_assignments",
         "job_security_tagging/tagging_documents",
+        "job_source_only_judgment/source_only_judgment_summary",
+        "job_source_only_judgment/source_only_judgments",
         "job_threat_model_generation/generated_dfd",
         "job_threat_model_generation/generated_model_evidence",
         "job_threat_model_generation/generated_model_views",
@@ -28109,6 +28362,7 @@
         "job_review_package_assembly",
         "job_review_prioritization",
         "job_security_tagging",
+        "job_source_only_judgment",
         "job_threat_model_generation",
         "job_threat_model_report"
       ]
@@ -28202,6 +28456,7 @@
         "job_inference_security_review/scores_and_findings",
         "job_lean_coverage_indexing/lean_coverage_index",
         "job_lean_coverage_indexing/lean_coverage_manifest",
+        "job_lean_determination/lean_broken_description",
         "job_lean_determination/lean_determination_result",
         "job_lean_determination/lean_determination_round_items",
         "job_lean_determination/lean_determination_tool_io",
@@ -28251,6 +28506,8 @@
         "job_review_prioritization/priority_items",
         "job_security_tagging/tag_assignments",
         "job_security_tagging/tagging_documents",
+        "job_source_only_judgment/source_only_judgment_summary",
+        "job_source_only_judgment/source_only_judgments",
         "job_threat_model_generation/generated_dfd",
         "job_threat_model_generation/generated_model_evidence",
         "job_threat_model_generation/generated_model_views",
@@ -28284,6 +28541,7 @@
         "job_review_package_assembly",
         "job_review_prioritization",
         "job_security_tagging",
+        "job_source_only_judgment",
         "job_threat_model_generation",
         "job_threat_model_report"
       ]
@@ -28377,6 +28635,7 @@
         "job_inference_security_review/scores_and_findings",
         "job_lean_coverage_indexing/lean_coverage_index",
         "job_lean_coverage_indexing/lean_coverage_manifest",
+        "job_lean_determination/lean_broken_description",
         "job_lean_determination/lean_determination_result",
         "job_lean_determination/lean_determination_round_items",
         "job_lean_determination/lean_determination_tool_io",
@@ -28426,6 +28685,8 @@
         "job_review_prioritization/priority_items",
         "job_security_tagging/tag_assignments",
         "job_security_tagging/tagging_documents",
+        "job_source_only_judgment/source_only_judgment_summary",
+        "job_source_only_judgment/source_only_judgments",
         "job_threat_model_generation/generated_dfd",
         "job_threat_model_generation/generated_model_evidence",
         "job_threat_model_generation/generated_model_views",
@@ -28459,6 +28720,7 @@
         "job_review_package_assembly",
         "job_review_prioritization",
         "job_security_tagging",
+        "job_source_only_judgment",
         "job_threat_model_generation",
         "job_threat_model_report"
       ]
@@ -28552,6 +28814,7 @@
         "job_inference_security_review/scores_and_findings",
         "job_lean_coverage_indexing/lean_coverage_index",
         "job_lean_coverage_indexing/lean_coverage_manifest",
+        "job_lean_determination/lean_broken_description",
         "job_lean_determination/lean_determination_result",
         "job_lean_determination/lean_determination_round_items",
         "job_lean_determination/lean_determination_tool_io",
@@ -28601,6 +28864,8 @@
         "job_review_prioritization/priority_items",
         "job_security_tagging/tag_assignments",
         "job_security_tagging/tagging_documents",
+        "job_source_only_judgment/source_only_judgment_summary",
+        "job_source_only_judgment/source_only_judgments",
         "job_threat_model_generation/generated_dfd",
         "job_threat_model_generation/generated_model_evidence",
         "job_threat_model_generation/generated_model_views",
@@ -28634,6 +28899,7 @@
         "job_review_package_assembly",
         "job_review_prioritization",
         "job_security_tagging",
+        "job_source_only_judgment",
         "job_threat_model_generation",
         "job_threat_model_report"
       ]
@@ -28727,6 +28993,7 @@
         "job_inference_security_review/scores_and_findings",
         "job_lean_coverage_indexing/lean_coverage_index",
         "job_lean_coverage_indexing/lean_coverage_manifest",
+        "job_lean_determination/lean_broken_description",
         "job_lean_determination/lean_determination_result",
         "job_lean_determination/lean_determination_round_items",
         "job_lean_determination/lean_determination_tool_io",
@@ -28776,6 +29043,8 @@
         "job_review_prioritization/priority_items",
         "job_security_tagging/tag_assignments",
         "job_security_tagging/tagging_documents",
+        "job_source_only_judgment/source_only_judgment_summary",
+        "job_source_only_judgment/source_only_judgments",
         "job_threat_model_generation/generated_dfd",
         "job_threat_model_generation/generated_model_evidence",
         "job_threat_model_generation/generated_model_views",
@@ -28809,6 +29078,7 @@
         "job_review_package_assembly",
         "job_review_prioritization",
         "job_security_tagging",
+        "job_source_only_judgment",
         "job_threat_model_generation",
         "job_threat_model_report"
       ]
@@ -28902,6 +29172,7 @@
         "job_inference_security_review/scores_and_findings",
         "job_lean_coverage_indexing/lean_coverage_index",
         "job_lean_coverage_indexing/lean_coverage_manifest",
+        "job_lean_determination/lean_broken_description",
         "job_lean_determination/lean_determination_result",
         "job_lean_determination/lean_determination_round_items",
         "job_lean_determination/lean_determination_tool_io",
@@ -28951,6 +29222,8 @@
         "job_review_prioritization/priority_items",
         "job_security_tagging/tag_assignments",
         "job_security_tagging/tagging_documents",
+        "job_source_only_judgment/source_only_judgment_summary",
+        "job_source_only_judgment/source_only_judgments",
         "job_threat_model_generation/generated_dfd",
         "job_threat_model_generation/generated_model_evidence",
         "job_threat_model_generation/generated_model_views",
@@ -28984,6 +29257,7 @@
         "job_review_package_assembly",
         "job_review_prioritization",
         "job_security_tagging",
+        "job_source_only_judgment",
         "job_threat_model_generation",
         "job_threat_model_report"
       ]
@@ -29077,6 +29351,7 @@
         "job_inference_security_review/scores_and_findings",
         "job_lean_coverage_indexing/lean_coverage_index",
         "job_lean_coverage_indexing/lean_coverage_manifest",
+        "job_lean_determination/lean_broken_description",
         "job_lean_determination/lean_determination_result",
         "job_lean_determination/lean_determination_round_items",
         "job_lean_determination/lean_determination_tool_io",
@@ -29126,6 +29401,8 @@
         "job_review_prioritization/priority_items",
         "job_security_tagging/tag_assignments",
         "job_security_tagging/tagging_documents",
+        "job_source_only_judgment/source_only_judgment_summary",
+        "job_source_only_judgment/source_only_judgments",
         "job_threat_model_generation/generated_dfd",
         "job_threat_model_generation/generated_model_evidence",
         "job_threat_model_generation/generated_model_views",
@@ -29159,6 +29436,7 @@
         "job_review_package_assembly",
         "job_review_prioritization",
         "job_security_tagging",
+        "job_source_only_judgment",
         "job_threat_model_generation",
         "job_threat_model_report"
       ]
@@ -29252,6 +29530,7 @@
         "job_inference_security_review/scores_and_findings",
         "job_lean_coverage_indexing/lean_coverage_index",
         "job_lean_coverage_indexing/lean_coverage_manifest",
+        "job_lean_determination/lean_broken_description",
         "job_lean_determination/lean_determination_result",
         "job_lean_determination/lean_determination_round_items",
         "job_lean_determination/lean_determination_tool_io",
@@ -29301,6 +29580,8 @@
         "job_review_prioritization/priority_items",
         "job_security_tagging/tag_assignments",
         "job_security_tagging/tagging_documents",
+        "job_source_only_judgment/source_only_judgment_summary",
+        "job_source_only_judgment/source_only_judgments",
         "job_threat_model_generation/generated_dfd",
         "job_threat_model_generation/generated_model_evidence",
         "job_threat_model_generation/generated_model_views",
@@ -29334,6 +29615,7 @@
         "job_review_package_assembly",
         "job_review_prioritization",
         "job_security_tagging",
+        "job_source_only_judgment",
         "job_threat_model_generation",
         "job_threat_model_report"
       ]
@@ -29427,6 +29709,7 @@
         "job_inference_security_review/scores_and_findings",
         "job_lean_coverage_indexing/lean_coverage_index",
         "job_lean_coverage_indexing/lean_coverage_manifest",
+        "job_lean_determination/lean_broken_description",
         "job_lean_determination/lean_determination_result",
         "job_lean_determination/lean_determination_round_items",
         "job_lean_determination/lean_determination_tool_io",
@@ -29476,6 +29759,8 @@
         "job_review_prioritization/priority_items",
         "job_security_tagging/tag_assignments",
         "job_security_tagging/tagging_documents",
+        "job_source_only_judgment/source_only_judgment_summary",
+        "job_source_only_judgment/source_only_judgments",
         "job_threat_model_generation/generated_dfd",
         "job_threat_model_generation/generated_model_evidence",
         "job_threat_model_generation/generated_model_views",
@@ -29509,6 +29794,7 @@
         "job_review_package_assembly",
         "job_review_prioritization",
         "job_security_tagging",
+        "job_source_only_judgment",
         "job_threat_model_generation",
         "job_threat_model_report"
       ]
@@ -29602,6 +29888,7 @@
         "job_inference_security_review/scores_and_findings",
         "job_lean_coverage_indexing/lean_coverage_index",
         "job_lean_coverage_indexing/lean_coverage_manifest",
+        "job_lean_determination/lean_broken_description",
         "job_lean_determination/lean_determination_result",
         "job_lean_determination/lean_determination_round_items",
         "job_lean_determination/lean_determination_tool_io",
@@ -29651,6 +29938,8 @@
         "job_review_prioritization/priority_items",
         "job_security_tagging/tag_assignments",
         "job_security_tagging/tagging_documents",
+        "job_source_only_judgment/source_only_judgment_summary",
+        "job_source_only_judgment/source_only_judgments",
         "job_threat_model_generation/generated_dfd",
         "job_threat_model_generation/generated_model_evidence",
         "job_threat_model_generation/generated_model_views",
@@ -29684,6 +29973,7 @@
         "job_review_package_assembly",
         "job_review_prioritization",
         "job_security_tagging",
+        "job_source_only_judgment",
         "job_threat_model_generation",
         "job_threat_model_report"
       ]
@@ -32159,12 +32449,14 @@
         "job_target_acquisition"
       ],
       "unbound_datasets": [
+        "job_lean_model_generation/lean_generated_sources",
         "job_review_intake/review_intake",
         "job_target_catalog/catalog_documents",
         "job_target_catalog/components",
         "job_target_catalog/source_files"
       ],
       "unbound_producers": [
+        "job_lean_model_generation",
         "job_review_intake",
         "job_target_catalog"
       ]
@@ -32237,12 +32529,14 @@
         "job_target_acquisition"
       ],
       "unbound_datasets": [
+        "job_lean_model_generation/lean_generated_sources",
         "job_review_intake/review_intake",
         "job_target_catalog/catalog_documents",
         "job_target_catalog/components",
         "job_target_catalog/source_files"
       ],
       "unbound_producers": [
+        "job_lean_model_generation",
         "job_review_intake",
         "job_target_catalog"
       ]
@@ -32315,12 +32609,14 @@
         "job_target_acquisition"
       ],
       "unbound_datasets": [
+        "job_lean_model_generation/lean_generated_sources",
         "job_review_intake/review_intake",
         "job_target_catalog/catalog_documents",
         "job_target_catalog/components",
         "job_target_catalog/source_files"
       ],
       "unbound_producers": [
+        "job_lean_model_generation",
         "job_review_intake",
         "job_target_catalog"
       ]
@@ -32393,12 +32689,14 @@
         "job_target_acquisition"
       ],
       "unbound_datasets": [
+        "job_lean_model_generation/lean_generated_sources",
         "job_review_intake/review_intake",
         "job_target_catalog/catalog_documents",
         "job_target_catalog/components",
         "job_target_catalog/source_files"
       ],
       "unbound_producers": [
+        "job_lean_model_generation",
         "job_review_intake",
         "job_target_catalog"
       ]
@@ -32471,12 +32769,14 @@
         "job_target_acquisition"
       ],
       "unbound_datasets": [
+        "job_lean_model_generation/lean_generated_sources",
         "job_review_intake/review_intake",
         "job_target_catalog/catalog_documents",
         "job_target_catalog/components",
         "job_target_catalog/source_files"
       ],
       "unbound_producers": [
+        "job_lean_model_generation",
         "job_review_intake",
         "job_target_catalog"
       ]
@@ -32549,12 +32849,14 @@
         "job_target_acquisition"
       ],
       "unbound_datasets": [
+        "job_lean_model_generation/lean_generated_sources",
         "job_review_intake/review_intake",
         "job_target_catalog/catalog_documents",
         "job_target_catalog/components",
         "job_target_catalog/source_files"
       ],
       "unbound_producers": [
+        "job_lean_model_generation",
         "job_review_intake",
         "job_target_catalog"
       ]
@@ -32627,12 +32929,14 @@
         "job_target_acquisition"
       ],
       "unbound_datasets": [
+        "job_lean_model_generation/lean_generated_sources",
         "job_review_intake/review_intake",
         "job_target_catalog/catalog_documents",
         "job_target_catalog/components",
         "job_target_catalog/source_files"
       ],
       "unbound_producers": [
+        "job_lean_model_generation",
         "job_review_intake",
         "job_target_catalog"
       ]
@@ -32705,12 +33009,14 @@
         "job_target_acquisition"
       ],
       "unbound_datasets": [
+        "job_lean_model_generation/lean_generated_sources",
         "job_review_intake/review_intake",
         "job_target_catalog/catalog_documents",
         "job_target_catalog/components",
         "job_target_catalog/source_files"
       ],
       "unbound_producers": [
+        "job_lean_model_generation",
         "job_review_intake",
         "job_target_catalog"
       ]
@@ -32783,12 +33089,14 @@
         "job_target_acquisition"
       ],
       "unbound_datasets": [
+        "job_lean_model_generation/lean_generated_sources",
         "job_review_intake/review_intake",
         "job_target_catalog/catalog_documents",
         "job_target_catalog/components",
         "job_target_catalog/source_files"
       ],
       "unbound_producers": [
+        "job_lean_model_generation",
         "job_review_intake",
         "job_target_catalog"
       ]
@@ -32861,12 +33169,14 @@
         "job_target_acquisition"
       ],
       "unbound_datasets": [
+        "job_lean_model_generation/lean_generated_sources",
         "job_review_intake/review_intake",
         "job_target_catalog/catalog_documents",
         "job_target_catalog/components",
         "job_target_catalog/source_files"
       ],
       "unbound_producers": [
+        "job_lean_model_generation",
         "job_review_intake",
         "job_target_catalog"
       ]
@@ -32939,12 +33249,14 @@
         "job_target_acquisition"
       ],
       "unbound_datasets": [
+        "job_lean_model_generation/lean_generated_sources",
         "job_review_intake/review_intake",
         "job_target_catalog/catalog_documents",
         "job_target_catalog/components",
         "job_target_catalog/source_files"
       ],
       "unbound_producers": [
+        "job_lean_model_generation",
         "job_review_intake",
         "job_target_catalog"
       ]
@@ -33017,12 +33329,14 @@
         "job_target_acquisition"
       ],
       "unbound_datasets": [
+        "job_lean_model_generation/lean_generated_sources",
         "job_review_intake/review_intake",
         "job_target_catalog/catalog_documents",
         "job_target_catalog/components",
         "job_target_catalog/source_files"
       ],
       "unbound_producers": [
+        "job_lean_model_generation",
         "job_review_intake",
         "job_target_catalog"
       ]
@@ -33095,12 +33409,14 @@
         "job_target_acquisition"
       ],
       "unbound_datasets": [
+        "job_lean_model_generation/lean_generated_sources",
         "job_review_intake/review_intake",
         "job_target_catalog/catalog_documents",
         "job_target_catalog/components",
         "job_target_catalog/source_files"
       ],
       "unbound_producers": [
+        "job_lean_model_generation",
         "job_review_intake",
         "job_target_catalog"
       ]
@@ -33173,12 +33489,14 @@
         "job_target_acquisition"
       ],
       "unbound_datasets": [
+        "job_lean_model_generation/lean_generated_sources",
         "job_review_intake/review_intake",
         "job_target_catalog/catalog_documents",
         "job_target_catalog/components",
         "job_target_catalog/source_files"
       ],
       "unbound_producers": [
+        "job_lean_model_generation",
         "job_review_intake",
         "job_target_catalog"
       ]
@@ -33251,12 +33569,14 @@
         "job_target_acquisition"
       ],
       "unbound_datasets": [
+        "job_lean_model_generation/lean_generated_sources",
         "job_review_intake/review_intake",
         "job_target_catalog/catalog_documents",
         "job_target_catalog/components",
         "job_target_catalog/source_files"
       ],
       "unbound_producers": [
+        "job_lean_model_generation",
         "job_review_intake",
         "job_target_catalog"
       ]
@@ -33329,12 +33649,14 @@
         "job_target_acquisition"
       ],
       "unbound_datasets": [
+        "job_lean_model_generation/lean_generated_sources",
         "job_review_intake/review_intake",
         "job_target_catalog/catalog_documents",
         "job_target_catalog/components",
         "job_target_catalog/source_files"
       ],
       "unbound_producers": [
+        "job_lean_model_generation",
         "job_review_intake",
         "job_target_catalog"
       ]
@@ -33407,12 +33729,14 @@
         "job_target_acquisition"
       ],
       "unbound_datasets": [
+        "job_lean_model_generation/lean_generated_sources",
         "job_review_intake/review_intake",
         "job_target_catalog/catalog_documents",
         "job_target_catalog/components",
         "job_target_catalog/source_files"
       ],
       "unbound_producers": [
+        "job_lean_model_generation",
         "job_review_intake",
         "job_target_catalog"
       ]

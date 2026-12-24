@@ -25,7 +25,7 @@ PANELS = (
     ),
     (
         "02   Review and verification",
-        "Lane and club origins survive deduplication; forked Lean checks add kernel-verified witnesses and proofs.",
+        "Lane and club origins survive deduplication; Lean adds checked proofs, and one blind verdict per finding is recorded.",
         (
             ("leads", "external_entity", "Scanner leads", "Eligible vs admitted"),
             ("scope", "external_entity", "Scoped review", "Assigned units"),
@@ -37,6 +37,8 @@ PANELS = (
             ("ledger", "data_store", "Claim ledger", "Origins and outcomes"),
             ("lean_ver", "process", "Forked Lean check", "job_lean_finding_verification"),
             ("lean_out", "data_store", "Lean witnesses", "PoC, dossiers & gate"),
+            ("blind", "process", "Source-only judge", "job_source_only_judgment"),
+            ("beside", "data_store", "Second verdict", "Report and metrics only"),
         ),
         (
             ("leads", "cells"),
@@ -48,6 +50,8 @@ PANELS = (
             ("lean_base", "lean_ver"),
             ("ledger", "lean_ver"),
             ("lean_ver", "lean_out"),
+            ("ledger", "blind"),
+            ("blind", "beside"),
         ),
         "#285888",
     ),
@@ -78,7 +82,8 @@ def render():
     ET.SubElement(doc, "title", id="title").text = "Review evidence and publication flow"
     ET.SubElement(doc, "desc", id="desc").text = (
         "Three panels show evidence lookup, scoped and SAST-blind Independent Review Club claim "
-        "verification with forked Lean formalization and finding verification, and the optional "
+        "verification with forked Lean formalization and finding verification and a blind verdict per "
+        "finding from its text and the source alone, and the optional "
         "Bounded Hunt Club referral and operator activity records. Panels are supported data "
         "paths, not a complete job DAG or live execution receipt.")
     arrow = ET.SubElement(ET.SubElement(doc, "defs"), "marker", id="arrow", viewBox="0 0 10 10",

@@ -1,9 +1,10 @@
 """Source text for the author, checked against the digests that the records give."""
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.identity import lines_sha256
@@ -61,8 +62,11 @@ def _whole(keys: Iterable[str], component: Component) -> Iterator[_Wanted]:
 
 
 def read_source(root: Path | None, claim: Claim, functions: Iterable[str], component: Component,
-                max_lines: int) -> Shown:
-    """Whole functions, in order of importance, until ``max_lines`` lines are used."""
+                max_lines: int, generated: Mapping[str, bytes] = MappingProxyType({})) -> Shown:
+    """Whole functions, in order of importance, until ``max_lines`` lines are used.
+
+    ``generated`` has the files that the build wrote, which are not below ``root``.
+    """
     excerpts: list[Excerpt] = []
     omitted: list[str] = []
     left, room = max_lines, _MAX_TEXT
@@ -74,7 +78,7 @@ def read_source(root: Path | None, claim: Claim, functions: Iterable[str], compo
                 for row in excerpts):
             continue
         seen.add((want.path, want.start, want.end))
-        content = _read(root, want.path)
+        content = generated.get(want.path) or _read(root, want.path)
         if content is None:
             omitted.append(f"{where}: the source file is not available")
             continue

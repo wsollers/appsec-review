@@ -4,7 +4,7 @@ from appsec_review.interchange import bounded_gap_messages
 
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, replace
 import bisect
@@ -16,7 +16,9 @@ import posixpath
 import re
 import shlex
 import shutil
+import sqlite3
 import stat
+import time
 from typing import Any, Iterator
 from appsec_review import seeding
 from appsec_review.container_runtime import (
@@ -137,13 +139,17 @@ AST_ENTITY_KINDS = AST_CALLABLE_KINDS | {"VarDecl", "RecordDecl", "CallExpr", "D
                                         "FieldDecl", "ParmVarDecl", "TypedefDecl"}
 BRANCH_IDENTITY = {"compiled": "cpp-compiled-index/5", "ast": "clang-ast/8",
                    "ir": "llvm-ir/5",
-                   "infer": "infer-cpp-adapter/5",
+                   "infer": "infer-cpp-adapter/6",
                    "binary": "elf-symbols/5"}
 BINARY_SYMBOL_LIMIT = 250_000
 BINARY_RECORDS_MAX_BYTES = 512 * 1024 * 1024
 NATIVE_CPP_CPUS = "4"
 NATIVE_CPP_MEMORY = "4g"
 NATIVE_CPP_TIMEOUT_SECONDS = 1800
+# Clang writes one syntax tree dump of every included header per translation unit, so this step's
+# time grows with the unit count. Units the limit cuts off stay named gaps.
+NATIVE_CPP_AST_SECONDS_PER_UNIT = 20
+NATIVE_CPP_AST_TIMEOUT_MAX_SECONDS = 7200
 NATIVE_CPP_PIDS_LIMIT = 512
 _DEFAULT_CONTAINER_EXECUTOR = ContainerExecutor
 _SKIPPED_UPSTREAM_STATUSES = frozenset({
@@ -152,9 +158,16 @@ _SKIPPED_UPSTREAM_STATUSES = frozenset({
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 INFER_CPUS = "4"
 INFER_MEMORY_LIMIT = "4g"
+# Capture and analysis share one limit that grows with the source file count. Capture may use half
+# of it, so the files it captured are still analyzed when it is cut off.
 INFER_TIMEOUT_SECONDS = 3600
+INFER_SECONDS_PER_FILE = 20
+INFER_TIMEOUT_MAX_SECONDS = 7200
 INFER_PIDS_LIMIT = 512
-INFER_JOBS = "1"
+INFER_CAPTURE_JOBS = "4"
+# The heap limit below is per process, so only one analysis process fits in the container.
+INFER_ANALYSIS_JOBS = "1"
+INFER_LOG_SCAN_BYTES = 256 * 1024 * 1024
 # 192 Mi words * 8 bytes/word = 1.5 GiB on 64-bit Linux, leaving 2.5 GiB inside the 4g cgroup
 # for single-instruction allocation spikes, SQLite WAL, OCaml runtime pools, and Clang capture.
 INFER_PULSE_MAX_HEAP_WORDS = 192 * 1024 * 1024
@@ -817,7 +830,7 @@ class _NativeCppCatalog:
         base_timeout = int(getattr(self._base, "admission_timeout_seconds", 3600))
         if base_timeout < 3600:
             return base_timeout
-        return max(base_timeout, INFER_TIMEOUT_SECONDS + NATIVE_CPP_TIMEOUT_SECONDS + 1800)
+        return max(base_timeout, INFER_TIMEOUT_MAX_SECONDS + NATIVE_CPP_AST_TIMEOUT_MAX_SECONDS + 1800)
 
     def tool(self, tool_id: str) -> ToolImage:
         if tool_id == self._target_tool_id:
@@ -825,18 +838,26 @@ class _NativeCppCatalog:
         return self._base.tool(tool_id)
 
 
+def _native_cpp_timeout_seconds(mode: str, translation_units: int) -> int:
+    if mode != "ast":
+        return NATIVE_CPP_TIMEOUT_SECONDS
+    return max(NATIVE_CPP_TIMEOUT_SECONDS,
+               min(translation_units * NATIVE_CPP_AST_SECONDS_PER_UNIT, NATIVE_CPP_AST_TIMEOUT_MAX_SECONDS))
+
+
 class _NativeCppExecutor(ContainerExecutor):
     """Run ``tool-native-cpp`` with staged ``native.py``, raised bounds, and live derived build images when present."""
 
     def __init__(self, catalog: Any, run_root: Path, *, repository_root: Path,
                  metadata_root: Path | None = None,
-                 build_receipt: Mapping[str, Any] | None = None, **kwargs: Any):
+                 build_receipt: Mapping[str, Any] | None = None,
+                 timeout_seconds: int = NATIVE_CPP_TIMEOUT_SECONDS, **kwargs: Any):
         base_tool = catalog.tool("tool-native-cpp")
         upgraded = replace(
             base_tool,
             cpus=NATIVE_CPP_CPUS,
             memory=NATIVE_CPP_MEMORY,
-            timeout_seconds=max(base_tool.timeout_seconds, NATIVE_CPP_TIMEOUT_SECONDS),
+            timeout_seconds=max(base_tool.timeout_seconds, timeout_seconds),
             pids_limit=max(base_tool.pids_limit, NATIVE_CPP_PIDS_LIMIT),
         )
         self._fallback_tool = upgraded
@@ -889,8 +910,8 @@ class _NativeCppExecutor(ContainerExecutor):
 
     def execute(self, request: ExecutionRequest):
         if request.tool_id == "tool-native-cpp" and request.argv and request.argv[0] == "/opt/appsec/native.py":
-            driver_src = self.repository_root / "containers" / "tools" / "native-cpp" / "native.py"
-            if driver_src.is_file() and not driver_src.is_symlink():
+            driver_src = _native_driver(self.repository_root)
+            if driver_src is not None:
                 scratch = request.scratch_root.resolve()
                 scratch.mkdir(parents=True, exist_ok=True)
                 staged_driver = scratch / "_native_driver.py"
@@ -902,6 +923,18 @@ class _NativeCppExecutor(ContainerExecutor):
                     memory=request.memory or NATIVE_CPP_MEMORY,
                 )
         return super().execute(request)
+
+
+def _native_driver(repository_root: Path) -> Path | None:
+    """The checkout's driver script, which replaces the image's own copy, or None to use that copy."""
+    path = repository_root / "containers" / "tools" / "native-cpp" / "native.py"
+    return path if path.is_file() and not path.is_symlink() else None
+
+
+def native_driver_identity(_target: Path | None, _run_root: Path, repository_root: Path) -> str:
+    """The driver decides what the analyzers do, but neither the job's settings nor its image change with it."""
+    driver = _native_driver(repository_root)
+    return hashlib.sha256(canonical_json({"native_driver": file_sha256(driver) if driver else None})).hexdigest()
 
 
 def _lookup_build_receipt(unit: UnitContext, case_id: str) -> Mapping[str, Any] | None:
@@ -918,7 +951,7 @@ def _lookup_build_receipt(unit: UnitContext, case_id: str) -> Mapping[str, Any] 
 
 
 def _run_tool(unit: UnitContext, case_id: str, argv: tuple[str, ...], executor_factory=None,
-              label: str = "") -> Mapping[str, Any]:
+              label: str = "", *, translation_units: int = 0) -> Mapping[str, Any]:
     root = _case_root(unit, case_id)
     if executor_factory is not None:
         executor = executor_factory(unit)
@@ -928,6 +961,7 @@ def _run_tool(unit: UnitContext, case_id: str, argv: tuple[str, ...], executor_f
             repository_root=unit.job.repository_root,
             metadata_root=getattr(unit.job, "metadata_root", None),
             build_receipt=_lookup_build_receipt(unit, case_id),
+            timeout_seconds=_native_cpp_timeout_seconds(argv[0], translation_units),
         )
     else:
         executor = ContainerExecutor(load_catalog(unit.job.repository_root), unit.job.run_root)
@@ -1268,7 +1302,8 @@ def _run_replay_with_dedup(
 
     if len(to_execute_positions) == len(subset):
         replay_artifact = _write_replay_json_artifact(unit, root, mode, subset) if write_subset_file else None
-        execution = _run_tool(unit, case_id, (mode,), executor_factory, label=label)
+        execution = _run_tool(unit, case_id, (mode,), executor_factory, label=label,
+                              translation_units=len(subset))
         if not execution["timed_out"] and not execution["oom_killed"] and execution["exit_code"] in (0, 2):
             receipt_path = destination / "receipt.json"
             if receipt_path.is_file() and not receipt_path.is_symlink():
@@ -1340,7 +1375,8 @@ def _run_replay_with_dedup(
 
     exec_subset = [subset[pos] for pos in to_execute_positions]
     _write_replay_json_artifact(unit, root, mode, exec_subset)
-    execution = _run_tool(unit, case_id, (mode,), executor_factory, label=label)
+    execution = _run_tool(unit, case_id, (mode,), executor_factory, label=label,
+                          translation_units=len(exec_subset))
     receipt_path = destination / "receipt.json"
     assembled_ok = False
     if (
@@ -1431,7 +1467,8 @@ def _run_replay_with_dedup(
         else:
             (root / seeded.REPLAY[mode]).unlink(missing_ok=True)
             replay_artifact = None
-        return replay_artifact, _run_tool(unit, case_id, (mode,), executor_factory, label=label)
+        return replay_artifact, _run_tool(unit, case_id, (mode,), executor_factory, label=label,
+                                          translation_units=len(subset))
 
     if write_subset_file:
         replay_artifact = _write_replay_json_artifact(unit, root, mode, subset)
@@ -1638,26 +1675,45 @@ _INFER_CAPTURED_TIMEOUT_RE = re.compile(
 )
 
 
+def _infer_log_lines(path: Path) -> Iterator[str]:
+    """Yield the lines of an Infer log one at a time; the log of a large build exceeds what is kept in memory."""
+    if path.is_symlink() or not path.is_file():
+        return
+    remaining = INFER_LOG_SCAN_BYTES
+    with path.open("rb") as stream:
+        while remaining > 0 and (raw := stream.readline(min(remaining, 1024 * 1024))):
+            remaining -= len(raw)
+            yield raw.decode("utf-8", "replace")
+
+
 def _infer_subprocess_signal(infer_run_root: Path) -> int | None:
     for candidate in (
         infer_run_root / "raw" / "stderr.bin",
         infer_run_root / "infer-out" / "logs",
     ):
-        if candidate.is_symlink() or not candidate.is_file():
-            continue
         try:
-            if candidate.stat().st_size > 16 * 1024 * 1024:
-                continue
-            text = candidate.read_text(encoding="utf-8", errors="replace")
+            for line in _infer_log_lines(candidate):
+                match = _INFER_SUBPROCESS_SIGNAL_RE.search(line)
+                if match is not None:
+                    return int(match.group(1))
         except OSError:
             continue
-        match = _INFER_SUBPROCESS_SIGNAL_RE.search(text)
-        if match is not None:
-            return int(match.group(1))
     return None
 
 
-def _parse_infer_analysis_diagnostics(log_text: str, stats_text: str = "") -> dict[str, Any]:
+def _infer_captured_files(infer_out: Path) -> int | None:
+    """Count the source files Infer captured, also when it was stopped before it logged a total."""
+    database = infer_out / "capture.db"
+    if database.is_symlink() or not database.is_file():
+        return None
+    try:
+        with closing(sqlite3.connect(f"{database.absolute().as_uri()}?mode=ro", uri=True)) as db:
+            return int(db.execute("SELECT count(*) FROM source_files").fetchone()[0])
+    except sqlite3.Error:
+        return None
+
+
+def _parse_infer_analysis_diagnostics(log_lines: Iterable[str], stats_text: str = "") -> dict[str, Any]:
     active_file: str | None = None
     started_files: list[str] = []
     started_seen: set[str] = set()
@@ -1666,7 +1722,7 @@ def _parse_infer_analysis_diagnostics(log_text: str, stats_text: str = "") -> di
     cfg_skipped: list[str] = []
     timed_out_procs: list[str] = []
 
-    for line in log_text.splitlines():
+    for line in log_lines:
         start_match = _INFER_FILE_START_RE.match(line)
         if start_match is not None:
             active_file = start_match.group(1)
@@ -1765,6 +1821,27 @@ def _parse_infer_analysis_diagnostics(log_text: str, stats_text: str = "") -> di
     }
 
 
+def _infer_timeout_seconds(source_files: int) -> int:
+    return max(INFER_TIMEOUT_SECONDS, min(source_files * INFER_SECONDS_PER_FILE, INFER_TIMEOUT_MAX_SECONDS))
+
+
+def _infer_executor(unit: UnitContext, tool_catalog: Any, timeout_seconds: int) -> Any:
+    if ContainerExecutor is not _DEFAULT_CONTAINER_EXECUTOR or tool_catalog is None:
+        return ContainerExecutor(tool_catalog, unit.job.run_root)
+    base_infer = tool_catalog.tool("tool-infer")
+    upgraded_infer = replace(
+        base_infer,
+        cpus=INFER_CPUS,
+        memory=INFER_MEMORY_LIMIT,
+        timeout_seconds=max(base_infer.timeout_seconds, timeout_seconds),
+        pids_limit=max(base_infer.pids_limit, INFER_PIDS_LIMIT),
+    )
+    return ContainerExecutor(
+        _NativeCppCatalog(tool_catalog, upgraded_infer, target_tool_id="tool-infer"),
+        unit.job.run_root,
+    )
+
+
 def _run_infer(unit: UnitContext, case_id: str, catalog: Mapping[str, Any],
                executor_factory=None) -> Mapping[str, Any]:
     case_root = _case_root(unit, case_id)
@@ -1773,53 +1850,56 @@ def _run_infer(unit: UnitContext, case_id: str, catalog: Mapping[str, Any],
         shutil.rmtree(scratch)
     scratch.mkdir(parents=True, exist_ok=True)
     compile_database = scratch / "compile_commands.json"
-    tool_input_json(compile_database, _infer_compile_database(catalog))
+    rows = _infer_compile_database(catalog)
+    tool_input_json(compile_database, rows)
     tool_catalog = (load_catalog(unit.job.repository_root) if
                     (unit.job.repository_root / "containers" / "catalog.toml").is_file() else None)
-    if executor_factory is not None:
-        executor = executor_factory(unit)
-    elif ContainerExecutor is _DEFAULT_CONTAINER_EXECUTOR and tool_catalog is not None:
-        base_infer = tool_catalog.tool("tool-infer")
-        upgraded_infer = replace(
-            base_infer,
-            cpus=INFER_CPUS,
-            memory=INFER_MEMORY_LIMIT,
-            timeout_seconds=max(base_infer.timeout_seconds, INFER_TIMEOUT_SECONDS),
-            pids_limit=max(base_infer.pids_limit, INFER_PIDS_LIMIT),
-        )
-        executor = ContainerExecutor(
-            _NativeCppCatalog(tool_catalog, upgraded_infer, target_tool_id="tool-infer"),
-            unit.job.run_root,
+    injected = executor_factory(unit) if executor_factory is not None else None
+    stderr_path = scratch / "raw" / "stderr.bin"
+    unit.unit_root.mkdir(parents=True, exist_ok=True)
+
+    def phase(name: str, argv: tuple[str, ...], timeout_seconds: int) -> tuple[Any, Path, Path | None]:
+        executor = injected if injected is not None else _infer_executor(unit, tool_catalog, timeout_seconds)
+        outcome = executor.execute(ExecutionRequest(
+            tool_id="tool-infer",
+            argv=("/opt/infer/bin/infer", name, "--no-progress-bar", "--keep-going", *argv,
+                  "--compaction-if-heap-greater-equal-to-GB", INFER_COMPACTION_HEAP_GB,
+                  "--skip-analysis-in-path", INFER_SKIP_THIRD_PARTY_REGEX,
+                  "--results-dir", "/scratch/infer-out"),
+            environment={"OCAMLRUNPARAM": INFER_OCAMLRUNPARAM},
+            target_root=case_root, scratch_root=scratch, memory=INFER_MEMORY_LIMIT,
+        ))
+        label = "infer-capture" if name == "capture" else "infer"
+        receipt = unit.unit_root / f"{case_id}-{label}-execution.json"
+        shutil.copyfile(scratch / "execution.json", receipt)
+        errors: Path | None = None
+        if stderr_path.is_file() and not stderr_path.is_symlink() and stderr_path.stat().st_size > 0:
+            errors = unit.unit_root / "logs" / f"{case_id}-{label}-stderr.bin"
+            errors.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(stderr_path, errors)
+        return outcome, receipt, errors
+
+    limit = _infer_timeout_seconds(len({str(row.get("file", "")) for row in rows}))
+    started = time.monotonic()
+    capture, capture_receipt, capture_stderr = phase(
+        "capture",
+        ("--jobs", INFER_CAPTURE_JOBS, "--compilation-database", "/scratch/compile_commands.json"),
+        limit // 2,
+    )
+    capture_signal = _infer_subprocess_signal(scratch)
+    capture_ok = capture.exit_code == 0 and not capture.timed_out and not capture.oom_killed
+    if capture_ok or (scratch / "infer-out" / "capture.db").is_file():
+        result, retained, retained_stderr = phase(
+            "analyze",
+            ("--jobs", INFER_ANALYSIS_JOBS,
+             "--pulse-max-heap", str(INFER_PULSE_MAX_HEAP_WORDS),
+             "--timeout", INFER_PROCEDURE_TIMEOUT_SECONDS),
+            max(limit // 2, limit - int(time.monotonic() - started)),
         )
     else:
-        executor = ContainerExecutor(tool_catalog, unit.job.run_root)
-    result = executor.execute(ExecutionRequest(
-        tool_id="tool-infer",
-        argv=(
-            "/opt/infer/bin/infer", "run", "--no-progress-bar",
-            "--keep-going",
-            "--jobs", INFER_JOBS,
-            "--pulse-max-heap", str(INFER_PULSE_MAX_HEAP_WORDS),
-            "--timeout", INFER_PROCEDURE_TIMEOUT_SECONDS,
-            "--compaction-if-heap-greater-equal-to-GB", INFER_COMPACTION_HEAP_GB,
-            "--skip-analysis-in-path", INFER_SKIP_THIRD_PARTY_REGEX,
-            "--results-dir", "/scratch/infer-out",
-            "--compilation-database", "/scratch/compile_commands.json",
-        ),
-        environment={"OCAMLRUNPARAM": INFER_OCAMLRUNPARAM},
-        target_root=case_root, scratch_root=scratch, memory=INFER_MEMORY_LIMIT,
-    ))
-    retained = unit.unit_root / f"{case_id}-infer-execution.json"
-    retained.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(scratch / "execution.json", retained)
-    subprocess_signal = _infer_subprocess_signal(scratch)
-    oom_killed = bool(result.oom_killed or subprocess_signal in _INFER_SIGKILL_NUMBERS)
-    stderr_path = scratch / "raw" / "stderr.bin"
-    retained_stderr: Path | None = None
-    if stderr_path.is_file() and not stderr_path.is_symlink() and stderr_path.stat().st_size > 0:
-        retained_stderr = unit.unit_root / "logs" / f"{case_id}-infer-stderr.bin"
-        retained_stderr.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(stderr_path, retained_stderr)
+        result, retained, retained_stderr = capture, capture_receipt, capture_stderr
+    subprocess_signal = capture_signal if capture_signal is not None else _infer_subprocess_signal(scratch)
+    oom_killed = bool(capture.oom_killed or result.oom_killed or subprocess_signal in _INFER_SIGKILL_NUMBERS)
 
     infer_out = scratch / "infer-out"
     report_path = infer_out / "report.json"
@@ -1829,17 +1909,23 @@ def _run_infer(unit: UnitContext, case_id: str, catalog: Mapping[str, Any],
         "execution": _artifact(unit.job.run_root, retained),
         "compile_database": _artifact(unit.job.run_root, compile_database),
         "tool_version": tool_catalog.tool("tool-infer").version if tool_catalog else "injected",
-        "exit_code": result.exit_code, "timed_out": result.timed_out,
+        "exit_code": result.exit_code if capture_ok else capture.exit_code,
+        "timed_out": bool(capture.timed_out or result.timed_out),
+        "capture_timed_out": bool(capture.timed_out),
         "oom_killed": oom_killed, "image_id": result.image_id,
         "image_digest": result.image_digest, "argv_identity": result.argv_identity,
+        "capture_execution": _artifact(unit.job.run_root, capture_receipt),
     }
     if subprocess_signal is not None:
         value["subprocess_signal"] = subprocess_signal
+    if capture_stderr is not None and capture_stderr != retained_stderr:
+        value["capture_stderr"] = _artifact(unit.job.run_root, capture_stderr)
     if retained_stderr is not None:
         value["stderr"] = _artifact(unit.job.run_root, retained_stderr)
     if (not report_path.is_file() and results_db.is_file() and not results_db.is_symlink()
             and runstate_path.is_file() and not runstate_path.is_symlink()):
-        report_result = executor.execute(ExecutionRequest(
+        reporter = injected if injected is not None else _infer_executor(unit, tool_catalog, INFER_TIMEOUT_SECONDS)
+        report_result = reporter.execute(ExecutionRequest(
             tool_id="tool-infer",
             argv=("/opt/infer/bin/infer", "report", "--quiet",
                   "--results-dir", "/scratch/infer-out"),
@@ -3255,23 +3341,6 @@ def _infer_index(unit: UnitContext, case_id: str, catalog: Mapping[str, Any],
     if subprocess_signal is None:
         subprocess_signal = _infer_subprocess_signal(root / "analysis" / "infer-run")
     oom_killed = bool(execution.get("oom_killed") or subprocess_signal in _INFER_SIGKILL_NUMBERS)
-    if execution.get("timed_out"):
-        gaps.append("Infer timed out before coverage could be established")
-    elif oom_killed:
-        if subprocess_signal is not None:
-            gaps.append(
-                f"Infer was OOM-killed (worker subprocess died after signal {subprocess_signal}) "
-                "before coverage could be established"
-            )
-        else:
-            gaps.append("Infer was OOM-killed before coverage could be established")
-    elif subprocess_signal is not None:
-        gaps.append(
-            f"Infer worker subprocess died after signal {subprocess_signal} "
-            "before coverage could be established"
-        )
-    elif execution.get("exit_code") != 0:
-        gaps.append(f"Infer exited with status {execution.get('exit_code')}")
     report_valid = False
     try:
         records = _bounded_infer_report(report_path)
@@ -3282,26 +3351,25 @@ def _infer_index(unit: UnitContext, case_id: str, catalog: Mapping[str, Any],
         records = []
         gaps.append(f"Infer report unavailable or invalid: {exc}")
 
-    report_recovered = bool(execution.get("report_recovered"))
-    if report_recovered and report_valid:
-        gaps.append(
-            "infer_report_recovered: extracted partial observations from results.db after incomplete Infer run"
-        )
-
     captured_count = None
-    log_text = ""
-    if log_path.is_file() and not log_path.is_symlink() and log_path.stat().st_size <= 16 * 1024 * 1024:
-        log_text = log_path.read_text(encoding="utf-8", errors="replace")
-        matches = re.findall(r"Found ([0-9]+) source files? to analyze", log_text)
-        if matches:
-            captured_count = int(matches[-1])
-        elif "There was nothing to analyze" in log_text:
-            captured_count = 0
+
+    def analysis_log() -> Iterator[str]:
+        nonlocal captured_count
+        for line in _infer_log_lines(log_path):
+            if (found := re.search(r"Found ([0-9]+) source files? to analyze", line)) is not None:
+                captured_count = int(found.group(1))
+            elif captured_count is None and "There was nothing to analyze" in line:
+                captured_count = 0
+            yield line
+
     stats_path = root / "analysis" / "infer-run" / "infer-out" / "stats" / "stats.jsonl"
     stats_text = ""
     if stats_path.is_file() and not stats_path.is_symlink() and stats_path.stat().st_size <= 4 * 1024 * 1024:
         stats_text = stats_path.read_text(encoding="utf-8", errors="replace")
-    diagnostics = _parse_infer_analysis_diagnostics(log_text, stats_text)
+    diagnostics = _parse_infer_analysis_diagnostics(analysis_log(), stats_text)
+    if captured_count is None:
+        captured_count = _infer_captured_files(log_path.parent)
+    analyzed_count = len(diagnostics["done_files"]) if log_path.is_file() and not log_path.is_symlink() else None
 
     first_party_commands = filter_first_party_compile_commands(catalog["compile_commands"])
     expected_count = len({str(item["target_path"]) for item in first_party_commands})
@@ -3314,13 +3382,30 @@ def _infer_index(unit: UnitContext, case_id: str, catalog: Mapping[str, Any],
         and subprocess_signal is None
     ):
         captured_count = 0
+    progress = (f"{'unknown' if captured_count is None else captured_count} of {expected_count} source files "
+                f"captured, {'unknown' if analyzed_count is None else analyzed_count} analyzed")
+    if execution.get("timed_out"):
+        stopped = "capture" if execution.get("capture_timed_out") else "analysis"
+        gaps.append(f"Infer {stopped} was cut off at its time limit: {progress}")
+    if oom_killed:
+        cause = f" (worker subprocess died after signal {subprocess_signal})" if subprocess_signal is not None else ""
+        gaps.append(f"Infer was OOM-killed{cause}: {progress}")
+    elif subprocess_signal is not None:
+        gaps.append(f"Infer worker subprocess died after signal {subprocess_signal}: {progress}")
+    elif not execution.get("timed_out") and execution.get("exit_code") != 0:
+        gaps.append(f"Infer exited with status {execution.get('exit_code')}: {progress}")
+    report_recovered = bool(execution.get("report_recovered"))
+    if report_recovered and report_valid and (records or analyzed_count):
+        gaps.append(
+            "infer_report_recovered: extracted partial observations from results.db after incomplete Infer run"
+        )
     has_progress = bool(diagnostics["started_files"] or diagnostics["done_files"])
     incomplete_progress = False
     if captured_count is None:
         gaps.append("Infer capture count was unavailable")
     elif captured_count != expected_count:
         gaps.append(f"Infer captured {captured_count} of {expected_count} source files")
-    elif has_progress and len(diagnostics["done_files"]) != captured_count:
+    if captured_count is not None and has_progress and len(diagnostics["done_files"]) != captured_count:
         incomplete_progress = True
         unfinished = diagnostics["unfinished_files"]
         suffix = f" (unfinished: {', '.join(unfinished[:5])})" if unfinished else ""
@@ -3332,8 +3417,9 @@ def _infer_index(unit: UnitContext, case_id: str, catalog: Mapping[str, Any],
     gaps.extend(diagnostics["cfg_skipped"])
 
     artifacts = [execution["execution"], execution["compile_database"], catalog["compile_database"]]
-    if isinstance(execution.get("report_execution"), Mapping):
-        artifacts.append(execution["report_execution"])
+    for name in ("capture_execution", "capture_stderr", "report_execution"):
+        if isinstance(execution.get(name), Mapping):
+            artifacts.append(execution[name])
     if isinstance(execution.get("report"), Mapping):
         artifacts.append(execution["report"])
     if isinstance(execution.get("stderr"), Mapping):
@@ -3481,6 +3567,7 @@ def _infer_index(unit: UnitContext, case_id: str, catalog: Mapping[str, Any],
         filtered_third_party_observations=filtered_third_party,
         expected_source_files=expected_count,
         captured_source_files=captured_count,
+        analyzed_source_files=analyzed_count,
         oom_killed=oom_killed,
         bounded_procedures=len(diagnostics["heap_bounded"]),
         timed_out_procedures=len(diagnostics["timed_out_procs"]),
@@ -4323,6 +4410,7 @@ def build_job(*, executor_factory=None) -> Job:
         schema_identity=SCHEMA,
         implementation_identity=implementation,
         validation_identity=implementation,
+        external_input_identity=native_driver_identity,
         units=values,
         produces=PRODUCES,
         strict_gaps=False,

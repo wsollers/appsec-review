@@ -31,15 +31,15 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4302) |
-| `ast` | `ast.projects` | 1 | `cpp_analysis` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4227) |
-| `binary` | `binary.projects` | 1 | `cpp_analysis` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4227) |
-| `catalog` | `catalog.projects` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4087) |
-| `compiled` | `compiled.projects` | 1 | `cpp_analysis` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4227) |
-| `infer` | `infer.projects` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4227) |
-| `ir` | `ir.projects` | 1 | `cpp_analysis` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4227) |
-| `plan` | `plan.accepted_cpp_plan` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L3796) |
-| `prepare` | `prepare.projects` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L3974) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4389) |
+| `ast` | `ast.projects` | 1 | `cpp_analysis` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4314) |
+| `binary` | `binary.projects` | 1 | `cpp_analysis` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4314) |
+| `catalog` | `catalog.projects` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4174) |
+| `compiled` | `compiled.projects` | 1 | `cpp_analysis` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4314) |
+| `infer` | `infer.projects` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4314) |
+| `ir` | `ir.projects` | 1 | `cpp_analysis` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4314) |
+| `plan` | `plan.accepted_cpp_plan` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L3883) |
+| `prepare` | `prepare.projects` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4061) |
 
 ### Accepted input declarations
 
@@ -309,6 +309,8 @@ Source: [handler and branch normalizers](../../src/appsec_review/jobs/job_cpp_co
    identity. Full mode clears stale seeded replay state.
 2. Invoke bounded Clang AST replay for selected or full compile units; preserve per-unit failures
    rather than erasing successful siblings. Full mode uses no guessed source-name/namespace filter.
+   The replay gets 20 seconds per file it runs, at least 1800 and at most 7200 seconds; each file has
+   its own limit of 180 seconds.
 3. Normalize bounded AST declarations/calls. Full-mode source admission uses accepted paths before
    applying the node-detail limit; both source exclusions and detail truncation are named gaps.
    Missing/malformed output is a failed unit, not an empty valid translation unit. Finalize seeded
@@ -352,17 +354,26 @@ or skip filename-state advancement: accepted descendants can still use the detai
 
 ### `infer`
 
-1. For a usable project, invoke single-worker `tool-infer` (`--jobs 1`, `memory="4g"`,
-   `OCAMLRUNPARAM="o=40"`) using the accepted normalized compile database with per-procedure bounds
-   (`--pulse-max-heap 201326592`, `--timeout 60`, `--compaction-if-heap-greater-equal-to-GB 1`). If
-   `infer run` exits before writing `report.json` while `.infer_runstate.json` and `results.db`
-   exist, run fallback `infer report --quiet` to salvage completed procedure observations while
-   preserving the primary failure receipt. Retain execution, compile database, report, bounded logs
-   and `stats.jsonl`.
+1. For a usable project, run `tool-infer` twice on the accepted normalized compile database, each
+   time with `memory="4g"`, `OCAMLRUNPARAM="o=40"` and
+   `--compaction-if-heap-greater-equal-to-GB 1`:
+   - `infer capture --jobs 4` translates the source files.
+   - `infer analyze --jobs 1` analyzes them with per-procedure bounds (`--pulse-max-heap 201326592`,
+     `--timeout 60`). The heap bound applies to each process, so only one analysis process fits in
+     the container.
+
+   Both calls share one time limit: 20 seconds per source file, at least 3600 and at most 7200
+   seconds. Capture may use half of it. If capture is cut off, the files it captured are still
+   analyzed. If analysis ends before writing `report.json` while `.infer_runstate.json` and
+   `results.db` exist, run fallback `infer report --quiet` to salvage completed procedure
+   observations while preserving the primary failure receipt. Retain both execution receipts, the
+   compile database, report, bounded logs and `stats.jsonl`.
 2. Parse bounded report JSON; preserve timeout/OOM/exit/malformed-report reasons, incomplete
    per-file progress, and per-procedure `--pulse-max-heap` / `--timeout` / `--pulse-max-cfg-size`
-   bounds as explicit gaps. Compare Infer's logged captured-source count with unique accepted
-   compile sources; missing or unequal counts prevent complete coverage.
+   bounds as explicit gaps. A timeout, OOM or exit gap says how many of the expected source files
+   were captured and how many were analyzed. The captured count comes from Infer's log or, if the
+   log has no total, from its capture database. Compare it with unique accepted compile sources;
+   missing or unequal counts prevent complete coverage.
 3. Retain only diagnostics mapping to accepted source hashes, with bounded traces and scanner
    severity/category. Unresolved diagnostic paths are gaps; changed mapped source bytes raises.
 

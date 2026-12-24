@@ -134,11 +134,12 @@ def test_a_call_through_a_pointer_that_leads_to_no_function_is_named(apart: Chan
     assert plain(apart.about([Listed(COUNT, "initialized(n, 4)")]).unclear) == {"other_calls_nothing"}
 
 
-@pytest.mark.parametrize("many,groups,few", [(0, 1, 9), (1, 1, 1), (2, 2, 2)], ids=["one-group", "one-each", "two"])
+@pytest.mark.parametrize("many,groups,few,huge", [(0, 1, 9, 400), (1, 1, 1, 400), (2, 2, 2, 400), (0, 1, 9, 0), (2, 2, 2, 3)],
+                         ids=["one-group", "one-each", "two", "one-group-at-once", "two-at-once"])
 def test_describing_objects_together_loses_no_change(
-    changes: Changes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, many: int, groups: int, few: int,
+    changes: Changes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, many: int, groups: int, few: int, huge: int,
 ) -> None:
-    for name, value in (("MANY", many), ("GROUPS", groups), ("FEW", few)):
+    for name, value in (("MANY", many), ("GROUPS", groups), ("FEW", few), ("HUGE", huge)):
         monkeypatch.setattr(solver, name, value)
     together = Changes(objects(tmp_path, COMPILED.read_text("utf-8"), MADE))
     assert any(isinstance(t, solver.Group) for t, _ in together.objects.places)
@@ -241,6 +242,38 @@ define i32 @main(i32 %n, ptr %args) {
     assert {at for thing, at in found.places if thing.kind == "function"} == {solver.ZERO}
     assert list(found.targets.values()) == [{"called"}, {"called"}]
     assert [at for at in found.variable("data").cells] == [solver.Shift(8)]
+
+
+PARTS = """@small = global [2 x ptr] zeroinitializer, align 8
+@big = global [8 x ptr] zeroinitializer, align 8
+define void @go_on(ptr %from) {
+  %back = getelementptr inbounds i8, ptr %from, i64 -32
+  store i32 1, ptr %back, align 4
+  ret void
+}
+define void @move(ptr %object) {
+  %far = getelementptr KIND i8, ptr %object, i64 40
+  call void @go_on(ptr %far)
+  %end = getelementptr inbounds i8, ptr %object, i64 16
+  call void @go_on(ptr %end)
+  ret void
+}
+define i32 @main() {
+  call void @move(ptr @small)
+  call void @move(ptr @big)
+  ret i32 0
+}
+"""
+
+
+@pytest.mark.parametrize("kind,far", [("inbounds", False), ("", True)], ids=["may-not-leave", "may-leave"])
+def test_an_address_outside_its_object_is_kept_only_if_it_may_come_back(tmp_path: Path, kind: str, far: bool) -> None:
+    found = objects(tmp_path, of_the_target(TARGET + PARTS.replace("KIND", kind)), ())
+    places = {name: {at.at for thing, at in found.places if thing is found.variable(name)} for name in ("small", "big")}
+    assert (40 in places["small"], 40 in places["big"]) == (far, True)
+    assert 16 in places["small"]  # the end belongs to the object
+    changed = {at.at for access in found.index()[found.variable("small")] for at in (access.at,) if access.size == 4}
+    assert (8 in changed) is far
 
 
 def test_the_virtual_functions_of_a_library_class_are_known(tmp_path: Path) -> None:

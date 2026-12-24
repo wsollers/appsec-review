@@ -47,7 +47,7 @@ from appsec_review.lean.compare.judge import (
     judge,
     parse,
 )
-from appsec_review.lean.compare.run import ALLOCATION_LIMIT_MB, Comparer, Comparison, recorded, step_limit
+from appsec_review.lean.compare.run import ALLOCATION_LIMIT_MB, SANITIZE, Comparer, Comparison, recorded, step_limit
 from appsec_review.lean.compare.variables import PREFIX, SIZE_LIMIT, places, variables
 from appsec_review.lean.extract.capture import Capture, CaptureError, CompileUnit, capture
 from appsec_review.lean.extract.debuginfo import pointee, sizeof, strip
@@ -852,6 +852,27 @@ class Difference:
 
 
 @dataclass(frozen=True)
+class BrokenDescription:
+    """A call of a real function on an allowed input that did what its description rules out.
+
+    ``function_id`` is the function that was run, and ``line`` its input as the native test program reads it.
+    ``clause`` names the part of the description, and ``seen`` says what happened. ``arguments`` and
+    ``binary_sha256`` are those of the native build. The model of the function can still be right.
+    """
+
+    assumption_id: str
+    function_id: str
+    line: str
+    call: int
+    clause: str
+    seen: str
+    arguments: tuple[str, ...]
+    binary_sha256: str
+    seed: int
+    log_sha256: str
+
+
+@dataclass(frozen=True)
 class SearchResult:
     """What a search found. ``reason`` is set when the model or the native build could not be run.
 
@@ -865,6 +886,8 @@ class SearchResult:
     that the language leaves open and on which the native build did something else than every tried run.
     The model may be wrong there, or the native code settled the value in a way that was not tried.
     ``differences`` has the smallest inputs of both kinds, so that another comparison can run them again.
+    ``contradictions`` has what real functions outside the model did that their descriptions rule out, once for
+    each part of a description. That says nothing against the model itself.
     ``compared`` counts the inputs for which the native build and the model could be compared, and
     ``not_compared`` has the reasons for the others that were run natively. An input for which the model
     had no answer is in ``unanswered`` instead. ``compared`` is 0 if one version had none, and null if the
@@ -898,6 +921,7 @@ class SearchResult:
     compared: int | None = None
     not_compared: Mapping[str, int] = field(default_factory=dict)
     differences: tuple[Difference, ...] = ()
+    contradictions: tuple[BrokenDescription, ...] = ()
 
 
 def numbers(start: Entry) -> tuple[tuple[int, ...], ...]:
@@ -1363,8 +1387,7 @@ class _Runs(_Asked):
         """The inputs on which the native run differs from the only run of the model, or from each of several.
 
         If one run of an input has no answer, another one may be what the native build did. An input that the native
-        build could not set up, for example because it lacks a variable, says nothing about the model. An input on
-        which a real function did not keep an assumption about it counts as well.
+        build could not set up, for example because it lacks a variable, says nothing about the model.
         """
         found = _Compared()
         runs: dict[str, list[str]] = {}
@@ -1389,8 +1412,6 @@ class _Runs(_Asked):
                 found.compared += 1
                 each = "; ".join(f"{cid}: {v.why}" for cid, v in whys.items())
                 found.unmatched[given] = f"case {given}: native matches none of {len(tried)} tried runs ({each})"
-        for given, why in self.contradictions():
-            found.disagreements[given] = "; ".join(filter(None, (found.disagreements.get(given), why)))
         return found
 
     def smallest(self, found: _Compared, log_sha256: str) -> tuple[Difference, ...]:
@@ -1400,19 +1421,24 @@ class _Runs(_Asked):
                                         (DisagreementKind.NO_MATCHING_RUN, found.unmatched))
                      for given in sorted(rows, key=self.size)[:KEPT_DIFFERENCES])
 
-    def contradictions(self) -> list[tuple[str, str]]:
-        """What the real functions did that the assumptions about them rule out, once for each clause, with the input."""
-        found: dict[tuple[str, str], tuple[str, str]] = {}
-        for cid, native in self.native.items():
-            for number, n, result, clause, why in check_calls(native, self.answers[cid].longest, self.context(cid)):
+    def contradictions(self, seed: int, log_sha256: str) -> tuple[BrokenDescription, ...]:
+        """What the real functions did that their descriptions rule out, once for each clause, with the smallest input."""
+        found: dict[tuple[str, str], BrokenDescription] = {}
+        arguments = (*self.comparer.capture.units[self.start.key[0]].argv, *SANITIZE["address"])
+        for cid in sorted(self.native, key=self.size):
+            for number, n, result, clause, why in check_calls(self.native[cid], self.answers[cid].longest,
+                                                              self.context(cid)):
                 if result != "contradicted" or number >= len(self.comparer.descriptions):
                     continue
                 d = self.comparer.descriptions[number]
                 if why.startswith("throws ") and d.assumption_id in self.comparer.leaving_out_throws:
                     continue  # The assumption says nothing about such a call.
-                text = f"case {cid}: call {n} of {d.symbol} contradicts {d.assumption_id} ({clause}): {why}"[:1000]
-                found.setdefault((d.assumption_id, clause), (input_of(cid), text))
-        return list(found.values())
+                if (d.assumption_id, clause) not in found:
+                    given = input_of(cid)
+                    found[d.assumption_id, clause] = BrokenDescription(
+                        d.assumption_id, self.start.function_id, replace(self.cases[given], answers="").line("case", 0),
+                        n, clause, why, arguments, _digest(self.folders[given] / "address"), seed, log_sha256)
+        return tuple(found.values())
 
     def looks_claimed(self, cid: str) -> bool:
         """The model suggests the claimed failure. This picks inputs and decides nothing.
@@ -1565,7 +1591,8 @@ def search(question: Question, budget: Budget = Budget()) -> SearchResult:  # no
         {name: r for name, r in tried.items() if r is not own},
         None if not compared else sum(compared) if all(compared) else 0,
         dict(sum((Counter(r.not_compared) for r in tried.values()), Counter())),
-        tuple(row for r in tried.values() for row in r.differences))
+        tuple(row for r in tried.values() for row in r.differences),
+        tuple(row for r in tried.values() for row in r.contradictions))
 
 
 @dataclass(frozen=True)
@@ -1678,7 +1705,8 @@ def _search(question: Question, budget: Budget, work: Path) -> SearchResult:
                                               if not a.answered})),
         tuple(differences.disagreements.values()), tuple(differences.unmatched.values()),
         _breaks(runs, unset) if unset else "", notes, "", (log, *runs.files, *more), {},
-        differences.compared, dict(differences.not_compared), runs.smallest(differences, log_sha256))
+        differences.compared, dict(differences.not_compared), runs.smallest(differences, log_sha256),
+        runs.contradictions(budget.seed, log_sha256))
 
 
 def _best(runs: _Runs, failures: Mapping[str, Failure], log_sha256: str) -> tuple[Counterexample | None, bool]:

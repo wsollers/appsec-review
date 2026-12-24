@@ -338,6 +338,14 @@ def containing_programs(claim: Claim, proposition: FrozenProposition, state: Dec
 
 def callers_unseen(program: Program, graph: CallGraph) -> str | None:
     """Why the analysed build does not show everything in this program that calls the component."""
+    if why := program_unseen(program, graph):
+        return why
+    unread = graph.inventory.incomplete_units
+    return f"a call in {unread[0].path} would not be seen, because that file was not compiled" if unread else None
+
+
+def program_unseen(program: Program, graph: CallGraph) -> str | None:
+    """Why the analysed build is not known to have this program with all its files, whether they compiled or not."""
     if not program.callers_checked:
         return "its callers were not checked"
     if not any(row.linkage_name == "main" and row.in_target and row.source_path == program.main_path

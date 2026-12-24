@@ -21,6 +21,7 @@ from appsec_review.jobs.artifacts import (
     INDEPENDENT_CLUB_VERIFICATION,
     LEAN_CLAIM_INTAKE,
     LEAN_CLAIM_SET,
+    LEAN_GENERATED_SOURCES,
     LEAN_SNAPSHOT_INVENTORY,
     REVIEW_INDEX_MANIFEST,
     REVIEW_INTAKE,
@@ -30,6 +31,7 @@ from appsec_review.jobs.job_lean_finding_verification.run_claims import read_run
 from appsec_review.jobs.job_lean_model_generation.previous import load_previous
 from appsec_review.jobs.job_lean_model_generation.settings import JOB_ID as MODEL_JOB_ID
 from appsec_review.jobs.job_lean_model_generation.settings import ModelGenerationSettings
+from appsec_review.jobs.lean_sources import generated_sources
 from appsec_review.lean.claim_intake_settings import LeanClaimIntakeSettings
 from appsec_review.lean.contracts import validate_lean_document
 from appsec_review.lean.determination.bundle import RoundBundle, is_located
@@ -49,15 +51,15 @@ from .current_code import (
     CommitRecord,
     RemovalSearch,
     TargetFiles,
+    check_inventory,
     established_commit,
-    read_inventory,
     search_removed,
 )
 from .sources import SourceReading, outside_target, read_list, read_pinned, read_scan
 
 JOB_ID = "job_lean_claim_intake"
 CONSUMES = dedup_artifacts(*SOURCE_CONTEXT_ARTIFACTS, REVIEW_INTAKE, HISTORY_DOCUMENTS, CLAIM_LEDGER,
-                           INDEPENDENT_CLUB_VERIFICATION, LEAN_SNAPSHOT_INVENTORY)
+                           INDEPENDENT_CLUB_VERIFICATION, LEAN_SNAPSHOT_INVENTORY, LEAN_GENERATED_SOURCES)
 PRODUCES = (LEAN_CLAIM_SET, LEAN_CLAIM_INTAKE)
 TOPOLOGY = {"collect": ("claims",)}
 UNIT_ID = "collect.claims"
@@ -132,8 +134,9 @@ def _model_settings(context: JobContext) -> ModelGenerationSettings:
 
 def _inventories(context: JobContext, source: _Source) -> dict[str, SnapshotInventory]:
     """The function inventory of each build profile, in the order of their names."""
-    rows = [read_inventory(raw, source.snapshot, source.tree, source.commit)
-            for _, raw in context.read_json_inputs(LEAN_SNAPSHOT_INVENTORY)]
+    published = [SnapshotInventory.from_mapping(raw) for _, raw in context.read_json_inputs(LEAN_SNAPSHOT_INVENTORY)]
+    rows = [check_inventory(row, source.snapshot, source.tree.including(generated_sources(context, row)), source.commit)
+            for row in published]
     result = {row.build_profile: row for row in sorted(rows, key=lambda row: row.build_profile)}
     if len(result) != len(rows):
         raise ValueError("two function inventories are of the same build profile")

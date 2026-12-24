@@ -126,6 +126,7 @@ PIPELINE_STAGES: list[tuple[str, str, list[str]]] = [
         "Stage 6",
         "Validate & Report",
         [
+            "job_source_only_judgment",
             "job_lean_finding_verification",
             "job_poc_generation",
             "job_remediation_planning",

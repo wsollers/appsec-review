@@ -11,6 +11,7 @@ from dataclasses import dataclass
 import re
 from typing import Any, Iterable, Mapping, Sequence
 
+from appsec_review.jobs import source_only_view
 from appsec_review.jobs.completion_contracts import DOSSIER_SCHEMA
 from .dimensions import build_radar_tracker
 from .dossier_receipts import FORMAT_LEGACY, FORMAT_UNLOADED
@@ -546,6 +547,22 @@ def _summary_blocks(
     ]
 
 
+def _source_only_box(document: Mapping[str, Any]) -> Box:
+    """Both verdicts on every finding. The findings on which they differ come first."""
+    rows = [("differs" if row.get("comparison") == "differ" else "", row.get("claim_id"),
+             source_only_view.review_words(row), source_only_view.VERDICT_WORDS.get(row.get("verdict"), "unknown"),
+             f"{row.get('statement')} — {source_only_view.row_reason(row)}")
+            for row in source_only_view.ordered_rows(document)]
+    gaps = source_only_view.general_gaps(document)
+    items: list[Any] = [_fields(source_only_view.summary_lines(document)), Para(source_only_view.NOTE, muted=True)]
+    if rows:
+        items.append(_table(("", "Finding", "Review", "Source only", "Statement and reason"), rows,
+                            (.09, .20, .14, .12, .45)))
+    if gaps:
+        items.append(_bullets(gaps))
+    return Box(BoxKind.GAP if document.get("gaps") else BoxKind.RESULT, source_only_view.TITLE, items=tuple(items))
+
+
 def _attachment_blocks(report: Mapping[str, Any]) -> list[Any]:
     blocks: list[Any] = [Heading(1, "Related analysis and validation", "attachments")]
     cards = report.get("attack_chain_cards")
@@ -588,6 +605,8 @@ def _attachment_blocks(report: Mapping[str, Any]) -> list[Any]:
                 muted=True,
             ),
         )))
+    if isinstance(report.get("source_only_judgment"), Mapping):
+        blocks.append(_source_only_box(report["source_only_judgment"]))
     for key, title in (("poc_outcomes", "Proof-of-concept outcomes (compile only)"),
                        ("remediation_planning", "Remediation proposals"),
                        ("remediation_validation", "Remediation validation")):
@@ -778,6 +797,12 @@ def _normalize_dossiers(
     return normalized
 
 
+def with_attached_records(report: Mapping[str, Any], **records: Mapping[str, Any] | None) -> Mapping[str, Any]:
+    """The report together with gate-bound records that ``final-report.json`` itself does not carry."""
+    added = {name: value for name, value in records.items() if isinstance(value, Mapping) and name not in report}
+    return ChainMap(added, report) if added else report
+
+
 def executive_document(
     report: Mapping[str, Any],
     dossiers: Sequence[BoundDossier] = (),
@@ -785,8 +810,7 @@ def executive_document(
     source_date_epoch: int = 0,
     independent_club_verification: Mapping[str, Any] | None = None,
 ) -> Document:
-    if isinstance(independent_club_verification, Mapping) and "independent_club_verification" not in report:
-        report = ChainMap({"independent_club_verification": independent_club_verification}, report)
+    report = with_attached_records(report, independent_club_verification=independent_club_verification)
     dossiers = _normalize_dossiers(report, dossiers)
     by_claim = {row.finding["claim_id"]: row for row in dossiers if row.kind == "confirmed_finding"}
     ordered_rows = _ordered_findings(report, by_claim)
@@ -853,14 +877,12 @@ def render_executive_html(
     remediation_metadata: Mapping[str, Mapping[str, Any]] | None = None,
     claim_metadata: Mapping[str, Mapping[str, Any]] | None = None,
     independent_club_verification: Mapping[str, Any] | None = None,
+    source_only_judgment: Mapping[str, Any] | None = None,
     companion_links: Mapping[str, str] | None = None,
 ) -> str:
     _ = source_date_epoch  # HTML rendering is pure and reads no clock or epoch formatting
-    report_view: Mapping[str, Any] = (
-        ChainMap({"independent_club_verification": independent_club_verification}, report)
-        if isinstance(independent_club_verification, Mapping) and "independent_club_verification" not in report
-        else report
-    )
+    report_view = with_attached_records(report, independent_club_verification=independent_club_verification,
+                                        source_only_judgment=source_only_judgment)
     normalized_dossiers = _normalize_dossiers(report_view, dossiers)
     by_claim = {row.finding["claim_id"]: row for row in normalized_dossiers if row.kind == "confirmed_finding"}
     ordered_rows = _ordered_findings(report_view, by_claim)

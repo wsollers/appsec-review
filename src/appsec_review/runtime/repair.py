@@ -125,14 +125,19 @@ def plan_repair(
     *,
     target_root: Path | None = None,
     restart_from_job: str | None = None,
+    dependencies: Mapping[str, Sequence[str]] | None = None,
 ) -> dict[str, Any]:
-    """Build a non-mutating topological recovery plan from current instance status."""
+    """Build a non-mutating topological recovery plan from current instance status.
+
+    ``dependencies`` is the graph of the enabled jobs. Without it, each job's own contract is used.
+    """
     del config, target_root
     root = Path(run_root)
-    deps = {
-        str(getattr(job, "job_id", job)): tuple(getattr(job, "upstream_job_ids", ()))
-        for job in jobs
-    }
+    deps = (
+        dependencies
+        if dependencies is not None
+        else {job.job_id: job.all_dependencies for job in jobs}
+    )
     invalidated = (
         transitive_descendants(restart_from_job, deps)
         if restart_from_job is not None

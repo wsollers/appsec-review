@@ -144,9 +144,7 @@ def test_a_change_ends_only_a_result_that_the_language_leaves_open(
     (other_body("parse"), {}, ["read_u16"]),
     (other_body("parse"), {"functions": ("parse",)}, ["read_u16"]),
     (other_body("parse"), {"functions": ("parse", "read_u16")}, ["read_u16"]),
-    ({**other_body("parse"), **NEW_TRANSLATOR, "rewritten": ("read_u16",)}, {"functions": ("parse", "read_u16")}, []),
-], ids=["nothing-new", "other-model", "other-test", "other-code", "no-longer-called", "other-code-all-ran",
-        "other-code-new-translator"])
+], ids=["nothing-new", "other-model", "other-test", "other-code", "no-longer-called", "other-code-all-ran"])
 @pytest.mark.parametrize("kind", [DIFFERS, NO_RUN])
 def test_an_agreement_counts_for_the_functions_that_ran_again(
         changes: dict[str, Any], answer: dict[str, Any], left: list[str], kind: V.DisagreementKind) -> None:
@@ -192,7 +190,8 @@ def test_an_input_that_can_not_run_again_holds_the_models_back(
 def test_the_reason_names_what_can_end_it(answer: dict[str, Any] | None) -> None:
     found, now = seen(Target()), Target(name="next", **other_body("parse"))
     text = obstacles(now if answer is None else answering(now, found, **answer), found)[-1].text
-    assert "a corrected translator or support library, new code of read_u16 itself, or a corrected test program" in text
+    assert ("What can end it is new code of read_u16 itself or, while no code changes, a corrected translator, support "
+            "library or test program, each with a comparison in which") in text
     assert text.endswith("Otherwise only a run that continues no earlier round leaves it out")
 
 
@@ -228,7 +227,7 @@ def test_another_function_with_the_same_symbol_is_left_alone_while_the_recorded_
     assert found == (item,) * counts
 
 
-def test_a_copy_of_the_wrong_function_is_wrong_too_and_settles_only_itself() -> None:
+def test_a_copy_of_the_wrong_function_is_wrong_too_until_its_code_is_new() -> None:
     def with_copy(**changes: Any) -> Target:
         return Target(scope=("parse", "copy"), functions=(*FUNCTIONS, function("copy", 40, "parse", ("read_u16",))),
                       **changes)
@@ -237,8 +236,12 @@ def test_a_copy_of_the_wrong_function_is_wrong_too_and_settles_only_itself() -> 
     item = seen(before)
     known = KnownDisagreements.of((item,), parts(answering(now, item, "copy", functions=("copy", "read_u16"))))
     assert {name: bool(known.against(now.manifest.function(name), now.graph)) for name in ("copy", *BOTH)} == {
-        "copy": False, "parse": True, "read_u16": True}
-    assert KnownDisagreements((item,)).against(now.manifest.function("copy"), now.graph) == (item,)
+        "copy": True, "parse": True, "read_u16": True}
+    text = known.explain(item, now.manifest.function("copy"), now.graph)
+    assert "copy still has the same code as parse" in text and "translator" not in text
+    changed = Target(name="last", scope=("parse", "copy"), functions=(
+        *FUNCTIONS, function("copy", 40, "parse 2", ("read_u16",))))
+    assert KnownDisagreements((item,)).against(changed.manifest.function("copy"), changed.graph) == ()
 
 
 @pytest.mark.parametrize("changes, instead", [
@@ -255,7 +258,7 @@ def test_a_function_that_no_build_has_any_more_is_named(changes: dict[str, Any],
     assert KnownDisagreements((item,)).unfound((now.graph, before.graph), parts(now)) == ()
     if instead:
         again = answering(now, item, "parse_all")
-        assert KnownDisagreements.of((item,), parts(again)).unfound((now.graph,), parts(again)) == ()
+        assert KnownDisagreements.of((item,), parts(again)).unfound((now.graph,), parts(again)) == (row,)
 
 
 # -- what a comparison has to run again

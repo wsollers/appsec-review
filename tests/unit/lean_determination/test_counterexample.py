@@ -49,7 +49,7 @@ from appsec_review.lean.determination.vocabulary import (
     RunEnding,
     VariantKind,
 )
-from appsec_review.lean.compare.inputs import Buffer, Case as Input
+from appsec_review.lean.compare.inputs import Buffer, Case as Input, read_case
 from appsec_review.lean.extract.capture import Capture, CapturedUnit
 from appsec_review.lean.extract.library import Library
 from appsec_review.lean.extract.translate import Project
@@ -1604,14 +1604,23 @@ def test_a_description_that_lean_rejects_only_loses_its_checks(tmp_path: Path) -
     assert "described0" not in (asked.comparer.build.folder / "CounterexampleDriver.lean").read_text().lower()
 
 
-def test_a_function_that_breaks_its_assumption_is_a_disagreement(tmp_path: Path) -> None:
-    asked = outside(tmp_path, calling(Run("ok", values=[("i", 0)])), "0 contradicted changes 0 at 2")
-    (found,) = search(asked, FEW).disagreements
-    assert "call 0 of peer contradicts external:peer (changes): 0 at 2" in found
-    thrown = outside(tmp_path / "throws", calling(Run("ok", values=[("i", 0)])), "0 contradicted returns throws St9bad_alloc")
-    assert search(thrown, FEW).disagreements
+@pytest.mark.parametrize("model, differs", [("ok i 0", False), ("ok i 1", True)], ids=["same result", "another result"])
+def test_a_function_that_breaks_its_description_is_kept_apart_from_a_wrong_model(
+        tmp_path: Path, model: str, differs: bool) -> None:
+    asked = outside(tmp_path, calling(Run("ok", values=[("i", 0)])), "0 contradicted changes 0 at 2", outcome=model)
+    result = search(asked, FEW)
+    found, = result.contradictions
+    assert (found.assumption_id, found.function_id, found.call, found.clause, found.seen) == (
+        "external:peer", asked.start.function_id, 0, "changes", "0 at 2")
+    assert (bool(result.disagreements), bool(result.differences)) == (differs, differs)
+    assert ANSWER not in found.line and read_case(found.line).line("case", 0) == found.line
+
+
+def test_a_throw_that_the_description_leaves_out_does_not_break_it(tmp_path: Path) -> None:
+    thrown = outside(tmp_path, calling(Run("ok", values=[("i", 0)])), "0 contradicted returns throws St9bad_alloc")
+    assert search(thrown, FEW).contradictions
     thrown.comparer.leaving_out_throws = {"external:peer"}
-    assert not search(thrown, FEW).disagreements
+    assert not search(thrown, FEW).contradictions
 
 
 def test_the_memory_build_shows_that_a_call_read_unset_memory(tmp_path: Path) -> None:

@@ -104,7 +104,7 @@ file of the manifest:
 | `function_ids` | the functions of the manifest it was compared with. Empty if the row is only about its lines, for example because only the other project has code there |
 | `result` | `same`, `different` or `not_compared` |
 | `reason` | the nearest difference, or why there was no comparison. Null for `same` |
-| `main_paths` | the project's files with a `main`. Empty if they are not known |
+| `main_paths` | the project's files with a `main`, also those that its build generates. Empty if they are not known |
 
 - **`different` or `not_compared`:** a finding at this place, or one whose proof uses one of these functions, cannot
   be refuted. It stays undecided with `other_build_not_covered`. It can still be confirmed, and the decision then names
@@ -177,6 +177,30 @@ reason in the gap, if its command loads a precompiled header without naming the 
 
 For every other header that a command includes with `-include`, Clang gets the text too, even if a precompiled
 file (`.pch` or `.gch`) lies next to it.
+
+### Files that the build generated
+
+Many builds write C or C++ files themselves and compile them, such as the network messages of DDNet. This code belongs
+to the program, and it can be the only caller of a function. The job therefore puts the text files that
+the build left into its copy of the source, at the place where the build had them, and compiles
+the generated sources with the build's own commands. In the inventory they are code of the target, with paths such as
+`build/src/generated/protocol.cpp`. Functions in generated headers are code of the target too.
+
+The target's checkout does not have these files. The job publishes the text of those that a document names as
+`lean_generated_sources`, and the jobs that show or check source read it from there. `generated_sources` in the
+inventory lists them with their digests.
+
+A generated source counts as not compiled, like any other file, in these cases:
+
+- The build compiled it, but its text or its command was not kept.
+- The build folder lies outside the project's folder.
+- The build wrote another text over a file of the target. The checkout then does not show what was compiled.
+- It does not compile here.
+
+`left_out_sources` in `summary.json` lists the sources that were left out on purpose. These are the files that CMake
+writes to make a precompiled header, if they contain no code.
+
+A finding on a line of a generated file is not judged, because the claim intake looks for findings in the checkout.
 
 The files of a project are compiled in as many container runs as they need. The image ends a run after 600
 seconds, so a run begins no other file after 240, and the next run does the files that are left.
@@ -872,7 +896,8 @@ the caller and gives only results that the standard or the named version of the 
 
 A model checks every access against the whole object. It checks the end of a member only where it knows for which
 member the pointer was made. `unchecked_limits` in the manifest lists the other accesses of a function and of what
-it calls. While the list is not empty, no out-of-bounds finding about the function can be refuted.
+it calls. While the list is not empty, no out-of-bounds finding about the function can be refuted. Accesses that
+only leave an element of an array have [a list of their own](#accesses-that-may-run-into-the-next-element-of-an-array).
 
 | Access | Not in the list if |
 | --- | --- |
@@ -903,6 +928,43 @@ These stay in the list even if they are fine:
   behind a pointer that it reads from memory, such as `ptr(arg1 + 8)`, while a pointer into a member may be there
 - an access through a pointer that an outside function returned or stored, if the function could reach a member. Memory
   that it changes may hold such a pointer unless the description says `plain` about it or it is shorter than a pointer
+
+### Accesses that may run into the next element of an array
+
+`unchecked_elements` lists each access that starts in one element of an array and may run into the next one, for
+example `memset(&rows[i], 0, n)`. The model reports no error there while the access stays in the array, so a finding
+such as "writes past row `i`" can only be refuted if this list is empty too. Other out-of-bounds findings don't need
+it. The rows look like those of `unchecked_limits`, and a place that is on that list isn't repeated. If the function
+has `own_objects`, both lists hold only under the condition described above. A manifest from
+before this list has no such field, which means that nobody looked.
+
+Only elements that are objects or arrays count, not single numbers, characters or pointers. A pointer declared as
+`Row *` can always lead to one of many rows.
+
+| Access | In the list |
+| --- | --- |
+| Library function with a length, also in a called function, such as `memcpy(&rows[i], from, n)` | Unless the length is constant or bounded, and fits into the rest of the element |
+| Access through a pointer of another type that was made from the element, such as `((char *)&rows[i])[j]` | Unless the distance is constant or bounded, and fits |
+| Call of a function outside the model that gets a pointer to an element | Unless the contract describes the function, and each range it names fits into the element |
+| Moving by whole elements, such as `(&rows[i])[1]`, or a loop with `++p` | No, the code means the other element |
+| Library function that starts at the array itself and has exactly its size, such as `memset(rows, 0, sizeof rows)` | No, the code means the whole array |
+| Access through a named part of the element, such as `rows[i].name[j]` | No. It can only leave the element by leaving that part, which the model reports or `unchecked_limits` lists. |
+| An object that is certainly alone in its memory, such as a single variable | No, the model reports what leaves it |
+
+These are in the list even if they are fine:
+
+- several elements at once if the code doesn't name an array, such as `memset(rows, 0, n * sizeof(Row))` with `Row *rows`
+- an access through a pointer in memory after a call of an outside function that may have stored a pointer to an element
+- a conversion to a derived class that has no variable and no method in the file
+
+The list can't show these, so they need the reader's attention:
+
+- **Rows without a type:** in `long cells[64]` used as 8 rows of 8, nothing in the compiled code says where a row ends.
+- **A plain pointer from outside:** a `char *` or `void *` that the function receives may lead into an element of
+  its caller. Only a claim about the caller shows that place.
+- **A conversion to a derived class** is taken at its word: `static_cast<RowNode *>(node)` counts as a whole `RowNode`.
+
+### Pointers that come from memory
 
 `uses_stored_pointers` says whether the function, or anything it calls, uses memory through a pointer that it reads
 from memory, makes from a number, or gets from outside the model. It is `false` only when every access goes through a
@@ -992,6 +1054,16 @@ over the modules that are still the same. The setting `previous_models` names th
 
 - **What counts as the same:** the text, everything it imports, the Lean options and the Lean image. A changed
   function costs its own module and those of the functions that call it, directly or through others.
+- **What it saves:** all 831 functions of Smoke C++ at `944563f` need 8,345 modules. These numbers count changed
+  modules, not time:
+
+  | Earlier version | To compile again | Share of the text |
+  | --- | --- | --- |
+  | The same without `src/protocol.cpp` | 25 | 1% |
+  | The same without `app/src/economy.cpp` | 516 | 30% |
+  | The same without `app/src/api.cpp` | 1,372 | 60% |
+  | `60a3030`, which had 404 functions | 3,442 | 70% |
+
 - **What is checked:** the list has the SHA-256 of each compiled file, and a file with another content is not used.
 - **The results are the same with and without it.** Models are generated and compared as always. If the earlier
   folder is gone, damaged or from another Lean image, the job compiles everything and reports no gap.
@@ -1119,6 +1191,7 @@ folder name.
 | `lean_component_contract` | `<component>/component-contract.json`: the contract with this run's snapshot, line numbers and dependency digests |
 | `lean_contract_choice` | `contract-choice.json`: the original commit of every contract, and which one answers for a function that several list |
 | `lean_snapshot_inventory` | `<build profile>/snapshot-inventory.json`: every function of the build and what it calls |
+| `lean_generated_sources` | `<build profile>/<path>`: the text of [files that the build generated](#files-that-the-build-generated) |
 | `lean_object_access` | `<build profile>/object-access.json`: [which functions can change what a fact says about an object](#which-functions-can-change-what-a-fact-says-about-an-object). Missing if no contract has such a fact |
 | `lean_thread_access` | `<build profile>/thread-access.json`: [what other threads and signal handlers can write](#what-other-threads-can-write) of the memory a contract's functions use. Missing if no contract names a program |
 | `lean_source_regions` | `<build profile>/source-regions.json`: lines that `#if` and `#ifdef` removed from the build |
@@ -1138,6 +1211,7 @@ build contains more than once. The contract then has to say which `unit` it mean
 lists the contract functions without a model, with the reason and `blocked_by`. Its `since_previous_round`
 counts the functions by what happened to them, and is null without a previous round. `other_projects` says for each
 build profile what happened with the [other projects of the target](#other-projects-that-compile-the-same-files).
+`left_out_sources` names the [generated files without code](#files-that-the-build-generated).
 
 <!-- generated:begin job=job_lean_model_generation -->
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
@@ -1152,7 +1226,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L714) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L738) |
 
 ### Accepted input declarations
 
@@ -1170,6 +1244,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | --- | --- | --- | --- | --- | --- |
 | `lean_component_contract` | `publish` | `appsec-review/lean-component-contract/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_contract_choice` | `publish` | `appsec-review/lean-contract-choice/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
+| `lean_generated_sources` | `publish` | `appsec-review/lean-generated-source/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_model_generation_tool_io` | `state` | `appsec-review/container-execution/1` | protected | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_model_manifest` | `publish` | `appsec-review/lean-model-manifest/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_model_package` | `publish` | `appsec-review/lean-source/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
@@ -1239,42 +1314,46 @@ flowchart LR
   output_schema1["appsec-review/lean-contract-choice/1"]
   job --> output1
   output1 -. schema .-> output_schema1
-  output2["lean_model_generation_tool_io"]
-  output_schema2["appsec-review/container-execution/1"]
+  output2["lean_generated_sources"]
+  output_schema2["appsec-review/lean-generated-source/1"]
   job --> output2
   output2 -. schema .-> output_schema2
-  output3["lean_model_manifest"]
-  output_schema3["appsec-review/lean-model-manifest/1"]
+  output3["lean_model_generation_tool_io"]
+  output_schema3["appsec-review/container-execution/1"]
   job --> output3
   output3 -. schema .-> output_schema3
-  output4["lean_model_package"]
-  output_schema4["appsec-review/lean-source/1"]
+  output4["lean_model_manifest"]
+  output_schema4["appsec-review/lean-model-manifest/1"]
   job --> output4
   output4 -. schema .-> output_schema4
-  output5["lean_model_round_items"]
-  output_schema5["appsec-review/lean-model-round-items/1"]
+  output5["lean_model_package"]
+  output_schema5["appsec-review/lean-source/1"]
   job --> output5
   output5 -. schema .-> output_schema5
-  output6["lean_model_source_map"]
-  output_schema6["appsec-review/lean-model-source-map/1"]
+  output6["lean_model_round_items"]
+  output_schema6["appsec-review/lean-model-round-items/1"]
   job --> output6
   output6 -. schema .-> output_schema6
-  output7["lean_object_access"]
-  output_schema7["appsec-review/lean-object-access/1"]
+  output7["lean_model_source_map"]
+  output_schema7["appsec-review/lean-model-source-map/1"]
   job --> output7
   output7 -. schema .-> output_schema7
-  output8["lean_snapshot_inventory"]
-  output_schema8["appsec-review/lean-snapshot-inventory/1"]
+  output8["lean_object_access"]
+  output_schema8["appsec-review/lean-object-access/1"]
   job --> output8
   output8 -. schema .-> output_schema8
-  output9["lean_source_regions"]
-  output_schema9["appsec-review/lean-source-regions/1"]
+  output9["lean_snapshot_inventory"]
+  output_schema9["appsec-review/lean-snapshot-inventory/1"]
   job --> output9
   output9 -. schema .-> output_schema9
-  output10["lean_thread_access"]
-  output_schema10["appsec-review/lean-thread-access/1"]
+  output10["lean_source_regions"]
+  output_schema10["appsec-review/lean-source-regions/1"]
   job --> output10
   output10 -. schema .-> output_schema10
+  output11["lean_thread_access"]
+  output_schema11["appsec-review/lean-thread-access/1"]
+  job --> output11
+  output11 -. schema .-> output_schema11
 ```
 
 <!-- generated:end -->
