@@ -330,7 +330,7 @@ Each finding was asked once for each version, so little is known about how much 
 
 The result for `c1e0c638e` holds for the author's instructions and question with these SHA-256 digests: `SKILL.md`
 `d84410b1f9ff`, `author.py` `06e3f3ef7acf`. The one for `0b3a71416` holds for `a42bd31a8d5b` and `e80d63f286cd`.
-It also holds for `author.py` `7590b39fa8ea` (commit `1d8213483`), which asks the same 20 questions byte for byte.
+The result for `c1e0c638e` also holds for `author.py` `7590b39fa8ea` (commit `1d8213483`), which asks the same 20 questions byte for byte.
 
 `tests/unit/lean_determination/member_findings.json` has six more findings: four about members and two
 about data that was never set. What is expected of each was written down before any model was asked, and
