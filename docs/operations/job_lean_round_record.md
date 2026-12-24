@@ -106,7 +106,7 @@ Which run this one continues from is a setting of
 | Artifact | Files |
 | --- | --- |
 | `lean_run_record` | `run.json`, and the documents and proof sources of the uncovered claims in `documents/` and `sources/` |
-| `lean_round_bundle` | `<contract>/bundle.json`, with its documents and proof sources in `documents/` and `sources/`. The documents include `lean_description_tests`: what the comparison found about the contract's assumptions, which it does not test again for an unchanged function. `kept_description_tests` in `bundle.json` lists records of earlier rounds, of any contract, whose contradictions still count. They stay even while no function uses the description, because a later round can use it again. The documents also include every `lean_model_disagreement` and `lean_comparison_disagreement`: where a search or the comparison showed that a model is wrong. `kept_disagreements` lists all of earlier rounds, of any contract. They stay even after a comparison agreed, because that says nothing about the next model |
+| `lean_round_bundle` | `<contract>/bundle.json`, with its documents and proof sources in `documents/` and `sources/`. The documents include `lean_description_tests`: what the comparison found about the contract's assumptions, which it does not test again for an unchanged function. They also include every `lean_broken_description`: where the search for a failing input saw a real call break one. `kept_description_tests` in `bundle.json` lists records of earlier rounds, of any contract, whose contradictions still count. They stay even while no function uses the description, because a later round can use it again. The documents also include every `lean_model_disagreement` and `lean_comparison_disagreement`: where a search or the comparison showed that a model is wrong. `kept_disagreements` lists all of earlier rounds, of any contract. They stay even after a comparison agreed, because that says nothing about the next model |
 | `lean_maintenance_round` | `<contract>.json`: what was kept or done again in that round, and what it cost |
 | `lean_next_run_settings` | `next-run.toml` |
 
@@ -231,6 +231,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_lean_fact_proof` | `lean_fact_round_items` | `appsec-review/lean-fact-round-items/1` | current_out | optional | gap |
 | `job_lean_determination` | `lean_determination_result` | `appsec-review/lean-determination-result/1` | current_out | optional | gap |
 | `job_lean_determination` | `lean_model_disagreement` | `appsec-review/lean-model-disagreement/1` | current_out | optional | gap |
+| `job_lean_determination` | `lean_broken_description` | `appsec-review/lean-description-tests/1` | current_out | optional | gap |
 | `job_lean_determination` | `lean_proof_source` | `appsec-review/lean-proof-source/1` | current_out | optional | gap |
 | `job_lean_determination` | `lean_determination_round_items` | `appsec-review/lean-determination-round-items/1` | current_out | optional | gap |
 
@@ -380,15 +381,20 @@ flowchart LR
   producer21 --> input21 --> job
   input21 -. schema .-> input_schema21
   producer22["job_lean_determination"]
-  input22["lean_proof_source"]
-  input_schema22["appsec-review/lean-proof-source/1"]
+  input22["lean_broken_description"]
+  input_schema22["appsec-review/lean-description-tests/1"]
   producer22 --> input22 --> job
   input22 -. schema .-> input_schema22
   producer23["job_lean_determination"]
-  input23["lean_determination_round_items"]
-  input_schema23["appsec-review/lean-determination-round-items/1"]
+  input23["lean_proof_source"]
+  input_schema23["appsec-review/lean-proof-source/1"]
   producer23 --> input23 --> job
   input23 -. schema .-> input_schema23
+  producer24["job_lean_determination"]
+  input24["lean_determination_round_items"]
+  input_schema24["appsec-review/lean-determination-round-items/1"]
+  producer24 --> input24 --> job
+  input24 -. schema .-> input_schema24
   output0["lean_maintenance_round"]
   output_schema0["appsec-review/lean-maintenance-round/1"]
   job --> output0

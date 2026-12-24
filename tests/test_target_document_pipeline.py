@@ -307,7 +307,8 @@ def test_cli_start_graph_includes_document_collection_task(tmp_path: Path, monke
     captured = {}
 
     class CapturedGraph:
-        def __init__(self, _config, jobs):
+        def __init__(self, _config, jobs, *, dependencies):
+            assert set(dependencies) == {job.job_id for job in jobs}
             captured["catalog"] = next(job for job in jobs if job.job_id == "job_target_catalog")
             captured["job_ids"] = [job.job_id for job in jobs]
 
