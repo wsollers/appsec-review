@@ -12,6 +12,7 @@ from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.acceptance import undecided
 from appsec_review.lean.determination.claims import ExcludedRecord
 from appsec_review.lean.determination.inventory import IncompleteUnit
+from appsec_review.lean.determination.model import ReplacedCalls
 from appsec_review.lean.determination.result import ProofPart
 from appsec_review.lean.determination.source_lists import SourceList
 from appsec_review.reporting.lean_marks import LeanMarks, LeanReportError, marked_view, notice_lines
@@ -126,14 +127,30 @@ def test_what_a_search_of_the_programs_confirmed_is_shown_apart_from_what_an_age
 @pytest.mark.parametrize("changes, expected", [
     ({}, "40 recorded real calls agreed with it."),
     ({"undecided": 3}, "40 recorded real calls agreed with it, and 3 could not be decided."),
-], ids=["all fit", "some unclear"])
-def test_a_refutation_shows_what_real_calls_said_about_a_description(changes: dict[str, int], expected: str) -> None:
+    ({"unchecked": ("throws",)},
+     "40 recorded real calls agreed with it. None of these calls could contradict `throws`."),
+    ({"unchecked": None}, "40 recorded real calls agreed with it. "
+                          "Not recorded: which of its clauses these calls could not contradict."),
+], ids=["all fit", "some unclear", "a clause not checked", "unknown what was not checked"])
+def test_a_refutation_shows_what_real_calls_said_about_a_description(changes: dict[str, Any], expected: str) -> None:
     target = Target(**describing("parse"), recorded=(("parse", changes),))
     row = claim(target)
     frozen = freeze(target, row)
     run = make_run(target, (row,), (Decided(target, (refuted(target, row, frozen),), (frozen,)),), ())
     line, = (line for line in page(decisions(run)).splitlines() if "real call" in line)
     assert f"`external:recv`: recv returns. {expected} |" in line
+
+
+def test_a_refutation_shows_what_its_comparisons_never_saw() -> None:
+    target = Target(**describing("parse"))
+    record = target.compared.correspondences["parse"]
+    calls = ReplacedCalls("recv", "external:recv", 0, 9, untried=("creates", "throws"))
+    target = replace(target, kept=(replace(record, tested=replace(record.tested, replaced=(calls,))),))
+    row = claim(target)
+    frozen = freeze(target, row)
+    run = make_run(target, (row,), (Decided(target, (refuted(target, row, frozen),), (frozen,)),), ())
+    line, = (line for line in page(decisions(run)).splitlines() if "real call" in line)
+    assert "Not seen in the comparisons: creates (compared: parse); throws (compared: parse). |" in line
 
 
 @pytest.mark.parametrize("names", [("AppsecReviewProof",), ("AppsecReviewProof.Decode", "AppsecReviewProof.Main")])

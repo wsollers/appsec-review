@@ -368,13 +368,15 @@ build links from the system is not looked up yet ([T-5291](../TODO.md)).
 
 **When the job fails:** It stops if a finding is missing, has two decisions or differs from what the Lean
 jobs were given, or if the findings were read again after the Lean run was saved. In the last case, rerun
-the Lean jobs and then this one. Missing dependency records only make the page say that nothing was
-looked up.
+the Lean jobs and then this one. Missing or failed dependency records only make the page say that nothing
+was looked up.
 
 **When a Lean job fails:** With the Lean jobs on, this job and `job_detailed_finding_report` wait for
 [`job_lean_round_record`](job_lean_round_record.md). If a Lean job before it fails, both reports wait until it
 is run again. A Lean job that finishes with gaps does not stop them. The page then says that the Lean run is
-not complete, and why.
+not complete, and why. Under Dagster a job that fails twice also finishes with gaps. If that is
+[`job_lean_claim_intake`](job_lean_claim_intake.md), the reports say that no finding was judged and give its
+error message, but they cannot list the findings that were given to Lean.
 
 **When no contract got a model:** The Lean jobs judged nothing and saved no run. This job and
 `job_detailed_finding_report` still make their reports and say at the top that no finding was judged, and

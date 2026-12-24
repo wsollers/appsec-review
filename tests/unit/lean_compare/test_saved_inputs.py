@@ -109,6 +109,23 @@ def test_a_saved_input_brings_the_function_it_points_to(library: Library) -> Non
     assert ("0.cpp", "twice") in plan.library.closure(("0.cpp", "apply"))
 
 
+def test_a_saved_input_can_set_variables_that_only_a_statement_names() -> None:
+    """Two statements about one function can name different ones. The generated inputs stay as they were."""
+    more = "@near = dso_local global i32 3, align 4\n@far = dso_local global i64 3, align 8\n"
+    library = Library(project(PROGRAM, more))
+    near, far = "g:near 4 4 07000000 0", "g:far 8 8 0700000000000000 0"
+    texts = [f"case 0 {n} {held} 2 p @f:twice 0 i 5" for n, held in ((1, near), (2, f"{near} {far}"), (1, far))]
+    wrong = ["case 0 1 g:near 4 8 0700000000000000 0 2 p @f:twice 0 i 5", "case 0 1 g:gone 4 4 07000000 0 2 p @f:twice 0 i 5"]
+    plan = planned(library, "apply", *texts, *wrong)
+    assert list(plan.saved.values()) == texts and [c.line("case", 0) for c in plan.cases[20:]] == texts
+    assert {x.why for x in plan.result.repeated.values()} == {
+        "the saved input does not fit the function: the function uses other variables now"} and set(plan.result.repeated) == set(wrong)
+    plain = planned(library, "apply")
+    assert [c.line("", 0) for c in plan.cases[:20]] == [c.line("", 0) for c in plain.cases] and not plain.beside
+    comparer = Comparer(library, None, None, None, Path())  # type: ignore[arg-type]
+    assert {"near", "far"} <= set(comparer.variables([plan])) and comparer.linked_units("0.cpp", [plan]) == ["1.cpp"]
+
+
 def test_the_functions_that_ran_come_from_the_blocks_of_the_case(library: Library) -> None:
     """``twice`` and ``thrice`` have code of their own. Nobody can tell whether ``negate`` and ``quiet`` ran."""
     plan = planned(library, "apply", TWICE, count=60)
@@ -125,6 +142,18 @@ def test_the_functions_that_ran_come_from_the_blocks_of_the_case(library: Librar
     assert [names(x) for x in running.of("0.1")] == [{"apply", "twice"}, {"apply", "twice", "negate", "quiet"}]
     assert names(running.of("0.2")[0]) == {"apply"}
     assert running.of("0.9") == (None, None)
+
+
+def test_a_function_that_the_compiler_put_into_a_caller_may_have_run_without_its_own_blocks(library: Library) -> None:
+    plan = planned(library, "apply", TWICE, count=60)
+    blocks = [("apply", "a.cpp", 1), ("twice", "a.cpp", 2), ("thrice", "a.cpp", 3)]
+    running = _Running(plan, Coverage(blocks, [[0], [0, 1]], {"0.0": 0, "0.1": 1}, frozenset({"twice"})))
+
+    def names(n: int) -> list[set[str]]:
+        return [{symbol for _, symbol in found or ()} for found in running.of(f"0.{n}")]
+
+    assert names(0) == [{"apply"}, {"apply", "twice", "negate", "quiet"}]
+    assert names(1) == [{"apply", "twice"}, {"apply", "twice", "negate", "quiet"}]
 
 
 def test_a_file_local_name_of_two_units_does_not_say_which_function_ran() -> None:

@@ -47,6 +47,14 @@ def generated() -> str:
     return native_shims([(translated.function, module.units["0.cpp"].layout)]) + native_symbols({}, {})
 
 
+def test_the_main_of_the_target_is_not_the_one_of_the_harness() -> None:
+    module = project("define i32 @main() {\n  ret i32 3\n}\n")
+    function = module.translate("0.cpp", "main").function
+    text = native_shims([(function, module.units["0.cpp"].layout)]) + native_symbols({"main": "main"}, {})
+    assert text.count('__asm__("lx_target_main_0")') == 2 and '__asm__("main")' not in text
+    assert '{"main", lx_c0, "i"}' in text and '{"main", lx_s0}' in text
+
+
 def test_a_call_runs_the_copy_of_the_target(tmp_path: Path) -> None:
     compiler = shutil.which("g++")
     if compiler is None:

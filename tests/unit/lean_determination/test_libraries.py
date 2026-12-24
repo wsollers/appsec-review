@@ -11,6 +11,7 @@ from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.component import ComponentContract, ExternalAssumption
 from appsec_review.lean.determination.describing import expand, pin_descriptions
+from appsec_review.lean.determination.description_tests import index_tests
 from appsec_review.lean.determination.identity import Cost, Dependency, DocumentRef, FileRef
 from appsec_review.lean.determination.libraries import (
     BundledLibrary,
@@ -29,6 +30,8 @@ from appsec_review.lean.determination.libraries import (
     UnusedName,
 )
 from appsec_review.lean.determination.model import (
+    CASE_LIMIT,
+    ComparedPlaces,
     Contradiction,
     DescriptionBasis,
     DescriptionTests,
@@ -37,9 +40,10 @@ from appsec_review.lean.determination.model import (
     NativeBuild,
     Package,
     ReplacedCalls,
+    kept_case,
 )
 from appsec_review.lean.determination.searching import WantedNames
-from tests.unit.lean_determination.examples import PATH, Target, closed, searching, sha, tool
+from tests.unit.lean_determination.examples import PATH, Target, called_by, closed, searching, sha, tool
 
 KIND = LibraryQuestion("kind", (QuestionParameter("o", "json"),), None, ("null", "text", "other"), "What o holds.")
 HAS = LibraryQuestion("has", (QuestionParameter("o", "json"), QuestionParameter("key", "text")), V.AnswerKind.TRUTH, None,
@@ -332,12 +336,15 @@ def test_calls_that_were_not_run_never_count_as_tests_of_a_description():
     assert "undecided" not in ran.to_dict()
     basis = DescriptionBasis(sha("has(o, key)"), "packet", "parse", sha("code"), None)
     assert closed(replace(ran, basis=basis)).basis == basis
+    assert "unchecked" not in ran.to_dict() and closed(replace(ran, unchecked=("keeps variable(log)",))).passed
     assert closed(replace(ran, undecided=9)).passed and not closed(replace(ran, checked=0, undecided=9)).passed
     skipped = replace(ran, native_build=None, generator=None, seed=None, checked=0, not_covered=0,
                       not_run="It opens a connection.", transcript_sha256=None)
     assert not closed(skipped).passed
     with pytest.raises(ValueError, match="have no calls"):
         DescriptionTests.from_mapping(replace(skipped, checked=1).to_dict())
+    with pytest.raises(ValueError, match="have no calls"):
+        DescriptionTests.from_mapping(replace(skipped, unchecked=("keeps variable(log)",)).to_dict())
 
 
 def test_a_tested_function_says_which_calls_were_answered_for_it():
@@ -357,3 +364,30 @@ def test_a_tested_function_says_which_calls_were_answered_for_it():
     with pytest.raises(ValueError, match="no assumption describes"):
         type(record).from_mapping(replace(record, tested=replace(
             record.tested, replaced=(replace(row, assumption_id=None),))).to_dict())
+
+
+def test_a_tested_function_says_which_lines_the_agreed_inputs_reached() -> None:
+    record = next(iter(Target().state.correspondences.values()))
+    row = ComparedPlaces("src/json.cpp", (3, 4, 9), (4, 12))
+    one = closed(replace(record, tested=replace(record.tested, places=(row,), returned=88)))
+    assert (one.tested.places, one.tested.returned) == ((row,), 88)
+    assert closed(replace(record, tested=replace(record.tested, places=()))).tested.places == (), "no line of the target"
+    assert not {"places", "returned"} & set(record.to_dict()["tested"]), "older records keep their identity"
+    for wrong in ({"places": (replace(row, reached=(4, 3)),)}, {"places": (replace(row, not_reached=(4, 4)),)},
+                  {"places": (row, row)}, {"places": (ComparedPlaces("src/json.cpp", (), ()),)},
+                  {"places": (replace(row, source_path="/usr/include/string"),)}, {"returned": 89}):
+        with pytest.raises(ValueError):
+            type(record).from_mapping(replace(record, tested=replace(record.tested, **wrong)).to_dict())
+
+
+def test_a_contradiction_keeps_its_whole_input_or_says_that_it_has_none() -> None:
+    tests = called_by(Target(), "parse")
+    (found,) = tests.contradictions
+    for case in ("0 7 1 m 1 100000 " + "ab" * 100_000 + " 0 0", None):
+        assert closed(replace(tests, contradictions=(replace(found, case=case),))).contradictions[0].case == case
+    both = replace(tests, contradictions=(found, replace(found, case=None)))
+    record = index_tests((), (both,))[both.basis.description_sha256]
+    assert [row.found.case for row in record.contradictions] == [None, found.case]
+    lost = [replace(found, case=None, **other) for other in ({}, {"call": 4}, {"clause": "errno"}, {"seen": "result = 2"}, {})]
+    assert len(index_tests((), (replace(tests, contradictions=tuple(lost)),))[tests.basis.description_sha256].contradictions) == 4
+    assert [kept_case(text) for text in ("case 0 0 0", "case 0\x00", "c" * (CASE_LIMIT + 1))] == ["case 0 0 0", None, None]
