@@ -913,7 +913,7 @@ It is published together with the results.
 #### Which checks of a tool count
 
 A second script reads the results by the rules below. Its SHA-256 is
-`fd2ee3afb80840a669cdc77d1aafd48cdf0f8856cf9158c904016cd07c5252f8`, registered before anyone opened a result.
+`b4295b7efc8e384abcf112668cd4fc05c2f8066375d499751500f69840b88bb5`, registered before anyone opened a result.
 [Details](#how-the-second-script-applies-these-rules) follow below. CBMC or ESBMC refutes a finding only if all of
 this holds, and the checking agent has accepted the harness:
 
@@ -992,6 +992,10 @@ check what `%.*s` reads.
 
 **What can still change.** The script has a mode that only says whether each file can be read, and not what it says.
 The script may be corrected only for an error that this mode finds, and the new hash and the reason are added here.
+
+| Date | SHA-256 before | Correction |
+|---|---|---|
+| 2026-12-23 | `fd2ee3afb80840a669cdc77d1aafd48cdf0f8856cf9158c904016cd07c5252f8` | The mode stopped at the first run that had not ended yet. It now skips and counts such runs. How the script reads a result did not change |
 
 #### Functions without a body that a harness does not list
 
@@ -1833,3 +1837,4 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | At the coordinator's request: the repeated tests of `a001e9929`, `63d4fdf18` and `828c4d780` passed. The one of `358f7465d` and `ac5ffb071` found three more gaps, so its entry stays open. Three entries are new: two for runs that continue an earlier round and one for DDNet. The rule for what ends a contradiction is stricter: after a change of the code, a new translator or support library is no longer enough. Labels, lists, outcomes and thresholds are unchanged | Most of the gaps could let a wrong refutation stand. CBMC, ESBMC and the sanitizers were running, and nobody had opened a result |
 | 2026-12-23 | At the coordinator's request: `19c608201` is required for DDNet. Its entry now covers only the check on the whole build. `40b9981d6` and `f0563267c` are required for runs that continue an earlier round, after a repeated test passed. The entry they belong to is closed, and one about values set before `main` is new. The plan names two effects of generated C++ files. Labels, lists, outcomes and thresholds are unchanged | The gaps could let a wrong refutation stand. CBMC, ESBMC and the sanitizers were running, and nobody had opened a result |
 | 2026-12-23 | Registered the script that reads the results of CBMC, ESBMC and the sanitizers, and how it applies the published rules. Changed one rule: if a harness doesn't list a function without a body, the evaluator adds it as a condition, and the finding is no longer undecided just because of that. The best reading for the tools now also covers `shared_check_failed`. At the coordinator's request, one entry for every run is new: findings that report a smaller limit than the one the model checks. Labels, lists, outcomes and thresholds are unchanged | The writers had been told to list only functions that matter, so the old rule would have been unfair to CBMC and ESBMC. The new entry could let a wrong refutation stand. CBMC, ESBMC and the sanitizers were running, and nobody had opened a result |
+| 2026-12-23 | Corrected the mode of the reading script that checks the files, and registered the new SHA-256. Added the hashes of the first 24 DDNet results. Labels, lists, outcomes and thresholds are unchanged | The mode stopped at runs that had not ended yet. CBMC, ESBMC and the sanitizers were running, and nobody had opened a result |
