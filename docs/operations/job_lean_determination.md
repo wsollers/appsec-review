@@ -429,8 +429,11 @@ An `undecided` result alone is not a gap. The result names its reasons.
 
 An interrupted job starts over as a whole in a new attempt, like every other job. Nothing is read from
 the old attempt, but its model calls stay in the telemetry. A finished job is reused while its inputs,
-settings and code stay the same. A repeated job does not prove the facts again, because they belong to
-`job_lean_fact_proof`.
+settings and [code](recovery-repair.md#lean-jobs-repeat-when-their-code-changes) stay the same. So after a rule
+is corrected, a resumed run drops the old decisions and decides every finding again.
+
+A repeated job does not prove the facts again, because they belong to `job_lean_fact_proof`. Most changes to the
+Lean code repeat that job too.
 
 If you change the search settings of a run, for example the number of tries, this job uses the new values
 when it is repeated. The runtime does not repeat `job_lean_fact_proof` because of that. To try the unproved

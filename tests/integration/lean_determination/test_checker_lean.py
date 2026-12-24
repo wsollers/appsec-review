@@ -32,11 +32,13 @@ from appsec_review.lean.determination.dependencies import proposition_dependenci
 from appsec_review.lean.determination.identity import Cost, Tool
 from appsec_review.lean.determination.model import LeanModule
 from appsec_review.lean.determination.proposition import LeanStatement, StatementModule
+from appsec_review.lean.determination.render import Form
 from appsec_review.lean.determination.result import ProofPart, SatisfiabilityCheck
+from appsec_review.lean.determination.said_once import BY_PARTS
 from appsec_review.lean.extract.library import support_digest
 from appsec_review.lean.proof_library import proof_library_digest
 from tests.unit.lean_determination.examples import FACT, ROOT, Target, buffered, claim, freeze, function, sha
-from tests.unit.lean_determination.scenes import Scene
+from tests.unit.lean_determination.scenes import Scene, only
 
 
 def _lean_ready() -> bool:
@@ -444,10 +446,12 @@ def test_a_statement_about_several_compiled_versions_needs_a_proof_of_all(asked:
         assert (done.evidence, done.refusal) == (None, refusal), done.detail
 
 
-def test_a_rendered_statement_about_two_compiled_versions_needs_both(tmp_path: Path) -> None:
+@pytest.mark.parametrize("form", [Form.PLAIN, Form.JOINED], ids=["plain", "shortest"])
+def test_a_rendered_statement_about_two_compiled_versions_needs_both(form: Form, tmp_path: Path) -> None:
     names = ("Model.t.pick", "Model.t.pick_b")
     checker = ProofChecker(ROOT, tmp_path / "run")
-    scene = Scene.of(parameters=(("i", "uint32_t", "BitVec 32"),), model=names[0]).compiled_twice(
+    scene = Scene.of(*(" ∧ ".join(f"i.toNat ≠ {number}" for number in range(first, first + 30)) for first in (100, 200)),
+                     parameters=(("i", "uint32_t", "BitVec 32"),), model=names[0]).compiled_twice(
         model_symbol=f"{names[1]}.run")
     scene = replace(scene, manifest=replace(
         scene.manifest, support_library=Tool("CxxModel", "1", support_digest()), modules=listed(tmp_path, {name: f"""\
@@ -459,8 +463,10 @@ def {name}.run (i : BitVec 32) : M (BitVec 32) := do
     checkIndex i.toNat {size} false ⟨"t", 0⟩
   pure i
 """ for name, size in zip(names, (4, 8))})))
-    frozen = scene.frozen(claim(Target(), cwe="CWE-125", hint=None))
+    with only(form):
+        frozen = scene.frozen(claim(Target(), cwe="CWE-125", hint=None))
     assert frozen.stated_functions == ("parse", "parse_b")
+    assert ("Version0.Allowed0 mem' i" in frozen.statement.source) == (BY_PARTS in frozen.statement.source) == (form is Form.JOINED)
     question = checker.prepare(checker.compile_model(scene.manifest, tmp_path), frozen)
     statement = frozen.statement
     base = statement.constant.rpartition(".")[0]

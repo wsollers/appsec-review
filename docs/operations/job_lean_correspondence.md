@@ -512,7 +512,8 @@ The saved round holds claim IDs and earlier outcomes for other jobs. This job lo
 the inventory, the correspondence records, the results about assumptions and the inputs on which a model and its code
 differed, and does not check the rest of the round. It reads those inputs from the saved rounds of all contracts.
 
-Within one run, the job is repeated as a whole. A repeated job still keeps the records of the earlier round,
+Within one run, the job is repeated as a whole, also when its
+[code](recovery-repair.md#lean-jobs-repeat-when-their-code-changes) has changed. A repeated job still keeps the records of the earlier round,
 but not those of its own earlier attempt: these comparisons are made again. After a complete saved round
 that is little work. In a first run over all contracts it can be many hours, so check the images before it starts.
 
@@ -542,7 +543,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `compare` | `compare.function_correspondence` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_correspondence/job.py#L248) |
+| `compare` | `compare.function_correspondence` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_correspondence/job.py#L252) |
 
 ### Accepted input declarations
 
@@ -552,6 +553,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_lean_model_generation` | `lean_snapshot_inventory` | `appsec-review/lean-snapshot-inventory/1` | current_out | optional | gap |
 | `job_lean_model_generation` | `lean_model_manifest` | `appsec-review/lean-model-manifest/1` | current_out | optional | gap |
 | `job_lean_model_generation` | `lean_model_generation_tool_io` | `appsec-review/container-execution/1` | current_out | optional | gap |
+| `job_cpp_compiled_analysis` | `cpp_case_material` | `application/octet-stream` | current_out | optional | gap |
 
 ### Published dataset declarations
 
@@ -609,6 +611,11 @@ flowchart LR
   input_schema3["appsec-review/container-execution/1"]
   producer3 --> input3 --> job
   input3 -. schema .-> input_schema3
+  producer4["job_cpp_compiled_analysis"]
+  input4["cpp_case_material"]
+  input_schema4["application/octet-stream"]
+  producer4 --> input4 --> job
+  input4 -. schema .-> input_schema4
   output0["lean_comparison_disagreement"]
   output_schema0["appsec-review/lean-model-disagreement/1"]
   job --> output0
