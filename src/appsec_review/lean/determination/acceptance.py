@@ -561,7 +561,7 @@ def _blind_spots(claim: Claim, proposition: FrozenProposition, state: DecisionSt
                     yield Obstacle(UndecidedReason.ELEMENT_BOUNDS_NOT_CHECKED, MEMBER_ASSUMPTION, (
                         f"{why}. {text} The claim does not clearly say that the whole array or block is left."))
         if proposition.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
-            for text in dict.fromkeys(item for row in questions for item in beyond_use(row, claim, state.manifest, failure)):
+            for text in dict.fromkeys(item for row in questions for item in beyond_use(row, claim, state.manifest, failure, kinds)):
                 yield Obstacle(UndecidedReason.USED_PART_NOT_CHECKED, None, (
                     f"{why}. {text} The claim could be about such an access. Only a property that states this limit can answer it."))
     if unset is not None:
