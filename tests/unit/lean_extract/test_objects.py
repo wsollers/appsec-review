@@ -13,6 +13,7 @@ from appsec_review.lean.extract.capture import Capture, CapturedUnit
 from appsec_review.lean.extract.inventory import Program
 from appsec_review.lean.extract.object_facts import Changes, Found, Listed, parameters
 from appsec_review.lean.extract.objects import Objects
+from appsec_review.lean.extract.pointers import Address
 from appsec_review.lean.extract.translate import Project, Translated
 
 from .programs import TARGET
@@ -278,12 +279,116 @@ def test_the_virtual_functions_of_a_library_class_are_known(tmp_path: Path) -> N
     assert not any(thing.escaped for thing in solved.things.values())
 
 
+#: What the headers of the C++ library do for ``std::call_once(flag, [&] { ? })``.
+ONCE = """@_ZSt15__once_callable = external thread_local global ptr, align 8
+@_ZSt11__once_call = external thread_local global ptr, align 8
+declare ptr @llvm.threadlocal.address.p0(ptr)
+declare i32 @pthread_once(ptr, ptr)
+declare void @__once_proxy()
+declare ptr @malloc(i64)
+define void @invoke() {
+  %place = call ptr @llvm.threadlocal.address.p0(ptr @_ZSt15__once_callable)
+  %object = load ptr, ptr %place, align 8
+  store i32 1, ptr %object, align 4
+  ret void
+}
+define i32 @main() {
+  %flag = alloca i32, align 4
+  %object = call ptr @malloc(i64 8)
+  %place = call ptr @llvm.threadlocal.address.p0(ptr @_ZSt15__once_callable)
+  store ptr %object, ptr %place, align 8
+  %call = call ptr @llvm.threadlocal.address.p0(ptr @_ZSt11__once_call)
+  store ptr @invoke, ptr %call, align 8
+  %done = call i32 @pthread_once(ptr %flag, ptr @__once_proxy)
+  ret i32 0
+}
+"""
+
+
+def test_what_runs_once_is_known(tmp_path: Path) -> None:
+    solved = objects(tmp_path, of_the_target(TARGET + ONCE), [])
+    assert not solved.lost and not solved.blind()
+    assert "invoke" in {key.rsplit("\0", 1)[-1] for keys in solved.targets.values() for key in keys}
+    [made] = [thing for thing in {t for t, _ in solved.places} if thing.kind == "heap"]
+    assert {user[0].rsplit("\0", 1)[-1] for users in solved.index()[made].values() for user in users} == {"invoke"}
+
+
+#: Code in Rust is given an object of a class, and a function of the bridge changes an object of that class.
+BRIDGED = """@_ZTVCLASS = constant { [1 x ptr] } { [1 x ptr] [ptr @"cxxbridge1$194$Log$add"] }
+@other = global ptr @unrelated
+declare ptr @malloc(i64)
+declare ptr @"cxxbridge1$194$start"(ptr)
+define void @"cxxbridge1$194$Log$add"(ptr %self) {
+  %at = getelementptr i8, ptr %self, i64 8
+  store i32 1, ptr %at, align 4
+  ret void
+}
+define void @unrelated() {
+  ret void
+}
+define ptr @_Z5startR3Log(ptr %log) {
+  %made = call ptr @"cxxbridge1$194$start"(ptr %log)
+  ret ptr %made
+}
+define i32 @main() {
+  %object = call ptr @malloc(i64 16)
+  store ptr @_ZTVCLASS, ptr %object, align 8
+  %run = call ptr @_Z5startR3Log(ptr %object)
+  call void %run(ptr null)
+  ret i32 0
+}
+"""
+
+
+def test_rust_uses_an_object_only_through_its_bridge(tmp_path: Path) -> None:
+    solved = objects(tmp_path, of_the_target(TARGET + BRIDGED.replace("CLASS", "3Log")), [])
+    assert not solved.lost
+    assert not any(thing.escaped for thing in solved.things.values())
+    [made] = [thing for thing in {t for t, _ in solved.places} if thing.kind == "heap"]
+    assert {user[0].rsplit("\0", 1)[-1]: a.at.at for a, users in solved.index()[made].items() if a.size == 4
+            for user in users} == {"cxxbridge1$194$Log$add": 8}
+
+
+def test_rust_can_change_an_object_without_virtual_functions_itself(tmp_path: Path) -> None:
+    solved = objects(tmp_path, of_the_target(TARGET + BRIDGED.replace("CLASS", "5Other")), [])
+    assert any("cxxbridge1$194$start" in reason for reasons in solved.lost.values() for reason in reasons)
+    assert any(thing.escaped for thing in solved.outside.members)
+
+
+def test_outside_code_cannot_change_a_constant(tmp_path: Path) -> None:
+    text = """@table = constant [2 x ptr] [ptr @first, ptr @second]
+@variable = global [2 x ptr] [ptr @first, ptr @second]
+declare void @elsewhere(ptr, ptr, ptr)
+define void @first() {
+  ret void
+}
+define void @second() {
+  ret void
+}
+define void @third() {
+  ret void
+}
+define i32 @main() {
+  call void @elsewhere(ptr @table, ptr @variable, ptr @third)
+  %a = load ptr, ptr @table, align 8
+  call void %a()
+  %b = load ptr, ptr @variable, align 8
+  call void %b()
+  ret i32 0
+}
+"""
+    solved = objects(tmp_path, of_the_target(TARGET + text), [])
+    found = [solved.targets[site] for site, (_, e, _) in enumerate(solved.calls) if not isinstance(e.callee, Address)]
+    assert [sorted(names - {"second"}) for names in found] == [["first"], ["first", "library"]]
+
+
 #: ``main`` makes an object, gives it to a library, and calls ``may``.
 GIVEN = """declare ptr @malloc(i64)
 declare ptr @curl_easy_init()
 declare i32 @curl_easy_setopt(ptr, i32, ...)
 declare i32 @curl_easy_getinfo(ptr, i32, ...)
 declare i32 @curl_easy_perform(ptr)
+declare i32 @curl_multi_socket_all(ptr, ptr)
 declare i32 @sqlite3_bind_text(ptr, i32, ptr, i32, ptr)
 declare i32 @sqlite3_finalize(ptr)
 declare i32 @setvbuf(ptr, ptr, i32, i64)
@@ -318,9 +423,19 @@ WRITES = "%at = getelementptr i8, ptr %given, i64 8\n  store i32 1, ptr %at, ali
      "%own = alloca ptr\n  call i32 (ptr, i32, ...) @curl_easy_getinfo(ptr %given, i32 1048597, ptr %own)\n"
      "  %back = load ptr, ptr %own\n  %at = getelementptr i8, ptr %back, i64 8\n  store i32 1, ptr %at", {"may"}, set()),
     ("call i32 (ptr, i32, ...) @curl_easy_setopt(ptr %library, i32 10010, ptr %object)\n  call void @may(ptr %library)",
-     "call i32 @curl_easy_perform(ptr %given)", set(), {"may"}),
+     "call i32 @curl_easy_perform(ptr %given)", {"may"}, set()),
     ("call i32 (ptr, i32, ...) @curl_easy_setopt(ptr %library, i32 10001, ptr %object)\n"
-     "  call i32 (ptr, i32, ...) @curl_easy_setopt(ptr %library, i32 20011, ptr @may)", WRITES, {"may"}, set()),
+     "  call i32 (ptr, i32, ...) @curl_easy_setopt(ptr %library, i32 20011, ptr @may)\n"
+     "  call i32 @curl_easy_perform(ptr %library)", WRITES, {"main", "may"}, set()),
+    ("%option = load i32, ptr %own\n"
+     "  call i32 (ptr, i32, ...) @curl_easy_setopt(ptr %library, i32 10001, ptr %object)\n"
+     "  call i32 (ptr, i32, ...) @curl_easy_setopt(ptr %library, i32 %option, ptr @may)\n"
+     "  call i32 @curl_easy_perform(ptr %library)", WRITES, {"main", "may"}, set()),
+    ("call i32 (ptr, i32, ...) @curl_easy_setopt(ptr %library, i32 10010, ptr %object)\n  call void @may(ptr %library)",
+     "call i32 @curl_multi_socket_all(ptr %given, ptr null)", set(), {"may"}),
+    ("call i32 (ptr, i32, ...) @curl_easy_setopt(ptr %library, i32 10001, ptr %object)\n"
+     "  call i32 (ptr, i32, ...) @curl_easy_setopt(ptr %library, i32 20011, ptr @may)\n"
+     "  call i32 @curl_multi_socket_all(ptr %library, ptr null)", WRITES, {"may"}, {"main"}),
     ("call i32 @sqlite3_bind_text(ptr %library, i32 1, ptr %object, i32 3, ptr @may)", WRITES, {"may"}, set()),
     ("call i32 @sqlite3_bind_text(ptr %library, i32 1, ptr %object, i32 3, ptr @free)\n  call void @may(ptr %library)",
      "call i32 @sqlite3_finalize(ptr %given)", {"main", "may"}, set()),
@@ -335,7 +450,8 @@ WRITES = "%at = getelementptr i8, ptr %given, i64 8\n  store i32 1, ptr %at, ali
     ("call void @may(ptr %object)",
      "%node = call ptr @malloc(i64 64)\n"
      "  call void @_ZNSt8__detail15_List_node_base7_M_hookEPS0_(ptr %node, ptr %given)", {"may"}, set()),
-], ids=["library-memory", "asked-back", "while-it-works", "callback", "release", "later-release", "buffer",
+], ids=["library-memory", "asked-back", "while-it-works", "callback", "callback-of-some-option", "no-rule",
+        "callback-without-a-rule", "release", "later-release", "buffer",
         "stream-buffer", "messages", "list"])
 def test_what_a_library_was_given_can_change_later(
     tmp_path: Path, main: str, may: str, changes: set[str], unclear: set[str],
@@ -446,9 +562,9 @@ def of_the_target(text: str) -> str:
     """The same code, with debug information that puts every function into the target."""
     rows = [text, '!0 = !DIFile(filename: "/target/0.cpp", directory: "/target")',
             "!1 = !DISubroutineType(types: !2)", "!2 = !{null}"]
-    for number, name in enumerate(re.findall(r"^define .*@(\w+)\(", text, re.MULTILINE), 10):
-        rows[0] = re.sub(rf"^(define .*@{name}\(.*\)) {{$", rf"\1 !dbg !{number} {{\nentry:", rows[0], flags=re.MULTILINE)
-        rows.append(f'!{number} = distinct !DISubprogram(name: "{name}", scope: !0, file: !0, line: {number}, type: !1, '
+    for number, name in enumerate(re.findall(r'^define .*@("[^"]+"|\w+)\(', text, re.MULTILINE), 10):
+        rows[0] = re.sub(rf"^(define .*@{re.escape(name)}\(.*\)) {{$", rf"\1 !dbg !{number} {{\nentry:", rows[0], flags=re.MULTILINE)
+        rows.append(f'!{number} = distinct !DISubprogram(name: "{name.strip(chr(34))}", scope: !0, file: !0, line: {number}, type: !1, '
                     f"scopeLine: {number}, spFlags: DISPFlagDefinition)")
     return "\n".join(rows) + "\n"
 

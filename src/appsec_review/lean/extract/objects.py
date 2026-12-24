@@ -30,9 +30,13 @@ from .inventory import Program
 from .llir import PTR, Function, IRSyntaxError, Module, Type, Value
 from .pointers import (
     ANYWHERE,
+    BRIDGE,
+    BY_NUMBER,
     FOR_LATER,
     INLINE,
+    KEPT_APART,
     RESULT,
+    SET_BY_HEADERS,
     STRING,
     TABLES,
     ZERO,
@@ -43,8 +47,10 @@ from .pointers import (
     Reader,
     Shift,
     Sizes,
+    bridged,
     by_rule,
     outside,
+    references,
     renamed,
     shift,
 )
@@ -112,6 +118,8 @@ class Thing:
     span: Shift | None = None
     #: Whether it only holds text, so that no address is stored in it.
     text: bool = False
+    #: Whether nobody can store there: the compiler puts it where memory is only read, such as virtual tables.
+    constant: bool = False
     #: The inline texts of the strings in it, by where they start. They are things of their own, so that
     #: a pointer to a text is not one to the object. What is done to them counts for the object.
     texts: dict[Shift, Thing] = field(default_factory=dict)
@@ -262,6 +270,8 @@ class Objects:
         for what, n in self.kept.items():
             if what != "exception":
                 self.edge(self.nothing, n)
+        self.bridges: dict[tuple[str, int], Effects | None] = {}
+        self.rust: set[str] = set()  # the owners that already make every call that code in Rust can make
         self.waiting: list[Instance] = []
 
     # -- reading ----------------------------------------------------------------------
@@ -330,7 +340,7 @@ class Objects:
                 one = bodies[0]
                 if one is None:
                     assert isinstance(e.callee, Address)
-                    inner = outside(e.callee.name.split("\0")[1])
+                    inner = self.described(e.callee.name.split("\0")[1], e)
                 elif not self.in_target(one) and one not in self.asked and one not in stack and one != key:
                     code = self.code(one, (*stack, key))
                     if sum(e.op not in ("move", "read") for e in code.steps) <= self.small and not code.vararg:
@@ -344,6 +354,55 @@ class Objects:
         if not stack or not any(self._waits(e, stack) for e in out.steps):
             self.codes[key] = out
         return out
+
+    def described(self, name: str, call: Effect) -> Effects | None:
+        """What a function outside the build does in this call, if a rule says so."""
+        if name.startswith(BRIDGE):
+            return self.bridge(name, len(call.src))
+        # The instruction is another one if a rule makes this call.
+        args = call.ins.args if call.ins is not None and len(call.ins.args or ()) == len(call.src) else ()
+        k = BY_NUMBER.get(name, len(args))
+        found = outside(name, args[k].data if k < len(args) and args[k].kind == "int" else None)
+        if found is None or not any(isinstance(x, Address) for e in found.steps for x in e.src):
+            return found
+
+        def placed(x: Operand) -> Operand:
+            if not isinstance(x, Address):
+                return x
+            unit = next((u for u, d in self.units.items() if x.name in d.m.globals_text), None)
+            return None if unit is None else Address(f"{unit}\0{x.name}", x.shift)
+
+        return replace(found, steps=[renamed(e, placed) for e in found.steps])
+
+    def bridge(self, name: str, count: int) -> Effects | None:
+        """What code in Rust does that is called through the cxx crate, or None if this is not known.
+
+        By the documentation of cxx, Rust can use an object of an opaque class only through functions of the bridge,
+        and those are compiled with the program. A class with virtual functions is always opaque. So this is known if
+        the function is given nothing but references to such objects, and numbers. ``BRIDGE`` alone is the name of
+        every function that Rust hands out itself."""
+        if (name, count) not in self.bridges:
+            self.bridges[name, count] = self._bridge() if name == BRIDGE or self._opaque(name, count) else None
+        return self.bridges[name, count]
+
+    def _opaque(self, name: str, count: int) -> bool:
+        last = name.rsplit("$", 1)[1]
+        wrapper = re.compile(rf"_Z(?:N(?:\d+\w+?)+)?{len(last)}{last}E?(.+)")
+        found = {m[1] for d in self.units.values() for f in d.m.defines if (m := wrapper.fullmatch(f))}
+        classes = references(*found) if len(found) == 1 else None
+        return classes is not None and len(classes) == count and all(
+            not c or any(f"_ZTV{len(c)}{c}" in d.m.globals_text for d in self.units.values()) for c in classes)
+
+    def _bridge(self) -> Effects:
+        pool, key = self.kept["rust"], ("outside", BRIDGE)
+        if key not in self.things:
+            memory = self.shared(key, lambda: Thing("variable", "memory of code in Rust"))
+            self.edge(self.known(memory, ANYWHERE), pool)
+            self.edge(self.known(self.shared(("function", BRIDGE), lambda: Thing("function", BRIDGE))), pool)
+            self.edge(self.reader(memory, ANYWHERE), pool)
+            self.edge(pool, self.cell(memory, ANYWHERE))
+        return bridged(Address(f"{unit}\0{f}") for unit, d in self.units.items() for f in d.m.defines
+                       if f.startswith(BRIDGE))
 
     def _waits(self, e: Effect, stack: tuple[str, ...]) -> bool:
         return e.op == "call" and any(k in stack for k in self.direct(e) or ())
@@ -489,7 +548,8 @@ class Objects:
                 self.copied(copy, at, n)
             if thing.escaped:
                 self.edge(n, self.unknown)
-                self.edge(self.unknown, n)
+                if not thing.constant:
+                    self.edge(self.unknown, n)
         return n
 
     def reader(self, thing: Thing, at: Shift) -> int:
@@ -736,12 +796,13 @@ class Objects:
         if target in m.globals_text:
             g = m.global_var(target)
             if target in TABLES and not m.defines_global(target):
-                table = self.shared(("outside", target), lambda: Thing("variable", target))
+                table = self.shared(("outside", target), lambda: Thing("variable", target, constant=True))
                 for k, member in enumerate(TABLES[target].split(), 2):
                     self.edge(self.known(self.thing(unit, member)), self.cell(table, Shift(k * WORD)))
                 return table
             if not m.defines_global(target):
-                return self.shared(("outside", target), lambda: Thing("library", target))
+                kind, size = ("variable", WORD) if target in SET_BY_HEADERS else ("library", None)
+                return self.shared(("outside", target), lambda: Thing(kind, target, size))
             own = g.linkage in ("internal", "private")
             one = (unit if own else "", target)
             if one in self.things:
@@ -753,7 +814,8 @@ class Objects:
                 return self.text
             sizes = [self.size(u, v.ty) for u, v in all_of_it]
             out = self.things[one] = Thing("variable", target, None if None in sizes else max(filter(None, sizes), default=0),
-                                           aligned=all(v.align % WORD == 0 for _, v in all_of_it))
+                                           aligned=all(v.align % WORD == 0 for _, v in all_of_it),
+                                           constant=all(v.constant for _, v in all_of_it))
             for at, a, of_string in contents:
                 if of_string and a.shift == Shift(at + INLINE) and self.thing(*a.name.split("\0")) is out:
                     self.inline(out, Shift(at))
@@ -1188,15 +1250,27 @@ class Objects:
 
     def library_call(self, site: int, owner: str, dst: int | None, src: tuple[int | None, ...], name: str) -> None:
         self.targets[site].add(name)
-        rule = outside(name)
+        rule = self.described(name, self.calls[site][1])
         if rule is None:
             self.lost[owner].add(f"{name} is not part of the build")
+            for pool in (self.kept[p] for start, pools in KEPT_APART.items() if name.startswith(start) for p in pools):
+                self.edge(pool, self.unknown)
+                self.edge(self.unknown, pool)
             for x in src:
                 if x is not None:
                     self.edge(x, self.unknown)
             if dst is not None:
                 self.edge(self.unknown, dst)
             return
+        if name.startswith(BRIDGE):
+            if owner in self.rust:
+                for x in src:
+                    if x is not None:
+                        self.edge(x, self.kept["rust"])
+                if dst is not None:
+                    self.edge(self.kept["rust"], dst)
+                return
+            self.rust.add(owner)
         call = self.calls[site][1]
         steps = _shortened([_sized(e, call) for e in _without_numbers(rule, call)], self.reads is not None)
         code = _numbered(rule.parameters, steps, False)
@@ -1240,7 +1314,8 @@ class Objects:
         self.cell(thing, ANYWHERE)  # none for a text
         for n in list(thing.cells.values()):
             self.edge(n, self.unknown)
-            self.edge(self.unknown, n)
+            if not thing.constant:
+                self.edge(self.unknown, n)
 
     # -- answers -----------------------------------------------------------------------------
 
