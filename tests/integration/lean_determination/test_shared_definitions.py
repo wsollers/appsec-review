@@ -6,12 +6,14 @@ import re
 from pathlib import Path
 
 from appsec_review.lean.determination.expressions import BLOCK
-from appsec_review.lean.determination.helper_module import every_module, used_definitions
+from appsec_review.lean.determination.helper_module import MAPS, OBJECTS, every_module, used_definitions, with_definitions
 from appsec_review.lean.determination.proposition import LeanStatement
 from tests.integration.lean_determination import test_frame_compile as frame
+from tests.integration.lean_determination import test_maps_compile as maps
 from tests.integration.lean_determination import test_outside_compile as outside
-from tests.integration.lean_determination.test_statements_compile import MODELS, STATEMENTS, compiled
-from tests.unit.lean_determination.scenes import T
+from tests.integration.lean_determination.test_statements_compile import MODELS, STATEMENTS, compiled, reader
+from tests.unit.lean_determination.boxes import box
+from tests.unit.lean_determination.scenes import NO_UB, T
 
 # Together they use every template and every shared definition.
 TEMPLATES = {"SAFE": T.NO_UNDEFINED_BEHAVIOR, "COPIED": T.POSTCONDITION, "GUARDED": T.GUARDED_EFFECT, "BOUNDED": T.BOUNDED_OUTPUT}
@@ -54,3 +56,26 @@ def test_shared_and_written_out_definitions_give_the_same_statement(tmp_path: Pa
     assert len(equal) >= 4 * len(chosen)
     assert compiled(tmp_path, {**MODELS, **outside.MODELS, **frame.MODELS}, {
         **chosen, **{f"{name}OUT": written_out(row) for name, row in chosen.items()}}, UNFOLD + "\n".join(equal) + "\n") == {}
+
+
+def as_a_module(text: str) -> str:
+    """What a reader gets, in the order in which Lean has to read it."""
+    own, *more = re.split(r"^/-! (?=The definitions it uses from |The module `)", text, flags=re.MULTILINE)
+    more.sort(key=lambda row: not row.startswith("The definitions"))
+    rows = [*(row.partition("-/\n")[2] for row in more), own]
+    imports = [line for row in rows for line in row.splitlines() if re.match(r"import (CxxModel|Model\.\S+)$", line)]
+    # It says nowhere how a condition is decided.
+    return "\n".join((*dict.fromkeys(imports), "noncomputable section", "attribute [local instance] Classical.propDecidable",
+                      *(re.sub(r"^import .*\n", "", row, flags=re.MULTILINE) for row in rows)))
+
+
+def test_a_reader_gets_every_definition_that_the_statement_uses(tmp_path: Path) -> None:
+    words = {"STRINGS": reader("string(r, 4)", "apart(string(r + 200), r, 8)", "has_text(r)", "text(r) = c_text(ptr(r))").statement(NO_UB),
+             "BOX": reader("box(r)", "string(r + 16)").using(box()).statement(NO_UB)}
+    chosen = {**{name: STATEMENTS[name] for name in (*TEMPLATES, *MORE)}, **{name: outside.STATEMENTS[name] for name in OUTSIDE},
+              **frame.STATEMENTS, **{f"MAP{name}": row for name, row in maps.STATEMENTS.items()}, **words}
+    read = {name: with_definitions(row) for name, row in chosen.items()}
+    assert not [name for name, text in read.items() if re.search(r"^instance", text, re.MULTILINE)]
+    assert {name for name in (OBJECTS, MAPS) for text in read.values() if f"what nothing here uses of `{name}`" in text} == {OBJECTS, MAPS}
+    assert compiled(tmp_path, {**MODELS, **outside.MODELS, **frame.MODELS}, {}, "", **{
+        f"Read{number}": as_a_module(text) for number, text in enumerate(read.values())}) == {}

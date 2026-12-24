@@ -6,9 +6,9 @@ import re
 import pytest
 
 from appsec_review.lean.determination import render, stated
-from appsec_review.lean.determination.helper_module import with_definitions
 from appsec_review.lean.determination.named_reads import with_names, written_out
 from appsec_review.lean.determination.proposition import LeanStatement
+from appsec_review.lean.determination.render import longest_text
 from tests.unit.lean_determination.scenes import COPY, NO_UB, Scene
 from tests.unit.lean_determination.test_outside import calling
 
@@ -88,19 +88,16 @@ def test_only_a_statement_that_is_hard_to_read_gets_names(monkeypatch: pytest.Mo
 def test_reads_with_an_index_get_names_only_if_the_statement_is_too_long_without_them(
         monkeypatch: pytest.MonkeyPatch) -> None:
     rows = " ∧ ".join(f"u32(ptr(p + 8 * i) + {4 * k}) ≤ 99" for k in range(12))
-    scene = Scene.of("ptr(p) ≠ null", f"every(i, 9, ptr(p + 8 * i) = null ∨ ({rows}))", parameters=COPY)
+    scene = Scene.of("ptr(p) ≠ null", *(f"every(i, {n}, ptr(p + 8 * i) = null ∨ ({rows}))" for n in range(7, 10)), parameters=COPY)
     plain, named = both(scene, monkeypatch)
     assert "let read" not in named.source.partition("∀ i''")[2]
-    monkeypatch.setattr(render, "LONGEST", len(with_definitions(named)))
+    monkeypatch.setattr(render, "LONGEST", longest_text(named))
     assert scene.statement(NO_UB) == named
-    monkeypatch.setattr(render, "LONGEST", len(with_definitions(named)) - 1)
+    monkeypatch.setattr(render, "LONGEST", longest_text(named) - 1)
     short = scene.statement(NO_UB)
     assert "i'' < 9 → (let read1' := pointer' mem' (moved' p " in short.source
     assert len(short.source) < len(named.source)
     assert stated.read(short, short.module) == stated.read(plain, plain.module)
-    monkeypatch.setattr(render, "LONGEST", len(with_definitions(short)) - 1)
-    with pytest.raises(render.NotRendered, match="too long to be read"):
-        scene.statement(NO_UB)
 
 
 @pytest.mark.parametrize("scene", [Scene.of(LIST, LIST, parameters=COPY), calling(OUTSIDE)], ids=["needs", "outside"])

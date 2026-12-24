@@ -39,7 +39,7 @@ def program_rows(component: str, contract: ComponentContract, placements: Mappin
     images = {row.sha256: row for row in matcher.evidence.images}
     rows, named = [], set()
     for program in contract.programs:
-        main = matcher.place(Wanted(MAIN, None, MAIN, program.main_path, None, None))
+        main = matcher.place(Wanted(MAIN, program.main_path, MAIN, None, None, None))
         files = [row.binary for row in main.found if row.status == IN_BINARY
                  and row.source_check in ("debug_information", "build_record")]
         named |= {row.sha256 for row in files}

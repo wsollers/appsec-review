@@ -15,6 +15,7 @@ from appsec_review.storage.atomic import canonical_json_sha256
 from .blind_spots import STACK_ASSUMPTION, about_a_stop, hint_of, out_of_stack, why_unset
 from .claims import Claim, ClaimSet
 from .component import ExternalAssumption
+from .container_ends import why_absent
 from .description_tests import DescriptionRecord, FoundContradiction
 from .dependencies import (
     DecisionState,
@@ -50,6 +51,7 @@ from .member_bounds import MEMBER_ASSUMPTION, only_past_the_end, unseen, why_out
 from .model import FunctionCorrespondence, assumption_index
 from .proposition import FrozenProposition, check_coverage, check_proposition
 from .render import SAY_SET, describe, not_as_frozen, stated_questions, unset_can_leave
+from .stated_limits import beyond_use, leaves_the_whole, open_elements
 from .result import (
     AssumptionUse,
     BuildUse,
@@ -57,6 +59,7 @@ from .result import (
     CorrespondenceUse,
     Counterexample,
     DeterminationResult,
+    EndedDisagreement,
     RecordedCalls,
     RemovalEvidence,
     RuledOutInput,
@@ -211,11 +214,13 @@ def uncovered_locations(claim: Claim, proposition: FrozenProposition,
 
 def correspondence_use(function_id: str, state: DecisionState) -> CorrespondenceUse:
     """The level that currently holds; a record whose dependencies moved counts as none."""
-    record = state.correspondences.get(function_id)
+    record, known = state.correspondences.get(function_id), state.disagreements
+    ended = tuple(EndedDisagreement(*row) for row in known.ended(
+        state.manifest.function(function_id), state.graph)) if known is not None else ()
     if record is None:
-        return CorrespondenceUse(function_id, CorrespondenceLevel.NONE, None)
+        return CorrespondenceUse(function_id, CorrespondenceLevel.NONE, None, ended)
     current = not compare_dependencies(record.depends_on, correspondence_dependencies(function_id, state))
-    return CorrespondenceUse(function_id, record.level if current else CorrespondenceLevel.NONE, record.ref)
+    return CorrespondenceUse(function_id, record.level if current else CorrespondenceLevel.NONE, record.ref, ended)
 
 
 def _callers(assumption: ExternalAssumption, ground: Grounds, state: DecisionState) -> tuple[str, ...]:
@@ -509,6 +514,11 @@ def _blind_spots(claim: Claim, proposition: FrozenProposition, state: DecisionSt
     counted = _counts_memory(claim, proposition)
     unset = why_unset(claim, failure, kinds) if (
         proposition.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR) else None
+    if proposition.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
+        rows = (state.manifest.function(item) for item in proposition.stated_functions)
+        for text in dict.fromkeys(why_absent(claim, kinds, row, state.manifest, failure) for row in rows if row is not None):
+            if text is not None:
+                yield Obstacle(UndecidedReason.ABSENT_ELEMENT_NOT_CHECKED, None, f"{text} A proof would not rule it out.")
     if why is None and unset is None and not endless and not counted:
         return
     try:
@@ -520,6 +530,15 @@ def _blind_spots(claim: Claim, proposition: FrozenProposition, state: DecisionSt
         texts = [text for row in questions for text in unseen(row, only_past_end=only_past_the_end(claim, failure))]
         for text in dict.fromkeys(texts):
             yield Obstacle(UndecidedReason.MEMBER_BOUNDS_NOT_CHECKED, MEMBER_ASSUMPTION, f"{why}. {text}")
+        if not leaves_the_whole(claim, failure):
+            for text in dict.fromkeys(open_elements(row.function) for row in questions):
+                if text is not None:
+                    yield Obstacle(UndecidedReason.ELEMENT_BOUNDS_NOT_CHECKED, MEMBER_ASSUMPTION, (
+                        f"{why}. {text} The claim does not clearly say that the whole array or block is left."))
+        if proposition.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
+            for text in dict.fromkeys(item for row in questions for item in beyond_use(row, claim, state.manifest, failure)):
+                yield Obstacle(UndecidedReason.USED_PART_NOT_CHECKED, None, (
+                    f"{why}. {text} The claim could be about such an access. Only a property that states this limit can answer it."))
     if unset is not None:
         for name, text in dict.fromkeys(item for row in questions for item in unset_can_leave(row)):
             yield Obstacle(UndecidedReason.UNSET_DATA_NOT_COVERED, name, (
@@ -825,7 +844,8 @@ def _undecided_problems(result: DeterminationResult, claim: Claim, proposition: 
                   UndecidedReason.MODEL_CONTRADICTED, UndecidedReason.NATIVE_RESULT_NOT_MODELED,
                   UndecidedReason.STACK_USE_NOT_MODELED,
                   UndecidedReason.DISPUTED_ASSUMPTION, UndecidedReason.MEMBER_BOUNDS_NOT_CHECKED,
-                  UndecidedReason.UNSET_DATA_NOT_COVERED,
+                  UndecidedReason.ELEMENT_BOUNDS_NOT_CHECKED, UndecidedReason.USED_PART_NOT_CHECKED,
+                  UndecidedReason.ABSENT_ELEMENT_NOT_CHECKED, UndecidedReason.UNSET_DATA_NOT_COVERED,
                   UndecidedReason.RELEASE_NOT_MODELED, UndecidedReason.CONCURRENCY_NOT_MODELED,
                   UndecidedReason.COST_NOT_MODELED, UndecidedReason.ASSUMPTION_UNCONFIRMED,
                   UndecidedReason.STOP_NOT_ACCEPTED, UndecidedReason.FAILURE_CLASS_NOT_CONFIRMED,

@@ -14,6 +14,7 @@ can be excluded:
   Neither does a pointer that is ``errno``, or a function that returns the very object it was called on.
 
 Whether a claim is about such an access is decided by its rule and its words. Unclear words count.
+``stated_limits`` covers two limits inside one array: the end of an element, and the end of the part in use.
 """
 from __future__ import annotations
 
@@ -45,7 +46,7 @@ _THE = r"(?:(?:the|its|a|an|this|that|his|given|whole|entire|allocated|fixed|sta
 _MEMORY = (r"(?:end|bounds?|limits?|boundar\w+|buffers?|arrays?|sizes?|lengths?|capacity|memory|objects?|members?|fields?"
            r"|allocations?|blocks?|structs?|structures?|elements?|tables?|storage|space|vectors?|strings?|ranges?|stack|heap)\b")
 # An overflow of a number, which is no access.
-_OF_A_NUMBER = re.compile(
+OF_A_NUMBER = re.compile(
     r"\b(?:integers?|signed|unsigned|arithmetic|numeric(?:al)?|counters?|size_t|u?int\d*(?:_t)?"
     r"|(?:multiplication|product|addition|sum|subtraction)s?(?: of(?: \w+){1,5})?) (?:(?:can|could|may|might|will|would|does|silently|then|also|possibly) ){0,3}"
     rf"(?:over|under)flow\w*\b(?! {_THE}(?:\w+ ){{0,2}}{_MEMORY})"
@@ -112,9 +113,9 @@ _SAME_OBJECT = re.compile("|".join((
     r"_ZNSi(?:rs|3get|4read|5unget|5seekg|6ignore|7getline|7putback)\w+",
     r"_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE(?:aS|pL|6append|6assign|7replace|5eraseEmm|6insertEm)\w+",
     r"_ZN8nlohmann4jsonaSE(?:OS0_|RKS0_|S0_)")))
-_RANGES = ("readable", "writable", "initialized", "plain")
+RANGES = ("readable", "writable", "initialized", "plain")
 _TEXTS = ("terminated", "strlen", "lacks")
-_ORDER = ("≤", "<", "≥", ">")
+ORDER = ("≤", "<", "≥", ">")
 
 
 def why_out_of_bounds(claim: Claim, kinds: Iterable[ModelErrorKind] = (), derived_failure: str | None = None) -> str | None:
@@ -124,7 +125,7 @@ def why_out_of_bounds(claim: Claim, kinds: Iterable[ModelErrorKind] = (), derive
         return f"{named[0]} is about accesses outside an array"
     if _KINDS & {*kinds, *(() if hint is None else hint.error_kinds)}:
         return "the claimed error is an access outside an array"
-    text = _OF_A_NUMBER.sub(" ", words_of(claim, derived_failure))
+    text = OF_A_NUMBER.sub(" ", words_of(claim, derived_failure))
     said = _LEAVES.search(text) or (_MAY_LEAVE.search(text) if _is_open(claim) else None)
     return None if said is None else f"the claim says {said[0]!r}, so it could be about an access outside an array"
 
@@ -140,7 +141,7 @@ def only_past_the_end(claim: Claim, derived_failure: str | None = None) -> bool:
     """Whether the claim is clearly about an access behind the last byte, and in no way about one before the first."""
     text = words_of(claim, derived_failure)
     return _BACKWARD.search(text) is None and (
-        rule_of(claim) in _ONLY_FORWARD or _FORWARD.search(_OF_A_NUMBER.sub(" ", text)) is not None)
+        rule_of(claim) in _ONLY_FORWARD or _FORWARD.search(OF_A_NUMBER.sub(" ", text)) is not None)
 
 
 def lost_track(function: ModelFunction) -> str | None:
@@ -152,11 +153,11 @@ def lost_track(function: ModelFunction) -> str | None:
                 "object.")
     if not rows:
         return None
-    return (f"The model does not know where the array or member ends that is used at {_places(rows)}. So it reports "
+    return (f"The model does not know where the array or member ends that is used at {places_of(rows)}. So it reports "
             "nothing there when an access only reaches the next member of the same object.")
 
 
-def _places(rows: Collection[UncheckedLimit], most: int = 5) -> str:
+def places_of(rows: Collection[UncheckedLimit], most: int = 5) -> str:
     texts = list(dict.fromkeys(
         (f"{row.source_path}:{row.line}" if row.source_path else "a place without a line")
         + (f" (called from {row.called_from.source_path}:{row.called_from.line})"
@@ -204,23 +205,23 @@ def ties_of(symbol: str, ensures: Term) -> list[str]:
     It does not say how large that object is. The contract can promise more bytes of it than the description
     names, so no such place is harmless.
     """
-    links, problems = _links(list(_said(ensures)), (), _same_object(ensures) if _SAME_OBJECT.fullmatch(symbol) else ())[:2]
+    links, problems = _links(list(said_by(ensures)), (), _same_object(ensures) if _SAME_OBJECT.fullmatch(symbol) else ())[:2]
     return list(dict.fromkeys((*problems, *(show(row.leaf) for row in links if _name(row.left) != _name(row.right)))))
 
 
 def _same_object(ensures: Term) -> set[Term]:
     """What it says about the result being the first argument itself."""
-    return {row for leaf, holds in _said(ensures) if holds and (row := plain(leaf)).op == "="
+    return {row for leaf, holds in said_by(ensures) if holds and (row := plain(leaf)).op == "="
             and {show(side) for side in row.args} == {"result", "arg1"}}
 
 
 def promises_bytes(question: Question) -> bool:
     """Whether a condition says how many bytes there are behind a pointer. Those of a variable are known."""
     return any(_name(start).op != "variable"
-               for start, _ in _ranges([row for term in question.allowed for row in _said(term)]))
+               for start, _ in _ranges([row for term in question.allowed for row in said_by(term)]))
 
 
-def _said(term: Term, holds: bool = True, without: Term | None = None) -> Iterator[tuple[Term, bool]]:
+def said_by(term: Term, holds: bool = True, without: Term | None = None) -> Iterator[tuple[Term, bool]]:
     """Every comparison and fact, and whether the condition says it or only its opposite or a case for it.
 
     Alternatives that need ``without`` are left out. So is ``in_variable(p, x)`` next to ``not_in_variable(p)``: the
@@ -232,29 +233,29 @@ def _said(term: Term, holds: bool = True, without: Term | None = None) -> Iterat
         for row in rows:
             if (without is None or not holds or without not in required(row)) and not (
                     row.name == "in_variable" and row.args[:1] in free):
-                yield from _said(row, holds, without)
+                yield from said_by(row, holds, without)
     elif term.op == "→":
-        yield from _said(term.args[0], not holds, without)
-        yield from _said(term.args[1], holds, without)
+        yield from said_by(term.args[0], not holds, without)
+        yield from said_by(term.args[1], holds, without)
     elif term.op == "¬":
-        yield from _said(term.args[0], not holds, without)
+        yield from said_by(term.args[0], not holds, without)
     elif term.op in ("∧", "every"):
         for row in term.args:
-            yield from _said(row, holds, without)
+            yield from said_by(row, holds, without)
     elif term.op == "each":
-        yield from _said(term.args[1], holds, without)
+        yield from said_by(term.args[1], holds, without)
     elif term.op == "chained":
         yield replace(term, args=term.args[:2]), holds
         for row in term.args[2:]:
-            yield from _said(row, holds, without)
+            yield from said_by(row, holds, without)
     else:
         yield term, holds
         for row in counted(term):
-            yield from _said(row, True, without)
-            yield from _said(row, False, without)
+            yield from said_by(row, True, without)
+            yield from said_by(row, False, without)
 
 
-def _root(term: Term) -> tuple[Term, int | None]:
+def moved_from(term: Term) -> tuple[Term, int | None]:
     """The pointer that offsets are added to, and their sum if it is a fixed number."""
     at: int | None = 0
     while term.op.startswith("move"):
@@ -286,7 +287,7 @@ class _Link:
 
 def _tied(terms: Collection[Term], texts: Collection[str],
           harmless: Collection[Term] = ()) -> tuple[list[str], tuple[str, ...]]:
-    rows = [row for term in terms for row in _said(term)]
+    rows = [row for term in terms for row in said_by(term)]
     links, problems, inline = _links(rows, texts, harmless)
     ranges = list(_ranges(rows))
     # A variable has all bytes of its type, so another pointer into it can always lead to a part of something larger.
@@ -295,7 +296,7 @@ def _tied(terms: Collection[Term], texts: Collection[str],
     seen = []
     for text, leaves in inline.items():
         if any(at is None or size.high is None or not 0 <= at <= at + size.high <= _STRING_SIZE
-               for start, size in ranges for root, at in (_root(start),) if root == text):
+               for start, size in ranges for root, at in (moved_from(start),) if root == text):
             problems.append(show(leaves[0]))
         elif not _may_be_on_heap(text, leaves, terms):
             seen.append(text.name)
@@ -326,7 +327,7 @@ def _links(rows: Iterable[tuple[Term, bool]], texts: Collection[str],
         left, right = sorted(leaf.args, key=_is_moved)
         if "null" in (left.op, right.op):
             continue
-        root, at = _root(right)
+        root, at = moved_from(right)
         moved_once = right.op == "move+" and not _is_moved(right.args[0])
         if left.name == "ptr" and left.args == (root,) and at == _INLINE_AT and root.op == "parameter" and root.name in texts:
             inline.setdefault(root, []).append(leaf)
@@ -350,7 +351,7 @@ def _ranges(rows: Iterable[tuple[Term, bool]]) -> Iterator[tuple[Term, Term]]:
         for item in leaf.walk():
             if item.op != "fact":
                 continue
-            if item.name in _RANGES and holds:
+            if item.name in RANGES and holds:
                 yield item.args[0], item.args[1]
             elif item.name in _TEXTS:
                 yield item.args[0], _UNKNOWN
@@ -377,7 +378,7 @@ def _groups(links: Iterable[_Link]) -> list[list[_Link]]:
 
 def _name(pointer: Term) -> Term:
     """The pointer that offsets are added to, whether it was read before or after the call."""
-    return plain(_root(pointer)[0])
+    return plain(moved_from(pointer)[0])
 
 
 def _with_variable(group: Iterable[_Link]) -> bool:
@@ -394,7 +395,7 @@ def _is_one_thing(group: list[_Link], ranges: Iterable[tuple[Term, Term]]) -> bo
     sizes = {_name(item): 0 for link in group for item in (link.left, link.right)}
     for start, size in ranges:
         if (name := _name(start)) in sizes:
-            at = _root(start)[1]
+            at = moved_from(start)[1]
             if at is None or at < 0 or size.high is None or size.low != size.high:
                 return False
             sizes[name] = max(sizes[name], at + size.high)
@@ -445,7 +446,7 @@ def _may_touch(pointer: Term, group: Iterable[_Link]) -> bool:
 def _allows_zero(link: _Link) -> bool:
     if link.is_equal or link.size is not None or link.leaf.name == "separate":
         return True
-    if not link.holds or link.leaf.op not in _ORDER:
+    if not link.holds or link.leaf.op not in ORDER:
         return False
     low, high = link.leaf.args if link.leaf.op in ("≤", "<") else link.leaf.args[::-1]
     strict = link.leaf.op in ("<", ">")
@@ -458,7 +459,7 @@ def _is_before(pointer: Term, last: Collection[Term], starts: Collection[Term], 
     """Whether a condition puts the pointer before the end of the promised memory, and none puts it before the start."""
     def is_behind(link: _Link) -> bool:
         leaf = link.leaf
-        if not link.holds or _name(link.left) != pointer or _name(link.right) not in last or leaf.op not in (*_ORDER, "="):
+        if not link.holds or _name(link.left) != pointer or _name(link.right) not in last or leaf.op not in (*ORDER, "="):
             return False
         low, high = leaf.args[::-1] if leaf.op in ("≥", ">") or leaf.args[0].name == "distance" else leaf.args
         return high.name == "distance" and low.low is not None and low.low >= 0 and (leaf.op == "=" or high is (
@@ -479,10 +480,10 @@ def _may_be_on_heap(text: Term, leaves: list[Term], terms: Collection[Term]) -> 
 
     if not any(on_heap(row) for term in terms for item in term.walk() if item.op == "∨" for row in alternatives(item)):
         return False
-    for leaf, holds in (row for term in terms for row in _said(term, without=leaves[0])):
+    for leaf, holds in (row for term in terms for row in said_by(term, without=leaves[0])):
         lengths = [item for item in leaf.walk() if item.op == "fact" and item.name == "u64"
-                   and _root(item.args[0]) == (text, _LENGTH_AT)]
-        if leaf.op == "fact" and leaf.name in (*_RANGES, "separate") or not lengths:
+                   and moved_from(item.args[0]) == (text, _LENGTH_AT)]
+        if leaf.op == "fact" and leaf.name in (*RANGES, "separate") or not lengths:
             continue
         if not holds or leaf.op not in ("≤", "<") or leaf.args[0] != lengths[0] or lengths[0] in leaf.args[1].walk():
             return False
