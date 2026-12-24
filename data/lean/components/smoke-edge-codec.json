@@ -36,6 +36,14 @@
           "assumption_ids": [
             "guard-root"
           ]
+        },
+        {
+          "precondition_id": "json-hooks",
+          "statement": "cJSON's global variable global_hooks holds malloc, free and realloc.",
+          "lean_expr": "is_function(ptr(variable(global_hooks@third_party/cjson/cJSON.c)), \"malloc\") ∧ is_function(ptr(variable(global_hooks@third_party/cjson/cJSON.c) + 8), \"free\") ∧ is_function(ptr(variable(global_hooks@third_party/cjson/cJSON.c) + 16), \"realloc\")",
+          "assumption_ids": [
+            "json-hooks"
+          ]
         }
       ]
     },
@@ -137,6 +145,14 @@
           "assumption_ids": [
             "filter-session-name"
           ]
+        },
+        {
+          "precondition_id": "json-hooks",
+          "statement": "cJSON's global variable global_hooks holds malloc, free and realloc.",
+          "lean_expr": "is_function(ptr(variable(global_hooks@third_party/cjson/cJSON.c)), \"malloc\") ∧ is_function(ptr(variable(global_hooks@third_party/cjson/cJSON.c) + 8), \"free\") ∧ is_function(ptr(variable(global_hooks@third_party/cjson/cJSON.c) + 16), \"realloc\")",
+          "assumption_ids": [
+            "json-hooks"
+          ]
         }
       ]
     },
@@ -183,6 +199,14 @@
           "assumption_ids": [
             "route-text"
           ]
+        },
+        {
+          "precondition_id": "json-hooks",
+          "statement": "cJSON's global variable global_hooks holds malloc, free and realloc.",
+          "lean_expr": "is_function(ptr(variable(global_hooks@third_party/cjson/cJSON.c)), \"malloc\") ∧ is_function(ptr(variable(global_hooks@third_party/cjson/cJSON.c) + 8), \"free\") ∧ is_function(ptr(variable(global_hooks@third_party/cjson/cJSON.c) + 16), \"realloc\")",
+          "assumption_ids": [
+            "json-hooks"
+          ]
         }
       ]
     },
@@ -209,6 +233,14 @@
           "lean_expr": "writable(out_buf, 512) ∧ out_cap.toNat = 512 ∧ separate(json_text, strlen(json_text) + 1, out_buf, 512)",
           "assumption_ids": [
             "trace-output"
+          ]
+        },
+        {
+          "precondition_id": "json-hooks",
+          "statement": "cJSON's global variable global_hooks holds malloc, free and realloc.",
+          "lean_expr": "is_function(ptr(variable(global_hooks@third_party/cjson/cJSON.c)), \"malloc\") ∧ is_function(ptr(variable(global_hooks@third_party/cjson/cJSON.c) + 8), \"free\") ∧ is_function(ptr(variable(global_hooks@third_party/cjson/cJSON.c) + 16), \"realloc\")",
+          "assumption_ids": [
+            "json-hooks"
           ]
         }
       ]
@@ -687,6 +719,63 @@
       ]
     },
     {
+      "assumption_id": "json-hooks",
+      "kind": "data_invariant",
+      "statement": "cJSON gets and releases memory through three function pointers in its global variable global_hooks. They hold malloc, free and realloc, in this order. This is so when the program starts (json-hooks-start). In this build, only cJSON_InitHooks writes the variable, and nothing calls that function.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "cJSON, which is part of the program. The variable is static in cJSON.c. The rest of cJSON only reads it or passes its address on as a pointer to a constant.",
+      "formal_role": "hypothesis",
+      "lean_expr": "is_function(ptr(variable(global_hooks@third_party/cjson/cJSON.c)), \"malloc\") ∧ is_function(ptr(variable(global_hooks@third_party/cjson/cJSON.c) + 8), \"free\") ∧ is_function(ptr(variable(global_hooks@third_party/cjson/cJSON.c) + 16), \"realloc\")",
+      "origin": "model",
+      "source_refs": [
+        "third_party/cjson/cJSON.c struct internal_hooks",
+        "third_party/cjson/cJSON.c global_hooks",
+        "third_party/cjson/cJSON.c cJSON_InitHooks",
+        "third_party/cjson/cJSON.c cJSON_New_Item, cJSON_Delete"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ],
+      "keepers": {
+        "classes": [],
+        "established_by": [],
+        "kept_by": [
+          "anonymous-namespace-.JsonDocGuard.-JsonDocGuard:e6538c48a5",
+          "evaluate_json_filter:6f6ec0841d",
+          "parse_route_envelope:6a7dd50498",
+          "read_correlation_id:ca55a52b81"
+        ],
+        "ended_by": [],
+        "wordings": [],
+        "starts_by": "json-hooks-start"
+      }
+    },
+    {
+      "assumption_id": "json-hooks-start",
+      "kind": "caller_obligation",
+      "statement": "When the program starts, the three function pointers in global_hooks are malloc, free and realloc.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "cJSON.c defines the variable with internal_malloc, internal_free and internal_realloc as its first value. Except with Microsoft's compiler, these names stand for malloc, free and realloc.",
+      "formal_role": "ambient",
+      "lean_expr": null,
+      "origin": "model",
+      "source_refs": [
+        "third_party/cjson/cJSON.c global_hooks",
+        "third_party/cjson/cJSON.c internal_malloc, internal_free, internal_realloc"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
       "assumption_id": "external:uncompress",
       "kind": "library_behavior",
       "statement": "uncompress of zlib 1.2.11 unpacks the arg4 bytes at arg3 into the buffer arg1. The 8-byte number at arg2 says how much room that buffer has. The input, the buffer and the number must not overlap, and the input has to be set. The call returns for any input. It returns 0 if it unpacked all of the data, and a negative number otherwise. Afterwards the number at arg2 is how many bytes it unpacked, never more than the room there was, and after a 0 those bytes are set. The rest of the buffer can hold anything. It changes nothing else except errno. The memory it needs while it works is released before it returns. If it cannot get that memory, it returns a negative number.",
@@ -717,7 +806,7 @@
   "exclusions": [
     {
       "subject": "the JSON library (cJSON in third_party/cjson)",
-      "reason": "Four functions use cJSON, and their models contain its code. cJSON gets and releases memory through the function pointers in its global variable global_hooks, and nothing here says what that variable holds before a call. A cJSON document is a tree of memory blocks. The conditions on a guard describe only the first item of that tree."
+      "reason": "Four functions use cJSON, and their models contain its code. json-hooks says which functions cJSON gets and releases memory with. A cJSON document is a tree of memory blocks. The conditions on a guard describe only the first item of that tree."
     },
     {
       "subject": "the zlib library (third_party/zlib)",
