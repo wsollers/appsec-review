@@ -6,7 +6,8 @@ is a second name for ``low``. ``stop ir unreachable`` has the IR of its body, wi
 ``low from inc/a.h 3`` runs code that is written in that line of a header.
 ``table top constant ptr null`` is a variable, and ``text assembly .globl low`` is assembly outside functions.
 In front of a line, ``local`` keeps a function to its own file, ``image`` says it comes from a header of the
-compiler image and ``never`` declares that it does not return. ``fast`` in front of everything else keeps the
+compiler image, ``shared`` that it comes from the same line of ``inc/shared.h``, and ``never`` declares that it
+does not return. ``fast`` in front of everything else keeps the
 line for a compiler that optimizes, and ``slow`` for one that does not. A file whose first word is ``error`` does
 not compile.
 """
@@ -40,7 +41,7 @@ from appsec_review.lean.runner import LeanCommandOutcome
 from tests.unit.job_lean_model_generation.harness import scope_of
 
 COMMIT, TARGET, PROFILE = "a" * 40, "example/packets", "debug"
-WORDS = ("local", "image", "never")
+WORDS = ("local", "image", "shared", "never")
 NEVER = {"abort", "_exit", "exit", "other_end", "longjmp", "__cxa_throw", "llvm.trap", "llvm.ubsantrap", "_ZSt9terminatev"}
 IMAGE = OutsideSource("build-image:1", hashlib.sha256(b"image").hexdigest())
 LIBC = "/usr/lib/libc.so.6"
@@ -57,6 +58,7 @@ DEBUG = """!llvm.dbg.cu = !{{!0}}
 !4 = !{{!5, !5}}
 !5 = !DIBasicType(name: "unsigned int", size: 32, encoding: DW_ATE_unsigned)
 !6 = !DIFile(filename: "/usr/bin/../include/lib.h", directory: "/target")
+!7 = !DIFile(filename: "/target/inc/shared.h", directory: "/target")
 """
 
 
@@ -90,7 +92,7 @@ def compiled_form(path: str, text: str) -> str:
             marked[word].add(words.split()[0])
         if words.strip():
             rows.append((line, *words.split(maxsplit=2)))
-    local, image, never = marked.values()
+    local, image, shared, never = marked.values()
     here = {name for _, name, *_ in rows}
     body, debug = [HEAD], [DEBUG.format(path=path)]
     for line, name, kind, *rest in rows:
@@ -112,7 +114,7 @@ def compiled_form(path: str, text: str) -> str:
         marks = " #1" * (name in never) + " personality ptr @__gxx_personality_v0" * (" landingpad " in code)
         body.append(f"define {'internal' if name in local else 'dso_local'} i32 @{name}(i32 noundef %x){marks} "
                     f"!dbg !{scope} {{\nentry:\n{code}}}\n")
-        file = "!6" if name in image else "!1"
+        file = "!6" if name in image else "!7" if name in shared else "!1"
         debug.append(f'!{scope} = distinct !DISubprogram(name: "{name}", scope: {file}, file: {file}, line: {line}, type: !3, '
                      f"scopeLine: {line}, spFlags: DISPFlagDefinition, unit: !0)\n"
                      f"!{place} = !DILocation(line: {line}, column: 1, scope: !{scope})\n")
