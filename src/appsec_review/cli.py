@@ -343,6 +343,14 @@ GRAPH_JOB_IDS, POST_INDEX_JOB_IDS = _graph_order()
 MANUAL_JOB_IDS = frozenset({"job_poc_generation"})
 
 
+def _enabled_dependencies(selected: Iterable[str]) -> Mapping[str, tuple[str, ...]]:
+    """The dependencies Dagster uses: a disabled job's own producers take its place."""
+    dependencies = wave1_dependencies(frozenset(selected))
+    if dependencies is None:
+        raise ValueError("the enabled jobs do not form a complete review graph")
+    return dependencies
+
+
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(prog="appsec-review")
     root.add_argument("--config", default="appsec-review.toml",
@@ -725,9 +733,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         registry = builtin_registry()
         registry.require_matches(effective_config.jobs, surface="quick-review CLI")
         selected = active_job_ids(effective_config, (*GRAPH_JOB_IDS, *POST_INDEX_JOB_IDS))
-        dependencies = wave1_dependencies(frozenset(selected))
-        if dependencies is None:
-            raise ValueError("selected quick-review jobs do not form a valid review graph")
+        dependencies = _enabled_dependencies(selected)
         jobs = [registry.build(job_id) for job_id in selected]
         fingerprint = source_fingerprint(target_root)
 
@@ -815,7 +821,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         fingerprint = source_fingerprint(args.target)
         document = plan_repair(
             config, run_root, jobs, fingerprint, target_root=args.target,
-            restart_from_job=args.restart_from_job,
+            restart_from_job=args.restart_from_job, dependencies=_enabled_dependencies(selected),
         )
         print(json.dumps(document, sort_keys=True, indent=2))
         return 0
@@ -985,7 +991,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             fingerprint = None
         else:
             fingerprint = source_fingerprint(args.target)
-        graph = GraphRunner(config, jobs)
+        dependencies = config.collection_graph
+        if dependencies is None:
+            dependencies = _enabled_dependencies(selected)
+        graph = GraphRunner(config, jobs, dependencies=dependencies)
         if args.command == "plan-resume":
             decisions = graph.plan(args.run_id, fingerprint, restart_from_job=restart_from,
                                    target_root=args.target)

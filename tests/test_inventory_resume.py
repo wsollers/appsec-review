@@ -111,9 +111,7 @@ def test_resume_planner_reuses_current_and_reruns_on_fingerprint_change(tmp_path
     assert "target fingerprint identity changed" in changed[0].reasons
 
 
-def test_topological_restart_unlinks_descendants_while_preserving_upstreams_and_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    if not hasattr(Job, "upstream_job_ids"):
-        monkeypatch.setattr(Job, "upstream_job_ids", property(lambda self: self.all_dependencies), raising=False)
+def test_topological_restart_unlinks_descendants_while_preserving_upstreams_and_history(tmp_path: Path) -> None:
     cfg_path = write_config(tmp_path)
     cfg_path.write_text(
         cfg_path.read_text(encoding="utf-8")

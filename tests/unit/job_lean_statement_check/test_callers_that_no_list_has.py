@@ -15,7 +15,7 @@ from tests.unit.job_lean_statement_check.scene import SOURCE, functions_in, targ
 from tests.unit.job_lean_statement_check.test_direct_callers import (
     GENERATED, LIBRARY, NO_SOURCE, REFUTED, UNDECIDED, Asked, decide, scene, through,
 )
-from tests.unit.lean_determination.examples import Target, function, sha
+from tests.unit.lean_determination.examples import PATH, Target, function, sha
 
 DIRECT, EVERY, PROGRAM = DependencyKind.DIRECT_CALLERS, DependencyKind.TRANSITIVE_CALLERS, DependencyKind.PROGRAM
 LONG = "    size += 1;\n" * 30_000
@@ -123,10 +123,12 @@ def test_a_yes_does_not_count_when_nobody_knows_what_runs_a_caller_without_sourc
 def test_only_what_the_compiler_makes_to_start_the_program_needs_no_caller(
         tmp_path: Path, kind: DependencyKind, name: str, where: dict[str, object], ends: tuple[str, str | None]) -> None:
     place, source = scene()
-    place = replace(place, functions=(*place.functions, function(name, 900, name, ("parse",), **where)))
+    source += "static int first = parse(nullptr, 1000);\n"
+    place = replace(place, functions=(*place.functions, function(name, 900, name, ("parse",), unit=PATH, **where)))
     asks = Asked("no")
     assert decide(tmp_path, recorded(place, kind), source, asks).decided["V-1"] == ends
-    assert (f"{name}, which makes or destroys global objects" in told(asks)[1]) == (ends == REFUTED)
+    named = told(asks)[1]
+    assert name in named and (", which makes or destroys global objects" in named) == (ends == REFUTED)
 
 
 def test_start_up_code_that_calls_directly_still_counts_for_a_duty_of_the_direct_callers(tmp_path: Path) -> None:
