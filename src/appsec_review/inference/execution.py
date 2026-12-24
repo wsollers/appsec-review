@@ -28,7 +28,6 @@ from ._copilot_worker import last_queue_delay_ms, reset_last_queue_delay_ms
 from .cyber_filter import (
     ActiveDispatch,
     active_dispatch_scope,
-    build_policy_detail,
     is_cyber_refusal_exception,
     observe_inference_exception,
 )
@@ -36,6 +35,7 @@ from .errors import (
     CopilotRoutingError, ExecutionContractError, ExecutionLimit, FailureCategory, ModelOutputError,
     ModelTimeout, ModelTokenCapExceeded, PromptLimitExceeded, ProviderError, failure_category,
 )
+from .refusal_fallback import RefusalFallback, raise_if_refused, refusal_fallback_of
 from .request import Infer, ModelRequest, ModelResult, ReviewModelRequest, prepared_prompt
 from .usage import Usage, token_count
 
@@ -71,70 +71,22 @@ def _is_gemini_timeout_or_query_error(last_error: BaseException | None) -> bool:
     return False
 
 
-def _is_cyber_refusal_error(last_error: BaseException | None) -> bool:
-    return is_cyber_refusal_exception(last_error)
-
-
-def promote_copilot_cyber_refusal_for_failover(
-    error: BaseException,
-    *,
-    provider: str,
-    model: str,
-) -> BaseException:
-    """Allow cross-model Hydrogen rescue retry on hard or soft Copilot cyber/policy refusals."""
-    if (
-        not _is_cyber_refusal_error(error)
-        or str(provider).strip().lower() != "copilot-sdk"
-        or str(model).strip().lower() == _GEMINI_FAILOVER_MODEL
-    ):
-        return error
-    if isinstance(error, ProviderError):
-        norm_code = str(error.code or "").strip().lower()
-        target_code = error.code if norm_code in {"content_filter", "content_filter_json"} else "content_filter"
-        if error.retryable and target_code == error.code:
-            return error
-        return ProviderError(
-            str(error),
-            retryable=True,
-            code=target_code,
-            policy_detail=error.policy_detail,
-            provider_detail=error.provider_detail,
-        )
-    if isinstance(error, ModelOutputError):
-        raw_msg = f"{error.rejected_output or ''}\n{error.raw_response or ''}".strip() or str(error)
-        detail = build_policy_detail(
-            provider="copilot-sdk",
-            error_code=error.stop_reason or error.failure_class or "soft_content_filter",
-            error_type=error.failure_class or "soft_refusal",
-            raw_message=raw_msg,
-        )
-        return ProviderError(
-            "Copilot model returned a soft content-policy refusal",
-            retryable=True,
-            code="content_filter",
-            policy_detail=detail,
-            provider_detail={**detail, "soft_refusal": True},
-        )
-    return error
-
-
 def step_down_gemini_reasoning_on_timeout(
     request: ModelRequest | ReviewModelRequest,
     attempt: int,
     last_error: BaseException | None,
 ) -> ModelRequest | ReviewModelRequest:
-    """Apply the 3-tier Gemini deliberation-timeout ladder and Attempt-3 / cyber-refusal Hydrogen failover."""
+    """Apply the 3-tier Gemini deliberation-timeout ladder and its Attempt-3 Hydrogen failover.
+
+    A refusal is not a timeout: `RefusalFallback` handles it inside `Execution.call`.
+    """
     if (
         not isinstance(request, (ModelRequest, ReviewModelRequest))
         or type(attempt) is not int
         or attempt < 2
     ):
         return request
-    if _is_cyber_refusal_error(last_error):
-        if str(request.provider).strip().lower() == "copilot-sdk" and str(request.model).strip().lower() != _GEMINI_FAILOVER_MODEL:
-            return replace(request, model=_GEMINI_FAILOVER_MODEL, reasoning="high")
-        return request
-    if not _is_gemini_timeout_or_query_error(last_error):
+    if is_cyber_refusal_exception(last_error) or not _is_gemini_timeout_or_query_error(last_error):
         return request
     provider = str(request.provider).strip().lower()
     model = str(request.model).strip().lower()
@@ -311,6 +263,8 @@ class CallReceipt:
     provider_detail: dict[str, Any] | None = None
     model_limits: Mapping[str, Any] | None = None
     model_answer: Mapping[str, Any] | None = None
+    # The models that refused before this call; set only on calls to a refusal fallback model.
+    refusal_fallback: Mapping[str, Any] | None = None
 
 
 def _sanitize_provider_detail(error: BaseException | None) -> dict[str, Any] | None:
@@ -350,6 +304,7 @@ class Execution:
                  max_response_bytes: int | None = None, max_total_response_bytes: int | None = None,
                  guidance_sha256: str | None = None,
                  accounting: CallAccounting | None = None,
+                 refused_reply: Callable[[Any], bool] | None = None,
                  clock: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], None] = time.sleep,
                  check_cancelled: Callable[[], None] = safety.check_running) -> None:
@@ -372,7 +327,38 @@ class Execution:
         self.receipt_refs: list[dict[str, Any]] = []  # populated only after immutable publication
         self._last_error: BaseException | None = None
         self._retry_origin: tuple[str, str, str] | None = None
-        self._last_dispatched_target: tuple[str, str] | None = None
+        self.refusals = RefusalFallback(context=self.context, refused_reply=refused_reply)
+        self._call_start = 0
+        self.fallback_calls = 0  # part of `calls` and `max_calls`; the asked calls are the rest
+        self._call_fallback: dict[str, Any] | None = None
+        # The request as last sent. A refusal or a timeout step can have moved it to another model.
+        self.last_request: ModelRequest | ReviewModelRequest | None = None
+
+    @property
+    def last_call_receipts(self) -> tuple[CallReceipt, ...]:
+        """The dispatches of the latest `call`: the asked model, then each refusal fallback model."""
+        return tuple(self.receipts[self._call_start:])
+
+    @property
+    def last_call_usage(self) -> Usage:
+        """What the latest `call` used in total, refused dispatches included."""
+        usages = [item.usage for item in self.last_call_receipts if item.dispatched]
+        if len(usages) > 1:
+            return Usage.combine(usages, source=usages[-1].source)
+        return usages[0] if usages else Usage.from_result(None)
+
+    @property
+    def last_call_fallback(self) -> dict[str, Any] | None:
+        """Who refused and who answered the latest `call`, as a record; None when no model refused.
+
+        `earlier_calls` are the calls before the last one, whose usage the last receipt doesn't hold.
+        """
+        if self._call_fallback is None:
+            return None
+        return {**self._call_fallback, "earlier_calls": [
+            {"model": item.requested_model, "invocation_id": item.invocation_id,
+             "failure_code": item.failure_code or item.category, **item.usage.actual}
+            for item in self.last_call_receipts[:-1] if item.dispatched]}
 
     def extend_for_remediation(self, *, extra_calls: int = 1, extra_timeout_seconds: float = 0.0) -> None:
         """Grant bounded call/deadline headroom for an active response-remediation attempt."""
@@ -384,21 +370,9 @@ class Execution:
             self.deadline.extend(float(extra_timeout_seconds))
 
     def retry(self, attempt: int, error: BaseException | FailureCategory, policy: RetryPolicy) -> bool:
-        check_error: BaseException | FailureCategory = error
         if isinstance(error, BaseException):
-            if self._last_dispatched_target is not None:
-                check_error = promote_copilot_cyber_refusal_for_failover(
-                    error,
-                    provider=self._last_dispatched_target[0],
-                    model=self._last_dispatched_target[1],
-                )
-            self._last_error = check_error
-        allowed = policy.allows(attempt, check_error) or (
-            check_error is not error
-            and isinstance(error, BaseException)
-            and policy.allows(attempt, error)
-        )
-        if not allowed:
+            self._last_error = error
+        if not policy.allows(attempt, error):
             return False
         self.deadline.wait(policy.delay(attempt), sleep=self.sleep)
         return True
@@ -434,6 +408,11 @@ class Execution:
     def call(self, infer: Infer, request: ModelRequest | ReviewModelRequest, *,
              timeout_seconds: int, retry_count: int = 0, retry_reason: str | None = None,
              step_down_on_timeout: bool = True) -> ModelResult:
+        """Dispatch one request; if its model refuses it, the refusal fallback models get it too.
+
+        The fallback calls come on top of `max_calls`, but share the deadline and the accounting of
+        this conversation. `last_call_receipts` holds one receipt for each of them.
+        """
         if not isinstance(request, (ModelRequest, ReviewModelRequest)):
             raise ExecutionContractError("unsupported inference request contract")
         from .input_verification import verify_and_remediate_request_input
@@ -447,31 +426,50 @@ class Execution:
             raise ExecutionContractError("retry_count must be a non-negative integer")
         if retry_reason is not None and retry_reason not in {value.value for value in FailureCategory}:
             raise ExecutionContractError("retry_reason must be a closed failure category")
+        asked = (request.provider, request.model, request.reasoning)
+        request_to_send = self.refusals.route(request)
         if retry_count == 0:
-            self._retry_origin = (request.provider, request.model, request.reasoning)
-        elif (
-            step_down_on_timeout
-            and (
-                retry_reason in {FailureCategory.TIMEOUT.value, FailureCategory.PROVIDER.value}
-                or _is_cyber_refusal_error(self._last_error)
-            )
-            and (
-                self._retry_origin is None
-                or (request.provider, request.model, request.reasoning) == self._retry_origin
-            )
-        ):
-            prior_error = self._last_error
-            if prior_error is None:
-                prior_error = (
+            self._retry_origin = asked
+        elif (step_down_on_timeout
+              and retry_reason in {FailureCategory.TIMEOUT.value, FailureCategory.PROVIDER.value}
+              and self._retry_origin in (None, asked)):
+            stepped = step_down_gemini_reasoning_on_timeout(
+                request_to_send, retry_count + 1,
+                self._last_error or (
                     ModelTimeout("retry after timeout")
                     if retry_reason == FailureCategory.TIMEOUT.value
-                    else ProviderError("retry after provider error", retryable=True, code="session_error")
-                )
-            request = step_down_gemini_reasoning_on_timeout(request, retry_count + 1, prior_error)
-        self._last_dispatched_target = (
-            str(request.provider).strip().lower(),
-            str(request.model).strip().lower(),
-        )
+                    else ProviderError("retry after provider error", retryable=True, code="session_error")))
+            if not self.refusals.has_refused(stepped.model):
+                request_to_send = stepped
+        fallback = self.refusals.applies(request)
+        self._call_start, self._call_fallback = len(self.receipts), None
+
+        def dispatch(candidate: ModelRequest | ReviewModelRequest) -> ModelResult:
+            calls, extra = self.calls, int(len(self.receipts) > self._call_start)
+            self.max_calls += extra
+            try:
+                return self._dispatch(infer, candidate, timeout_seconds=timeout_seconds, retry_count=retry_count,
+                                      retry_reason=retry_reason, check_refusal=fallback)
+            finally:
+                if self.calls == calls:
+                    self.max_calls -= extra
+                else:
+                    self.fallback_calls += extra
+
+        try:
+            result = self.refusals.call(dispatch, request, retry=retry_reason is not None,
+                                        first=request_to_send)
+        except BaseException as exc:
+            self._last_error = exc
+            self._call_fallback = refusal_fallback_of(exc) or self.refusals.provenance()
+            raise
+        self._call_fallback = refusal_fallback_of(result)
+        return result
+
+    def _dispatch(self, infer: Infer, request: ModelRequest | ReviewModelRequest, *,
+                  timeout_seconds: int, retry_count: int, retry_reason: str | None,
+                  check_refusal: bool) -> ModelResult:
+        self.last_request = request
         encoded = _json(asdict(request))
         request_hash = hashlib.sha256(encoded).hexdigest()
         guidance_hash = self.guidance_sha256 or (
@@ -481,6 +479,7 @@ class Execution:
             guidance_hash = _digest({"guidance": request.guidance_text
                                     if isinstance(request, ReviewModelRequest) else request.guidance,
                                     "role": request.role, "persona": request.persona})
+        before = self.refusals.provenance()
         invocation, started = uuid4().hex, self.deadline.clock()
         fields = self._fields(request, invocation, request_hash, guidance_hash, retry_count, retry_reason) \
             if self.context is not None else {}
@@ -510,6 +509,10 @@ class Execution:
                         reservation = self.accounting.reserve(request)
                 finally:
                     queue_delay_ms = max(0, int((self.deadline.clock() - queued) * 1000))
+            dispatch = ActiveDispatch(
+                context=self.context, execution_id=self.execution_id, invocation_id=invocation,
+                sequence=len(self.receipts) + 1, request_sha256=request_hash, guidance_sha256=guidance_hash,
+                retry_count=retry_count, retry_reason=retry_reason)
             with prepared_prompt(request) as prompt_metrics:
                 self.deadline.remaining()
                 fields.update(prompt_metrics)
@@ -519,24 +522,13 @@ class Execution:
                 call_started = self.deadline.clock()
                 reset_last_queue_delay_ms()
                 try:
-                    with active_dispatch_scope(
-                        ActiveDispatch(
-                            context=self.context,
-                            execution_id=self.execution_id,
-                            invocation_id=invocation,
-                            sequence=len(self.receipts) + 1,
-                            request_sha256=request_hash,
-                            guidance_sha256=guidance_hash,
-                            retry_count=retry_count,
-                            retry_reason=retry_reason,
-                        )
-                    ):
+                    with active_dispatch_scope(dispatch):
                         dispatch_phase = "model.replay" if usage.source == "replay" else "model.dispatch"
                         try:
                             with model_activity(model_root, dispatch_phase, fields):
                                 result = infer(request, timeout_seconds=timeout)
                         except BaseException as dispatch_exc:
-                            if _is_cyber_refusal_error(dispatch_exc):
+                            if is_cyber_refusal_exception(dispatch_exc):
                                 observe_inference_exception(request, dispatch_exc)
                             raise
                 finally:
@@ -555,6 +547,9 @@ class Execution:
             if not isinstance(result.proposal, Mapping):
                 raise ModelOutputError("model reply must be an object")
             response_hash = hashlib.sha256(payload).hexdigest()
+            if check_refusal:
+                with active_dispatch_scope(dispatch):
+                    raise_if_refused(request, result)
             if result.raw_response is not None and not isinstance(result.raw_response, str):
                 raise ExecutionContractError("ModelResult.raw_response must be text")
             try:
@@ -642,7 +637,7 @@ class Execution:
                 queue_delay_ms, call_latency_ms, prompt_metrics, reused if type(reused) is bool else None,
                 token_count(getattr(connection, "client_cold_start_ms", None)),
                 provider_detail, getattr(connection, "model_limits", None),
-                getattr(connection, "model_answer", None))
+                getattr(connection, "model_answer", None), before)
             self.receipts.append(receipt)
             if self.context is not None:
                 context = self.context
@@ -666,6 +661,7 @@ class Execution:
                     provider_detail=receipt.provider_detail,
                     model_limits=receipt.model_limits,
                     model_answer=receipt.model_answer,
+                    refusal_fallback=receipt.refusal_fallback,
                     accounting_error_class=receipt.accounting_error_class,
                     execution_mode="replay" if usage.source == "replay" else "inference",
                     usage_source=usage.source, usage_unavailable_reason=usage.unavailable_reason, **usage.actual)

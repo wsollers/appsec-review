@@ -20,6 +20,7 @@ from appsec_review.review.capability import CellCapability, IN_PROCESS_TOOLS
 from appsec_review.review.cells import RECEIPT_SCHEMA, CellOutcome, CellSpec
 from appsec_review.review.chain_composition import AttackChainCompositionSettings, ChainStepFinding
 from appsec_review.review.identity import make_id, sha256_hex
+from appsec_review.review.independence import ActorRecord
 from appsec_review.review.ledger import LedgerWriter, Projection
 from appsec_review.review.models import (
     ChainStatus,
@@ -442,6 +443,7 @@ class _ChallengePlan:
     proposal: policy.Proposal
     inputs: dict[str, Any]
     cell: _Cell
+    peers: tuple[ActorRecord, ...]
     independent: bool
     reason: str | None
     validate: Callable[[Mapping[str, Any]], list[str]] | None
@@ -1047,7 +1049,7 @@ def challenge(
                 return errors
 
             validate_fn = validate
-        plans.append(_ChallengePlan(proposal, inputs, cell, independent, reason, validate_fn))
+        plans.append(_ChallengePlan(proposal, inputs, cell, tuple(peers), independent, reason, validate_fn))
 
     launchable = [plan for plan in plans if plan.reason is None]
     worker_limit = max(1, min(int(max_workers), MAX_CHALLENGE_WORKERS))
@@ -1086,7 +1088,9 @@ def challenge(
         proposal = plan.proposal
         inputs = plan.inputs
         cell = plan.cell
-        independent = plan.independent
+        # Checked again on the model that answered: a refusal can have moved the challenge to another one.
+        independent = plan.independent and policy.independent(
+            _actor(cell), plan.peers, distinct_model=(kind == "weakest_link_verifier"))
         reason = plan.reason
         if reason is not None:
             cell.record, gap = _not_launched(cell, reason, GapClass.CHAIN_GAP)
@@ -1401,7 +1405,8 @@ def _verify_actor_receipt(run_root: Path, projection: Projection, actor, kind: s
         raise IntegrityError("chain challenge receipt is not its terminal cell's receipt")
     receipt = read_artifact(run_root, policy.document(expected))
     if (receipt.get("schema") != RECEIPT_SCHEMA or receipt.get("cell_id") != cell_id
-            or receipt.get("provider") != actor.provider or receipt.get("model") != actor.model
+            or receipt.get("provider") != actor.provider
+            or (receipt.get("effective_model") or receipt.get("model")) != actor.model
             or receipt.get("status") != status or receipt.get("attempt") != record.attempts
             or receipt.get("validator_version") != policy.POLICY or not receipt.get("turns")):
         raise IntegrityError("chain actor, status and original cell receipt disagree")
