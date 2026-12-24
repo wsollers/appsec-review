@@ -46,6 +46,7 @@ from appsec_review.lean.determination.vocabulary import CorrespondenceLevel, Dis
 from appsec_review.lean.extract.inventory import printable
 from appsec_review.lean.extract.library import Key
 
+from .broken import Inputs, Replay, broken_inputs, input_sha256, replays
 from .described import LATER, Described, descriptions, from_comparison, not_run, outdated_answers, still_stands
 from .shared import ContractComparisons, Origin
 
@@ -150,11 +151,15 @@ class _Results:
     keep: Callable[[str, str], None]
     #: The earlier differences that each comparison had to run again, by function ID.
     again: Mapping[str, tuple[ModelDisagreement, ...]] = field(default_factory=dict)
+    #: The inputs that broke an earlier text of a description, by function and assumption ID.
+    broken: Mapping[str, Mapping[str, Inputs]] = field(default_factory=dict)
     #: The function IDs of the manifest by compiled unit and linker name.
     names: Callable[[], Mapping[Key, str]] = dict
 
-    def done(self, name: str, result: Comparison, extra_ms: int = 0) -> None:
-        """``extra_ms`` is the time of failed attempts, which the comparison library does not know about.
+    def done(self, name: str, result: Comparison, extra_ms: int = 0,
+             ran: Mapping[str, Replay] | None = None) -> None:
+        """``extra_ms`` is the time of failed attempts, which the comparison library does not know about. ``ran`` is
+        what the transcript says about saved inputs, for a result that came without it.
 
         Changes nothing if the outcome can't be written, because then only this function may stay without one."""
         out, described = self.out, self.out.described
@@ -169,7 +174,11 @@ class _Results:
         else:
             again = rechecked(result, self.again.get(name, ()), names)
             record, spent = _timed(correspondence(self.state, name, result, self.harness, again=again), extra_ms), 0
-        found = [from_comparison(self.state, self.harness, self.rows[item], record, result, cost)
+        broken = self.broken.get(name, {})
+        if broken and ran is None:
+            ran = replays(result.transcript)
+        found = [from_comparison(self.state, self.harness, self.rows[item], record, result, cost,
+                                 _answers(item, broken.get(item, {}), ran or {}))
                  for item, cost in self._missing(name, record, spent, described)]
         differ = {row.disagreement_id: row for row in differences(self.state, name, result, self.harness, names)}
         _read_back({name: record}, {row.tests_id: row for row in found}, differ)
@@ -205,6 +214,15 @@ class _Results:
         found = [item for item in needed(self.state.manifest, name, self.rows) if tests_id(item, record) not in described]
         share = round(spent_ms / max(1, len(found)))
         return [(item, Cost(wall_ms=share, container_ms=share)) for item in found]
+
+
+def _answers(assumption_id: str, inputs: Inputs, ran: Mapping[str, Replay]) -> dict[str, str | None]:
+    """What is wrong with the answer to each input that broke an earlier text of the description, by its digest."""
+    answers = {}
+    for case, calls in inputs.items():
+        answer = ran.get(digest := input_sha256(case))
+        answers[digest] = answer.problem(assumption_id, calls) if answer else "the comparison did not report on the input"
+    return answers
 
 
 def _read_back(records: Mapping[str, FunctionCorrespondence], described: Mapping[str, DescriptionTests],
@@ -313,13 +331,14 @@ class ComponentUpdate:
 
     ``start`` prepares the comparison. It is called only when some function needs one and time is left.
     ``shared`` has what other contracts compared in this run. ``earlier`` are the differences between a model and
-    its code that earlier rounds of any contract saw. ``names`` is called once there is one to write down.
+    its code that earlier rounds of any contract saw, and ``broken`` their tests with a contradicted description.
+    ``names`` is called once there is a difference to write down.
     """
 
     def __init__(self, state: DecisionState, harness: Harness, start: Callable[[], Comparisons],
                  previous: CorrespondencePart | None, shared: ContractComparisons,
                  keep: Callable[[str, str], None], names: Callable[[], Mapping[Key, str]] = dict,
-                 earlier: Sequence[ModelDisagreement] = ()) -> None:
+                 earlier: Sequence[ModelDisagreement] = (), broken: Sequence[DescriptionTests] = ()) -> None:
         if state.native_environment_sha256 != harness.sha256:
             raise ValueError("the decision state names a different native environment")
         self.state, self.start, self.shared = state, start, shared
@@ -352,7 +371,8 @@ class ComponentUpdate:
                     self.planned[name], action=UpkeepAction.REDO,
                     reason="inputs on which the model and the code differed before have to run again")
         self.out = ComponentRound(records=dict(kept), kept=tuple(sorted(kept)))
-        self.results = _Results(state, harness, self.out, rows, keep, names=cache(names))
+        self.results = _Results(state, harness, self.out, rows, keep, names=cache(names),
+                                broken=broken_inputs(state, rows, broken))
         unknown = _carry_over(self.results, saved)
         #: Functions without a result so far.
         self.left = {row.function_id: row for row in state.manifest.functions
@@ -371,7 +391,9 @@ class ComponentUpdate:
 
     def _again(self, name: str) -> tuple[str, ...]:
         """The saved inputs that a comparison of the function has to run."""
-        return tuple(dict.fromkeys(item.case for item in self.results.again.get(name, ()) if item.case is not None))
+        return tuple(dict.fromkeys((
+            *(item.case for item in self.results.again.get(name, ()) if item.case is not None),
+            *(case for inputs in self.results.broken.get(name, {}).values() for case in inputs))))
 
     @property
     def waiting(self) -> list[ModelFunction]:
@@ -389,7 +411,7 @@ class ComponentUpdate:
             try:
                 if (made := self.shared.find(row, self._again(name))) is None:
                     continue
-                self.results.done(name, made.result, self.spent[name])
+                self.results.done(name, made.result, self.spent[name], made.ran)
             except Exception:  # noqa: BLE001 - the function is then compared here, which reports what is wrong
                 continue
             self.out.taken[name] = made.origin
@@ -512,7 +534,8 @@ def _carry_over(results: _Results, saved: Mapping[str, DescriptionTests]) -> set
     for name in results.out.kept:
         record = results.out.records[name]
         for item in needed(results.state.manifest, name, results.rows):
-            if (tests := still_stands(results.state, results.rows[item], record, saved)) is None:
+            asked = [input_sha256(case) for case in results.broken.get(name, {}).get(item, ())]
+            if (tests := still_stands(results.state, results.rows[item], record, saved, asked)) is None:
                 unknown.add(name)
             else:
                 results.out.described[tests.tests_id] = tests
