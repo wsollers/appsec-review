@@ -36,6 +36,7 @@ from appsec_review.lean.compare.descriptions import check_calls, lean_module, mo
 from appsec_review.lean.compare.inputs import Buffer, parameters
 from appsec_review.lean.compare.inputs import Case as Input
 from appsec_review.lean.compare.judge import (
+    NULL_BASE,
     Case,
     NotLinked,
     Run,
@@ -369,6 +370,10 @@ def examine(run: Run, relaxed: Run | None, native: Run, case: Case, claimed: Col
         if used_null(native, place):
             also = f"; memory build: {said(native.memory)}" if native.memory is not None else ""
             return Failure(K.NULL_DEREFERENCE, place, True, f"Native: {said(native)}{also}.")
+    if K.NULL_DEREFERENCE in claimed and last.kind == "nullArith" and (
+            verdict.result == "error" or verdict.why == NULL_BASE) and (place := null_crash(native)) is not None:
+        # The model stops at an address made from the null pointer, and the native code where it uses that address.
+        return Failure(K.NULL_DEREFERENCE, place, True, f"Native: {said(native)}.")
     if verdict.result == "error":
         loaded = last.kind == "uninitRead" and native.memory is not None
         blamed = native.memory if loaded and native.memory is not None else native
@@ -1477,6 +1482,8 @@ class _Runs(_Asked):
             return counts and not answer.refused and self.start == self.question.start
         runs = [r for r in (answer.run, answer.relaxed) if r is not None and r.status == "ub"]
         for r in runs:
+            if r.kind == "nullArith" and K.NULL_DEREFERENCE in self.question.claimed:
+                return True  # The native code can use the null pointer on a later line.
             here = r.site and self.locate(r.site)
             place = here and in_target(*here)
             # Only the native run tells whether a library function used the null pointer.

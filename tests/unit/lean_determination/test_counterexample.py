@@ -405,6 +405,17 @@ def test_a_null_argument_is_a_null_dereference_only_when_the_native_code_used_it
     assert (unknown.kind, unknown.reproduced) == (K.NULL_DEREFERENCE, True)
 
 
+def test_an_address_made_from_null_is_a_null_dereference_where_the_native_code_uses_it() -> None:
+    """The model stops at the address itself. No sanitizer does, so the crash can be on a later line."""
+    for line in (2, 9):
+        crash = report("SEGV on unknown address 0x00000000000c", line, access="read")
+        found = examined("nullArith", crash, K.NULL_DEREFERENCE)
+        assert (found.kind, found.place, found.reproduced) == (K.NULL_DEREFERENCE, ("src/row.c", line), True)
+        assert not examined("nullArith", crash, K.INVALID_POINTER_ARITHMETIC).reproduced
+    for other in (Run("ok"), report("SEGV on unknown address 0x7f0000001000", 9)):
+        assert not examined("nullArith", other, K.NULL_DEREFERENCE).reproduced
+
+
 def test_an_uninitialized_read_needs_the_memory_build() -> None:
     quiet = Run("ok")
     missing = examined("uninitRead", quiet, K.UNINITIALIZED_READ)
