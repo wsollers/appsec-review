@@ -97,6 +97,11 @@ _STRING = re.compile(
 _STRING_SIZE, _INLINE_AT, _LENGTH_AT = 32, 16, 8
 _FROM_HEAP = ("from_heap", "from_new", "from_new_array", "from_malloc")
 
+# What says that two things share no memory, and what says that one is a part of the other. The last four are words
+# of a library, such as ``apart(packet(p), string(q))``.
+_APART = frozenset({"separate", "different_objects", "apart", "distinct", "disjoint"})
+_WITHIN = frozenset({"in_variable", "inside"})
+
 # Library functions that return a pointer into the array they were given, or store one. It is the same array.
 _SAME_ARRAY = re.compile(
     r"(?:__)?(?:isoc\d+_)?(?:w?mem(?:p?cpy|move|set|r?chr|mem|ccpy)|rawmemchr|stp?n?cpy|str(?:n?cpy|n?cat|lcpy|lcat|r?chr|chrnul"
@@ -314,9 +319,9 @@ def _links(rows: Iterable[tuple[Term, bool]], texts: Collection[str],
         if plain(leaf) in harmless:
             continue
         links.extend(_Link(leaf, holds, *item.args) for item in leaf.walk() if item.name == "distance")
-        if leaf.name in ("separate", "different_objects") and not holds:
+        if leaf.name in _APART and not holds:
             problems.append(f"that {show(leaf)} is false")
-        if leaf.name == "in_variable" and holds:
+        if leaf.name in _WITHIN and holds:
             problems.append(show(leaf))
         if leaf.op == "linked":
             # What it says about each entry is not compared with what is said about other pointers.
