@@ -57,6 +57,42 @@ by abandoning a thread. The `Infer` contract requires a transport to honor the s
 finish or positively diagnose cleanup, and never return a success while cleanup is unconfirmed.
 Provider implementations, rather than an extra runtime supervisor, own process/SDK cancellation.
 
+## Fixed text in the system part of a request
+
+Copilot caches the system text across sessions, but never the start of a message. A worker that sends the
+same long text with every question should therefore use `FixedTextRequest` (`inference/request.py`) in place
+of `ModelRequest`. It takes one more value, the name of a listed text:
+
+```python
+FixedTextRequest(role="lean_proof_writer", fixed_text_name="lean-proof-writer", ...)
+```
+
+The list is `pipeline/guidance/fixed-texts.json`: for each name, the only role that may use it and its files
+in order. `guidance/fixed_text.py` reads them whole when the request is built. A request can't supply text
+of its own, so target code, claims and model answers have no way in. Only files under
+`pipeline/prompt-fragments`, `pipeline/skills` and `src/appsec_review` are accepted, without links or `..`, and
+a runtime skill only if it is registered for the job of that role's worker.
+
+| Provider | Where the text goes |
+|---|---|
+| `copilot-sdk` | `system_message` in `append` mode |
+| `anthropic-api` | start of `system`, before persona and role (the adapter sets no cache markers) |
+| `claude-cli` | start of the message, because the CLI gets only a message |
+
+The text and the path and SHA-256 of every file are part of the request. Its digest, recording, replay and
+byte limit include them, saved wire prompts contain the text, and a copy made with `replace()`, such as a
+request to a fallback model, loads the same text again. Requests of the other two classes don't change.
+
+Measured with `claude-opus-5.6` and the 140,913 characters of `lean-proof-writer`, in two separate processes
+one after the other: the first call wrote 68,011 of its 69,371 input tokens to the cache, the second read
+68,416 and wrote 951. Calls that start at the same time weren't measured. Each may write the text itself, so
+let one call finish before starting several in parallel.
+
+A `ModelAgent` (`lean/asking.py`) with a `fixed_text_name` sends such requests. It leaves out of the message each
+section of its guidance bundle that the fixed text has word for word, but never the task. The bundle in the run still
+pins all of them. Leaving out other parts of the question that the fixed text has, and asking the first one alone, is
+up to the job. The [proof writer](../operations/job_lean_determination.md#model-usage) does both.
+
 ## Failure and usage contracts
 
 `inference.errors` defines the closed categories `timeout`, `cancelled`, `provider`, `schema`,

@@ -15,7 +15,9 @@ from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.identity import Cost, DocumentRef, SourceLocation
 from appsec_review.lean.determination.result import NamedValue, NativeReproduction, RecordedCalls
 from appsec_review.lean.determination.reuse import UNFINISHED
-from appsec_review.lean.determination.statement_check import map_problem, start_problem
+from appsec_review.lean.determination.run_record import JobState
+from appsec_review.lean.determination.source_lists import rules_out_yes
+from appsec_review.lean.determination.statement_check import StatementCheck, map_problem, start_problem
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
     AssumptionSupport,
@@ -66,6 +68,7 @@ TITLE = "Lean decisions about the supplied findings"
 _OPEN_ROWS = 12
 _LONG_TEXT = 800
 _NAMED_PROGRAMS = 3
+BUILD_FILES = "build-files"
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,14 +204,20 @@ def _head(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
         yield Notice("This run is incomplete", tuple(_why_incomplete(decisions)))
 
 
+def _no_ending(job: JobState) -> str:
+    """For a job that left no status. Gaps show that it ran. Without them it may as well be switched off."""
+    return "did not finish" if job.gaps else "did not run or did not finish"
+
+
 def _why_incomplete(decisions: LeanDecisions) -> Iterator[Line]:
     record = decisions.record
+    yield from decisions.missing_files
     for job in record.jobs:
         if job.finished:
             continue
         gaps = many(sum(row.count for row in job.gaps), "gap")
         if job.status is None:
-            yield (Code(job.job_id), " did not finish" + (f" and left {gaps}." if job.gaps else "."))
+            yield (Code(job.job_id), f" {_no_ending(job)}" + (f" and left {gaps}." if job.gaps else "."))
         else:
             yield (Code(job.job_id), f" ended as {words(job.status)}" + (f" with {gaps}." if job.gaps else "."))
     for row in record.without_round:
@@ -264,6 +273,7 @@ def _summary(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
     yield Table(("", "Count"), tuple(rows))
     if input_left_out or refuted.not_carried_over or refuted.remaining_effects or refuted.standing_assumptions:
         yield Para("A refuted finding can be in several of the lines that begin with \"Of these\".")
+    yield from _build_files(decisions, places)
     yield Heading(3, "Cost of the run")
     yield Table(_COST_HEAD, (_cost_cells(decisions.record.cost),))
     yield Para("Work time adds up work that ran at the same time. An unknown price is not zero.")
@@ -293,6 +303,22 @@ def _breakdown(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
         for cost in (costs[name] if name is not None else decisions.uncovered_cost,)))
 
 
+def _build_files(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
+    """How much of each build could be read. Older records don't have the numbers, and then nothing is said."""
+    builds = decisions.record.builds
+    if not builds:
+        return
+    yield Heading(3, "Files that could be read", BUILD_FILES)
+    yield Table(("Build profile", "Files", "Did not compile"), tuple(
+        (Code(row.build_profile), fmt_int(row.files),
+         places.document(None, decisions.inventories[row.build_profile], fmt_int(row.unread_files))
+         if row.unread_files else "0") for row in builds))
+    if any(row.unread_files for row in builds):
+        yield Para(("No finding of a build can be refuted while one of its files is missing. The code in that file could "
+                    "call the same functions or change the same memory. The linked record names the files and the "
+                    "errors under ", Code("incomplete_units"), "."))
+
+
 def _reason_anchor(reason: UndecidedReason) -> str:
     return f"why-{reason.value}"
 
@@ -304,6 +330,9 @@ def _reasons(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
     yield Table(("Reason", "Findings", "What it means"), tuple(
         ((Link(text.label, f"#{_reason_anchor(reason)}"), " (", Code(reason.value), ")"), fmt_int(count), text.meaning)
         for reason, count in decisions.reasons for text in (reason_text(reason),)))
+    if missing := sum(row.unread_files for row in decisions.record.builds):
+        yield Para((Link(many(missing, "file"), f"#{BUILD_FILES}"), " did not compile. No finding of the same build can "
+                    "be refuted, whatever reason is given here."))
 
 
 # --- One finding ----------------------------------------------------------------------------------
@@ -380,6 +409,11 @@ def _rests_on(row: FindingDecision, answers: Answers) -> Iterator[Line | Bullets
     proved = sum(fact.proof is not None for _, fact in row.facts)
     yield (Strong("Proved: "), "the statement itself" + (
         f", and {many(proved, 'proof')} that the target's own objects are as it needs them." if proved else "."))
+    if row.unchanging:
+        yield (Strong("Read from the compiled code by following every pointer, not proved: "),
+               f"{many(len({member.key for _, member in row.unchanging}), 'function')} of the objects' classes that the "
+               "contract does not mention cannot change what is proved about the objects. They are listed under the "
+               "facts about objects. ", *_LIBRARY_RULES)
     if searched := row.resting_on(Ground.SEARCHED):
         yield (Strong("Confirmed by a search of every program and of what it links: "),
                f"{many(len(searched), 'assumption')}.")
@@ -523,12 +557,20 @@ def _answer(answer: CheckAnswer | None) -> str:
     return "not asked" if answer is None else words(answer)
 
 
+def _why_not_counted(record: StatementCheck) -> str:
+    if rules_out_yes(record.lists):
+        return "source that decides this was not shown to it"
+    return ("it also said that a direct caller hands on something this depends on"
+            if record.passes_on is CheckAnswer.YES else
+            "it did not rule out that a direct caller hands on something this depends on")
+
+
 def _reason(item: CheckAnswerRow) -> str:
     """Why the checking agent answered this, and which source it did not get to see."""
     if item.record is None:
         return "" if item.use.record is None else "Its record is not in this run."
     said = "" if item.record.said is None else (
-        f"It said {words(item.record.said)}, which does not count, because source that decides this was not shown to it.")
+        f"It said {words(item.record.said)}, which does not count, because {_why_not_counted(item.record)}.")
     missing = "; ".join(row.words for row in item.use.missing)
     return " ".join(filter(None, (item.record.reason, said, missing and f"Not shown to it: {missing}.")))
 
@@ -554,6 +596,10 @@ def _checks(row: FindingDecision, places: Places, *, only_open: bool = False) ->
     yield Details(f"{title} ({len(table)})", (Table(("Question", "Answer", "Its reason", "Agents"), tuple(table)),))
 
 
+_LIBRARY_RULES: Line = (Strong("Assumed: "), "functions outside the build change only what a hand-written rule for "
+                        "each of them says. A function without a rule counts as able to change everything it can reach.")
+
+
 def _facts(row: FindingDecision, places: Places) -> Iterator[Block]:
     if not row.facts:
         return
@@ -563,8 +609,13 @@ def _facts(row: FindingDecision, places: Places) -> Iterator[Block]:
         proof: Line = (places.document(contract_id or row.contract_id, fact.proof, "proved") if fact.proof
                        else fact.problem or "not proved")
         table.append((Code(fact.fact), Code(function), proof, Code(contract_id) if contract_id else "this one"))
+    left_out = tuple((Code(member.fact), Code(member.name), "the hand-written library rules",
+                      Code(contract_id) if contract_id else "this one") for contract_id, member in row.unchanging)
     yield Details(f"Facts about objects ({len(table)})", (
-        Table(("Fact", "Kept by", "Result", "Contract"), tuple(table)),))
+        Table(("Fact", "Kept by", "Result", "Contract"), tuple(table)),
+        *((Para((Strong("Not mentioned in the contract, and no proof needed: "), "in the contract's programs these "
+                 "functions cannot change the object. ", *_LIBRARY_RULES)),
+           Table(("Fact", "Function", "Assumed for this", "Contract"), left_out)) if left_out else ())))
 
 
 _BASIS = {
@@ -773,7 +824,7 @@ def _ending(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
     rows: list[tuple[Line, ...]] = []
     for job in decisions.record.jobs:
         gaps = ", ".join(f"{words(row.code)} ({fmt_int(row.count)})" for row in job.gaps) or "none"
-        rows.append((Code(job.job_id), words(job.status) if job.status else "did not finish", gaps,
+        rows.append((Code(job.job_id), words(job.status) if job.status else _no_ending(job), gaps,
                      fmt_ms(job.shared_cost.wall_ms), _price(job.shared_cost)))
     yield Table(("Job", "Ended as", "Gaps", "Shared work time", "Shared model price"), tuple(rows))
     yield Para("Shared work belongs to no single component. The price of the components above does not include it.")

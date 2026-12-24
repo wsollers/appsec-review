@@ -98,7 +98,11 @@
         "statement_not_bound",
         "statement_not_accepted",
         "assumption_not_supported",
+        "caller_without_source",
         "assumption_unconfirmed",
+        "model_contradicted",
+        "native_result_not_modeled",
+        "inputs_not_compared",
         "object_state_assumed",
         "internal_fact_not_proved",
         "callers_not_covered",
@@ -347,6 +351,14 @@
         ]
       },
       "description": "Only in a refutation that relies on a proved fact about an object, and in every one of those. Added by code and checked by nobody. no_earlier_memory_error: no write that leaves another object, or goes through a dead pointer, happened earlier in the same run of the program. Such an error is a finding of its own."
+    },
+    "unchanging": {
+      "type": "array",
+      "maxItems": 100000,
+      "items": {
+        "$ref": "#/$defs/unchanging_member"
+      },
+      "description": "Members of the objects' classes that the contract does not list and that need no proof."
     }
   },
   "$defs": {
@@ -499,7 +511,9 @@
             "caller_coverage",
             "uncaught_exceptions",
             "other_builds",
+            "callbacks",
             "description_tests",
+            "model_disagreement",
             "shared_facts",
             "checker",
             "settings"
@@ -842,6 +856,15 @@
           "items": {
             "$ref": "#/$defs/source_list"
           }
+        },
+        "passes_on": {
+          "type": "string",
+          "enum": [
+            "yes",
+            "no",
+            "cannot_tell"
+          ],
+          "description": "The agent's answer whether a direct caller hands on something that the condition depends on. Only for a condition about the direct callers. A yes in answer needs no here."
         }
       }
     },
@@ -1028,6 +1051,10 @@
             "$ref": "#/$defs/scripted_answer"
           },
           "description": "What stand-ins for outside functions answered in this run. Empty when nothing was replaced."
+        },
+        "map_keys_ascending": {
+          "type": "boolean",
+          "description": "Whether the keys of each std::map in the input were in ascending order under the map's own comparison. Left out when the statement names no map, when a map could not be checked, and for a run of the whole program."
         }
       }
     },
@@ -1593,6 +1620,14 @@
           },
           "uniqueItems": true,
           "description": "The differences to the deployed program that touch any of this."
+        },
+        "unchanging": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "$ref": "#/$defs/unchanging_member"
+          },
+          "description": "Members of the objects' classes that the contract does not list and that need no proof."
         }
       }
     },
@@ -1612,6 +1647,7 @@
           "enum": [
             "may_change",
             "can_call",
+            "caller_without_source",
             "is_called",
             "calls_caller",
             "other_writes",
@@ -1637,6 +1673,34 @@
             "maxLength": 2000,
             "pattern": "\\S"
           }
+        }
+      }
+    },
+    "unchanging_member": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fact",
+        "key",
+        "name"
+      ],
+      "description": "A member of an object's class that the fact needs no proof for, because it cannot change the object in any program of the contract, going by their compiled code. key is its key in the inventory. What functions outside the build change is taken from written rules that nobody proved.",
+      "properties": {
+        "fact": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S"
         }
       }
     }

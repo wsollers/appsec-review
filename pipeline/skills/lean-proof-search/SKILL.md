@@ -16,8 +16,8 @@ A proof is made in pieces. Each question is about one function of the model and 
 | --- | --- |
 | `model` | the Lean module of this function, generated from the program. If a statement is about several compiled versions, it has all of them. |
 | `called` | the functions it calls directly: the name of the `module`, and its code or only its parameters. The function itself is `<module>.run`. |
-| `library` | the definitions of memory, integers and library functions |
-| `general_lemmas` | the names, conditions and uses of proved lemmas and tactics for them, in the namespace `CxxProof`. If the statement is about a `std::map` or `std::set`, also those about its nodes, in `CxxMaps` |
+| `library` | definitions that this question needs besides the module `CxxModel`. Your fixed instructions have the files of `CxxModel`: memory, integers and library functions |
+| `map_lemmas` | only if the statement is about a `std::map` or `std::set`: the names, conditions and uses of proved lemmas about its nodes, in `CxxMaps` |
 | `lemmas` | the pieces that are already proved, each with its `namespace`, what it is `about`, its `definitions` and its `lemmas` |
 | `answers` | what became of the lemmas you asked for last |
 | `attempts` | your refused answers since the last piece that was kept, with the messages of the checker, sometimes `advice`, and in `kept` the names of the lemmas that were kept anyway |
@@ -44,7 +44,7 @@ A piece consists of `definitions` and `lemmas`.
 Each piece is a module of its own, in the namespace `Lemmas.<name>`. `CxxModel` is open. The imports are added for you, and an answer with an `import` is refused.
 
 - Write `<name>.<lemma>` for a lemma of an earlier piece, for example `read_u16_1.returns`.
-- Write `open CxxProof` in `definitions` to use the general lemmas and their tactics. Without it, `cxx_step`, `cxx_let`, `cxx_num`, `cxx_side` and `cxx_keep` do not exist. The lemmas about `std::map` need `open CxxMaps` as well.
+- Your fixed instructions end with the list of proved general lemmas and their tactics. Write `open CxxProof` in `definitions` to use them. Without it, `cxx_step`, `cxx_let`, `cxx_num`, `cxx_side` and `cxx_keep` do not exist. The lemmas about `std::map` need `open CxxMaps` as well.
 - Single letters such as `m`, `b` or `α` that are not declared become implicit parameters. Longer names do not.
 
 A piece that compiles is kept, and you do not have to send it again. If some lemmas of a piece fail, the ones that do not depend on them are kept. So send several small lemmas rather than one long proof, and at most about 400 lines at a time. Use `more` for the rest.
@@ -84,7 +84,7 @@ To see the goals at some point, leave them open there, without `sorry`. Lean the
 ## How the models work
 
 - `M α` is `Mem → Outcome α`. An outcome is `ok value memory`, `threw`, `ub`, `aborted`, `stuck` or `outOfFuel`. A statement about a normal return is false for every other outcome.
-- `simp only [M.bind_apply, M.pure_apply]` moves a `do` block forward. `M.bind_of_ok h` replaces a call by its result when `h : x m = .ok a m'`. Use `split` or `by_cases` for each `if`, with the condition named. The rules `wp_…` in `general_lemmas` do the same in smaller terms.
+- `simp only [M.bind_apply, M.pure_apply]` moves a `do` block forward. `M.bind_of_ok h` replaces a call by its result when `h : x m = .ok a m'`. Use `split` or `by_cases` for each `if`, with the condition named. The rules `wp_…` of `CxxProof` do the same in smaller terms.
 - Integers are `BitVec w`. To use `omega`, change conditions to `toNat` or `toInt` with `BitVec.ult`, `BitVec.lt_def`, `BitVec.toNat_add`, `BitVec.toNat_mul`, `BitVec.toNat_setWidth` and similar lemmas. `omega` does not multiply two variables, so bound such a product first with `Nat.mul_le_mul`.
 - `Mem.access` decides whether a memory access is allowed. Prove `m.access p n al write = .ok (b, off)` once for each access, by unfolding it and discharging every condition.
 - A write changes `data` of one block. Prove what stays the same afterwards: the size, whether the block is alive, and the other blocks.
@@ -95,7 +95,7 @@ To see the goals at some point, leave them open there, without `sorry`. Lean the
 
 ## Definitions in the statement
 
-`Allowed`, `Holds`, `outcome` and the other helpers are ordinary definitions. Open the namespace of the statement, which is `statement.constant` without `.statement`. What all statements share, for example `readable'`, `length'` and `returned'`, is in the module `Helpers.of_…` that the statement imports, in the namespace `Determination`. Open that one too, or write `Determination.readable'`. In a statement about a fact, `Holds` also accepts a run that stops at a use of an object that is gone: `usedGone' (outcome …) = true ∨ …`. Decide between the two sides where the run splits, not at the start. Use `unfold` or `simp only` with their names, and introduce the variables of the statement in the order it lists them. Many of these names end in an apostrophe, for example `mem'`.
+`Allowed`, `Holds`, `outcome` and the other helpers are ordinary definitions. Open the namespace of the statement, which is `statement.constant` without `.statement`. What all statements share, for example `readable'`, `length'` and `returned'`, is in the module `Helpers.of_…` that the statement imports, in the namespace `Determination`. Open that one too, or write `Determination.readable'`. In a statement about a fact, `Holds` also accepts a run that stops at a use of an object that is gone: `usedGone' (outcome …) = true ∨ …`. Decide between the two sides where the run splits, not at the start. Use `unfold` or `simp only` with their names, and introduce the variables of the statement in the order it lists them. Many of these names end in an apostrophe, for example `mem'`. In a long statement, a condition can start with `let read1' := …` for a read of memory that it uses more than once. `simp only [Allowed3] at h`, with the name of the condition, puts the reads back in.
 
 A lemma that names the statement or one of its helpers serves this statement only. State lemmas about the function without them where that is no extra work, because other proofs can then use them too.
 
@@ -164,6 +164,38 @@ theorem returns {n : BitVec 32} (hb : Blk m b K A k) (h : Nums m b o n.toNat) :
       cxx_step wp_lifetimeEnd hc.local with m4 hc s4
       exact ⟨by cxx_num, (q.trans s4).pop⟩
   · exact ⟨rfl, by cxx_num, q, hc, h3.nums_fill⟩
+```
+
+### From the statement to the memory rules and back
+
+`of_readable`, `of_writable`, `of_length`, `of_pointer`, `of_number`, `plain_iff` and `separate_iff` turn what `Allowed` says into blocks and bytes for the rules `wp_…`. `returned_of` turns the goal into a `wp`. `compared_of` and `unchanged_of` prove the words of the conclusion. The order is the same for most statements. In this one, `row` points to a pointer and a number. The parts marked `…` are left out.
+
+```lean
+  intro ext hext m row name out ⟨_, _, ha, hr, hi, ⟨⟨hp, hn⟩, hd⟩, hl, hw, hs, _, hs'⟩
+  refine ⟨0, ?_⟩
+  -- 1. A block for each range of memory, then what is stored there.
+  obtain ⟨b, o, K, A, k, rfl, hb, _, h0, h1⟩ := of_readable hr
+  simp only [aligned_iff hb, moved_loc] at ha hn hd hs'
+  obtain ⟨p, Hp, ep⟩ := of_pointer hb hp
+  obtain ⟨n, Hn, en⟩ := of_number hb hn
+  simp only [ep, en, Option.getD_some] at hd hs'
+  -- …
+  obtain ⟨d, od, Kd, Ad, kd, rfl, hD, _, h4, h5⟩ := of_readable (readable_of_plain hd)
+  -- …
+  have hd := ((plain_iff hD).mp hd).2
+  -- …
+  -- 2. The function, step by step. An early end proves the words of the conclusion.
+  apply returned_of
+  unfold Model.x0_cpp.last.run
+  cxx_step wp_ptrIndex
+  cxx_step wp_loadInt hb Hn
+  refine wp_if (fun h => ?_) (fun h => ?_)
+  · exact ⟨fun _ => compared_of hb hb (.refl _ _), by decide, unchanged_of hb hb (.refl _ _)⟩
+  -- … `s : Same (outside c oc 4) m m2` says what a write or an outside call left as it was.
+  have hb0 := hb
+  cxx_keep s at hb Hp Hn hD hd hc
+  -- …
+  exact ⟨fun _ => compared_of hb0 hb s, by cxx_num, unchanged_of hb0 hb s⟩
 ```
 
 ### Answers

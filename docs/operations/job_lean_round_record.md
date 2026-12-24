@@ -72,8 +72,11 @@ claim that is neither followed nor kept fails this job.
 ## Starting the next run from this one
 
 Copy everything in `next-run.toml` into `[jobs.job_lean_model_generation.settings]`. It names the run
-record and every round with their SHA-256. All entries belong together: the next run refuses a round without
+record and every round with their SHA-256. These entries belong together: the next run refuses a round without
 its run record, or a run record without all of its rounds.
+
+It also names the models that this run compiled, as `previous_models`. The next run then compiles only what
+changed. This entry can be left out, and the folder can be gone: the next run then takes longer and has the same results.
 
 Nothing looks for the latest run. Without these settings a run starts from zero.
 
@@ -103,7 +106,7 @@ Which run this one continues from is a setting of
 | Artifact | Files |
 | --- | --- |
 | `lean_run_record` | `run.json`, and the documents and proof sources of the uncovered claims in `documents/` and `sources/` |
-| `lean_round_bundle` | `<contract>/bundle.json`, with its documents and proof sources in `documents/` and `sources/`. The documents include `lean_description_tests`: what the comparison found about the contract's assumptions, which it does not test again for an unchanged function. `kept_description_tests` in `bundle.json` lists records of earlier rounds whose contradictions still count |
+| `lean_round_bundle` | `<contract>/bundle.json`, with its documents and proof sources in `documents/` and `sources/`. The documents include `lean_description_tests`: what the comparison found about the contract's assumptions, which it does not test again for an unchanged function. `kept_description_tests` in `bundle.json` lists records of earlier rounds, of any contract, whose contradictions still count. They stay even while no function uses the description, because a later round can use it again. The documents also include every `lean_model_disagreement` and `lean_comparison_disagreement`: where a search or the comparison showed that a model is wrong. `kept_disagreements` lists all of earlier rounds, of any contract. They stay even after a comparison agreed, because that says nothing about the next model |
 | `lean_maintenance_round` | `<contract>.json`: what was kept or done again in that round, and what it cost |
 | `lean_next_run_settings` | `next-run.toml` |
 
@@ -117,9 +120,13 @@ checks the record and all rounds against each other.
 
 ## Gaps
 
-`complete` in `run.json` is true only when every Lean job ended without a gap, every contract has a round, and
-no claim is undecided because a tool failed or a limit ended the work on it. Many useful runs are not complete, for example because one
+`complete` in `run.json` is true only when every Lean job ended without a gap, every contract has a round, most
+files of every build compiled, and no claim is undecided because a tool failed or a limit ended the work on it. Many useful runs are not complete, for example because one
 function could not be compared. `complete` says nothing about how many claims are decided.
+
+`builds` in `run.json` gives the number of files of each build profile and how many of them could not be read. If
+that is more than half, the build itself went wrong. The claims are then undecided for that reason, and the run
+should not be used to judge how well the process works.
 
 A run that is not complete is still saved if at least one contract has a round, and the job ends
 `COMPLETED_WITH_GAPS`. These gaps are listed but not retryable, so a resume does not save a second round over
@@ -143,6 +150,7 @@ If all files are readable, none is for this target and there is no earlier run, 
 | `INPUT_UNAVAILABLE` | A job | That job did not run, failed, or reported gaps of its own. | Read the gaps of that job. |
 | `INPUT_UNAVAILABLE` | `contracts` | No contract is for this target, and a contract file could not be used. | Fix that file and rerun `job_lean_model_generation` and the jobs after it. |
 | `INPUT_UNAVAILABLE` | `contracts` | An earlier run is configured, but no contract is for this target. | Check `target` and `contracts_dir`, or remove the earlier run from the settings. |
+| `INPUT_UNAVAILABLE` | A build profile | More than half of its files did not compile. | Read the gap of `job_lean_model_generation` with `files did not compile`, and fix the build. |
 | `INPUT_UNAVAILABLE` | A contract | It got no model, so it has no round. | Fix the reason that is given and rerun `job_lean_model_generation` and the jobs after it. |
 | `PRODUCER_REPORTED_GAP` | `claims` | Claims are undecided because a tool failed or the time ran out. | They are decided again in the next round. |
 
@@ -195,7 +203,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `publish` | `publish.round_record` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_round_record/job.py#L73) |
+| `publish` | `publish.round_record` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_round_record/job.py#L76) |
 
 ### Accepted input declarations
 
@@ -209,6 +217,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_lean_model_generation` | `lean_model_round_items` | `appsec-review/lean-model-round-items/1` | current_out | optional | gap |
 | `job_lean_model_generation` | `lean_model_generation_tool_io` | `appsec-review/container-execution/1` | current_out | optional | gap |
 | `job_lean_correspondence` | `lean_function_correspondence` | `appsec-review/lean-function-correspondence/1` | current_out | optional | gap |
+| `job_lean_correspondence` | `lean_comparison_disagreement` | `appsec-review/lean-model-disagreement/1` | current_out | optional | gap |
 | `job_lean_correspondence` | `lean_description_tests` | `appsec-review/lean-description-tests/1` | current_out | optional | gap |
 | `job_lean_correspondence` | `lean_correspondence_round_items` | `appsec-review/lean-correspondence-round-items/1` | current_out | optional | gap |
 | `job_lean_proposition_freeze` | `lean_frozen_proposition` | `appsec-review/lean-frozen-proposition/1` | current_out | optional | gap |
@@ -221,6 +230,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_lean_fact_proof` | `lean_fact_proof_source` | `appsec-review/lean-proof-source/1` | current_out | optional | gap |
 | `job_lean_fact_proof` | `lean_fact_round_items` | `appsec-review/lean-fact-round-items/1` | current_out | optional | gap |
 | `job_lean_determination` | `lean_determination_result` | `appsec-review/lean-determination-result/1` | current_out | optional | gap |
+| `job_lean_determination` | `lean_model_disagreement` | `appsec-review/lean-model-disagreement/1` | current_out | optional | gap |
 | `job_lean_determination` | `lean_proof_source` | `appsec-review/lean-proof-source/1` | current_out | optional | gap |
 | `job_lean_determination` | `lean_determination_round_items` | `appsec-review/lean-determination-round-items/1` | current_out | optional | gap |
 
@@ -300,75 +310,85 @@ flowchart LR
   producer7 --> input7 --> job
   input7 -. schema .-> input_schema7
   producer8["job_lean_correspondence"]
-  input8["lean_description_tests"]
-  input_schema8["appsec-review/lean-description-tests/1"]
+  input8["lean_comparison_disagreement"]
+  input_schema8["appsec-review/lean-model-disagreement/1"]
   producer8 --> input8 --> job
   input8 -. schema .-> input_schema8
   producer9["job_lean_correspondence"]
-  input9["lean_correspondence_round_items"]
-  input_schema9["appsec-review/lean-correspondence-round-items/1"]
+  input9["lean_description_tests"]
+  input_schema9["appsec-review/lean-description-tests/1"]
   producer9 --> input9 --> job
   input9 -. schema .-> input_schema9
-  producer10["job_lean_proposition_freeze"]
-  input10["lean_frozen_proposition"]
-  input_schema10["appsec-review/lean-frozen-proposition/1"]
+  producer10["job_lean_correspondence"]
+  input10["lean_correspondence_round_items"]
+  input_schema10["appsec-review/lean-correspondence-round-items/1"]
   producer10 --> input10 --> job
   input10 -. schema .-> input_schema10
   producer11["job_lean_proposition_freeze"]
-  input11["lean_unfrozen_result"]
-  input_schema11["appsec-review/lean-determination-result/1"]
+  input11["lean_frozen_proposition"]
+  input_schema11["appsec-review/lean-frozen-proposition/1"]
   producer11 --> input11 --> job
   input11 -. schema .-> input_schema11
   producer12["job_lean_proposition_freeze"]
-  input12["lean_freeze_round_items"]
-  input_schema12["appsec-review/lean-freeze-round-items/1"]
+  input12["lean_unfrozen_result"]
+  input_schema12["appsec-review/lean-determination-result/1"]
   producer12 --> input12 --> job
   input12 -. schema .-> input_schema12
-  producer13["job_lean_statement_check"]
-  input13["lean_statement_check"]
-  input_schema13["appsec-review/lean-statement-check/1"]
+  producer13["job_lean_proposition_freeze"]
+  input13["lean_freeze_round_items"]
+  input_schema13["appsec-review/lean-freeze-round-items/1"]
   producer13 --> input13 --> job
   input13 -. schema .-> input_schema13
   producer14["job_lean_statement_check"]
-  input14["lean_statement_check_round_items"]
-  input_schema14["appsec-review/lean-statement-check-round-items/1"]
+  input14["lean_statement_check"]
+  input_schema14["appsec-review/lean-statement-check/1"]
   producer14 --> input14 --> job
   input14 -. schema .-> input_schema14
-  producer15["job_lean_fact_proof"]
-  input15["lean_fact_statement"]
-  input_schema15["appsec-review/lean-fact-statement/1"]
+  producer15["job_lean_statement_check"]
+  input15["lean_statement_check_round_items"]
+  input_schema15["appsec-review/lean-statement-check-round-items/1"]
   producer15 --> input15 --> job
   input15 -. schema .-> input_schema15
   producer16["job_lean_fact_proof"]
-  input16["lean_fact_proof"]
-  input_schema16["appsec-review/lean-fact-proof/1"]
+  input16["lean_fact_statement"]
+  input_schema16["appsec-review/lean-fact-statement/1"]
   producer16 --> input16 --> job
   input16 -. schema .-> input_schema16
   producer17["job_lean_fact_proof"]
-  input17["lean_fact_proof_source"]
-  input_schema17["appsec-review/lean-proof-source/1"]
+  input17["lean_fact_proof"]
+  input_schema17["appsec-review/lean-fact-proof/1"]
   producer17 --> input17 --> job
   input17 -. schema .-> input_schema17
   producer18["job_lean_fact_proof"]
-  input18["lean_fact_round_items"]
-  input_schema18["appsec-review/lean-fact-round-items/1"]
+  input18["lean_fact_proof_source"]
+  input_schema18["appsec-review/lean-proof-source/1"]
   producer18 --> input18 --> job
   input18 -. schema .-> input_schema18
-  producer19["job_lean_determination"]
-  input19["lean_determination_result"]
-  input_schema19["appsec-review/lean-determination-result/1"]
+  producer19["job_lean_fact_proof"]
+  input19["lean_fact_round_items"]
+  input_schema19["appsec-review/lean-fact-round-items/1"]
   producer19 --> input19 --> job
   input19 -. schema .-> input_schema19
   producer20["job_lean_determination"]
-  input20["lean_proof_source"]
-  input_schema20["appsec-review/lean-proof-source/1"]
+  input20["lean_determination_result"]
+  input_schema20["appsec-review/lean-determination-result/1"]
   producer20 --> input20 --> job
   input20 -. schema .-> input_schema20
   producer21["job_lean_determination"]
-  input21["lean_determination_round_items"]
-  input_schema21["appsec-review/lean-determination-round-items/1"]
+  input21["lean_model_disagreement"]
+  input_schema21["appsec-review/lean-model-disagreement/1"]
   producer21 --> input21 --> job
   input21 -. schema .-> input_schema21
+  producer22["job_lean_determination"]
+  input22["lean_proof_source"]
+  input_schema22["appsec-review/lean-proof-source/1"]
+  producer22 --> input22 --> job
+  input22 -. schema .-> input_schema22
+  producer23["job_lean_determination"]
+  input23["lean_determination_round_items"]
+  input_schema23["appsec-review/lean-determination-round-items/1"]
+  producer23 --> input23 --> job
+  input23 -. schema .-> input_schema23
   output0["lean_maintenance_round"]
   output_schema0["appsec-review/lean-maintenance-round/1"]
   job --> output0

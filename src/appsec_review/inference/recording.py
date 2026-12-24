@@ -41,7 +41,7 @@ from .errors import (
     SCHEMA_FAILURE_CLASSES, CopilotRoutingError, ExecutionContractError, ExecutionLimit, FailureCategory, ModelCancelled,
     ModelOutputError, ModelTimeout, PromptLimitExceeded, ProviderError, failure_category,
 )
-from .request import Infer, ModelRequest, ModelResult, ReviewModelRequest
+from .request import FixedTextRequest, Infer, ModelRequest, ModelResult, ReviewModelRequest
 from .usage import Usage, token_count
 
 MODE_ENVIRONMENT = "APPSEC_REVIEW_MODEL_RECORDING"
@@ -161,7 +161,7 @@ def _encoded(value: Any) -> bytes:
 
 def request_key(request: ModelRequest | ReviewModelRequest,
                 literals: tuple[tuple[str, str], ...] = ()) -> tuple[str, dict[str, Any]]:
-    if type(request) not in (ModelRequest, ReviewModelRequest):
+    if type(request) not in (ModelRequest, FixedTextRequest, ReviewModelRequest):
         raise ExecutionContractError("unsupported model recording request")
     raw_masked = {"type": type(request).__name__, **_masked(asdict(request), literals)}
     canonical = _encoded(raw_masked)
@@ -504,6 +504,7 @@ def _record(scope: _Scope, path: Path, key: str, sequence: int, origin: str | No
     else:
         result = Usage.from_result(result).normalize(result)
         serialized = asdict(result)
+        serialized.pop("refusal_fallback")  # a recording holds one call to one model
         serialized["proposal"] = redact_secret_values(serialized["proposal"])
         if isinstance(serialized.get("raw_response"), str):
             serialized["raw_response"] = redact_secret_text(serialized["raw_response"])

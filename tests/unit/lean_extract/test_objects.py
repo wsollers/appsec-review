@@ -257,6 +257,11 @@ declare i32 @curl_easy_setopt(ptr, i32, ...)
 declare i32 @curl_easy_getinfo(ptr, i32, ...)
 declare i32 @curl_easy_perform(ptr)
 declare i32 @sqlite3_bind_text(ptr, i32, ptr, i32, ptr)
+declare i32 @sqlite3_finalize(ptr)
+declare i32 @setvbuf(ptr, ptr, i32, i64)
+declare i32 @fputc(i32, ptr)
+declare void @_ZNSoC1EPSt15basic_streambufIcSt11char_traitsIcEE(ptr, ptr)
+declare ptr @_ZNSolsEi(ptr, i32)
 declare i32 @recvmmsg(i32, ptr, i32, i32, ptr)
 declare void @_ZNSt8__detail15_List_node_base7_M_hookEPS0_(ptr, ptr)
 define void @kept(ptr %object) {
@@ -289,6 +294,12 @@ WRITES = "%at = getelementptr i8, ptr %given, i64 8\n  store i32 1, ptr %at, ali
     ("call i32 (ptr, i32, ...) @curl_easy_setopt(ptr %library, i32 10001, ptr %object)\n"
      "  call i32 (ptr, i32, ...) @curl_easy_setopt(ptr %library, i32 20011, ptr @may)", WRITES, {"may"}, set()),
     ("call i32 @sqlite3_bind_text(ptr %library, i32 1, ptr %object, i32 3, ptr @may)", WRITES, {"may"}, set()),
+    ("call i32 @sqlite3_bind_text(ptr %library, i32 1, ptr %object, i32 3, ptr @free)\n  call void @may(ptr %library)",
+     "call i32 @sqlite3_finalize(ptr %given)", {"main", "may"}, set()),
+    ("call i32 @setvbuf(ptr %library, ptr %object, i32 0, i64 64)\n  call void @may(ptr %library)",
+     "call i32 @fputc(i32 7, ptr %given)", {"may"}, set()),
+    ("call void @_ZNSoC1EPSt15basic_streambufIcSt11char_traitsIcEE(ptr %own, ptr %object)\n  call void @may(ptr %own)",
+     "call ptr @_ZNSolsEi(ptr %given, i32 7)", {"may"}, {"main"}),
     ("%parts = getelementptr i8, ptr %own, i64 16\n  store ptr %own, ptr %parts\n"
      "  %second = getelementptr i8, ptr %own, i64 80\n  %buffers = call ptr @malloc(i64 32)\n  store ptr %buffers, ptr %second\n"
      "  %buffer = getelementptr i8, ptr %buffers, i64 16\n  store ptr %object, ptr %buffer\n  call void @may(ptr %own)",
@@ -296,13 +307,14 @@ WRITES = "%at = getelementptr i8, ptr %given, i64 8\n  store i32 1, ptr %at, ali
     ("call void @may(ptr %object)",
      "%node = call ptr @malloc(i64 64)\n"
      "  call void @_ZNSt8__detail15_List_node_base7_M_hookEPS0_(ptr %node, ptr %given)", {"may"}, set()),
-], ids=["library-memory", "asked-back", "while-it-works", "callback", "release", "messages", "list"])
+], ids=["library-memory", "asked-back", "while-it-works", "callback", "release", "later-release", "buffer",
+        "stream-buffer", "messages", "list"])
 def test_what_a_library_was_given_can_change_later(
     tmp_path: Path, main: str, may: str, changes: set[str], unclear: set[str],
 ) -> None:
     text = of_the_target(TARGET + GIVEN.replace("MAIN", main).replace("MAY", may))
     found = Changes(objects(tmp_path, text, ["kept"])).about([Listed("kept", "initialized(object + 8, 4)")])
-    assert {name for name, ways in found.changes.items() if "write" in ways} == changes
+    assert {name for name, ways in found.changes.items() if {"write", "release"} & set(ways)} == changes
     assert set(found.unclear) == unclear
 
 
@@ -383,6 +395,74 @@ def test_the_order_matters_where_an_object_exists_and_a_listed_function_can_run(
     changes = Changes(objects(tmp_path, TARGET + of_the_target(ORDER.replace(old, new) if old else ORDER), listed))
     found = changes.about([Listed(key, "u32(p) \u2264 4") for key in listed])
     assert changes.order(listed, ("fill", "drop"), found.things) == WITHIN | more
+
+
+#: ``kept`` has an object with a count, a list behind it and one more field after the list.
+LIST = """define void @kept(ptr %p) {
+  ret void
+}
+define void @first(ptr %p) {
+  %at = getelementptr inbounds i8, ptr %p, i64 8
+  store i8 1, ptr %at, align 1
+  ret void
+}
+define void @later(ptr %p) {
+  %at = getelementptr inbounds i8, ptr %p, i64 20
+  store i8 1, ptr %at, align 1
+  ret void
+}
+define i32 @main() {
+  %object = alloca [32 x i8], align 8
+  call void @kept(ptr %object)
+  call void @first(ptr %object)
+  call void @later(ptr %object)
+  ret i32 0
+}
+"""
+
+
+@pytest.mark.parametrize(("text", "writers"), [
+    ("chained(i, u64(p), 4, u8(p + 8 + i), u8(p + 8 + i) \u2264 244)", {"first", "later"}),
+    ("every(i, 16, u8(p + 8 + i) \u2264 244)", {"first", "later"}),
+    ("every(i, 1, u8(p + 8 + i) \u2264 244)", {"first"}),
+    ("every(i, 4, u8(p + 8 + 8 * i) \u2264 244)", {"first"}),
+], ids=["chained", "every", "one-entry", "steps"])
+def test_a_condition_about_each_entry_speaks_of_all_of_them(tmp_path: Path, text: str, writers: set[str]) -> None:
+    changes = Changes(objects(tmp_path, TARGET + of_the_target(LIST), ["kept"]))
+    assert {name for name, ways in changes.about([Listed("kept", text)]).changes.items() if "write" in ways} == writers
+
+
+#: ``kept`` has a list of three entries. The first eight bytes of each are the address of the next one, a number follows.
+LINKED = """declare ptr @malloc(i64)
+define void @kept(ptr %p) {
+  ret void
+}
+define void @other(ptr %p) {
+  store i32 1, ptr %p
+  ret void
+}
+define i32 @main() {
+  %object = alloca [16 x i8], align 8
+  %a = call ptr @malloc(i64 16)
+  %b = call ptr @malloc(i64 16)
+  %c = call ptr @malloc(i64 16)
+  store ptr %a, ptr %object
+  store ptr %b, ptr %a
+  store ptr %c, ptr %b
+  store ptr null, ptr %c
+  %at = getelementptr inbounds i8, ptr ENTRY, i64 8
+  call void @kept(ptr %object)
+  call void @other(ptr %at)
+  ret i32 0
+}
+"""
+
+
+@pytest.mark.parametrize(("entry", "changed"), [("%a", True), ("%b", True), ("%c", True), ("%object", False)])
+def test_a_condition_about_a_list_speaks_of_every_entry(tmp_path: Path, entry: str, changed: bool) -> None:
+    changes = Changes(objects(tmp_path, TARGET + of_the_target(LINKED.replace("ENTRY", entry)), ["kept"]))
+    text = "linked(x, ptr(p), ptr(x), from_malloc(x) \u2227 plain(x + 8, 4))"
+    assert ("other" in changes.about([Listed("kept", text)]).changes) is changed
 
 
 PARAMETERS = """define void @f(ptr %this, i32 %s.coerce, i64 %s.coerce1, i32 %0, ptr %fuel, i1 %a.b, double %x) {

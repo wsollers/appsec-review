@@ -4,7 +4,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 import json
 import threading
-from typing import Any, Iterator, Literal, Mapping, Protocol
+from typing import TYPE_CHECKING, Any, Iterator, Literal, Mapping, Protocol
+
+if TYPE_CHECKING:
+    from appsec_review.guidance.fixed_text import FixedText
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +36,26 @@ class ModelRequest:
     def __post_init__(self) -> None:
         from appsec_review.guidance.cards import request_card
         object.__setattr__(self, "capability_artifact_card", request_card(self))
+
+
+@dataclass(frozen=True, slots=True)
+class FixedTextRequest(ModelRequest):
+    """A request with text that is the same for every question of its role, so a provider can cache it.
+
+    The caller names a text of the closed list (``guidance.fixed_text``) and cannot supply one. It is
+    a class of its own because requests are identified by all their fields: a new field in
+    ``ModelRequest`` would change the identity of every request.
+    """
+
+    fixed_text_name: str = field(kw_only=True)
+    fixed_text: FixedText = field(init=False)
+
+    def __post_init__(self) -> None:
+        from appsec_review.application_paths import application_root
+        from appsec_review.guidance.fixed_text import FIXED_TEXTS_PATH, load_fixed_text
+        ModelRequest.__post_init__(self)
+        object.__setattr__(self, "fixed_text", load_fixed_text(
+            application_root(FIXED_TEXTS_PATH), self.fixed_text_name, role=self.role))
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +108,8 @@ class ModelResult:
     peak_input_tokens: int | None = None
     model_limits: Mapping[str, Any] | None = None
     model_answer: Mapping[str, Any] | None = None
+    # Set when another model refused this request or an earlier one of its conversation.
+    refusal_fallback: Mapping[str, Any] | None = None
 
 
 class Infer(Protocol):
@@ -218,6 +243,21 @@ def plan_prompt(request: ModelRequest, *, include_persona: bool = True) -> dict[
             include_rejected_response_alias=True,
         )
     return prompt
+
+
+def plan_wire(request: ModelRequest) -> tuple[str | None, str]:
+    """The system text and the message exactly as the request's provider gets them.
+
+    Fixed text goes into the system text. The Claude CLI takes only a message, so there it comes first.
+    """
+    fixed = request.fixed_text.text if isinstance(request, FixedTextRequest) else None
+    if request.provider == "anthropic-api":
+        message = json.dumps(plan_prompt(request, include_persona=False), sort_keys=True)
+        return "\n\n".join(part for part in (fixed, request.persona, request.role) if part) or None, message
+    message = json.dumps(plan_prompt(request), sort_keys=True)
+    if fixed is not None and request.provider == "claude-cli":
+        return None, f"{fixed}\n\n{message}"
+    return fixed, message
 
 
 # Keep Copilot's stable prefix while preserving the existing byte-for-byte provider formats.

@@ -81,9 +81,16 @@ Lifecycle families are:
   content-policy filtering (`content_filter`, `policy_blocked`, or safety `refusal`). The central
   event carries only bounded identities, status/request IDs, byte counts, hashes, and relative paths
   under `runs/<run-id>/data/logs/cyber-filter-rejections/` (`index.jsonl`, `events/<id>.json`,
-  `events/<id>.prompt.txt`, and optional `events/<id>.system.txt`), where the exact wire prompt(s)
+  `events/<id>.prompt.txt`, and optional `events/<id>.system.txt`, which also holds a request's
+  [fixed text](bounded-worker-execution.md#fixed-text-in-the-system-part-of-a-request)), where the exact wire prompt(s)
   and scrubbed upstream diagnostic metadata are retained with private run permissions for vendor
   escalation and prompt remediation.
+- `MODEL_REFUSAL_FALLBACK`, once for each refused request that went to the
+  [refusal fallback models](../operations/model-profiles.md#when-a-copilot-model-refuses). It names the
+  requested model, the model that answered (`outcome` is `answered`, `invalid_answer` or `unanswered`)
+  and the models that refused or failed. Each call of these models also has its own
+  `MODEL_CALL_STARTED/COMPLETED` and receipt. The run metrics count, per job, the refused requests, those
+  that a fallback model answered (by model) and those that no model answered.
 - `DAGSTER_QUEUE_DELAY`, written by the Dagster adapter when it claims a job attempt, with the
   Dagster run id and the delay in milliseconds since that Dagster run was created.
 - `PROJECT_IMAGE_BUILD_STARTED`, `PROJECT_IMAGE_BUILT|REUSED|BUILD_FAILED`, and

@@ -431,7 +431,93 @@ void right_other_type_by_name(Task *t) {
     t->check(t->kept);
 }
 
+// -- a loop that moves a pointer to the end of an array
+
+struct Cell { int id = 1; char tag = 0; ~Cell() { tag = 1; } };
+struct Board { int id; Cell cells[4]; int last; };
+struct Zeroed { int id; Cell cells[4]{}; int last; };
+
+void right_loop_over_an_array(Row *r) {
+    for (char &c : r->name) c = 0;
+}
+void right_loop_over_objects(Board *b) {
+    for (Cell &c : b->cells) {
+        if (c.id == 3) continue;
+        c.tag = 1;
+    }
+}
+void right_loop_in_a_loop(Table *t) {
+    for (Row &r : t->rows)
+        for (char &c : r.name) c = 0;
+}
+void right_loop_passes_an_object(Board *b) {
+    for (Cell &c : b->cells) clear_any(&c, sizeof c);
+}
+void right_loop_in_a_constructor() { Board b; }
+void right_loop_in_an_initializer() { Zeroed z; }
+void right_loop_in_twos(Row *r) {
+    for (char *p = r->name; p != r->name + 8; p += 2) *p = 0;
+}
+void right_loop_backwards(Row *r) {
+    for (char *p = r->name + 8; p != r->name;) *--p = 0;
+}
+void right_loop_with_the_test_at_the_end(Row *r) {
+    char *p = r->name;
+    do *p = 0;
+    while (++p != r->name + 8);
+}
+
+void wrong_loop_one_too_far(Row *r) {
+    for (char *p = r->name; p != r->name + 9; ++p)
+        *p = 0; // unchecked
+}
+void wrong_loop_to_the_next_member(Row *r) {
+    for (char *p = r->name; p != r->tail + 4; ++p)
+        *p = 0; // unchecked
+}
+void wrong_loop_to_a_variable_end(Row *r, int n) {
+    for (char *p = r->name; p != r->name + n; ++p)
+        *p = 0; // unchecked
+}
+void wrong_loop_misses_the_end(Row *r) {
+    for (char *p = r->name; p != r->name + 7; p += 2)
+        *p = 0; // unchecked
+}
+void wrong_loop_starts_after_the_end(Row *r) {
+    for (char *p = r->name + 4; p != r->name + 2; ++p)
+        *p = 0; // unchecked
+}
+void wrong_loop_uses_more_than_it_moves(Row *r) {
+    for (char *p = r->name; p != r->name + 8; ++p)
+        clear_any(p, 2);
+}
+void wrong_loop_uses_the_end(Row *r) {
+    char *p = r->name;
+    for (; p != r->name + 8; ++p) {
+    }
+    *p = 0; // unchecked
+}
+void wrong_loop_with_two_steps(Row *r) {
+    for (char *p = r->name; p != r->name + 8; ++p)
+        if (*p == 0) // unchecked
+            ++p;
+}
+void wrong_loop_tests_after_the_last(Row *r) {
+    char *p = r->name;
+    do
+        *p = 0; // unchecked
+    while (p++ != r->name + 8);
+}
+void wrong_loop_goes_on_at_the_end(Row *r) {
+    for (char *p = r->name; p == r->name + 8 || p != nullptr; ++p)
+        *p = 0; // unchecked
+}
+
 // -- fine, but listed
+
+void fine_loop_below_the_end(Row *r) {
+    for (char *p = r->name; p < r->name + 8; ++p) *p = 0;
+}
 
 // The compiled form is the same as that of wrong_base_cast.
 void fine_whole_derived(Derived *d, size_t n) { memset(d, 0, n); }

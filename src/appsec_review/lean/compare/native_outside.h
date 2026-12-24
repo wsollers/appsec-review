@@ -186,26 +186,74 @@ RAW void lx_give(int row, const uint64_t *arguments, uint64_t *results) {
   abort();
 }
 
-#if LX_MEMORY
-// This build records nothing, so it only has to know the calls that the case answers.
-int lx_counts(int wrapper, const void *) {
-  if (!g_active) return -1;
-  for (const int *row = lx_callers[g_function].outside; *row >= 0; row++)
-    if (lx_outside[*row].wrapper == wrapper && lx_outside[*row].chosen) return *row;
+// ---- which calls count
+
+static const int MAX_CALLS = 64;
+static int g_call;
+
+/// Whether a call that returns to `from` is in code that the model of `f` covers.
+static bool modeled(const LxCaller &f, const void *from) {
+  uintptr_t at = reinterpret_cast<uintptr_t>(from) - 1;
+  for (int i = 0; i < g_ncode; i++)
+    if (at >= g_code[i].at && at < g_code[i].end)
+      for (const char *const *s = f.scope; *s; s++)
+        if (!strcmp(*s, g_code[i].symbol)) return true;
+  return false;
+}
+
+/// The table row for this call, or -1 if the model does not make it. If it has no answer, the case ends.
+int lx_counts(int wrapper, const void *from) {
+  if (!g_active || g_inside) return -1;
+  const LxCaller &f = lx_callers[g_function];
+  for (const int *row = f.outside; *row >= 0; row++)
+    if (lx_outside[*row].wrapper == wrapper && modeled(f, from)) return *row;
+  for (const LxEnd *e = f.ends; e->name; e++)
+    if (e->wrapper == wrapper && modeled(f, from)) lx_refuse(e->name);
   return -1;
 }
-void lx_before(int, const uint64_t *) {}
-void lx_after(int, const uint64_t *) {}
-void lx_threw(int) {}
+void lx_ends(int wrapper, const void *from) { lx_counts(wrapper, from); }
+
+static Shared *g_result;
+static int g_errno;
+static void recording(bool on) {
+  if (on) {
+    g_errno = errno;
+    g_active = false;
+    g_log = false;
+    g_stack = true;
+    g_result = g_out;
+    g_out = g_calls;
+    g_calls->stopped = true;
+  } else {
+    g_calls->stopped = false;
+    g_out = g_result;
+    g_stack = false;
+    g_active = true;
+    errno = g_errno;
+  }
+}
+
+#if LX_MEMORY
+// This build stops at the first read of an unset value. It only notes which calls come before that, without
+// what they find.
+void lx_before(int row, const uint64_t *) {
+  recording(true);
+  g_inside = true;
+  const LxOutside &f = lx_outside[row];
+  if (g_call == MAX_CALLS) g_out->overflow = true;
+  put("%s@%d call %s %s>\n", g_id, g_call++, f.name, f.arguments);
+  if (!g_out->overflow) g_calls->done = g_calls->used;
+  recording(false);
+}
+void lx_after(int, const uint64_t *) { leave_call(); }
+void lx_threw(int) { leave_call(); }
 #else
 
 // ---- what a call finds
 
-static const int MAX_CALLS = 64;
 static const size_t ARENA = size_t(1) << 26;
 static uint8_t *g_arena;
 static size_t g_arena_used;
-static int g_call;
 static const char *g_lost;
 
 static void lose(const char *why) {
@@ -254,41 +302,6 @@ static void note(int r, char how, int from, int64_t lands, size_t at) {
 static uint64_t cut(uint64_t v, char type) {
   int bits = type == 'b' ? 1 : type == 'c' ? 8 : type == 's' ? 16 : type == 'i' ? 32 : 64;
   return bits == 64 ? v : v & ((uint64_t(1) << bits) - 1);
-}
-
-/// The table row for this call, or -1 if the model does not make it.
-int lx_counts(int wrapper, const void *from) {
-  if (!g_active || g_inside) return -1;
-  const LxCaller &f = lx_callers[g_function];
-  uintptr_t at = reinterpret_cast<uintptr_t>(from) - 1;
-  for (const int *row = f.outside; *row >= 0; row++) {
-    if (lx_outside[*row].wrapper != wrapper) continue;
-    for (int i = 0; i < g_ncode; i++)
-      if (at >= g_code[i].at && at < g_code[i].end)
-        for (const char *const *s = f.scope; *s; s++)
-          if (!strcmp(*s, g_code[i].symbol)) return *row;
-  }
-  return -1;
-}
-
-static Shared *g_result;
-static int g_errno;
-static void recording(bool on) {
-  if (on) {
-    g_errno = errno;
-    g_active = false;
-    g_log = false;
-    g_stack = true;
-    g_result = g_out;
-    g_out = g_calls;
-    g_calls->stopped = true;
-  } else {
-    g_calls->stopped = false;
-    g_out = g_result;
-    g_stack = false;
-    g_active = true;
-    errno = g_errno;
-  }
 }
 
 RAW void lx_before(int row, const uint64_t *a) {
@@ -413,8 +426,7 @@ RAW static int put_writes(int r, bool print) {
   int count = 0;
   if (!s.mark) return 0;
   auto unset = [&](size_t i) {
-    uint8_t v = byte(s.r.base, i);
-    return s.r.kind == 's' ? v == 0xaa || v == 0xff : strchr("bvh", s.r.kind) && v == 0xbe;
+    return strchr("bvhs", s.r.kind) && byte(s.r.base, i) == 0xbe;
   };
   for (size_t i = 0; i < s.r.size;) {
     if (s.mark[i] == SAME) {

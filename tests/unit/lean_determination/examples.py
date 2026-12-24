@@ -56,6 +56,7 @@ from appsec_review.lean.determination.description_tests import (
     needed,
     tests_id,
 )
+from appsec_review.lean.determination.disagreements import KnownDisagreements, model_disagreement
 from appsec_review.lean.determination.facts import FactProof, FactStatement, fact_needs, index_facts
 from appsec_review.lean.determination.identity import (
     Agent,
@@ -76,6 +77,8 @@ from appsec_review.lean.determination.inventory import (
 from appsec_review.lean.determination.libraries import InspectedUse, UnusedName
 from appsec_review.lean.determination.model import (
     AgreedErrors,
+    BoundaryBody,
+    BoundaryFunction,
     Contradiction,
     Coverage,
     DescriptionBasis,
@@ -83,11 +86,14 @@ from appsec_review.lean.determination.model import (
     FunctionCorrespondence,
     LeanModule,
     ModelBuild,
+    ModelDisagreement,
     ModelFunction,
     ModelManifest,
     ModelParameter,
+    NamedFunction,
     NativeBuild,
     ProgramExceptions,
+    ReturnReason,
     TestedEvidence,
     TranslationUnit,
     UncaughtException,
@@ -95,6 +101,7 @@ from appsec_review.lean.determination.model import (
     UncheckedLimit,
     assumption_index,
 )
+from appsec_review.lean.determination.object_access import AccessWay, FactAccess, FoundObject, FunctionAccess, ObjectKind
 from appsec_review.lean.determination.other_builds import OtherBuild
 from appsec_review.lean.determination.proposition import (
     ClaimMapping,
@@ -231,9 +238,12 @@ class Target:
     beside: tuple[Target, ...] = ()
     limits: tuple[UncheckedLimit, ...] | None = ()
     uncaught: tuple[ProgramExceptions, ...] = ()
+    boundary: tuple[BoundaryFunction, ...] = ()
     searches: tuple[ProgramSearch, ...] = ()
     #: What other projects compile. None means that nothing looked.
     builds: tuple[OtherBuild, ...] | None = ()
+    #: Which functions can change an object. None means that nobody looked.
+    access: tuple[FactAccess, ...] | None = None
     #: The folder of the analysed project.
     project: str | None = None
     #: The lemma library that is current, and that every proof used.
@@ -242,6 +252,8 @@ class Target:
     recorded: tuple[tuple[str, Mapping[str, Any] | None], ...] = ()
     #: The test environment of the comparisons.
     harness: str = "native"
+    #: How many files the build compiles, with the incomplete ones. None is an older inventory.
+    files: int | None = None
 
     def changed(self, name: str, *changed: FunctionFingerprint, removed: tuple[str, ...] = (),
                 **settings: Any) -> Target:
@@ -260,7 +272,7 @@ class Target:
         own = any(row.linkage_name == "main" for row in self.functions)
         return CallGraph(closed(SnapshotInventory(
             f"inventory-{self.name}", self.snapshot, "release", V.RepresentationKind.LLVM_IR, "rules-1",
-            tool("extractor"), self.functions if own else (*self.functions, MAIN), self.incomplete)))
+            tool("extractor"), self.functions if own else (*self.functions, MAIN), self.incomplete, self.files)))
 
     @cached_property
     def assumption(self) -> ExternalAssumption:
@@ -291,6 +303,7 @@ class Target:
     @cached_property
     def manifest(self) -> ModelManifest:
         contract, graph = self.contract, self.graph
+        named = sorted({name for row in contract.functions for name in contract.callback_names(row.function_id)})
         rows = []
         for key in sorted({key for item in contract.functions for key in graph.closure(item.function_id)}):
             row = graph.rows[key]
@@ -318,7 +331,9 @@ class Target:
             tuple(LeanModule(f"Model.t.{row.function_id}", f"Model/t/{row.function_id}.lean",
                              str(row.model_sha256)) for row in rows if row.modeled),
             tuple(rows), tuple({item.assumption_id: item for _, item in self.generated}.values()), Cost(wall_ms=5),
-            uncaught_exceptions=self.uncaught, searches=self.searches, other_builds=self.builds))
+            uncaught_exceptions=self.uncaught, searches=self.searches, other_builds=self.builds,
+            boundary_functions=self.boundary, fact_access=self.access, named_functions=tuple(NamedFunction(name, tuple(
+                key for key, row in graph.rows.items() if row.linkage_name == name)) for name in named)))
 
     @cached_property
     def state(self) -> DecisionState:
@@ -340,7 +355,7 @@ class Target:
         return tuple(closed(replace(DescriptionTests(
             tests_id(name, record), record.snapshot, DocumentRef(name, described[name].content_sha256),
             record.native_build, "random", 7, 40, 2, (), None, sha("transcript"), Cost(container_ms=5),
-            basis=basis_of(described[name], self.component, record)), **(special.get(function_id) or {})))
+            basis=basis_of(described[name], self.contract, record)), **(special.get(function_id) or {})))
             for function_id, record in sorted(self.compared.correspondences.items())
             if special.get(function_id, {}) is not None
             for name in needed(self.manifest, function_id, described))
@@ -367,7 +382,8 @@ class Target:
             None, None, correspondence_dependencies(row.function_id, bare), Cost(container_ms=50)))
             for row in manifest.functions if row.modeled and row.function_id not in records}
         return replace(bare, correspondences=records, others={row.component: row.state for row in self.beside},
-                       facts=index_facts(self.fact_proofs, self.checker, self.library), proof_library_sha256=self.library)
+                       facts=index_facts(self.fact_proofs, self.checker, self.library), proof_library_sha256=self.library,
+                       disagreements=KnownDisagreements())
 
     @cached_property
     def fact_statements(self) -> tuple[FactStatement, ...]:
@@ -473,6 +489,23 @@ def shared(*functions: FunctionFingerprint, packet: Mapping[str, Any] | None = N
                           beside=(replace(second, **(buffers or {})),)), **(packet or {}))
 
 
+def looked(target: Target, *changing: FunctionAccess, **changes: Any) -> Target:
+    """The target after its compiled code was searched for functions that can change its objects.
+
+    ``changing`` are the ones found beside those that the contract lists.
+    """
+    rows = []
+    for fact in target.contract.assumptions:
+        if fact.keepers is not None:
+            listed = tuple(sorted({name for part in (target, *target.beside) for row in part.contract.assumptions
+                                   if row.assumption_id == fact.assumption_id and row.keepers for name in row.keepers.listed}))
+            rows.append(replace(FactAccess(
+                target.component, fact.assumption_id, fact.content_sha256, listed, (PATH,),
+                (FoundObject(ObjectKind.LOCAL, "serve", 201),),
+                (*(FunctionAccess(name, (AccessWay.WRITE,), ()) for name in listed), *changing), (), (), ()), **changes))
+    return replace(target, access=tuple(rows))
+
+
 def throwing(*answers: tuple[str, bool | None], caller: str = "parse", **settings: Any) -> dict[str, Any]:
     """Settings for a target in which ``caller`` calls ``RECV``, whose description leaves out exceptions.
 
@@ -487,6 +520,20 @@ def throwing(*answers: tuple[str, bool | None], caller: str = "parse", **setting
         "uncaught": tuple(ProgramExceptions(name, PATH, () if ends is None else (
             UncaughtException(None, (RECV.assumption_id,), ends, () if ends else (caught,)),))
             for name, ends in answers), **settings}
+
+
+def ending(*reasons: V.ReturnKind, caller: str = "parse", **settings: Any) -> dict[str, Any]:
+    """Settings for a target in which ``caller`` calls ``recv``, which is said to end the program.
+
+    ``reasons`` say why its compiled code is not known to do so. Without any, the code confirms it.
+    """
+    ends = replace(RECV, statement="recv, compiled as i32 (ptr), ends the program. It never returns and never throws.",
+                   lean_expr=None, formal_role=V.FormalRole.AMBIENT, origin=V.AuthorKind.DETERMINISTIC,
+                   ends_by_exception=False)
+    body = BoundaryBody("recv", PATH, None, not reasons, tuple(
+        ReturnReason(kind, f"Its code says {kind.value}.", PATH, 305) for kind in reasons), ())
+    return {"generated": ((caller, ends),), "boundary": (BoundaryFunction.of(
+        "recv", V.BoundarySource.CONTRACT, (RECV.assumption_id,), (body,), (RECV.assumption_id,)),), **settings}
 
 
 def searching(*answers: tuple[str, tuple[NameUse, ...] | None], caller: str = "parse",
@@ -592,7 +639,8 @@ def _decided(target: Target, row: Claim, proposition: FrozenProposition, outcome
         parts["counterexample"], None, made["depends_on"],
         V.DecisionBasis.FRESH, "First decision.", None, None, Cost(wall_ms=90, container_ms=80, cost_microusd=0),
         made["facts"], made["build"], made["remaining_effects"], shared=made["shared"],
-        ruled_out_inputs=made["ruled_out_inputs"], standing_assumptions=made["standing_assumptions"])
+        ruled_out_inputs=made["ruled_out_inputs"], standing_assumptions=made["standing_assumptions"],
+        unchanging=made["unchanging"])
 
 
 def refuted(target: Target, row: Claim, proposition: FrozenProposition, *, state: DecisionState | None = None,
@@ -643,6 +691,15 @@ def follows(result: DeterminationResult, previous: RoundBundle,
     """The result, recorded as the successor of the same claim's decision in an earlier round."""
     before = next(row for row in previous.results if row.claim.id == result.claim.id)
     return follow_on(result, EarlierDecision.of(before, previous.record.round_id), "See the plan.", evidence)
+
+
+def seen(target: Target, name: str = "parse", kind: V.DisagreementKind = V.DisagreementKind.DIFFERS,
+         ran: tuple[str, ...] | None = None, **changes: Any) -> ModelDisagreement:
+    """What the search for the claim found: the compiled function does something that its model doesn't."""
+    row = model_disagreement(kind, name, target.manifest, target.graph, claim=claim(target).ref, seen="n = 3: 0 and 7",
+                             test_sha256=target.compared.native_environment_sha256, case="case 3 0",
+                             log_sha256=sha("search log"), ran=ran)
+    return closed(replace(row, **changes))
 
 
 def finished(target: Target, claims: tuple[Claim, ...], propositions: tuple[FrozenProposition, ...],

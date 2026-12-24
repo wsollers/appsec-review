@@ -167,7 +167,7 @@
         {
           "precondition_id": "track-state",
           "statement": "edit is idle without a track, or open or held with a live TrackData of 0 to 32 keys.",
-          "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16)))",
+          "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16) ∧ different_objects(ptr(edit), edit)))",
           "assumption_ids": [
             "track-state"
           ]
@@ -212,7 +212,7 @@
         {
           "precondition_id": "track-state",
           "statement": "edit is idle without a track, or open or held with a live TrackData of 0 to 32 keys.",
-          "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16)))",
+          "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16) ∧ different_objects(ptr(edit), edit)))",
           "assumption_ids": [
             "track-state"
           ]
@@ -248,7 +248,7 @@
         {
           "precondition_id": "track-state",
           "statement": "edit is idle without a track, or open or held with a live TrackData of 0 to 32 keys.",
-          "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16)))",
+          "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16) ∧ different_objects(ptr(edit), edit)))",
           "assumption_ids": [
             "track-state"
           ]
@@ -284,7 +284,7 @@
         {
           "precondition_id": "track-state",
           "statement": "edit is idle without a track, or open or held with a live TrackData of 0 to 32 keys.",
-          "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16)))",
+          "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16) ∧ different_objects(ptr(edit), edit)))",
           "assumption_ids": [
             "track-state"
           ]
@@ -328,7 +328,7 @@
         {
           "precondition_id": "track-state",
           "statement": "edit is idle without a track, or open or held with a live TrackData of 0 to 32 keys.",
-          "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16)))",
+          "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16) ∧ different_objects(ptr(edit), edit)))",
           "assumption_ids": [
             "track-state"
           ]
@@ -364,7 +364,7 @@
         {
           "precondition_id": "track-state",
           "statement": "edit is idle without a track, or open or held with a live TrackData of 0 to 32 keys.",
-          "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16)))",
+          "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16) ∧ different_objects(ptr(edit), edit)))",
           "assumption_ids": [
             "track-state"
           ]
@@ -538,17 +538,17 @@
         {
           "kind": "transitive_callers",
           "subject": "_Z10locate_cuePKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "transitive_callers",
           "subject": "_Z21handle_studio_requestPKcPci",
-          "sha256": "33b26d3efa7c9d97ffbedc341d22333d5272436541d20ba39f2fcb4ee5b31662"
+          "sha256": "d4fca2f765f6a3e534a953ea226c2d45c3d059b8cd4716599b807066cd7fbbbb"
         },
         {
           "kind": "transitive_callers",
           "subject": "_Z9snap_markPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     },
@@ -568,17 +568,17 @@
         {
           "kind": "function_closure",
           "subject": "_Z21handle_studio_requestPKcPci",
-          "sha256": "1aed7c3c3e1b954116d19bb01d0dc7a835ad15a77eda2f7559825a219880949b"
+          "sha256": "b0e5d378d7af280f9a55709438171c077170e05b18b8a676cb27bfb55ec39d05"
         },
         {
           "kind": "transitive_callers",
           "subject": "_Z10locate_cuePKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "transitive_callers",
           "subject": "_Z9snap_markPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     },
@@ -601,17 +601,17 @@
         {
           "kind": "function_closure",
           "subject": "_Z21handle_studio_requestPKcPci",
-          "sha256": "1aed7c3c3e1b954116d19bb01d0dc7a835ad15a77eda2f7559825a219880949b"
+          "sha256": "b0e5d378d7af280f9a55709438171c077170e05b18b8a676cb27bfb55ec39d05"
         },
         {
           "kind": "transitive_callers",
           "subject": "_Z10locate_cuePKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "transitive_callers",
           "subject": "_Z21handle_studio_requestPKcPci",
-          "sha256": "33b26d3efa7c9d97ffbedc341d22333d5272436541d20ba39f2fcb4ee5b31662"
+          "sha256": "d4fca2f765f6a3e534a953ea226c2d45c3d059b8cd4716599b807066cd7fbbbb"
         }
       ]
     },
@@ -634,17 +634,17 @@
         {
           "kind": "function_closure",
           "subject": "_Z21handle_studio_requestPKcPci",
-          "sha256": "1aed7c3c3e1b954116d19bb01d0dc7a835ad15a77eda2f7559825a219880949b"
+          "sha256": "b0e5d378d7af280f9a55709438171c077170e05b18b8a676cb27bfb55ec39d05"
         },
         {
           "kind": "transitive_callers",
           "subject": "_Z21handle_studio_requestPKcPci",
-          "sha256": "33b26d3efa7c9d97ffbedc341d22333d5272436541d20ba39f2fcb4ee5b31662"
+          "sha256": "d4fca2f765f6a3e534a953ea226c2d45c3d059b8cd4716599b807066cd7fbbbb"
         },
         {
           "kind": "transitive_callers",
           "subject": "_Z9snap_markPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     },
@@ -674,12 +674,12 @@
         {
           "kind": "transitive_callers",
           "subject": "_Z10locate_cuePKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "transitive_callers",
           "subject": "_Z9snap_markPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     },
@@ -701,7 +701,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_114parse_cue_rateEPPKcPNS_7CueRateE@src/timeline.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     },
@@ -722,7 +722,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_114parse_cue_rateEPPKcPNS_7CueRateE@src/timeline.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     },
@@ -903,53 +903,53 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110track_holdEPNS_9TrackEditEl@src/timeline.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110track_openEPNS_9TrackEditEl@src/timeline.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110track_trimEPNS_9TrackEditEl@src/timeline.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111track_closeEPNS_9TrackEditEl@src/timeline.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112track_resumeEPNS_9TrackEditEl@src/timeline.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19track_keyEPNS_9TrackEditEl@src/timeline.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_112run_track_opEPNS_9TrackEditERK8ScriptOp@src/timeline.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_112run_track_opEPNS_9TrackEditERK8ScriptOp@src/timeline.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     },
     {
       "assumption_id": "track-state",
       "kind": "data_invariant",
-      "statement": "All fields of the TrackEdit are set. If its phase is kTrackIdle, which is 1, it has no track. If the phase is kTrackOpen or kTrackHeld, which are 2 and 4, the track is a live TrackData of 272 bytes from operator new with 0 to 32 keys, and all of its bytes are set. It has no other phase. The six functions of kTrackOps have to keep it. No other code writes a TrackEdit or a TrackData before run_track_script deletes the track at the end.",
+      "statement": "All fields of the TrackEdit are set. If its phase is kTrackIdle, which is 1, it has no track. If the phase is kTrackOpen or kTrackHeld, which are 2 and 4, the track is a live TrackData of 272 bytes from operator new with 0 to 32 keys, and all of its bytes are set. The TrackEdit does not lie in the block of the track, because operator new never returns a block that contains something still in use. It has no other phase. The six functions of kTrackOps have to keep it. No other code writes a TrackEdit or a TrackData before run_track_script deletes the track at the end.",
       "guarantor": "component_owner",
       "guarantor_detail": "The six functions of kTrackOps, the only code that changes a TrackEdit",
       "formal_role": "hypothesis",
-      "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16)))",
+      "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16) ∧ different_objects(ptr(edit), edit)))",
       "origin": "model",
       "source_refs": [
         "src/timeline.cpp struct TrackEdit, struct TrackData and enum TrackPhase",
@@ -990,7 +990,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ],
       "keepers": {
@@ -1020,7 +1020,7 @@
       "guarantor": "caller",
       "guarantor_detail": "run_track_script, which creates the only TrackEdit in a local variable",
       "formal_role": "hypothesis",
-      "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16)))",
+      "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16) ∧ different_objects(ptr(edit), edit)))",
       "origin": "model",
       "source_refs": [
         "src/timeline.cpp run_track_script: TrackEdit edit"
@@ -1029,32 +1029,32 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_110track_holdEPNS_9TrackEditEl@src/timeline.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_110track_openEPNS_9TrackEditEl@src/timeline.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_110track_trimEPNS_9TrackEditEl@src/timeline.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_111track_closeEPNS_9TrackEditEl@src/timeline.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_112track_resumeEPNS_9TrackEditEl@src/timeline.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_19track_keyEPNS_9TrackEditEl@src/timeline.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     },
@@ -1074,12 +1074,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110track_openEPNS_9TrackEditEl@src/timeline.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_112run_track_opEPNS_9TrackEditERK8ScriptOp@src/timeline.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         }
       ]
     },
@@ -1099,17 +1099,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110track_holdEPNS_9TrackEditEl@src/timeline.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19track_keyEPNS_9TrackEditEl@src/timeline.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_112run_track_opEPNS_9TrackEditERK8ScriptOp@src/timeline.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         }
       ]
     },
@@ -1129,12 +1129,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112track_resumeEPNS_9TrackEditEl@src/timeline.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_112run_track_opEPNS_9TrackEditERK8ScriptOp@src/timeline.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         }
       ]
     },
@@ -1154,17 +1154,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110track_trimEPNS_9TrackEditEl@src/timeline.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111track_closeEPNS_9TrackEditEl@src/timeline.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_112run_track_opEPNS_9TrackEditERK8ScriptOp@src/timeline.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         }
       ]
     },
@@ -1190,7 +1190,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_110track_openEPNS_9TrackEditEl@src/timeline.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     },
@@ -1214,12 +1214,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_112run_track_opEPNS_9TrackEditERK8ScriptOp@src/timeline.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_111track_closeEPNS_9TrackEditEl@src/timeline.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     },
@@ -1241,12 +1241,12 @@
         {
           "kind": "transitive_callers",
           "subject": "_Z16run_track_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "transitive_callers",
           "subject": "_Z21handle_studio_requestPKcPci",
-          "sha256": "33b26d3efa7c9d97ffbedc341d22333d5272436541d20ba39f2fcb4ee5b31662"
+          "sha256": "d4fca2f765f6a3e534a953ea226c2d45c3d059b8cd4716599b807066cd7fbbbb"
         }
       ]
     },
@@ -1266,12 +1266,12 @@
         {
           "kind": "function_closure",
           "subject": "_Z21handle_studio_requestPKcPci",
-          "sha256": "1aed7c3c3e1b954116d19bb01d0dc7a835ad15a77eda2f7559825a219880949b"
+          "sha256": "b0e5d378d7af280f9a55709438171c077170e05b18b8a676cb27bfb55ec39d05"
         },
         {
           "kind": "transitive_callers",
           "subject": "_Z16run_track_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     },
@@ -1294,17 +1294,17 @@
         {
           "kind": "function_closure",
           "subject": "_Z21handle_studio_requestPKcPci",
-          "sha256": "1aed7c3c3e1b954116d19bb01d0dc7a835ad15a77eda2f7559825a219880949b"
+          "sha256": "b0e5d378d7af280f9a55709438171c077170e05b18b8a676cb27bfb55ec39d05"
         },
         {
           "kind": "transitive_callers",
           "subject": "_Z16run_track_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "transitive_callers",
           "subject": "_Z21handle_studio_requestPKcPci",
-          "sha256": "33b26d3efa7c9d97ffbedc341d22333d5272436541d20ba39f2fcb4ee5b31662"
+          "sha256": "d4fca2f765f6a3e534a953ea226c2d45c3d059b8cd4716599b807066cd7fbbbb"
         }
       ]
     },
@@ -1324,12 +1324,12 @@
         {
           "kind": "function_closure",
           "subject": "_Z16run_track_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         },
         {
           "kind": "transitive_callers",
           "subject": "_Z16run_track_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     }
@@ -1364,12 +1364,12 @@
   "libraries": [
     {
       "library_id": "glibc-2.39",
-      "sha256": "ba0aeb343a84ffece6a6dfb4c1b655bb0e4f6ebbc9f1968ba7db0256f352e3a3",
+      "sha256": "e681940ba56f360e35aab6e4d5c8461391169ffcc56802a7331a367c551cd15a",
       "sizes": []
     },
     {
       "library_id": "libstdcxx-14.2.0",
-      "sha256": "101f0175e24a0785beb045f2ba7fdc33bc592ea46db585ff77e84a3b102de9ab",
+      "sha256": "326284dff4a4dcb147d8a7c8c1bd442a2736a151ec518dc065a82b6f602633a1",
       "sizes": []
     }
   ]

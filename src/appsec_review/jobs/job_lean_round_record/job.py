@@ -18,13 +18,13 @@ from appsec_review.jobs.artifacts import (
 )
 from appsec_review.lean.contracts import validate_lean_document
 from appsec_review.lean.determination.bundle import save_bundle
-from appsec_review.lean.determination.reuse import UNFINISHED
+from appsec_review.lean.determination.reuse import UNFINISHED, count_undecided
 from appsec_review.lean.determination.run_record import SavedRun, save_run
 from appsec_review.lean.extract.inventory import printable
 from appsec_review.runtime import Job, JobContext, TargetAccess, Unit, UnitContext, UnitExecutor
 
 from .assemble import assemble
-from .inputs import CONSUMES, continues_earlier, load_published, model_summary, nothing_modeled
+from .inputs import CONSUMES, compiled_models, continues_earlier, load_published, model_summary, nothing_modeled
 from .records import JOB_ID, NO_MODEL, SETTINGS_NAME, next_run_settings, read_saved, round_folder
 from .settings import RoundRecordSettings
 
@@ -57,6 +57,9 @@ def _gaps(run: SavedRun, unanswered: int) -> list[dict[str, Any]]:
     record = run.record
     found = [_gap(GapCode.INPUT_UNAVAILABLE, f"{row.contract.id} has no round in this run: {row.explanation}",
                   row.contract.id) for row in record.without_round]
+    found += [_gap(GapCode.INPUT_UNAVAILABLE, f"{row.unread_files} of {row.files} files of build profile "
+                   f"{row.build_profile} did not compile, so this run says little about the claims",
+                   row.build_profile) for row in record.builds if row.mostly_unread]
     found += [_gap(GapCode.INPUT_UNAVAILABLE, f"{row.job_id} did not finish" if row.status is None else
                    f"{row.job_id} ended {row.status.value} with {sum(item.count for item in row.gaps)} gaps", row.job_id)
               for row in record.jobs if not row.finished]
@@ -92,10 +95,11 @@ def record_round(unit: UnitContext) -> dict[str, Any]:
         save_bundle(context.output_dir(LEAN_ROUND_BUNDLE) / folder, row)
         context.write_json(LEAN_MAINTENANCE_ROUND, f"{folder}.json", row.record.to_dict())
     saved = save_run(context.output_dir(LEAN_RUN_RECORD), made.run, made.rounds, made.previous)
-    record = made.run.record
+    record, models = made.run.record, compiled_models(context)
     context.write_text(LEAN_NEXT_RUN_SETTINGS, SETTINGS_NAME, next_run_settings(
         record, saved.sha256, _located(context, context.output_dir(LEAN_RUN_RECORD)),
-        _located(context, context.output_dir(LEAN_ROUND_BUNDLE))))
+        _located(context, context.output_dir(LEAN_ROUND_BUNDLE)),
+        None if models is None else (_located(context, models[0]), models[1])))
     results = [item for part in (*made.rounds, made.run.uncovered) for item in part.results]
     unanswered = sum(row.undecided_reason in UNFINISHED for row in results)
     gaps = _gaps(made.run, unanswered)
@@ -104,6 +108,7 @@ def record_round(unit: UnitContext) -> dict[str, Any]:
     return {"terminal_status": (ProducerStatus.SUCCEEDED if record.complete else ProducerStatus.COMPLETED_WITH_GAPS).value,
             "run_record_sha256": saved.sha256, "rounds": len(made.rounds), "claims": len(results),
             "uncovered_claims": len(made.run.uncovered.results), "unanswered_claims": unanswered,
+            "undecided": count_undecided(results),
             "complete": record.complete, "gaps": gaps}
 
 

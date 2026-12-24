@@ -5,18 +5,19 @@ from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 import re
+import threading
+import time
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from appsec_review.inference import ModelResult
+from appsec_review.inference import ModelRequest, ModelResult
 from appsec_review.jobs.job_lean_determination import proving
 from appsec_review.jobs.job_lean_determination.pieces import Draft, Lemma, Piece, assemble
 from appsec_review.lean.determination.checker import PROOF_MODULE, ProofModule
 from appsec_review.lean.determination.component import Precondition
 from appsec_review.lean.map_lemmas import MAP_LEMMAS, map_lemma_statements, map_lemmas
-from appsec_review.lean.proof_library import proof_library_statements
 from tests.unit.job_lean_determination.run import (
     Calling,
     Given,
@@ -132,10 +133,9 @@ def test_only_a_statement_about_a_map_gets_the_lemmas_about_maps(tmp_path: Path)
     done = run(tmp_path, given("serve", "parse", "serve", on_entry=(table,)), Writer(write), settings={"workers": 1})
     assert set(done.decided.values()) == {REFUTED} and [len(done.used(tool)) for tool in ("compile", "check")] == [1, 3]
     about_map, about_called, _, without = (row.summary for row in done.writer.requests)
-    general = proof_library_statements()
-    assert [row["general_lemmas"] for row in (about_map, about_called)] == [general + map_lemma_statements()] * 2
+    assert [row["map_lemmas"] for row in (about_map, about_called)] == [map_lemma_statements()] * 2
     assert "CxxMaps" in about_called["library"], "it says what a valid map is"
-    assert (without["general_lemmas"], without["lemmas"]) == (general, []) and "CxxMaps" not in without["library"]
+    assert "map_lemmas" not in without and not without["lemmas"] and "CxxMaps" not in without["library"]
     assert proof_modules(done) == [*(row.name.removeprefix(f"{PROOF_MODULE}.") for row in map_lemmas()), "parse_1", "serve_1"]
     assert proof_modules(done, "V-2") == ["parse_2"]
 
@@ -149,6 +149,24 @@ def test_a_fact_and_a_claim_use_the_same_lemmas(tmp_path: Path) -> None:
     (fact,) = [row for row in done.fact_proofs if row.function_id == "parse"]
     for proof in (fact.proof, done.results["V-1"].proof):
         assert proof.modules[0].module == f"{PROOF_MODULE}.read_u16_1" and len(proof.modules) == 2
+
+
+def test_the_first_question_is_answered_before_others_are_asked(tmp_path: Path) -> None:
+    """It puts the fixed text into the cache of the provider. After it the questions run side by side."""
+    together, asked, overlapped = threading.Barrier(2, timeout=5), [], []
+
+    def write(request: ModelRequest, *, timeout_seconds: int) -> ModelResult:
+        asked.append(request)
+        if request is asked[0]:
+            time.sleep(0.3)
+            overlapped.extend(asked[1:])
+            return proves("by first_try")
+        together.wait()
+        return proves()
+
+    done = decide(tmp_path, write, "parse", "serve", settings={"workers": 2},
+                  refuses=lambda source: "unknown tactic" if "first_try" in source else None)
+    assert set(done.decided.values()) == {REFUTED} and len(asked) == 3 and not overlapped
 
 
 # -- what does not work out
@@ -260,8 +278,9 @@ def test_a_lemma_with_a_hole_is_left_out_although_lean_only_warns() -> None:
     assert [row.name for row in left.lemmas] == ["b"]
 
 
-def test_the_example_proof_for_the_writer_is_one_that_lean_checked() -> None:
+def test_the_example_proofs_for_the_writer_are_ones_that_lean_checked() -> None:
     skill = (ROOT / "pipeline" / "skills" / "lean-proof-search" / "SKILL.md").read_text("utf-8")
     checked = (ROOT / "tests" / "integration" / "lean_proof_library" / "test_proof_library.py").read_text("utf-8")
-    (example,) = re.findall(r"```lean\n(.*?)\n```", skill, re.S)
-    assert all(part in checked for part in example.split("\n\n"))
+    examples = re.findall(r"```lean\n(.*?)\n```", skill, re.S)
+    parts = [part.strip("\n") for example in examples for part in re.split(r"\n\n|^ *--.*$", example, flags=re.M)]
+    assert len(examples) == 2 and [part for part in parts if part not in checked] == []

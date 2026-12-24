@@ -12,10 +12,11 @@ from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.member_bounds import (
     MEMBER_ASSUMPTION,
     only_past_the_end,
+    promises_bytes,
     unseen,
     why_out_of_bounds,
 )
-from appsec_review.lean.determination.model import CallPlace, OwnObject, UncheckedLimit
+from appsec_review.lean.determination.model import CallPlace, ModelVariable, OwnObject, UncheckedLimit
 from appsec_review.lean.determination.render import describe
 from tests.unit.lean_determination.examples import Target, claim, confirmed, freeze, refuted
 from tests.unit.lean_determination.scenes import COPY, NO_UB, Scene
@@ -24,6 +25,7 @@ from tests.unit.lean_determination.test_acceptance import case, reopened
 R = V.UndecidedReason
 LIMIT = UncheckedLimit("src/packet.cpp", 12, 9, V.LimitAccess.WRITE, None)
 CALLED = UncheckedLimit("src/packet.cpp", 40, 3, V.LimitAccess.ADDRESS, CallPlace("src/packet.cpp", 15))
+ROWS = ModelVariable("rows", "net::rows", "Row[8]", 96, False)
 WHOLE = ("readable(p, n.toNat)", "writable(out, cap.toNat)")
 READER = (("r", "Reader *", "Ptr"), ("n", "size_t", "BitVec 64"))
 TEXT = (("s", "std::string *", "Ptr"), ("n", "size_t", "BitVec 64"))
@@ -43,6 +45,27 @@ def reasons(*needs: str, only_past_end: bool = False, **changes: Any) -> tuple[s
     return unseen(scene(*needs, **changes).question(NO_UB), only_past_end=only_past_end)
 
 
+def test_a_pointer_into_a_variable_leads_to_all_of_it() -> None:
+    def of(*needs: str, follows: bool | None = None) -> tuple[str, ...]:
+        return reasons(*needs, variables=(ROWS,), uses_stored_pointers=follows)
+
+    # The variable has 96 bytes, however few of them the contract names. Without it the same is one object of 48 bytes.
+    both = "writable(p, 48)", "writable({}, 48)", "p = {}"
+    assert not reasons(*(row.format("out") for row in both))
+    for needs in ([row.format("variable(rows)") for row in both], ["p = variable(rows)"], ["p = variable(rows) + 48"],
+                  ["readable(p, distance(p, variable(rows)))"]):
+        assert of(*needs), needs
+    # Only what the contract says about the variable itself, or a stored pointer into it that no code follows.
+    assert not of("i32(variable(rows)) = 0", "writable(p, 48)", "not_in_variable(p)", "separate(p, 48, variable(rows), 96)")
+    stored = "ptr(variable(rows) + 8) = variable(rows) + 16"
+    assert of(stored) and not of(stored, follows=False)
+
+
+def test_bytes_promised_at_a_variable_need_no_warning_about_their_number() -> None:
+    assert promises_bytes(scene("readable(p, 4)").question(NO_UB))
+    assert not promises_bytes(scene("i32(variable(rows)) = 0", variables=(ROWS,)).question(NO_UB))
+
+
 @pytest.mark.parametrize("only_past_end", [True, False])
 @pytest.mark.parametrize("follows", [True, False, None])
 def test_a_parameter_that_leads_to_one_object(only_past_end: bool, follows: bool | None) -> None:
@@ -60,8 +83,16 @@ def test_a_parameter_that_leads_to_one_object(only_past_end: bool, follows: bool
 def test_entries_tie_the_pointers_that_their_condition_and_their_size_compare() -> None:
     assert not reasons("chained(i, n.toNat, 8, u32(p + i))")
     for need in ("chained(i, n.toNat, 8, u32(p + i), distance(p + i, ptr(out)) = 8)",
-                 "chained(i, n.toNat, 8, distance(p + i, ptr(out + i)))"):
+                 "chained(i, n.toNat, 8, distance(p + i, ptr(out + i)))",
+                 "linked(x, p, ptr(x + 8), from_heap(x))"):
         assert reasons(need)
+
+
+@pytest.mark.parametrize("count", ["1 if ptr(p + 8 * i) = ptr(out)) = 1", "1 if ptr(p + 8 * i) ≠ ptr(out)) = 0"])
+def test_a_count_of_equal_pointers_ties_them(count: str) -> None:
+    both = "readable(p, 32)", "writable(ptr(out), {})", "every(i, 4, writable(ptr(p + 8 * i), 24))", f"total(i, 4, {count}"
+    assert not reasons(*(row.format(24) for row in both))
+    assert reasons(*(row.format(8) for row in both))
 
 
 @pytest.mark.parametrize(("rule", "statement"), [
@@ -172,11 +203,44 @@ def test_what_a_function_outside_the_model_returns_can_be_tied_too() -> None:
     def said_about(name: str) -> tuple[str, ...]:
         return reasons(*WHOLE, outside={name: ("ptr (ptr)", "returns; ensures result = null ∨ result = arg1 + 8")})
 
+    # The description names all bytes up to there, but the contract can promise more of them.
     end = "returns; requires readable(arg1, 8); ensures plain(ptr(arg1), arg2.toNat) ∧ result = ptr(arg1) + arg2.toNat"
-    assert reasons(*WHOLE, outside={"end_of": ("ptr (ptr, i64)", end)}) == ()
+    assert reasons(*WHOLE, outside={"end_of": ("ptr (ptr, i64)", end)})
     (text,) = said_about("payload_of")
     assert text.startswith("The contract says about payload_of that ")
     assert said_about("strchr") == ()
+
+
+@pytest.mark.parametrize(("symbol", "text", "is_tied"), [
+    ("__errno_location", "returns; ensures result = errno", False),
+    ("second_errno", "returns; ensures result = errno + 4", True),
+    ("either", "returns; ensures result = errno ∨ result = variable(rows)", True),
+    ("_ZNSolsEi", "returns; ensures result = arg1", False),
+    ("_ZStlsISt11char_traitsIcEERSt13basic_ostreamIcT_ES5_PKc", "returns; ensures result = arg1", False),
+    ("_ZNSolsEi", "returns; ensures result = arg1 + 8", True),
+    ("_ZNSolsEi", "returns; ensures result = arg1 ∧ ptr(arg1) = arg1 + 16", True),
+    # ``char *name(Packet *)`` returns the first member, and what leaves it stays in the packet.
+    ("_Z4nameP6Packet", "returns; ensures result = arg1", True),
+    ("_ZN6Packet4nameEv", "returns; ensures result = arg1", True),
+    ("_ZNSt5arrayIcLm8EE5beginEv", "returns; ensures result = arg1", True),
+])
+def test_a_result_that_is_errno_or_the_object_itself_is_no_part(symbol: str, text: str, is_tied: bool) -> None:
+    described = {symbol: ("ptr (ptr)" if "arg1" in text else "ptr ()", text)}
+    found = reasons(*WHOLE, outside=described, variables=(ROWS,))
+    assert bool(found) is is_tied
+    assert all(row.startswith(f"The contract says about {symbol} that ") for row in found)
+
+
+def test_a_view_of_a_text_leads_to_the_text_itself() -> None:
+    string = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE"
+    to_view, view = f"{string}17_S_to_string_viewESt17basic_string_viewIcS2_E", "ptr (i64, ptr)"
+    assert reasons(*WHOLE, outside={to_view: (view, "returns; ensures result = arg2")}) == ()
+    assert reasons(*WHOLE, outside={f"{string}4dataEv": (view, "returns; ensures result = arg2")})
+
+
+def test_a_second_argument_that_is_returned_is_still_a_tie() -> None:
+    name = "_ZStrsIcSt11char_traitsIcEERSt13basic_istreamIT_T0_ES6_PS3_"
+    assert reasons(*WHOLE, outside={name: ("ptr (ptr, ptr)", "returns; ensures result = arg2")})
 
 
 def test_an_overflow_into_the_next_member_is_not_refuted() -> None:

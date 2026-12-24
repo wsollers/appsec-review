@@ -35,6 +35,7 @@ from .identity import Agent, DocumentRef, SnapshotRef
 from .inventory import CODE_DEPENDENCIES, CallGraph, SnapshotInventory
 from .model import FunctionCorrespondence, ModelFunction, assumption_index, check_manifest
 from .proposition import FrozenProposition
+from .render import not_as_frozen
 from .result import DeterminationResult, EarlierDecision
 from .reuse import carry_forward, follow_on, repeated_claims
 from .searching import why_not_met
@@ -233,9 +234,9 @@ def _plan_correspondence(record: FunctionCorrespondence, code: _Code, current: D
         return UpkeepItem(kind, subject, UpkeepAction.REDO, "its comparison did not run to the end", changes,
                           record.ref)
     if not changes:
-        return UpkeepItem(kind, subject, UpkeepAction.KEEP, "the code, the model and the tools are unchanged", (),
+        return UpkeepItem(kind, subject, UpkeepAction.KEEP, "the code, the model, the callbacks and the tools are unchanged", (),
                           record.ref)
-    same_model = {row.kind for row in changes} <= {K.LEAN_TOOLCHAIN, K.ENVIRONMENT, K.PROGRAM}
+    same_model = {row.kind for row in changes} <= {K.LEAN_TOOLCHAIN, K.ENVIRONMENT, K.PROGRAM, K.CALLBACKS}
     return UpkeepItem(kind, subject, UpkeepAction.RECHECK if same_model else UpkeepAction.REDO, _describe(changes),
                       changes, record.ref)
 
@@ -482,6 +483,8 @@ def _plan_statement(proposition: FrozenProposition, followed: FollowedClaim, key
     if changes or followed.status is not TraceStatus.PRESENT:
         return UpkeepItem(kind, subject, UpkeepAction.REDO, _describe(changes) or "the claimed code moved", changes,
                           proposition.ref)
+    if why := not_as_frozen(proposition, state.contract, state.manifest):
+        return UpkeepItem(kind, subject, UpkeepAction.REDO, why, (), proposition.ref)
     return UpkeepItem(kind, subject, UpkeepAction.KEEP, "everything it was written from is unchanged", (),
                       proposition.ref)
 
@@ -527,10 +530,11 @@ def _compare(base: DeterminationResult, proposition: FrozenProposition, followed
                      known[item], state.contract, state.manifest.searches))
                  or item in own and (assumptions is None or item not in assumptions
                                      or assumptions[item].action not in (UpkeepAction.KEEP, UpkeepAction.RECHECK)))
+    statement = _plan_statement(proposition, followed, keys, code, state, changes)
     reason = "; ".join(filter(None, (
         "" if followed.status is TraceStatus.PRESENT else "the claimed code moved", _describe(changes),
         f"assumption {reopened[0]} has to be checked again" if reopened and not changes else "")))
-    return _Comparison(changes, reopened, lost, _plan_statement(proposition, followed, keys, code, state, changes), reason)
+    return _Comparison(changes, reopened, lost, statement, reason or ("" if statement.kept else statement.reason))
 
 
 def _old_statement(proposition: FrozenProposition, code: _Code, reason: str) -> UpkeepItem:

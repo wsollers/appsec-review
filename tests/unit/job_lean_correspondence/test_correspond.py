@@ -4,12 +4,16 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 
+from typing import Any
+
 import pytest
 
 from appsec_review.jobs.job_lean_correspondence.correspond import ImageNotUsable, ModelMismatch, round_gaps
 from appsec_review.lean.compare.run import Comparison
+from appsec_review.lean.determination.component import Precondition
 from appsec_review.lean.determination.identity import Cost
-from appsec_review.lean.determination.vocabulary import CorrespondenceLevel, Disposition
+from appsec_review.lean.determination.model import BoundaryBody, BoundaryFunction
+from appsec_review.lean.determination.vocabulary import BoundarySource, CorrespondenceLevel, Disposition
 from tests.unit.job_lean_correspondence.fakes import DISAGREED, UNNOTICED, Fake, run, saved
 from tests.unit.lean_determination.examples import Target, function
 
@@ -70,10 +74,10 @@ class Limited(Fake):
     takes: Mapping[str, float] = field(default_factory=dict)
     limit: float = 540
 
-    def compare(self, unit: str, symbols: Sequence[str]) -> list[Comparison]:
+    def compare(self, unit: str, symbols: Sequence[str], again: Any) -> list[Comparison]:
         together = sum(self.takes.get(name, 20) for name in symbols)
         self.seconds = min(together, self.limit)
-        made = super().compare(unit, symbols)
+        made = super().compare(unit, symbols, again)
         if together > self.limit:
             raise RuntimeError("the native run took too long")
         return made
@@ -99,10 +103,10 @@ def test_a_group_that_runs_out_of_time_leaves_the_records_of_functions_compared_
 
 def test_a_group_without_the_memory_build_is_compared_again_in_parts() -> None:
     class NoMemory(Fake):
-        def compare(self, unit: str, symbols: Sequence[str]) -> list[Comparison]:
+        def compare(self, unit: str, symbols: Sequence[str], again: Any) -> list[Comparison]:
             if "parse" in symbols:
                 self.notes.append(f"{unit}: the memory build failed")
-            return super().compare(unit, symbols)
+            return super().compare(unit, symbols, again)
 
     fake = NoMemory()
     done = run(WHOLE, fake)
@@ -112,10 +116,10 @@ def test_a_group_without_the_memory_build_is_compared_again_in_parts() -> None:
     assert done.notes == ("src/packet.cpp: the memory build failed",)
 
     class OnlyTogether(Fake):
-        def compare(self, unit: str, symbols: Sequence[str]) -> list[Comparison]:
+        def compare(self, unit: str, symbols: Sequence[str], again: Any) -> list[Comparison]:
             if len(symbols) > 1:
                 self.notes.append(f"{unit}: the memory build failed")
-            return super().compare(unit, symbols)
+            return super().compare(unit, symbols, again)
 
     assert run(WHOLE, OnlyTogether()).notes == ()
 
@@ -203,6 +207,45 @@ def test_a_changed_function_and_its_callers_get_a_new_record() -> None:
         "parse": Disposition.REGENERATED, "read_u16": Disposition.REUSED, "serve": Disposition.REGENERATED}
 
 
+def names(*callbacks: str) -> Precondition:
+    """What ``serve`` needs at its start: ``p`` is one of these functions."""
+    return Precondition("callback", "p is one of these.", " ∨ ".join(f'is_function(p, "{name}")' for name in callbacks),
+                        ("caller-length",))
+
+
+def test_other_functions_behind_a_pointer_mean_a_new_comparison() -> None:
+    """The inputs use the functions that the contract names, so a record says nothing about other ones."""
+    code = (*WHOLE.functions, function("on_packet", 61, "on"), function("on_other", 71, "other", ("helper",)),
+            function("helper", 81, "helps"))
+    before = replace(WHOLE, functions=code, on_entry=(names("on_packet"),))
+    first = run(before, Fake())
+
+    def again(**changes) -> list[tuple[str, ...]]:
+        fake = Fake()
+        done = run(before.changed("two", *changes.pop("functions", ()), **changes), fake, saved(before, first))
+        assert all(done.records[name].ref == first.records[name].ref for name in done.kept)
+        return fake.calls
+
+    assert again() == again(functions=(function("on_other", 71, "changed"),)) == []
+    assert again(on_entry=(names("on_other"),)) == again(on_entry=(names("on_other", "on_packet"),)) == [("serve",)]
+    assert again(functions=(function("on_packet", 61, "changed"),)) == [("serve",)]
+    assert again(removed=("on_packet",)) == [("serve",)]
+
+    before = replace(before, on_entry=(names("on_other"),))
+    first = run(before, Fake())
+    assert again(functions=(function("helper", 81, "changed"),)) == [("serve",)], "it runs what the callback calls"
+
+
+def test_another_list_of_functions_without_a_model_means_a_new_comparison() -> None:
+    """Without a name in the contract, a pointer gets a function of the build, but never one without a model."""
+    first = run(WHOLE, Fake())
+    fake = Fake()
+    outside = BoundaryFunction.of("on_packet", BoundarySource.CONTRACT, (), (BoundaryBody("on_packet", "src/on.cpp", None, True, (), ()),), ())
+    run(WHOLE.changed("two", boundary=(outside,)), fake, saved(WHOLE, first))
+
+    assert fake.calls == [("parse", "read_u16", "serve")]
+
+
 def test_removed_and_no_longer_modeled_functions_are_listed_without_a_record() -> None:
     first = run(WHOLE, Fake())
     smaller = WHOLE.changed("two", removed=("serve",), scope=("parse", "read_u16"), not_modeled=frozenset({"parse"}))
@@ -266,11 +309,11 @@ def test_a_resume_tries_again_when_an_image_could_not_be_used_later(plan, total:
     (None, []), (BOOM, [("PRODUCER_FAILED", "parse")])], ids=["compared", "other-failure"])
 def test_an_image_that_could_be_used_again_leaves_no_gap(second, expected: list[tuple[str, str]]) -> None:
     class Again(Fake):
-        def compare(self, unit, symbols):
+        def compare(self, unit, symbols, again):
             if not self.calls:
                 self.calls.append(tuple(symbols))
                 raise OTHER_IMAGE
-            return super().compare(unit, symbols)
+            return super().compare(unit, symbols, again)
 
     done = run(WHOLE, Again({"parse": second} if second else {}))
 

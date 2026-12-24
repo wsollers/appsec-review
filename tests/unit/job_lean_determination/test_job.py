@@ -15,6 +15,8 @@ import pytest
 from appsec_review.inference import ModelOutputError
 from appsec_review.jobs import artifacts as A
 from appsec_review.jobs.job_lean_determination import decide
+from appsec_review.jobs.job_lean_determination.records import ProofTry
+from appsec_review.jobs.job_lean_determination.settings import DeterminationSettings
 from appsec_review.jobs.job_lean_determination.tools import ComponentTools
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.claims import Claim
@@ -23,6 +25,7 @@ from appsec_review.lean.determination.counterexample import Assumptions, SearchR
 from appsec_review.lean.determination.identity import SourceLocation
 from appsec_review.lean.determination.model import ProgramExceptions, UncaughtException, UncaughtReason
 from appsec_review.lean.determination.proposition import FrozenProposition
+from appsec_review.lean.determination.source_lists import SourceList
 from appsec_review.lean.determination.statement_check import index_failures
 from appsec_review.observability.events import PipelineLog
 from tests.unit.job_lean_determination.run import (
@@ -40,9 +43,12 @@ from tests.unit.job_lean_determination.run import (
     run,
     satisfiable,
     target,
+    usable,
     varies,
 )
+from tests.unit.job_lean_statement_check.scene import BUFFER_SOURCE, buffer_target
 from tests.unit.lean_determination.examples import CLAIM_PLACE, FACT, PATH, Target, freeze, native
+from tests.unit.lean_determination.refusing import OPUS, ORDER, SETTINGS, Models
 from tests.unit.lean_determination.scenes import Scene
 
 NO, UNSURE = V.CheckAnswer.NO, V.CheckAnswer.CANNOT_TELL
@@ -139,6 +145,18 @@ def test_a_failure_has_to_keep_to_the_limits_of_its_entry_function(tmp_path: Pat
     assert done.decided == {"V-1": decided} and not done.writer.requests
 
 
+@pytest.mark.parametrize("missing, reason", [((), "assumption_not_supported"), (("invoke",), "caller_without_source")],
+                         ids=["all-shown", "without-source"])
+def test_a_failure_from_a_state_that_no_yes_supports_confirms_nothing(tmp_path: Path, missing: tuple[str, ...],
+                                                                      reason: str) -> None:
+    given = one(assumption=UNSURE)
+    lists = (SourceList.of(V.SourceListKind.CALLER_WITHOUT_SOURCE, missing),)
+    given = replace(given, checks=tuple(replace(row, lists=lists) if row.subject is V.CheckSubject.ASSUMPTION else row
+                                        for row in given.checks))
+    done = run(tmp_path, given, searched=lambda _, statement: fails(statement, native(setup=("caller-length",))))
+    assert done.decided == {"V-1": ("undecided", reason)} and not done.writer.requests
+
+
 @pytest.mark.parametrize("said, decided", [("p \u2260 null", ("confirmed", None)),
                                            ("map(p, 64)", ("undecided", "map_order_not_checked"))], ids=["none", "map"])
 def test_a_failure_on_a_map_whose_keys_nobody_checked_confirms_nothing(tmp_path: Path, said: str,
@@ -204,10 +222,58 @@ def test_a_search_that_casts_doubt_ends_the_claim(tmp_path: Path, found: dict[st
     assert not done.used("sensitivity") and not done.writer.requests
 
 
-def test_an_open_result_that_matches_no_run_is_reported_and_decides_nothing(tmp_path: Path) -> None:
-    done = run(tmp_path, one(), searched=lambda _, statement: passes(statement, unmatched=("case 3: 1 and 2",)))
-    assert done.decided == {"V-1": ("refuted", None)}
-    assert "On 1 inputs whose result the language leaves open" in done.row().steps[0].detail
+@pytest.mark.parametrize("found, reason, said", [
+    ({"unmatched": ("case 3: 1 and 2",)}, "native_result_not_modeled",
+     "On 1 inputs whose result the language leaves open"),
+    ({"compared": 0, "not_compared": {"the native build has no memcpy": 40}}, "inputs_not_compared",
+     "the native build has no memcpy"),
+], ids=["matches-no-run", "never-compared"])
+def test_nothing_is_refuted_when_no_model_run_shows_what_the_code_does(
+        tmp_path: Path, found: dict[str, Any], reason: str, said: str) -> None:
+    done = run(tmp_path, one(), searched=lambda _, statement: passes(statement, **found))
+    assert done.decided == {"V-1": ("undecided", reason)} and not done.writer.requests
+    assert done.results["V-1"].undecided_subject == "parse" and done.unit["undecided"] == {reason: 1}
+    assert said in done.row().steps[0].detail
+
+
+WRONG = {"disagreements": ("n = 3: the model returned 0 and the code 7",)}
+
+
+def with_facts() -> Target:
+    """``parse`` relies on what the functions of the class ``net::Buffer`` keep true."""
+    return usable(buffer_target(called=("parse",), scope=("buffer_drop",), proved=False,
+                                keepers={"kept_by": ("buffer_add", "buffer_drop", "parse")}))
+
+
+def beside(place: Target, function_id: str) -> Given:
+    """A claim about ``parse`` and one about another function."""
+    def frozen(place: Target, row: Claim) -> FrozenProposition:
+        return freeze(place, row, function_id="parse" if row.claim_id == "V-1" else function_id)
+
+    line = next(row.start_line for row in place.functions if row.linkage_name == function_id)
+    return Given.of(place, finding(place), finding(place, 2, locations=(SourceLocation(PATH, line, line),)),
+                    freezes=frozen)
+
+
+@pytest.mark.parametrize(("place", "function_id", "found"), [
+    (target, "parse", WRONG), (target, "parse", {"unmatched": ("case 3: 1 and 2",)}),
+    (target, "read_u16", WRONG), (with_facts, "buffer_add", WRONG),
+], ids=["same-function", "same-function-unmatched", "called-function", "function-of-a-fact"])
+def test_a_wrong_model_refutes_no_other_claim_that_uses_it(
+        tmp_path: Path, place: Callable[[], Target], function_id: str, found: dict[str, Any]) -> None:
+    done = run(tmp_path, beside(place(), function_id), source=BUFFER_SOURCE, searched=lambda row, statement: passes(
+        statement, **(found if row.claim_id == "V-2" else {})))
+    assert done.results["V-2"].outcome is V.Outcome.UNDECIDED
+    assert done.results["V-1"].outcome is V.Outcome.UNDECIDED
+
+
+@pytest.mark.parametrize(("function_id", "searched", "outcome"), [
+    ("unrelated", passes, "refuted"), ("parse", fails, "confirmed")])
+def test_a_wrong_model_leaves_a_claim_alone_that_does_not_rest_on_it(
+        tmp_path: Path, function_id: str, searched: Callable[[FrozenProposition], SearchResult], outcome: str) -> None:
+    done = run(tmp_path, beside(target(scope=("parse", "unrelated")), function_id), searched=lambda row, statement: (
+        passes(statement, **WRONG) if row.claim_id == "V-2" else searched(statement)))
+    assert done.decided == {"V-1": (outcome, None), "V-2": ("undecided", "correspondence_disagrees")}
 
 
 def test_a_statement_that_is_false_only_for_unset_bytes_gets_no_proof_search(tmp_path: Path) -> None:
@@ -239,8 +305,9 @@ def test_a_tool_failure_affects_one_claim(tmp_path: Path, tool: str) -> None:
 
 
 def test_every_model_call_is_in_the_telemetry_of_the_run(tmp_path: Path) -> None:
-    rejected = ModelOutputError("cut off", usage={"input_tokens": 70, "output_tokens": 9})
-    done = run(tmp_path, one(), Writer.in_turn(rejected, proves()))
+    rejected = ModelOutputError("cut off", usage={
+        "input_tokens": 70, "output_tokens": 9, "cache_tokens": 0, "cache_write_tokens": 60})
+    done = run(tmp_path, one(), Writer.in_turn(rejected, replace(proves(), cache_tokens=65)))
     assert done.decided == {"V-1": ("refuted", None)}
     records, _ = PipelineLog(done.context.run_root).read()
     calls = [row["details"] | {"job_id": row["job_id"]} for row in records if row["event_type"] == "MODEL_CALL_COMPLETED"]
@@ -249,6 +316,57 @@ def test_every_model_call_is_in_the_telemetry_of_the_run(tmp_path: Path) -> None
     cost = done.row("V-1").cost
     assert sum(row["input_tokens"] for row in calls) == cost.input_tokens
     assert sum(row["output_tokens"] for row in calls) == cost.output_tokens
+    cached = [(0, 60), (65, None)]
+    assert [(row["cache_tokens"], row.get("cache_write_tokens")) for row in calls] == cached
+    assert [(row.cache_tokens, row.cache_write_tokens) for row in done.row("V-1").steps[-1].tries] == cached
+
+
+@pytest.mark.parametrize("refusing", [1, 3], ids=["neon-answers", "hydrogen-answers"])
+def test_a_refused_proof_is_asked_of_the_next_models(tmp_path: Path, refusing: int) -> None:
+    refuses = (OPUS["model"], *ORDER)[:refusing]
+    answered = ORDER[refusing - 1]
+    done = run(tmp_path, one(), Models(proves, refuses), settings=SETTINGS)
+    assert done.decided == {"V-1": ("refuted", None)}
+    assert done.writer.asked == [*refuses, answered]
+    assert all(replace(sent, model=OPUS["model"]) == done.writer.requests[0] for sent in done.writer.requests)
+    (tried,) = done.row().steps[-1].tries
+    assert (tried.provider, tried.model, tried.refused_by) == ("copilot-sdk", answered, refuses)
+    assert tried.cost.model_calls == done.row().cost.model_calls == refusing + 1
+    records, _ = PipelineLog(done.context.run_root).read()
+    (event,) = [row for row in records if row["event_type"] == "MODEL_REFUSAL_FALLBACK"]
+    assert event["job_id"] == done.context.config.job_id
+    assert event["details"]["answered_model"] == answered and event["details"]["refused_models"] == list(refuses)
+
+
+def test_a_proof_that_every_model_refuses_is_not_asked_for_again(tmp_path: Path) -> None:
+    done = run(tmp_path, one(), Models(proves, (OPUS["model"], *ORDER)), settings=SETTINGS)
+    assert done.writer.asked == [OPUS["model"], *ORDER]
+    assert done.decided == {"V-1": ("undecided", "tool_failure")} and done.steps()[-1] == (PROVE, "failed")
+    assert done.unit["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert f"refused by {', '.join(done.writer.asked)}" in done.results["V-1"].explanation
+    (tried,) = done.row().steps[-1].tries
+    assert (tried.model, tried.refused_by, tried.cost.model_calls) == (OPUS["model"], (OPUS["model"], *ORDER), 5)
+
+
+def test_a_timeout_does_not_ask_another_model_for_the_proof(tmp_path: Path) -> None:
+    done = run(tmp_path, one(), Models(lambda: TimeoutError("too slow")), settings=SETTINGS)
+    assert done.writer.asked == [OPUS["model"]] * 3
+    assert all(not row.refused_by for row in done.row().steps[-1].tries)
+
+
+def test_a_try_without_a_refusal_is_stored_as_before(tmp_path: Path) -> None:
+    done = run(tmp_path, one())
+    (stored,) = json.loads(json.dumps(done.items.to_dict()))["claims"][0]["steps"][-1]["tries"]
+    assert "refused_by" not in stored and ProofTry.from_mapping(stored, "try").refused_by == ()
+    stored["cost"]["model_calls"] = 2
+    with pytest.raises(ValueError, match="requires one model call"):
+        ProofTry.from_mapping(stored, "try")
+
+
+def test_an_earlier_failure_counts_only_with_the_same_fallback_models() -> None:
+    settings = DeterminationSettings.from_mapping({"enabled": True, **SETTINGS})
+    given = [settings.search_sha256("a" * 64, "b" * 64, models) for models in ((), ORDER, ORDER[::-1])]
+    assert len(set(given)) == 3 and given[0] == settings.search_sha256("a" * 64, "b" * 64)
 
 
 @pytest.mark.parametrize(("change", "calls"), [

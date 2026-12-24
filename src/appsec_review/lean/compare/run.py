@@ -19,6 +19,7 @@ from collections.abc import Callable, Container, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, TypeVar
 
 from appsec_review.container_runtime.executor import ContainerExecutor, Mount
@@ -30,7 +31,7 @@ from appsec_review.lean.extract.indirect import Table, print_closed
 from appsec_review.lean.extract.leanprint import LeanModule
 from appsec_review.lean.extract.library import Key, LeanBuild, Library
 from appsec_review.lean.extract.llir import IRSyntaxError, Layout, Type
-from appsec_review.lean.extract.statics import Storage
+from appsec_review.lean.extract.statics import Storage, is_internal
 from appsec_review.lean.extract.translate import Refused, Translated
 from appsec_review.lean.left_files import UnusableFile, is_regular, left_file_sha256, read_left_file
 
@@ -42,15 +43,17 @@ from .descriptions import (
     Description,
     applying,
     argument_letters,
+    result_letters,
+    untried,
     check_calls,
     lean_modules,
     module_name,
     without_place,
 )
 from .inputs import Case as Input
-from .inputs import Generator, NoGenerator
+from .inputs import Generator, NoGenerator, Unfit
 from .judge import ATOMIC, PRINTING, Case, Run, Verdict, judge, native_kind, parse, same_outcome, visible
-from .outside_calls import NotRecorded, Outside, chosen_calls, native_outside, outside_calls, refused, wrappers
+from .outside_calls import NotRecorded, Outside, chosen_calls, native_outside, outside_calls, refused, unanswered, wrappers
 from .pointees import Pointees
 
 #: A constant or function in the text of a model. Names of other shapes are not compared by address.
@@ -72,7 +75,10 @@ UNSEEN = ["strcpy", "strncat", "atoi"]
 ENDS = ["_exit", "_Exit", "quick_exit"]
 #: Functions that each build calls through the runtime, which corrects what the sanitizer does with them.
 WRAPPED = {
-    "address": ["malloc", "calloc", *SIGNS, *TREES, *ENDS, "__asan_memcpy", "__asan_memmove", "__asan_memset"],
+    "address": [
+        *("malloc", "calloc", *SIGNS, *TREES, *ENDS, "__asan_memcpy", "__asan_memmove", "__asan_memset"),
+        *("__asan_set_shadow_f8", "__asan_alloca_poison", *(f"__asan_stack_malloc_{size}" for size in range(11))),
+    ],
     "memory": ["_Znwm", "_Znam", *SIGNS, *TREES, *ENDS, *UNSEEN, "__msan_memcpy", "__msan_memmove", "__msan_memset"],
 }
 #: The standard library asks for some functions to be compiled into their callers only. Without that
@@ -91,8 +97,9 @@ SANITIZE = {
     "address": [
         *("-fsanitize=address,undefined,float-cast-overflow", "-fsanitize-coverage=trace-pc-guard,pc-table"),
         *("-fno-sanitize-recover=all", "-fsanitize-address-use-after-scope", "-fno-omit-frame-pointer"),
-        # Gives most local variables a known content until they are set, which calls can then show.
-        *("-isystem/scratch/strings", "-ftrivial-auto-var-init=pattern", "-g", "-w", OWN_CODE),
+        # The runtime then learns of each local variable whose lifetime ends, and fills it.
+        *("-mllvm", "-asan-max-inline-poisoning-size=0"),
+        *("-isystem/scratch/strings", "-g", "-w", OWN_CODE),
     ],
     "memory": [
         *("-fsanitize=memory", "-fsanitize-coverage=trace-pc-guard,trace-loads"),
@@ -137,6 +144,25 @@ class ControlResult:
     unseen: bool = False
 
 
+#: How a saved input came out when it ran again.
+AGREED, DIFFERS, OPEN = "agreed", "differs", "open"
+
+
+@dataclass(frozen=True)
+class Tried:
+    """An input in the form of ``Case.line``, and what came of it.
+
+    ``why`` is the difference, or the reason why there is no answer. ``sure`` are the modeled functions that
+    ran for the input. ``possible`` adds those without code of their own in the native build that one of them
+    calls. Both are None if the run did not show it."""
+
+    case: str
+    result: str
+    why: str = ""
+    sure: frozenset[Key] | None = None
+    possible: frozenset[Key] | None = None
+
+
 def read_runs(file: Path) -> dict[str, Run]:
     """Result lines of one run. A last line without its line end was cut short and is no answer."""
     runs: dict[str, Run] = {}
@@ -155,9 +181,10 @@ def read_runs(file: Path) -> dict[str, Run]:
         else:
             calls.setdefault(case, []).append(run)
     for case, found in calls.items():
+        # The model lists the calls of the run without the checks that sanitizers cannot make, ``<case>~``.
         for name in (case, case + "~"):
             if name in runs:
-                runs[name].calls = found
+                runs[name].calls = found[: runs[name].made]
     return runs
 
 
@@ -218,12 +245,15 @@ class Comparison:
     failed: Counter[str] = field(default_factory=Counter)
     mismatches: list[tuple[str, str]] = field(default_factory=list)
     mismatch_count: int = 0
-    #: How often each function outside the model answered in the cases that agree.
+    #: How often each function outside the model answered in the cases that agree. One that the model can
+    #: call has a zero if it never did.
     recorded: Counter[str] = field(default_factory=Counter)
     #: The same for answers that the model chose from what an assumption allows. The function itself never ran.
     chosen: Counter[str] = field(default_factory=Counter)
     #: How the calls of such functions fit what assumptions say about them, by assumption ID.
     described: dict[str, CallChecks] = field(default_factory=dict)
+    #: What the assumptions behind chosen answers allow and no answer may have done, by assumption ID.
+    untried: dict[str, tuple[str, ...]] = field(default_factory=dict)
     #: The functions outside the compared model with the types of the calls. None if nobody asked for them.
     externals: Mapping[str, Sequence[str]] | None = None
     #: Whether the inputs, or the lack of some, depend on which functions behind a pointer have a model.
@@ -248,6 +278,10 @@ class Comparison:
     #: Functions and constants that the inputs refer to and that the published model does not list
     #: behind its pointers. The compared model lists them too and is otherwise the same.
     given: tuple[str, ...] = ()
+    #: By their text, the saved inputs that this comparison had to run again.
+    repeated: dict[str, Tried] = field(default_factory=dict)
+    #: The smallest input on which the model and the native run differ.
+    difference: Tried | None = None
 
     @property
     def agreed(self) -> int:
@@ -277,7 +311,12 @@ class Comparison:
     @property
     def unexercised(self) -> list[str]:
         """Rules whose change went unseen because no case depended on it."""
-        return [c.name for c in self.controls if not c.differs]
+        return [c.name for c in self.controls if not c.differs and not c.unseen]
+
+    @property
+    def unjudged(self) -> list[str]:
+        """Wrong models that behaved differently, but only where the native run could not tell."""
+        return [c.name for c in self.controls if c.unseen]
 
 
 @dataclass(frozen=True)
@@ -293,6 +332,10 @@ class Coverage:
         mine = {i for i, b in enumerate(self.blocks) if b[0] == symbol}
         hit = {i for p in {self.taken[c] for c in cases if c in self.taken} for i in self.paths[p]} & mine
         return len(hit), len(mine), sorted({int(self.blocks[i][2]) for i in mine - hit})
+
+    def functions(self, case: str) -> set[str] | None:
+        """The symbols that ran in a case, or None if nobody recorded it."""
+        return {self.blocks[i][0] for i in self.paths[self.taken[case]]} if case in self.taken else None
 
 
 @dataclass
@@ -311,12 +354,58 @@ class _Plan:
     outside: tuple[Outside, ...] = ()
     #: The functions behind pointers that end a native run, because none may call them.
     refused: frozenset[str] = frozenset()
+    #: The other functions behind pointers whose calls get no answer. They end a run only where the model
+    #: would make the call.
+    unrecorded: frozenset[str] = frozenset()
     #: By the number of a case, why the model chose no answer for its last call.
     unanswered: dict[int, str] = field(default_factory=dict)
+    #: By the number of a case, the saved input it repeats, and the answers that were saved with it if a
+    #: real function answers again.
+    saved: dict[int, str] = field(default_factory=dict)
+    answered_before: dict[int, str] = field(default_factory=dict)
 
     @property
     def chosen(self) -> bool:
         return any(c.chosen for c in self.outside)
+
+
+class _Running:
+    """Tells which modeled functions a native case ran."""
+
+    def __init__(self, plan: _Plan, coverage: Coverage) -> None:
+        self.plan, self.library, self.coverage = plan, plan.library, coverage
+
+    @cached_property
+    def closure(self) -> list[Key]:
+        return self.library.closure(self.plan.result.key)
+
+    @cached_property
+    def unknown(self) -> set[Key]:
+        """Those whose symbol says nothing: the build has no code for it, or it names more than one function."""
+        blocks, names = {b[0] for b in self.coverage.blocks}, Counter(k[1] for k in self.closure)
+        modules = [u.module for u in self.library.project.units.values()]
+        own = {s: sum(s in m.defines and is_internal(m.defines[s][0]) for m in modules) for s in names}
+        found = {k for k in self.closure if k[1] not in blocks or names[k[1]] > 1 or own[k[1]] > 1}
+        return found - {self.library.canonical(self.plan.result.key)}
+
+    def calls(self, key: Key) -> set[Key]:
+        """The modeled functions that it can call, also through a pointer."""
+        t = self.library.translated(key)
+        behind = [k for ty in t.through for k in self.library.behind(self.plan.result.key, ty)]
+        return {*self.library.callees(key), *map(self.library.canonical, behind)}
+
+    def of(self, case: str) -> tuple[frozenset[Key] | None, frozenset[Key] | None]:
+        hit = self.coverage.functions(case)
+        if hit is None:
+            return None, None
+        sure = {k for k in self.closure if k[1] in hit} - self.unknown
+        sure.add(self.library.canonical(self.plan.result.key))
+        possible, left = set(sure), list(sure)
+        while left:
+            more = (self.calls(left.pop()) & self.unknown) - possible
+            possible |= more
+            left += more
+        return frozenset(sure), frozenset(possible)
 
 
 class Comparer:
@@ -366,22 +455,28 @@ class Comparer:
             why = str(e)
         # A description that only allows an exception does not say which one.
         described = {
-            (d.symbol, argument_letters(d))
+            (d.symbol, argument_letters(d), result_letters(d))
             for d in rows
             if d.returns and not result.described[d.assumption_id].not_run
         }
         for checks in result.described.values():
             checks.not_run = why
         try:
-            return chosen_calls(library, result.key, described)
+            found = chosen_calls(library, result.key, described)
         except NotRecorded as e:
             result.reason = both_reasons(why, str(e))
             return None
+        pointers = variables.with_pointers(library.project.statics, self.state(library, result.key))
+        result.untried = {d.assumption_id: clauses for d in rows if (clauses := untried(d, pointers))}
+        return found
 
-    def plan(self, key: Key, count: int, seed: int, controls: int, *, answers: bool = False) -> _Plan | Comparison:
+    def plan(
+        self, key: Key, count: int, seed: int, controls: int, *, answers: bool = False, again: Sequence[str] = (),
+    ) -> _Plan | Comparison:
         """The inputs and wrong models for a function, or why it can't be compared.
 
-        ``answers`` says that the caller passes on what functions outside the model answered."""
+        ``answers`` says that the caller passes on what functions outside the model answered. ``again`` are
+        saved inputs to run besides the generated ones."""
         result = Comparison(key, seed=seed)
         t = self.library.translated(key)
         if isinstance(t, Refused):
@@ -414,6 +509,12 @@ class Comparer:
         except NoGenerator as e:
             result.reason = f"no input generator: {e}"
             return result
+        saved, before = {}, {}
+        for text, case in self.repeated(generator, key, cases, again, result):
+            saved[len(cases)] = text
+            if case.answers and not any(c.chosen for c in outside):
+                before[len(cases)], case.answers = case.answers, ""
+            cases.append(case)
         names = {x[2:] for c in cases for x in c.names}
         result.looked_up = pointees.asked or bool(names)
         library, module, table = self.with_given(key, names)
@@ -435,7 +536,24 @@ class Comparer:
             variants.append((name, print_closed(library, key, table, raws[-1]) if table else raws[-1]))
         if not variants:
             variants = wrong_outcomes(t, module)[:controls]
-        return _Plan(result, t, module, cases, variants, library, raws, outside, refused(library, key))
+        return _Plan(result, t, module, cases, variants, library, raws, outside, refused(library, key),
+                     unanswered(library, key, outside), saved=saved, answered_before=before)
+
+    def repeated(
+        self, generator: Generator, key: Key, cases: Sequence[Input], again: Sequence[str], result: Comparison
+    ) -> Iterable[tuple[str, Input]]:
+        """The saved inputs that the function can still take. ``result`` gets the reason for each of the others."""
+        statics = self.library.project.statics
+        known = {*self.library.given(key), *(x[2:] for c in cases for x in c.names)}
+        for text in dict.fromkeys(again):
+            try:
+                case = generator.saved(text)
+                if gone := sorted(x[2:] for x in case.names if x[2:] not in known and not statics.home(x[2:])[0]):
+                    raise Unfit(f"it points to {gone[0]}, which no unit defines now")
+            except Unfit as e:
+                result.repeated[text] = Tried(text, OPEN, f"the saved input does not fit the function: {e}")
+                continue
+            yield text, case
 
     def _translated(self, key: Key) -> Translated:
         t = self.library.translated(key)
@@ -494,13 +612,15 @@ class Comparer:
         layout = project.units[unit].layout
         shims = native_shims([(t.function, layout, project.registers(unit, t.symbol)) for t in (p.translated for p in plans)])
         calls = [p.outside for p in plans]
-        scopes = [sorted({k[1] for k in p.library.closure(p.result.key)}) if p.outside else [] for p in plans]
         stopped = frozenset().union(*(p.refused for p in plans))
-        numbers = wrappers(calls, stopped)
-        recorded = {s: n for s, n in numbers.items() if s not in stopped}
-        chosen = {c.symbol for row in calls for c in row if c.chosen}
+        # A function that only its own file knows cannot get a wrapper, because the compiler links its calls.
+        ends = [{name for name in p.unrecorded if project.statics.home(name)[1] == name} for p in plans]
+        scopes = [sorted({k[1] for k in p.library.closure(p.result.key)}) if p.outside or last else []
+                  for p, last in zip(plans, ends, strict=True)]
+        numbers = wrappers(calls, stopped, ends)
+        covered = sorted({s for scope in scopes for s in scope})
         (folder / CALLS).write_text(
-            f"{shims}{native_outside(calls, scopes, stopped)}{native_symbols(symbols, numbers)}"
+            f"{shims}{native_outside(calls, scopes, stopped, ends)}{native_symbols(symbols, numbers)}"
             f"{variables.native_variables(state, hidden)}"
             f"const bool lx_signs = {'true' if signs else 'false'};\n")
         for file in RUNTIME:
@@ -518,13 +638,17 @@ class Comparer:
                 "sanitize": SANITIZE,
                 "runtime": [RUNTIME[0], CALLS],
                 "wrapped": WRAPPED,
-                "outside": {"address": numbers, "memory": {s: n for s, n in numbers.items() if s in stopped | chosen}},
-                "code": {"address": sorted({s for scope in scopes for s in scope}), "memory": sorted(recorded)},
+                "outside": {"address": numbers, "memory": numbers},
+                "code": {"address": covered, "memory": covered},
                 "libraries": list(LIBRARIES),
                 "cases": "cases.txt",
                 "allocation_limit_mb": ALLOCATION_LIMIT_MB,
                 "timeout": 540,
-                "coverage_functions": sorted({p.translated.symbol for p in plans}),
+                # The compared functions come first: at an address with several names, the first in the list counts.
+                "coverage_functions": list(dict.fromkeys([
+                    *(p.translated.symbol for p in plans),
+                    *sorted({k[1] for p in plans for k in p.library.closure(p.result.key)}),
+                ])),
                 "copies": self.copies(plans),
             },
             [Mount(Path(h), t, True) for h, t in self.capture.mounts.items()],
@@ -677,8 +801,9 @@ class Comparer:
             deps += [m.name for m in closure]
             registers = self.library.project.registers(p.translated.unit, p.translated.symbol)
             entries.append(Entry(p.translated, p.module, step_limit(p.library, p.result.key), None, registers))
-            rows += [c.line(f"{n}.{i}.{p.result.seed}", fn) for i, c in enumerate(p.cases)]
-        used = sorted({d for _, p in found for d in applying(self.descriptions, p.library.externals(p.result.key))})
+            rows += [replace(c, answers="").line(f"{n}.{i}.{p.result.seed}", fn) for i, c in enumerate(p.cases)]
+        used = sorted({d for _, p in found for d in applying(self.descriptions, p.library.externals(p.result.key))
+                       if self.descriptions[d].scan is None})
         modules |= lean_modules(used, self.descriptions, self.leaving_out_throws)
         self.build.add(modules)
         rejected = self.build.compile([*sorted(modules), "CxxModel.Choose"])
@@ -694,8 +819,9 @@ class Comparer:
         answers = self.driven(rows, read_answers, CHOICES_PER_COMMAND)
         for n, p in found:
             given = [answers.get(f"{n}.{i}.{p.result.seed}", ("", "")) for i in range(len(p.cases))]
-            p.cases = [replace(c, answers=text) for c, (text, _) in zip(p.cases, given)]
-            p.unanswered = {i: why for i, (_, why) in enumerate(given) if why}
+            # A saved input keeps the answers that were saved with it.
+            p.unanswered = {i: why for i, (_, why) in enumerate(given) if why and not p.cases[i].answers}
+            p.cases = [replace(c, answers=c.answers or text) for c, (text, _) in zip(p.cases, given)]
 
     def driven(
         self, rows: Sequence[str], read: Callable[[Path], Mapping[str, T]], most: int = CASES_PER_COMMAND
@@ -769,9 +895,14 @@ class Comparer:
 
         return locate
 
-    def compare(self, unit: str, symbols: Sequence[str], count: int, seed: int, controls: int = 12) -> list[Comparison]:
-        """Compare functions of one unit. Functions that cannot be compared come back with a reason."""
-        planned = [self.plan((unit, s), count, seed, controls, answers=True) for s in symbols]
+    def compare(
+        self, unit: str, symbols: Sequence[str], count: int, seed: int, controls: int = 12,
+        again: Mapping[str, Sequence[str]] = MappingProxyType({}),
+    ) -> list[Comparison]:
+        """Compare functions of one unit. Functions that cannot be compared come back with a reason.
+
+        ``again`` has the saved inputs that must run besides the generated ones, by symbol."""
+        planned = [self.plan((unit, s), count, seed, controls, answers=True, again=again.get(s, ())) for s in symbols]
         plans = [p for p in planned if isinstance(p, _Plan)]
         out = [p for p in planned if isinstance(p, Comparison)]
         if not plans:
@@ -780,14 +911,16 @@ class Comparer:
         shutil.rmtree(folder, ignore_errors=True)
         folder.mkdir(parents=True)
         start = time.monotonic()
-        self.choose(plans)
+        with self.build.one_turn():
+            self.choose(plans)
         lines = [c.line(f"{n}.{i}", n) for n, p in enumerate(plans) for i, c in enumerate(p.cases)]
         native, coverage = self.native(unit, plans, folder, lines, signs=True)
         for n, p in enumerate(plans):
             if p.chosen:
                 continue
             p.cases = [replace(c, answers=recorded(native[f"{n}.{i}"])) for i, c in enumerate(p.cases)]
-        model, rejected = self.model(plans, folder)
+        with self.build.one_turn():
+            model, rejected = self.model(plans, folder)
         seconds = (time.monotonic() - start) / len(plans)
         binaries = binary_digests(folder)
         locate, blind = self.locate(plans), (self.unwatched(plans), self.prints(plans))
@@ -831,6 +964,10 @@ class Comparer:
         unseen: set[int] = set()
         detected: dict[int, str] = {}
         counted: list[str] = []
+        answered = r.chosen if p.chosen else r.recorded
+        answered.update(dict.fromkeys([*(c.name for c in p.outside), *p.unrecorded], 0))
+        running = _Running(p, coverage)
+        transcript += [{"again": _digest(x.case), "result": x.result, "why": x.why} for x in r.repeated.values()]
         for i, case in enumerate(p.cases):
             there = native.get(f"{n}.{i}", missing)
             private = frozenset(b for b, x in enumerate(case.buffers) if x.private)
@@ -852,11 +989,16 @@ class Comparer:
             kinds = (here.kind, native_kind(there))
             row = {"case": case.line(str(i), 0), "result": v.result, "why": v.why, "kinds": list(kinds)}
             fits = [(self.descriptions[d].assumption_id, *rest) for d, *rest in check_calls(there, here, context)]
+            # Lean reports on the descriptions of every function in the group.
+            fits = [x for x in fits if x[0] in r.described and not r.described[x[0]].not_run]
             for assumption, call, result, clause, seen in fits:
-                if r.described[assumption].not_run:
-                    continue  # Checked for another function.
                 r.described[assumption].add(case.line(str(i), 0), call, result, clause, seen)
             row["calls"] = [list(x) for x in fits]
+            if (text := p.saved.get(i)) is not None:
+                row["again"] = _digest(text)
+                same = case.answers == p.answered_before.get(i, case.answers)
+                sure, possible = running.of(f"{n}.{i}")
+                r.repeated[text] = replace(tried(text, v, same), sure=sure, possible=possible)
             transcript.append({k: x for k, x in row.items() if x and x != ["", ""]})
             if v.result == "value":
                 r.values += 1
@@ -872,10 +1014,13 @@ class Comparer:
                 r.mismatch_count += 1
                 if len(r.mismatches) < 20:
                     r.mismatches.append((case.line(str(i), 0), v.why))
+                text = case.line("case", 0)
+                if text not in r.repeated and (r.difference is None or len(text) < len(r.difference.case)):
+                    r.difference = Tried(text, DIFFERS, v.why, *running.of(f"{n}.{i}"))
             # Only agreement is evidence, so no other case adds to the coverage.
             if v.result in ("value", "error"):
                 counted.append(f"{n}.{i}")
-                (r.chosen if p.chosen else r.recorded).update(c.detail.split()[0] for c in there.calls if c.answer)
+                answered.update(c.detail.split()[0] for c in there.calls if c.answer)
             for k in [k for k in range(1, len(p.variants) + 1) if k not in detected]:
                 shown = [visible(model.get(cid, missing), model.get(cid + "~")) for cid in (f"{n}.{i}.0", f"{n}.{i}.{k}")]
                 # Two models can stop at bad pointers on one line and still differ in what follows.
@@ -901,6 +1046,21 @@ class Comparer:
         transcript.append({"summary": {k: x for k, x in summary.items() if k not in ("unit", "symbol", "examples")}})
         r.transcript = "".join(json.dumps(x, sort_keys=True, separators=(",", ":")) + "\n" for x in transcript)
         r.transcript_sha256 = hashlib.sha256(r.transcript.encode()).hexdigest()
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def tried(text: str, verdict: Verdict, same_answers: bool) -> Tried:
+    """What the verdict on a repeated input says about the difference that was saved with it."""
+    if verdict.result == "mismatch":
+        return Tried(text, DIFFERS, verdict.why)
+    if verdict.result not in ("value", "error"):
+        return Tried(text, OPEN, verdict.why)
+    if not same_answers:
+        return Tried(text, OPEN, "functions outside the model answered differently than when the input was saved")
+    return Tried(text, AGREED)
 
 
 def swapped(library: Library, table: Table, names: Iterable[str]) -> Table | None:
@@ -937,8 +1097,9 @@ def describe(r: Comparison) -> dict:
         "controls": [len(r.wrong_models), sum(c.detected for c in r.wrong_models)],
         "missed": [c.name for c in r.wrong_models if not c.detected],
         "unexercised": r.unexercised,
-        "unseen": [c.name for c in r.controls if c.unseen],
+        "unseen": r.unjudged,
         "coverage": [r.covered, r.regions],
+        **({"repeated": dict(sorted(Counter(x.result for x in r.repeated.values()).items()))} if r.repeated else {}),
         **({"recorded": dict(sorted(r.recorded.items()))} if r.recorded else {}),
         **({"chosen": dict(sorted(r.chosen.items()))} if r.chosen else {}),
         **({"described": {k: _checks(x) for k, x in sorted(r.described.items())}} if r.described else {}),

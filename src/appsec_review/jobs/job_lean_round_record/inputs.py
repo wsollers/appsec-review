@@ -16,6 +16,7 @@ from appsec_review.interchange import ProducerStatus
 from appsec_review.jobs.artifacts import (
     LEAN_CLAIM_INTAKE,
     LEAN_CLAIM_SET,
+    LEAN_COMPARISON_DISAGREEMENT,
     LEAN_COMPONENT_CONTRACT,
     LEAN_CORRESPONDENCE_ROUND_ITEMS,
     LEAN_DESCRIPTION_TESTS,
@@ -28,6 +29,7 @@ from appsec_review.jobs.artifacts import (
     LEAN_FREEZE_ROUND_ITEMS,
     LEAN_FROZEN_PROPOSITION,
     LEAN_FUNCTION_CORRESPONDENCE,
+    LEAN_MODEL_DISAGREEMENT,
     LEAN_MODEL_GENERATION_TOOL_IO,
     LEAN_MODEL_MANIFEST,
     LEAN_MODEL_ROUND_ITEMS,
@@ -37,7 +39,8 @@ from appsec_review.jobs.artifacts import (
     LEAN_STATEMENT_CHECK_ROUND_ITEMS,
     LEAN_UNFROZEN_RESULT,
 )
-from appsec_review.jobs.job_lean_determination.inputs import published_documents, published_tests
+from appsec_review.jobs.job_lean_determination.inputs import published_tests
+from appsec_review.jobs.job_lean_determination.reading import published_documents
 from appsec_review.jobs.job_lean_determination.records import DeterminationRoundItems, FactRoundItems
 from appsec_review.jobs.job_lean_model_generation.previous import load_previous
 from appsec_review.jobs.job_lean_model_generation.settings import JOB_ID as MODEL_JOB, ModelGenerationSettings
@@ -54,7 +57,12 @@ from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.facts import FactProof, FactStatement
 from appsec_review.lean.determination.identity import Cost, DocumentRef
 from appsec_review.lean.determination.inventory import SnapshotInventory
-from appsec_review.lean.determination.model import DescriptionTests, FunctionCorrespondence, ModelManifest
+from appsec_review.lean.determination.model import (
+    DescriptionTests,
+    FunctionCorrespondence,
+    ModelDisagreement,
+    ModelManifest,
+)
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.result import DeterminationResult
 from appsec_review.lean.determination.reuse import earlier_claims
@@ -62,6 +70,7 @@ from appsec_review.lean.determination.rounds import RoundItem, add_cost
 from appsec_review.lean.determination.run_record import ContractWithoutRound, GapCount, JobState
 from appsec_review.lean.determination.statement_check import StatementCheck
 from appsec_review.lean.determination.vocabulary import CheckSubject
+from appsec_review.lean.extract.compiled_modules import INDEX_NAME
 from appsec_review.runtime import JobContext
 from appsec_review.runtime.artifacts import Artifact, ResolvedInput
 from appsec_review.runtime.configuration import configuration_snapshot
@@ -71,11 +80,11 @@ CONSUMES = (
     LEAN_CLAIM_INTAKE, LEAN_CLAIM_SET,
     LEAN_COMPONENT_CONTRACT, LEAN_SNAPSHOT_INVENTORY, LEAN_MODEL_MANIFEST, LEAN_MODEL_ROUND_ITEMS,
     LEAN_MODEL_GENERATION_TOOL_IO,
-    LEAN_FUNCTION_CORRESPONDENCE, LEAN_DESCRIPTION_TESTS, LEAN_CORRESPONDENCE_ROUND_ITEMS,
+    LEAN_FUNCTION_CORRESPONDENCE, LEAN_COMPARISON_DISAGREEMENT, LEAN_DESCRIPTION_TESTS, LEAN_CORRESPONDENCE_ROUND_ITEMS,
     LEAN_FROZEN_PROPOSITION, LEAN_UNFROZEN_RESULT, LEAN_FREEZE_ROUND_ITEMS,
     LEAN_STATEMENT_CHECK, LEAN_STATEMENT_CHECK_ROUND_ITEMS,
     LEAN_FACT_STATEMENT, LEAN_FACT_PROOF, LEAN_FACT_PROOF_SOURCE, LEAN_FACT_ROUND_ITEMS,
-    LEAN_DETERMINATION_RESULT, LEAN_PROOF_SOURCE, LEAN_DETERMINATION_ROUND_ITEMS)
+    LEAN_DETERMINATION_RESULT, LEAN_MODEL_DISAGREEMENT, LEAN_PROOF_SOURCE, LEAN_DETERMINATION_ROUND_ITEMS)
 FREE = Cost(cost_microusd=0)
 SUMMARY_NAME = "summary.json"
 # The documents in which each job says what it did.
@@ -117,6 +126,7 @@ class Published:
     earlier: tuple[EarlierRound, ...]
     previous_run: DocumentRef | None
     jobs: tuple[JobState, ...]
+    disagreements: tuple[ModelDisagreement, ...]
 
 
 def _read(context: JobContext, artifact: Artifact, read: Callable[[Mapping[str, Any]], _Row]) -> tuple[_Row, ...]:
@@ -156,6 +166,15 @@ def model_summary(context: JobContext) -> Mapping[str, Any]:
             return document
     raise ValueError(f"{MODEL_JOB} did not finish: it left no {SUMMARY_NAME}, so the contracts of this run are "
                      "unknown. A later run can still start from the earlier run")
+
+
+def compiled_models(context: JobContext) -> tuple[Path, str] | None:
+    """Where the model job listed what it compiled, with the digest of that list. None if it compiled nothing."""
+    for row in context.inputs(LEAN_MODEL_GENERATION_TOOL_IO):
+        if row.relative_path == INDEX_NAME:
+            path = Path(row.path)
+            return path.parent, hashlib.sha256(path.read_bytes()).hexdigest()
+    return None
 
 
 def _shared_settings(context: JobContext) -> ModelGenerationSettings:
@@ -318,6 +337,12 @@ def load_published(context: JobContext, summary: Mapping[str, Any]) -> Published
     results = _by_claim(_read(context, LEAN_DETERMINATION_RESULT, DeterminationResult.from_mapping), claims, "result")
     if results and determination is None:
         raise ValueError("results were published without saying what was done for them")
+    compared = [DocumentRef.from_mapping(item, "disagreements") for row in published_documents(
+        context, LEAN_CORRESPONDENCE_ROUND_ITEMS) for item in row.get("disagreements", ())]
+    disagreements = tuple(row for artifact in (LEAN_COMPARISON_DISAGREEMENT, LEAN_MODEL_DISAGREEMENT)
+                          for row in _read(context, artifact, ModelDisagreement.from_mapping))
+    if {row.ref for row in disagreements} != {*compared, *(determination.disagreements if determination else ())}:
+        raise ValueError("a record of a wrong model is missing, so a later run could trust that model again")
     components = _components(context, asked)
     earlier, previous_run = _earlier(context, claims)
     sources = {hashlib.sha256(row.read_bytes()).hexdigest(): row.read_bytes()
@@ -333,4 +358,5 @@ def load_published(context: JobContext, summary: Mapping[str, Any]) -> Published
             LEAN_FREEZE_ROUND_ITEMS.job: freeze.preparation if freeze else FREE,
             LEAN_STATEMENT_CHECK_ROUND_ITEMS.job: _failed_questions(asked),
             LEAN_FACT_ROUND_ITEMS.job: facts.preparation if facts else FREE,
-            LEAN_DETERMINATION_ROUND_ITEMS.job: determination.preparation if determination else FREE}))
+            LEAN_DETERMINATION_ROUND_ITEMS.job: determination.preparation if determination else FREE}),
+        disagreements)

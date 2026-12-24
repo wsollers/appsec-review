@@ -151,6 +151,8 @@ def test_a_finding_is_answered_only_if_all_it_reports_is_covered(
     ((F.WRONG_VALUE,), AT_MOST, (), "use postcondition"),
     ((F.OUT_OF_BOUNDS,), NO_UB, (K.NULL_DEREFERENCE, K.OUT_OF_BOUNDS_READ), "null_dereference is not"),
     ((F.OUT_OF_BOUNDS,), NO_UB, (), "claimed_error_kinds has to name the fault"),
+    ((F.OUT_OF_BOUNDS, F.CHECK_BYPASSED), GRANTS, (), "claimed_error_kinds has to name the fault that out_of_bounds means"),
+    ((F.UNSET_DATA, F.NULL_POINTER), RIGHT, (), "claimed_error_kinds has to name the fault that null_pointer means"),
     ((F.PROGRAM_STOPS,), replace(NO_UB, may_abort=True), (), "accepts that the program stops"),
     ((F.PROGRAM_STOPS,), replace(NO_UB, may_throw=True), (), "accepts an exception")])
 def test_a_statement_that_does_not_fit_can_be_chosen_again(
@@ -180,8 +182,8 @@ def test_a_rule_decides_which_ending_is_reported() -> None:
 def test_a_kind_counts_like_words_that_name_it() -> None:
     row, handing = about(text="parse sends the reply too early."), Scene.of(
         *NEEDS, "writable(out, cap.toNat)", parameters=COPY, possible_errors=tuple(sorted(K)))
-    refused(handing.freeze(row, failure_classes=(F.UNSET_DATA,), claimed_error_kinds=(K.UNINITIALIZED_READ,)),
-            R.UNSET_DATA_NOT_COVERED)
+    used = handing.frozen(row, failure_classes=(F.UNSET_DATA,), claimed_error_kinds=(K.UNINITIALIZED_READ,))
+    assert any("DATA THAT WAS NEVER SET AND LEAVES THE CALL" in line for line in used.reading)
     said = ensures("result.toInt = 0 → initialized(out, 1)")
     assert handing.frozen(row, said, failure_classes=(F.UNSET_DATA,)).property == said
     refused(handing.freeze(row, RIGHT, failure_classes=(F.UNSET_DATA,)), R.UNSET_DATA_NOT_COVERED)

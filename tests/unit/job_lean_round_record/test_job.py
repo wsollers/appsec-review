@@ -10,6 +10,7 @@ import pytest
 
 from appsec_review.config import load_config
 from appsec_review.jobs import artifacts as A
+from appsec_review.jobs.job_lean_model_generation.settings import ModelGenerationSettings, PreviousModels
 from appsec_review.jobs.job_lean_round_record.job import build_job
 from appsec_review.jobs.job_lean_round_record.records import round_folder
 from appsec_review.jobs.job_lean_statement_check.records import QuestionResult, QuestionRow
@@ -19,9 +20,11 @@ from appsec_review.lean.determination.bundle import load_correspondence_part
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.dependencies import Grounds
 from appsec_review.lean.determination.identity import Cost, SourceLocation
+from appsec_review.lean.determination.inventory import IncompleteUnit
 from appsec_review.lean.determination.result import DeterminationResult
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.tracing import follow_claim
+from appsec_review.lean.extract.compiled_modules import INDEX_NAME
 from appsec_review.runtime.resume import ResumePlanner
 from tests.unit.lean_determination.examples import (
     PATH,
@@ -33,6 +36,7 @@ from tests.unit.lean_determination.examples import (
     freeze,
     refuted,
     removed,
+    seen,
     sha,
     shared,
 )
@@ -129,6 +133,13 @@ def test_the_written_settings_start_the_next_run(tmp_path: Path) -> None:
     assert packet.moves == ()
 
 
+def test_the_next_run_is_given_what_this_one_compiled(tmp_path: Path) -> None:
+    index = (A.LEAN_MODEL_GENERATION_TOOL_IO, INDEX_NAME, b"{}")
+    models = saved(tmp_path, first_run(extra=(index,))).settings["previous_models"]
+    assert (tmp_path / models["path"] / INDEX_NAME).read_bytes() == b"{}" and models["sha256"] == sha("{}")
+    assert ModelGenerationSettings.from_mapping({"previous_models": models}).previous_models == PreviousModels(**models)
+
+
 def test_what_was_found_about_a_description_reaches_the_next_comparison(tmp_path: Path) -> None:
     """The next run does not compare an unchanged function again, so it would never see the contradiction."""
     found = called_by(ONE, "parse")
@@ -137,6 +148,11 @@ def test_what_was_found_about_a_description_reaches_the_next_comparison(tmp_path
     made = saved(tmp_path, first_run(extra=((A.LEAN_DESCRIPTION_TESTS, name, json.dumps(found.to_dict()).encode()),)))
     assert {row["contract_id"]: load_correspondence_part(tmp_path / row["path"], row["sha256"]).description_tests
             for row in made.settings["previous_rounds"]} == {"packet": (found,), "serving": ()}
+
+
+def test_a_lost_difference_of_the_comparison_is_refused(tmp_path: Path) -> None:
+    up = first_run(differing=(seen(ONE, claim=None),))
+    refused(tmp_path, replace(up, real=lambda _: {A.LEAN_COMPARISON_DISAGREEMENT: {}}), "a record of a wrong model is missing")
 
 
 def test_a_setting_may_name_the_saved_file_instead_of_its_folder(tmp_path: Path) -> None:
@@ -246,6 +262,14 @@ def test_a_job_that_reported_gaps_makes_the_run_incomplete(tmp_path: Path) -> No
     state = next(row for row in made.run.record.jobs if row.job_id == COMPARE)
     assert [(row.code.value, row.count) for row in state.gaps] == [("producer_failed", 1)]
     assert not made.run.record.complete and set(made.gaps) == {COMPARE}
+
+
+def test_a_build_that_mostly_failed_is_named(tmp_path: Path) -> None:
+    broken = tuple(IncompleteUnit(f"src/{index}.cpp", "no such header") for index in range(3))
+    target = replace(ONE, files=4, incomplete=broken)
+    made = saved(tmp_path, Upstream(target, (SCRIPT,), (target,), unfrozen=(loose(SCRIPT),), results=(loose(SCRIPT),)))
+    assert not made.run.record.complete and set(made.gaps) == {"release"}
+    assert "3 of 4 files of build profile release did not compile" in made.gaps["release"]
 
 
 def test_a_contract_without_a_model_is_named_and_its_claims_are_kept(tmp_path: Path) -> None:

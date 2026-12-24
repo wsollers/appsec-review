@@ -304,8 +304,8 @@
         },
         {
           "precondition_id": "sent-string",
-          "statement": "out points to a live std::string apart from the queue and its block.",
-          "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ u64(out + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(out), u64(out + 8) + 1) ∧ separate(out, 32, this_, 280) ∧ separate(out, 32, ptr(this_), 256) ∧ ((ptr(out) = out + 16 ∧ u64(out + 8) ≤ 15) ∨ (from_new(ptr(out)) ∧ writable(ptr(out), u64(out + 16) + 1) ∧ ¬ writable(ptr(out), u64(out + 16) + 2) ∧ separate(ptr(out), u64(out + 16) + 1, out, 32) ∧ separate(ptr(out), u64(out + 16) + 1, this_, 280) ∧ separate(ptr(out), u64(out + 16) + 1, ptr(this_), 256)))",
+          "statement": "out points to a live std::string apart from the queue and its block. If its text has a block of its own, nothing else lies in that block.",
+          "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ u64(out + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(out), u64(out + 8) + 1) ∧ separate(out, 32, this_, 280) ∧ separate(out, 32, ptr(this_), 256) ∧ ((ptr(out) = out + 16 ∧ u64(out + 8) ≤ 15) ∨ (from_new(ptr(out)) ∧ writable(ptr(out), u64(out + 16) + 1) ∧ ¬ writable(ptr(out), u64(out + 16) + 2) ∧ separate(ptr(out), u64(out + 16) + 1, out, 32) ∧ separate(ptr(out), u64(out + 16) + 1, this_, 280) ∧ separate(ptr(out), u64(out + 16) + 1, ptr(this_), 256) ∧ different_objects(ptr(out), out) ∧ different_objects(ptr(out), this_) ∧ different_objects(ptr(out), ptr(this_))))",
           "assumption_ids": [
             "sent-string"
           ]
@@ -400,12 +400,12 @@
         {
           "kind": "transitive_callers",
           "subject": "_Z17run_notice_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "transitive_callers",
           "subject": "_Z21handle_studio_requestPKcPci",
-          "sha256": "33b26d3efa7c9d97ffbedc341d22333d5272436541d20ba39f2fcb4ee5b31662"
+          "sha256": "d4fca2f765f6a3e534a953ea226c2d45c3d059b8cd4716599b807066cd7fbbbb"
         }
       ]
     },
@@ -425,12 +425,12 @@
         {
           "kind": "function_closure",
           "subject": "_Z21handle_studio_requestPKcPci",
-          "sha256": "1aed7c3c3e1b954116d19bb01d0dc7a835ad15a77eda2f7559825a219880949b"
+          "sha256": "b0e5d378d7af280f9a55709438171c077170e05b18b8a676cb27bfb55ec39d05"
         },
         {
           "kind": "transitive_callers",
           "subject": "_Z17run_notice_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     },
@@ -453,17 +453,17 @@
         {
           "kind": "function_closure",
           "subject": "_Z21handle_studio_requestPKcPci",
-          "sha256": "1aed7c3c3e1b954116d19bb01d0dc7a835ad15a77eda2f7559825a219880949b"
+          "sha256": "b0e5d378d7af280f9a55709438171c077170e05b18b8a676cb27bfb55ec39d05"
         },
         {
           "kind": "transitive_callers",
           "subject": "_Z17run_notice_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "transitive_callers",
           "subject": "_Z21handle_studio_requestPKcPci",
-          "sha256": "33b26d3efa7c9d97ffbedc341d22333d5272436541d20ba39f2fcb4ee5b31662"
+          "sha256": "d4fca2f765f6a3e534a953ea226c2d45c3d059b8cd4716599b807066cd7fbbbb"
         }
       ]
     },
@@ -488,7 +488,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_Z17run_notice_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     },
@@ -564,7 +564,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_111NoticeQueueC2Ev@src/protocol.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     },
@@ -620,7 +620,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ],
       "keepers": {
@@ -697,7 +697,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ],
       "keepers": {
@@ -774,7 +774,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ],
       "keepers": {
@@ -823,7 +823,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_111NoticeQueue3addESt17basic_string_viewIcSt11char_traitsIcEE@src/protocol.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     },
@@ -851,18 +851,18 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_111NoticeQueue3addESt17basic_string_viewIcSt11char_traitsIcEE@src/protocol.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     },
     {
       "assumption_id": "sent-string",
       "kind": "caller_obligation",
-      "statement": "out points to a live, aligned std::string. run_notice_script passes its local variable sent, which only take changes. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Such a text is stored either inside its object, which has room for 15 bytes, or in a block of its own from operator new that has room for exactly the capacity and a terminator. Neither the object nor its block overlaps the queue or the block of the queue.",
+      "statement": "out points to a live, aligned std::string. run_notice_script passes its local variable sent, which only take changes. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Such a text is stored either inside its object, which has room for 15 bytes, or in a block of its own from operator new that has room for exactly the capacity and a terminator. Neither the object nor its block overlaps the queue or the block of the queue. operator new never returns a block that contains something still in use, so neither the string, nor the queue, nor the content of the queue lies in the block of the text.",
       "guarantor": "caller",
       "guarantor_detail": "run_notice_script, with its local variable sent",
       "formal_role": "hypothesis",
-      "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ u64(out + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(out), u64(out + 8) + 1) ∧ separate(out, 32, this_, 280) ∧ separate(out, 32, ptr(this_), 256) ∧ ((ptr(out) = out + 16 ∧ u64(out + 8) ≤ 15) ∨ (from_new(ptr(out)) ∧ writable(ptr(out), u64(out + 16) + 1) ∧ ¬ writable(ptr(out), u64(out + 16) + 2) ∧ separate(ptr(out), u64(out + 16) + 1, out, 32) ∧ separate(ptr(out), u64(out + 16) + 1, this_, 280) ∧ separate(ptr(out), u64(out + 16) + 1, ptr(this_), 256)))",
+      "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ u64(out + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(out), u64(out + 8) + 1) ∧ separate(out, 32, this_, 280) ∧ separate(out, 32, ptr(this_), 256) ∧ ((ptr(out) = out + 16 ∧ u64(out + 8) ≤ 15) ∨ (from_new(ptr(out)) ∧ writable(ptr(out), u64(out + 16) + 1) ∧ ¬ writable(ptr(out), u64(out + 16) + 2) ∧ separate(ptr(out), u64(out + 16) + 1, out, 32) ∧ separate(ptr(out), u64(out + 16) + 1, this_, 280) ∧ separate(ptr(out), u64(out + 16) + 1, ptr(this_), 256) ∧ different_objects(ptr(out), out) ∧ different_objects(ptr(out), this_) ∧ different_objects(ptr(out), ptr(this_))))",
       "origin": "model",
       "source_refs": [
         "src/protocol.cpp run_notice_script: std::string sent, queue.take(&sent)"
@@ -903,7 +903,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_111NoticeQueue4takeEPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@src/protocol.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     },
@@ -928,7 +928,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_111NoticeQueue4takeEPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@src/protocol.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     }
@@ -973,12 +973,12 @@
   "libraries": [
     {
       "library_id": "glibc-2.39",
-      "sha256": "ba0aeb343a84ffece6a6dfb4c1b655bb0e4f6ebbc9f1968ba7db0256f352e3a3",
+      "sha256": "e681940ba56f360e35aab6e4d5c8461391169ffcc56802a7331a367c551cd15a",
       "sizes": []
     },
     {
       "library_id": "libstdcxx-14.2.0",
-      "sha256": "101f0175e24a0785beb045f2ba7fdc33bc592ea46db585ff77e84a3b102de9ab",
+      "sha256": "326284dff4a4dcb147d8a7c8c1bd442a2736a151ec518dc065a82b6f602633a1",
       "sizes": []
     }
   ]

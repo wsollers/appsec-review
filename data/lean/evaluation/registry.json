@@ -13,7 +13,7 @@
       "answers_sha256": {
         "model_reading": "68e7894b9cf2bb8dc634ac2fb0bda91fe3afac6fab29fafb4832ee5714861ae4"
       },
-      "not_tested_sha256": "4a7cb3ee2a590ee4756e4092a94bb0434fee5245727edcb731193d71025d6e61"
+      "baseline_files_sha256": "943dfd141a0cfa4d3a8c2e7c94c63406e209c37c64c2ba7f5fd0cffa3a925790"
     },
     {
       "list_id": "ddnet-fix-history-r0",
@@ -25,7 +25,8 @@
       "labels_sha256": "a79380f7a92667ce5b6a3edc9adb0a2a7b91a59dffff25d33e5530d26e0be2d5",
       "answers_sha256": {
         "model_reading": "23b792d09762f573eecc000935371f099c3201fa15550d3561a6ffec49c18afa"
-      }
+      },
+      "baseline_files_sha256": "e6d87f9518c273c968efbdda220132bc49e9fb9efdd01600d51be20a8f510f1a"
     },
     {
       "list_id": "smoke-cpp-hard-r0",
@@ -40,6 +41,21 @@
       "answers_sha256": {
         "model_reading": "5af128aba4f6e6ed616dd7e5f8bc282d50782d090352413d8fa03227c38e0dfe"
       }
+    }
+  ],
+  "scanner_alerts": [
+    {
+      "alerts_id": "ddnet-github-extended-20.2.1",
+      "target": "ddnet",
+      "suite": "cpp-security-extended.qls",
+      "used_for": "question C only",
+      "sarif_sha256": "4335b8762c4e6233bfab0fc908dcbd594307bd276546f3e54c264d99c06cc021",
+      "alerts": 15,
+      "list_sha256": "de742ac8f089fd17d9c152b6ea20898c369687ce160f5a110a495992e3233d93",
+      "labels_sha256": "05a3682367f3c4cf3a905d41fb6be771b536d3b68cf4a632894eb90bf84429f3",
+      "second_labels_sha256": "8d828a7ec57d759fa05de2402f046cf3054a6d3395a891742814698352998d77",
+      "corrected_labels_sha256": "1d7e0060c49a3e115770a415eab731d5023e747dfce78a9f3d70a500dc08f3e4",
+      "corrected_labels": 1
     }
   ],
   "case_rules": [
@@ -160,6 +176,51 @@
       "commit": "d3e3aaec0184b06460208f6d91988d4c2a0ee2b0"
     },
     {
+      "commit": "df1ba8e2469e19ed068c3c30dcb31b8e7aaef8cc"
+    },
+    {
+      "commit": "957f7d37eb2c6f7e1893be51185cacbd28f38b2f"
+    },
+    {
+      "commit": "5096e72707875a72413c0be673493021dcd936d5"
+    },
+    {
+      "commit": "cdf4ea5acb22c20c1ba8cb47fd2823e5f6a373bd"
+    },
+    {
+      "commit": "91ac1b6969f0ac99c5d703f6a4a92363b27bd432"
+    },
+    {
+      "commit": "331331e5255b8d392bf68ddc0942ae687077b862"
+    },
+    {
+      "commit": "04719d687f9eb5c36062507f5d6b99f4333bc9f2"
+    },
+    {
+      "commit": "986c5520595068c0945037d2ccf3e47ea8c25cfb"
+    },
+    {
+      "commit": "6185b4c35300a6885b1236276195c2b68a6d0cbe"
+    },
+    {
+      "commit": "de104a0eb782cb0809c2cb053fbd6b158cc96a26"
+    },
+    {
+      "commit": "04dd0a2c4c58a05c31a012d90266ae876925a284"
+    },
+    {
+      "commit": "73d10e02a30fed75119a6e8280250543cda1893d"
+    },
+    {
+      "commit": "239b949b4bfb4d3d59dff0d73b29762c951de720"
+    },
+    {
+      "commit": "2cf1f5604c1ffbcca30a66625cd96e3071bf011f"
+    },
+    {
+      "commit": "424e6d4d272ff7bca2a112515744efcf7a186af9"
+    },
+    {
       "commit": "fd89b5e7387bb9f1f19a900f71da7ea06f22deb6",
       "target": "ddnet"
     },
@@ -188,6 +249,14 @@
       "target": "ddnet"
     },
     {
+      "commit": "bd8a7aa88bb0fde7c87908a1c87d847ee30301d7",
+      "target": "ddnet"
+    },
+    {
+      "commit": "4a283ad88c355e09bae3c0620cc78d2171646d8d",
+      "target": "ddnet"
+    },
+    {
       "commit": "7b5b2ff234eecfdf8b344395d1e60d258f3713b5",
       "target": "appsec-review-smoke-cpp"
     },
@@ -197,23 +266,19 @@
     },
     {
       "commit": null,
-      "still_missing": "the fix for descriptions that a real call contradicted: contradictions are cleared only by repeating the same call"
+      "still_missing": "the fix so that a yes of a model that stepped in for the checking agent supports no refutation"
     },
     {
       "commit": null,
-      "still_missing": "the fixes for comparing functions that call outside code, also with chosen answers, so that no wrong model passes as tested"
+      "still_missing": "the fix for two gaps that 04dd0a2c4 leaves, and the repeated test: a caller that is missing or too large must rule out a yes also for a condition that is tied only to the whole program, and functions that are handed to a library must be named to the checking agent"
     },
     {
       "commit": null,
-      "still_missing": "the fix so that a difference between model and compiled code found by the search counts for everything that rests on the function, also in later rounds"
+      "still_missing": "the part of the comparison that runs the input of a recorded difference again, without which no difference can end, the fix for four gaps that de104a0eb leaves, and the repeated test of both"
     },
     {
       "commit": null,
-      "still_missing": "the fix so that a search result that the model never produced ends undecided"
-    },
-    {
-      "commit": null,
-      "still_missing": "the fix so that no refutation rests on a function never returning if its compiled code can return"
+      "still_missing": "the repeated test of 2cf1f5604, with which a function that reads a value nobody set no longer passes as tested although the model left out a call before that read"
     },
     {
       "commit": null,
@@ -221,8 +286,12 @@
     },
     {
       "commit": null,
+      "still_missing": "the fix for a gap that 239b949b4 leaves: a function that throws in one case and ends the program or loops in another"
+    },
+    {
+      "commit": null,
       "target": "ddnet",
-      "still_missing": "the design session's comparison of the models that the two builds give, for the precompiled header fix f7f21112f"
+      "still_missing": "the design session's comparison of the models that the two builds give, for the precompiled header fix 4ee1b70cf with bd8a7aa88"
     },
     {
       "commit": null,
@@ -233,6 +302,16 @@
       "commit": null,
       "target": "ddnet",
       "still_missing": "the fix for the limit of the object analysis that DDNet-Server reaches"
+    },
+    {
+      "commit": null,
+      "target": "ddnet",
+      "still_missing": "the fix so that the C++ files that the target's own build generates are modeled or counted as unread, because callers in them are not seen today"
+    },
+    {
+      "commit": null,
+      "target": "ddnet",
+      "still_missing": "the fix so that files that one tool of DDNet compiles a second time with other options no longer count as not compiled"
     }
   ],
   "other_projects_image": {

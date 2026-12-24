@@ -122,8 +122,8 @@
       "preconditions": [
         {
           "precondition_id": "unpack-unused",
-          "statement": "data points to len set bytes, and out to a live std::string that does not overlap them.",
-          "lean_expr": "plain(data, len.toNat) ∧ writable(out, 32) ∧ aligned(out, 8) ∧ u64(out + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(out), u64(out + 8) + 1) ∧ separate(out, 32, data, len.toNat) ∧ ((ptr(out) = out + 16 ∧ u64(out + 8) ≤ 15) ∨ (from_new(ptr(out)) ∧ writable(ptr(out), u64(out + 16) + 1) ∧ ¬ writable(ptr(out), u64(out + 16) + 2) ∧ separate(ptr(out), u64(out + 16) + 1, out, 32) ∧ separate(ptr(out), u64(out + 16) + 1, data, len.toNat)))",
+          "statement": "data points to len set bytes, and out to a live std::string that does not overlap them. If its text has a block of its own, neither the string itself nor data lies in that block.",
+          "lean_expr": "plain(data, len.toNat) ∧ writable(out, 32) ∧ aligned(out, 8) ∧ u64(out + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(out), u64(out + 8) + 1) ∧ separate(out, 32, data, len.toNat) ∧ ((ptr(out) = out + 16 ∧ u64(out + 8) ≤ 15) ∨ (from_new(ptr(out)) ∧ writable(ptr(out), u64(out + 16) + 1) ∧ ¬ writable(ptr(out), u64(out + 16) + 2) ∧ separate(ptr(out), u64(out + 16) + 1, out, 32) ∧ separate(ptr(out), u64(out + 16) + 1, data, len.toNat) ∧ different_objects(ptr(out), out) ∧ different_objects(ptr(out), data)))",
           "assumption_ids": [
             "unpack-unused"
           ]
@@ -157,12 +157,12 @@
         {
           "kind": "transitive_callers",
           "subject": "_Z13pack_tile_rowPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "transitive_callers",
           "subject": "_Z21handle_studio_requestPKcPci",
-          "sha256": "33b26d3efa7c9d97ffbedc341d22333d5272436541d20ba39f2fcb4ee5b31662"
+          "sha256": "d4fca2f765f6a3e534a953ea226c2d45c3d059b8cd4716599b807066cd7fbbbb"
         }
       ]
     },
@@ -182,12 +182,12 @@
         {
           "kind": "function_closure",
           "subject": "_Z21handle_studio_requestPKcPci",
-          "sha256": "1aed7c3c3e1b954116d19bb01d0dc7a835ad15a77eda2f7559825a219880949b"
+          "sha256": "b0e5d378d7af280f9a55709438171c077170e05b18b8a676cb27bfb55ec39d05"
         },
         {
           "kind": "transitive_callers",
           "subject": "_Z13pack_tile_rowPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     },
@@ -210,17 +210,17 @@
         {
           "kind": "function_closure",
           "subject": "_Z21handle_studio_requestPKcPci",
-          "sha256": "1aed7c3c3e1b954116d19bb01d0dc7a835ad15a77eda2f7559825a219880949b"
+          "sha256": "b0e5d378d7af280f9a55709438171c077170e05b18b8a676cb27bfb55ec39d05"
         },
         {
           "kind": "transitive_callers",
           "subject": "_Z13pack_tile_rowPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "transitive_callers",
           "subject": "_Z21handle_studio_requestPKcPci",
-          "sha256": "33b26d3efa7c9d97ffbedc341d22333d5272436541d20ba39f2fcb4ee5b31662"
+          "sha256": "d4fca2f765f6a3e534a953ea226c2d45c3d059b8cd4716599b807066cd7fbbbb"
         }
       ]
     },
@@ -245,7 +245,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_Z13pack_tile_rowPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     },
@@ -266,12 +266,12 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_110run_lengthEPKhmm@src/codec.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_113pack_scanlineEPKhmPh@src/codec.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     },
@@ -318,11 +318,11 @@
     {
       "assumption_id": "unpack-unused",
       "kind": "caller_obligation",
-      "statement": "Every call passes len readable, set bytes at data and a live, aligned std::string that does not overlap them. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Such a text is stored either inside its object, which has room for 15 bytes, or in a block of its own from operator new that has room for exactly the capacity and a terminator. The program does not call unpack_scanline today, neither directly nor through a pointer, so no call breaks this. It has to be checked again as soon as a caller appears.",
+      "statement": "Every call passes len readable, set bytes at data and a live, aligned std::string that does not overlap them. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Such a text is stored either inside its object, which has room for 15 bytes, or in a block of its own from operator new that has room for exactly the capacity and a terminator. Neither the string itself nor the bytes at data lie in that block. The program does not call unpack_scanline today, neither directly nor through a pointer, so no call breaks this. It has to be checked again as soon as a caller appears.",
       "guarantor": "caller",
       "guarantor_detail": "nobody today; every future caller of unpack_scanline",
       "formal_role": "hypothesis",
-      "lean_expr": "plain(data, len.toNat) ∧ writable(out, 32) ∧ aligned(out, 8) ∧ u64(out + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(out), u64(out + 8) + 1) ∧ separate(out, 32, data, len.toNat) ∧ ((ptr(out) = out + 16 ∧ u64(out + 8) ≤ 15) ∨ (from_new(ptr(out)) ∧ writable(ptr(out), u64(out + 16) + 1) ∧ ¬ writable(ptr(out), u64(out + 16) + 2) ∧ separate(ptr(out), u64(out + 16) + 1, out, 32) ∧ separate(ptr(out), u64(out + 16) + 1, data, len.toNat)))",
+      "lean_expr": "plain(data, len.toNat) ∧ writable(out, 32) ∧ aligned(out, 8) ∧ u64(out + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(out), u64(out + 8) + 1) ∧ separate(out, 32, data, len.toNat) ∧ ((ptr(out) = out + 16 ∧ u64(out + 8) ≤ 15) ∨ (from_new(ptr(out)) ∧ writable(ptr(out), u64(out + 16) + 1) ∧ ¬ writable(ptr(out), u64(out + 16) + 2) ∧ separate(ptr(out), u64(out + 16) + 1, out, 32) ∧ separate(ptr(out), u64(out + 16) + 1, data, len.toNat) ∧ different_objects(ptr(out), out) ∧ different_objects(ptr(out), data)))",
       "origin": "model",
       "source_refs": [
         "src/codec.h unpack_scanline",

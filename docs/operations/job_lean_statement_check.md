@@ -143,19 +143,47 @@ Some missing functions are listed by name, because the answer can depend on them
 | --- | --- | --- |
 | `NOT SHOWN, BUT THEY MAY CHANGE IT` | For a fact about an object: functions that can get the object, or for which the source doesn't clearly show that they can't | `yes` is ruled out |
 | `NOT SHOWN, BUT THEY CAN CALL THE FUNCTION` | Callers | `yes` is ruled out |
+| `NO SOURCE HERE, BUT THEY CALL THE FUNCTION DIRECTLY` | Direct callers that the compiler made or that belong to a library, with the target's functions that lead to them | For a condition about the direct callers only: `yes` is ruled out. For one about every caller or the whole program: only if nothing in the target's source leads to one of them |
 | `NOT SHOWN, BUT SHOWN CODE CALLS THEM` | Functions that shown code calls | `yes` is ruled out if one of them makes or changes the value in question |
-| `NOT SHOWN, BUT THEY CALL ONE OF THE CALLERS` | For a condition about the direct callers only: who calls these. They are named and never shown | `yes` is ruled out if a direct caller only hands on a value that the condition depends on |
+| `NOT SHOWN, BUT THEY CALL ONE OF THE CALLERS` | For a condition about the direct callers only: who calls these. They are named and never shown | `yes` is ruled out unless the model says that no direct caller hands on something the condition depends on |
+
+A condition of callers that is recorded for the whole program gets the same lists, for the functions that rely on it.
+The compiler's start-up code for global objects (`__cxx_global_var_init`, `__cxx_global_array_dtor`, `_GLOBAL__?`)
+is the one kind of caller that nothing has to lead to.
+
+A library can also call a function that the program gave it, such as the comparison for `qsort` or the start function
+of a thread. No list of callers has these calls. If the compiled code takes a function's address, the job therefore
+reads the source for places that name the function without calling it. Functions that do so are shown, are named under
+`THESE NAME THE FUNCTION WITHOUT CALLING IT, ?` and count as callers, so a `yes` is ruled out if one doesn't fit.
+Lines outside every function, such as a table of handlers, are shown and named under `NAMED OUTSIDE EVERY FUNCTION, ?`,
+for the model to judge. If nothing names the function, the request says so. The search goes by the last part of the
+name, so a variable of the same name is found too. That can cost a `yes`, and never gives one. An operator or a name
+that a macro puts together isn't found.
 
 A long list ends in "and N more". An answer that is ruled out is `cannot_tell`, and the refutations that rest on it
 stay undecided. Raising `max_source_characters` shows more.
 
-The job doesn't rely on the model for the first two lists. If one of them has an entry, or if a file that belongs to
+The job doesn't rely on the model for the first two lists, nor for direct callers without source where they rule
+out a `yes`. If one of these has an entry, or if a file that belongs to
 the program couldn't be compiled, a `yes` is saved as `cannot_tell`, and `said` keeps the model's `yes`. A `no` stays.
+
+A refutation that stays undecided because a direct caller has no source gets a reason of its own,
+`caller_without_source`. Code generated during the build counts as library code when its files aren't part of the
+target's source.
+
+For a condition about the direct callers only, the model always gets a second question (`caller_question`): does a direct caller hand on something that its
+own caller gave it, or that code not shown sets, and that the condition depends on, without making sure that the
+condition holds? Its answer is saved as `passes_on`. Only a `no` there lets a `yes` count. With `yes`, `cannot_tell` or
+no answer, the `yes` is saved as `cannot_tell` in the same way. The question is asked even if nothing calls the direct
+callers yet: the decision isn't reopened when such a function is added later, so each direct caller has to make the
+condition true by itself.
+
 For the other lists, and for writes by other threads that aren't shown, the model's answer counts. Each saved answer
 has `lists`: every list its question had, how many entries were missing and up to 50 of their names. The decision
 repeats what was missing for each answer it rests on, and the report shows it next to the answer.
 
-An answer without `lists`, from a version before this rule, doesn't count and the question is asked again. A question
+An answer without `lists`, or one about direct callers without the list of those that have no source, is from a
+version before these rules. It doesn't count and the question is asked again. A question
 is also asked again when source that was missing can now be shown, for example after raising the limit.
 
 For a fact about an object, the source alone rarely shows who can get at the object. The model generation job

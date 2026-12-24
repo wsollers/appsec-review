@@ -289,40 +289,51 @@ most 13% off for those.
 Measured with the 40 findings of `tests/unit/lean_determination/indirect_findings.json`, which have
 neither a rule nor a CWE. No statement can cover 20 of them, because they are about leaks, locks,
 waiting or cost. Each was attached to a made-up function for which a statement was possible.
-`claude-opus-5.6` was asked about each once, with one more try for four findings, on commit `0b3a71416`.
-It is the second run with these findings. Between the two, the instructions gained the sentence that
-`no_undefined_behavior` also says that every call ends, and the task says which error kinds the author may choose.
+`claude-opus-5.6` wrote the statements. The 20 that a statement can cover were asked again with the current
+instructions, once each, on commit `c1e0c638e`. The other 20 were last asked on commit `0b3a71416`.
 
-| | 20 that no statement covers | 20 that a statement can cover |
-| --- | --- | --- |
-| Named with a fitting kind of failure | 20 | 20 |
-| Got a statement | 0 | 15 |
-| Got one that can decide the finding, given the checking agent's answer | 0 | 13 |
-| Got a statement with the checks of the words switched off | 0 | 16 |
+| | 20 that no statement covers (`0b3a71416`) | 20 that a statement can cover (`0b3a71416`) | The same 20 (`c1e0c638e`) |
+| --- | --- | --- | --- |
+| Named with a fitting kind of failure | 20 | 20 | 20 |
+| Got a statement | 0 | 15 | 19 |
+| Got one that can decide the finding, given the checking agent's answer | 0 | 13 | 16 |
+| Got a statement with the checks of the words switched off | 0 | 16 | 20 |
 
-- **The 20 that no statement covers:** the kinds that the author named are enough to stop all of them, and so are
-  the kinds that the checking agent named. The checks of the words alone stop 7.
-- **The checking agent** is `claude-sonnet-5.5`. Its answers are the ones it gave for the first run, because its
-  question is the same byte for byte. For 34 findings both agents named the same kinds, and for the other 6 they
-  shared one. Two statements can't decide anything, because the checking agent named a further kind that
-  they do not cover: disclosure for one, a wrong result for the other.
-- **Reads and writes past a member inside the same object (2 without a statement):** the author wrongly
-  thought that `no_undefined_behavior` does not cover them, and that a proof would clear a real defect. The
-  model does report such an access where it knows the end of the member. Where it does not, the finding can't be
-  refuted (`member_bounds_not_checked`). With that template both would get a statement.
-- **Data that was never set (2 without a statement):** the value is used inside the function or returned as a
-  plain number. `no_undefined_behavior` fits, but it is refused because the function also has an output
-  buffer through which such data could leave. For one of the two the checking agent also named a wrong result,
-  so that statement could not decide it anyway.
-- **A loop that never ends (1 without a statement):** the finding also says "100% CPU", which the checks of
-  the words take for a finding about cost.
-- **Cost of one call:** median 7.9 s, on average 17,200 tokens in and 760 out.
+**The 20 that a statement can cover, on `c1e0c638e`:**
+
+- **Statement forms:** 17 got `no_undefined_behavior` and 2 got `postcondition`. The author needed no second try.
+- **Data that was never set (3 findings):** the right form was written down before asking, and all three got it.
+  Two use the data in the call or return it as a plain number, and got `no_undefined_behavior`. One hands it on in
+  an output buffer, and got `postcondition`. For the first two, a run can confirm the finding, but a proof can't
+  dismiss it (`unset_data_not_covered`), because those functions can also hand memory to their caller. They count
+  as able to decide.
+- **Three statements can't decide anything**, because the checking agent named a further kind that they do not
+  cover: disclosure, a wrong result, and concurrency. The author named one kind for each of the three.
+- **One got no statement:** the finding is about a loop that never ends, but also says "100% CPU", which the checks
+  of the words take for a finding about cost.
+- **Accesses outside an array:** all five got a statement that can decide them, including the two past a member
+  inside the same object. The made-up model knows the end of every member. Where a real model does not, such a
+  finding can be confirmed but not refuted (`member_bounds_not_checked`).
+- **The checking agent** is `claude-sonnet-5.5`. It was asked again about 17 of the 20. For 15 its answer was the
+  same as before. One answer lost a kind, which made its statement usable. One gained a kind, which made its
+  statement unusable. With its earlier answers the count is also 16. A job that had both answers of each
+  finding would use all the kinds they name, and 15 statements could decide something.
+- **Cost of one call:** the author's median is 8.1 s, with on average 17,800 tokens in and 710 out. The checking
+  agent's median is 4.5 s, with 8,000 in and 430 out. No call failed or was refused.
+
+**The 20 that no statement covers, on `0b3a71416`:** the kinds that the author named are enough to stop all of
+them, and so are the kinds that the checking agent named. The checks of the words alone stop 7. These findings have
+not been asked with the current instructions. Their earlier answers still get no statement from the current code.
 
 Limits of this measurement: Lean was scripted and accepted every statement, and the functions are made up.
-Each finding was asked once in each run, so little is known about how much the answers vary.
+Each finding was asked once for each version, so little is known about how much the author's answers vary.
 
-The result holds for the author's instructions and question with these SHA-256 digests: `SKILL.md`
-`a42bd31a8d5b`, `author.py` `e80d63f286cd`.
+The result for `c1e0c638e` holds for the author's instructions and question with these SHA-256 digests: `SKILL.md`
+`d84410b1f9ff`, `author.py` `06e3f3ef7acf`. The one for `0b3a71416` holds for `a42bd31a8d5b` and `e80d63f286cd`.
+
+`tests/unit/lean_determination/member_findings.json` has six more findings: four about members and two
+about data that was never set. What is expected of each was written down before any model was asked, and
+`test_member_findings.py` runs these expected answers through the job. No model has been asked about them yet.
 
 ## Settings
 
@@ -360,7 +371,7 @@ gaps, because the run could not examine something:
 
 | Gap code | Meaning |
 | --- | --- |
-| `INPUT_UNAVAILABLE` | A component contract has no published model, an earlier round belongs to a component without one, or `contract-choice.json` is missing. |
+| `INPUT_UNAVAILABLE` | A component contract has no published model, an earlier round belongs to a component without one, or `contract-choice.json` is missing or can't be read. |
 | `PRODUCER_REPORTED_GAP` | A claim ended with `tool_failure` or `resource_limit`: a module of the model does not compile, the contract that answers for the code has no model in this run, the model call failed, or Lean ran out of time or memory. |
 
 A statement that Lean rejected on every try ends as `property_not_expressible`, because no reason

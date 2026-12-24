@@ -16,20 +16,25 @@ from appsec_review.jobs.artifacts import (
     LEAN_FACT_LEMMAS,
     LEAN_FACT_PROOF,
     LEAN_FACT_ROUND_ITEMS,
+    LEAN_MODEL_DISAGREEMENT,
     LEAN_PROOF_SOURCE,
 )
 from appsec_review.lean.determination.acceptance import check_complete
 from appsec_review.lean.determination.identity import Cost
+from appsec_review.lean.determination.disagreements import Unfound
+from appsec_review.lean.determination.model import ModelDisagreement
 from appsec_review.lean.determination.result import DeterminationResult
+from appsec_review.lean.determination.reuse import count_undecided
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.vocabulary import UndecidedReason
 from appsec_review.runtime import DispatchClass, Job, JobContext, TargetAccess, Unit, UnitExecutor
 
 from . import inputs as shared
 from .decide import Decider
-from .inputs import Inputs, published_documents, with_facts
+from .inputs import Inputs, modeled_parts, with_facts
 from .lemmas import FactLemmas
 from .outcome import Case
+from .reading import Lost, Reader
 from .records import ClaimRow, DeterminationRoundItems, FactRoundItems, LeanUse, ObstacleRow, Route
 from .settings import JOB_ID, DeterminationSettings
 from .stage import (
@@ -45,7 +50,8 @@ from .stage import (
 from .tools import Workshop
 
 CONSUMES = (*shared.CONSUMES, LEAN_FACT_ROUND_ITEMS, LEAN_FACT_PROOF, LEAN_FACT_LEMMAS)
-PRODUCES = (LEAN_DETERMINATION_RESULT, LEAN_PROOF_SOURCE, LEAN_DETERMINATION_ROUND_ITEMS, LEAN_DETERMINATION_TOOL_IO)
+PRODUCES = (LEAN_DETERMINATION_RESULT, LEAN_MODEL_DISAGREEMENT, LEAN_PROOF_SOURCE, LEAN_DETERMINATION_ROUND_ITEMS,
+            LEAN_DETERMINATION_TOOL_IO)
 TOPOLOGY = {"publish": ("decisions",)}
 UNIT_ID = "publish.decisions"
 _FAILED = (UndecidedReason.TOOL_FAILURE, UndecidedReason.RESOURCE_LIMIT, UndecidedReason.NOT_REACHED)
@@ -61,16 +67,19 @@ def _claim_row(case: Case) -> ClaimRow:
         tuple(ObstacleRow(row.reason, row.subject, row.text) for row in case.obstacles), tuple(case.steps))
 
 
-def _publish(stage: Stage, cases: Sequence[Case]) -> dict[str, Any]:
+def _publish(stage: Stage, cases: Sequence[Case], disagreements: Sequence[ModelDisagreement]) -> dict[str, Any]:
     job, results = stage.job, [row.result for row in cases]
     problems = check_complete(stage.inputs.claims, results)
     if problems:
         raise ValueError("; ".join(problems[:20]))
     for row in results:
         job.write_json(LEAN_DETERMINATION_RESULT, f"{row.ref.sha256}.json", row.to_dict())
+    for row in disagreements:
+        job.write_json(LEAN_MODEL_DISAGREEMENT, f"{row.ref.sha256}.json", row.to_dict())
     for name, source in stage.sources(results).items():
         job.write_bytes(LEAN_PROOF_SOURCE, f"{name}.lean", source)
-    document = DeterminationRoundItems(*stage.head(), tuple(_claim_row(row) for row in cases)).to_dict()
+    document = DeterminationRoundItems(
+        *stage.head(), tuple(_claim_row(row) for row in cases), tuple(row.ref for row in disagreements)).to_dict()
     job.write_json(LEAN_DETERMINATION_ROUND_ITEMS, LEAN_DETERMINATION_ROUND_ITEMS.pattern, document)
     return document
 
@@ -80,11 +89,22 @@ def _needs_facts(inputs: Inputs) -> bool:
                for part in inputs.grounds[row.contract.id].state.facts_needed(row.assumption_ids).values())
 
 
+def _few(names: Sequence[str]) -> str:
+    more = f" and {len(names) - 2} more" if len(names) > 2 else ""
+    return ", ".join(name if len(name) <= 80 else f"{name[:77]}..." for name in names[:2]) + more
+
+
+def _unfound(row: Unfound) -> str:
+    held = (f"{_few(row.instead)} has the same name or code and counts as the same" if row.instead else
+            "Nothing modeled has the same name or code, so a changed copy under a new name is not held back")
+    return (f"an earlier round saw a wrong model where {_few([gone.key for gone in row.gone])} "
+            f"{'ran' if row.item.traced else 'can have run'}, and no build has it any more. {held}")
+
+
 def _gaps(stage: Stage, cases: Sequence[Case], facts: FactRoundItems | None) -> list[Any]:
     """What this run could not examine because something was missing or broke."""
     inputs = stage.inputs
-    rows = [(GapCode.INPUT_UNAVAILABLE, row.contract_id, f"no model of {row.contract_id} was published")
-            for row in inputs.unmodeled]
+    rows = stage.lost()
     rows += [(GapCode.INPUT_UNAVAILABLE, row.round_id,
               f"this run has no model of {row.contract_id}, so its earlier decisions were not reused")
              for row in inputs.rounds if row.plan is None and row.contract_id is not None]
@@ -92,10 +112,12 @@ def _gaps(stage: Stage, cases: Sequence[Case], facts: FactRoundItems | None) -> 
     lost = Counter(contract_id for row in recorded.values() for contract_id, _ in row.missing)
     rows += [(GapCode.INPUT_UNAVAILABLE, contract_id,
               f"{contract_id}: {count} record(s) of whether real calls fit the description of an outside function are "
-              "missing or can't be read, so no claim that rests on one of these descriptions can be refuted") for contract_id, count in sorted(lost.items())]
-    if facts is None and _needs_facts(inputs):
-        rows.append((GapCode.INPUT_UNAVAILABLE, inputs.claims.ref.sha256,
-                     "no facts about objects were published, so no claim that rests on one can be refuted"))
+              "missing or can't be read, so no claim that rests on one of these descriptions can be refuted")
+             for contract_id, count in sorted(lost.items())]
+    known = next((row.state.disagreements for row in inputs.grounds.values()), None)
+    if known is not None:
+        rows += [(GapCode.INPUT_UNAVAILABLE, row.item.disagreement_id, _unfound(row))
+                 for row in known.unfound(inputs.builds.values(), modeled_parts(inputs.grounds))]
     if (facts is not None and facts.settings_sha256 != stage.settings_sha256
             and any(row.problem is not None for row in facts.facts)):
         rows.append((GapCode.INPUT_UNAVAILABLE, inputs.claims.ref.sha256,
@@ -107,23 +129,35 @@ def _gaps(stage: Stage, cases: Sequence[Case], facts: FactRoundItems | None) -> 
 
 
 def _decide(stage: Stage) -> tuple[Mapping[str, Any], Sequence[Any], Mapping[str, Any]]:
-    inputs, facts = with_facts(stage.job, stage.inputs)
+    reader, helpful = Reader(stage.job), Reader(stage.job)
+    inputs, facts = with_facts(reader, stage.inputs)
+    known = helpful.records(LEAN_FACT_LEMMAS, FactLemmas.from_mapping,
+                            "The proof search starts without them.")[0] if facts else ()
+    if facts is None and not reader.lost:
+        reader.lost.append(Lost(LEAN_FACT_ROUND_ITEMS.name, "no facts about objects were published, so no claim that rests "
+                                "on one can be refuted"))
+    needed = reader.lost if _needs_facts(inputs) else ()
+    inputs = replace(inputs, lost=(*inputs.lost, *needed, *helpful.lost))
     stage = replace(stage, inputs=inputs)
-    for lemmas in map(FactLemmas.from_mapping, published_documents(stage.job, LEAN_FACT_LEMMAS) if facts else ()):
+    for _, lemmas in known:
         if lemmas.contract_id in inputs.grounds:
             lemmas.put_on(stage.search.shelf(lemmas.contract_id), inputs.grounds[lemmas.contract_id])
-    cases = Decider(inputs, stage.tools, stage.search, stage.store, stage.meter, stage.preparation,
-                    stage.job.target_root, stage.workers, stage.deadline).decide()
-    document = _publish(stage, cases)
+    decider = Decider(inputs, stage.tools, stage.search, stage.store, stage.meter, stage.preparation,
+                      stage.job.target_root, stage.workers, stage.deadline)
+    cases = decider.decide()
+    document = _publish(stage, cases, decider.disagreements)
     counts = Counter(row.result.outcome.value for row in cases)
     return document, _gaps(stage, cases, facts), {
-        "claims": len(cases), "outcomes": dict(sorted(counts.items()))}
+        "claims": len(cases), "outcomes": dict(sorted(counts.items())),
+        "undecided": count_undecided(row.result for row in cases), "disagreements": len(decider.disagreements)}
 
 
 def _validate_output(context: JobContext, result: Mapping[str, Any] | None) -> None:
     """Every claim has exactly one readable result, and everything that a result names was published."""
     results = published(context, LEAN_DETERMINATION_RESULT, DeterminationResult)
-    found = published_items(context, result, UNIT_ID, LEAN_DETERMINATION_ROUND_ITEMS, DeterminationRoundItems, [results])
+    disagreements = published(context, LEAN_MODEL_DISAGREEMENT, ModelDisagreement)
+    found = published_items(context, result, UNIT_ID, LEAN_DETERMINATION_ROUND_ITEMS, DeterminationRoundItems,
+                            [results, disagreements])
     if found is None:
         return
     items, claims = found
@@ -132,6 +166,8 @@ def _validate_output(context: JobContext, result: Mapping[str, Any] | None) -> N
         raise ValueError("; ".join(problems[:20]))
     if {(row.claim, row.item.current) for row in items.claims} != {(row.claim, ref) for ref, row in results.items()}:
         raise ValueError("the round items and the results do not match")
+    if set(items.disagreements) != set(disagreements):
+        raise ValueError("the round items and the records of wrong models do not match")
     require_sources(context, LEAN_PROOF_SOURCE, results.values())
 
 

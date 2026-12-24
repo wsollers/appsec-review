@@ -52,6 +52,11 @@ def may_end(lean_expr: str | None) -> bool:
     return (lean_expr or "").partition(";")[0].split() == ["returns", "or", "ends"]
 
 
+def changes_elsewhere(lean_expr: str | None) -> bool:
+    """Whether the description of a call says that it changes memory to which none of its arguments leads."""
+    return any(part.split() == ["changes", "elsewhere"] for part in (lean_expr or "").split(";"))
+
+
 def _word(read: Fields, name: str) -> str:
     value = read.lean_name(name)
     if "." in value or len(value) > 100:
@@ -250,6 +255,8 @@ class LibraryFunction:
         read.done()
         if result.ends_by_exception and not may_end(result.lean_expr):
             raise read.fail("ends_by_exception", "needs an expression that starts with returns or ends")
+        if changes_elsewhere(result.lean_expr):
+            raise read.fail("lean_expr", "can't say 'changes elsewhere': which memory that is differs by contract")
         return result
 
 

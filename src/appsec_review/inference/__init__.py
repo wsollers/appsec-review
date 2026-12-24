@@ -20,7 +20,7 @@ from appsec_review.runtime import execution_safety as safety
 from . import anthropic_api, claude_cli, copilot_sdk, openai_api
 from ._copilot_worker import worker_scope
 from .claude_cli import ModelOutputError, parse_model_payload
-from .cyber_filter import observe_inference_exception
+from .cyber_filter import is_cyber_refusal_exception, observe_inference_exception
 from .enum_meanings import describe_enum_value, describe_enum_values
 from .errors import CopilotRoutingError, ExecutionContractError, ModelCancelled, ModelTimeout, ProviderError
 from .input_verification import (
@@ -28,6 +28,7 @@ from .input_verification import (
     verify_and_remediate_poc_candidates,
     verify_and_remediate_request_input,
 )
+from .refusal_fallback import RefusalFallback, resolve_refusal_fallback_models
 from .request import Infer, ModelRequest, ModelResult, ReviewModelRequest
 from .response_contract import ResponseContract, compile_request_response_contract
 from .response_remediation import (
@@ -91,6 +92,8 @@ def infer(request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int) -
                        if isinstance(exc, ModelOutputError) else
                        ModelTimeout("planning model call timed out",
                                     code=getattr(exc, "code", "provider_timeout")))
+            if isinstance(exc, ModelOutputError) and is_cyber_refusal_exception(exc):
+                failure.cyber_refusal = True  # the reply text stays here, the fact that it refused does not
         except ProviderError as exc:
             observe_inference_exception(request, exc)
             if not planning:
@@ -164,13 +167,14 @@ def check_models(provider: str, names: Sequence[str], *, timeout_seconds: int) -
 
 __all__ = [
     "FaultDiagnostics", "Infer", "MODEL_CHECKS", "ModelOutputError", "ModelRequest", "ModelResult", "PROVIDERS",
+    "RefusalFallback",
     "REMEDIATION_EXHAUSTED_EVENT", "REMEDIATION_STARTED_EVENT", "REMEDIATION_SUCCEEDED_EVENT",
     "ResponseContract", "ReviewModelRequest", "SanitizationResult",
     "build_remediation_envelope", "check_models", "compile_request_response_contract",
     "describe_enum_value", "describe_enum_values",
     "emit_remediation_exhausted", "emit_remediation_started", "emit_remediation_succeeded",
     "extract_output_fault_diagnostics", "infer", "is_remediable_output_failure", "parse_model_payload",
-    "resolve_response_remediation_attempts",
+    "resolve_refusal_fallback_models", "resolve_response_remediation_attempts",
     "sanitize_transport_request", "sanitize_untrusted_text", "sanitize_user_prompt_injections",
     "verify_and_remediate_handoff_collections", "verify_and_remediate_poc_candidates",
     "verify_and_remediate_request_input",

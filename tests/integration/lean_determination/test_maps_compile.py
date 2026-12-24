@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from tests.integration.lean_determination.test_statements_compile import MODELS, compiled, reader
 from tests.unit.lean_determination.scenes import NO_UB
 
@@ -48,10 +50,11 @@ STATEMENTS = {name: reader(*needs).statement(NO_UB) for name, needs in {
                 f"{EACH_USER.format(f'every(k, 11, owned(string({USER} + 32 * k)) if k < 10)')}, "
                 f"{EACH_USER.format(f'owned(string({USER} + 448))')}, each(j, u64(r + 176), owned(string({OPTION}, 2))))"),
 }.items()}
-VERDICTS = """
+OPEN = """
 set_option maxRecDepth 10000
 open CxxModel CxxMaps
-
+"""
+MEMORY = OPEN + """
 def num (n k : Nat) : List Byte := (List.range k).map fun i => .val (BitVec.ofNat 8 (n / 256 ^ i))
 def gap (k : Nat) : List Byte := List.replicate k Byte.undef
 def r : Ptr := .loc (.dyn 0) 0
@@ -63,7 +66,14 @@ def head (root first last : Ptr) (n : Nat) : Block := { kind := .stack, data := 
 def item (c : Nat) (up left right : Ptr) (v : Nat) : Block :=
   { kind := .new, data := (num c 4 ++ gap 4 ++ ptrBytes up ++ ptrBytes left ++ ptrBytes right ++ num v 8).toArray }
 def memory (blocks : List Block) : Mem := { dyn := blocks.toArray, strict := true }
-
+/-- A string whose text is in block `b`, and an empty one at byte `i` of block `b`. -/
+def long (b n : Nat) : List Byte := ptrBytes (.loc (.dyn b) 0) ++ num n 8 ++ num n 8 ++ gap 8
+def short (b i : Nat) : List Byte := ptrBytes (.loc (.dyn b) (i + 16)) ++ num 0 8 ++ num 0 1 ++ gap 15
+def letters (n : Nat) : Block := { kind := .new, data := (List.replicate n (Byte.val 65#8) ++ num 0 1).toArray }
+def option (c : Nat) (up right : Ptr) (key value : List Byte) : Block :=
+  { kind := .new, data := (num c 4 ++ gap 4 ++ ptrBytes up ++ ptrBytes .null ++ ptrBytes right ++ key ++ value).toArray }
+"""
+VERDICTS = MEMORY + """
 def empty : Mem := memory [head .null h h 0]
 /-- 2 above 1 and `v`, which have the colour `c`. -/
 def three (c v : Nat) : Mem := memory [head (start 2) (start 1) (start 3) 3, item c (start 2) .null .null 1,
@@ -97,12 +107,6 @@ example : THIRD.Allowed (three 0 3) r := by unfold THIRD.Allowed; decide +kernel
 example : ¬ THIRD.Allowed (two 0 (start 1) (start 2) 2) r := by unfold THIRD.Allowed; decide +kernel
 example : BESIDE.Allowed (three 0 3) r := by unfold BESIDE.Allowed; decide +kernel
 
-/-- A string whose text is in block `b`, and an empty one at byte `i` of block `b`. -/
-def long (b n : Nat) : List Byte := ptrBytes (.loc (.dyn b) 0) ++ num n 8 ++ num n 8 ++ gap 8
-def short (b i : Nat) : List Byte := ptrBytes (.loc (.dyn b) (i + 16)) ++ num 0 8 ++ num 0 1 ++ gap 15
-def letters (n : Nat) : Block := { kind := .new, data := (List.replicate n (Byte.val 65#8) ++ num 0 1).toArray }
-def option (c : Nat) (up right : Ptr) (key value : List Byte) : Block :=
-  { kind := .new, data := (num c 4 ++ gap 4 ++ ptrBytes up ++ ptrBytes .null ++ ptrBytes right ++ key ++ value).toArray }
 /-- Two options. The value of the second one has its text in block `b`. -/
 def options (b : Nat) : Mem := memory [head (start 1) (start 1) (start 2) 2, option 1 h (start 2) (long 3 20) (short 1 64),
   option 0 (start 1) .null (short 2 32) (long b 20), letters 20, letters 20]
@@ -155,6 +159,16 @@ example : MANY.Allowed (many 2 .null) r := by unfold MANY.Allowed; decide +kerne
 example : ¬ MANY.Allowed (many 2 (inside 0 200)) r := by unfold MANY.Allowed; decide +kernel
 example : MANY.Allowed (many 1 (inside 0 200)) r := by unfold MANY.Allowed; decide +kernel
 
+/-- A proof gets both strings of any entry from the condition, however many there are. -/
+theorem texts (m : Mem) (p : Ptr) (h : TEXTS.Allowed m p) : ∀ e ∈ entries m 64 p,
+    (CxxObjects.string m e).isSome = true ∧ (CxxObjects.string m (CxxObjects.moved e 32)).isSome = true := by
+  obtain ⟨_, _, valid, _, each⟩ := h
+  have count : Determination.number' m (Determination.moved' p 40) 8 = some (entries m 64 p).length := entries_count valid
+  rw [count] at each
+  exact (every_entry (C := fun e => (CxxObjects.string m e).isSome = true ∧ (CxxObjects.string m (CxxObjects.moved e 32)).isSome = true)
+    valid (entries_count valid)).mp fun i hi => each i hi
+"""
+SERVERS = MEMORY + """
 /-- A user with a key and an ID of 20 letters in blocks `key` and `id`, or without an ID. -/
 def user (b c : Nat) (up right : Ptr) (key : Nat) (id : Option Nat) : Block :=
   { kind := .new, data := (num c 4 ++ gap 4 ++ ptrBytes up ++ ptrBytes .null ++ ptrBytes right ++ long key 20 ++
@@ -166,11 +180,15 @@ def server (b : Nat) : Mem := memory [
   user 1 1 (.loc (.dyn 0) 96) (start 2) 5 (some 6), user 2 0 (start 1) .null b none,
   option 1 (.loc (.dyn 0) 144) (start 4) (long 8 20) (short 3 64), option 0 (start 3) .null (short 4 32) (long 9 20),
   letters 20, letters 20, letters 20, letters 20, letters 20]
-
+"""
+# Lean can compute the longest conditions as well, if it takes one precondition at a time.
+PARTS = {f"Part{k}": f"""{OPEN}
 set_option maxHeartbeats 0 in
-/-- Lean can compute a long condition as well, if it takes one precondition at a time. -/
-example : SERVER.Allowed (server 7) r := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+theorem part{k} : SERVER.Allowed{k} (server 7) r := by decide +kernel
+""" for k in range(8)}
+WHOLE = "".join(f"import {name}\n" for name in PARTS) + OPEN + """
+example : SERVER.Allowed (server 7) r :=
+  ⟨by decide +kernel, by decide +kernel, part0, part1, part2, part3, part4, part5, part6, part7⟩
 /-- The second user shares the text of its key with the first one, or with an option. -/
 example : ¬ SERVER.Allowed (server 5) r := by
   intro ⟨_, _, _, _, _, _, _, _, h, _⟩
@@ -178,26 +196,29 @@ example : ¬ SERVER.Allowed (server 5) r := by
 example : ¬ SERVER.Allowed (server 8) r := by
   intro ⟨_, _, _, _, _, _, _, _, _, h⟩
   exact absurd h (by decide +kernel)
-
+"""
+MEMBERS = {
+    "Apart": OPEN + """
 example : MEMBERS.Allowed (server 7) r := by
   refine ⟨?_, ?_, ?_, ?_⟩ <;> decide +kernel
+""",
+    "Shared": OPEN + """
 example : ¬ MEMBERS.Allowed (server 5) r := by
   intro ⟨_, _, _, h⟩
   exact absurd h (by decide +kernel)
 example : ¬ MEMBERS.Allowed (server 8) r := by
   intro ⟨_, _, _, h⟩
   exact absurd h (by decide +kernel)
-
-/-- A proof gets both strings of any entry from the condition, however many there are. -/
-theorem texts (m : Mem) (p : Ptr) (h : TEXTS.Allowed m p) : ∀ e ∈ entries m 64 p,
-    (CxxObjects.string m e).isSome = true ∧ (CxxObjects.string m (CxxObjects.moved e 32)).isSome = true := by
-  obtain ⟨_, _, valid, _, each⟩ := h
-  have count : Determination.number' m (Determination.moved' p 40) 8 = some (entries m 64 p).length := entries_count valid
-  rw [count] at each
-  exact (every_entry (C := fun e => (CxxObjects.string m e).isSome = true ∧ (CxxObjects.string m (CxxObjects.moved e 32)).isSome = true)
-    valid (entries_count valid)).mp fun i hi => each i hi
-"""
+""",
+}
+LONG = {"SERVER": {**PARTS, "Whole": WHOLE}, "MEMBERS": MEMBERS}
 
 
 def test_a_map_is_valid_only_if_all_of_it_fits_together(tmp_path: Path) -> None:
-    assert compiled(tmp_path, {"next": MODELS["next"]}, STATEMENTS, VERDICTS) == {}
+    short = {name: row for name, row in STATEMENTS.items() if name not in LONG}
+    assert compiled(tmp_path, {"next": MODELS["next"]}, short, VERDICTS) == {}
+
+
+@pytest.mark.parametrize("name", sorted(LONG))
+def test_what_a_contract_needs_for_a_server_can_be_computed(name: str, tmp_path: Path) -> None:
+    assert compiled(tmp_path, {"next": MODELS["next"]}, {name: STATEMENTS[name]}, SERVERS, **LONG[name]) == {}

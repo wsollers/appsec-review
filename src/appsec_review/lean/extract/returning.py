@@ -254,7 +254,8 @@ class Returning:
                 yield ReturnKind.RUNS_OFF_END, call.dbg, call
             elif call.bodies:
                 if not self.ends.issuperset(call.bodies):
-                    yield self._kind(call, {key}), call.dbg, call
+                    for kind in self._kinds(call, key):
+                        yield kind, call.dbg, call
             elif call.symbol not in ENDS:
                 kind = (ReturnKind.THROWS if call.symbol in THROWS else
                         ReturnKind.JUMPS if call.symbol in JUMPS else ReturnKind.UNKNOWN)
@@ -262,25 +263,40 @@ class Returning:
         if (loop := self._loop(code)) is not None:
             yield ReturnKind.ENDLESS_LOOP, loop.dbg, None
 
-    def _kind(self, call: _Call, seen: set[Key]) -> ReturnKind:
-        """Why a compiled function that never comes back does not end the program either."""
-        for body in call.bodies:
-            if body in self.ends or body in seen:
-                continue
-            code = self.code[body]
-            if code is None:
-                return ReturnKind.UNKNOWN
-            for way in self._ways(code):
-                if (inner := way.stop) is not None and not inner.bodies and inner.symbol not in ENDS:
-                    return (ReturnKind.THROWS if inner.symbol in THROWS else
-                            ReturnKind.JUMPS if inner.symbol in JUMPS else ReturnKind.UNKNOWN)
-                if inner is None and way.block.end == "unreachable":
-                    return ReturnKind.UNKNOWN
-                if inner is not None and inner.bodies:
-                    kind = self._kind(inner, seen | {body})
-                    if kind is not ReturnKind.ENDLESS_LOOP:
-                        return kind
-        return ReturnKind.ENDLESS_LOOP
+    def _kinds(self, call: _Call, caller: Key) -> tuple[ReturnKind, ...]:
+        """Every reason why a compiled function that never comes back does not end the program either.
+
+        One that throws in one case can still do something else in another, so the first reason isn't enough.
+        """
+        kinds = dict[ReturnKind, None]()
+        active, done = {caller}, set[Key]()
+
+        def follow(bodies: Iterable[Key]) -> None:
+            for body in bodies:
+                if body in active:
+                    kinds[ReturnKind.ENDLESS_LOOP] = None
+                if body in self.ends or body in active or body in done:
+                    continue
+                if (code := self.code[body]) is None:
+                    kinds[ReturnKind.UNKNOWN] = None
+                    continue
+                active.add(body)
+                for way in self._ways(code):
+                    inner = way.stop
+                    if inner is not None and inner.bodies:
+                        follow(inner.bodies)
+                    elif inner is not None and inner.symbol not in ENDS:
+                        kinds[ReturnKind.THROWS if inner.symbol in THROWS else
+                              ReturnKind.JUMPS if inner.symbol in JUMPS else ReturnKind.UNKNOWN] = None
+                    elif inner is None and way.block.end == "unreachable":
+                        kinds[ReturnKind.UNKNOWN] = None
+                if self._loop(code) is not None:
+                    kinds[ReturnKind.ENDLESS_LOOP] = None
+                active.remove(body)
+                done.add(body)
+
+        follow(call.bodies)
+        return tuple(kinds) or (ReturnKind.ENDLESS_LOOP,)
 
     def _loop(self, code: Mapping[str, _Block]) -> _Block | None:
         """A reachable loop that nothing but an exception leaves."""
@@ -354,22 +370,6 @@ def place_of(program: Program, graph: CallGraph, origins: Origins, key: Key, dbg
         return origins.locate(posixpath.normpath(found[0]))[0], found[1]
     row = graph.rows[program.keys[key]]
     return row.source_path, row.start_line
-
-
-def doubt(row: BoundaryFunction) -> str | None:
-    """What speaks against the assumptions that say this function never returns, or None."""
-    if not row.said_to_end or row.never_returns:
-        return None
-    said = f"{', '.join(row.said_to_end)} {'says' if len(row.said_to_end) == 1 else 'say'}"
-    start = (f"Contradiction: {said} that {row.key} never returns, but its compiled code can return."
-             if row.contradicted else f"Nothing confirms that {row.key} ends the program, as {said}.")
-    found = [(reason, body.source_path) for body in row.bodies for reason in body.reasons
-             if reason.can_return or not row.contradicted]
-    places = [f"{reason.source_path or path}:{reason.line}" if reason.line else reason.source_path or path
-              for reason, path in found]
-    text = [reason.detail + (f" ({place})" if place else "") for (reason, _), place in zip(found, places, strict=True)]
-    more = [f"And {len(text) - 5} more reasons."] * (len(text) > 5)
-    return " ".join([start, *text[:5], *more])
 
 
 def _complete_switches(fn: Function) -> Iterator[str]:

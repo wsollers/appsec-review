@@ -7,7 +7,7 @@ import re
 import pytest
 
 from appsec_review.lean.determination import vocabulary as V
-from appsec_review.lean.determination.expressions import ExpressionError, say
+from appsec_review.lean.determination.expressions import ExpressionError, glossary, say
 from appsec_review.lean.determination.helper_module import with_definitions
 from appsec_review.lean.determination.libraries import UnusedName
 from appsec_review.lean.determination.model import BoundaryBody, BoundaryFunction, ReturnReason
@@ -64,10 +64,12 @@ def test_only_what_is_named_may_change() -> None:
         return found[1]
 
     size = "(BitVec.toNat arg3 : Int)"
-    assert kept("returns") == "{ mem' with calls := after'.calls }"
+    called = "(calledBack' mem' after' [arg2] [])"  # a call with the address of a function can run it
+    assert kept("returns") == f"{{ {called} with calls := after'.calls }}"
+    assert kept("returns; requires arg2 = null ∨ initialized(arg2, 1)") == "{ mem' with calls := after'.calls }"
     assert kept("returns; changes arg2, arg3.toNat") == (
         f"{{ (taken' mem' after' arg2 {size}) with calls := after'.calls }}")
-    assert kept("returns; creates") == "{ (grown' mem' after') with calls := after'.calls }"
+    assert kept("returns; creates") == f"{{ (grown' {called} after') with calls := after'.calls }}"
     assert kept("returns; changes arg2, arg3.toNat; creates; changes arg2, 1") == (
         f"{{ (grown' (taken' (taken' mem' after' arg2 {size}) after' arg2 (1 : Int)) after')"
         " with calls := after'.calls }")
@@ -76,6 +78,24 @@ def test_only_what_is_named_may_change() -> None:
     assert kept("returns; changes arg2, 8 if arg2 ≠ null; changes arg2, 1") == (
         "{ (taken' (takenIf' mem' after' (decide ((arg2 ≠ CxxModel.Ptr.null))) arg2 (8 : Int)) after' arg2 (1 : Int))"
         " with calls := after'.calls }")
+    # The list is the one before the call, also if the call changes the pointers in it.
+    links = "(fun x'' => ((pointer' mem' (moved' x'' (8 : Int))).getD .null)) mem'.dyn.size arg2"
+    assert kept("returns; releases linked(x, arg2, ptr(x + 8)); changes arg2, 16") == (
+        f"{{ (releasedList' {links} (taken' mem' after' arg2 (16 : Int))) with calls := after'.calls }}")
+
+
+def test_every_entry_of_a_list_has_to_be_an_object_that_can_be_released() -> None:
+    def covered(needs: str) -> str:
+        return definition(calling(f"returns{needs}; releases linked(x, arg2, ptr(x + 8))").statement(NO_UB).source, "Covered0")
+
+    start = "(linked' mem' arg2 (fun x'' => ((pointer' mem' (moved' x'' (8 : Int))).getD .null)) (fun x'' => decide ("
+    assert covered("").count(start) == 1 and f"{start}heap' mem' x'' = true))" in covered("")
+    said = covered("; requires linked(x, arg2, ptr(x + 8), from_heap(x) ∧ u8(x) = 1)")
+    assert said.count(start) == 1 and "number' mem' x'' 1" in said
+    assert covered("; requires linked(x, arg2, ptr(x + 8), from_new(x))").count(start) == 1
+    # Another list, or another start of it, says nothing about the entries that are released.
+    for other in ("linked(x, arg2, ptr(x + 16), from_heap(x))", "linked(x, ptr(arg2), ptr(x + 8), from_heap(x))"):
+        assert covered(f"; requires {other}").count(start) == 1
 
 
 @pytest.mark.parametrize(("text", "other"), [
@@ -122,6 +142,7 @@ def test_compiled_code_that_can_return_contradicts_a_call_that_always_throws() -
     refusal = why(built("throws"))
     assert refusal.explanation == ("assumption external:recv: throws: the compiled code of recv can return. "
                                    "It returns. (src/net.cpp:7)")
+    assert why(built("throws; requires arg3.toNat ≥ 0")).explanation == refusal.explanation, "this is always true"
     row, limited = claim(Target()), built("throws; requires arg3.toNat > 0")
     assert any("Its compiled code can return: It returns. (src/net.cpp:7)" in line
                for line in limited.reading(row, limited.frozen(row)).warnings)
@@ -308,6 +329,13 @@ def test_nothing_is_assumed_where_no_return_could_be_as_described() -> None:
     ("returns; changes arg2, 8 if arg2 ≠ null ∧ writable(arg2, 8)", "it belongs in 'requires'"),
     ("returns; releases", "'releases' is not a clause"),
     ("returns; releases arg3.toNat", "releases: 'arg3.toNat' is a number, not a pointer"),
+    ("returns; releases linked(x, arg2, ptr(x + 8), from_heap(x))", "releases: expected ')' but found ','"),
+    ("returns; releases linked(x, arg2, arg2)", "releases: "),
+    ("returns; releases linked(x, null, ptr(x + 8))", "releases: "),
+    ("returns; releases linked(x, arg2, ptr(x + 8)); releases arg2", "releases is given twice"),
+    ("returns; changes arg2, 8 if linked(x, arg2, ptr(x + 8), from_heap(x))", "it belongs in 'requires'"),
+    ("returns; ensures result.toInt = 0 → linked(x, ptr(arg2), ptr(x + 8), created(x) ∧ from_heap(x))",
+     "created(...) needs the clause 'creates'"),
     ("returns; ensures result.toInt = 0 → created(arg2)", "created(...) needs the clause 'creates'"),
     ("returns; requires created(arg2)", "requires: created(...) describes the call"),
     ("returns; releases arg2; releases arg2", "releases is given twice; two pointers could name the same object"),
@@ -352,7 +380,15 @@ def test_doubles_are_compared_by_their_bits_and_read_as_whole_numbers() -> None:
     assert "the same bits as" in say(row.ensures) and "arg1 (a double)" in " ".join(row.reading())
 
 
-@pytest.mark.parametrize("text", ["arg1 < result", "arg1 + 1 = result", "arg1 = 0", "finite(arg2)", "arg1.toInt = 0"])
+def test_a_double_that_is_no_nan_can_still_be_infinite() -> None:
+    row = described("strtod", "returns; requires ¬ nan(arg1); ensures ¬ nan(result)", "double (double)")
+    text = "\n".join(row.definitions(0))
+    assert "¬((arg1).isNaN = true)" in text and "¬((result').isNaN = true)" in text and "trunc" not in text
+    assert say(row.ensures) == "it is not true that [the returned value is a NaN]"
+    assert any("Infinity is not one of them." in line for line in glossary((row.ensures,)))
+
+
+@pytest.mark.parametrize("text", ["arg1 < result", "arg1 + 1 = result", "arg1 = 0", "finite(arg2)", "nan(arg2)", "arg1.toInt = 0"])
 def test_no_other_arithmetic_with_doubles_can_be_written(text: str) -> None:
     with pytest.raises(ExpressionError):
         described("scale", f"returns; ensures {text}", "double (double, i32)")
@@ -500,6 +536,20 @@ def test_reading_says_what_a_function_releases(needs: str, warned: bool) -> None
     assert any("where the object that close releases comes from" in line for line in reading.warnings) is warned
     # Said even when the source is required, because what is left out has to be seen without knowing the finding.
     assert "an object that close releases came from the function that belongs to this one is not checked" in text
+
+
+@pytest.mark.parametrize(("needs", "warned"), [
+    ("", True), ("; requires linked(x, arg1, ptr(x), from_heap(x))", True),
+    ("; requires linked(x, arg1, ptr(x), from_malloc(x))", False), ("; requires from_malloc(arg1)", True),
+], ids=["open", "heap", "malloc", "only-the-first"])
+def test_reading_says_that_a_whole_list_is_released(needs: str, warned: bool) -> None:
+    row = claim(Target())
+    scene = Scene.of(outside={"close": ("i32 (ptr)", f"returns{needs}; releases linked(x, arg1, ptr(x))")})
+    reading = scene.reading(row, scene.frozen(row))
+    text = "\n".join(reading.lines)
+    assert ("releases the heap object that starts at each entry of a list, and no other. The entries are at x, which is first "
+            "[arg1] and then each time [the pointer stored at x] until that is null. If [arg1] is null, there are none.") in text
+    assert any("where the objects that close releases come from" in line for line in reading.warnings) is warned
 
 
 def test_reading_says_nothing_about_releases_when_nothing_is_released() -> None:

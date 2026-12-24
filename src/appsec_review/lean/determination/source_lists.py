@@ -4,6 +4,14 @@ The source for a question can be larger than its limit. Two lists of functions d
 ones that may change what a condition speaks of, and the ones that can call the function. If one that
 belongs there was not shown, nobody can know that the condition always holds, whatever a model says. For
 the other lists it depends on the condition, so there the answer stays and what was missing is named.
+
+A duty of callers has a list of direct callers that have no source, because the compiler made them or they
+belong to a library. Nobody can read what these do, so one of them rules out a yes. For a duty about every
+caller, or about the whole program, only those are on it that nothing in the source leads to.
+
+A duty that names only the direct callers has one more list, with the code that calls these. The duty does not
+record that code, and it can change later. So the agent always says as well whether a direct caller hands on
+what it was given, and a yes needs a no there.
 """
 from __future__ import annotations
 
@@ -11,16 +19,17 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from ._fields import Fields, unique_by
-from .vocabulary import SourceListKind
+from .vocabulary import CheckAnswer, CheckSubject, SourceListKind
 
 #: How many missing names a record keeps. ``count`` has the full number.
 NAMED = 50
 _LONGEST_NAME = 400
 
-_DECIDING = frozenset({SourceListKind.MAY_CHANGE, SourceListKind.CAN_CALL})
+_DECIDING = frozenset({SourceListKind.MAY_CHANGE, SourceListKind.CAN_CALL, SourceListKind.CALLER_WITHOUT_SOURCE})
 _NOT_SHOWN = {
     SourceListKind.MAY_CHANGE: "code that may change it",
     SourceListKind.CAN_CALL: "code that can call the function",
+    SourceListKind.CALLER_WITHOUT_SOURCE: "direct callers that have no source here",
     SourceListKind.IS_CALLED: "functions that shown code calls",
     SourceListKind.CALLS_CALLER: "code that calls one of the callers",
     SourceListKind.OTHER_WRITES: "writes by other threads",
@@ -84,3 +93,31 @@ def left_out(lists: Iterable[SourceList] | None) -> tuple[SourceList, ...]:
 def rules_out_yes(lists: Iterable[SourceList] | None) -> bool:
     """Whether too much was missing for a yes. That is also so when nobody recorded what was missing."""
     return lists is None or any(row.decides for row in left_out(lists))
+
+
+def _has(lists: Iterable[SourceList] | None, kind: SourceListKind) -> bool:
+    return any(row.kind is kind for row in lists or ())
+
+
+def asks_about_callers(subject: CheckSubject, lists: Iterable[SourceList] | None) -> bool:
+    """Whether the agent also has to say if a direct caller hands on what it was given.
+
+    That is so for every duty of only the direct callers, also when nothing above them is missing or known.
+    """
+    return subject is CheckSubject.ASSUMPTION and _has(lists, SourceListKind.CALLS_CALLER)
+
+
+def _before_callers_were_checked(lists: Iterable[SourceList] | None) -> bool:
+    """Whether the lists are from a version that did not say which direct callers have no source."""
+    return _has(lists, SourceListKind.CALLS_CALLER) and not _has(lists, SourceListKind.CALLER_WITHOUT_SOURCE)
+
+
+def yes_counts(subject: CheckSubject, lists: Iterable[SourceList] | None, passes_on: CheckAnswer | None) -> bool:
+    """Whether a yes counts with what was shown. ``passes_on`` is the answer about the direct callers."""
+    return not rules_out_yes(lists) and not _before_callers_were_checked(lists) and (
+        passes_on is CheckAnswer.NO or not asks_about_callers(subject, lists))
+
+
+def shortfall(subject: CheckSubject, lists: Iterable[SourceList] | None) -> int:
+    """2 if too much was missing for a yes, 1 if a yes also needs the answer about the direct callers, otherwise 0."""
+    return 2 if rules_out_yes(lists) or _before_callers_were_checked(lists) else int(asks_about_callers(subject, lists))

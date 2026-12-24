@@ -11,6 +11,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 import pytest
 
+from appsec_review.inference import ModelResult
 from appsec_review.jobs.artifacts import (
     LEAN_FREEZE_ROUND_ITEMS,
     LEAN_FROZEN_PROPOSITION,
@@ -25,16 +26,21 @@ from appsec_review.lean.determination import mapping
 from appsec_review.lean.determination.answering import choose_contracts
 from appsec_review.lean.determination.claims import Alert, Claim
 from appsec_review.lean.determination.identity import DocumentRef, NamedValue, SourceLocation
-from appsec_review.lean.determination.model import RegisterLayout, RegisterMember
-from appsec_review.lean.determination.render import NotRendered, describe
+from appsec_review.lean.determination.model import ModelManifest, RegisterLayout, RegisterMember
+from appsec_review.lean.determination.proposition import Property
+from appsec_review.lean.determination.render import NotRendered, describe, read_question
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
     ClaimSourceKind,
     FailureClass,
     FormalRole,
+    PropertyTemplate,
     RunEnding,
 )
+from appsec_review.observability.events import PipelineLog
+from appsec_review.observability.telemetry import refusal_fallback_metrics
 from tests.unit.lean_determination.examples import FACT, FUNCTIONS, PATH, claim, lead, sha
+from tests.unit.lean_determination.refusing import OPUS, ORDER, SETTINGS, Models
 
 from .run import NOTHING_FITS, Bench, Lean, Model, Outcome, answer, said
 
@@ -49,6 +55,44 @@ def ensures(text: str, **changes: Any) -> dict[str, Any]:
 
 def rejecting(reason: str, *names: str) -> Callable[[], Lean]:
     return lambda: Lean(refuse=lambda name, text: reason if name.startswith(names) else None)
+
+
+def _chooses() -> ModelResult:
+    return ModelResult(answer(), input_tokens=900, output_tokens=60)
+
+
+def test_a_statement_from_a_fallback_model_names_that_model_as_its_author(repository: Bench) -> None:
+    target, models = repository.target(), Models(_chooses, (OPUS["model"], ORDER[0]))
+    outcome = repository.freeze(target, [claim(target)], models, **SETTINGS)
+    assert models.asked == [OPUS["model"], *ORDER[:2]]
+    assert all(replace(sent, model=OPUS["model"]) == models.requests[0] for sent in models.requests)
+    (tried,) = outcome.row().tries
+    assert (tried.result.value, tried.model, tried.refused_by) == ("frozen", ORDER[1], (OPUS["model"], ORDER[0]))
+    assert tried.cost.model_calls == 3
+    author = outcome.frozen["V-1"].mapping.author
+    assert (author.provider, author.model) == ("copilot-sdk", ORDER[1])
+    records, _ = PipelineLog(next((repository.root / "runs").iterdir())).read()
+    assert refusal_fallback_metrics(records)["by_job"]["job_lean_proposition_freeze"]["answered_by"] == {ORDER[1]: 1}
+
+
+def test_a_statement_that_every_model_refuses_ends_with_all_of_them_named(repository: Bench) -> None:
+    target, models = repository.target(), Models(_chooses, (OPUS["model"], *ORDER))
+    outcome = repository.freeze(target, [claim(target)], models, **SETTINGS)
+    assert models.asked == [OPUS["model"], *ORDER]
+    result = outcome.unfrozen["V-1"]
+    assert (result.undecided_reason, outcome.status["terminal_status"]) == ("tool_failure", "COMPLETED_WITH_GAPS")
+    assert f"refused by {', '.join(models.asked)}" in result.explanation
+    assert [row.refused_by for row in outcome.row().tries] == [tuple(models.asked)]
+
+
+def test_an_empty_list_keeps_the_refusal_of_the_chosen_model(
+        repository: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("appsec_review.lean.asking.resolve_refusal_fallback_models", lambda **_: ())
+    target, models = repository.target(), Models(_chooses, (OPUS["model"],))
+    outcome = repository.freeze(target, [claim(target)], models, **SETTINGS)
+    assert set(models.asked) == {OPUS["model"]} and outcome.frozen == {}
+    assert "blocked by content filtering" in outcome.unfrozen["V-1"].explanation
+    assert all(not row.refused_by for row in outcome.row().tries)
 
 
 def test_code_writes_the_statement_from_the_choice_and_every_step_is_stored(repository: Bench) -> None:
@@ -227,6 +271,24 @@ def test_the_author_sees_the_members_of_a_structure_in_a_register(repository: Be
     assert question["memory_facts"][:len(plain["memory_facts"])] == plain["memory_facts"]
 
 
+@pytest.mark.parametrize("result, named", [("Fp 64", "result"), ("(Bool × Fp 64)", "result.2")])
+def test_the_author_learns_what_can_be_said_about_a_returned_double(repository: Bench, result: str, named: str) -> None:
+    target = repository.target()
+    manifest = replace(target.manifest, functions=tuple(
+        replace(row, result_type=result) if row.function_id == "parse" else row for row in target.manifest.functions))
+
+    def offered(shown: ModelManifest) -> dict[str, list[str]]:
+        component = Component(target.contract, shown, target.graph, target.modules)
+        question = describe_question(claim(target), component, {"parse": ("parse",)}, (), Shown((), ()))
+        return {row["write"]: row["x"] for row in question["memory_facts"] if "x" in row}
+
+    assert offered(target.manifest) == {}
+    assert offered(manifest) == {"finite(x)": [named], "nan(x)": [named], "trunc(x)": [named]}
+    stated = Property(PropertyTemplate.POSTCONDITION, f"¬nan({named}) ∧ (finite({named}) → trunc({named}) ≤ 100)")
+    parse = manifest.function("parse")
+    assert parse is not None and read_question(stated, parse, target.contract, manifest).result == result
+
+
 def test_after_lean_rejects_a_statement_the_same_conditions_exclude_the_finding(repository: Bench) -> None:
     target, model = repository.target(), Model([
         ensures("result.toNat = n.toNat * 2", assumptions=said({"caller-length": True})),
@@ -280,7 +342,8 @@ def test_a_finding_about_unset_data_is_asked_again_only_when_another_statement_c
     row = claim(target, cwe="CWE-457", hint=None, title="Bytes that were never set are sent",
                 statement="parse leaves bytes of out uninitialized.")
     both = said({"caller-length": False, "external:send": False})
-    model = Model([answer(assumptions=both), ensures("result.toNat = 0 → initialized(out, 8)", assumptions=both)])
+    model = Model([ensures(text, assumptions=both) for text in (
+        "result.toNat = n.toNat", "result.toNat = 0 → initialized(out, 8)")])
     outcome = repository.freeze(target, [row], model)
     first = outcome.row().tries[0]
     assert ([item.result for item in outcome.row().tries], first.refusal) == (results, "unset_data_not_covered")

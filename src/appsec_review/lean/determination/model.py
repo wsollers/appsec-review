@@ -26,12 +26,14 @@ from .identity import (
     symbol_key,
 )
 from .expressions import function_names
+from .object_access import FactAccess
 from .other_builds import OtherBuild
 from .outside import ends_program
 from .searching import ProgramSearch
 from .vocabulary import (
     BoundarySource,
     CorrespondenceLevel,
+    DisagreementKind,
     FunctionModelStatus,
     LimitAccess,
     ModelErrorKind,
@@ -46,8 +48,11 @@ from .vocabulary import (
 MODEL_MANIFEST_SCHEMA = "appsec-review/lean-model-manifest/1"
 FUNCTION_CORRESPONDENCE_SCHEMA = "appsec-review/lean-function-correspondence/1"
 DESCRIPTION_TESTS_SCHEMA = "appsec-review/lean-description-tests/1"
+MODEL_DISAGREEMENT_SCHEMA = "appsec-review/lean-model-disagreement/1"
 NOT_EXAMINED = "nothing has looked at that code"
 _HELD_RE = re.compile(r"Held [0-9]+")
+#: The longest input that a disagreement keeps. A connection object of DDNet alone needs about 70 KB.
+CASE_LIMIT = 4 * 1024 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -458,7 +463,7 @@ class BoundaryFunction:
     none only when the setting names a function that no model calls. ``bodies`` shows whose code they
     replace. ``said_to_end`` are those of the assumptions that include that it never returns, because
     the code declares it so or the models stop at its calls. ``contradicted`` says that a compiled
-    version can return all the same, so nothing may rest on them. ``unit`` is set only for a
+    version can return all the same. No refutation may rest on them unless ``never_returns`` is true. ``unit`` is set only for a
     function that is not exported: only code of that unit can call it, and nothing can take its place when
     the native code is linked. ``changed_variables`` are the variables of the models, without the constant ones,
     that the compiled versions can write, themselves or through what they call. Any other keeps its contents. They are
@@ -515,6 +520,23 @@ class BoundaryFunction:
     def in_target(self) -> bool:
         """Whether the assumption replaces code of the target itself."""
         return any(body.outside is None for body in self.bodies)
+
+    @property
+    def doubt(self) -> str | None:
+        """What speaks against the assumptions that say this function never returns, or None."""
+        if not self.said_to_end or self.never_returns:
+            return None
+        said = f"{', '.join(self.said_to_end)} {'says' if len(self.said_to_end) == 1 else 'say'}"
+        start = (f"Contradiction: {said} that {self.key} never returns, but its compiled code can return."
+                 if self.contradicted else f"Nothing confirms that {self.key} ends the program, as {said}.")
+        found = [(reason, body.source_path) for body in self.bodies for reason in body.reasons
+                 if reason.can_return or not self.contradicted]
+        places = [f"{reason.source_path or path}:{reason.line}" if reason.line else reason.source_path or path
+                  for reason, path in found]
+        text = [reason.detail + (f" ({place})" if place else "")
+                for (reason, _), place in zip(found, places, strict=True)]
+        more = [f"And {len(text) - 5} more reasons."] * (len(text) > 5)
+        return " ".join([start, *text[:5], *more])
 
 
 @dataclass(frozen=True, slots=True)
@@ -722,6 +744,8 @@ class ModelManifest(LargeDocument):
     ``searches`` has a row for each program when some condition of the contract is about names that no
     program uses. ``other_builds`` has a row for each function that another project of the target compiles from
     a file of these functions. It is empty if there is none, and None if nothing looked for other projects.
+    ``fact_access`` has the row of ``lean_object_access`` for each fact of the contract about an object, with
+    every function that can change the object. It is None if nobody looked.
     """
 
     SCHEMA: ClassVar[str] = MODEL_MANIFEST_SCHEMA
@@ -747,6 +771,7 @@ class ModelManifest(LargeDocument):
     variable_starts: tuple[VariableStart, ...] = optional_field(())
     searches: tuple[ProgramSearch, ...] = optional_field(())
     other_builds: tuple[OtherBuild, ...] | None = optional_field(None)
+    fact_access: tuple[FactAccess, ...] | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> ModelManifest:
@@ -768,6 +793,7 @@ class ModelManifest(LargeDocument):
             read.optional("variable_starts", lambda name: read.items(name, VariableStart.from_mapping, limit=100_000)) or (),
             read.optional("searches", lambda name: read.items(name, ProgramSearch.from_mapping)) or (),
             read.optional("other_builds", lambda name: read.items(name, OtherBuild.from_mapping, limit=100_000)),
+            read.optional("fact_access", lambda name: read.items(name, FactAccess.from_mapping, limit=MODEL_LIST_LIMIT)),
         )
         read.done()
         unique_by(result.modules, lambda row: row.module, "manifest.modules")
@@ -779,6 +805,7 @@ class ModelManifest(LargeDocument):
         unique_by(result.searches, lambda row: row.program_id, "manifest.searches")
         unique_by(result.linked_libraries, lambda row: row.file, "manifest.linked_libraries")
         unique_by(result.named_functions, lambda row: row.name, "manifest.named_functions")
+        unique_by(result.fact_access or (), lambda row: row.assumption_id, "manifest.fact_access")
         _check_starts(result)
         linked: set[str] = set()
         for library in result.linked_libraries:
@@ -891,6 +918,10 @@ def check_manifest(manifest: ModelManifest, contract: ComponentContract) -> tupl
                     for row in manifest.searches if programs.get(row.program_id) != row.main_path)
     problems.extend(f"the code of project {row.project} at {row.place} was compared with unknown function {item}"
                     for row in manifest.other_builds or () for item in row.function_ids if item not in listed)
+    facts = {row.assumption_id for row in contract.assumptions if row.keepers is not None}
+    problems.extend(f"the functions that can change an object are listed for fact {row.assumption_id} of "
+                    f"{row.contract_id}, which is not a fact of the contract" for row in manifest.fact_access or ()
+                    if row.contract_id != contract.contract_id or row.assumption_id not in facts)
     problems.extend(f"the contract names library {row.library_id} without its terms, so its descriptions are missing"
                     for row in contract.libraries if row.terms is None)
     return tuple(problems)
@@ -960,22 +991,61 @@ class ReplacedCalls:
 
     ``symbol`` is the name that the models use, with the file when the function is not exported.
     ``recorded`` counts answers that the real function had given to the same call. ``chosen`` counts
-    answers that were picked because they satisfy the description.
+    answers that were picked because they satisfy the description. Both count agreed inputs only, so a
+    function with neither was never part of the evidence.
+
+    ``assumption_id`` is the description of the function. Where several are about it, as when files declare
+    it with different types, ``assumption_ids`` has them all instead. ``untried`` has the clauses that chosen
+    answers may never have used: the evidence doesn't show what the caller does when the function does that.
     """
 
     symbol: str
     assumption_id: str | None
     recorded: int
     chosen: int
+    assumption_ids: tuple[str, ...] = optional_field(())
+    untried: tuple[str, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> ReplacedCalls:
         read = Fields(raw, where)
         result = cls(read.text("symbol", 5000), read.optional("assumption_id", read.identifier),
-                     read.integer("recorded"), read.integer("chosen"))
+                     read.integer("recorded"), read.integer("chosen"),
+                     read.optional("assumption_ids", lambda name: read.scalars(name, "identifier")) or (),
+                     read.optional("untried", lambda name: read.scalars(name, "text")) or ())
         read.done()
-        if result.chosen and result.assumption_id is None:
+        if result.assumption_ids and (result.assumption_id is not None or len(result.assumption_ids) < 2):
+            raise ValueError(f"{where} has to name one assumption about {result.symbol}, or several")
+        if result.chosen and result.assumption_id is None and not result.assumption_ids:
             raise ValueError(f"{where} has chosen answers for {result.symbol}, which no assumption describes")
+        if result.untried and not result.chosen:
+            raise ValueError(f"{where} has no chosen answers for {result.symbol}, so none left anything untried")
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class Rechecked:
+    """What came of running the input of a ``ModelDisagreement`` again, with the digest ``disagreement``.
+
+    Without ``problem`` the model did what the native code does. ``functions`` are then the modeled
+    functions that ran for the input, or None if nobody recorded them. ``problem`` says why there is no
+    answer, for example because the input no longer fits the parameters.
+    """
+
+    disagreement: str
+    functions: tuple[str, ...] | None = optional_field(None)
+    problem: str | None = optional_field(None)
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> Rechecked:
+        read = Fields(raw, where)
+        result = cls(
+            read.sha256("disagreement"),
+            read.optional("functions", lambda name: read.scalars(name, "identifier", limit=MODEL_LIST_LIMIT, minimum=1)),
+            read.optional("problem", read.text))
+        read.done()
+        if None not in (result.functions, result.problem):
+            raise ValueError(f"{where} says which functions ran although there is no answer")
         return result
 
 
@@ -992,8 +1062,12 @@ class TestedEvidence:
     a fault or stops at a limit.
 
     Negative controls are deliberately wrong models that behaved differently on some input. The
-    comparison must catch every one. ``unexercised_controls`` behaved the same on every input, so
-    they say nothing about the comparison and are not counted.
+    comparison must catch every one. ``unexercised_controls`` behaved the same on every input, and
+    ``unjudged_controls`` behaved differently only on inputs without a verdict. Neither says anything
+    about the comparison, so they are not counted.
+
+    ``rechecked`` says for each ``ModelDisagreement`` whose input had to run again what came of it. Only
+    that shows that a new model has removed it. A new difference is a record of its own and not here.
     """
 
     generator: str
@@ -1011,6 +1085,8 @@ class TestedEvidence:
     unexercised_controls: tuple[str, ...]
     transcript_sha256: str
     replaced: tuple[ReplacedCalls, ...] = optional_field(())
+    rechecked: tuple[Rechecked, ...] = optional_field(())
+    unjudged_controls: tuple[str, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> TestedEvidence:
@@ -1024,10 +1100,13 @@ class TestedEvidence:
             read.integer("negative_controls"), read.integer("negative_controls_detected"),
             read.scalars("undetected_controls", "text"), read.scalars("unexercised_controls", "text"),
             read.sha256("transcript_sha256"),
-            read.optional("replaced", lambda name: read.items(name, ReplacedCalls.from_mapping)) or (),
+            read.optional("replaced", lambda name: read.items(name, ReplacedCalls.from_mapping, limit=MODEL_LIST_LIMIT)) or (),
+            read.optional("rechecked", lambda name: read.items(name, Rechecked.from_mapping, limit=MODEL_LIST_LIMIT)) or (),
+            read.optional("unjudged_controls", lambda name: read.scalars(name, "text")) or (),
         )
         read.done()
         unique_by(result.replaced, lambda row: row.symbol, f"{where}.replaced")
+        unique_by(result.rechecked, lambda row: row.disagreement, f"{where}.rechecked")
         unique_by(result.agreed_errors, lambda row: row.error_kind.value, f"{where}.agreed_errors")
         unique_by(result.inconclusive, lambda row: f"{row.error_kind or 'none'}: {row.reason}",
                   f"{where}.inconclusive")
@@ -1068,9 +1147,10 @@ class Contradiction:
 
 @dataclass(frozen=True, slots=True)
 class DescriptionBasis:
-    """What was tested, in which code, and with what. A later round needs it to tell whether a contradiction still counts.
+    """What was tested, in which code, and with what. A later round needs it to tell which description a contradiction counts against.
 
-    ``description_sha256`` covers only what a call can contradict: the function and the Lean text about it.
+    ``description_sha256`` covers only what a call can contradict: the function, whatever its type, the Lean text, and
+    the table of the memory it changes elsewhere if it has one.
     ``code_sha256`` and ``environment_sha256`` are those of the correspondence record. Null is unknown.
     """
 
@@ -1150,6 +1230,90 @@ class DescriptionTests(Document):
     @property
     def ref(self) -> DocumentRef:
         return DocumentRef.of(self.tests_id, self)
+
+
+@dataclass(frozen=True, slots=True)
+class RanFunction:
+    """A modeled function that ran for an input, with the digests of its own code and of its model then."""
+
+    function_id: str
+    linkage_name: str
+    unit: str | None
+    body_sha256: str
+    model_sha256: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> RanFunction:
+        read = Fields(raw, where)
+        result = cls(read.identifier("function_id"), read.symbol("linkage_name"), read.optional("unit", read.path),
+                     read.sha256("body_sha256"), read.sha256("model_sha256"))
+        read.done()
+        return result
+
+    @property
+    def key(self) -> str:
+        return symbol_key(self.linkage_name, self.unit)
+
+
+@dataclass(frozen=True, slots=True)
+class ModelDisagreement(Document):
+    """An allowed input on which the compiled code did something that its model does not do.
+
+    A search for a counterexample or a comparison found it. A model is wrong there, or the test around the
+    native code is. Either way no proof about the models that ran counts, in any contract that has them.
+
+    ``functions`` starts with the function that was run. If ``traced`` is true, the others are the modeled
+    functions that ran for the input. Otherwise nobody recorded them, and they are all that it can reach.
+    ``code_sha256`` is the closure digest of the first one, and ``test_sha256`` the test program.
+
+    ``claim`` is the one whose search found it, or null when a comparison did. ``case`` is the input as the
+    native test program reads it, or null when it was not kept, and then nobody can run it again. ``seen``
+    says what differed.
+    """
+
+    SCHEMA: ClassVar[str] = MODEL_DISAGREEMENT_SCHEMA
+
+    disagreement_id: str
+    snapshot: SnapshotRef
+    kind: DisagreementKind
+    contract_id: str
+    code_sha256: str
+    test_sha256: str
+    functions: tuple[RanFunction, ...]
+    traced: bool
+    claim: DocumentRef | None
+    case: str | None
+    seen: str
+    log_sha256: str | None
+
+    @classmethod
+    def from_mapping(cls, raw: Mapping[str, Any]) -> ModelDisagreement:
+        read = Fields(raw, "disagreement")
+        read.schema(cls.SCHEMA)
+        result = cls(
+            read.identifier("disagreement_id"), read_snapshot(read), read.enum("kind", DisagreementKind),
+            read.identifier("contract_id"), read.sha256("code_sha256"), read.sha256("test_sha256"),
+            read.items("functions", RanFunction.from_mapping, limit=MODEL_LIST_LIMIT, minimum=1), read.boolean("traced"),
+            read.optional("claim", lambda name: DocumentRef.from_mapping(read.take(name), f"disagreement.{name}")),
+            read.optional("case", lambda name: read.text(name, CASE_LIMIT)), read.text("seen", 4000),
+            read.optional("log_sha256", read.sha256))
+        read.done()
+        unique_by(result.functions, lambda row: row.function_id, "disagreement.functions")
+        unique_by(result.functions, lambda row: row.key, "disagreement.functions")
+        return result
+
+    @property
+    def function_id(self) -> str:
+        """The function that was run."""
+        return self.functions[0].function_id
+
+    @property
+    def model_sha256(self) -> str:
+        return self.functions[0].model_sha256
+
+    @property
+    def ref(self) -> DocumentRef:
+        return DocumentRef.of(self.disagreement_id, self)
 
 
 @dataclass(frozen=True, slots=True)

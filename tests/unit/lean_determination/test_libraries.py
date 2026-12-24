@@ -343,7 +343,17 @@ def test_calls_that_were_not_run_never_count_as_tests_of_a_description():
 def test_a_tested_function_says_which_calls_were_answered_for_it():
     record = next(iter(Target().state.correspondences.values()))
     row = ReplacedCalls("json_at", "external:json_at", 90, 10)
-    assert closed(replace(record, tested=replace(record.tested, replaced=(row,)))).tested.replaced == (row,)
+    one = closed(replace(record, tested=replace(record.tested, replaced=(row,))))
+    assert one.tested.replaced == (row,) and "untried" not in one.to_dict()["tested"]["replaced"][0]
+    unjudged = replace(record, tested=replace(record.tested, unjudged_controls=("a store is dropped",)))
+    assert closed(unjudged).tested.unjudged_controls == ("a store is dropped",)
+    assert "unjudged_controls" not in record.to_dict()["tested"], "older records keep their identity"
+    several = ReplacedCalls("json_at", None, 0, 10, ("external:json_at", "external:json_at/ab"), ("throws",))
+    assert closed(replace(record, tested=replace(record.tested, replaced=(several,)))).tested.replaced == (several,)
+    for wrong in (replace(several, assumption_ids=("external:json_at",)), replace(several, assumption_id="external:json_at"),
+                  replace(several, recorded=10, chosen=0)):
+        with pytest.raises(ValueError):
+            type(record).from_mapping(replace(record, tested=replace(record.tested, replaced=(wrong,))).to_dict())
     with pytest.raises(ValueError, match="no assumption describes"):
         type(record).from_mapping(replace(record, tested=replace(
             record.tested, replaced=(replace(row, assumption_id=None),))).to_dict())

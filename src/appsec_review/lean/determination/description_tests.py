@@ -15,7 +15,9 @@ from dataclasses import dataclass, field
 
 from appsec_review.storage.atomic import canonical_json_sha256
 
-from .component import ComponentContract, ExternalAssumption
+from ._fields import plain
+from .component import ComponentContract, ExternalAssumption, elsewhere_of
+from .libraries import without_type
 from .model import (
     Contradiction,
     DescriptionBasis,
@@ -31,9 +33,17 @@ from .vocabulary import DependencyKind
 _REASONS = 20
 
 
-def description_sha256(assumption: ExternalAssumption) -> str:
-    """The digest of what a real call can contradict."""
-    return canonical_json_sha256([assumption.assumption_id, assumption.lean_expr, assumption.ends_by_exception])
+def description_sha256(assumption: ExternalAssumption, contract: ComponentContract) -> str:
+    """The digest of what a real call can contradict: which function, and what the Lean text says about it.
+
+    For a call that changes memory elsewhere, that includes what the contract says about this memory.
+    The ending of the ID stays out. It tells two compiled types of one function apart, and which of them has none
+    depends on the order of the code. A contradiction so counts for every type that has the same text.
+    """
+    text = assumption.lean_expr
+    table = elsewhere_of(assumption, {row.assumption_id: row for row in contract.assumptions})
+    return canonical_json_sha256([without_type(assumption.assumption_id), text and " ".join(text.split()),
+                                  assumption.ends_by_exception, *([plain(table.elsewhere)] if table is not None else [])])
 
 
 def checkable_descriptions(contract: ComponentContract, manifest: ModelManifest) -> dict[str, ExternalAssumption]:
@@ -56,10 +66,11 @@ def tests_id(assumption_id: str, record: FunctionCorrespondence) -> str:
     return "tests:" + canonical_json_sha256([assumption_id, record.correspondence_id])
 
 
-def basis_of(assumption: ExternalAssumption, contract_id: str, record: FunctionCorrespondence) -> DescriptionBasis:
+def basis_of(assumption: ExternalAssumption, contract: ComponentContract,
+             record: FunctionCorrespondence) -> DescriptionBasis:
     """What a later round needs to tell whether these tests still count."""
     digests = {row.kind: row.sha256 for row in record.depends_on}
-    return DescriptionBasis(description_sha256(assumption), contract_id, record.function_id,
+    return DescriptionBasis(description_sha256(assumption, contract), contract.contract_id, record.function_id,
                             digests.get(DependencyKind.FUNCTION_CLOSURE), digests.get(DependencyKind.ENVIRONMENT))
 
 
@@ -97,35 +108,16 @@ class DescriptionRecord:
     missing: list[tuple[str, str]] = field(default_factory=list)
 
 
-def cleared(old: DescriptionTests, now: DescriptionTests) -> bool:
-    """Whether a newer comparison shows that an old contradiction came from the comparison itself.
-
-    It has to be the same code with the same inputs in another test environment, with no fewer calls
-    checked. If the function changed, the call may only no longer happen in it.
-    """
-    before, after = old.basis, now.basis
-    return (before is not None and after is not None and now.passed and now.checked >= old.checked
-            and None not in (before.code_sha256, before.environment_sha256, after.environment_sha256)
-            and (before.description_sha256, before.contract_id, before.function_id, before.code_sha256)
-            == (after.description_sha256, after.contract_id, after.function_id, after.code_sha256)
-            and before.environment_sha256 != after.environment_sha256
-            and (old.generator, old.seed) == (now.generator, now.seed))
-
-
 def still_counting(earlier: Iterable[DescriptionTests],
                    current: Iterable[DescriptionTests]) -> tuple[DescriptionTests, ...]:
-    """The tests of earlier rounds with a contradiction that no test of this round repeats or clears.
+    """The tests of earlier rounds with a contradiction, without those that are among the tests of this round.
 
-    ``current`` has to be the tests of all contracts of this round.
+    Nothing that passes later ends a contradiction. The tests don't say which calls they checked, so the call that
+    contradicted the description may not have been made again, or may not have been decided.
     """
-    now: dict[str, list[DescriptionTests]] = {}
-    for row in current:
-        if row.basis is not None:
-            now.setdefault(row.basis.description_sha256, []).append(row)
-    known = {row.ref for rows in now.values() for row in rows}
+    known = {row.ref for row in current}
     return tuple({row.ref: row for row in earlier if row.contradictions and row.basis is not None
-                  and row.ref not in known
-                  and not any(cleared(row, new) for new in now.get(row.basis.description_sha256, ()))}.values())
+                  and row.ref not in known}.values())
 
 
 def index_tests(parts: Iterable[ComparedPart],
@@ -163,7 +155,7 @@ def index_tests(parts: Iterable[ComparedPart],
         for function_id, compared in sorted(part.records.items()):
             for name in needed(part.manifest, function_id, described):
                 fact, tests = described[name], known.get(tests_id(name, compared))
-                basis = basis_of(fact, part.contract.contract_id, compared)
+                basis = basis_of(fact, part.contract, compared)
                 if tests is None or tests.basis != basis or tests.assumption.sha256 != fact.content_sha256:
                     of(basis, name).missing.append((part.contract.contract_id, function_id))
     return found

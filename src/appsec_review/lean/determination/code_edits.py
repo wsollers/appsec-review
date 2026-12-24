@@ -64,6 +64,13 @@ CHECKS = re.compile(r"(?i)(?!static_)\w*assert\w*|D?CHECK\w*|ENSURE\w*|VERIFY\w*
 #: A check that compares its first two arguments.
 COMPARES = re.compile(r"(?i)_(eq|ne|lt|le|gt|ge)$")
 
+#: Which argument is the format, for the functions of the C library that take one and write text.
+FORMATS = {"printf": 0, "vprintf": 0, "fprintf": 1, "dprintf": 1, "sprintf": 1, "syslog": 1, "vfprintf": 1,
+           "vsprintf": 1, "snprintf": 2, "vsnprintf": 2}
+#: A format that asks for more than a call passes. Its variable is volatile: no compiler warning stops the build, and
+#: the text doesn't become a constant, which has no model if it is wrong.
+_WRONG = '__extension__ ({{ const char *volatile wrong = "' + "%s" * 12 + '"; wrong; }})'
+
 #: How to make each kind of failure happen on a line: which part of the line to replace, and by what.
 _BEYOND = (("index", "({0}) + 1024"), ("pointer", "({0}) + 1"), ("argument", "({0}) + 1024"),
            ("argument", "(char *)({0}) + 1024"), ("pointer", "({0}) + 1024"), ("member", "(this + 1)->{0}"))
@@ -84,7 +91,7 @@ FAULTS: dict[ModelErrorKind, tuple[tuple[str, str], ...]] = {
     K.INVALID_SHIFT: (("shift", "{0} 64 +"),),
     K.INVALID_POINTER_ARITHMETIC: (("pointer", _NULL + " + 1"),),
     K.UNREACHABLE_EXECUTED: (("argument", "__builtin_unreachable(), ({0})"), ("value", "__builtin_unreachable(), ({0})")),
-    K.CALLEE_PRECONDITION: (("argument", "0"), ("second argument", "(char *)({1}) + 1")),
+    K.CALLEE_PRECONDITION: (("format", _WRONG), ("argument", "0"), ("second argument", "(char *)({1}) + 1")),
 }
 #: The same for each way in which a call can stop the program.
 STOPS: dict[RunEnding, tuple[tuple[str, str], ...]] = {
@@ -303,8 +310,11 @@ def _parts(code: _Code, lo: int, hi: int, lines: Collection[int]) -> dict[str, l
             out.setdefault("statement", []).append((i, i, ""))
         if word == "(" and before and code.tokens[i - 1].kind == "word" and i in code.pair:
             args = code.split(i + 1, code.pair[i], ",")
-            for a in args:
+            for n, a in enumerate(args):
                 add("argument", *a)
+                literal = a[0] < a[1] and code.tokens[a[0]].kind == "text" and "%" in code.said(*a)
+                if literal or n == FORMATS.get(code.at(i - 1)):
+                    add("format", *a)
             if CHECKS.fullmatch(code.at(i - 1)) and not COMPARES.search(code.at(i - 1)):
                 add("check", *args[0])
             if len(args) > 1:

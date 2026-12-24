@@ -58,6 +58,9 @@ class FunctionFingerprint:
     function without any compiled body is named in ``external_callees`` instead.
     ``compiler_generated`` marks a function nobody wrote, such as an implicit destructor.
 
+    ``unit`` is set when the linkage name alone is ambiguous. It is a compiled file, or the header of a
+    function that every unit has its own equal copy of.
+
     ``interface_sha256`` covers the data that conditions about the function can name: the types of its
     parameters, its result and the variables that it uses, with the names and places of the members.
     Pointers count as far as what they point to. A different one does not change the function itself,
@@ -156,6 +159,9 @@ class SnapshotInventory(Document):
 
     ``normalization`` names the rules that turned a body into a digest. Digests made under
     different rules are never equal, so changing the rules invalidates everything built on them.
+
+    ``unit_count`` is how many files the build compiles, with those in ``incomplete_units``. It is
+    null in inventories from before it was recorded.
     """
 
     SCHEMA: ClassVar[str] = SNAPSHOT_INVENTORY_SCHEMA
@@ -168,6 +174,7 @@ class SnapshotInventory(Document):
     extractor: Tool
     functions: tuple[FunctionFingerprint, ...]
     incomplete_units: tuple[IncompleteUnit, ...]
+    unit_count: int | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> SnapshotInventory:
@@ -179,8 +186,11 @@ class SnapshotInventory(Document):
             read_tool(read, "extractor"),
             read.items("functions", FunctionFingerprint.from_mapping, limit=1_000_000),
             read.items("incomplete_units", IncompleteUnit.from_mapping, limit=100_000),
+            read.optional("unit_count", read.integer),
         )
         read.done()
+        if result.unit_count is not None and result.unit_count < len(result.incomplete_units):
+            raise ValueError("inventory.unit_count is smaller than the number of incomplete units")
         known = unique_by(result.functions, lambda row: row.key, "inventory.functions")
         for row in result.functions:
             missing = sorted(set(row.callees) - known.keys())

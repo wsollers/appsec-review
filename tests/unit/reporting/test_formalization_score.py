@@ -5,6 +5,7 @@ from dataclasses import asdict, replace
 import hashlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -19,8 +20,9 @@ from appsec_review.lean.determination.dependencies import Grounds
 from appsec_review.lean.determination.facts import NOT_ATTEMPTED
 from appsec_review.lean.determination.finding_words import FindingWords
 from appsec_review.lean.determination.identity import Cost, Dependency, OutsideSource
+from appsec_review.lean.determination.inventory import IncompleteUnit
 from appsec_review.lean.determination.model import BoundaryBody, BoundaryFunction, ReturnReason
-from appsec_review.lean.determination.result import FactUse, ScriptedAnswer
+from appsec_review.lean.determination.result import CheckUse, FactUse, ScriptedAnswer
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.run_record import GapCount, JobState, save_run
 from appsec_review.lean.determination.statement_check import failure_check, index_checks, outside_answer_task
@@ -45,6 +47,7 @@ from appsec_review.reporting.formalization_score import (
     Case,
     FindingSet,
     Label,
+    agents,
     decide_github,
     decide_value,
     exact_interval,
@@ -538,6 +541,29 @@ def test_report_says_how_many_findings_were_blocked() -> None:
             "write its harnesses: 3 were blocked and 1 not started. By tool: 3 for CBMC, 4 for ESBMC, 3 for sanitizers."
             ) in text
     assert found["verdicts"]["smoke_support"]["figures"]["compared"] == 36
+
+
+def test_report_shows_the_tools_results_by_the_model_that_wrote_the_harness() -> None:
+    rows = untested(group(2, 2, 0, tool_right=2, harness_by="first"), 0)
+    rows[1:3] = [replace(row, answers={name: replace(answer, harness_by="second") if name in ("cbmc", "esbmc") else answer
+                                       for name, answer in row.answers.items()}) for row in rows[1:3]]
+    given = Answers.from_mapping({"schema": "appsec-review/formalization-answers/1", "list_id": "S", "method": "cbmc",
+                                  "answers": [], "refused_cost": asdict(Cost(wall_ms=90_000, model_calls=3))})
+    found = score([FindingSet("S", "smoke", "smoke", 0, tuple(rows), {"cbmc": given})])
+    # The first finding was not tested, so no model gets it. The model of the tools that did not say counts apart.
+    assert found["lists"][0]["writers"] == {
+        "first": {"findings": 1, "right": {COMBINED: 1, "cbmc": 1, "esbmc": 0, "sanitizers": 0}},
+        "not recorded": {"findings": 3, "right": {COMBINED: 2, "cbmc": 2, "esbmc": 0, "sanitizers": 0}},
+        "second": {"findings": 2, "right": {COMBINED: 1, "cbmc": 1, "esbmc": 0, "sanitizers": 0}}}
+    text = render({**found, "corrections": []})
+    assert "first for 1 findings, where the check was right on 1" in text
+    assert "not included above: CBMC 1.5 minutes and 3 model calls." in text
+
+
+@pytest.mark.parametrize(("method", "outcome"), [("pipeline", "undecided"), ("esbmc", "not_tested")])
+def test_only_a_tool_that_tested_the_finding_has_a_harness_writer(method: str, outcome: str) -> None:
+    with pytest.raises(ValueError, match="harness_by"):
+        Answer.from_mapping({"finding_id": "F", "outcome": outcome, "reason": "blocked", "harness_by": "m"}, method)
 
 
 @pytest.mark.parametrize(("method", "reason"), [("pipeline", "blocked"), ("model_reading", "blocked"), ("esbmc", ""),
@@ -1056,6 +1082,36 @@ def test_run_on_other_source_than_the_list_is_no_result(tmp_path: Path) -> None:
             read_runs("list-1", named(made), [entry], tmp_path)
 
 
+@pytest.mark.parametrize("round_saved", [True, False])
+def test_first_run_that_could_not_read_most_files_is_no_result_and_the_next_one_counts(
+        tmp_path: Path, round_saved: bool) -> None:
+    def read(unread: int, *before: dict[str, Any]) -> Answers:
+        target = Target(files=4, incomplete=tuple(IncompleteUnit(f"src/{at}.cpp", "no such header") for at in range(unread)))
+        row = claim(target)
+        made = make_run(target, (row,), (), (no_contract(row),))
+        run = tmp_path / str(len(list(tmp_path.iterdir()))) / made.saved.record.run_id
+        intake = attempt(run, "job_lean_claim_intake", 1, "SUCCEEDED")
+        took_in(intake, target, row)
+        model = attempt(run, "job_lean_model_generation", 1, "COMPLETED_WITH_GAPS")
+        write(model / "out/lean_snapshot_inventory/release/snapshot-inventory.json", target.graph.inventory.to_dict())
+        last = attempt(run, ROUND, 1, "COMPLETED_WITH_GAPS", job_lean_claim_intake=1, job_lean_model_generation=1)
+        known = named(made)
+        known["runs"][0]["snapshot_id"] = "v1"
+        return read_runs("list-1", {**known, "runs": [*before, *known["runs"]]}, [
+            saved_in(last, made) if round_saved else {"claims": str(intake / "out")}], tmp_path)
+
+    assert read(2).rows
+    with pytest.raises(ValueError, match="is no result: it could not read 3 of 4 files of release$"):
+        read(3)
+    refused = {"run_id": "run-0", "snapshot_id": "v1", "no_result": "Its build failed.", "builds_unread": True}
+    for other in ({**refused, "snapshot_id": "v2"}, {key: refused[key] for key in refused if key != "builds_unread"}):
+        with pytest.raises(ValueError, match="is no result"):
+            read(3, other)
+    found = read(3, refused)
+    text = render({**scored_on(found), "corrections": []})
+    assert ("It could not read most files of release, like the run before it." in text) == round_saved
+
+
 def test_run_that_compared_other_projects_in_another_image_is_no_result(tmp_path: Path) -> None:
     target = Target()
     row = claim(target)
@@ -1127,7 +1183,7 @@ def test_planted_tests_name_the_models_and_count_only_for_the_agent_that_was_ask
     state = {"run_id": "run-1", "attempt": None, "follows": None, "finished": True, "unfinished_jobs": [],
              "contracts_without_round": [], "claims_cut_off": {}, "gaps": {}, "commits": ["c0ffee123456"],
              "attempts": [], "ran_again": [], "written_by": ["claude-opus-5.6"], "checked_by": [checker],
-             "failures_read_by": ["claude-haiku-5.5"]}
+             "refutations_rest_on": [checker], "failures_read_by": ["claude-haiku-5.5"]}
     rows = group(20, 20, 12)
     found = score([FindingSet("L", "ddnet", "fix_history", 0, tuple(rows), {
         "pipeline": Answers("L", "pipeline", {}, runs=(state,))})], planted={
@@ -1146,7 +1202,32 @@ def test_the_agent_that_reads_the_failures_is_not_the_checking_agent() -> None:
     read = failure_check(FindingWords.of(row), reader, (V.FailureClass.OUT_OF_BOUNDS,), "The text says so.",
                          response_sha256=sha("reply"), cost=Cost(model_calls=1))
     found = who_answered((*target.checks(row, freeze(target, row)), read))
-    assert found == {"written_by": [AUTHOR.model], "checked_by": [ASKED], "failures_read_by": [reader.model]}
+    assert found == {"written_by": [AUTHOR.model], "checked_by": [ASKED], "refutations_rest_on": [],
+                     "failures_read_by": [reader.model]}
+
+
+def test_only_a_yes_behind_a_refutation_makes_the_planted_tests_count_as_not_run() -> None:
+    target = Target()
+    row = claim(target)
+    checks = target.checks(row, freeze(target, row))
+    other = replace(CHECKER, model="gemini-4-neon")
+    mixed = (*checks[:-1], replace(checks[-1], checker=other))
+    [stood_in] = [item for item in who_answered(mixed)["checked_by"] if item != ASKED]
+    uses = tuple(CheckUse(item.subject, item.subject_id, item.answer, item.ref) for item in mixed)
+    result = SimpleNamespace(outcome=V.Outcome.REFUTED, checks=uses, shared=())
+
+    def judged(result: SimpleNamespace) -> dict[str, Any]:
+        state = {**who_answered(mixed, [result]), "run_id": "run-1"}  # type: ignore[list-item]
+        return agents([FindingSet("L", "ddnet", "fix_history", 0, (), {
+            "pipeline": Answers("L", "pipeline", {}, runs=(state,))})], ASKED)
+
+    found = judged(result)
+    assert found["tested_another"] and found["stepped_in"] == [stood_in["model"]] == ["gemini-4-neon"]
+    without = SimpleNamespace(**{**vars(result), "checks": uses[:-1]})
+    refused = SimpleNamespace(**{**vars(result), "checks": (*uses[:-1], replace(uses[-1], answer=V.CheckAnswer.NO))})
+    confirmed = SimpleNamespace(**{**vars(result), "outcome": V.Outcome.CONFIRMED})
+    assert not any(judged(item)["tested_another"] for item in (without, refused, confirmed))
+    assert judged(without)["stepped_in"] == ["gemini-4-neon"]
 
 
 def test_run_without_a_saved_round_leaves_every_claim_it_read_undecided(tmp_path: Path) -> None:

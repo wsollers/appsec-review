@@ -93,18 +93,18 @@ def outside_calls(library: Library, key: Key) -> tuple[Outside, ...]:
     return _outside_calls(library, key, partial(_outside, library.project))
 
 
-def chosen_calls(library: Library, key: Key, described: Container[tuple[str, str]]) -> tuple[Outside, ...]:
+def chosen_calls(library: Library, key: Key, described: Container[tuple[str, str, str]]) -> tuple[Outside, ...]:
     """The calls that the model of ``key`` leaves outside, when no real function runs and each case brings
     the answers along.
 
-    Only a description can say what an answer may be, so ``described`` holds the function and the argument
-    letters of each call that has one."""
+    Only a description can say what an answer may be, so ``described`` holds the function and the letters of
+    the arguments and the result of each call that has one."""
 
     def answer(_: str, name: str, text: str, variadic: bool) -> Outside:
         if "@" in name:
             raise NotRecorded(f"calls {name}, which other files cannot call")
         arguments, results = letters(text)
-        if (name, arguments) not in described:
+        if (name, arguments, results) not in described:
             raise NotRecorded(f"calls {name}, and no assumption says in Lean what it may answer")
         return Outside(name, name, arguments, results, 0, variadic, True)
 
@@ -148,6 +148,22 @@ def _outside_calls(
     return tuple(out)
 
 
+def unanswered(library: Library, key: Key, outside: Collection[Outside]) -> frozenset[str]:
+    """The functions outside the model of ``key`` that only pointers can lead to and that ``outside`` leaves
+    out, by the names the models use.
+
+    A case whose model calls one proves nothing. The record lists them, because no case compares their
+    calls."""
+    names: set[str] = set()
+    for k in library.closure(key):
+        t = library.translated(k)
+        assert isinstance(t, Translated)
+        names.update(t.externals)
+    if table := library.table(key):
+        names.update(table.outside)
+    return frozenset(names - {c.name for c in outside})
+
+
 def refused(library: Library, key: Key) -> frozenset[str]:
     """The functions that only pointers can lead ``key`` to, and that no run may call with made-up arguments.
 
@@ -178,10 +194,15 @@ def refused(library: Library, key: Key) -> frozenset[str]:
     return frozenset(s for s in project.outside(starts) if s in functions and not _harmless(s))
 
 
-def wrappers(calls: Sequence[Sequence[Outside]], stopped: Collection[str] = ()) -> dict[str, int]:
-    """The number of the wrapper for each symbol whose calls get an answer or, in ``stopped``, end the case."""
+def wrappers(
+    calls: Sequence[Sequence[Outside]], stopped: Collection[str] = (), ends: Sequence[Collection[str]] = ()
+) -> dict[str, int]:
+    """The number of the wrapper for each symbol whose calls get an answer or end the case.
+
+    Every call of one in ``stopped`` ends it, and for those in ``ends`` a call from the modeled code."""
     recorded = {c.symbol for row in calls for c in row}
-    return {s: n for n, s in enumerate([*sorted(recorded), *sorted({*stopped} - recorded)])}
+    others = [*sorted({*stopped} - recorded), *sorted({s for row in ends for s in row} - {*stopped} - recorded)]
+    return {s: n for n, s in enumerate([*sorted(recorded), *others])}
 
 
 def _text(value: str) -> str:
@@ -232,19 +253,42 @@ extern "C" LX_PLAIN LxRegisters lx_out_{n}({params}) {{
 {call if chosen or not stops else ""}{given if chosen else ""}{body}}}"""
 
 
+def _ends(n: int, symbol: str) -> str:
+    """The function that the target calls instead of ``symbol`` when no model has an answer for it.
+
+    It ends the case if modeled code makes the call. Nobody knows the types of the arguments, so any other
+    call goes on to the real function with every register and the stack as they were."""
+    general = ("rdi", "rsi", "rdx", "rcx", "r8", "r9", "rax")
+    saved = [f"mov %{r}, -{8 * (i + 1)}(%rbp)" for i, r in enumerate(general)]
+    saved += [f"movups %xmm{i}, -{16 * (i + 5)}(%rbp)" for i in range(8)]
+    back = [" ".join([op, f"{b},", a.removesuffix(",")]) for op, a, b in (x.split(" ") for x in saved)]
+    steps = ["push %rbp", "mov %rsp, %rbp", "sub $192, %rsp", *saved, f"mov ${n}, %edi", "mov 8(%rbp), %rsi",
+             "call lx_ends", *back, "leave", f"jmp *{symbol}@GOTPCREL(%rip)"]
+    lines = [".text", f".weak {symbol}", f".globl lx_out_{n}", f".type lx_out_{n}, @function", f"lx_out_{n}:", *steps]
+    return f'extern "C" void lx_out_{n}();\n__asm__({_text("; ".join(lines))});'
+
+
 def native_outside(
-    calls: Sequence[Sequence[Outside]], scopes: Sequence[Sequence[str]], stopped: Collection[str] = ()
+    calls: Sequence[Sequence[Outside]],
+    scopes: Sequence[Sequence[str]],
+    stopped: Collection[str] = (),
+    ends: Sequence[Collection[str]] = (),
 ) -> str:
     """C++ text with the wrappers and tables for the functions under test, in the order of ``lx_functions``.
 
     ``calls`` holds what the model of each leaves outside, and ``scopes`` the symbols that the model covers.
-    A case ends where it calls one of ``stopped``. A function whose answers are chosen for one of the
-    functions under test can still run for another one, unless no run may call it."""
-    numbers = wrappers(calls, stopped)
+    A case ends where it calls one of ``stopped``, and where the modeled code calls one of its ``ends``. A
+    function whose answers are chosen for one of the functions under test can still run for another one,
+    unless no run may call it."""
+    ends = ends or [()] * len(calls)
+    numbers = wrappers(calls, stopped, ends)
     rows = list(dict.fromkeys(c for row in calls for c in row))
     out = ['#define LX_PLAIN __attribute__((no_sanitize("address", "undefined"), noinline))']
     for symbol, n in numbers.items():
         mine = [c for c in rows if c.symbol == symbol]
+        if not mine and symbol not in stopped:
+            out.append(_ends(n, symbol))
+            continue
         # A call with a variable number of arguments can come from code that no model covers.
         out.append(
             _wrapper(
@@ -262,13 +306,17 @@ def native_outside(
     ]
     out.append("{-1, nullptr, nullptr, nullptr, 0, false}};")
     table = []
-    for n, (row, scope) in enumerate(zip(calls, scopes, strict=True)):
+    for n, (row, scope, last) in enumerate(zip(calls, scopes, ends, strict=True)):
         out.append(
-            f"static const char *const lx_scope{n}[] = {{{', '.join([*map(_text, scope if row else ()), 'nullptr'])}}};"
+            f"static const char *const lx_scope{n}[] = {{{', '.join([*map(_text, scope if row or last else ()), 'nullptr'])}}};"
         )
         out.append(
             f"static const int lx_calls{n}[] = {{{', '.join([*(str(rows.index(c)) for c in row), '-1'])}}};"
         )
-        table.append(f"{{lx_scope{n}, lx_calls{n}}}")
+        out.append(
+            f"static const LxEnd lx_ends{n}[] = {{"
+            f"{', '.join([*(f'{{{numbers[s]}, {_text(s)}}}' for s in sorted(last)), '{-1, nullptr}'])}}};"
+        )
+        table.append(f"{{lx_scope{n}, lx_calls{n}, lx_ends{n}}}")
     out += ["extern const LxCaller lx_callers[] = {", ",\n".join(table), "};", ""]
     return "\n".join(out)

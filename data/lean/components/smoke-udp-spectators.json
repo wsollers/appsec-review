@@ -31,26 +31,34 @@
         },
         {
           "precondition_id": "feeds",
-          "statement": "feeds_ is a std::map with at most 16 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "statement": "feeds_ is a valid std::map with at most 16 entries, each with a name and a feed.",
+          "lean_expr": "map(this_, 40) ∧ u64(this_ + 40) ≤ 16 ∧ each(i, u64(this_ + 40), string(entry(this_, 40, i)) ∧ u64(entry(this_, 40, i) + 8) < 65535 ∧ from_new(ptr(entry(this_, 40, i) + 32)) ∧ writable(ptr(entry(this_, 40, i) + 32), 80) ∧ ¬ writable(ptr(entry(this_, 40, i) + 32), 81) ∧ aligned(ptr(entry(this_, 40, i) + 32), 8) ∧ string(ptr(entry(this_, 40, i) + 32), 2) ∧ u64(ptr(entry(this_, 40, i) + 32) + 8) < 65535 ∧ u64(ptr(entry(this_, 40, i) + 32) + 40) ≤ 512 ∧ plain(ptr(entry(this_, 40, i) + 32) + 64, 10) ∧ u8(ptr(entry(this_, 40, i) + 32) + 72) ≤ 16 ∧ u8(ptr(entry(this_, 40, i) + 32) + 73) ≤ 1 ∧ u8(ptr(entry(this_, 40, i) + 32) + 73) ≤ u8(ptr(entry(this_, 40, i) + 32) + 72) ∧ text(entry(this_, 40, i)) = text(ptr(entry(this_, 40, i) + 32)))",
           "assumption_ids": [
             "hub-feeds"
           ]
         },
         {
           "precondition_id": "viewers",
-          "statement": "watching_ is a std::map with at most 256 entries.",
-          "lean_expr": "initialized(this_ + 56, 4) ∧ initialized(this_ + 64, 32) ∧ u64(this_ + 88) ≤ 256 ∧ (u64(this_ + 88) = 0 → ptr(this_ + 64) = null ∧ ptr(this_ + 72) = this_ + 56 ∧ ptr(this_ + 80) = this_ + 56)",
+          "statement": "watching_ is a valid std::map with at most 256 entries, each with a name and a feed of feeds_.",
+          "lean_expr": "map(this_ + 48, 40) ∧ u64(this_ + 88) ≤ 256 ∧ each(i, u64(this_ + 88), string(entry(this_ + 48, 40, i)) ∧ u64(entry(this_ + 48, 40, i) + 8) < 65535) ∧ each(j, u64(this_ + 88), ¬ each(i, u64(this_ + 40), ptr(entry(this_ + 48, 40, j) + 32) ≠ ptr(entry(this_, 40, i) + 32)))",
           "assumption_ids": [
             "hub-viewers"
           ]
         },
         {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
+          "precondition_id": "hub-apart",
+          "statement": "The entries, feeds and texts of the hub share no memory with each other or with the hub.",
+          "lean_expr": "disjoint((this_, 96), owned(map(this_, 40)), each(i, u64(this_ + 40), owned(string(entry(this_, 40, i)))), each(i, u64(this_ + 40), (ptr(entry(this_, 40, i) + 32), 80)), each(i, u64(this_ + 40), owned(string(ptr(entry(this_, 40, i) + 32)))), each(i, u64(this_ + 40), owned(string(ptr(entry(this_, 40, i) + 32) + 32))), owned(map(this_ + 48, 40)), each(i, u64(this_ + 88), owned(string(entry(this_ + 48, 40, i)))))",
           "assumption_ids": [
-            "map-entries"
+            "hub-apart"
+          ]
+        },
+        {
+          "precondition_id": "counted",
+          "statement": "The number of viewers of each feed is the number of entries in watching_ that hold its address.",
+          "lean_expr": "each(i, u64(this_ + 40), u8(ptr(entry(this_, 40, i) + 32) + 72) = total(j, 256, 1 if j < u64(this_ + 88) ∧ ptr(entry(this_ + 48, 40, j) + 32) = ptr(entry(this_, 40, i) + 32)))",
+          "assumption_ids": [
+            "viewers-counted"
           ]
         },
         {
@@ -63,8 +71,8 @@
         },
         {
           "precondition_id": "feed-name-apart",
-          "statement": "name and its text are no part of the object.",
-          "lean_expr": "separate(this_, 96, name, 32) ∧ separate(this_, 96, ptr(name), u64(name + 8) + 1)",
+          "statement": "name and its text are no part of the object, of its maps or of anything that their entries hold.",
+          "lean_expr": "separate(this_, 96, name, 32) ∧ separate(this_, 96, ptr(name), u64(name + 8) + 1) ∧ apart(map(this_, 40), string(name)) ∧ each(i, u64(this_ + 40), apart(owned(string(entry(this_, 40, i))), string(name)) ∧ apart(string(name), ptr(entry(this_, 40, i) + 32), 80) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32))), string(name)) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32) + 32)), string(name))) ∧ apart(map(this_ + 48, 40), string(name)) ∧ each(i, u64(this_ + 88), apart(owned(string(entry(this_ + 48, 40, i))), string(name)))",
           "assumption_ids": [
             "feed-name-apart"
           ]
@@ -79,8 +87,8 @@
         },
         {
           "precondition_id": "viewer-apart",
-          "statement": "viewer and its text are no part of the object.",
-          "lean_expr": "separate(this_, 96, viewer, 32) ∧ separate(this_, 96, ptr(viewer), u64(viewer + 8) + 1)",
+          "statement": "viewer and its text are no part of the object, of its maps or of anything that their entries hold.",
+          "lean_expr": "separate(this_, 96, viewer, 32) ∧ separate(this_, 96, ptr(viewer), u64(viewer + 8) + 1) ∧ apart(map(this_, 40), string(viewer)) ∧ each(i, u64(this_ + 40), apart(owned(string(entry(this_, 40, i))), string(viewer)) ∧ apart(string(viewer), ptr(entry(this_, 40, i) + 32), 80) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32))), string(viewer)) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32) + 32)), string(viewer))) ∧ apart(map(this_ + 48, 40), string(viewer)) ∧ each(i, u64(this_ + 88), apart(owned(string(entry(this_ + 48, 40, i))), string(viewer)))",
           "assumption_ids": [
             "viewer-apart"
           ]
@@ -115,26 +123,34 @@
         },
         {
           "precondition_id": "feeds",
-          "statement": "feeds_ is a std::map with at most 16 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "statement": "feeds_ is a valid std::map with at most 16 entries, each with a name and a feed.",
+          "lean_expr": "map(this_, 40) ∧ u64(this_ + 40) ≤ 16 ∧ each(i, u64(this_ + 40), string(entry(this_, 40, i)) ∧ u64(entry(this_, 40, i) + 8) < 65535 ∧ from_new(ptr(entry(this_, 40, i) + 32)) ∧ writable(ptr(entry(this_, 40, i) + 32), 80) ∧ ¬ writable(ptr(entry(this_, 40, i) + 32), 81) ∧ aligned(ptr(entry(this_, 40, i) + 32), 8) ∧ string(ptr(entry(this_, 40, i) + 32), 2) ∧ u64(ptr(entry(this_, 40, i) + 32) + 8) < 65535 ∧ u64(ptr(entry(this_, 40, i) + 32) + 40) ≤ 512 ∧ plain(ptr(entry(this_, 40, i) + 32) + 64, 10) ∧ u8(ptr(entry(this_, 40, i) + 32) + 72) ≤ 16 ∧ u8(ptr(entry(this_, 40, i) + 32) + 73) ≤ 1 ∧ u8(ptr(entry(this_, 40, i) + 32) + 73) ≤ u8(ptr(entry(this_, 40, i) + 32) + 72) ∧ text(entry(this_, 40, i)) = text(ptr(entry(this_, 40, i) + 32)))",
           "assumption_ids": [
             "hub-feeds"
           ]
         },
         {
           "precondition_id": "viewers",
-          "statement": "watching_ is a std::map with at most 256 entries.",
-          "lean_expr": "initialized(this_ + 56, 4) ∧ initialized(this_ + 64, 32) ∧ u64(this_ + 88) ≤ 256 ∧ (u64(this_ + 88) = 0 → ptr(this_ + 64) = null ∧ ptr(this_ + 72) = this_ + 56 ∧ ptr(this_ + 80) = this_ + 56)",
+          "statement": "watching_ is a valid std::map with at most 256 entries, each with a name and a feed of feeds_.",
+          "lean_expr": "map(this_ + 48, 40) ∧ u64(this_ + 88) ≤ 256 ∧ each(i, u64(this_ + 88), string(entry(this_ + 48, 40, i)) ∧ u64(entry(this_ + 48, 40, i) + 8) < 65535) ∧ each(j, u64(this_ + 88), ¬ each(i, u64(this_ + 40), ptr(entry(this_ + 48, 40, j) + 32) ≠ ptr(entry(this_, 40, i) + 32)))",
           "assumption_ids": [
             "hub-viewers"
           ]
         },
         {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
+          "precondition_id": "hub-apart",
+          "statement": "The entries, feeds and texts of the hub share no memory with each other or with the hub.",
+          "lean_expr": "disjoint((this_, 96), owned(map(this_, 40)), each(i, u64(this_ + 40), owned(string(entry(this_, 40, i)))), each(i, u64(this_ + 40), (ptr(entry(this_, 40, i) + 32), 80)), each(i, u64(this_ + 40), owned(string(ptr(entry(this_, 40, i) + 32)))), each(i, u64(this_ + 40), owned(string(ptr(entry(this_, 40, i) + 32) + 32))), owned(map(this_ + 48, 40)), each(i, u64(this_ + 88), owned(string(entry(this_ + 48, 40, i)))))",
           "assumption_ids": [
-            "map-entries"
+            "hub-apart"
+          ]
+        },
+        {
+          "precondition_id": "counted",
+          "statement": "The number of viewers of each feed is the number of entries in watching_ that hold its address.",
+          "lean_expr": "each(i, u64(this_ + 40), u8(ptr(entry(this_, 40, i) + 32) + 72) = total(j, 256, 1 if j < u64(this_ + 88) ∧ ptr(entry(this_ + 48, 40, j) + 32) = ptr(entry(this_, 40, i) + 32)))",
+          "assumption_ids": [
+            "viewers-counted"
           ]
         },
         {
@@ -147,8 +163,8 @@
         },
         {
           "precondition_id": "feed-name-apart",
-          "statement": "name and its text are no part of the object.",
-          "lean_expr": "separate(this_, 96, name, 32) ∧ separate(this_, 96, ptr(name), u64(name + 8) + 1)",
+          "statement": "name and its text are no part of the object, of its maps or of anything that their entries hold.",
+          "lean_expr": "separate(this_, 96, name, 32) ∧ separate(this_, 96, ptr(name), u64(name + 8) + 1) ∧ apart(map(this_, 40), string(name)) ∧ each(i, u64(this_ + 40), apart(owned(string(entry(this_, 40, i))), string(name)) ∧ apart(string(name), ptr(entry(this_, 40, i) + 32), 80) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32))), string(name)) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32) + 32)), string(name))) ∧ apart(map(this_ + 48, 40), string(name)) ∧ each(i, u64(this_ + 88), apart(owned(string(entry(this_ + 48, 40, i))), string(name)))",
           "assumption_ids": [
             "feed-name-apart"
           ]
@@ -163,8 +179,8 @@
         },
         {
           "precondition_id": "viewer-apart",
-          "statement": "viewer and its text are no part of the object.",
-          "lean_expr": "separate(this_, 96, viewer, 32) ∧ separate(this_, 96, ptr(viewer), u64(viewer + 8) + 1)",
+          "statement": "viewer and its text are no part of the object, of its maps or of anything that their entries hold.",
+          "lean_expr": "separate(this_, 96, viewer, 32) ∧ separate(this_, 96, ptr(viewer), u64(viewer + 8) + 1) ∧ apart(map(this_, 40), string(viewer)) ∧ each(i, u64(this_ + 40), apart(owned(string(entry(this_, 40, i))), string(viewer)) ∧ apart(string(viewer), ptr(entry(this_, 40, i) + 32), 80) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32))), string(viewer)) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32) + 32)), string(viewer))) ∧ apart(map(this_ + 48, 40), string(viewer)) ∧ each(i, u64(this_ + 88), apart(owned(string(entry(this_ + 48, 40, i))), string(viewer)))",
           "assumption_ids": [
             "viewer-apart"
           ]
@@ -199,26 +215,34 @@
         },
         {
           "precondition_id": "feeds",
-          "statement": "feeds_ is a std::map with at most 16 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "statement": "feeds_ is a valid std::map with at most 16 entries, each with a name and a feed.",
+          "lean_expr": "map(this_, 40) ∧ u64(this_ + 40) ≤ 16 ∧ each(i, u64(this_ + 40), string(entry(this_, 40, i)) ∧ u64(entry(this_, 40, i) + 8) < 65535 ∧ from_new(ptr(entry(this_, 40, i) + 32)) ∧ writable(ptr(entry(this_, 40, i) + 32), 80) ∧ ¬ writable(ptr(entry(this_, 40, i) + 32), 81) ∧ aligned(ptr(entry(this_, 40, i) + 32), 8) ∧ string(ptr(entry(this_, 40, i) + 32), 2) ∧ u64(ptr(entry(this_, 40, i) + 32) + 8) < 65535 ∧ u64(ptr(entry(this_, 40, i) + 32) + 40) ≤ 512 ∧ plain(ptr(entry(this_, 40, i) + 32) + 64, 10) ∧ u8(ptr(entry(this_, 40, i) + 32) + 72) ≤ 16 ∧ u8(ptr(entry(this_, 40, i) + 32) + 73) ≤ 1 ∧ u8(ptr(entry(this_, 40, i) + 32) + 73) ≤ u8(ptr(entry(this_, 40, i) + 32) + 72) ∧ text(entry(this_, 40, i)) = text(ptr(entry(this_, 40, i) + 32)))",
           "assumption_ids": [
             "hub-feeds"
           ]
         },
         {
           "precondition_id": "viewers",
-          "statement": "watching_ is a std::map with at most 256 entries.",
-          "lean_expr": "initialized(this_ + 56, 4) ∧ initialized(this_ + 64, 32) ∧ u64(this_ + 88) ≤ 256 ∧ (u64(this_ + 88) = 0 → ptr(this_ + 64) = null ∧ ptr(this_ + 72) = this_ + 56 ∧ ptr(this_ + 80) = this_ + 56)",
+          "statement": "watching_ is a valid std::map with at most 256 entries, each with a name and a feed of feeds_.",
+          "lean_expr": "map(this_ + 48, 40) ∧ u64(this_ + 88) ≤ 256 ∧ each(i, u64(this_ + 88), string(entry(this_ + 48, 40, i)) ∧ u64(entry(this_ + 48, 40, i) + 8) < 65535) ∧ each(j, u64(this_ + 88), ¬ each(i, u64(this_ + 40), ptr(entry(this_ + 48, 40, j) + 32) ≠ ptr(entry(this_, 40, i) + 32)))",
           "assumption_ids": [
             "hub-viewers"
           ]
         },
         {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
+          "precondition_id": "hub-apart",
+          "statement": "The entries, feeds and texts of the hub share no memory with each other or with the hub.",
+          "lean_expr": "disjoint((this_, 96), owned(map(this_, 40)), each(i, u64(this_ + 40), owned(string(entry(this_, 40, i)))), each(i, u64(this_ + 40), (ptr(entry(this_, 40, i) + 32), 80)), each(i, u64(this_ + 40), owned(string(ptr(entry(this_, 40, i) + 32)))), each(i, u64(this_ + 40), owned(string(ptr(entry(this_, 40, i) + 32) + 32))), owned(map(this_ + 48, 40)), each(i, u64(this_ + 88), owned(string(entry(this_ + 48, 40, i)))))",
           "assumption_ids": [
-            "map-entries"
+            "hub-apart"
+          ]
+        },
+        {
+          "precondition_id": "counted",
+          "statement": "The number of viewers of each feed is the number of entries in watching_ that hold its address.",
+          "lean_expr": "each(i, u64(this_ + 40), u8(ptr(entry(this_, 40, i) + 32) + 72) = total(j, 256, 1 if j < u64(this_ + 88) ∧ ptr(entry(this_ + 48, 40, j) + 32) = ptr(entry(this_, 40, i) + 32)))",
+          "assumption_ids": [
+            "viewers-counted"
           ]
         },
         {
@@ -231,8 +255,8 @@
         },
         {
           "precondition_id": "viewer-apart",
-          "statement": "viewer and its text are no part of the object.",
-          "lean_expr": "separate(this_, 96, viewer, 32) ∧ separate(this_, 96, ptr(viewer), u64(viewer + 8) + 1)",
+          "statement": "viewer and its text are no part of the object, of its maps or of anything that their entries hold.",
+          "lean_expr": "separate(this_, 96, viewer, 32) ∧ separate(this_, 96, ptr(viewer), u64(viewer + 8) + 1) ∧ apart(map(this_, 40), string(viewer)) ∧ each(i, u64(this_ + 40), apart(owned(string(entry(this_, 40, i))), string(viewer)) ∧ apart(string(viewer), ptr(entry(this_, 40, i) + 32), 80) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32))), string(viewer)) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32) + 32)), string(viewer))) ∧ apart(map(this_ + 48, 40), string(viewer)) ∧ each(i, u64(this_ + 88), apart(owned(string(entry(this_ + 48, 40, i))), string(viewer)))",
           "assumption_ids": [
             "viewer-apart"
           ]
@@ -259,26 +283,34 @@
         },
         {
           "precondition_id": "feeds",
-          "statement": "feeds_ is a std::map with at most 16 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "statement": "feeds_ is a valid std::map with at most 16 entries, each with a name and a feed.",
+          "lean_expr": "map(this_, 40) ∧ u64(this_ + 40) ≤ 16 ∧ each(i, u64(this_ + 40), string(entry(this_, 40, i)) ∧ u64(entry(this_, 40, i) + 8) < 65535 ∧ from_new(ptr(entry(this_, 40, i) + 32)) ∧ writable(ptr(entry(this_, 40, i) + 32), 80) ∧ ¬ writable(ptr(entry(this_, 40, i) + 32), 81) ∧ aligned(ptr(entry(this_, 40, i) + 32), 8) ∧ string(ptr(entry(this_, 40, i) + 32), 2) ∧ u64(ptr(entry(this_, 40, i) + 32) + 8) < 65535 ∧ u64(ptr(entry(this_, 40, i) + 32) + 40) ≤ 512 ∧ plain(ptr(entry(this_, 40, i) + 32) + 64, 10) ∧ u8(ptr(entry(this_, 40, i) + 32) + 72) ≤ 16 ∧ u8(ptr(entry(this_, 40, i) + 32) + 73) ≤ 1 ∧ u8(ptr(entry(this_, 40, i) + 32) + 73) ≤ u8(ptr(entry(this_, 40, i) + 32) + 72) ∧ text(entry(this_, 40, i)) = text(ptr(entry(this_, 40, i) + 32)))",
           "assumption_ids": [
             "hub-feeds"
           ]
         },
         {
           "precondition_id": "viewers",
-          "statement": "watching_ is a std::map with at most 256 entries.",
-          "lean_expr": "initialized(this_ + 56, 4) ∧ initialized(this_ + 64, 32) ∧ u64(this_ + 88) ≤ 256 ∧ (u64(this_ + 88) = 0 → ptr(this_ + 64) = null ∧ ptr(this_ + 72) = this_ + 56 ∧ ptr(this_ + 80) = this_ + 56)",
+          "statement": "watching_ is a valid std::map with at most 256 entries, each with a name and a feed of feeds_.",
+          "lean_expr": "map(this_ + 48, 40) ∧ u64(this_ + 88) ≤ 256 ∧ each(i, u64(this_ + 88), string(entry(this_ + 48, 40, i)) ∧ u64(entry(this_ + 48, 40, i) + 8) < 65535) ∧ each(j, u64(this_ + 88), ¬ each(i, u64(this_ + 40), ptr(entry(this_ + 48, 40, j) + 32) ≠ ptr(entry(this_, 40, i) + 32)))",
           "assumption_ids": [
             "hub-viewers"
           ]
         },
         {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
+          "precondition_id": "hub-apart",
+          "statement": "The entries, feeds and texts of the hub share no memory with each other or with the hub.",
+          "lean_expr": "disjoint((this_, 96), owned(map(this_, 40)), each(i, u64(this_ + 40), owned(string(entry(this_, 40, i)))), each(i, u64(this_ + 40), (ptr(entry(this_, 40, i) + 32), 80)), each(i, u64(this_ + 40), owned(string(ptr(entry(this_, 40, i) + 32)))), each(i, u64(this_ + 40), owned(string(ptr(entry(this_, 40, i) + 32) + 32))), owned(map(this_ + 48, 40)), each(i, u64(this_ + 88), owned(string(entry(this_ + 48, 40, i)))))",
           "assumption_ids": [
-            "map-entries"
+            "hub-apart"
+          ]
+        },
+        {
+          "precondition_id": "counted",
+          "statement": "The number of viewers of each feed is the number of entries in watching_ that hold its address.",
+          "lean_expr": "each(i, u64(this_ + 40), u8(ptr(entry(this_, 40, i) + 32) + 72) = total(j, 256, 1 if j < u64(this_ + 88) ∧ ptr(entry(this_ + 48, 40, j) + 32) = ptr(entry(this_, 40, i) + 32)))",
+          "assumption_ids": [
+            "viewers-counted"
           ]
         },
         {
@@ -291,8 +323,8 @@
         },
         {
           "precondition_id": "viewer-apart",
-          "statement": "viewer and its text are no part of the object.",
-          "lean_expr": "separate(this_, 96, viewer, 32) ∧ separate(this_, 96, ptr(viewer), u64(viewer + 8) + 1)",
+          "statement": "viewer and its text are no part of the object, of its maps or of anything that their entries hold.",
+          "lean_expr": "separate(this_, 96, viewer, 32) ∧ separate(this_, 96, ptr(viewer), u64(viewer + 8) + 1) ∧ apart(map(this_, 40), string(viewer)) ∧ each(i, u64(this_ + 40), apart(owned(string(entry(this_, 40, i))), string(viewer)) ∧ apart(string(viewer), ptr(entry(this_, 40, i) + 32), 80) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32))), string(viewer)) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32) + 32)), string(viewer))) ∧ apart(map(this_ + 48, 40), string(viewer)) ∧ each(i, u64(this_ + 88), apart(owned(string(entry(this_ + 48, 40, i))), string(viewer)))",
           "assumption_ids": [
             "viewer-apart"
           ]
@@ -319,26 +351,34 @@
         },
         {
           "precondition_id": "feeds",
-          "statement": "feeds_ is a std::map with at most 16 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "statement": "feeds_ is a valid std::map with at most 16 entries, each with a name and a feed.",
+          "lean_expr": "map(this_, 40) ∧ u64(this_ + 40) ≤ 16 ∧ each(i, u64(this_ + 40), string(entry(this_, 40, i)) ∧ u64(entry(this_, 40, i) + 8) < 65535 ∧ from_new(ptr(entry(this_, 40, i) + 32)) ∧ writable(ptr(entry(this_, 40, i) + 32), 80) ∧ ¬ writable(ptr(entry(this_, 40, i) + 32), 81) ∧ aligned(ptr(entry(this_, 40, i) + 32), 8) ∧ string(ptr(entry(this_, 40, i) + 32), 2) ∧ u64(ptr(entry(this_, 40, i) + 32) + 8) < 65535 ∧ u64(ptr(entry(this_, 40, i) + 32) + 40) ≤ 512 ∧ plain(ptr(entry(this_, 40, i) + 32) + 64, 10) ∧ u8(ptr(entry(this_, 40, i) + 32) + 72) ≤ 16 ∧ u8(ptr(entry(this_, 40, i) + 32) + 73) ≤ 1 ∧ u8(ptr(entry(this_, 40, i) + 32) + 73) ≤ u8(ptr(entry(this_, 40, i) + 32) + 72) ∧ text(entry(this_, 40, i)) = text(ptr(entry(this_, 40, i) + 32)))",
           "assumption_ids": [
             "hub-feeds"
           ]
         },
         {
           "precondition_id": "viewers",
-          "statement": "watching_ is a std::map with at most 256 entries.",
-          "lean_expr": "initialized(this_ + 56, 4) ∧ initialized(this_ + 64, 32) ∧ u64(this_ + 88) ≤ 256 ∧ (u64(this_ + 88) = 0 → ptr(this_ + 64) = null ∧ ptr(this_ + 72) = this_ + 56 ∧ ptr(this_ + 80) = this_ + 56)",
+          "statement": "watching_ is a valid std::map with at most 256 entries, each with a name and a feed of feeds_.",
+          "lean_expr": "map(this_ + 48, 40) ∧ u64(this_ + 88) ≤ 256 ∧ each(i, u64(this_ + 88), string(entry(this_ + 48, 40, i)) ∧ u64(entry(this_ + 48, 40, i) + 8) < 65535) ∧ each(j, u64(this_ + 88), ¬ each(i, u64(this_ + 40), ptr(entry(this_ + 48, 40, j) + 32) ≠ ptr(entry(this_, 40, i) + 32)))",
           "assumption_ids": [
             "hub-viewers"
           ]
         },
         {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
+          "precondition_id": "hub-apart",
+          "statement": "The entries, feeds and texts of the hub share no memory with each other or with the hub.",
+          "lean_expr": "disjoint((this_, 96), owned(map(this_, 40)), each(i, u64(this_ + 40), owned(string(entry(this_, 40, i)))), each(i, u64(this_ + 40), (ptr(entry(this_, 40, i) + 32), 80)), each(i, u64(this_ + 40), owned(string(ptr(entry(this_, 40, i) + 32)))), each(i, u64(this_ + 40), owned(string(ptr(entry(this_, 40, i) + 32) + 32))), owned(map(this_ + 48, 40)), each(i, u64(this_ + 88), owned(string(entry(this_ + 48, 40, i)))))",
           "assumption_ids": [
-            "map-entries"
+            "hub-apart"
+          ]
+        },
+        {
+          "precondition_id": "counted",
+          "statement": "The number of viewers of each feed is the number of entries in watching_ that hold its address.",
+          "lean_expr": "each(i, u64(this_ + 40), u8(ptr(entry(this_, 40, i) + 32) + 72) = total(j, 256, 1 if j < u64(this_ + 88) ∧ ptr(entry(this_ + 48, 40, j) + 32) = ptr(entry(this_, 40, i) + 32)))",
+          "assumption_ids": [
+            "viewers-counted"
           ]
         },
         {
@@ -351,8 +391,8 @@
         },
         {
           "precondition_id": "feed-name-apart",
-          "statement": "name and its text are no part of the object.",
-          "lean_expr": "separate(this_, 96, name, 32) ∧ separate(this_, 96, ptr(name), u64(name + 8) + 1)",
+          "statement": "name and its text are no part of the object, of its maps or of anything that their entries hold.",
+          "lean_expr": "separate(this_, 96, name, 32) ∧ separate(this_, 96, ptr(name), u64(name + 8) + 1) ∧ apart(map(this_, 40), string(name)) ∧ each(i, u64(this_ + 40), apart(owned(string(entry(this_, 40, i))), string(name)) ∧ apart(string(name), ptr(entry(this_, 40, i) + 32), 80) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32))), string(name)) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32) + 32)), string(name))) ∧ apart(map(this_ + 48, 40), string(name)) ∧ each(i, u64(this_ + 88), apart(owned(string(entry(this_ + 48, 40, i))), string(name)))",
           "assumption_ids": [
             "feed-name-apart"
           ]
@@ -379,26 +419,34 @@
         },
         {
           "precondition_id": "feeds",
-          "statement": "feeds_ is a std::map with at most 16 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "statement": "feeds_ is a valid std::map with at most 16 entries, each with a name and a feed.",
+          "lean_expr": "map(this_, 40) ∧ u64(this_ + 40) ≤ 16 ∧ each(i, u64(this_ + 40), string(entry(this_, 40, i)) ∧ u64(entry(this_, 40, i) + 8) < 65535 ∧ from_new(ptr(entry(this_, 40, i) + 32)) ∧ writable(ptr(entry(this_, 40, i) + 32), 80) ∧ ¬ writable(ptr(entry(this_, 40, i) + 32), 81) ∧ aligned(ptr(entry(this_, 40, i) + 32), 8) ∧ string(ptr(entry(this_, 40, i) + 32), 2) ∧ u64(ptr(entry(this_, 40, i) + 32) + 8) < 65535 ∧ u64(ptr(entry(this_, 40, i) + 32) + 40) ≤ 512 ∧ plain(ptr(entry(this_, 40, i) + 32) + 64, 10) ∧ u8(ptr(entry(this_, 40, i) + 32) + 72) ≤ 16 ∧ u8(ptr(entry(this_, 40, i) + 32) + 73) ≤ 1 ∧ u8(ptr(entry(this_, 40, i) + 32) + 73) ≤ u8(ptr(entry(this_, 40, i) + 32) + 72) ∧ text(entry(this_, 40, i)) = text(ptr(entry(this_, 40, i) + 32)))",
           "assumption_ids": [
             "hub-feeds"
           ]
         },
         {
           "precondition_id": "viewers",
-          "statement": "watching_ is a std::map with at most 256 entries.",
-          "lean_expr": "initialized(this_ + 56, 4) ∧ initialized(this_ + 64, 32) ∧ u64(this_ + 88) ≤ 256 ∧ (u64(this_ + 88) = 0 → ptr(this_ + 64) = null ∧ ptr(this_ + 72) = this_ + 56 ∧ ptr(this_ + 80) = this_ + 56)",
+          "statement": "watching_ is a valid std::map with at most 256 entries, each with a name and a feed of feeds_.",
+          "lean_expr": "map(this_ + 48, 40) ∧ u64(this_ + 88) ≤ 256 ∧ each(i, u64(this_ + 88), string(entry(this_ + 48, 40, i)) ∧ u64(entry(this_ + 48, 40, i) + 8) < 65535) ∧ each(j, u64(this_ + 88), ¬ each(i, u64(this_ + 40), ptr(entry(this_ + 48, 40, j) + 32) ≠ ptr(entry(this_, 40, i) + 32)))",
           "assumption_ids": [
             "hub-viewers"
           ]
         },
         {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
+          "precondition_id": "hub-apart",
+          "statement": "The entries, feeds and texts of the hub share no memory with each other or with the hub.",
+          "lean_expr": "disjoint((this_, 96), owned(map(this_, 40)), each(i, u64(this_ + 40), owned(string(entry(this_, 40, i)))), each(i, u64(this_ + 40), (ptr(entry(this_, 40, i) + 32), 80)), each(i, u64(this_ + 40), owned(string(ptr(entry(this_, 40, i) + 32)))), each(i, u64(this_ + 40), owned(string(ptr(entry(this_, 40, i) + 32) + 32))), owned(map(this_ + 48, 40)), each(i, u64(this_ + 88), owned(string(entry(this_ + 48, 40, i)))))",
           "assumption_ids": [
-            "map-entries"
+            "hub-apart"
+          ]
+        },
+        {
+          "precondition_id": "counted",
+          "statement": "The number of viewers of each feed is the number of entries in watching_ that hold its address.",
+          "lean_expr": "each(i, u64(this_ + 40), u8(ptr(entry(this_, 40, i) + 32) + 72) = total(j, 256, 1 if j < u64(this_ + 88) ∧ ptr(entry(this_ + 48, 40, j) + 32) = ptr(entry(this_, 40, i) + 32)))",
+          "assumption_ids": [
+            "viewers-counted"
           ]
         },
         {
@@ -411,8 +459,8 @@
         },
         {
           "precondition_id": "feed-name-apart",
-          "statement": "name and its text are no part of the object.",
-          "lean_expr": "separate(this_, 96, name, 32) ∧ separate(this_, 96, ptr(name), u64(name + 8) + 1)",
+          "statement": "name and its text are no part of the object, of its maps or of anything that their entries hold.",
+          "lean_expr": "separate(this_, 96, name, 32) ∧ separate(this_, 96, ptr(name), u64(name + 8) + 1) ∧ apart(map(this_, 40), string(name)) ∧ each(i, u64(this_ + 40), apart(owned(string(entry(this_, 40, i))), string(name)) ∧ apart(string(name), ptr(entry(this_, 40, i) + 32), 80) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32))), string(name)) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32) + 32)), string(name))) ∧ apart(map(this_ + 48, 40), string(name)) ∧ each(i, u64(this_ + 88), apart(owned(string(entry(this_ + 48, 40, i))), string(name)))",
           "assumption_ids": [
             "feed-name-apart"
           ]
@@ -439,26 +487,34 @@
         },
         {
           "precondition_id": "feeds",
-          "statement": "feeds_ is a std::map with at most 16 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "statement": "feeds_ is a valid std::map with at most 16 entries, each with a name and a feed.",
+          "lean_expr": "map(this_, 40) ∧ u64(this_ + 40) ≤ 16 ∧ each(i, u64(this_ + 40), string(entry(this_, 40, i)) ∧ u64(entry(this_, 40, i) + 8) < 65535 ∧ from_new(ptr(entry(this_, 40, i) + 32)) ∧ writable(ptr(entry(this_, 40, i) + 32), 80) ∧ ¬ writable(ptr(entry(this_, 40, i) + 32), 81) ∧ aligned(ptr(entry(this_, 40, i) + 32), 8) ∧ string(ptr(entry(this_, 40, i) + 32), 2) ∧ u64(ptr(entry(this_, 40, i) + 32) + 8) < 65535 ∧ u64(ptr(entry(this_, 40, i) + 32) + 40) ≤ 512 ∧ plain(ptr(entry(this_, 40, i) + 32) + 64, 10) ∧ u8(ptr(entry(this_, 40, i) + 32) + 72) ≤ 16 ∧ u8(ptr(entry(this_, 40, i) + 32) + 73) ≤ 1 ∧ u8(ptr(entry(this_, 40, i) + 32) + 73) ≤ u8(ptr(entry(this_, 40, i) + 32) + 72) ∧ text(entry(this_, 40, i)) = text(ptr(entry(this_, 40, i) + 32)))",
           "assumption_ids": [
             "hub-feeds"
           ]
         },
         {
           "precondition_id": "viewers",
-          "statement": "watching_ is a std::map with at most 256 entries.",
-          "lean_expr": "initialized(this_ + 56, 4) ∧ initialized(this_ + 64, 32) ∧ u64(this_ + 88) ≤ 256 ∧ (u64(this_ + 88) = 0 → ptr(this_ + 64) = null ∧ ptr(this_ + 72) = this_ + 56 ∧ ptr(this_ + 80) = this_ + 56)",
+          "statement": "watching_ is a valid std::map with at most 256 entries, each with a name and a feed of feeds_.",
+          "lean_expr": "map(this_ + 48, 40) ∧ u64(this_ + 88) ≤ 256 ∧ each(i, u64(this_ + 88), string(entry(this_ + 48, 40, i)) ∧ u64(entry(this_ + 48, 40, i) + 8) < 65535) ∧ each(j, u64(this_ + 88), ¬ each(i, u64(this_ + 40), ptr(entry(this_ + 48, 40, j) + 32) ≠ ptr(entry(this_, 40, i) + 32)))",
           "assumption_ids": [
             "hub-viewers"
           ]
         },
         {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
+          "precondition_id": "hub-apart",
+          "statement": "The entries, feeds and texts of the hub share no memory with each other or with the hub.",
+          "lean_expr": "disjoint((this_, 96), owned(map(this_, 40)), each(i, u64(this_ + 40), owned(string(entry(this_, 40, i)))), each(i, u64(this_ + 40), (ptr(entry(this_, 40, i) + 32), 80)), each(i, u64(this_ + 40), owned(string(ptr(entry(this_, 40, i) + 32)))), each(i, u64(this_ + 40), owned(string(ptr(entry(this_, 40, i) + 32) + 32))), owned(map(this_ + 48, 40)), each(i, u64(this_ + 88), owned(string(entry(this_ + 48, 40, i)))))",
           "assumption_ids": [
-            "map-entries"
+            "hub-apart"
+          ]
+        },
+        {
+          "precondition_id": "counted",
+          "statement": "The number of viewers of each feed is the number of entries in watching_ that hold its address.",
+          "lean_expr": "each(i, u64(this_ + 40), u8(ptr(entry(this_, 40, i) + 32) + 72) = total(j, 256, 1 if j < u64(this_ + 88) ∧ ptr(entry(this_ + 48, 40, j) + 32) = ptr(entry(this_, 40, i) + 32)))",
+          "assumption_ids": [
+            "viewers-counted"
           ]
         },
         {
@@ -471,16 +527,16 @@
         },
         {
           "precondition_id": "feed-name-apart",
-          "statement": "name and its text are no part of the object.",
-          "lean_expr": "separate(this_, 96, name, 32) ∧ separate(this_, 96, ptr(name), u64(name + 8) + 1)",
+          "statement": "name and its text are no part of the object, of its maps or of anything that their entries hold.",
+          "lean_expr": "separate(this_, 96, name, 32) ∧ separate(this_, 96, ptr(name), u64(name + 8) + 1) ∧ apart(map(this_, 40), string(name)) ∧ each(i, u64(this_ + 40), apart(owned(string(entry(this_, 40, i))), string(name)) ∧ apart(string(name), ptr(entry(this_, 40, i) + 32), 80) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32))), string(name)) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32) + 32)), string(name))) ∧ apart(map(this_ + 48, 40), string(name)) ∧ each(i, u64(this_ + 88), apart(owned(string(entry(this_ + 48, 40, i))), string(name)))",
           "assumption_ids": [
             "feed-name-apart"
           ]
         },
         {
           "precondition_id": "frame",
-          "statement": "frame is a live std::string of at most 512 bytes that is no part of the hub.",
-          "lean_expr": "aligned(frame, 8) ∧ u64(frame + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(frame), u64(frame + 8) + 1) ∧ u64(frame + 8) ≤ 512 ∧ separate(this_, 96, frame, 32) ∧ separate(this_, 96, ptr(frame), u64(frame + 8) + 1)",
+          "statement": "frame is a live std::string of at most 512 bytes that is no part of the hub or its feeds.",
+          "lean_expr": "aligned(frame, 8) ∧ u64(frame + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(frame), u64(frame + 8) + 1) ∧ u64(frame + 8) ≤ 512 ∧ separate(this_, 96, frame, 32) ∧ separate(this_, 96, ptr(frame), u64(frame + 8) + 1) ∧ apart(map(this_, 40), string(frame)) ∧ each(i, u64(this_ + 40), apart(owned(string(entry(this_, 40, i))), string(frame)) ∧ apart(string(frame), ptr(entry(this_, 40, i) + 32), 80) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32))), string(frame)) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32) + 32)), string(frame))) ∧ apart(map(this_ + 48, 40), string(frame)) ∧ each(i, u64(this_ + 88), apart(owned(string(entry(this_ + 48, 40, i))), string(frame)))",
           "assumption_ids": [
             "frame-text"
           ]
@@ -515,26 +571,34 @@
         },
         {
           "precondition_id": "feeds",
-          "statement": "feeds_ is a std::map with at most 16 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "statement": "feeds_ is a valid std::map with at most 16 entries, each with a name and a feed.",
+          "lean_expr": "map(this_, 40) ∧ u64(this_ + 40) ≤ 16 ∧ each(i, u64(this_ + 40), string(entry(this_, 40, i)) ∧ u64(entry(this_, 40, i) + 8) < 65535 ∧ from_new(ptr(entry(this_, 40, i) + 32)) ∧ writable(ptr(entry(this_, 40, i) + 32), 80) ∧ ¬ writable(ptr(entry(this_, 40, i) + 32), 81) ∧ aligned(ptr(entry(this_, 40, i) + 32), 8) ∧ string(ptr(entry(this_, 40, i) + 32), 2) ∧ u64(ptr(entry(this_, 40, i) + 32) + 8) < 65535 ∧ u64(ptr(entry(this_, 40, i) + 32) + 40) ≤ 512 ∧ plain(ptr(entry(this_, 40, i) + 32) + 64, 10) ∧ u8(ptr(entry(this_, 40, i) + 32) + 72) ≤ 16 ∧ u8(ptr(entry(this_, 40, i) + 32) + 73) ≤ 1 ∧ u8(ptr(entry(this_, 40, i) + 32) + 73) ≤ u8(ptr(entry(this_, 40, i) + 32) + 72) ∧ text(entry(this_, 40, i)) = text(ptr(entry(this_, 40, i) + 32)))",
           "assumption_ids": [
             "hub-feeds"
           ]
         },
         {
           "precondition_id": "viewers",
-          "statement": "watching_ is a std::map with at most 256 entries.",
-          "lean_expr": "initialized(this_ + 56, 4) ∧ initialized(this_ + 64, 32) ∧ u64(this_ + 88) ≤ 256 ∧ (u64(this_ + 88) = 0 → ptr(this_ + 64) = null ∧ ptr(this_ + 72) = this_ + 56 ∧ ptr(this_ + 80) = this_ + 56)",
+          "statement": "watching_ is a valid std::map with at most 256 entries, each with a name and a feed of feeds_.",
+          "lean_expr": "map(this_ + 48, 40) ∧ u64(this_ + 88) ≤ 256 ∧ each(i, u64(this_ + 88), string(entry(this_ + 48, 40, i)) ∧ u64(entry(this_ + 48, 40, i) + 8) < 65535) ∧ each(j, u64(this_ + 88), ¬ each(i, u64(this_ + 40), ptr(entry(this_ + 48, 40, j) + 32) ≠ ptr(entry(this_, 40, i) + 32)))",
           "assumption_ids": [
             "hub-viewers"
           ]
         },
         {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
+          "precondition_id": "hub-apart",
+          "statement": "The entries, feeds and texts of the hub share no memory with each other or with the hub.",
+          "lean_expr": "disjoint((this_, 96), owned(map(this_, 40)), each(i, u64(this_ + 40), owned(string(entry(this_, 40, i)))), each(i, u64(this_ + 40), (ptr(entry(this_, 40, i) + 32), 80)), each(i, u64(this_ + 40), owned(string(ptr(entry(this_, 40, i) + 32)))), each(i, u64(this_ + 40), owned(string(ptr(entry(this_, 40, i) + 32) + 32))), owned(map(this_ + 48, 40)), each(i, u64(this_ + 88), owned(string(entry(this_ + 48, 40, i)))))",
           "assumption_ids": [
-            "map-entries"
+            "hub-apart"
+          ]
+        },
+        {
+          "precondition_id": "counted",
+          "statement": "The number of viewers of each feed is the number of entries in watching_ that hold its address.",
+          "lean_expr": "each(i, u64(this_ + 40), u8(ptr(entry(this_, 40, i) + 32) + 72) = total(j, 256, 1 if j < u64(this_ + 88) ∧ ptr(entry(this_ + 48, 40, j) + 32) = ptr(entry(this_, 40, i) + 32)))",
+          "assumption_ids": [
+            "viewers-counted"
           ]
         },
         {
@@ -547,16 +611,16 @@
         },
         {
           "precondition_id": "feed-name-apart",
-          "statement": "name and its text are no part of the object.",
-          "lean_expr": "separate(this_, 96, name, 32) ∧ separate(this_, 96, ptr(name), u64(name + 8) + 1)",
+          "statement": "name and its text are no part of the object, of its maps or of anything that their entries hold.",
+          "lean_expr": "separate(this_, 96, name, 32) ∧ separate(this_, 96, ptr(name), u64(name + 8) + 1) ∧ apart(map(this_, 40), string(name)) ∧ each(i, u64(this_ + 40), apart(owned(string(entry(this_, 40, i))), string(name)) ∧ apart(string(name), ptr(entry(this_, 40, i) + 32), 80) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32))), string(name)) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32) + 32)), string(name))) ∧ apart(map(this_ + 48, 40), string(name)) ∧ each(i, u64(this_ + 88), apart(owned(string(entry(this_ + 48, 40, i))), string(name)))",
           "assumption_ids": [
             "feed-name-apart"
           ]
         },
         {
           "precondition_id": "frame",
-          "statement": "frame is a live std::string of at most 512 bytes that is no part of the hub.",
-          "lean_expr": "aligned(frame, 8) ∧ u64(frame + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(frame), u64(frame + 8) + 1) ∧ u64(frame + 8) ≤ 512 ∧ separate(this_, 96, frame, 32) ∧ separate(this_, 96, ptr(frame), u64(frame + 8) + 1)",
+          "statement": "frame is a live std::string of at most 512 bytes that is no part of the hub or its feeds.",
+          "lean_expr": "aligned(frame, 8) ∧ u64(frame + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(frame), u64(frame + 8) + 1) ∧ u64(frame + 8) ≤ 512 ∧ separate(this_, 96, frame, 32) ∧ separate(this_, 96, ptr(frame), u64(frame + 8) + 1) ∧ apart(map(this_, 40), string(frame)) ∧ each(i, u64(this_ + 40), apart(owned(string(entry(this_, 40, i))), string(frame)) ∧ apart(string(frame), ptr(entry(this_, 40, i) + 32), 80) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32))), string(frame)) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32) + 32)), string(frame))) ∧ apart(map(this_ + 48, 40), string(frame)) ∧ each(i, u64(this_ + 88), apart(owned(string(entry(this_ + 48, 40, i))), string(frame)))",
           "assumption_ids": [
             "frame-text"
           ]
@@ -610,26 +674,26 @@
         },
         {
           "precondition_id": "feeds",
-          "statement": "feeds_ is a std::map with at most 16 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "statement": "feeds_ is a valid std::map with at most 16 entries, each with a name and a feed.",
+          "lean_expr": "map(this_, 40) ∧ u64(this_ + 40) ≤ 16 ∧ each(i, u64(this_ + 40), string(entry(this_, 40, i)) ∧ u64(entry(this_, 40, i) + 8) < 65535 ∧ from_new(ptr(entry(this_, 40, i) + 32)) ∧ writable(ptr(entry(this_, 40, i) + 32), 80) ∧ ¬ writable(ptr(entry(this_, 40, i) + 32), 81) ∧ aligned(ptr(entry(this_, 40, i) + 32), 8) ∧ string(ptr(entry(this_, 40, i) + 32), 2) ∧ u64(ptr(entry(this_, 40, i) + 32) + 8) < 65535 ∧ u64(ptr(entry(this_, 40, i) + 32) + 40) ≤ 512 ∧ plain(ptr(entry(this_, 40, i) + 32) + 64, 10) ∧ u8(ptr(entry(this_, 40, i) + 32) + 72) ≤ 16 ∧ u8(ptr(entry(this_, 40, i) + 32) + 73) ≤ 1 ∧ u8(ptr(entry(this_, 40, i) + 32) + 73) ≤ u8(ptr(entry(this_, 40, i) + 32) + 72) ∧ text(entry(this_, 40, i)) = text(ptr(entry(this_, 40, i) + 32)))",
           "assumption_ids": [
             "hub-feeds"
           ]
         },
         {
           "precondition_id": "viewers",
-          "statement": "watching_ is a std::map with at most 256 entries.",
-          "lean_expr": "initialized(this_ + 56, 4) ∧ initialized(this_ + 64, 32) ∧ u64(this_ + 88) ≤ 256 ∧ (u64(this_ + 88) = 0 → ptr(this_ + 64) = null ∧ ptr(this_ + 72) = this_ + 56 ∧ ptr(this_ + 80) = this_ + 56)",
+          "statement": "watching_ is a valid std::map with at most 256 entries, each with a name and a feed of feeds_.",
+          "lean_expr": "map(this_ + 48, 40) ∧ u64(this_ + 88) ≤ 256 ∧ each(i, u64(this_ + 88), string(entry(this_ + 48, 40, i)) ∧ u64(entry(this_ + 48, 40, i) + 8) < 65535) ∧ each(j, u64(this_ + 88), ¬ each(i, u64(this_ + 40), ptr(entry(this_ + 48, 40, j) + 32) ≠ ptr(entry(this_, 40, i) + 32)))",
           "assumption_ids": [
             "hub-viewers"
           ]
         },
         {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
+          "precondition_id": "hub-apart",
+          "statement": "The entries, feeds and texts of the hub share no memory with each other or with the hub.",
+          "lean_expr": "disjoint((this_, 96), owned(map(this_, 40)), each(i, u64(this_ + 40), owned(string(entry(this_, 40, i)))), each(i, u64(this_ + 40), (ptr(entry(this_, 40, i) + 32), 80)), each(i, u64(this_ + 40), owned(string(ptr(entry(this_, 40, i) + 32)))), each(i, u64(this_ + 40), owned(string(ptr(entry(this_, 40, i) + 32) + 32))), owned(map(this_ + 48, 40)), each(i, u64(this_ + 88), owned(string(entry(this_ + 48, 40, i)))))",
           "assumption_ids": [
-            "map-entries"
+            "hub-apart"
           ]
         }
       ]
@@ -654,26 +718,26 @@
         },
         {
           "precondition_id": "feeds",
-          "statement": "feeds_ is a std::map with at most 16 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "statement": "feeds_ is a valid std::map with at most 16 entries, each with a name and a feed.",
+          "lean_expr": "map(this_, 40) ∧ u64(this_ + 40) ≤ 16 ∧ each(i, u64(this_ + 40), string(entry(this_, 40, i)) ∧ u64(entry(this_, 40, i) + 8) < 65535 ∧ from_new(ptr(entry(this_, 40, i) + 32)) ∧ writable(ptr(entry(this_, 40, i) + 32), 80) ∧ ¬ writable(ptr(entry(this_, 40, i) + 32), 81) ∧ aligned(ptr(entry(this_, 40, i) + 32), 8) ∧ string(ptr(entry(this_, 40, i) + 32), 2) ∧ u64(ptr(entry(this_, 40, i) + 32) + 8) < 65535 ∧ u64(ptr(entry(this_, 40, i) + 32) + 40) ≤ 512 ∧ plain(ptr(entry(this_, 40, i) + 32) + 64, 10) ∧ u8(ptr(entry(this_, 40, i) + 32) + 72) ≤ 16 ∧ u8(ptr(entry(this_, 40, i) + 32) + 73) ≤ 1 ∧ u8(ptr(entry(this_, 40, i) + 32) + 73) ≤ u8(ptr(entry(this_, 40, i) + 32) + 72) ∧ text(entry(this_, 40, i)) = text(ptr(entry(this_, 40, i) + 32)))",
           "assumption_ids": [
             "hub-feeds"
           ]
         },
         {
           "precondition_id": "viewers",
-          "statement": "watching_ is a std::map with at most 256 entries.",
-          "lean_expr": "initialized(this_ + 56, 4) ∧ initialized(this_ + 64, 32) ∧ u64(this_ + 88) ≤ 256 ∧ (u64(this_ + 88) = 0 → ptr(this_ + 64) = null ∧ ptr(this_ + 72) = this_ + 56 ∧ ptr(this_ + 80) = this_ + 56)",
+          "statement": "watching_ is a valid std::map with at most 256 entries, each with a name and a feed of feeds_.",
+          "lean_expr": "map(this_ + 48, 40) ∧ u64(this_ + 88) ≤ 256 ∧ each(i, u64(this_ + 88), string(entry(this_ + 48, 40, i)) ∧ u64(entry(this_ + 48, 40, i) + 8) < 65535) ∧ each(j, u64(this_ + 88), ¬ each(i, u64(this_ + 40), ptr(entry(this_ + 48, 40, j) + 32) ≠ ptr(entry(this_, 40, i) + 32)))",
           "assumption_ids": [
             "hub-viewers"
           ]
         },
         {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
+          "precondition_id": "hub-apart",
+          "statement": "The entries, feeds and texts of the hub share no memory with each other or with the hub.",
+          "lean_expr": "disjoint((this_, 96), owned(map(this_, 40)), each(i, u64(this_ + 40), owned(string(entry(this_, 40, i)))), each(i, u64(this_ + 40), (ptr(entry(this_, 40, i) + 32), 80)), each(i, u64(this_ + 40), owned(string(ptr(entry(this_, 40, i) + 32)))), each(i, u64(this_ + 40), owned(string(ptr(entry(this_, 40, i) + 32) + 32))), owned(map(this_ + 48, 40)), each(i, u64(this_ + 88), owned(string(entry(this_ + 48, 40, i)))))",
           "assumption_ids": [
-            "map-entries"
+            "hub-apart"
           ]
         }
       ]
@@ -725,7 +789,7 @@
         {
           "precondition_id": "state",
           "statement": "The feed has at most 16 viewers.",
-          "lean_expr": "initialized(this_ + 64, 10) ∧ u8(this_ + 72) ≤ 16 ∧ u8(this_ + 73) ≤ 1",
+          "lean_expr": "plain(this_ + 64, 10) ∧ u8(this_ + 72) ≤ 16 ∧ u8(this_ + 73) ≤ 1",
           "assumption_ids": [
             "feed-state"
           ]
@@ -751,16 +815,16 @@
         },
         {
           "precondition_id": "feeds",
-          "statement": "feeds_ is a std::map with at most 16 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "statement": "feeds_ is a valid std::map with at most 16 entries, each with a name and a feed.",
+          "lean_expr": "map(this_, 40) ∧ u64(this_ + 40) ≤ 16 ∧ each(i, u64(this_ + 40), string(entry(this_, 40, i)) ∧ u64(entry(this_, 40, i) + 8) < 65535 ∧ from_new(ptr(entry(this_, 40, i) + 32)) ∧ writable(ptr(entry(this_, 40, i) + 32), 80) ∧ ¬ writable(ptr(entry(this_, 40, i) + 32), 81) ∧ aligned(ptr(entry(this_, 40, i) + 32), 8) ∧ string(ptr(entry(this_, 40, i) + 32), 2) ∧ u64(ptr(entry(this_, 40, i) + 32) + 8) < 65535 ∧ u64(ptr(entry(this_, 40, i) + 32) + 40) ≤ 512 ∧ plain(ptr(entry(this_, 40, i) + 32) + 64, 10) ∧ u8(ptr(entry(this_, 40, i) + 32) + 72) ≤ 16 ∧ u8(ptr(entry(this_, 40, i) + 32) + 73) ≤ 1 ∧ u8(ptr(entry(this_, 40, i) + 32) + 73) ≤ u8(ptr(entry(this_, 40, i) + 32) + 72) ∧ text(entry(this_, 40, i)) = text(ptr(entry(this_, 40, i) + 32)))",
           "assumption_ids": [
             "hub-feeds"
           ]
         },
         {
           "precondition_id": "viewers",
-          "statement": "watching_ is a std::map with at most 256 entries.",
-          "lean_expr": "initialized(this_ + 56, 4) ∧ initialized(this_ + 64, 32) ∧ u64(this_ + 88) ≤ 256 ∧ (u64(this_ + 88) = 0 → ptr(this_ + 64) = null ∧ ptr(this_ + 72) = this_ + 56 ∧ ptr(this_ + 80) = this_ + 56)",
+          "statement": "watching_ is a valid std::map with at most 256 entries, each with a name and a feed of feeds_.",
+          "lean_expr": "map(this_ + 48, 40) ∧ u64(this_ + 88) ≤ 256 ∧ each(i, u64(this_ + 88), string(entry(this_ + 48, 40, i)) ∧ u64(entry(this_ + 48, 40, i) + 8) < 65535) ∧ each(j, u64(this_ + 88), ¬ each(i, u64(this_ + 40), ptr(entry(this_ + 48, 40, j) + 32) ≠ ptr(entry(this_, 40, i) + 32)))",
           "assumption_ids": [
             "hub-viewers"
           ]
@@ -786,26 +850,18 @@
         },
         {
           "precondition_id": "feeds",
-          "statement": "feeds_ is a std::map with at most 16 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "statement": "feeds_ is a valid std::map with at most 16 entries, each with a name and a feed.",
+          "lean_expr": "map(this_, 40) ∧ u64(this_ + 40) ≤ 16 ∧ each(i, u64(this_ + 40), string(entry(this_, 40, i)) ∧ u64(entry(this_, 40, i) + 8) < 65535 ∧ from_new(ptr(entry(this_, 40, i) + 32)) ∧ writable(ptr(entry(this_, 40, i) + 32), 80) ∧ ¬ writable(ptr(entry(this_, 40, i) + 32), 81) ∧ aligned(ptr(entry(this_, 40, i) + 32), 8) ∧ string(ptr(entry(this_, 40, i) + 32), 2) ∧ u64(ptr(entry(this_, 40, i) + 32) + 8) < 65535 ∧ u64(ptr(entry(this_, 40, i) + 32) + 40) ≤ 512 ∧ plain(ptr(entry(this_, 40, i) + 32) + 64, 10) ∧ u8(ptr(entry(this_, 40, i) + 32) + 72) ≤ 16 ∧ u8(ptr(entry(this_, 40, i) + 32) + 73) ≤ 1 ∧ u8(ptr(entry(this_, 40, i) + 32) + 73) ≤ u8(ptr(entry(this_, 40, i) + 32) + 72) ∧ text(entry(this_, 40, i)) = text(ptr(entry(this_, 40, i) + 32)))",
           "assumption_ids": [
             "hub-feeds"
           ]
         },
         {
           "precondition_id": "viewers",
-          "statement": "watching_ is a std::map with at most 256 entries.",
-          "lean_expr": "initialized(this_ + 56, 4) ∧ initialized(this_ + 64, 32) ∧ u64(this_ + 88) ≤ 256 ∧ (u64(this_ + 88) = 0 → ptr(this_ + 64) = null ∧ ptr(this_ + 72) = this_ + 56 ∧ ptr(this_ + 80) = this_ + 56)",
+          "statement": "watching_ is a valid std::map with at most 256 entries, each with a name and a feed of feeds_.",
+          "lean_expr": "map(this_ + 48, 40) ∧ u64(this_ + 88) ≤ 256 ∧ each(i, u64(this_ + 88), string(entry(this_ + 48, 40, i)) ∧ u64(entry(this_ + 48, 40, i) + 8) < 65535) ∧ each(j, u64(this_ + 88), ¬ each(i, u64(this_ + 40), ptr(entry(this_ + 48, 40, j) + 32) ≠ ptr(entry(this_, 40, i) + 32)))",
           "assumption_ids": [
             "hub-viewers"
-          ]
-        },
-        {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "map-entries"
           ]
         },
         {
@@ -818,8 +874,8 @@
         },
         {
           "precondition_id": "viewer-apart",
-          "statement": "viewer and its text are no part of the object.",
-          "lean_expr": "separate(this_, 96, viewer, 32) ∧ separate(this_, 96, ptr(viewer), u64(viewer + 8) + 1)",
+          "statement": "viewer and its text are no part of the object, of its maps or of anything that their entries hold.",
+          "lean_expr": "separate(this_, 96, viewer, 32) ∧ separate(this_, 96, ptr(viewer), u64(viewer + 8) + 1) ∧ apart(map(this_, 40), string(viewer)) ∧ each(i, u64(this_ + 40), apart(owned(string(entry(this_, 40, i))), string(viewer)) ∧ apart(string(viewer), ptr(entry(this_, 40, i) + 32), 80) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32))), string(viewer)) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32) + 32)), string(viewer))) ∧ apart(map(this_ + 48, 40), string(viewer)) ∧ each(i, u64(this_ + 88), apart(owned(string(entry(this_ + 48, 40, i))), string(viewer)))",
           "assumption_ids": [
             "viewer-apart"
           ]
@@ -846,26 +902,18 @@
         },
         {
           "precondition_id": "feeds",
-          "statement": "feeds_ is a std::map with at most 16 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "statement": "feeds_ is a valid std::map with at most 16 entries, each with a name and a feed.",
+          "lean_expr": "map(this_, 40) ∧ u64(this_ + 40) ≤ 16 ∧ each(i, u64(this_ + 40), string(entry(this_, 40, i)) ∧ u64(entry(this_, 40, i) + 8) < 65535 ∧ from_new(ptr(entry(this_, 40, i) + 32)) ∧ writable(ptr(entry(this_, 40, i) + 32), 80) ∧ ¬ writable(ptr(entry(this_, 40, i) + 32), 81) ∧ aligned(ptr(entry(this_, 40, i) + 32), 8) ∧ string(ptr(entry(this_, 40, i) + 32), 2) ∧ u64(ptr(entry(this_, 40, i) + 32) + 8) < 65535 ∧ u64(ptr(entry(this_, 40, i) + 32) + 40) ≤ 512 ∧ plain(ptr(entry(this_, 40, i) + 32) + 64, 10) ∧ u8(ptr(entry(this_, 40, i) + 32) + 72) ≤ 16 ∧ u8(ptr(entry(this_, 40, i) + 32) + 73) ≤ 1 ∧ u8(ptr(entry(this_, 40, i) + 32) + 73) ≤ u8(ptr(entry(this_, 40, i) + 32) + 72) ∧ text(entry(this_, 40, i)) = text(ptr(entry(this_, 40, i) + 32)))",
           "assumption_ids": [
             "hub-feeds"
           ]
         },
         {
           "precondition_id": "viewers",
-          "statement": "watching_ is a std::map with at most 256 entries.",
-          "lean_expr": "initialized(this_ + 56, 4) ∧ initialized(this_ + 64, 32) ∧ u64(this_ + 88) ≤ 256 ∧ (u64(this_ + 88) = 0 → ptr(this_ + 64) = null ∧ ptr(this_ + 72) = this_ + 56 ∧ ptr(this_ + 80) = this_ + 56)",
+          "statement": "watching_ is a valid std::map with at most 256 entries, each with a name and a feed of feeds_.",
+          "lean_expr": "map(this_ + 48, 40) ∧ u64(this_ + 88) ≤ 256 ∧ each(i, u64(this_ + 88), string(entry(this_ + 48, 40, i)) ∧ u64(entry(this_ + 48, 40, i) + 8) < 65535) ∧ each(j, u64(this_ + 88), ¬ each(i, u64(this_ + 40), ptr(entry(this_ + 48, 40, j) + 32) ≠ ptr(entry(this_, 40, i) + 32)))",
           "assumption_ids": [
             "hub-viewers"
-          ]
-        },
-        {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "map-entries"
           ]
         },
         {
@@ -878,8 +926,8 @@
         },
         {
           "precondition_id": "viewer-apart",
-          "statement": "viewer and its text are no part of the object.",
-          "lean_expr": "separate(this_, 96, viewer, 32) ∧ separate(this_, 96, ptr(viewer), u64(viewer + 8) + 1)",
+          "statement": "viewer and its text are no part of the object, of its maps or of anything that their entries hold.",
+          "lean_expr": "separate(this_, 96, viewer, 32) ∧ separate(this_, 96, ptr(viewer), u64(viewer + 8) + 1) ∧ apart(map(this_, 40), string(viewer)) ∧ each(i, u64(this_ + 40), apart(owned(string(entry(this_, 40, i))), string(viewer)) ∧ apart(string(viewer), ptr(entry(this_, 40, i) + 32), 80) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32))), string(viewer)) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32) + 32)), string(viewer))) ∧ apart(map(this_ + 48, 40), string(viewer)) ∧ each(i, u64(this_ + 88), apart(owned(string(entry(this_ + 48, 40, i))), string(viewer)))",
           "assumption_ids": [
             "viewer-apart"
           ]
@@ -887,7 +935,7 @@
         {
           "precondition_id": "result",
           "statement": "agg_result is live, aligned storage of 32 bytes for the returned text.",
-          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8) ∧ separate(agg_result, 32, this_, 96) ∧ separate(agg_result, 32, viewer, 32) ∧ separate(agg_result, 32, ptr(viewer), u64(viewer + 8) + 1)",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8) ∧ separate(agg_result, 32, this_, 96) ∧ separate(agg_result, 32, viewer, 32) ∧ separate(agg_result, 32, ptr(viewer), u64(viewer + 8) + 1) ∧ apart(map(this_, 40), agg_result, 32) ∧ each(i, u64(this_ + 40), apart(owned(string(entry(this_, 40, i))), agg_result, 32) ∧ separate(agg_result, 32, ptr(entry(this_, 40, i) + 32), 80) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32))), agg_result, 32) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32) + 32)), agg_result, 32)) ∧ apart(map(this_ + 48, 40), agg_result, 32) ∧ each(i, u64(this_ + 88), apart(owned(string(entry(this_ + 48, 40, i))), agg_result, 32))",
           "assumption_ids": [
             "line-result"
           ]
@@ -922,26 +970,18 @@
         },
         {
           "precondition_id": "feeds",
-          "statement": "feeds_ is a std::map with at most 16 entries.",
-          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "statement": "feeds_ is a valid std::map with at most 16 entries, each with a name and a feed.",
+          "lean_expr": "map(this_, 40) ∧ u64(this_ + 40) ≤ 16 ∧ each(i, u64(this_ + 40), string(entry(this_, 40, i)) ∧ u64(entry(this_, 40, i) + 8) < 65535 ∧ from_new(ptr(entry(this_, 40, i) + 32)) ∧ writable(ptr(entry(this_, 40, i) + 32), 80) ∧ ¬ writable(ptr(entry(this_, 40, i) + 32), 81) ∧ aligned(ptr(entry(this_, 40, i) + 32), 8) ∧ string(ptr(entry(this_, 40, i) + 32), 2) ∧ u64(ptr(entry(this_, 40, i) + 32) + 8) < 65535 ∧ u64(ptr(entry(this_, 40, i) + 32) + 40) ≤ 512 ∧ plain(ptr(entry(this_, 40, i) + 32) + 64, 10) ∧ u8(ptr(entry(this_, 40, i) + 32) + 72) ≤ 16 ∧ u8(ptr(entry(this_, 40, i) + 32) + 73) ≤ 1 ∧ u8(ptr(entry(this_, 40, i) + 32) + 73) ≤ u8(ptr(entry(this_, 40, i) + 32) + 72) ∧ text(entry(this_, 40, i)) = text(ptr(entry(this_, 40, i) + 32)))",
           "assumption_ids": [
             "hub-feeds"
           ]
         },
         {
           "precondition_id": "viewers",
-          "statement": "watching_ is a std::map with at most 256 entries.",
-          "lean_expr": "initialized(this_ + 56, 4) ∧ initialized(this_ + 64, 32) ∧ u64(this_ + 88) ≤ 256 ∧ (u64(this_ + 88) = 0 → ptr(this_ + 64) = null ∧ ptr(this_ + 72) = this_ + 56 ∧ ptr(this_ + 80) = this_ + 56)",
+          "statement": "watching_ is a valid std::map with at most 256 entries, each with a name and a feed of feeds_.",
+          "lean_expr": "map(this_ + 48, 40) ∧ u64(this_ + 88) ≤ 256 ∧ each(i, u64(this_ + 88), string(entry(this_ + 48, 40, i)) ∧ u64(entry(this_ + 48, 40, i) + 8) < 65535) ∧ each(j, u64(this_ + 88), ¬ each(i, u64(this_ + 40), ptr(entry(this_ + 48, 40, j) + 32) ≠ ptr(entry(this_, 40, i) + 32)))",
           "assumption_ids": [
             "hub-viewers"
-          ]
-        },
-        {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "map-entries"
           ]
         },
         {
@@ -954,8 +994,8 @@
         },
         {
           "precondition_id": "viewer-apart",
-          "statement": "viewer and its text are no part of the object.",
-          "lean_expr": "separate(this_, 96, viewer, 32) ∧ separate(this_, 96, ptr(viewer), u64(viewer + 8) + 1)",
+          "statement": "viewer and its text are no part of the object, of its maps or of anything that their entries hold.",
+          "lean_expr": "separate(this_, 96, viewer, 32) ∧ separate(this_, 96, ptr(viewer), u64(viewer + 8) + 1) ∧ apart(map(this_, 40), string(viewer)) ∧ each(i, u64(this_ + 40), apart(owned(string(entry(this_, 40, i))), string(viewer)) ∧ apart(string(viewer), ptr(entry(this_, 40, i) + 32), 80) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32))), string(viewer)) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32) + 32)), string(viewer))) ∧ apart(map(this_ + 48, 40), string(viewer)) ∧ each(i, u64(this_ + 88), apart(owned(string(entry(this_ + 48, 40, i))), string(viewer)))",
           "assumption_ids": [
             "viewer-apart"
           ]
@@ -963,7 +1003,7 @@
         {
           "precondition_id": "result",
           "statement": "agg_result is live, aligned storage of 32 bytes for the returned text.",
-          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8) ∧ separate(agg_result, 32, this_, 96) ∧ separate(agg_result, 32, viewer, 32) ∧ separate(agg_result, 32, ptr(viewer), u64(viewer + 8) + 1)",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8) ∧ separate(agg_result, 32, this_, 96) ∧ separate(agg_result, 32, viewer, 32) ∧ separate(agg_result, 32, ptr(viewer), u64(viewer + 8) + 1) ∧ apart(map(this_, 40), agg_result, 32) ∧ each(i, u64(this_ + 40), apart(owned(string(entry(this_, 40, i))), agg_result, 32) ∧ separate(agg_result, 32, ptr(entry(this_, 40, i) + 32), 80) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32))), agg_result, 32) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32) + 32)), agg_result, 32)) ∧ apart(map(this_ + 48, 40), agg_result, 32) ∧ each(i, u64(this_ + 88), apart(owned(string(entry(this_ + 48, 40, i))), agg_result, 32))",
           "assumption_ids": [
             "line-result"
           ]
@@ -1081,203 +1121,67 @@
     {
       "assumption_id": "hub-feeds",
       "kind": "data_invariant",
-      "statement": "Between calls, feeds_ is a std::map with at most 16 entries, one for each feed. publish adds an entry only when there are fewer. A map without entries has no root, and its first and last links point back to its own header. feeds_ is at offset 0 and its number of entries at offset 40 in the analysed build.",
+      "statement": "Between calls, feeds_ is a valid std::map with at most 16 entries, one for each feed. publish adds an entry only when there are fewer. Each entry is in a block of its own from operator new. It holds the name of the feed, a live text of fewer than 65535 bytes, and the address of a SpectatorFeed of 80 bytes in a block of its own from operator new. The feed has the same name, a frame of at most 512 bytes, a number for the frame, from 0 to 16 viewers and a mark that it is retired, which is 0 or 1. A retired feed has at least one viewer, because retire and detach remove it once it has none. feeds_ is at offset 0 and its number of entries at offset 40 in the analysed build. An entry has 40 bytes with the address at offset 32, and in a feed the name is at offset 0, the frame at 32, its number at 64, the viewers at 72 and the mark at 73. A name or frame comes from the JSON text of one datagram, which main receives into 65535 bytes, and decoding a JSON string never makes it longer.",
       "guarantor": "component_owner",
       "guarantor_detail": "SpectatorHub: publish, retire and detach are its only functions that add or remove feeds",
       "formal_role": "hypothesis",
-      "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+      "lean_expr": "map(this_, 40) ∧ u64(this_ + 40) ≤ 16 ∧ each(i, u64(this_ + 40), string(entry(this_, 40, i)) ∧ u64(entry(this_, 40, i) + 8) < 65535 ∧ from_new(ptr(entry(this_, 40, i) + 32)) ∧ writable(ptr(entry(this_, 40, i) + 32), 80) ∧ ¬ writable(ptr(entry(this_, 40, i) + 32), 81) ∧ aligned(ptr(entry(this_, 40, i) + 32), 8) ∧ string(ptr(entry(this_, 40, i) + 32), 2) ∧ u64(ptr(entry(this_, 40, i) + 32) + 8) < 65535 ∧ u64(ptr(entry(this_, 40, i) + 32) + 40) ≤ 512 ∧ plain(ptr(entry(this_, 40, i) + 32) + 64, 10) ∧ u8(ptr(entry(this_, 40, i) + 32) + 72) ≤ 16 ∧ u8(ptr(entry(this_, 40, i) + 32) + 73) ≤ 1 ∧ u8(ptr(entry(this_, 40, i) + 32) + 73) ≤ u8(ptr(entry(this_, 40, i) + 32) + 72) ∧ text(entry(this_, 40, i)) = text(ptr(entry(this_, 40, i) + 32)))",
       "origin": "model",
       "source_refs": [
-        "gameserver/src/spectator.hpp: class SpectatorHub, feeds_, publish, kMaxFeeds",
-        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h"
-      ],
-      "describes": [
-        {
-          "kind": "function_closure",
-          "subject": "_ZN10studio_udp12SpectatorHub6attachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/session_tools_test.cpp",
-          "sha256": "2cad221c434ccea2d053a2ff8d6ba5be5ab07fc78918627725ead0326daf2c3e"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN10studio_udp12SpectatorHub6attachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/udp_server.cpp",
-          "sha256": "ee98ae92e32270038d4aac86607c59ca5d7ad6fca65c5fb8866d891c5aca56a7"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN10studio_udp12SpectatorHub6detachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/session_tools_test.cpp",
-          "sha256": "c632608e8b2f6e498d0dda462d6daca09b61302905ae52bf45b19c9d6756d0db"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN10studio_udp12SpectatorHub6detachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
-          "sha256": "874a3ec51af4264e66ce350db35703053868e54eee18d0e3e0984107eacb635b"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN10studio_udp12SpectatorHub6retireERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/session_tools_test.cpp",
-          "sha256": "4973e9d1baae19ab64cc5318ae03fe142e61e97289e97cbab3794370c57d03db"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN10studio_udp12SpectatorHub6retireERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
-          "sha256": "4c5640d1a849c52d9c944cee83c1bff3de38545f0f9c54c554607a061942cfe9"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN10studio_udp12SpectatorHub7publishERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/session_tools_test.cpp",
-          "sha256": "021ce3d028ed384048252ac68483a77ab4a028487066f18cad9e2f84913899ee"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN10studio_udp12SpectatorHub7publishERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/udp_server.cpp",
-          "sha256": "28bdc4a319cdcb1196736b6d1b851fb311fcc4382b345762aae0d8c10a8d37d4"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN10studio_udp12SpectatorHubC2Ev",
-          "sha256": "ba0af378c1cfed409349a5b8389b8ee26e5771122a7fdfdfe75201c3f67e63a9"
-        },
-        {
-          "kind": "program",
-          "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
-        }
-      ],
-      "keepers": {
-        "classes": [
-          "studio_udp::SpectatorHub"
-        ],
-        "established_by": [
-          "studio_udp.SpectatorHub.SpectatorHub:b88d9f7579"
-        ],
-        "kept_by": [
-          "studio_udp.SpectatorHub.publish:2237b850e1",
-          "studio_udp.SpectatorHub.publish:4748328f0a",
-          "studio_udp.SpectatorHub.retire:0fd67003aa",
-          "studio_udp.SpectatorHub.retire:46b0be1264",
-          "studio_udp.SpectatorHub.attach:447dfc583b",
-          "studio_udp.SpectatorHub.attach:850a17ae2e",
-          "studio_udp.SpectatorHub.detach:9967738d72",
-          "studio_udp.SpectatorHub.detach:eb300cac13",
-          "studio_udp.SpectatorHub.view:624cfce16a",
-          "studio_udp.SpectatorHub.view_line:9edc52659a",
-          "studio_udp.SpectatorHub.view_line:f5225acd79",
-          "studio_udp.SpectatorHub.feed_count:356af62df2"
-        ],
-        "ended_by": [
-          "studio_udp.SpectatorHub.-SpectatorHub:48520396f6",
-          "studio_udp.SpectatorHub.-SpectatorHub:e7cb360d67"
-        ],
-        "wordings": []
-      }
-    },
-    {
-      "assumption_id": "hub-viewers",
-      "kind": "data_invariant",
-      "statement": "Between calls, watching_ is a std::map with at most 256 entries, one for each viewer with a feed. A feed has at most 16 viewers, and there are at most 16 feeds. A map without entries has no root, and its first and last links point back to its own header. watching_ is at offset 48 and its number of entries at offset 88 in the analysed build.",
-      "guarantor": "component_owner",
-      "guarantor_detail": "SpectatorHub: attach and detach are its only functions that change the map",
-      "formal_role": "hypothesis",
-      "lean_expr": "initialized(this_ + 56, 4) ∧ initialized(this_ + 64, 32) ∧ u64(this_ + 88) ≤ 256 ∧ (u64(this_ + 88) = 0 → ptr(this_ + 64) = null ∧ ptr(this_ + 72) = this_ + 56 ∧ ptr(this_ + 80) = this_ + 56)",
-      "origin": "model",
-      "source_refs": [
-        "gameserver/src/spectator.hpp: class SpectatorHub, watching_, attach, detach, kMaxFeedViewers",
-        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h"
-      ],
-      "describes": [
-        {
-          "kind": "function_closure",
-          "subject": "_ZN10studio_udp12SpectatorHub6attachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/session_tools_test.cpp",
-          "sha256": "2cad221c434ccea2d053a2ff8d6ba5be5ab07fc78918627725ead0326daf2c3e"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN10studio_udp12SpectatorHub6attachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/udp_server.cpp",
-          "sha256": "ee98ae92e32270038d4aac86607c59ca5d7ad6fca65c5fb8866d891c5aca56a7"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN10studio_udp12SpectatorHub6detachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/session_tools_test.cpp",
-          "sha256": "c632608e8b2f6e498d0dda462d6daca09b61302905ae52bf45b19c9d6756d0db"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN10studio_udp12SpectatorHub6detachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
-          "sha256": "874a3ec51af4264e66ce350db35703053868e54eee18d0e3e0984107eacb635b"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN10studio_udp12SpectatorHub6retireERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/session_tools_test.cpp",
-          "sha256": "4973e9d1baae19ab64cc5318ae03fe142e61e97289e97cbab3794370c57d03db"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN10studio_udp12SpectatorHub6retireERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
-          "sha256": "4c5640d1a849c52d9c944cee83c1bff3de38545f0f9c54c554607a061942cfe9"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN10studio_udp12SpectatorHub7publishERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/session_tools_test.cpp",
-          "sha256": "021ce3d028ed384048252ac68483a77ab4a028487066f18cad9e2f84913899ee"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN10studio_udp12SpectatorHub7publishERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/udp_server.cpp",
-          "sha256": "28bdc4a319cdcb1196736b6d1b851fb311fcc4382b345762aae0d8c10a8d37d4"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN10studio_udp12SpectatorHubC2Ev",
-          "sha256": "ba0af378c1cfed409349a5b8389b8ee26e5771122a7fdfdfe75201c3f67e63a9"
-        },
-        {
-          "kind": "program",
-          "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
-        }
-      ],
-      "keepers": {
-        "classes": [
-          "studio_udp::SpectatorHub"
-        ],
-        "established_by": [
-          "studio_udp.SpectatorHub.SpectatorHub:b88d9f7579"
-        ],
-        "kept_by": [
-          "studio_udp.SpectatorHub.publish:2237b850e1",
-          "studio_udp.SpectatorHub.publish:4748328f0a",
-          "studio_udp.SpectatorHub.retire:0fd67003aa",
-          "studio_udp.SpectatorHub.retire:46b0be1264",
-          "studio_udp.SpectatorHub.attach:447dfc583b",
-          "studio_udp.SpectatorHub.attach:850a17ae2e",
-          "studio_udp.SpectatorHub.detach:9967738d72",
-          "studio_udp.SpectatorHub.detach:eb300cac13",
-          "studio_udp.SpectatorHub.view:624cfce16a",
-          "studio_udp.SpectatorHub.view_line:9edc52659a",
-          "studio_udp.SpectatorHub.view_line:f5225acd79",
-          "studio_udp.SpectatorHub.feed_count:356af62df2"
-        ],
-        "ended_by": [
-          "studio_udp.SpectatorHub.-SpectatorHub:48520396f6",
-          "studio_udp.SpectatorHub.-SpectatorHub:e7cb360d67"
-        ],
-        "wordings": []
-      }
-    },
-    {
-      "assumption_id": "map-entries",
-      "kind": "library_behavior",
-      "statement": "feeds_ holds each feed under its name, and watching_ holds the address of the feed that each viewer watches. The C++ library keeps the entries of a std::map in a valid tree. Every entry is a live block of its own from operator new that holds the complete key and value, the links between the entries agree with each other and with the header, the keys are in order, and the map's count is the number of entries.",
-      "guarantor": "library",
-      "guarantor_detail": "std::map of the C++ library",
-      "formal_role": "ambient",
-      "lean_expr": null,
-      "origin": "model",
-      "source_refs": [
+        "gameserver/src/spectator.hpp: struct SpectatorFeed, class SpectatorHub, feeds_, publish, retire, attach, detach, kMaxFeeds, kMaxFeedViewers",
+        "gameserver/src/session_tools.hpp: SessionTools::on_spectate",
         "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h",
-        "gameserver/src/spectator.hpp: class SpectatorHub, feeds_, watching_"
+        "libstdc++ of GCC 13, bits/unique_ptr.h",
+        "libstdc++ of GCC 13, bits/basic_string.h",
+        "gameserver/src/udp_server.cpp: main, recv_buf",
+        "gameserver/src/session_tools.hpp: field_text"
       ],
       "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6attachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/session_tools_test.cpp",
+          "sha256": "2cad221c434ccea2d053a2ff8d6ba5be5ab07fc78918627725ead0326daf2c3e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6attachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/udp_server.cpp",
+          "sha256": "ee98ae92e32270038d4aac86607c59ca5d7ad6fca65c5fb8866d891c5aca56a7"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6detachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/session_tools_test.cpp",
+          "sha256": "c632608e8b2f6e498d0dda462d6daca09b61302905ae52bf45b19c9d6756d0db"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6detachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "874a3ec51af4264e66ce350db35703053868e54eee18d0e3e0984107eacb635b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6retireERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/session_tools_test.cpp",
+          "sha256": "4973e9d1baae19ab64cc5318ae03fe142e61e97289e97cbab3794370c57d03db"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6retireERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "4c5640d1a849c52d9c944cee83c1bff3de38545f0f9c54c554607a061942cfe9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub7publishERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/session_tools_test.cpp",
+          "sha256": "021ce3d028ed384048252ac68483a77ab4a028487066f18cad9e2f84913899ee"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub7publishERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/udp_server.cpp",
+          "sha256": "28bdc4a319cdcb1196736b6d1b851fb311fcc4382b345762aae0d8c10a8d37d4"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHubC2Ev",
+          "sha256": "ba0af378c1cfed409349a5b8389b8ee26e5771122a7fdfdfe75201c3f67e63a9"
+        },
         {
           "kind": "library",
           "subject": "_ZNKSt17_Rb_tree_iteratorISt4pairIKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedEEEptEv@gameserver/src/session_tools_test.cpp",
@@ -1292,21 +1196,6 @@
           "kind": "library",
           "subject": "_ZNKSt17_Rb_tree_iteratorISt4pairIKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteISA_EEEEptEv",
           "sha256": "303014736957e753bd3c761fa6543299028c20aeffc1c6d4ad280338c749dc99"
-        },
-        {
-          "kind": "library",
-          "subject": "_ZNKSt23_Rb_tree_const_iteratorISt4pairIKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedEEEptEv",
-          "sha256": "91411971899e876f35e87faec12dce6989ea3ae1531e6369b9ae27c016d98712"
-        },
-        {
-          "kind": "library",
-          "subject": "_ZNKSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEE3endEv",
-          "sha256": "8248ce3440e6dac4c02480fc3a726089dfd1bffad1ea0b2de7b8388aa09cd72a"
-        },
-        {
-          "kind": "library",
-          "subject": "_ZNKSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEE4findERSC_",
-          "sha256": "fe3aacac1c750c8c523222f2a61e6c1b98e863299fd354b56d806a725e81cba8"
         },
         {
           "kind": "library",
@@ -1392,8 +1281,627 @@
           "kind": "library",
           "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEED2Ev@gameserver/src/udp_server.cpp",
           "sha256": "b6693d4aca5cd167b059257003441dabbdf9da52f16e410be96b19995b65062e"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::SpectatorHub",
+          "studio_udp::SpectatorFeed"
+        ],
+        "established_by": [
+          "studio_udp.SpectatorHub.SpectatorHub:b88d9f7579"
+        ],
+        "kept_by": [
+          "studio_udp.SpectatorHub.publish:2237b850e1",
+          "studio_udp.SpectatorHub.publish:4748328f0a",
+          "studio_udp.SpectatorHub.retire:0fd67003aa",
+          "studio_udp.SpectatorHub.retire:46b0be1264",
+          "studio_udp.SpectatorHub.attach:447dfc583b",
+          "studio_udp.SpectatorHub.attach:850a17ae2e",
+          "studio_udp.SpectatorHub.detach:9967738d72",
+          "studio_udp.SpectatorHub.detach:eb300cac13",
+          "studio_udp.SpectatorHub.view:624cfce16a",
+          "studio_udp.SpectatorHub.view_line:9edc52659a",
+          "studio_udp.SpectatorHub.view_line:f5225acd79",
+          "studio_udp.SpectatorHub.feed_count:356af62df2"
+        ],
+        "ended_by": [
+          "studio_udp.SpectatorHub.-SpectatorHub:48520396f6",
+          "studio_udp.SpectatorHub.-SpectatorHub:e7cb360d67"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "hub-viewers",
+      "kind": "data_invariant",
+      "statement": "Between calls, watching_ is a valid std::map with at most 256 entries, one for each viewer with a feed. A feed has at most 16 viewers, and there are at most 16 feeds. Each entry is in a block of its own from operator new. It holds the name of the viewer, a live text of fewer than 65535 bytes, and the address of a feed that feeds_ holds. attach stores the address, and a feed is removed only when it has no viewers left. watching_ is at offset 48 and its number of entries at offset 88 in the analysed build, and an entry has 40 bytes with the address at offset 32. A name comes from the JSON text of one datagram, which main receives into 65535 bytes, and decoding a JSON string never makes it longer.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "SpectatorHub: attach and detach are its only functions that change the map",
+      "formal_role": "hypothesis",
+      "lean_expr": "map(this_ + 48, 40) ∧ u64(this_ + 88) ≤ 256 ∧ each(i, u64(this_ + 88), string(entry(this_ + 48, 40, i)) ∧ u64(entry(this_ + 48, 40, i) + 8) < 65535) ∧ each(j, u64(this_ + 88), ¬ each(i, u64(this_ + 40), ptr(entry(this_ + 48, 40, j) + 32) ≠ ptr(entry(this_, 40, i) + 32)))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/spectator.hpp: class SpectatorHub, watching_, attach, detach, retire, kMaxFeedViewers",
+        "gameserver/src/session_tools.hpp: SessionTools::on_spectate",
+        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h",
+        "libstdc++ of GCC 13, bits/basic_string.h",
+        "gameserver/src/udp_server.cpp: main, recv_buf",
+        "gameserver/src/session_tools.hpp: field_text"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6attachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/session_tools_test.cpp",
+          "sha256": "2cad221c434ccea2d053a2ff8d6ba5be5ab07fc78918627725ead0326daf2c3e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6attachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/udp_server.cpp",
+          "sha256": "ee98ae92e32270038d4aac86607c59ca5d7ad6fca65c5fb8866d891c5aca56a7"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6detachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/session_tools_test.cpp",
+          "sha256": "c632608e8b2f6e498d0dda462d6daca09b61302905ae52bf45b19c9d6756d0db"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6detachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "874a3ec51af4264e66ce350db35703053868e54eee18d0e3e0984107eacb635b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6retireERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/session_tools_test.cpp",
+          "sha256": "4973e9d1baae19ab64cc5318ae03fe142e61e97289e97cbab3794370c57d03db"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6retireERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "4c5640d1a849c52d9c944cee83c1bff3de38545f0f9c54c554607a061942cfe9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub7publishERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/session_tools_test.cpp",
+          "sha256": "021ce3d028ed384048252ac68483a77ab4a028487066f18cad9e2f84913899ee"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub7publishERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/udp_server.cpp",
+          "sha256": "28bdc4a319cdcb1196736b6d1b851fb311fcc4382b345762aae0d8c10a8d37d4"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHubC2Ev",
+          "sha256": "ba0af378c1cfed409349a5b8389b8ee26e5771122a7fdfdfe75201c3f67e63a9"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt17_Rb_tree_iteratorISt4pairIKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedEEEptEv@gameserver/src/session_tools_test.cpp",
+          "sha256": "40b4cc0568b75810ca5d76ea61209e4631414a2a26b6edecb2a95b39243f43de"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt17_Rb_tree_iteratorISt4pairIKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedEEEptEv@gameserver/src/udp_server.cpp",
+          "sha256": "dfbf716245ea159023f11962c95f3e973493114fb8b965eff1dbe1544e712d57"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt17_Rb_tree_iteratorISt4pairIKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteISA_EEEEptEv",
+          "sha256": "303014736957e753bd3c761fa6543299028c20aeffc1c6d4ad280338c749dc99"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEE4sizeEv",
+          "sha256": "1027135ba76994e01722610a397672e29346e660e4910e7de443e2e34fc3de8c"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEE3endEv",
+          "sha256": "130a34e3333822451a561f94051f6b54e6d70c502cbe380ddfcb8440a1b25cee"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEE4findERSC_",
+          "sha256": "181f57558d4a73657fe74a18c0fd651a97eb8a4861c6e8a5b985fc87dec93a35"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEE5eraseB5cxx11ESt17_Rb_tree_iteratorISD_E@gameserver/src/session_tools_test.cpp",
+          "sha256": "5ff85e0d6c938b0fcef87669f2b1fe452558c7232c742487c357bc3bec1c5153"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEE5eraseB5cxx11ESt17_Rb_tree_iteratorISD_E@gameserver/src/udp_server.cpp",
+          "sha256": "a0530d9e685ea02833e5f7041b152093e0c88bb30cd6cc7239d221a238651c25"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEED2Ev@gameserver/src/session_tools_test.cpp",
+          "sha256": "d0fdebefa36987ed5e099e65c160368fa9000e621a331b9ff8396b671d5a1d9e"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEED2Ev@gameserver/src/udp_server.cpp",
+          "sha256": "9b64ded22b107ca437aafccc29eaa5dc8d24cf220a0c236c21ea9ce815c58bba"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEEixERSC_@gameserver/src/session_tools_test.cpp",
+          "sha256": "3188666cc9473b3ab973e2eaae47042ccc142b8180bee7ca0c112e4d17c04ca4"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEEixERSC_@gameserver/src/udp_server.cpp",
+          "sha256": "a457317746283beaf90b4a4c0ae3a31cd43b62309472ada2d33e641b8a7fa022"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEE3endEv",
+          "sha256": "0d6c155df7ece2d49402b091ab04ce284f7e3a245d3ee72852a3e870fbd5c400"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEE4findERSF_",
+          "sha256": "11ec113b963605f0ffab0376c2d047f02b9d9c1b4f4374dcc044630e7800d373"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEE5eraseB5cxx11ESt17_Rb_tree_iteratorISG_E@gameserver/src/session_tools_test.cpp",
+          "sha256": "6f8ac8bf9ef05cfcf78d7a7ce9c347d6705e4008259d89058b06064b8cbe5947"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEE5eraseB5cxx11ESt17_Rb_tree_iteratorISG_E@gameserver/src/udp_server.cpp",
+          "sha256": "ce274a4989378f2f36850a721c79d209783ef5022fb017171e31ad9b2901a765"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEE7emplaceIJRSF_SB_EEESE_ISt17_Rb_tree_iteratorISG_EbEDpOT_@gameserver/src/session_tools_test.cpp",
+          "sha256": "da34e959496941a5bf2c0149f8b553374be2b285b5e420508d2629417d1a858a"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEE7emplaceIJRSF_SB_EEESE_ISt17_Rb_tree_iteratorISG_EbEDpOT_@gameserver/src/udp_server.cpp",
+          "sha256": "1688e3a4f8971f6132e79b9fbaaebde93c2ca5e707d994dfdfc065a56950177f"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEED2Ev@gameserver/src/session_tools_test.cpp",
+          "sha256": "c17fd2a5c2cc595e6758edca4e81e7698fe99a26b7ff4acdcd17d8774d84c8de"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEED2Ev@gameserver/src/udp_server.cpp",
+          "sha256": "b6693d4aca5cd167b059257003441dabbdf9da52f16e410be96b19995b65062e"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::SpectatorHub"
+        ],
+        "established_by": [
+          "studio_udp.SpectatorHub.SpectatorHub:b88d9f7579"
+        ],
+        "kept_by": [
+          "studio_udp.SpectatorHub.publish:2237b850e1",
+          "studio_udp.SpectatorHub.publish:4748328f0a",
+          "studio_udp.SpectatorHub.retire:0fd67003aa",
+          "studio_udp.SpectatorHub.retire:46b0be1264",
+          "studio_udp.SpectatorHub.attach:447dfc583b",
+          "studio_udp.SpectatorHub.attach:850a17ae2e",
+          "studio_udp.SpectatorHub.detach:9967738d72",
+          "studio_udp.SpectatorHub.detach:eb300cac13",
+          "studio_udp.SpectatorHub.view:624cfce16a",
+          "studio_udp.SpectatorHub.view_line:9edc52659a",
+          "studio_udp.SpectatorHub.view_line:f5225acd79",
+          "studio_udp.SpectatorHub.feed_count:356af62df2"
+        ],
+        "ended_by": [
+          "studio_udp.SpectatorHub.-SpectatorHub:48520396f6",
+          "studio_udp.SpectatorHub.-SpectatorHub:e7cb360d67"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "hub-apart",
+      "kind": "data_invariant",
+      "statement": "Between calls, the entries of feeds_ and watching_, the feeds and their texts share no memory with each other or with the hub. The name in an entry is stored inside the entry or in a block of its own, each feed is a block of its own, and each text of a feed is stored inside the feed or in a block of its own. publish makes the feed and copies the name twice and the frame, and attach copies the name of the viewer.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "SpectatorHub: publish, retire, attach and detach are its only functions that change the maps",
+      "formal_role": "hypothesis",
+      "lean_expr": "disjoint((this_, 96), owned(map(this_, 40)), each(i, u64(this_ + 40), owned(string(entry(this_, 40, i)))), each(i, u64(this_ + 40), (ptr(entry(this_, 40, i) + 32), 80)), each(i, u64(this_ + 40), owned(string(ptr(entry(this_, 40, i) + 32)))), each(i, u64(this_ + 40), owned(string(ptr(entry(this_, 40, i) + 32) + 32))), owned(map(this_ + 48, 40)), each(i, u64(this_ + 88), owned(string(entry(this_ + 48, 40, i)))))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/spectator.hpp: class SpectatorHub, feeds_, watching_, publish, attach",
+        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h",
+        "libstdc++ of GCC 13, bits/unique_ptr.h",
+        "libstdc++ of GCC 13, bits/basic_string.h"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6attachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/session_tools_test.cpp",
+          "sha256": "2cad221c434ccea2d053a2ff8d6ba5be5ab07fc78918627725ead0326daf2c3e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6attachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/udp_server.cpp",
+          "sha256": "ee98ae92e32270038d4aac86607c59ca5d7ad6fca65c5fb8866d891c5aca56a7"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6detachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/session_tools_test.cpp",
+          "sha256": "c632608e8b2f6e498d0dda462d6daca09b61302905ae52bf45b19c9d6756d0db"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6detachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "874a3ec51af4264e66ce350db35703053868e54eee18d0e3e0984107eacb635b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6retireERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/session_tools_test.cpp",
+          "sha256": "4973e9d1baae19ab64cc5318ae03fe142e61e97289e97cbab3794370c57d03db"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6retireERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "4c5640d1a849c52d9c944cee83c1bff3de38545f0f9c54c554607a061942cfe9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub7publishERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/session_tools_test.cpp",
+          "sha256": "021ce3d028ed384048252ac68483a77ab4a028487066f18cad9e2f84913899ee"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub7publishERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/udp_server.cpp",
+          "sha256": "28bdc4a319cdcb1196736b6d1b851fb311fcc4382b345762aae0d8c10a8d37d4"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHubC2Ev",
+          "sha256": "ba0af378c1cfed409349a5b8389b8ee26e5771122a7fdfdfe75201c3f67e63a9"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt17_Rb_tree_iteratorISt4pairIKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedEEEptEv@gameserver/src/session_tools_test.cpp",
+          "sha256": "40b4cc0568b75810ca5d76ea61209e4631414a2a26b6edecb2a95b39243f43de"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt17_Rb_tree_iteratorISt4pairIKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedEEEptEv@gameserver/src/udp_server.cpp",
+          "sha256": "dfbf716245ea159023f11962c95f3e973493114fb8b965eff1dbe1544e712d57"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt17_Rb_tree_iteratorISt4pairIKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteISA_EEEEptEv",
+          "sha256": "303014736957e753bd3c761fa6543299028c20aeffc1c6d4ad280338c749dc99"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEE4sizeEv",
+          "sha256": "1027135ba76994e01722610a397672e29346e660e4910e7de443e2e34fc3de8c"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEE3endEv",
+          "sha256": "130a34e3333822451a561f94051f6b54e6d70c502cbe380ddfcb8440a1b25cee"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEE4findERSC_",
+          "sha256": "181f57558d4a73657fe74a18c0fd651a97eb8a4861c6e8a5b985fc87dec93a35"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEE5eraseB5cxx11ESt17_Rb_tree_iteratorISD_E@gameserver/src/session_tools_test.cpp",
+          "sha256": "5ff85e0d6c938b0fcef87669f2b1fe452558c7232c742487c357bc3bec1c5153"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEE5eraseB5cxx11ESt17_Rb_tree_iteratorISD_E@gameserver/src/udp_server.cpp",
+          "sha256": "a0530d9e685ea02833e5f7041b152093e0c88bb30cd6cc7239d221a238651c25"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEED2Ev@gameserver/src/session_tools_test.cpp",
+          "sha256": "d0fdebefa36987ed5e099e65c160368fa9000e621a331b9ff8396b671d5a1d9e"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEED2Ev@gameserver/src/udp_server.cpp",
+          "sha256": "9b64ded22b107ca437aafccc29eaa5dc8d24cf220a0c236c21ea9ce815c58bba"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEEixERSC_@gameserver/src/session_tools_test.cpp",
+          "sha256": "3188666cc9473b3ab973e2eaae47042ccc142b8180bee7ca0c112e4d17c04ca4"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEEixERSC_@gameserver/src/udp_server.cpp",
+          "sha256": "a457317746283beaf90b4a4c0ae3a31cd43b62309472ada2d33e641b8a7fa022"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEE3endEv",
+          "sha256": "0d6c155df7ece2d49402b091ab04ce284f7e3a245d3ee72852a3e870fbd5c400"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEE4findERSF_",
+          "sha256": "11ec113b963605f0ffab0376c2d047f02b9d9c1b4f4374dcc044630e7800d373"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEE5eraseB5cxx11ESt17_Rb_tree_iteratorISG_E@gameserver/src/session_tools_test.cpp",
+          "sha256": "6f8ac8bf9ef05cfcf78d7a7ce9c347d6705e4008259d89058b06064b8cbe5947"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEE5eraseB5cxx11ESt17_Rb_tree_iteratorISG_E@gameserver/src/udp_server.cpp",
+          "sha256": "ce274a4989378f2f36850a721c79d209783ef5022fb017171e31ad9b2901a765"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEE7emplaceIJRSF_SB_EEESE_ISt17_Rb_tree_iteratorISG_EbEDpOT_@gameserver/src/session_tools_test.cpp",
+          "sha256": "da34e959496941a5bf2c0149f8b553374be2b285b5e420508d2629417d1a858a"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEE7emplaceIJRSF_SB_EEESE_ISt17_Rb_tree_iteratorISG_EbEDpOT_@gameserver/src/udp_server.cpp",
+          "sha256": "1688e3a4f8971f6132e79b9fbaaebde93c2ca5e707d994dfdfc065a56950177f"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEED2Ev@gameserver/src/session_tools_test.cpp",
+          "sha256": "c17fd2a5c2cc595e6758edca4e81e7698fe99a26b7ff4acdcd17d8774d84c8de"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEED2Ev@gameserver/src/udp_server.cpp",
+          "sha256": "b6693d4aca5cd167b059257003441dabbdf9da52f16e410be96b19995b65062e"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::SpectatorHub",
+          "studio_udp::SpectatorFeed"
+        ],
+        "established_by": [
+          "studio_udp.SpectatorHub.SpectatorHub:b88d9f7579"
+        ],
+        "kept_by": [
+          "studio_udp.SpectatorHub.publish:2237b850e1",
+          "studio_udp.SpectatorHub.publish:4748328f0a",
+          "studio_udp.SpectatorHub.retire:0fd67003aa",
+          "studio_udp.SpectatorHub.retire:46b0be1264",
+          "studio_udp.SpectatorHub.attach:447dfc583b",
+          "studio_udp.SpectatorHub.attach:850a17ae2e",
+          "studio_udp.SpectatorHub.detach:9967738d72",
+          "studio_udp.SpectatorHub.detach:eb300cac13",
+          "studio_udp.SpectatorHub.view:624cfce16a",
+          "studio_udp.SpectatorHub.view_line:9edc52659a",
+          "studio_udp.SpectatorHub.view_line:f5225acd79",
+          "studio_udp.SpectatorHub.feed_count:356af62df2"
+        ],
+        "ended_by": [
+          "studio_udp.SpectatorHub.-SpectatorHub:48520396f6",
+          "studio_udp.SpectatorHub.-SpectatorHub:e7cb360d67"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "viewers-counted",
+      "kind": "data_invariant",
+      "statement": "Between calls, the number of viewers of each feed is the number of entries in watching_ that hold its address. attach and detach change both together, publish makes a feed without viewers, and no other function changes either of them. attach counts a viewer before the map makes the entry, so this rests on the condition that requests for memory succeed.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "SpectatorHub: attach and detach are its only functions that change the map",
+      "formal_role": "hypothesis",
+      "lean_expr": "each(i, u64(this_ + 40), u8(ptr(entry(this_, 40, i) + 32) + 72) = total(j, 256, 1 if j < u64(this_ + 88) ∧ ptr(entry(this_ + 48, 40, j) + 32) = ptr(entry(this_, 40, i) + 32)))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/spectator.hpp: class SpectatorHub, attach, detach, publish, retire"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6attachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/session_tools_test.cpp",
+          "sha256": "2cad221c434ccea2d053a2ff8d6ba5be5ab07fc78918627725ead0326daf2c3e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6attachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/udp_server.cpp",
+          "sha256": "ee98ae92e32270038d4aac86607c59ca5d7ad6fca65c5fb8866d891c5aca56a7"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6detachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/session_tools_test.cpp",
+          "sha256": "c632608e8b2f6e498d0dda462d6daca09b61302905ae52bf45b19c9d6756d0db"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6detachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "874a3ec51af4264e66ce350db35703053868e54eee18d0e3e0984107eacb635b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6retireERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/session_tools_test.cpp",
+          "sha256": "4973e9d1baae19ab64cc5318ae03fe142e61e97289e97cbab3794370c57d03db"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6retireERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "4c5640d1a849c52d9c944cee83c1bff3de38545f0f9c54c554607a061942cfe9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub7publishERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/session_tools_test.cpp",
+          "sha256": "021ce3d028ed384048252ac68483a77ab4a028487066f18cad9e2f84913899ee"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub7publishERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/udp_server.cpp",
+          "sha256": "28bdc4a319cdcb1196736b6d1b851fb311fcc4382b345762aae0d8c10a8d37d4"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHubC2Ev",
+          "sha256": "ba0af378c1cfed409349a5b8389b8ee26e5771122a7fdfdfe75201c3f67e63a9"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt17_Rb_tree_iteratorISt4pairIKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedEEEptEv@gameserver/src/session_tools_test.cpp",
+          "sha256": "40b4cc0568b75810ca5d76ea61209e4631414a2a26b6edecb2a95b39243f43de"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt17_Rb_tree_iteratorISt4pairIKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedEEEptEv@gameserver/src/udp_server.cpp",
+          "sha256": "dfbf716245ea159023f11962c95f3e973493114fb8b965eff1dbe1544e712d57"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt17_Rb_tree_iteratorISt4pairIKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteISA_EEEEptEv",
+          "sha256": "303014736957e753bd3c761fa6543299028c20aeffc1c6d4ad280338c749dc99"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEE4sizeEv",
+          "sha256": "1027135ba76994e01722610a397672e29346e660e4910e7de443e2e34fc3de8c"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEE3endEv",
+          "sha256": "130a34e3333822451a561f94051f6b54e6d70c502cbe380ddfcb8440a1b25cee"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEE4findERSC_",
+          "sha256": "181f57558d4a73657fe74a18c0fd651a97eb8a4861c6e8a5b985fc87dec93a35"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEE5eraseB5cxx11ESt17_Rb_tree_iteratorISD_E@gameserver/src/session_tools_test.cpp",
+          "sha256": "5ff85e0d6c938b0fcef87669f2b1fe452558c7232c742487c357bc3bec1c5153"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEE5eraseB5cxx11ESt17_Rb_tree_iteratorISD_E@gameserver/src/udp_server.cpp",
+          "sha256": "a0530d9e685ea02833e5f7041b152093e0c88bb30cd6cc7239d221a238651c25"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEED2Ev@gameserver/src/session_tools_test.cpp",
+          "sha256": "d0fdebefa36987ed5e099e65c160368fa9000e621a331b9ff8396b671d5a1d9e"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEED2Ev@gameserver/src/udp_server.cpp",
+          "sha256": "9b64ded22b107ca437aafccc29eaa5dc8d24cf220a0c236c21ea9ce815c58bba"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEEixERSC_@gameserver/src/session_tools_test.cpp",
+          "sha256": "3188666cc9473b3ab973e2eaae47042ccc142b8180bee7ca0c112e4d17c04ca4"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEEixERSC_@gameserver/src/udp_server.cpp",
+          "sha256": "a457317746283beaf90b4a4c0ae3a31cd43b62309472ada2d33e641b8a7fa022"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEE3endEv",
+          "sha256": "0d6c155df7ece2d49402b091ab04ce284f7e3a245d3ee72852a3e870fbd5c400"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEE4findERSF_",
+          "sha256": "11ec113b963605f0ffab0376c2d047f02b9d9c1b4f4374dcc044630e7800d373"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEE5eraseB5cxx11ESt17_Rb_tree_iteratorISG_E@gameserver/src/session_tools_test.cpp",
+          "sha256": "6f8ac8bf9ef05cfcf78d7a7ce9c347d6705e4008259d89058b06064b8cbe5947"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEE5eraseB5cxx11ESt17_Rb_tree_iteratorISG_E@gameserver/src/udp_server.cpp",
+          "sha256": "ce274a4989378f2f36850a721c79d209783ef5022fb017171e31ad9b2901a765"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEE7emplaceIJRSF_SB_EEESE_ISt17_Rb_tree_iteratorISG_EbEDpOT_@gameserver/src/session_tools_test.cpp",
+          "sha256": "da34e959496941a5bf2c0149f8b553374be2b285b5e420508d2629417d1a858a"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEE7emplaceIJRSF_SB_EEESE_ISt17_Rb_tree_iteratorISG_EbEDpOT_@gameserver/src/udp_server.cpp",
+          "sha256": "1688e3a4f8971f6132e79b9fbaaebde93c2ca5e707d994dfdfc065a56950177f"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEED2Ev@gameserver/src/session_tools_test.cpp",
+          "sha256": "c17fd2a5c2cc595e6758edca4e81e7698fe99a26b7ff4acdcd17d8774d84c8de"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEED2Ev@gameserver/src/udp_server.cpp",
+          "sha256": "b6693d4aca5cd167b059257003441dabbdf9da52f16e410be96b19995b65062e"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::SpectatorHub",
+          "studio_udp::SpectatorFeed"
+        ],
+        "established_by": [
+          "studio_udp.SpectatorHub.SpectatorHub:b88d9f7579"
+        ],
+        "kept_by": [
+          "studio_udp.SpectatorHub.publish:2237b850e1",
+          "studio_udp.SpectatorHub.publish:4748328f0a",
+          "studio_udp.SpectatorHub.retire:0fd67003aa",
+          "studio_udp.SpectatorHub.retire:46b0be1264",
+          "studio_udp.SpectatorHub.attach:447dfc583b",
+          "studio_udp.SpectatorHub.attach:850a17ae2e",
+          "studio_udp.SpectatorHub.detach:9967738d72",
+          "studio_udp.SpectatorHub.detach:eb300cac13",
+          "studio_udp.SpectatorHub.view:624cfce16a",
+          "studio_udp.SpectatorHub.view_line:9edc52659a",
+          "studio_udp.SpectatorHub.view_line:f5225acd79",
+          "studio_udp.SpectatorHub.feed_count:356af62df2"
+        ],
+        "ended_by": [
+          "studio_udp.SpectatorHub.-SpectatorHub:48520396f6",
+          "studio_udp.SpectatorHub.-SpectatorHub:e7cb360d67"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "feed-name",
@@ -1445,11 +1953,11 @@
     {
       "assumption_id": "feed-name-apart",
       "kind": "caller_obligation",
-      "statement": "name and its text are no part of the object. name is a local variable or a temporary value of the caller with a text of its own.",
+      "statement": "name and its text are no part of the object, of its maps or of anything that their entries hold. name is a local variable or a temporary value of the caller with a text of its own.",
       "guarantor": "caller",
       "guarantor_detail": "SessionTools::on_spectate",
       "formal_role": "hypothesis",
-      "lean_expr": "separate(this_, 96, name, 32) ∧ separate(this_, 96, ptr(name), u64(name + 8) + 1)",
+      "lean_expr": "separate(this_, 96, name, 32) ∧ separate(this_, 96, ptr(name), u64(name + 8) + 1) ∧ apart(map(this_, 40), string(name)) ∧ each(i, u64(this_ + 40), apart(owned(string(entry(this_, 40, i))), string(name)) ∧ apart(string(name), ptr(entry(this_, 40, i) + 32), 80) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32))), string(name)) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32) + 32)), string(name))) ∧ apart(map(this_ + 48, 40), string(name)) ∧ each(i, u64(this_ + 88), apart(owned(string(entry(this_ + 48, 40, i))), string(name)))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/session_tools.hpp: SessionTools::on_spectate"
@@ -1543,11 +2051,11 @@
     {
       "assumption_id": "viewer-apart",
       "kind": "caller_obligation",
-      "statement": "viewer and its text are no part of the object. viewer is a local variable or a temporary value of the caller with a text of its own.",
+      "statement": "viewer and its text are no part of the object, of its maps or of anything that their entries hold. viewer is a local variable or a temporary value of the caller with a text of its own.",
       "guarantor": "caller",
       "guarantor_detail": "SessionTools::on_spectate, SpectatorHub::attach and SpectatorHub::view_line",
       "formal_role": "hypothesis",
-      "lean_expr": "separate(this_, 96, viewer, 32) ∧ separate(this_, 96, ptr(viewer), u64(viewer + 8) + 1)",
+      "lean_expr": "separate(this_, 96, viewer, 32) ∧ separate(this_, 96, ptr(viewer), u64(viewer + 8) + 1) ∧ apart(map(this_, 40), string(viewer)) ∧ each(i, u64(this_ + 40), apart(owned(string(entry(this_, 40, i))), string(viewer)) ∧ apart(string(viewer), ptr(entry(this_, 40, i) + 32), 80) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32))), string(viewer)) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32) + 32)), string(viewer))) ∧ apart(map(this_ + 48, 40), string(viewer)) ∧ each(i, u64(this_ + 88), apart(owned(string(entry(this_ + 48, 40, i))), string(viewer)))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/session_tools.hpp: SessionTools::on_spectate",
@@ -1594,11 +2102,11 @@
     {
       "assumption_id": "frame-text",
       "kind": "caller_obligation",
-      "statement": "frame is a live std::string of at most 512 bytes that is no part of the hub. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. The client chooses the text. on_spectate cuts it to the length that clip_length gives, which is at most 512, and passes a temporary value.",
+      "statement": "frame is a live std::string of at most 512 bytes that is no part of the hub, of an entry of its maps or of a feed. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. The client chooses the text. on_spectate cuts it to the length that clip_length gives, which is at most 512, and passes a temporary value.",
       "guarantor": "caller",
       "guarantor_detail": "SessionTools::on_spectate, through clip_length",
       "formal_role": "hypothesis",
-      "lean_expr": "aligned(frame, 8) ∧ u64(frame + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(frame), u64(frame + 8) + 1) ∧ u64(frame + 8) ≤ 512 ∧ separate(this_, 96, frame, 32) ∧ separate(this_, 96, ptr(frame), u64(frame + 8) + 1)",
+      "lean_expr": "aligned(frame, 8) ∧ u64(frame + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(frame), u64(frame + 8) + 1) ∧ u64(frame + 8) ≤ 512 ∧ separate(this_, 96, frame, 32) ∧ separate(this_, 96, ptr(frame), u64(frame + 8) + 1) ∧ apart(map(this_, 40), string(frame)) ∧ each(i, u64(this_ + 40), apart(owned(string(entry(this_, 40, i))), string(frame)) ∧ apart(string(frame), ptr(entry(this_, 40, i) + 32), 80) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32))), string(frame)) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32) + 32)), string(frame))) ∧ apart(map(this_ + 48, 40), string(frame)) ∧ each(i, u64(this_ + 88), apart(owned(string(entry(this_ + 48, 40, i))), string(frame)))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/session_tools.hpp: SessionTools::on_spectate",
@@ -1713,11 +2221,11 @@
     {
       "assumption_id": "line-result",
       "kind": "caller_obligation",
-      "statement": "agg_result is live, aligned storage that the compiler reserves in the caller for this one result. It is no part of the hub or of viewer.",
+      "statement": "agg_result is live, aligned storage that the compiler reserves in the caller for this one result. It is no part of the hub, of its maps and feeds or of viewer.",
       "guarantor": "caller",
       "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
       "formal_role": "hypothesis",
-      "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8) ∧ separate(agg_result, 32, this_, 96) ∧ separate(agg_result, 32, viewer, 32) ∧ separate(agg_result, 32, ptr(viewer), u64(viewer + 8) + 1)",
+      "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8) ∧ separate(agg_result, 32, this_, 96) ∧ separate(agg_result, 32, viewer, 32) ∧ separate(agg_result, 32, ptr(viewer), u64(viewer + 8) + 1) ∧ apart(map(this_, 40), agg_result, 32) ∧ each(i, u64(this_ + 40), apart(owned(string(entry(this_, 40, i))), agg_result, 32) ∧ separate(agg_result, 32, ptr(entry(this_, 40, i) + 32), 80) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32))), agg_result, 32) ∧ apart(owned(string(ptr(entry(this_, 40, i) + 32) + 32)), agg_result, 32)) ∧ apart(map(this_ + 48, 40), agg_result, 32) ∧ each(i, u64(this_ + 88), apart(owned(string(entry(this_ + 48, 40, i))), agg_result, 32))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/spectator.hpp: SpectatorHub::view_line",
@@ -1873,7 +2381,7 @@
       "guarantor": "component_owner",
       "guarantor_detail": "SpectatorHub: publish, retire, attach and detach write the members of a feed",
       "formal_role": "hypothesis",
-      "lean_expr": "initialized(this_ + 64, 10) ∧ u8(this_ + 72) ≤ 16 ∧ u8(this_ + 73) ≤ 1",
+      "lean_expr": "plain(this_ + 64, 10) ∧ u8(this_ + 72) ≤ 16 ∧ u8(this_ + 73) ≤ 1",
       "origin": "model",
       "source_refs": [
         "gameserver/src/spectator.hpp: struct SpectatorFeed, class SpectatorHub, kMaxFeedViewers"
@@ -1928,8 +2436,8 @@
   ],
   "exclusions": [
     {
-      "subject": "the entries of a std::map",
-      "reason": "The conditions describe the header of a map and its number of entries. What the entries hold is only said in words, so a result about a function that searches or changes a map stays open. A description of std::map that several contracts share can replace the condition in words."
+      "subject": "the order of the keys in a std::map",
+      "reason": "The conditions say that a std::map is a valid tree with the right links, colours and number of entries. They don't say that its keys are in order or differ from each other. A proof holds for any order. An input that fails can hold a map that no program builds, so its keys have to be checked before it confirms a finding."
     },
     {
       "subject": "what a client sends in a request",

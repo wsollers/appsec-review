@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from functools import cached_property
 import json
 from typing import Any
 
@@ -18,9 +19,16 @@ from appsec_review.lean.determination.acceptance import (
     undecided,
 )
 from appsec_review.lean.determination.claims import Claim
-from appsec_review.lean.determination.component import BuildDifference, FactKeepers, Precondition, Program
+from appsec_review.lean.determination.component import (
+    BuildDifference,
+    ComponentContract,
+    FactKeepers,
+    Precondition,
+    Program,
+)
 from appsec_review.lean.determination.dependencies import DecisionState
-from appsec_review.lean.determination.identity import Cost, SourceLocation
+from appsec_review.lean.determination.identity import Cost, Dependency, SourceLocation
+from appsec_review.lean.determination.inventory import IncompleteUnit
 from appsec_review.lean.determination.proposition import FrozenProposition, Property
 from appsec_review.lean.determination.result import (
     DeterminationResult,
@@ -30,6 +38,8 @@ from appsec_review.lean.determination.result import (
 from appsec_review.lean.determination.searching import DefinitionSearch, NameUse, ProgramSearch
 from appsec_review.lean.determination.statement_check import index_checks, outside_answer_task
 from appsec_review.lean.determination.tracing import follow_claim, removal_evidence
+from appsec_review.lean.extract.manifest import one_thread
+from appsec_review.storage.atomic import canonical_json_sha256
 from tests.unit.lean_determination.examples import (
     AUTHOR,
     CHECKER,
@@ -42,6 +52,7 @@ from tests.unit.lean_determination.examples import (
     claim,
     closed,
     confirmed,
+    ending,
     finished,
     freeze,
     function,
@@ -190,8 +201,12 @@ def test_confirmation_needs_a_failure_of_the_native_code_that_was_claimed(change
 
 def reopened(result: DeterminationResult, reason: R, subject: str | None = None,
              **changes: Any) -> DeterminationResult:
+    """The result as an undecided one. Unlike a confirmation it also rests on the models that it uses being right."""
+    models = {Dependency(V.DependencyKind.MODEL_DISAGREEMENT, row.function_id, canonical_json_sha256(["contradicted"]))
+              for row in result.correspondence}
     return replace(result, outcome=V.Outcome.UNDECIDED, undecided_reason=reason, undecided_subject=subject,
-                   ruled_out_inputs=None, **changes)
+                   ruled_out_inputs=None, depends_on=tuple(sorted({*result.depends_on, *models}, key=lambda row: row.key)),
+                   **changes)
 
 
 def test_a_failure_seen_only_below_an_entry_function_is_kept_with_its_reason() -> None:
@@ -281,6 +296,47 @@ def test_a_function_without_agreement_with_the_native_code_refutes_nothing() -> 
         record, level=V.CorrespondenceLevel.NONE, reason="No native build.", native_build=None, tested=None)})
     assert check_determination(refuted(target, row, proposition, state=state), row, proposition, state) == (
         "function read_u16 has no correspondence evidence",)
+
+
+@pytest.mark.parametrize("settings, reason, said", [
+    (ending(), None, ""),
+    *((ending(kind), R.DESCRIPTION_CONTRADICTED if kind in (V.ReturnKind.RETURNS, V.ReturnKind.RUNS_OFF_END) 
+       else R.ASSUMPTION_UNCONFIRMED, f"Its code says {kind.value}. ({PATH}:305)") for kind in V.ReturnKind),
+    (ending(V.ReturnKind.UNKNOWN, V.ReturnKind.RETURNS), R.DESCRIPTION_CONTRADICTED,
+     "never returns, but its compiled code can return"),
+    (ending(V.ReturnKind.RETURNS, caller="serve", scope=("parse", "read_u16", "serve")), None, ""),
+], ids=["confirmed", *(kind.value for kind in V.ReturnKind), "unknown-and-returns", "not-called-here"])
+def test_nothing_is_refuted_on_never_returns_unless_the_compiled_code_confirms_it(
+        settings: dict[str, Any], reason: V.UndecidedReason | None, said: str) -> None:
+    target, row, proposition, state = case(Target(**settings))
+    found = [(item.reason, item.subject) for item in refutation_obstacles(row, proposition, state)]
+    assert found == ([] if reason is None else [(reason, "external:recv")])
+    assert all(said in item.text for item in refutation_obstacles(row, proposition, state))
+    assert bool(check_determination(refuted(target, row, proposition), row, proposition, state)) == bool(reason)
+    assert check_determination(confirmed(target, row, proposition), row, proposition, state) == ()
+
+
+class Alone(Target):
+    """A contract that asks nothing of whoever calls its functions."""
+
+    @cached_property
+    def contract(self) -> ComponentContract:
+        base = Target.contract.func(self)
+        return closed(replace(base, assumptions=(), functions=tuple(
+            replace(row, preconditions=()) for row in base.functions)))
+
+
+@pytest.mark.parametrize("missing", [(), (IncompleteUnit("src/other.cpp", "clang stopped with an error"),)],
+                         ids=["all-compiled", "one-file-missing"])
+def test_nothing_is_refuted_while_a_file_of_the_build_was_not_compiled(missing: tuple[IncompleteUnit, ...]) -> None:
+    """Even if the function asks nothing of its callers, a thread in the missing file could change its memory."""
+    bare = Alone(incomplete=missing)
+    target = replace(bare, generated=tuple(
+        (name, one_thread(name, name, bare.graph)) for name in ("parse", "read_u16")))
+    _, row, proposition, state = case(target)
+    assert [(item.reason, item.subject) for item in refutation_obstacles(row, proposition, state)] == [
+        (R.ASSUMPTION_NOT_SUPPORTED, "model:one-thread:parse")] * len(missing)
+    assert bool(check_determination(refuted(target, row, proposition), row, proposition, state)) == bool(missing)
 
 
 def test_a_refutation_says_what_was_proved_and_whose_duty_was_only_judged() -> None:
@@ -388,6 +444,14 @@ def test_a_confirmation_keeps_to_the_limits_of_the_function_it_started_at() -> N
     assert check_determination(refuted(target, row, proposition), row, proposition, state) == ()
 
 
+OUT_OF_ORDER = "the run started with a std::map whose keys are not in order, and no program can build one"
+
+
+def with_keys(result: DeterminationResult, ascending: bool) -> DeterminationResult:
+    assert result.counterexample is not None and result.counterexample.native is not None
+    return with_part("counterexample", native=replace(result.counterexample.native, map_keys_ascending=ascending))(result)
+
+
 @pytest.mark.parametrize("said, only", [
     ("map(p, 64)", False), ("map(p, 64)", True), ("p = null \u2228 u64(p + 40) = 1 \u2227 u8(entry(p, 64, 0)) = 7", False),
 ], ids=["map", "limit", "entry"])
@@ -403,6 +467,27 @@ def test_a_run_that_started_with_a_map_confirms_nothing_until_its_keys_are_check
     assert check_determination(refuted(target, row, proposition), row, proposition, state) == ()
     whole = confirmed(target, row, proposition, run=native("network", V.ReproductionLevel.PROGRAM))
     assert check_determination(whole, row, proposition, state) == (), "a program builds its maps itself"
+    assert check_determination(with_keys(result, True), row, proposition, state) == ()
+    assert check_determination(with_keys(result, False), row, proposition, state) == (OUT_OF_ORDER,)
+    assert check_determination(reopened(with_keys(result, True), R.MAP_ORDER_NOT_CHECKED, "parse"), row, proposition,
+                               state) == ("the result keeps no failure of a run that started with an unchecked std::map",)
+
+
+def test_a_map_out_of_order_blocks_also_when_no_condition_names_it() -> None:
+    target, row, proposition, state = case()
+    result = with_keys(confirmed(target, row, proposition), False)
+    assert check_determination(result, row, proposition, state) == (OUT_OF_ORDER,)
+    assert check_determination(reopened(result, R.MAP_ORDER_NOT_CHECKED, "parse"), row, proposition, state) == ()
+
+
+def test_a_run_says_whether_its_keys_were_in_order_only_if_that_was_checked() -> None:
+    target, row, proposition, _ = case()
+    silent = confirmed(target, row, proposition)
+    assert "map_keys_ascending" not in json.dumps(closed(silent).to_dict())
+    assert closed(with_keys(silent, False)) == with_keys(silent, False)
+    whole = with_keys(confirmed(target, row, proposition, run=native("network", V.ReproductionLevel.PROGRAM)), True)
+    with pytest.raises(ValueError, match="is a run of the whole program, which builds its maps itself"):
+        closed(whole)
 
 
 @pytest.mark.parametrize("reason", sorted(R))

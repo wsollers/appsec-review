@@ -6,7 +6,12 @@
 # against "<path> <qualified name>", and the first component that matches gets the function. New code that
 # matches none stops the tool. No network datagram reaches a `deferred` component. A component's file may
 # have [macros] and [[outside]] rows of its own. The macros work in that file only. The rows count for every
-# component, so each symbol may appear only once.
+# component, so each symbol may appear only once. If a row says `by_contract = true`, the effect of a call also
+# depends on what the caller does next. Each component that reaches the function says so in [[outside_use]].
+#
+# A [[fact]] is about objects that functions of several components change. Each of these components names it in
+# an [[assumption]] and says there which of its functions make the fact true, keep it and end it. A [[fact]] with
+# another `kind` is an assumption that several components need in the same words.
 #
 # The build holds the dedicated server, the game client and the tools. `every_program = true` in a component's
 # file says that each of its facts about callers was checked for all of them. Without it, the contract says that
@@ -19,7 +24,7 @@ schema = "appsec-review/ddnet-udp-components/1"
 profile = "linux-x86_64-clang18-relwithdebinfo"
 scope = '^src/engine/shared/(network|packer|compression|huffman|snapshot|protocol|uuid_manager|ringbuffer)'
 components = ["codec", "packet", "message-id", "snapshot", "client-buffers", "connection", "server", "client", "console"]
-libraries = ["glibc-2.39"]
+libraries = ["glibc-2.39", "libstdcxx-14.2.0"]
 
 [build]
 cmake = [
@@ -99,6 +104,18 @@ unread_start = "ptr($1 + {CUnpacker.m_pCurrent})"
 unread_bytes = """
 plain({unread_start:$1}, {unread:$1}) ∧ writable({unread_start:$1}, {unread:$1})
 ∧ separate($1, {CUnpacker}, {unread_start:$1}, {unread:$1})"""
+# The facts UNPACKER-STATE and PACKER-STATE.
+unpacker_state = """
+initialized($1, {CUnpacker.m_Error} + 1) ∧ u8($1 + {CUnpacker.m_Error}) ≤ 1
+∧ 0 ≤ distance(ptr($1 + {CUnpacker.m_pStart}), {unread_start:$1})
+∧ 0 - 0x80000000 ≤ {unpacker_size:$1} ∧ {unpacker_size:$1} ≤ 0x7fffffff
+∧ (0 ≤ {unpacker_size:$1} → 0 ≤ {unread:$1})
+∧ ({unpacker_size:$1} < 0 → {unread_start:$1} = ptr($1 + {CUnpacker.m_pStart}))
+∧ (0 < {unread:$1} → {unread_bytes:$1})"""
+unpacker_size = "distance(ptr($1 + {CUnpacker.m_pStart}), ptr($1 + {CUnpacker.m_pEnd}))"
+packer_state = """
+initialized($1 + {CAbstractPacker.m_pCurrent}, {CAbstractPacker.m_Error} + 1 - {CAbstractPacker.m_pCurrent})
+∧ {packer_position:$1}"""
 # A packet that CNetBase::UnpackPacket filled in when it returned 0. $1 is the CNetPacketConstruct. Of
 # m_aChunkData, only the first m_DataSize bytes are written, and they come from the datagram: any values.
 packet_flags = "i32($1 + {CNetPacketConstruct.m_Flags})"
@@ -159,34 +176,62 @@ ends = true
 [[outside]]
 symbol = "_Z7dbg_msgPKcS0_z"
 guarantor = "library"
-statement = """`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of
-the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format
-string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client,
-the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger
-sends the line on during the call, through the UDP or console code."""
+by_contract = true
+statement = """`dbg_msg` returns nothing. The system name has to be a zero-terminated string. The arguments after the
+format string have to fit it in number and type, and every text it prints has to be zero-terminated. The function hands
+the line to the installed logger. No memory of the UDP code changes except through that logger. In the game client, two
+loggers store the line in their own ring buffers. On the server, the logger sends the line to administrators, to a client whose
+command is running, and to console clients during the call. That can change m_Construct, m_Sequence, m_LastSendTime and
+m_Buffer with its blocks in a client's CNetConnection, m_State and m_aErrorString of a console connection, the socket's flag
+`broken`, and what the open files of the network log hold. Which files are open stays the same, and so do g_UuidManager and
+the Huffman coder CNetBase::ms_Huffman. A formal text can only name memory that an argument or a variable leads to, so this
+one treats the rest as unchanged. This makes no difference to a function whose result and memory use do not depend on it
+after the call. No statement may claim that this memory stays the same."""
 why = """dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread
 CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console
 clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72,
-767-778, assertion_logger.cpp:35-44). A nested log call does nothing."""
-refs = ["src/base/dbg.cpp:57-63", "src/base/log.cpp:76-140", "src/engine/server/server_logger.cpp:14-42", "src/engine/server/server.cpp:660-670", "src/engine/server/server.cpp:1496-1515", "src/game/client/components/console.cpp:54-72", "src/game/client/components/console.cpp:767-778", "src/engine/shared/assertion_logger.cpp:35-44"]
+767-778, assertion_logger.cpp:35-44). A nested log call does nothing. No logger writes the four
+variables that the formal text names."""
+refs = ["src/base/dbg.cpp:57-63", "src/base/log.cpp:76-140", "src/engine/shared/network.cpp:490-547", "src/engine/shared/global_uuid_manager.cpp:7-16", "src/engine/server/server_logger.cpp:14-42", "src/engine/server/server.cpp:660-670", "src/engine/server/server.cpp:1496-1515", "src/engine/shared/network_server.cpp:770-803", "src/engine/shared/network_conn.cpp:121-212", "src/game/client/components/console.cpp:54-72", "src/game/client/components/console.cpp:767-778", "src/engine/shared/assertion_logger.cpp:35-44",
+    "src/engine/shared/engine.cpp:33-53", "src/engine/shared/engine.cpp:72-93",
+    "src/engine/shared/econ.cpp:152-169", "src/engine/shared/network_console_conn.cpp:171-203",
+    "src/engine/server/server.cpp:214-221", "src/game/server/gamecontext.cpp:68-82",
+]
 pins = ["function_closure:_ZN13CServerLogger3LogEPK11CLogMessage", "function_closure:_ZN14CConsoleLogger3LogEPK11CLogMessage", "function_closure:_ZN16CAssertionLogger3LogEPK11CLogMessage"]
-lean = "returns; requires terminated(arg1); format arg2"
+lean = """returns; requires terminated(arg1); format arg2;
+ensures unchanged(variable(_ZN8CNetBase14ms_DataLogSentE), 8) ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogRecvE), 8)
+∧ unchanged(variable(_ZN8CNetBase10ms_HuffmanE), {CHuffman})
+∧ unchanged(variable(g_UuidManager), {CUuidManager})"""
 
 [[outside]]
 symbol = "_Z7log_log5LEVELPKcS1_z"
 guarantor = "library"
-statement = """`log_log` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of
-the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format
-string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client,
-the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger
-sends the line on during the call, through the UDP or console code."""
+by_contract = true
+statement = """`log_log` returns nothing. The system name has to be a zero-terminated string. The arguments after the
+format string have to fit it in number and type, and every text it prints has to be zero-terminated. The function hands
+the line to the installed logger. No memory of the UDP code changes except through that logger. In the game client, two
+loggers store the line in their own ring buffers. On the server, the logger sends the line to administrators, to a client whose
+command is running, and to console clients during the call. That can change m_Construct, m_Sequence, m_LastSendTime and
+m_Buffer with its blocks in a client's CNetConnection, m_State and m_aErrorString of a console connection, the socket's flag
+`broken`, and what the open files of the network log hold. Which files are open stays the same, and so do g_UuidManager and
+the Huffman coder CNetBase::ms_Huffman. A formal text can only name memory that an argument or a variable leads to, so this
+one treats the rest as unchanged. This makes no difference to a function whose result and memory use do not depend on it
+after the call. No statement may claim that this memory stays the same."""
 why = """log.cpp:76-140 builds the line in a local buffer and hands it to the installed logger. On the main thread
 CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console
 clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72,
-767-778, assertion_logger.cpp:35-44). A nested log call does nothing."""
-refs = ["src/base/log.cpp:76-140", "src/engine/server/server_logger.cpp:14-42", "src/engine/server/server.cpp:660-670", "src/engine/server/server.cpp:1496-1515", "src/game/client/components/console.cpp:54-72", "src/game/client/components/console.cpp:767-778", "src/engine/shared/assertion_logger.cpp:35-44"]
+767-778, assertion_logger.cpp:35-44). A nested log call does nothing. No logger writes the four
+variables that the formal text names."""
+refs = ["src/base/log.cpp:76-140", "src/engine/shared/network.cpp:490-547", "src/engine/shared/global_uuid_manager.cpp:7-16", "src/engine/server/server_logger.cpp:14-42", "src/engine/server/server.cpp:660-670", "src/engine/server/server.cpp:1496-1515", "src/engine/shared/network_server.cpp:770-803", "src/engine/shared/network_conn.cpp:121-212", "src/game/client/components/console.cpp:54-72", "src/game/client/components/console.cpp:767-778", "src/engine/shared/assertion_logger.cpp:35-44",
+    "src/engine/shared/engine.cpp:33-53", "src/engine/shared/engine.cpp:72-93",
+    "src/engine/shared/econ.cpp:152-169", "src/engine/shared/network_console_conn.cpp:171-203",
+    "src/engine/server/server.cpp:214-221", "src/game/server/gamecontext.cpp:68-82",
+]
 pins = ["function_closure:_ZN13CServerLogger3LogEPK11CLogMessage", "function_closure:_ZN14CConsoleLogger3LogEPK11CLogMessage", "function_closure:_ZN16CAssertionLogger3LogEPK11CLogMessage"]
-lean = "returns; requires terminated(arg2); format arg3"
+lean = """returns; requires terminated(arg2); format arg3;
+ensures unchanged(variable(_ZN8CNetBase14ms_DataLogSentE), 8) ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogRecvE), 8)
+∧ unchanged(variable(_ZN8CNetBase10ms_HuffmanE), {CHuffman})
+∧ unchanged(variable(g_UuidManager), {CUuidManager})"""
 
 [[outside]]
 symbol = "_Z13log_log_color5LEVEL9LOG_COLORPKcS2_z"
@@ -222,7 +267,7 @@ guarantor = "library"
 repeated = "same"
 statement = """`net_addr_str` writes the text of an address to the first `max_length` bytes of the buffer, zero-terminated, and changes
 nothing else. The size has to be positive. The address has to be an IPv4 or IPv6 address, with or without the flag that
-marks Teeworlds 0.7. Any other type would stop the process."""
+marks Teeworlds 0.7. This text covers no other type."""
 why = """src/base/net.cpp:248-311 writes the text with str_format. NETTYPE_IPV4 is 1, NETTYPE_IPV6 is 2 and NETTYPE_TW7 is 32
 (types.h:119-147). An unknown type fails an assertion."""
 refs = ["src/base/net.cpp:248-311", "src/base/types.h:110-176"]
@@ -247,11 +292,10 @@ symbol = "_Z18secure_random_fillPvj"
 guarantor = "operating_system"
 repeated = "differs"
 statement = """`secure_random_fill` fills exactly `length` bytes with random values and changes nothing else. Nobody outside the process
-can predict the values. This covers calls for which the operating system delivers the bytes. If it does not, DDNet stops the
-process."""
+can predict the values. If the operating system does not deliver the bytes, DDNet stops the process instead."""
 why = "src/base/secure.cpp:83-95 reads /dev/urandom and asserts that the read was complete."
 refs = ["src/base/secure.cpp:83-95"]
-lean = "returns; changes arg1, arg2.toNat; ensures plain(arg1, arg2.toNat)"
+lean = "returns or ends; changes arg1, arg2.toNat; ensures plain(arg1, arg2.toNat)"
 
 [[outside]]
 symbol = "_Z12net_udp_recvP18NETSOCKET_INTERNALP7NETADDRPPh"
@@ -259,34 +303,54 @@ system = ["recvmmsg"]
 guarantor = "operating_system"
 repeated = "differs"
 statement = """`net_udp_recv` returns 0 when no datagram is waiting. Otherwise it returns the size of one datagram, from 1 to 1400,
-points `*data` at that many bytes inside the socket object, which may be written, and stores the sender's IPv4 or IPv6
-address in `*addr`. The bytes and the address are whatever the sender chose. The call may overwrite the whole socket object,
-`*addr` and `*data`, and changes nothing else."""
-why = """src/base/net.cpp:1163-1240 with buffers of PACKETSIZE = 1400 bytes in the socket (net.cpp:47-75). recvmmsg cuts longer
-datagrams. sockaddr_to_netaddr clears the address first (net.cpp:144-167). The bytes stay valid until
-the next call for the same socket."""
-refs = ["src/base/net.cpp:47-75", "src/base/net.cpp:144-167", "src/base/net.cpp:1163-1240"]
-lean = """returns; changes arg1, {NETSOCKET_INTERNAL}; changes arg2, {NETADDR}; changes arg3, 8;
+points `*data` at that many bytes in the buffer of the socket object, which may be written, and stores the sender's IPv4 or
+IPv6 address in `*addr`. The object has an open socket for that kind of address. The bytes and the address are whatever the
+sender chose. The call may overwrite the object's buffer, `*addr` and `*data`. The rest of the object stays the same."""
+why = """src/base/net.cpp:1163-1240 with buffers of PACKETSIZE = 1400 bytes (47-75). recvmmsg cuts longer datagrams. Only
+net.cpp knows the object's fields. The buffer holds only what earlier calls received from the object's own sockets, whose
+numbers change only when it is created (927-1036). sockaddr_to_netaddr takes the kind from the socket that received the
+datagram (144-167). The bytes stay valid until the next call."""
+refs = ["src/base/net.cpp:47-75", "src/base/net.cpp:111-121", "src/base/net.cpp:144-167", "src/base/net.cpp:1163-1240"]
+lean = """returns; changes arg1 + {NETSOCKET_INTERNAL.buffer}, {NETSOCKET_INTERNAL} - {NETSOCKET_INTERNAL.buffer};
+changes arg2, {NETADDR}; changes arg3, 8;
 ensures 0 ≤ result.toInt ∧ result.toInt ≤ 1400 ∧ (0 < result.toInt → plain(arg2, {NETADDR.port} + 2)
-∧ (u32(arg2) = 1 ∨ u32(arg2) = 2) ∧ plain(ptr(arg3), result.toInt) ∧ writable(ptr(arg3), result.toInt)
-∧ 0 ≤ distance(arg1, ptr(arg3)) ∧ distance(arg1, ptr(arg3)) + result.toInt ≤ {NETSOCKET_INTERNAL})"""
+∧ ((u32(arg2) = 1 ∧ 0 ≤ i32(arg1 + {NETSOCKET_INTERNAL.ipv4sock}))
+∨ (u32(arg2) = 2 ∧ 0 ≤ i32(arg1 + {NETSOCKET_INTERNAL.ipv6sock})))
+∧ plain(ptr(arg3), result.toInt) ∧ writable(ptr(arg3), result.toInt)
+∧ {NETSOCKET_INTERNAL.buffer} ≤ distance(arg1, ptr(arg3)) ∧ distance(arg1, ptr(arg3)) + result.toInt ≤ {NETSOCKET_INTERNAL})"""
 
 [[outside]]
 symbol = "_Z12net_udp_sendP18NETSOCKET_INTERNALPK7NETADDRPKvi"
 system = ["sendto"]
 guarantor = "operating_system"
 repeated = "differs"
-statement = """`net_udp_send` reads the address, `size` bytes from `data`, and the socket object, which has to be live. It returns -1 or
-the number of bytes sent. It may set the socket's flag `broken` and changes no other memory of the UDP code. A datagram that
-was sent may be lost, repeated or reordered on the way. If sending fails, the call may log that. This covers such a call as
-long as the server has no logged-in remote administrator and no connected console client, because its logger would send the
-line on during the call, through the UDP or console code."""
-why = """src/base/net.cpp:1052-1161 passes the bytes to sendto and counts statistics. If the operating system reports a broken
-pipe, priv_net_udp_send_failed sets the flag (1038-1050). It logs that, and the call also logs when the socket has no address
-of the wanted kind. On the main thread CServerLogger::Log calls CServer::SendLogLine (server.cpp:660-670)."""
-refs = ["src/base/net.cpp:1038-1050", "src/base/net.cpp:1052-1161", "src/base/net.cpp:47-75", "src/engine/server/server_logger.cpp:14-42", "src/engine/server/server.cpp:660-670"]
+by_contract = true
+statement = """`net_udp_send` reads the address, `size` bytes from `data`, and the socket object, which has to be live. It
+returns -1 or the number of bytes sent. It may set the socket's flag `broken`. A datagram may be lost, repeated or
+reordered. It logs a line in two cases only: the operating system reports a broken pipe, or the socket object has no
+open socket for the kind of the address, IPv4 or IPv6. No other memory of the UDP code changes except through the installed
+logger. In the game client, two loggers store the line in ring buffers. On the server, it goes to administrators, a client
+whose command is running, and console clients. That can change m_Construct, m_Sequence, m_LastSendTime and m_Buffer of their
+connections, m_State and m_aErrorString of a console connection, and what the network log's open files hold. Which files are
+open and the Huffman coder CNetBase::ms_Huffman stay the same. The arguments do not lead to this memory, so the formal text
+treats it as unchanged. This makes no difference if neither case can occur, or if the calling function's result and memory
+use do not depend on it. No statement may claim that it stays the same where a case can occur."""
+why = """src/base/net.cpp:1052-1161 passes the bytes to sendto and counts statistics. priv_net_udp_send_failed sets the flag and
+logs, only for EPIPE and once for each socket (1038-1050). The other two messages are at 1079-1082 and 1131-1134. Websockets
+would add more, but these programs are built without them. On the main thread CServerLogger::Log calls CServer::SendLogLine
+(server.cpp:660-670). Only OpenLog and CloseLog store the log files and only Init sets up the coder. No logger calls them."""
+refs = ["src/base/net.cpp:1038-1050", "src/base/net.cpp:1052-1161", "src/base/net.cpp:47-75", "src/engine/shared/network.cpp:490-547", "src/engine/server/server_logger.cpp:14-42", "src/engine/server/server.cpp:660-670", "src/engine/server/server.cpp:1496-1515", "src/engine/shared/network_server.cpp:770-803", "src/engine/shared/network_conn.cpp:121-212",
+    "src/engine/shared/engine.cpp:33-53", "src/engine/shared/engine.cpp:72-93",
+    "src/engine/shared/econ.cpp:152-169", "src/engine/shared/network_console_conn.cpp:171-203",
+    "src/engine/server/server.cpp:214-221", "src/game/server/gamecontext.cpp:68-82",
+    "src/game/client/components/console.cpp:54-72", "src/game/client/components/console.cpp:767-778",
+    "src/engine/shared/assertion_logger.cpp:35-44",
+]
+pins = ["function_closure:_ZN13CServerLogger3LogEPK11CLogMessage"]
 lean = """returns; requires writable(arg1, {NETSOCKET_INTERNAL}) ∧ plain(arg2, {NETADDR.port} + 2) ∧ plain(arg3, arg4.toInt);
-changes arg1 + {NETSOCKET_INTERNAL.broken}, 1; ensures -1 ≤ result.toInt ∧ result.toInt ≤ arg4.toInt"""
+changes arg1 + {NETSOCKET_INTERNAL.broken}, 1; ensures -1 ≤ result.toInt ∧ result.toInt ≤ arg4.toInt
+∧ unchanged(variable(_ZN8CNetBase14ms_DataLogSentE), 8) ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogRecvE), 8)
+∧ unchanged(variable(_ZN8CNetBase10ms_HuffmanE), {CHuffman})"""
 
 [[outside]]
 symbol = "_Z14net_udp_create7NETADDR"
@@ -311,12 +375,11 @@ symbol = "_Z13net_udp_closeP18NETSOCKET_INTERNAL"
 system = ["close"]
 guarantor = "operating_system"
 statement = """`net_udp_close` closes the socket, releases its object and changes nothing else. It has to get the start of a live object
-that `net_udp_create` allocated. This covers calls for which the operating system closes the socket. If it reports an error,
-DDNet stops the process."""
+that `net_udp_create` allocated. If the operating system reports an error, DDNet stops the process instead."""
 why = """src/base/net.cpp:1279-1282 calls priv_net_close_all_sockets (814-849), which closes each open socket, marks it closed in
 the object and then frees the object. net_udp_create allocates it with malloc (929)."""
 refs = ["src/base/net.cpp:805-849", "src/base/net.cpp:927-930", "src/base/net.cpp:1279-1282"]
-lean = """returns; requires writable(arg1, {NETSOCKET_INTERNAL}); changes arg1, {NETSOCKET_INTERNAL};
+lean = """returns or ends; requires writable(arg1, {NETSOCKET_INTERNAL}); changes arg1, {NETSOCKET_INTERNAL};
 releases arg1"""
 
 [[outside]]
@@ -360,9 +423,19 @@ symbol = "_Z14net_tcp_create7NETADDR"
 system = ["socket", "bind"]
 guarantor = "operating_system"
 repeated = "differs"
-statement = "`net_tcp_create` returns a new socket object, or null if the operating system refuses. It may log an error."
-why = "src/base/net.cpp:1284-1321 allocates the object with malloc. If it cannot open a socket, it frees the object again."
-refs = ["src/base/net.cpp:1284-1321"]
+statement = """`net_tcp_create` returns a new socket object, or null if the operating system refuses. The type and the port of the
+address and the first four bytes of its IP address need values. The other twelve bytes are only copied. The program ends if
+there is no memory for the object, or if the operating system cannot close a socket that was opened. The function logs
+errors. A log line changes no connection here: the server opens its console socket once, before it receives anything, and the
+console has no client yet."""
+why = """src/base/net.cpp:1284-1321 allocates the object with malloc. If it cannot open a socket or an address is in use, it closes
+what it opened and frees the object (805-849). netaddr_to_sockaddr_in and netaddr_to_sockaddr_in6 copy the address (126-142).
+Only CNetConsole::Open calls it, from CEcon::Init (econ.cpp:83), which CServer::Run calls before its main loop (server.cpp:3448)."""
+refs = ["src/base/net.cpp:126-142", "src/base/net.cpp:805-925", "src/base/net.cpp:1284-1321",
+  "src/engine/shared/network_console.cpp:8-33", "src/engine/server/server.cpp:3403-3450"]
+lean = """returns or ends; requires readable(arg1, {NETADDR}) ∧ plain(arg1, {NETADDR.ip} + 4) ∧ plain(arg1 + {NETADDR.port}, 2);
+creates; ensures result = null
+∨ (created(result) ∧ from_heap(result) ∧ writable(result, {NETSOCKET_INTERNAL}))"""
 
 [[outside]]
 symbol = "_Z14net_tcp_listenP18NETSOCKET_INTERNALi"
@@ -421,12 +494,12 @@ symbol = "_Z13net_tcp_closeP18NETSOCKET_INTERNAL"
 system = ["close"]
 guarantor = "operating_system"
 statement = """`net_tcp_close` closes the socket, releases its object and changes nothing else. It has to get the start of a live object
-that `net_tcp_create` or `net_tcp_accept` allocated. This covers calls for which the operating system closes the socket. If
-it reports an error, DDNet stops the process."""
+that `net_tcp_create` or `net_tcp_accept` allocated. If the operating system reports an error, DDNet stops the process
+instead."""
 why = """src/base/net.cpp:1442-1445 calls priv_net_close_all_sockets (814-849), which closes each open socket, marks it closed in
 the object and then frees the object. Both functions that make one allocate it with malloc (1286, 1351, 1367)."""
 refs = ["src/base/net.cpp:805-849", "src/base/net.cpp:1284-1288", "src/base/net.cpp:1337-1377", "src/base/net.cpp:1442-1445"]
-lean = """returns; requires writable(arg1, {NETSOCKET_INTERNAL}); changes arg1, {NETSOCKET_INTERNAL};
+lean = """returns or ends; requires writable(arg1, {NETSOCKET_INTERNAL}); changes arg1, {NETSOCKET_INTERNAL};
 releases arg1"""
 
 [[outside]]
@@ -490,23 +563,6 @@ why = "OpenSSL's libcrypto, which this build links. DDNet only wraps it (src/bas
 refs = ["src/base/hash_openssl.cpp:1-40"]
 lean = """returns; requires plain(arg2, {MD5state_st}); changes arg1, 16; changes arg2, {MD5state_st};
 ensures plain(arg1, 16)"""
-
-[[outside]]
-symbol = "strncat"
-library = true
-guarantor = "library"
-repeated = "same"
-statement = """`strncat` appends at most `n` bytes of the source and a zero byte to the destination string, returns the destination, and
-changes nothing else. It stops at the first zero byte of the source and reads at most `n` bytes of it. The destination has to
-be a zero-terminated string with `n` + 1 writable bytes from its end. The source has to be a zero-terminated string or have
-`n` bytes with values, and must not overlap the destination."""
-why = """C standard library (C17 7.24.3.2). str_copy and str_append of the headers call it with the size of the destination.
-CNetConnection::Feed copies a part of a packet with it (network_conn.cpp:415)."""
-lean = """returns; requires terminated(arg1)
-∧ ((terminated(arg2) ∧ separate(arg1, strlen(arg1) + arg3.toNat + 1, arg2, strlen(arg2) + 1))
-  ∨ (plain(arg2, arg3.toNat) ∧ separate(arg1, strlen(arg1) + arg3.toNat + 1, arg2, arg3.toNat)));
-changes arg1 + strlen(arg1), arg3.toNat + 1;
-ensures result = arg1 ∧ terminated(arg1) ∧ strlen(arg1) ≤ old(strlen(arg1)) + arg3.toNat"""
 
 [[outside]]
 symbol = "fflush"
@@ -602,6 +658,61 @@ classes = ["CNetConnection", "CPacketChunkUnpacker"]
 lean = "{sequence_numbers:this_}"
 pins = ["program"]
 
+[[fact]]
+id = "SEND-BROKEN-PIPE"
+kind = "library_behavior"
+guarantor = "operating_system"
+statement = """The operating system reports a broken pipe (`EPIPE`) for `sendto` only if the socket was shut down for writing, or if
+it is a connection-mode socket that is no longer connected. A UDP socket of these programs is neither, so net_udp_send never
+sets the socket's flag `broken` and never logs a broken pipe."""
+why = """POSIX.1-2024 says so for sendto under [EPIPE]
+(https://pubs.opengroup.org/onlinepubs/9799919799/functions/sendto.html). net_udp_create makes sockets of the type SOCK_DGRAM
+(net.cpp:927-1036), and no compiled file calls shutdown. The comment at net.cpp:1040-1041 is about iOS."""
+refs = ["src/base/net.cpp:1038-1050", "src/base/net.cpp:927-1036"]
+pins = ["program", "library:sendto"]
+
+[[fact]]
+id = "UNPACKER-STATE"
+statement = """The class keeps this fact: all four fields are set, and the error flag is 0 or 1. The start, the current position and the
+end point into one live buffer or just past its end, and the current position is not before the start. If the end is not
+before the start, the current position is not behind the end. Otherwise it is still at the start. The bytes from the current
+position to the end are initialized, may be written and are not part of the unpacker. This holds when Reset returns.
+Every other method keeps it, and so does `CUuidManager::UnpackUuid`, which reads a UUID with GetRaw."""
+why = """Reset stores the buffer's start, the start plus an `int`, and a cleared flag (packer.cpp:96-102). The getters only move the
+current position, forward and no further than the end, and only set the flag (packer.cpp:104-222). The four fields are
+private, and the class has no friend and no subclass (packer.h:53-79)."""
+refs = ["src/engine/shared/packer.h:53-79", "src/engine/shared/packer.cpp:96-222", "src/engine/shared/uuid_manager.cpp:180-198"]
+state = ["CUnpacker.m_pStart", "CUnpacker.m_pCurrent", "CUnpacker.m_pEnd", "CUnpacker.m_Error"]
+pins = ["program"]
+lean = "{unpacker_state:this_}"
+
+[[fact]]
+id = "PACKER-MEMORY"
+statement = """The class keeps this fact: a packer has a live, writable buffer of the size it recorded, smaller than 2 GiB, and its own
+fields are not part of the buffer. This holds when the constructor returns. Every other method keeps it, and so does
+`CUuidManager::PackUuid`, which adds a UUID with AddRaw."""
+why = """The constructor stores the buffer and its size (packer.cpp:10-14). Both fields are const, and they are private, so nothing
+else can write them (packer.h:11-32)."""
+refs = ["src/engine/shared/packer.h:11-51", "src/engine/shared/packer.cpp:10-94"]
+state = ["CAbstractPacker.m_pBuffer", "CAbstractPacker.m_BufferSize"]
+classes = ["CAbstractPacker", "CPacker"]
+pins = ["program"]
+lean = "{packer_buffer:this_}"
+
+[[fact]]
+id = "PACKER-STATE"
+statement = """The class keeps this fact: the current position, the end and the error flag are set, buffer ≤ current ≤ end, the end is
+the buffer plus its size, and the error flag is 0 or 1. It holds when Reset returns, and AddInt keeps it. AddRaw keeps it if
+`Size` is not negative, and so does `CUuidManager::PackUuid`, which adds 16 bytes with AddRaw. AddString keeps it if at
+least one byte of the buffer is free when it is called."""
+why = """Reset sets the three fields (packer.cpp:16-21). The Add methods compare with the end before they move the position forward
+(packer.cpp:23-94). All fields are private, so the two subclasses cannot write them either (packer.h:11-32)."""
+refs = ["src/engine/shared/packer.h:11-51", "src/engine/shared/packer.cpp:10-94"]
+state = ["CAbstractPacker.m_pCurrent", "CAbstractPacker.m_pEnd", "CAbstractPacker.m_Error"]
+classes = ["CAbstractPacker", "CPacker"]
+pins = ["program"]
+lean = "{packer_state:this_}"
+
 # ------------------------------------------------------------- what no contract covers
 
 [[exclusion]]
@@ -622,8 +733,8 @@ may have any value."""
 
 [[exclusion]]
 subject = "What the global variables hold that these functions read"
-reason = """A condition cannot name a global variable. So no condition says which values the configuration (g_Config) has or
-whether the two files of the network log are open."""
+reason = """No condition says yet which values the configuration (g_Config) has or whether the two files of the network log are
+open. What depends on them stays undecided."""
 
 [[exclusion]]
 subject = "Inline functions of the UDP headers that no compiled file calls"

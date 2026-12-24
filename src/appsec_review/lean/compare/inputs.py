@@ -90,6 +90,52 @@ def shown(to: Target) -> str:
     return f"@{to}" if isinstance(to, str) else str(to)
 
 
+class Unfit(ValueError):
+    """A saved input that the present code cannot take."""
+
+
+def read_case(text: str) -> Case:
+    """The case that ``Case.line`` wrote. The text does not say which buffers are private."""
+    left, case = iter(text.split(" ")), Case()
+
+    def target() -> Target:
+        name = next(left)
+        return name[1:] if name.startswith("@") else int(name)
+
+    try:
+        for _ in range(2):  # its ID and the number of the function
+            next(left)
+        for _ in range(int(next(left))):
+            kind, align, size, data = next(left), int(next(left)), int(next(left)), next(left).removeprefix("-")
+            raw = [None if data[i : i + 2] == "??" else int(data[i : i + 2], 16) for i in range(0, len(data), 2)]
+            links = {int(next(left)): (target(), int(next(left))) for _ in range(int(next(left)))}
+            if len(raw) != size or any(not 0 <= at <= size - 8 for at in links):
+                raise ValueError("a buffer has another size than its contents")
+            case.buffers.append(Buffer(kind, align, raw, links))
+        for _ in range(int(next(left))):
+            match kind := next(left):
+                case "f":
+                    width = int(next(left))
+                    case.args.append((kind, int(next(left), 16), width))
+                case "h":
+                    case.args.append((kind, next(left), 0))
+                case "i":
+                    case.args.append((kind, int(next(left), 16), 0))
+                case "n":
+                    case.args.append((kind, 0, 0))
+                case "p":
+                    case.args.append((kind, target(), int(next(left))))
+                case _:
+                    raise ValueError("an argument has an unknown kind")
+    except (StopIteration, ValueError) as e:
+        raise Unfit("the saved text is not an input") from e
+    into = [to for b in case.buffers for to, _ in b.links.values()] + [to for kind, to, _ in case.args if kind == "p"]
+    if any(not isinstance(to, str) and not 0 <= to < len(case.buffers) for to in into):
+        raise Unfit("the saved text is not an input")
+    case.answers = " ".join(left)
+    return case
+
+
 def words(name: str) -> set[str]:
     parts = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name).lower().split("_")
     out = {p for p in parts if p}
@@ -188,6 +234,50 @@ class Generator:
             self.friendly = i % 3 != 2
             out.append(self.one())
         return out
+
+    def saved(self, text: str) -> Case:
+        """The input that ``Case.line`` wrote, if the function can still take it. ``Unfit`` says why not.
+
+        A structure whose members moved but whose size is the same goes unnoticed."""
+        case, wanted = read_case(text), len(self.params)
+        # A search for a counterexample adds pointers to objects that no parameter receives.
+        if len(case.args) < wanted or any(kind != "p" or isinstance(to, str) for kind, to, _ in case.args[wanted:]):
+            raise Unfit(f"it has {len(case.args)} arguments, and the function takes {wanted}")
+        case.args = case.args[:wanted]
+        for i, (p, held) in enumerate(zip(self.params, self.held, strict=True)):
+            kind, to, off = case.args[i]
+            if held:
+                fits = kind == "h" and len(str(to)) == 2 * held.size
+            elif p.llvm.ty in floats.TYPES:
+                fits = kind == "f" and off == floats.TYPES[p.llvm.ty][1]
+            elif p.llvm.ty[0] == "ptr":
+                fits = kind == "p" or kind == "n" and p.role not in ("object", "result")
+            else:
+                fits = kind == "i"
+            if not fits:
+                raise Unfit(f"argument {i + 1} has another type now")
+            if kind != "p" or isinstance(to, str):
+                continue
+            # Both sides would stop at an object that is too small, and that would count as agreement.
+            left = len(case.buffers[to].data) - off
+            if 0 <= left < (needed := self.needed(p)) and (left or p.role in ("object", "result")):
+                raise Unfit(f"argument {i + 1} points to {left} bytes, and its type has {needed} now")
+            if p.role == "object" and p.private:
+                case.buffers[to].private = True
+        here = [(b.kind, b.align, len(b.data)) for b in case.buffers if b.kind.startswith(variables.PREFIX)]
+        if sorted(here) != sorted((v.kind, v.storage.align, v.storage.size) for v in self.variables):
+            raise Unfit("the function uses other variables now")
+        return case
+
+    def needed(self, p: Parameter) -> int:
+        """How many bytes there are behind a pointer to one object of a parameter's type, 0 if nobody knows."""
+        if p.role == "result":
+            return p.size
+        if p.role == "part":
+            return 0
+        ref, d = strip(self.m, p.type if p.role == "object" else pointee(self.m, p.type))
+        known = d is not None and "size" in d and d["tag_"] == "DICompositeType"
+        return sizeof(self.m, ref) if known else 0
 
     def one(self) -> Case:
         state = self.rng.getstate()
@@ -585,6 +675,8 @@ class Generator:
     def is_empty(self, d: dict[str, Any]) -> bool:
         if d.get("tag") not in ("DW_TAG_structure_type", "DW_TAG_class_type"):
             return False
+        if "DIFlagFwdDecl" in str(d.get("flags", "")):
+            return False  # The unit only declares it, so its members are missing here.
         for x in self.members(d):
             if x.get("tag") == "DW_TAG_member" and "DIFlagStaticMember" not in str(x.get("flags", "")):
                 return False

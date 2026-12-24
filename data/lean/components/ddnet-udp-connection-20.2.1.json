@@ -19,7 +19,7 @@
       "unit": null,
       "source_path": "src/engine/shared/network.h",
       "start_line": 233,
-      "end_line": 257,
+      "end_line": 233,
       "preconditions": [
         {
           "precondition_id": "object",
@@ -632,6 +632,15 @@
             "PEER-ADDRESS-TO-STORE"
           ],
           "confirms_only": false
+        },
+        {
+          "precondition_id": "stored-address-socket",
+          "statement": "If m_BlockCloseMsg is set, the connection's socket object has an open socket for the kind of the address at `pAddr`, IPv4 or IPv6.",
+          "lean_expr": "u8(this_ + 20) = 0 ∨ (u32(pAddr) = 1 ∨ u32(pAddr) = 33 → 0 ≤ i32(ptr(this_ + 35000) + 4)) ∧ (u32(pAddr) = 2 ∨ u32(pAddr) = 34 → 0 ≤ i32(ptr(this_ + 35000) + 8))",
+          "assumption_ids": [
+            "STORED-ADDRESS-SOCKET"
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -1047,6 +1056,16 @@
             "SOCKET-OPEN"
           ],
           "confirms_only": false
+        },
+        {
+          "precondition_id": "server-connection",
+          "statement": "If m_BlockCloseMsg is set, the state is OFFLINE (0), ONLINE (4) or ERROR (5), there are no addresses to connect to, and the socket object has an open socket for the kind of the peer's address.",
+          "lean_expr": "u8(this_ + 20) = 0 ∨ (i32(this_ + 12) = 0 ∨ i32(this_ + 12) = 4 ∨ i32(this_ + 12) = 5) ∧ i32(this_ + 34968) = 0 ∧ (u32(this_ + 34972) = 1 ∨ u32(this_ + 34972) = 33 → 0 ≤ i32(ptr(this_ + 35000) + 4)) ∧ (u32(this_ + 34972) = 2 ∨ u32(this_ + 34972) = 34 → 0 ≤ i32(ptr(this_ + 35000) + 8))",
+          "assumption_ids": [
+            "SERVER-CONNECTION",
+            "SOCKET-OPEN"
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -1193,6 +1212,16 @@
           "lean_expr": "(Flags.toNat = 0 ∨ Flags.toNat = 1 ∨ Flags.toNat = 3) ∧ DataSize.toNat ≤ 1023 ∧ Sequence.toNat ≤ 1023 ∧ plain(pData, DataSize.toNat) ∧ separate(pData, DataSize.toNat, this_ + 33164, 1420) ∧ separate(pData, DataSize.toNat, ptr(this_ + 35000), 205856) ∧ (Flags.toNat = 3 ∨ separate(pData, DataSize.toNat, this_, 35152))",
           "assumption_ids": [
             "CHUNK-TO-ADD"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "server-connection",
+          "statement": "If m_BlockCloseMsg is set, the state is OFFLINE (0), ONLINE (4) or ERROR (5), there are no addresses to connect to, and the socket object has an open socket for the kind of the peer's address.",
+          "lean_expr": "u8(this_ + 20) = 0 ∨ (i32(this_ + 12) = 0 ∨ i32(this_ + 12) = 4 ∨ i32(this_ + 12) = 5) ∧ i32(this_ + 34968) = 0 ∧ (u32(this_ + 34972) = 1 ∨ u32(this_ + 34972) = 33 → 0 ≤ i32(ptr(this_ + 35000) + 4)) ∧ (u32(this_ + 34972) = 2 ∨ u32(this_ + 34972) = 34 → 0 ≤ i32(ptr(this_ + 35000) + 8))",
+          "assumption_ids": [
+            "SERVER-CONNECTION",
+            "SOCKET-OPEN"
           ],
           "confirms_only": false
         }
@@ -1344,6 +1373,16 @@
             "NO-ANTIBOT-MESSAGES"
           ],
           "confirms_only": false
+        },
+        {
+          "precondition_id": "server-connection",
+          "statement": "If m_BlockCloseMsg is set, the state is OFFLINE (0), ONLINE (4) or ERROR (5), there are no addresses to connect to, and the socket object has an open socket for the kind of the peer's address.",
+          "lean_expr": "u8(this_ + 20) = 0 ∨ (i32(this_ + 12) = 0 ∨ i32(this_ + 12) = 4 ∨ i32(this_ + 12) = 5) ∧ i32(this_ + 34968) = 0 ∧ (u32(this_ + 34972) = 1 ∨ u32(this_ + 34972) = 33 → 0 ≤ i32(ptr(this_ + 35000) + 4)) ∧ (u32(this_ + 34972) = 2 ∨ u32(this_ + 34972) = 34 → 0 ≤ i32(ptr(this_ + 35000) + 8))",
+          "assumption_ids": [
+            "SERVER-CONNECTION",
+            "SOCKET-OPEN"
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -1399,6 +1438,16 @@
           "lean_expr": "writable(ptr(this_ + 35000), 205856) ∧ separate(ptr(this_ + 35000), 205856, this_, 35152)",
           "assumption_ids": [
             "CONNECTION-SOCKET",
+            "SOCKET-OPEN"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "server-connection",
+          "statement": "If m_BlockCloseMsg is set, the state is OFFLINE (0), ONLINE (4) or ERROR (5), there are no addresses to connect to, and the socket object has an open socket for the kind of the peer's address.",
+          "lean_expr": "u8(this_ + 20) = 0 ∨ (i32(this_ + 12) = 0 ∨ i32(this_ + 12) = 4 ∨ i32(this_ + 12) = 5) ∧ i32(this_ + 34968) = 0 ∧ (u32(this_ + 34972) = 1 ∨ u32(this_ + 34972) = 33 → 0 ≤ i32(ptr(this_ + 35000) + 4)) ∧ (u32(this_ + 34972) = 2 ∨ u32(this_ + 34972) = 34 → 0 ≤ i32(ptr(this_ + 35000) + 8))",
+          "assumption_ids": [
+            "SERVER-CONNECTION",
             "SOCKET-OPEN"
           ],
           "confirms_only": false
@@ -1467,6 +1516,16 @@
           "lean_expr": "(ControlMsg.toNat = 0 ∨ ControlMsg.toNat = 2 ∨ ControlMsg.toNat = 3 ∨ ControlMsg.toNat = 4) ∧ (pExtra = null ∧ ExtraSize.toNat = 0 ∨ 1 ≤ ExtraSize.toNat ∧ ExtraSize.toNat ≤ 640 ∧ plain(pExtra, ExtraSize.toNat))",
           "assumption_ids": [
             "CONTROL-MESSAGE"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "server-connection",
+          "statement": "If m_BlockCloseMsg is set, the state is OFFLINE (0), ONLINE (4) or ERROR (5), there are no addresses to connect to, and the socket object has an open socket for the kind of the peer's address.",
+          "lean_expr": "u8(this_ + 20) = 0 ∨ (i32(this_ + 12) = 0 ∨ i32(this_ + 12) = 4 ∨ i32(this_ + 12) = 5) ∧ i32(this_ + 34968) = 0 ∧ (u32(this_ + 34972) = 1 ∨ u32(this_ + 34972) = 33 → 0 ≤ i32(ptr(this_ + 35000) + 4)) ∧ (u32(this_ + 34972) = 2 ∨ u32(this_ + 34972) = 34 → 0 ≤ i32(ptr(this_ + 35000) + 8))",
+          "assumption_ids": [
+            "SERVER-CONNECTION",
+            "SOCKET-OPEN"
           ],
           "confirms_only": false
         }
@@ -1570,6 +1629,16 @@
           "lean_expr": "writable(pResend - 24, 24) ∧ initialized(pResend - 24, 24) ∧ aligned(pResend - 24, 8) ∧ u32(pResend - 24 + 16) ≤ 1 ∧ 24 ≤ i32(pResend - 24 + 20) ∧ 0 ≤ distance(ptr(this_ + 24), pResend - 24) ∧ distance(ptr(this_ + 24), pResend - 24) + i32(pResend - 24 + 20) ≤ i32(this_ + 64) ∧ u32(pResend - 24 + 16) = 0 ∧ (i32(pResend) = 1 ∧ 0 ≤ i32(pResend + 4) ∧ i32(pResend + 4) ≤ 1023 ∧ 24 + 40 + i32(pResend + 4) ≤ i32(pResend - 24 + 20) ∧ ptr(pResend + 8) = pResend + 40 ∧ plain(pResend + 40, i32(pResend + 4))) ∧ (0 ≤ i32(pResend + 16) ∧ i32(pResend + 16) ≤ 1023 ∧ 0 ≤ i64(pResend + 24) ∧ 0 ≤ i64(pResend + 32))",
           "assumption_ids": [
             "CHUNK-TO-RESEND"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "server-connection",
+          "statement": "If m_BlockCloseMsg is set, the state is OFFLINE (0), ONLINE (4) or ERROR (5), there are no addresses to connect to, and the socket object has an open socket for the kind of the peer's address.",
+          "lean_expr": "u8(this_ + 20) = 0 ∨ (i32(this_ + 12) = 0 ∨ i32(this_ + 12) = 4 ∨ i32(this_ + 12) = 5) ∧ i32(this_ + 34968) = 0 ∧ (u32(this_ + 34972) = 1 ∨ u32(this_ + 34972) = 33 → 0 ≤ i32(ptr(this_ + 35000) + 4)) ∧ (u32(this_ + 34972) = 2 ∨ u32(this_ + 34972) = 34 → 0 ≤ i32(ptr(this_ + 35000) + 8))",
+          "assumption_ids": [
+            "SERVER-CONNECTION",
+            "SOCKET-OPEN"
           ],
           "confirms_only": false
         }
@@ -1718,6 +1787,16 @@
           "lean_expr": "u32(ptr(this_ + 40) + 16) = 0 → 0 ≤ i32(ptr(this_ + 40) + 40) ∧ i32(ptr(this_ + 40) + 40) ≤ 1023 ∧ 0 ≤ i64(ptr(this_ + 40) + 48) ∧ 0 ≤ i64(ptr(this_ + 40) + 56)",
           "assumption_ids": [
             "OLDEST-CHUNK-NUMBERS"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "server-connection",
+          "statement": "If m_BlockCloseMsg is set, the state is OFFLINE (0), ONLINE (4) or ERROR (5), there are no addresses to connect to, and the socket object has an open socket for the kind of the peer's address.",
+          "lean_expr": "u8(this_ + 20) = 0 ∨ (i32(this_ + 12) = 0 ∨ i32(this_ + 12) = 4 ∨ i32(this_ + 12) = 5) ∧ i32(this_ + 34968) = 0 ∧ (u32(this_ + 34972) = 1 ∨ u32(this_ + 34972) = 33 → 0 ≤ i32(ptr(this_ + 35000) + 4)) ∧ (u32(this_ + 34972) = 2 ∨ u32(this_ + 34972) = 34 → 0 ≤ i32(ptr(this_ + 35000) + 8))",
+          "assumption_ids": [
+            "SERVER-CONNECTION",
+            "SOCKET-OPEN"
           ],
           "confirms_only": false
         }
@@ -1886,6 +1965,16 @@
             "CURRENT-TIME"
           ],
           "confirms_only": false
+        },
+        {
+          "precondition_id": "server-connection",
+          "statement": "If m_BlockCloseMsg is set, the state is OFFLINE (0), ONLINE (4) or ERROR (5), there are no addresses to connect to, and the socket object has an open socket for the kind of the peer's address.",
+          "lean_expr": "u8(this_ + 20) = 0 ∨ (i32(this_ + 12) = 0 ∨ i32(this_ + 12) = 4 ∨ i32(this_ + 12) = 5) ∧ i32(this_ + 34968) = 0 ∧ (u32(this_ + 34972) = 1 ∨ u32(this_ + 34972) = 33 → 0 ≤ i32(ptr(this_ + 35000) + 4)) ∧ (u32(this_ + 34972) = 2 ∨ u32(this_ + 34972) = 34 → 0 ≤ i32(ptr(this_ + 35000) + 8))",
+          "assumption_ids": [
+            "SERVER-CONNECTION",
+            "SOCKET-OPEN"
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -1962,6 +2051,15 @@
             "VALUES-OF-ADDRESSES"
           ],
           "confirms_only": false
+        },
+        {
+          "precondition_id": "connecting-side",
+          "statement": "m_BlockCloseMsg is 0.",
+          "lean_expr": "u8(this_ + 20) = 0",
+          "assumption_ids": [
+            "CONNECTING-SIDE"
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -2018,6 +2116,16 @@
           "lean_expr": "ControlMsg.toNat = 1 ∨ ControlMsg.toNat = 5",
           "assumption_ids": [
             "CONTROL-MESSAGE-7"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "server-connection",
+          "statement": "If m_BlockCloseMsg is set, the state is OFFLINE (0), ONLINE (4) or ERROR (5), there are no addresses to connect to, and the socket object has an open socket for the kind of the peer's address.",
+          "lean_expr": "u8(this_ + 20) = 0 ∨ (i32(this_ + 12) = 0 ∨ i32(this_ + 12) = 4 ∨ i32(this_ + 12) = 5) ∧ i32(this_ + 34968) = 0 ∧ (u32(this_ + 34972) = 1 ∨ u32(this_ + 34972) = 33 → 0 ≤ i32(ptr(this_ + 35000) + 4)) ∧ (u32(this_ + 34972) = 2 ∨ u32(this_ + 34972) = 34 → 0 ≤ i32(ptr(this_ + 35000) + 8))",
+          "assumption_ids": [
+            "SERVER-CONNECTION",
+            "SOCKET-OPEN"
           ],
           "confirms_only": false
         }
@@ -2103,6 +2211,15 @@
           "lean_expr": "readable(pAddr, 24) ∧ aligned(pAddr, 4) ∧ plain(pAddr, 22) ∧ (u32(pAddr) = 1 ∨ u32(pAddr) = 2 ∨ u32(pAddr) = 33 ∨ u32(pAddr) = 34)",
           "assumption_ids": [
             "FIRST-ADDRESS-TO-CONNECT"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "connecting-side",
+          "statement": "m_BlockCloseMsg is 0.",
+          "lean_expr": "u8(this_ + 20) = 0",
+          "assumption_ids": [
+            "CONNECTING-SIDE"
           ],
           "confirms_only": false
         }
@@ -2197,8 +2314,8 @@
         },
         {
           "precondition_id": "peer-in-use",
-          "statement": "The state is OFFLINE (0), or the connection has the address of the peer or an empty one, an open socket of its own, and a terminated error text of at most 255 bytes.",
-          "lean_expr": "i32(this_ + 12) = 0 ∨ plain(this_ + 34972, 22) ∧ (u32(this_ + 34972) = 0 ∨ u32(this_ + 34972) = 1 ∨ u32(this_ + 34972) = 2 ∨ u32(this_ + 34972) = 33 ∨ u32(this_ + 34972) = 34) ∧ initialized(this_ + 35000, 8) ∧ writable(ptr(this_ + 35000), 205856) ∧ separate(ptr(this_ + 35000), 205856, this_, 35152) ∧ terminated(this_ + 32905) ∧ strlen(this_ + 32905) ≤ 255",
+          "statement": "The state is OFFLINE (0), or the connection has the address of the peer or an empty one, an open socket of its own, and a terminated error text of at most 255 bytes. In that case, if m_BlockCloseMsg is set, the socket object has an open socket for the kind of the address.",
+          "lean_expr": "i32(this_ + 12) = 0 ∨ plain(this_ + 34972, 22) ∧ (u32(this_ + 34972) = 0 ∨ u32(this_ + 34972) = 1 ∨ u32(this_ + 34972) = 2 ∨ u32(this_ + 34972) = 33 ∨ u32(this_ + 34972) = 34) ∧ initialized(this_ + 35000, 8) ∧ writable(ptr(this_ + 35000), 205856) ∧ separate(ptr(this_ + 35000), 205856, this_, 35152) ∧ (u8(this_ + 20) = 0 ∨ (u32(this_ + 34972) = 1 ∨ u32(this_ + 34972) = 33 → 0 ≤ i32(ptr(this_ + 35000) + 4)) ∧ (u32(this_ + 34972) = 2 ∨ u32(this_ + 34972) = 34 → 0 ≤ i32(ptr(this_ + 35000) + 8))) ∧ terminated(this_ + 32905) ∧ strlen(this_ + 32905) ≤ 255",
           "assumption_ids": [
             "PEER-IN-USE",
             "SOCKET-OPEN"
@@ -2261,6 +2378,15 @@
           "lean_expr": "plain(Addr, 22) ∧ (u32(Addr) = 1 ∨ u32(Addr) = 2) ∧ separate(Addr, 24, this_, 35152)",
           "assumption_ids": [
             "NEW-PEER-ADDRESS"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "new-peer-socket",
+          "statement": "The connection's socket object has an open socket for the kind of `Addr`, IPv4 or IPv6.",
+          "lean_expr": "(u32(Addr) = 1 ∨ u32(Addr) = 33 → 0 ≤ i32(ptr(this_ + 35000) + 4)) ∧ (u32(Addr) = 2 ∨ u32(Addr) = 34 → 0 ≤ i32(ptr(this_ + 35000) + 8))",
+          "assumption_ids": [
+            "NEW-PEER-SOCKET"
           ],
           "confirms_only": false
         }
@@ -2492,6 +2618,16 @@
             "FED-STATE"
           ],
           "confirms_only": true
+        },
+        {
+          "precondition_id": "server-connection",
+          "statement": "If m_BlockCloseMsg is set, the state is OFFLINE (0), ONLINE (4) or ERROR (5), there are no addresses to connect to, and the socket object has an open socket for the kind of the peer's address.",
+          "lean_expr": "u8(this_ + 20) = 0 ∨ (i32(this_ + 12) = 0 ∨ i32(this_ + 12) = 4 ∨ i32(this_ + 12) = 5) ∧ i32(this_ + 34968) = 0 ∧ (u32(this_ + 34972) = 1 ∨ u32(this_ + 34972) = 33 → 0 ≤ i32(ptr(this_ + 35000) + 4)) ∧ (u32(this_ + 34972) = 2 ∨ u32(this_ + 34972) = 34 → 0 ≤ i32(ptr(this_ + 35000) + 8))",
+          "assumption_ids": [
+            "SERVER-CONNECTION",
+            "SOCKET-OPEN"
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -2667,6 +2803,16 @@
             "OLDEST-CHUNK-NUMBERS"
           ],
           "confirms_only": false
+        },
+        {
+          "precondition_id": "server-connection",
+          "statement": "If m_BlockCloseMsg is set, the state is OFFLINE (0), ONLINE (4) or ERROR (5), there are no addresses to connect to, and the socket object has an open socket for the kind of the peer's address.",
+          "lean_expr": "u8(this_ + 20) = 0 ∨ (i32(this_ + 12) = 0 ∨ i32(this_ + 12) = 4 ∨ i32(this_ + 12) = 5) ∧ i32(this_ + 34968) = 0 ∧ (u32(this_ + 34972) = 1 ∨ u32(this_ + 34972) = 33 → 0 ≤ i32(ptr(this_ + 35000) + 4)) ∧ (u32(this_ + 34972) = 2 ∨ u32(this_ + 34972) = 34 → 0 ≤ i32(ptr(this_ + 35000) + 8))",
+          "assumption_ids": [
+            "SERVER-CONNECTION",
+            "SOCKET-OPEN"
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -2723,6 +2869,15 @@
           "lean_expr": "separate(pAddr, 24, this_, 35152)",
           "assumption_ids": [
             "RESUMED-ADDRESS-APART"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "resumed-address-socket",
+          "statement": "The connection's socket object has an open socket for the kind of the address at `pAddr`, IPv4 or IPv6.",
+          "lean_expr": "(u32(pAddr) = 1 ∨ u32(pAddr) = 33 → 0 ≤ i32(ptr(this_ + 35000) + 4)) ∧ (u32(pAddr) = 2 ∨ u32(pAddr) = 34 → 0 ≤ i32(ptr(this_ + 35000) + 8))",
+          "assumption_ids": [
+            "RESUMED-ADDRESS-SOCKET"
           ],
           "confirms_only": false
         },
@@ -3583,7 +3738,7 @@
       "unit": null,
       "source_path": "src/engine/shared/ringbuffer.h",
       "start_line": 9,
-      "end_line": 31,
+      "end_line": 9,
       "preconditions": [
         {
           "precondition_id": "object",
@@ -4723,7 +4878,9 @@
           "CNetConnection.operator:088f664d72"
         ],
         "wordings": [],
-        "contracts": [],
+        "contracts": [
+          "ddnet-udp.packet"
+        ],
         "starts_by": null
       }
     },
@@ -4894,18 +5051,20 @@
           "CNetConnection.operator:088f664d72"
         ],
         "wordings": [],
-        "contracts": [],
+        "contracts": [
+          "ddnet-udp.packet"
+        ],
         "starts_by": null
       }
     },
     {
       "assumption_id": "PEER-IN-USE",
       "kind": "data_invariant",
-      "statement": "While the state is not OFFLINE (0), m_PeerAddr holds an address with values. Its type is 0, IPv4 (1) or IPv6 (2), with 32 added to 1 or 2 for Teeworlds 0.7. m_Socket is an open socket outside the connection, and m_aErrorString is a zero-terminated text of at most 255 bytes. This holds when the constructor or Init returns, and every other method but the assignment keeps it. CNetServer::Open and CNetClient::Open write to it only while they create the object. In this build, only these functions write CNetConnection.m_State, CNetConnection.m_PeerAddr, CNetConnection.m_Socket, CNetConnection.m_aErrorString through a pointer, reference or object of the class: CNetConnection::CNetConnection (network.h:233), CNetConnection::operator= (network.h:233), CNetConnection::ResetErrorString (network.h:335), CNetClient::Open (network_client.cpp:13), CNetConnection::IsPeerAddress (network_conn.cpp:13), CNetConnection::SetPeerAddr (network_conn.cpp:31), CNetConnection::ClearPeerAddr (network_conn.cpp:38), CNetConnection::Reset (network_conn.cpp:52), CNetConnection::SetError (network_conn.cpp:86), CNetConnection::Init (network_conn.cpp:91), CNetConnection::Flush (network_conn.cpp:121), CNetConnection::SendControl (network_conn.cpp:214), CNetConnection::Connect (network_conn.cpp:247), CNetConnection::SendControlWithToken7 (network_conn.cpp:267), CNetConnection::Connect7 (network_conn.cpp:274), CNetConnection::Disconnect (network_conn.cpp:311), CNetConnection::DirectInit (network_conn.cpp:337), CNetConnection::Feed (network_conn.cpp:356), CNetConnection::Update (network_conn.cpp:504), CNetConnection::ResumeConnection (network_conn.cpp:579), CNetServer::Open (network_server.cpp:45).",
+      "statement": "While the state is not OFFLINE (0), m_PeerAddr holds an address with values. Its type is 0, IPv4 (1) or IPv6 (2), with 32 added to 1 or 2 for Teeworlds 0.7. m_Socket is an open socket outside the connection. If m_BlockCloseMsg is set, that object has an open socket for the kind of the address. m_aErrorString is a zero-terminated text of at most 255 bytes. This holds when the constructor or Init returns, and every other method but the assignment keeps it. CNetServer::Open and CNetClient::Open write to it only while they create the object. In this build, only these functions write CNetConnection.m_State, CNetConnection.m_PeerAddr, CNetConnection.m_Socket, CNetConnection.m_BlockCloseMsg, CNetConnection.m_aErrorString through a pointer, reference or object of the class: CNetConnection::CNetConnection (network.h:233), CNetConnection::operator= (network.h:233), CNetConnection::ResetErrorString (network.h:335), CNetClient::Open (network_client.cpp:13), CNetConnection::IsPeerAddress (network_conn.cpp:13), CNetConnection::SetPeerAddr (network_conn.cpp:31), CNetConnection::ClearPeerAddr (network_conn.cpp:38), CNetConnection::Reset (network_conn.cpp:52), CNetConnection::SetError (network_conn.cpp:86), CNetConnection::Init (network_conn.cpp:91), CNetConnection::Flush (network_conn.cpp:121), CNetConnection::SendControl (network_conn.cpp:214), CNetConnection::Connect (network_conn.cpp:247), CNetConnection::SendControlWithToken7 (network_conn.cpp:267), CNetConnection::Connect7 (network_conn.cpp:274), CNetConnection::Disconnect (network_conn.cpp:311), CNetConnection::DirectInit (network_conn.cpp:337), CNetConnection::Feed (network_conn.cpp:356), CNetConnection::Update (network_conn.cpp:504), CNetConnection::ResumeConnection (network_conn.cpp:579), CNetServer::Open (network_server.cpp:45).",
       "guarantor": "component_owner",
-      "guarantor_detail": "The constructor and Reset store OFFLINE (network.h:257, network_conn.cpp:62). Only Connect, Connect7, DirectInit, Feed, Update and ResumeConnection store another state (247-608). They run only after Init, which clears the address through ResetStats (94) and stores the socket (96) and an empty text (98). Disconnect does nothing in the state OFFLINE (313-314).",
+      "guarantor_detail": "The constructor and Reset store OFFLINE (network.h:257, network_conn.cpp:62). Only Connect, Connect7, DirectInit, Feed, Update and ResumeConnection store another state (247-608). They run only after Init, which clears the address through ResetStats (94) and stores the socket (96) and an empty text (98). Disconnect does nothing in the state OFFLINE (313-314). SERVER-CONNECTION explains the part about the flag.",
       "formal_role": "hypothesis",
-      "lean_expr": "i32(this_ + 12) = 0 ∨ plain(this_ + 34972, 22) ∧ (u32(this_ + 34972) = 0 ∨ u32(this_ + 34972) = 1 ∨ u32(this_ + 34972) = 2 ∨ u32(this_ + 34972) = 33 ∨ u32(this_ + 34972) = 34) ∧ initialized(this_ + 35000, 8) ∧ writable(ptr(this_ + 35000), 205856) ∧ separate(ptr(this_ + 35000), 205856, this_, 35152) ∧ terminated(this_ + 32905) ∧ strlen(this_ + 32905) ≤ 255",
+      "lean_expr": "i32(this_ + 12) = 0 ∨ plain(this_ + 34972, 22) ∧ (u32(this_ + 34972) = 0 ∨ u32(this_ + 34972) = 1 ∨ u32(this_ + 34972) = 2 ∨ u32(this_ + 34972) = 33 ∨ u32(this_ + 34972) = 34) ∧ initialized(this_ + 35000, 8) ∧ writable(ptr(this_ + 35000), 205856) ∧ separate(ptr(this_ + 35000), 205856, this_, 35152) ∧ (u8(this_ + 20) = 0 ∨ (u32(this_ + 34972) = 1 ∨ u32(this_ + 34972) = 33 → 0 ≤ i32(ptr(this_ + 35000) + 4)) ∧ (u32(this_ + 34972) = 2 ∨ u32(this_ + 34972) = 34 → 0 ≤ i32(ptr(this_ + 35000) + 8))) ∧ terminated(this_ + 32905) ∧ strlen(this_ + 32905) ≤ 255",
       "origin": "model",
       "source_refs": [
         "src/engine/shared/network.h:241-283",
@@ -5069,7 +5228,9 @@
             "apart_by": null
           }
         ],
-        "contracts": [],
+        "contracts": [
+          "ddnet-udp.packet"
+        ],
         "starts_by": null
       }
     },
@@ -7126,6 +7287,230 @@
       "keepers": null
     },
     {
+      "assumption_id": "SERVER-CONNECTION",
+      "kind": "data_invariant",
+      "statement": "If m_BlockCloseMsg is set, the state is OFFLINE (0), ONLINE (4) or ERROR (5), the connection has no addresses to connect to, and the socket object has an open socket for the kind of m_PeerAddr, IPv4 or IPv6. An empty address has no kind. This holds when Init returns, and every other method but the assignment keeps it. SOCKET-OPEN states what the owner of the connection adds. CNetServer::Open and CNetClient::Open write to it only while they create the object. In this build, only these functions write CNetConnection.m_BlockCloseMsg, CNetConnection.m_State, CNetConnection.m_NumConnectAddrs, CNetConnection.m_PeerAddr, CNetConnection.m_Socket through a pointer, reference or object of the class: CNetConnection::CNetConnection (network.h:233), CNetConnection::operator= (network.h:233), CNetClient::Open (network_client.cpp:13), CNetConnection::IsPeerAddress (network_conn.cpp:13), CNetConnection::SetPeerAddr (network_conn.cpp:31), CNetConnection::ClearPeerAddr (network_conn.cpp:38), CNetConnection::Reset (network_conn.cpp:52), CNetConnection::Init (network_conn.cpp:91), CNetConnection::Flush (network_conn.cpp:121), CNetConnection::SendControl (network_conn.cpp:214), CNetConnection::Connect (network_conn.cpp:247), CNetConnection::SendControlWithToken7 (network_conn.cpp:267), CNetConnection::Connect7 (network_conn.cpp:274), CNetConnection::DirectInit (network_conn.cpp:337), CNetConnection::Feed (network_conn.cpp:356), CNetConnection::Update (network_conn.cpp:504), CNetConnection::ResumeConnection (network_conn.cpp:579), CNetServer::Open (network_server.cpp:45).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "Only Init writes the flag (network_conn.cpp:97), and only CNetServer::Open gives it true (network_server.cpp:68). Init leaves the state OFFLINE and no address. CONNECTING-SIDE rules out Connect and Connect7. From these states, Feed and Update store only ERROR. DirectInit and ResumeConnection store ONLINE and an address with an open socket (NEW-PEER-SOCKET, RESUMED-ADDRESS-SOCKET). Sockets close only together with the object (net.cpp:814-849).",
+      "formal_role": "hypothesis",
+      "lean_expr": "u8(this_ + 20) = 0 ∨ (i32(this_ + 12) = 0 ∨ i32(this_ + 12) = 4 ∨ i32(this_ + 12) = 5) ∧ i32(this_ + 34968) = 0 ∧ (u32(this_ + 34972) = 1 ∨ u32(this_ + 34972) = 33 → 0 ≤ i32(ptr(this_ + 35000) + 4)) ∧ (u32(this_ + 34972) = 2 ∨ u32(this_ + 34972) = 34 → 0 ≤ i32(ptr(this_ + 35000) + 8))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_conn.cpp:31-99",
+        "src/engine/shared/network_conn.cpp:247-294",
+        "src/engine/shared/network_conn.cpp:337-608",
+        "src/engine/shared/network_server.cpp:45-72",
+        "src/engine/shared/network_client.cpp:13-31",
+        "src/base/net.cpp:805-849"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "CNetConnection"
+        ],
+        "established_by": [
+          "CNetConnection.Init:34b5dd4532"
+        ],
+        "kept_by": [
+          "CNetConnection.IsSixup:2d959b5e04",
+          "CNetConnection.State:a7a8e232e8",
+          "CNetConnection.PeerAddress:0b0bdcb8f8",
+          "CNetConnection.PeerAddressString:ccc516ba6d",
+          "CNetConnection.ConnectAddresses:eaccb14b8f",
+          "CNetConnection.ResetErrorString:99b8a9efd3",
+          "CNetConnection.ErrorString:ea7fc50689",
+          "CNetConnection.LastRecvTime:99f5443476",
+          "CNetConnection.AckSequence:2a0a49a9ba",
+          "CNetConnection.SeqSequence:f563b53b35",
+          "CNetConnection.SecurityToken:fdd5f7e4f3",
+          "CNetConnection.ResendBuffer:7bca79f1c7",
+          "CNetConnection.SetUnknownSeq:3e5271b45c",
+          "CNetConnection.SetSequence:8879aa1f16",
+          "CNetConnection.IsPeerAddress:1fe99baf17",
+          "CNetConnection.SetPeerAddr:3af7d8d5f0",
+          "CNetConnection.ClearPeerAddr:89aee35ea0",
+          "CNetConnection.ResetStats:2175d66fff",
+          "CNetConnection.Reset:f6a9fabad8",
+          "CNetConnection.ErrorString:ce248fad87",
+          "CNetConnection.SetError:0f3755da11",
+          "CNetConnection.AckChunks:f48fd4438d",
+          "CNetConnection.SignalResend:9e6c7ba8cb",
+          "CNetConnection.Flush:5ae2cca76a",
+          "CNetConnection.QueueChunkEx:3bc68606ef",
+          "CNetConnection.QueueChunk:c5033c2997",
+          "CNetConnection.SendConnect:2e3680a71f",
+          "CNetConnection.SendControl:127c1408d1",
+          "CNetConnection.ResendChunk:a5a8a74d87",
+          "CNetConnection.Resend:f2060a32d9",
+          "CNetConnection.AnswerResendRequest:0ab73e7210",
+          "CNetConnection.Connect:89610f5ac2",
+          "CNetConnection.SendControlWithToken7:8d5e050da8",
+          "CNetConnection.Connect7:f7a3de32f8",
+          "CNetConnection.SetToken7:b55e0a9670",
+          "CNetConnection.GenerateToken7:3540c3e1ce",
+          "CNetConnection.Disconnect:059902bcbb",
+          "CNetConnection.DirectInit:4d1bc43029",
+          "CNetConnection.Feed:2c46b81080",
+          "CNetConnection.Update:ad9395708c",
+          "CNetConnection.ResumeConnection:e493fa5a1c"
+        ],
+        "ended_by": [
+          "CNetConnection.CNetConnection:eb06c80d8f",
+          "CNetConnection.-CNetConnection:afd5d6fa2c",
+          "CNetConnection.operator:088f664d72"
+        ],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "CONNECTING-SIDE",
+      "kind": "data_invariant",
+      "statement": "m_BlockCloseMsg is 0 in every connection on which Connect or Connect7 is called. This holds when Init returns, if it was given false, and every other method but the assignment keeps it. CNetServer::Open and CNetClient::Open write to it only while they create the object. In this build, only these functions write CNetConnection.m_BlockCloseMsg through a pointer, reference or object of the class: CNetConnection::operator= (network.h:233), CNetClient::Open (network_client.cpp:13), CNetConnection::Init (network_conn.cpp:91), CNetServer::Open (network_server.cpp:45).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "Only Init writes the member (network_conn.cpp:97). Only CNetClient::Connect and CNetClient::Connect7 call the two methods, on the connection for which CNetClient::Open gave Init false (network_client.cpp:27).",
+      "formal_role": "hypothesis",
+      "lean_expr": "u8(this_ + 20) = 0",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_conn.cpp:91-99",
+        "src/engine/shared/network_conn.cpp:247-294",
+        "src/engine/shared/network_client.cpp:13-31",
+        "src/engine/shared/network_client.cpp:59-75",
+        "src/engine/shared/network_server.cpp:66-69"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "CNetConnection"
+        ],
+        "established_by": [
+          "CNetConnection.Init:34b5dd4532"
+        ],
+        "kept_by": [
+          "CNetConnection.IsSixup:2d959b5e04",
+          "CNetConnection.State:a7a8e232e8",
+          "CNetConnection.PeerAddress:0b0bdcb8f8",
+          "CNetConnection.PeerAddressString:ccc516ba6d",
+          "CNetConnection.ConnectAddresses:eaccb14b8f",
+          "CNetConnection.ResetErrorString:99b8a9efd3",
+          "CNetConnection.ErrorString:ea7fc50689",
+          "CNetConnection.LastRecvTime:99f5443476",
+          "CNetConnection.AckSequence:2a0a49a9ba",
+          "CNetConnection.SeqSequence:f563b53b35",
+          "CNetConnection.SecurityToken:fdd5f7e4f3",
+          "CNetConnection.ResendBuffer:7bca79f1c7",
+          "CNetConnection.SetUnknownSeq:3e5271b45c",
+          "CNetConnection.SetSequence:8879aa1f16",
+          "CNetConnection.IsPeerAddress:1fe99baf17",
+          "CNetConnection.SetPeerAddr:3af7d8d5f0",
+          "CNetConnection.ClearPeerAddr:89aee35ea0",
+          "CNetConnection.ResetStats:2175d66fff",
+          "CNetConnection.Reset:f6a9fabad8",
+          "CNetConnection.ErrorString:ce248fad87",
+          "CNetConnection.SetError:0f3755da11",
+          "CNetConnection.AckChunks:f48fd4438d",
+          "CNetConnection.SignalResend:9e6c7ba8cb",
+          "CNetConnection.Flush:5ae2cca76a",
+          "CNetConnection.QueueChunkEx:3bc68606ef",
+          "CNetConnection.QueueChunk:c5033c2997",
+          "CNetConnection.SendConnect:2e3680a71f",
+          "CNetConnection.SendControl:127c1408d1",
+          "CNetConnection.ResendChunk:a5a8a74d87",
+          "CNetConnection.Resend:f2060a32d9",
+          "CNetConnection.AnswerResendRequest:0ab73e7210",
+          "CNetConnection.Connect:89610f5ac2",
+          "CNetConnection.SendControlWithToken7:8d5e050da8",
+          "CNetConnection.Connect7:f7a3de32f8",
+          "CNetConnection.SetToken7:b55e0a9670",
+          "CNetConnection.GenerateToken7:3540c3e1ce",
+          "CNetConnection.Disconnect:059902bcbb",
+          "CNetConnection.DirectInit:4d1bc43029",
+          "CNetConnection.Feed:2c46b81080",
+          "CNetConnection.Update:ad9395708c",
+          "CNetConnection.ResumeConnection:e493fa5a1c"
+        ],
+        "ended_by": [
+          "CNetConnection.CNetConnection:eb06c80d8f",
+          "CNetConnection.-CNetConnection:afd5d6fa2c",
+          "CNetConnection.operator:088f664d72"
+        ],
+        "wordings": [
+          {
+            "function_id": "CNetConnection.Init:34b5dd4532",
+            "lean_expr": "BlockCloseMsg ∨ u8(this_ + 20) = 0",
+            "object": null,
+            "apart_by": null
+          }
+        ],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "STORED-ADDRESS-SOCKET",
+      "kind": "caller_obligation",
+      "statement": "If m_BlockCloseMsg is set, SetPeerAddr gets an address for whose kind, IPv4 or IPv6, the socket object given to Init has an open socket.",
+      "guarantor": "caller",
+      "guarantor_detail": "Four methods of the class call it. DirectInit and ResumeConnection pass on their own argument (network_conn.cpp:343, 588), for which NEW-PEER-SOCKET and RESUMED-ADDRESS-SOCKET say this. Connect7 runs only if the flag is 0 (287). Feed calls it only in the state CONNECT (455-460), which a connection with the flag never has.",
+      "formal_role": "hypothesis",
+      "lean_expr": "u8(this_ + 20) = 0 ∨ (u32(pAddr) = 1 ∨ u32(pAddr) = 33 → 0 ≤ i32(ptr(this_ + 35000) + 4)) ∧ (u32(pAddr) = 2 ∨ u32(pAddr) = 34 → 0 ≤ i32(ptr(this_ + 35000) + 8))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_conn.cpp:31-36",
+        "src/engine/shared/network_conn.cpp:275-294",
+        "src/engine/shared/network_conn.cpp:337-354",
+        "src/engine/shared/network_conn.cpp:453-478",
+        "src/engine/shared/network_conn.cpp:579-589"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN14CNetConnection11SetPeerAddrEPK7NETADDR",
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "NEW-PEER-SOCKET",
+      "kind": "caller_obligation",
+      "statement": "DirectInit gets an address for whose kind, IPv4 or IPv6, the socket object given to Init has an open socket. No other program than the server calls it.",
+      "guarantor": "caller",
+      "guarantor_detail": "CNetServer::TryAcceptClient passes on the address that Recv got from net_udp_recv for the same socket object (network_server.cpp:290, 619-655). Its kind is that of the socket that received the datagram (net.cpp:144-167, 1163-1204). Open gives the object to every connection (52-72), and its sockets stay open until Close.",
+      "formal_role": "hypothesis",
+      "lean_expr": "(u32(Addr) = 1 ∨ u32(Addr) = 33 → 0 ≤ i32(ptr(this_ + 35000) + 4)) ∧ (u32(Addr) = 2 ∨ u32(Addr) = 34 → 0 ≤ i32(ptr(this_ + 35000) + 8))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_server.cpp:45-99",
+        "src/engine/shared/network_server.cpp:233-314",
+        "src/engine/shared/network_server.cpp:619-768",
+        "src/base/net.cpp:144-167",
+        "src/base/net.cpp:1163-1225"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN14CNetConnection10DirectInitERK7NETADDRiib",
+          "sha256": "599db7b7bc7ba5cc9b08de3b1aca82effecbe01f134a7785a575a6a440ecdbff"
+        }
+      ],
+      "keepers": null
+    },
+    {
       "assumption_id": "KNOWN-PEER-ADDRESS",
       "kind": "data_invariant",
       "statement": "m_PeerAddr is an IPv4 (1) or IPv6 (2) address, with 32 added for Teeworlds 0.7. This holds when DirectInit or SetPeerAddr returns. Init, ResetStats, ClearPeerAddr, Connect and the assignment end it, and the other methods keep it. ResumeConnection is called for a connection with such an address, and gets the address of another one. CNetServer::Open and CNetClient::Open write to it only while they create the object. In this build, only these functions write CNetConnection.m_PeerAddr through a pointer, reference or object of the class: CNetConnection::operator= (network.h:233), CNetClient::Open (network_client.cpp:13), CNetConnection::IsPeerAddress (network_conn.cpp:13), CNetConnection::SetPeerAddr (network_conn.cpp:31), CNetConnection::ClearPeerAddr (network_conn.cpp:38), CNetConnection::Flush (network_conn.cpp:121), CNetConnection::SendControl (network_conn.cpp:214), CNetConnection::SendControlWithToken7 (network_conn.cpp:267), CNetServer::Open (network_server.cpp:45).",
@@ -7229,6 +7614,32 @@
         "src/engine/shared/network_server.cpp:823-827",
         "src/engine/server/server.cpp:4970-4990",
         "src/game/server/ddracechat.cpp:525-565"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN14CNetConnection16ResumeConnectionEPK7NETADDRiiiP17CStaticRingBufferI15CNetChunkResendLi32768ELi0EEb",
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "RESUMED-ADDRESS-SOCKET",
+      "kind": "caller_obligation",
+      "statement": "ResumeConnection gets an address for whose kind, IPv4 or IPv6, the socket object given to Init has an open socket. No other program than the server calls it.",
+      "guarantor": "caller",
+      "guarantor_detail": "CNetServer::ResumeOldConnection passes the address of another slot (network_server.cpp:823-827). Open gives all slots the same socket object (52-72). A slot has its address from DirectInit, which got it from net_udp_recv for that object, or from an earlier ResumeConnection.",
+      "formal_role": "hypothesis",
+      "lean_expr": "(u32(pAddr) = 1 ∨ u32(pAddr) = 33 → 0 ≤ i32(ptr(this_ + 35000) + 4)) ∧ (u32(pAddr) = 2 ∨ u32(pAddr) = 34 → 0 ≤ i32(ptr(this_ + 35000) + 8))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_server.cpp:45-99",
+        "src/engine/shared/network_server.cpp:289-290",
+        "src/engine/shared/network_server.cpp:619-655",
+        "src/engine/shared/network_server.cpp:823-827",
+        "src/base/net.cpp:144-167",
+        "src/base/net.cpp:1163-1225"
       ],
       "describes": [
         {
@@ -8639,6 +9050,33 @@
       "keepers": null
     },
     {
+      "assumption_id": "SEND-BROKEN-PIPE",
+      "kind": "library_behavior",
+      "statement": "The operating system reports a broken pipe (`EPIPE`) for `sendto` only if the socket was shut down for writing, or if it is a connection-mode socket that is no longer connected. A UDP socket of these programs is neither, so net_udp_send never sets the socket's flag `broken` and never logs a broken pipe.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "POSIX.1-2024 says so for sendto under [EPIPE] (https://pubs.opengroup.org/onlinepubs/9799919799/functions/sendto.html). net_udp_create makes sockets of the type SOCK_DGRAM (net.cpp:927-1036), and no compiled file calls shutdown. The comment at net.cpp:1040-1041 is about iOS.",
+      "formal_role": "ambient",
+      "lean_expr": null,
+      "origin": "model",
+      "source_refs": [
+        "src/base/net.cpp:1038-1050",
+        "src/base/net.cpp:927-1036"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "sendto",
+          "sha256": "f769d2ff6d102a44d965fd01bed6dbcaf990ff194c2ff1dc022b241eb65b347c"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+        }
+      ],
+      "keepers": null
+    },
+    {
       "assumption_id": "OBJECT-CNetConnection",
       "kind": "caller_obligation",
       "statement": "A CNetConnection method is only called on a live object of that class. The object has 35152 live bytes, aligned to 8, and it stays alive until the method returns. It may be written unless the method is const.",
@@ -9213,7 +9651,7 @@
     {
       "assumption_id": "external:_Z12net_addr_strPK7NETADDRPcib",
       "kind": "library_behavior",
-      "statement": "`net_addr_str` writes the text of an address to the first `max_length` bytes of the buffer, zero-terminated, and changes nothing else. The size has to be positive. The address has to be an IPv4 or IPv6 address, with or without the flag that marks Teeworlds 0.7. Any other type would stop the process. Calls with the same arguments and the same memory behind them always have the same result.",
+      "statement": "`net_addr_str` writes the text of an address to the first `max_length` bytes of the buffer, zero-terminated, and changes nothing else. The size has to be positive. The address has to be an IPv4 or IPv6 address, with or without the flag that marks Teeworlds 0.7. This text covers no other type. Calls with the same arguments and the same memory behind them always have the same result.",
       "guarantor": "library",
       "guarantor_detail": "src/base/net.cpp:248-311 writes the text with str_format. NETTYPE_IPV4 is 1, NETTYPE_IPV6 is 2 and NETTYPE_TW7 is 32 (types.h:119-147). An unknown type fails an assertion.",
       "formal_role": "hypothesis",
@@ -9240,23 +9678,49 @@
     {
       "assumption_id": "external:_Z12net_udp_sendP18NETSOCKET_INTERNALPK7NETADDRPKvi",
       "kind": "library_behavior",
-      "statement": "`net_udp_send` reads the address, `size` bytes from `data`, and the socket object, which has to be live. It returns -1 or the number of bytes sent. It may set the socket's flag `broken` and changes no other memory of the UDP code. A datagram that was sent may be lost, repeated or reordered on the way. If sending fails, the call may log that. This covers such a call as long as the server has no logged-in remote administrator and no connected console client, because its logger would send the line on during the call, through the UDP or console code. Two calls with the same arguments and the same memory behind them can have different results.",
+      "statement": "`net_udp_send` reads the address, `size` bytes from `data`, and the socket object, which has to be live. It returns -1 or the number of bytes sent. It may set the socket's flag `broken`. A datagram may be lost, repeated or reordered. It logs a line in two cases only: the operating system reports a broken pipe, or the socket object has no open socket for the kind of the address, IPv4 or IPv6. No other memory of the UDP code changes except through the installed logger. In the game client, two loggers store the line in ring buffers. On the server, it goes to administrators, a client whose command is running, and console clients. That can change m_Construct, m_Sequence, m_LastSendTime and m_Buffer of their connections, m_State and m_aErrorString of a console connection, and what the network log's open files hold. Which files are open and the Huffman coder CNetBase::ms_Huffman stay the same. The arguments do not lead to this memory, so the formal text treats it as unchanged. This makes no difference if neither case can occur, or if the calling function's result and memory use do not depend on it. No statement may claim that it stays the same where a case can occur. The functions here call it through CNetBase. In the server, neither case can occur. SEND-BROKEN-PIPE rules out the first. For the second, SERVER-CONNECTION, and PEER-IN-USE for Disconnect, say that the object has an open socket for the kind of m_PeerAddr. An empty address has no kind, so nothing is sent or logged for it. The server sends to no other address here: it has none in m_aConnectAddrs, and CONNECTING-SIDE rules out Connect and Connect7. In the game client that socket can be missing, but its loggers change nothing of a connection. The tools have no logger that does. QueueChunkEx, Resend, Feed, Update and the functions that call them read m_Buffer or m_LastSendTime after sending, so a line would matter to them. Two calls with the same arguments and the same memory behind them can have different results.",
       "guarantor": "operating_system",
-      "guarantor_detail": "src/base/net.cpp:1052-1161 passes the bytes to sendto and counts statistics. If the operating system reports a broken pipe, priv_net_udp_send_failed sets the flag (1038-1050). It logs that, and the call also logs when the socket has no address of the wanted kind. On the main thread CServerLogger::Log calls CServer::SendLogLine (server.cpp:660-670).",
+      "guarantor_detail": "src/base/net.cpp:1052-1161 passes the bytes to sendto and counts statistics. priv_net_udp_send_failed sets the flag and logs, only for EPIPE and once for each socket (1038-1050). The other two messages are at 1079-1082 and 1131-1134. Websockets would add more, but these programs are built without them. On the main thread CServerLogger::Log calls CServer::SendLogLine (server.cpp:660-670). Only OpenLog and CloseLog store the log files and only Init sets up the coder. No logger calls them.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires writable(arg1, 205856) ∧ plain(arg2, 20 + 2) ∧ plain(arg3, arg4.toInt); changes arg1 + 20, 1; ensures -1 ≤ result.toInt ∧ result.toInt ≤ arg4.toInt",
+      "lean_expr": "returns; requires writable(arg1, 205856) ∧ plain(arg2, 20 + 2) ∧ plain(arg3, arg4.toInt); changes arg1 + 20, 1; ensures -1 ≤ result.toInt ∧ result.toInt ≤ arg4.toInt ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogSentE), 8) ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogRecvE), 8) ∧ unchanged(variable(_ZN8CNetBase10ms_HuffmanE), 16416)",
       "origin": "model",
       "source_refs": [
         "src/base/net.cpp:1038-1050",
         "src/base/net.cpp:1052-1161",
         "src/base/net.cpp:47-75",
+        "src/engine/shared/network.cpp:490-547",
         "src/engine/server/server_logger.cpp:14-42",
-        "src/engine/server/server.cpp:660-670"
+        "src/engine/server/server.cpp:660-670",
+        "src/engine/server/server.cpp:1496-1515",
+        "src/engine/shared/network_server.cpp:770-803",
+        "src/engine/shared/network_conn.cpp:121-212",
+        "src/engine/shared/engine.cpp:33-53",
+        "src/engine/shared/engine.cpp:72-93",
+        "src/engine/shared/econ.cpp:152-169",
+        "src/engine/shared/network_console_conn.cpp:171-203",
+        "src/engine/server/server.cpp:214-221",
+        "src/game/server/gamecontext.cpp:68-82",
+        "src/game/client/components/console.cpp:54-72",
+        "src/game/client/components/console.cpp:767-778",
+        "src/engine/shared/assertion_logger.cpp:35-44",
+        "src/base/net.cpp:927-1036",
+        "src/engine/shared/network_conn.cpp:31-52",
+        "src/engine/shared/network_conn.cpp:121-335",
+        "src/engine/shared/network_conn.cpp:337-354",
+        "src/engine/shared/network_conn.cpp:579-589",
+        "src/engine/shared/network_server.cpp:45-99",
+        "src/engine/shared/network_server.cpp:289-290",
+        "src/engine/shared/network_server.cpp:823-827"
       ],
       "describes": [
         {
           "kind": "function_closure",
           "subject": "_Z12net_udp_sendP18NETSOCKET_INTERNALPK7NETADDRPKvi",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
           "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         },
         {
@@ -9270,11 +9734,11 @@
     {
       "assumption_id": "external:_Z18secure_random_fillPvj",
       "kind": "library_behavior",
-      "statement": "`secure_random_fill` fills exactly `length` bytes with random values and changes nothing else. Nobody outside the process can predict the values. This covers calls for which the operating system delivers the bytes. If it does not, DDNet stops the process. Two calls with the same arguments and the same memory behind them can have different results.",
+      "statement": "`secure_random_fill` fills exactly `length` bytes with random values and changes nothing else. Nobody outside the process can predict the values. If the operating system does not deliver the bytes, DDNet stops the process instead. Two calls with the same arguments and the same memory behind them can have different results.",
       "guarantor": "operating_system",
       "guarantor_detail": "src/base/secure.cpp:83-95 reads /dev/urandom and asserts that the read was complete.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; changes arg1, arg2.toNat; ensures plain(arg1, arg2.toNat)",
+      "lean_expr": "returns or ends; changes arg1, arg2.toNat; ensures plain(arg1, arg2.toNat)",
       "origin": "model",
       "source_refs": [
         "src/base/secure.cpp:83-95"
@@ -9296,21 +9760,34 @@
     {
       "assumption_id": "external:_Z7dbg_msgPKcS0_z",
       "kind": "library_behavior",
-      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`dbg_msg` returns nothing. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. The function hands the line to the installed logger. No memory of the UDP code changes except through that logger. In the game client, two loggers store the line in their own ring buffers. On the server, the logger sends the line to administrators, to a client whose command is running, and to console clients during the call. That can change m_Construct, m_Sequence, m_LastSendTime and m_Buffer with its blocks in a client's CNetConnection, m_State and m_aErrorString of a console connection, the socket's flag `broken`, and what the open files of the network log hold. Which files are open stays the same, and so do g_UuidManager and the Huffman coder CNetBase::ms_Huffman. A formal text can only name memory that an argument or a variable leads to, so this one treats the rest as unchanged. This makes no difference to a function whose result and memory use do not depend on it after the call. No statement may claim that this memory stays the same. Here only Feed and Update call it. In the server, Feed returns right after each call that it can reach (374, 430): the other four need the state CONNECT or PENDING, which SERVER-CONNECTION and CONNECTION-STATE rule out. After its call, Update reads m_LastSendTime (559-563) and may send. If the connection belongs to a logged-in administrator, the line can have changed that member. The arguments cannot name it, so the formal text treats it as unchanged, and what Update does with it stays open in the server. No statement may claim that it stays the same.",
       "guarantor": "library",
-      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
+      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing. No logger writes the four variables that the formal text names.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1); format arg2",
+      "lean_expr": "returns; requires terminated(arg1); format arg2; ensures unchanged(variable(_ZN8CNetBase14ms_DataLogSentE), 8) ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogRecvE), 8) ∧ unchanged(variable(_ZN8CNetBase10ms_HuffmanE), 16416) ∧ unchanged(variable(g_UuidManager), 48)",
       "origin": "model",
       "source_refs": [
         "src/base/dbg.cpp:57-63",
         "src/base/log.cpp:76-140",
+        "src/engine/shared/network.cpp:490-547",
+        "src/engine/shared/global_uuid_manager.cpp:7-16",
         "src/engine/server/server_logger.cpp:14-42",
         "src/engine/server/server.cpp:660-670",
         "src/engine/server/server.cpp:1496-1515",
+        "src/engine/shared/network_server.cpp:770-803",
+        "src/engine/shared/network_conn.cpp:121-212",
         "src/game/client/components/console.cpp:54-72",
         "src/game/client/components/console.cpp:767-778",
-        "src/engine/shared/assertion_logger.cpp:35-44"
+        "src/engine/shared/assertion_logger.cpp:35-44",
+        "src/engine/shared/engine.cpp:33-53",
+        "src/engine/shared/engine.cpp:72-93",
+        "src/engine/shared/econ.cpp:152-169",
+        "src/engine/shared/network_console_conn.cpp:171-203",
+        "src/engine/server/server.cpp:214-221",
+        "src/game/server/gamecontext.cpp:68-82",
+        "src/engine/shared/network_conn.cpp:365-377",
+        "src/engine/shared/network_conn.cpp:401-493",
+        "src/engine/shared/network_conn.cpp:552-576"
       ],
       "describes": [
         {
@@ -9344,20 +9821,33 @@
     {
       "assumption_id": "external:_Z7log_log5LEVELPKcS1_z",
       "kind": "library_behavior",
-      "statement": "`log_log` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`log_log` returns nothing. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. The function hands the line to the installed logger. No memory of the UDP code changes except through that logger. In the game client, two loggers store the line in their own ring buffers. On the server, the logger sends the line to administrators, to a client whose command is running, and to console clients during the call. That can change m_Construct, m_Sequence, m_LastSendTime and m_Buffer with its blocks in a client's CNetConnection, m_State and m_aErrorString of a console connection, the socket's flag `broken`, and what the open files of the network log hold. Which files are open stays the same, and so do g_UuidManager and the Huffman coder CNetBase::ms_Huffman. A formal text can only name memory that an argument or a variable leads to, so this one treats the rest as unchanged. This makes no difference to a function whose result and memory use do not depend on it after the call. No statement may claim that this memory stays the same. Here only Feed calls it. Of its two calls, the server can reach only the second (450), because the first needs the state WANT_TOKEN, which SERVER-CONNECTION rules out. After it, AckChunks reads the resend buffer m_Buffer (101-114, 495-499). If the connection belongs to a logged-in administrator, the line can have changed that buffer. The arguments cannot name it, so the formal text treats it as unchanged, and what Feed does with it stays open in the server. No statement may claim that it stays the same.",
       "guarantor": "library",
-      "guarantor_detail": "log.cpp:76-140 builds the line in a local buffer and hands it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
+      "guarantor_detail": "log.cpp:76-140 builds the line in a local buffer and hands it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing. No logger writes the four variables that the formal text names.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg2); format arg3",
+      "lean_expr": "returns; requires terminated(arg2); format arg3; ensures unchanged(variable(_ZN8CNetBase14ms_DataLogSentE), 8) ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogRecvE), 8) ∧ unchanged(variable(_ZN8CNetBase10ms_HuffmanE), 16416) ∧ unchanged(variable(g_UuidManager), 48)",
       "origin": "model",
       "source_refs": [
         "src/base/log.cpp:76-140",
+        "src/engine/shared/network.cpp:490-547",
+        "src/engine/shared/global_uuid_manager.cpp:7-16",
         "src/engine/server/server_logger.cpp:14-42",
         "src/engine/server/server.cpp:660-670",
         "src/engine/server/server.cpp:1496-1515",
+        "src/engine/shared/network_server.cpp:770-803",
+        "src/engine/shared/network_conn.cpp:121-212",
         "src/game/client/components/console.cpp:54-72",
         "src/game/client/components/console.cpp:767-778",
-        "src/engine/shared/assertion_logger.cpp:35-44"
+        "src/engine/shared/assertion_logger.cpp:35-44",
+        "src/engine/shared/engine.cpp:33-53",
+        "src/engine/shared/engine.cpp:72-93",
+        "src/engine/shared/econ.cpp:152-169",
+        "src/engine/shared/network_console_conn.cpp:171-203",
+        "src/engine/server/server.cpp:214-221",
+        "src/game/server/gamecontext.cpp:68-82",
+        "src/engine/shared/network_conn.cpp:101-114",
+        "src/engine/shared/network_conn.cpp:433-452",
+        "src/engine/shared/network_conn.cpp:495-499"
       ],
       "describes": [
         {
@@ -9465,42 +9955,36 @@
       "keepers": null
     },
     {
-      "assumption_id": "external:strncat",
-      "kind": "library_behavior",
-      "statement": "`strncat` appends at most `n` bytes of the source and a zero byte to the destination string, returns the destination, and changes nothing else. It stops at the first zero byte of the source and reads at most `n` bytes of it. The destination has to be a zero-terminated string with `n` + 1 writable bytes from its end. The source has to be a zero-terminated string or have `n` bytes with values, and must not overlap the destination. Calls with the same arguments and the same memory behind them always have the same result.",
-      "guarantor": "library",
-      "guarantor_detail": "C standard library (C17 7.24.3.2). str_copy and str_append of the headers call it with the size of the destination. CNetConnection::Feed copies a part of a packet with it (network_conn.cpp:415).",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ ((terminated(arg2) ∧ separate(arg1, strlen(arg1) + arg3.toNat + 1, arg2, strlen(arg2) + 1)) ∨ (plain(arg2, arg3.toNat) ∧ separate(arg1, strlen(arg1) + arg3.toNat + 1, arg2, arg3.toNat))); changes arg1 + strlen(arg1), arg3.toNat + 1; ensures result = arg1 ∧ terminated(arg1) ∧ strlen(arg1) ≤ old(strlen(arg1)) + arg3.toNat",
-      "origin": "model",
-      "source_refs": [],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "strncat",
-          "sha256": "f769d2ff6d102a44d965fd01bed6dbcaf990ff194c2ff1dc022b241eb65b347c"
-        }
-      ],
-      "keepers": null
-    },
-    {
       "assumption_id": "external:_Z7dbg_msgPKcS0_z/49a2baa95a",
       "kind": "library_behavior",
-      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`dbg_msg` returns nothing. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. The function hands the line to the installed logger. No memory of the UDP code changes except through that logger. In the game client, two loggers store the line in their own ring buffers. On the server, the logger sends the line to administrators, to a client whose command is running, and to console clients during the call. That can change m_Construct, m_Sequence, m_LastSendTime and m_Buffer with its blocks in a client's CNetConnection, m_State and m_aErrorString of a console connection, the socket's flag `broken`, and what the open files of the network log hold. Which files are open stays the same, and so do g_UuidManager and the Huffman coder CNetBase::ms_Huffman. A formal text can only name memory that an argument or a variable leads to, so this one treats the rest as unchanged. This makes no difference to a function whose result and memory use do not depend on it after the call. No statement may claim that this memory stays the same. Here only Feed and Update call it. In the server, Feed returns right after each call that it can reach (374, 430): the other four need the state CONNECT or PENDING, which SERVER-CONNECTION and CONNECTION-STATE rule out. After its call, Update reads m_LastSendTime (559-563) and may send. If the connection belongs to a logged-in administrator, the line can have changed that member. The arguments cannot name it, so the formal text treats it as unchanged, and what Update does with it stays open in the server. No statement may claim that it stays the same.",
       "guarantor": "library",
-      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
+      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing. No logger writes the four variables that the formal text names.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1); format arg2",
+      "lean_expr": "returns; requires terminated(arg1); format arg2; ensures unchanged(variable(_ZN8CNetBase14ms_DataLogSentE), 8) ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogRecvE), 8) ∧ unchanged(variable(_ZN8CNetBase10ms_HuffmanE), 16416) ∧ unchanged(variable(g_UuidManager), 48)",
       "origin": "model",
       "source_refs": [
         "src/base/dbg.cpp:57-63",
         "src/base/log.cpp:76-140",
+        "src/engine/shared/network.cpp:490-547",
+        "src/engine/shared/global_uuid_manager.cpp:7-16",
         "src/engine/server/server_logger.cpp:14-42",
         "src/engine/server/server.cpp:660-670",
         "src/engine/server/server.cpp:1496-1515",
+        "src/engine/shared/network_server.cpp:770-803",
+        "src/engine/shared/network_conn.cpp:121-212",
         "src/game/client/components/console.cpp:54-72",
         "src/game/client/components/console.cpp:767-778",
-        "src/engine/shared/assertion_logger.cpp:35-44"
+        "src/engine/shared/assertion_logger.cpp:35-44",
+        "src/engine/shared/engine.cpp:33-53",
+        "src/engine/shared/engine.cpp:72-93",
+        "src/engine/shared/econ.cpp:152-169",
+        "src/engine/shared/network_console_conn.cpp:171-203",
+        "src/engine/server/server.cpp:214-221",
+        "src/game/server/gamecontext.cpp:68-82",
+        "src/engine/shared/network_conn.cpp:365-377",
+        "src/engine/shared/network_conn.cpp:401-493",
+        "src/engine/shared/network_conn.cpp:552-576"
       ],
       "describes": [
         {
@@ -9534,21 +10018,34 @@
     {
       "assumption_id": "external:_Z7dbg_msgPKcS0_z/6c89e07554",
       "kind": "library_behavior",
-      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`dbg_msg` returns nothing. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. The function hands the line to the installed logger. No memory of the UDP code changes except through that logger. In the game client, two loggers store the line in their own ring buffers. On the server, the logger sends the line to administrators, to a client whose command is running, and to console clients during the call. That can change m_Construct, m_Sequence, m_LastSendTime and m_Buffer with its blocks in a client's CNetConnection, m_State and m_aErrorString of a console connection, the socket's flag `broken`, and what the open files of the network log hold. Which files are open stays the same, and so do g_UuidManager and the Huffman coder CNetBase::ms_Huffman. A formal text can only name memory that an argument or a variable leads to, so this one treats the rest as unchanged. This makes no difference to a function whose result and memory use do not depend on it after the call. No statement may claim that this memory stays the same. Here only Feed and Update call it. In the server, Feed returns right after each call that it can reach (374, 430): the other four need the state CONNECT or PENDING, which SERVER-CONNECTION and CONNECTION-STATE rule out. After its call, Update reads m_LastSendTime (559-563) and may send. If the connection belongs to a logged-in administrator, the line can have changed that member. The arguments cannot name it, so the formal text treats it as unchanged, and what Update does with it stays open in the server. No statement may claim that it stays the same.",
       "guarantor": "library",
-      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
+      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing. No logger writes the four variables that the formal text names.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1); format arg2",
+      "lean_expr": "returns; requires terminated(arg1); format arg2; ensures unchanged(variable(_ZN8CNetBase14ms_DataLogSentE), 8) ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogRecvE), 8) ∧ unchanged(variable(_ZN8CNetBase10ms_HuffmanE), 16416) ∧ unchanged(variable(g_UuidManager), 48)",
       "origin": "model",
       "source_refs": [
         "src/base/dbg.cpp:57-63",
         "src/base/log.cpp:76-140",
+        "src/engine/shared/network.cpp:490-547",
+        "src/engine/shared/global_uuid_manager.cpp:7-16",
         "src/engine/server/server_logger.cpp:14-42",
         "src/engine/server/server.cpp:660-670",
         "src/engine/server/server.cpp:1496-1515",
+        "src/engine/shared/network_server.cpp:770-803",
+        "src/engine/shared/network_conn.cpp:121-212",
         "src/game/client/components/console.cpp:54-72",
         "src/game/client/components/console.cpp:767-778",
-        "src/engine/shared/assertion_logger.cpp:35-44"
+        "src/engine/shared/assertion_logger.cpp:35-44",
+        "src/engine/shared/engine.cpp:33-53",
+        "src/engine/shared/engine.cpp:72-93",
+        "src/engine/shared/econ.cpp:152-169",
+        "src/engine/shared/network_console_conn.cpp:171-203",
+        "src/engine/server/server.cpp:214-221",
+        "src/game/server/gamecontext.cpp:68-82",
+        "src/engine/shared/network_conn.cpp:365-377",
+        "src/engine/shared/network_conn.cpp:401-493",
+        "src/engine/shared/network_conn.cpp:552-576"
       ],
       "describes": [
         {
@@ -9582,21 +10079,34 @@
     {
       "assumption_id": "external:_Z7dbg_msgPKcS0_z/d40dee984f",
       "kind": "library_behavior",
-      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`dbg_msg` returns nothing. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. The function hands the line to the installed logger. No memory of the UDP code changes except through that logger. In the game client, two loggers store the line in their own ring buffers. On the server, the logger sends the line to administrators, to a client whose command is running, and to console clients during the call. That can change m_Construct, m_Sequence, m_LastSendTime and m_Buffer with its blocks in a client's CNetConnection, m_State and m_aErrorString of a console connection, the socket's flag `broken`, and what the open files of the network log hold. Which files are open stays the same, and so do g_UuidManager and the Huffman coder CNetBase::ms_Huffman. A formal text can only name memory that an argument or a variable leads to, so this one treats the rest as unchanged. This makes no difference to a function whose result and memory use do not depend on it after the call. No statement may claim that this memory stays the same. Here only Feed and Update call it. In the server, Feed returns right after each call that it can reach (374, 430): the other four need the state CONNECT or PENDING, which SERVER-CONNECTION and CONNECTION-STATE rule out. After its call, Update reads m_LastSendTime (559-563) and may send. If the connection belongs to a logged-in administrator, the line can have changed that member. The arguments cannot name it, so the formal text treats it as unchanged, and what Update does with it stays open in the server. No statement may claim that it stays the same.",
       "guarantor": "library",
-      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
+      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing. No logger writes the four variables that the formal text names.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1); format arg2",
+      "lean_expr": "returns; requires terminated(arg1); format arg2; ensures unchanged(variable(_ZN8CNetBase14ms_DataLogSentE), 8) ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogRecvE), 8) ∧ unchanged(variable(_ZN8CNetBase10ms_HuffmanE), 16416) ∧ unchanged(variable(g_UuidManager), 48)",
       "origin": "model",
       "source_refs": [
         "src/base/dbg.cpp:57-63",
         "src/base/log.cpp:76-140",
+        "src/engine/shared/network.cpp:490-547",
+        "src/engine/shared/global_uuid_manager.cpp:7-16",
         "src/engine/server/server_logger.cpp:14-42",
         "src/engine/server/server.cpp:660-670",
         "src/engine/server/server.cpp:1496-1515",
+        "src/engine/shared/network_server.cpp:770-803",
+        "src/engine/shared/network_conn.cpp:121-212",
         "src/game/client/components/console.cpp:54-72",
         "src/game/client/components/console.cpp:767-778",
-        "src/engine/shared/assertion_logger.cpp:35-44"
+        "src/engine/shared/assertion_logger.cpp:35-44",
+        "src/engine/shared/engine.cpp:33-53",
+        "src/engine/shared/engine.cpp:72-93",
+        "src/engine/shared/econ.cpp:152-169",
+        "src/engine/shared/network_console_conn.cpp:171-203",
+        "src/engine/server/server.cpp:214-221",
+        "src/game/server/gamecontext.cpp:68-82",
+        "src/engine/shared/network_conn.cpp:365-377",
+        "src/engine/shared/network_conn.cpp:401-493",
+        "src/engine/shared/network_conn.cpp:552-576"
       ],
       "describes": [
         {
@@ -9630,20 +10140,33 @@
     {
       "assumption_id": "external:_Z7log_log5LEVELPKcS1_z/f9676f78e2",
       "kind": "library_behavior",
-      "statement": "`log_log` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`log_log` returns nothing. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. The function hands the line to the installed logger. No memory of the UDP code changes except through that logger. In the game client, two loggers store the line in their own ring buffers. On the server, the logger sends the line to administrators, to a client whose command is running, and to console clients during the call. That can change m_Construct, m_Sequence, m_LastSendTime and m_Buffer with its blocks in a client's CNetConnection, m_State and m_aErrorString of a console connection, the socket's flag `broken`, and what the open files of the network log hold. Which files are open stays the same, and so do g_UuidManager and the Huffman coder CNetBase::ms_Huffman. A formal text can only name memory that an argument or a variable leads to, so this one treats the rest as unchanged. This makes no difference to a function whose result and memory use do not depend on it after the call. No statement may claim that this memory stays the same. Here only Feed calls it. Of its two calls, the server can reach only the second (450), because the first needs the state WANT_TOKEN, which SERVER-CONNECTION rules out. After it, AckChunks reads the resend buffer m_Buffer (101-114, 495-499). If the connection belongs to a logged-in administrator, the line can have changed that buffer. The arguments cannot name it, so the formal text treats it as unchanged, and what Feed does with it stays open in the server. No statement may claim that it stays the same.",
       "guarantor": "library",
-      "guarantor_detail": "log.cpp:76-140 builds the line in a local buffer and hands it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
+      "guarantor_detail": "log.cpp:76-140 builds the line in a local buffer and hands it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing. No logger writes the four variables that the formal text names.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg2); format arg3",
+      "lean_expr": "returns; requires terminated(arg2); format arg3; ensures unchanged(variable(_ZN8CNetBase14ms_DataLogSentE), 8) ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogRecvE), 8) ∧ unchanged(variable(_ZN8CNetBase10ms_HuffmanE), 16416) ∧ unchanged(variable(g_UuidManager), 48)",
       "origin": "model",
       "source_refs": [
         "src/base/log.cpp:76-140",
+        "src/engine/shared/network.cpp:490-547",
+        "src/engine/shared/global_uuid_manager.cpp:7-16",
         "src/engine/server/server_logger.cpp:14-42",
         "src/engine/server/server.cpp:660-670",
         "src/engine/server/server.cpp:1496-1515",
+        "src/engine/shared/network_server.cpp:770-803",
+        "src/engine/shared/network_conn.cpp:121-212",
         "src/game/client/components/console.cpp:54-72",
         "src/game/client/components/console.cpp:767-778",
-        "src/engine/shared/assertion_logger.cpp:35-44"
+        "src/engine/shared/assertion_logger.cpp:35-44",
+        "src/engine/shared/engine.cpp:33-53",
+        "src/engine/shared/engine.cpp:72-93",
+        "src/engine/shared/econ.cpp:152-169",
+        "src/engine/shared/network_console_conn.cpp:171-203",
+        "src/engine/server/server.cpp:214-221",
+        "src/game/server/gamecontext.cpp:68-82",
+        "src/engine/shared/network_conn.cpp:101-114",
+        "src/engine/shared/network_conn.cpp:433-452",
+        "src/engine/shared/network_conn.cpp:495-499"
       ],
       "describes": [
         {
@@ -9740,7 +10263,7 @@
     },
     {
       "subject": "What the global variables hold that these functions read",
-      "reason": "A condition cannot name a global variable. So no condition says which values the configuration (g_Config) has or whether the two files of the network log are open."
+      "reason": "No condition says yet which values the configuration (g_Config) has or whether the two files of the network log are open. What depends on them stays undecided."
     },
     {
       "subject": "Inline functions of the UDP headers that no compiled file calls",
@@ -11605,7 +12128,7 @@
   "libraries": [
     {
       "library_id": "glibc-2.39",
-      "sha256": "ba0aeb343a84ffece6a6dfb4c1b655bb0e4f6ebbc9f1968ba7db0256f352e3a3",
+      "sha256": "e681940ba56f360e35aab6e4d5c8461391169ffcc56802a7331a367c551cd15a",
       "sizes": []
     }
   ]

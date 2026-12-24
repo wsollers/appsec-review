@@ -12,7 +12,7 @@ from appsec_review.lean.compare.run import Comparison, ControlResult
 from appsec_review.lean.determination.bundle import CorrespondencePart
 from appsec_review.lean.determination.dependencies import DecisionState
 from appsec_review.lean.determination.identity import OutsideSource
-from appsec_review.lean.determination.model import ModelFunction
+from appsec_review.lean.determination.model import ModelDisagreement, ModelFunction, ModelManifest
 from appsec_review.lean.extract.library import Key
 from tests.unit.lean_determination.examples import Target, sha, tool
 
@@ -51,6 +51,8 @@ class Fake:
     keys: Mapping[str, Exception] = field(default_factory=dict)
     seconds: float = 10.0
     calls: list[tuple[str, ...]] = field(default_factory=list)
+    #: The saved inputs that had to run again, by function, for each comparison that got some.
+    again: list[dict[str, tuple[str, ...]]] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     #: What was kept for each comparison, by digest.
     transcripts: dict[str, str] = field(default_factory=dict)
@@ -60,14 +62,19 @@ class Fake:
             raise self.keys[row.linkage_name]
         return UNIT, row.linkage_name
 
-    def compare(self, unit: str, symbols: Sequence[str]) -> list[Comparison]:
+    def compare(self, unit: str, symbols: Sequence[str], again: Mapping[str, Sequence[str]]) -> list[Comparison]:
         self.calls.append(tuple(symbols))
+        self.again += [{name: tuple(texts) for name, texts in again.items()}] if again else []
         self.clock.now += self.seconds
         planned = {name: self.plan.get(name, {}) for name in symbols}
         for what in planned.values():
             if isinstance(what, Exception):
                 raise what
         return [compared(name, **what) for name, what in planned.items() if what is not None]
+
+
+def ids_of(manifest: ModelManifest) -> dict[Key, str]:
+    return {(UNIT, row.linkage_name): row.function_id for row in manifest.functions if row.modeled}
 
 
 def state_of(target: Target) -> DecisionState:
@@ -80,18 +87,21 @@ def saved(target: Target, done: ComponentRound) -> CorrespondencePart:
 
 
 def run(target: Target, fake: Fake, previous: CorrespondencePart | None = None, *, total: int = 1000,
-        size: int = 6, start: Callable[[], Fake] | None = None) -> ComponentRound:
+        size: int = 6, start: Callable[[], Fake] | None = None,
+        earlier: Sequence[ModelDisagreement] = ()) -> ComponentRound:
     budget = Budget(total, total, size, fake.clock)
-    update = update_of(target, fake, previous, start=start)
+    update = update_of(target, fake, previous, start=start, earlier=earlier)
     update.compare(budget)
     return update.finish(budget)
 
 
 def update_of(target: Target, fake: Fake, previous: CorrespondencePart | None = None, *,
               start: Callable[[], Fake] | None = None, shared: SharedComparisons | None = None,
-              names: Names = lambda _: (), harness: Harness = HARNESS) -> ComponentUpdate:
+              names: Names = lambda _: (), harness: Harness = HARNESS,
+              earlier: Sequence[ModelDisagreement] = ()) -> ComponentUpdate:
     state = replace(state_of(target), native_environment_sha256=harness.sha256)
     view = (shared or SharedComparisons()).for_contract(
         Origin(target.contract.contract_id, target.name), state, harness, lambda: names)
     return ComponentUpdate(state, harness, start or (lambda: fake), previous, view,
-                           lambda sha256, text: fake.transcripts.__setitem__(sha256, text))
+                           lambda sha256, text: fake.transcripts.__setitem__(sha256, text),
+                           lambda: ids_of(target.manifest), earlier)

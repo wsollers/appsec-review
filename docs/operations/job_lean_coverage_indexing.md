@@ -142,6 +142,10 @@ development skill [`inspect-lean-coverage`](../../.claude/skills/inspect-lean-co
 | `lean_coverage_index` | `functions.sqlite` and `findings.sqlite` |
 | `lean_coverage_manifest` | `manifest.json`: hashes, counts and gaps of both parts, and every input with its hash |
 
+Read the index through `query_lean_coverage` or `LeanCoverage`. In the SQLite files a row is split: its
+search columns are only in the columns, and `source_list` in `record_json` is the number of its list of
+source files and hashes in `lean_source_lists`. Thousands of rows share one list, so it is stored once.
+
 The two report jobs each write their own `lean-coverage.json`. It is not part of the report, the SARIF
 file or an export, because an exported report can come back as a claim list of a later run.
 

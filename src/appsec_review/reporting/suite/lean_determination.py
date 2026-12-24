@@ -21,7 +21,7 @@ from appsec_review.lean.determination.identity import Cost, DocumentRef
 from appsec_review.lean.determination.libraries import BundledLibrary, bundled_library
 from appsec_review.lean.determination.model import Package, assumption_index
 from appsec_review.lean.determination.proposition import FrozenProposition
-from appsec_review.lean.determination.result import AssumptionUse, CheckUse, DeterminationResult, FactUse
+from appsec_review.lean.determination.result import AssumptionUse, CheckUse, DeterminationResult, FactUse, UnchangingMember
 from appsec_review.lean.determination.rounds import RefutationCount, RoundItem, total_cost
 from appsec_review.lean.determination.run_record import RunRecord, SavedRun
 from appsec_review.lean.determination.statement_check import StatementCheck
@@ -138,6 +138,12 @@ class FindingDecision:
             (part.contract.id, row) for part in self.result.shared for row in part.facts)
 
     @property
+    def unchanging(self) -> tuple[tuple[str | None, UnchangingMember], ...]:
+        """The functions that these facts need no proof for, in the same form."""
+        return tuple((None, row) for row in self.result.unchanging) + tuple(
+            (part.contract.id, row) for part in self.result.shared for row in part.unchanging)
+
+    @property
     def limits(self) -> tuple[str, ...]:
         return limits_of(self.result)
 
@@ -170,6 +176,7 @@ class LeanDecisions:
 
     ``ended`` are findings of the run before that this one stopped following, each with its reason.
     ``titles`` has the title of each contract, and ``bundled`` the copies of libraries they name.
+    ``inventories`` has the list of compiled functions and missing files of each build profile.
     """
 
     record: RunRecord
@@ -179,6 +186,7 @@ class LeanDecisions:
     uncovered_cost: Cost
     titles: Mapping[str, str]
     bundled: tuple[BundledLibrary, ...]
+    inventories: Mapping[str, DocumentRef]
 
     @classmethod
     def of(cls, run: SavedRun, bundles: Sequence[RoundBundle]) -> LeanDecisions:
@@ -200,12 +208,14 @@ class LeanDecisions:
         views = {id(part): _View(part) for part in parts}
         others = {row.contract.ref: views[id(row)] for row in bundles}
         items = (*(item for row in bundles for item in row.record.items), *run.uncovered.items)
+        profiles = {row.inventory_id: row.build_profile for row in run.uncovered.inventories}
         result = cls(run.record, run.claims,
                      tuple(views[id(part)].finding(row, result, others) for row in run.claims.claims
                            for part, result in (found[row.claim_id],)),
                      tuple(row for row in items if row.ended is not None), total_cost(run.uncovered.items),
                      {row.contract.contract_id: row.contract.title for row in bundles},
-                     tuple(dict.fromkeys(item for row in bundles for item in row.contract.bundled)))
+                     tuple(dict.fromkeys(item for row in bundles for item in row.contract.bundled)),
+                     {profiles[ref.id]: ref for ref in run.record.uncovered.inventories})
         result._check_counts()
         return result
 
@@ -222,6 +232,15 @@ class LeanDecisions:
 
     def with_outcome(self, outcome: Outcome) -> tuple[FindingDecision, ...]:
         return tuple(row for row in self.findings if row.result.outcome is outcome)
+
+    @property
+    def missing_files(self) -> tuple[str, ...]:
+        """For each build with files that did not compile, how many there are and what that means for its findings."""
+        return tuple(
+            f"{row.unread_files:,} of {row.files:,} files of build profile {row.build_profile} did not compile"
+            + (", so the Lean run says little about the findings of this build." if row.mostly_unread
+               else ". No finding of this build can be refuted while a file is missing.")
+            for row in self.record.builds if row.unread_files)
 
     @property
     def outcomes(self) -> Counter[Outcome]:
@@ -436,10 +455,28 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
         "The check did not accept the statement", "The checking agent did not agree that the statement answers the finding."),
     _R.ASSUMPTION_NOT_SUPPORTED: ReasonText(
         "The check did not accept an assumption", "The checking agent did not find support for it in the source."),
+    _R.CALLER_WITHOUT_SOURCE: ReasonText(
+        "A direct caller has no source here",
+        "The proof needs every direct caller of a function to keep a condition. One of them was made by the compiler or "
+        "belongs to a library, for example because the function is called through a std::function. Nobody can read that "
+        "call, so the check cannot say that the condition always holds."),
     _R.ASSUMPTION_UNCONFIRMED: ReasonText(
-        "An exception may not end the program",
-        "A description leaves out exceptions because they end the program. Nothing shows this for every program that "
-        "has the code."),
+        "Nothing confirms a condition of the proof",
+        "The proof rests on something that is checked in the compiled code, such as that a function never returns or "
+        "that an exception ends the program. The check did not confirm it."),
+    _R.MODEL_CONTRADICTED: ReasonText(
+        "A model that it rests on is wrong",
+        "On one input the compiled code did something that its model does not do. The search for another finding or an "
+        "earlier round showed this. No proof about the models that ran for it counts until the same input was compared again "
+        "and both agree."),
+    _R.NATIVE_RESULT_NOT_MODELED: ReasonText(
+        "The code did something that no run of the model did",
+        "The language leaves the result open. None of the runs of the model that were tried had the result of the compiled "
+        "code, so the model may be wrong."),
+    _R.INPUTS_NOT_COMPARED: ReasonText(
+        "No run of the compiled code could be compared",
+        "The search ran the compiled code on some of its inputs, but every such run failed or could not be compared with "
+        "the model."),
     _R.OBJECT_STATE_ASSUMED: ReasonText(
         "The state of an object was assumed", "The component's own code decides it, so it has to be proved."),
     _R.INTERNAL_FACT_NOT_PROVED: ReasonText(
@@ -447,9 +484,9 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
     _R.CALLERS_NOT_COVERED: ReasonText(
         "Callers in a program were not looked at", "Another program contains the code, or the list of programs is missing."),
     _R.DESCRIPTION_CONTRADICTED: ReasonText(
-        "A real call contradicts a description",
+        "The code contradicts a description",
         "The proof rests on what a function outside the model is said to do. A recorded call of the real function did "
-        "something else."),
+        "something else, or its compiled code can return although it is said never to."),
     _R.DESCRIPTION_TESTS_MISSING: ReasonText(
         "The records of real calls are missing",
         "Real calls were checked against a description that the proof rests on, but the result is lost or can't be "
@@ -472,9 +509,9 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
         "The failure was seen only below an entry",
         "It happened when an inner function was called directly. Nothing shows that the program gets there."),
     _R.MAP_ORDER_NOT_CHECKED: ReasonText(
-        "The order of a map was not checked",
-        "The failing input contains a std::map. Nothing shows that its keys are in order, as they are in every map that "
-        "a program builds."),
+        "The failing input has a map that may not exist",
+        "In every std::map that a program builds, the keys are in order. In this input they are not, or their order "
+        "could not be checked."),
     _R.EXCEPTION_MAY_BE_CAUGHT: ReasonText(
         "The exception may be handled",
         "The function throws on an allowed input. Nothing shows that this ends one of the programs."),
@@ -560,4 +597,5 @@ def make_marks(decisions: LeanDecisions, claims_of: Mapping[str, Sequence[str]],
             texts[0] if len(texts) == 1 else " ".join(f"({at}) {text}" for at, text in enumerate(texts, 1)),
             all(row.outcome is Outcome.REFUTED for row in rows))
     return LeanMarks(marks, move_refuted, decisions.record.complete, tuple(
-        item for name in sorted(rejected) for item in claims_of[name] if results[item].outcome is Outcome.CONFIRMED))
+        item for name in sorted(rejected) for item in claims_of[name] if results[item].outcome is Outcome.CONFIRMED),
+        decisions.missing_files)

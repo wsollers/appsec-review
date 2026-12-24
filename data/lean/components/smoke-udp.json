@@ -691,7 +691,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10studio_udp9read_be32EPKh",
-          "sha256": "7f5c45e4a11fb8578fc12fa7b4b1f59313d7aea42fe5789f55c1433679fd186a"
+          "sha256": "277f8a50e4d9e97f7253adee4c4ed8a2ccd40ea273482ed0dc119c52298062ae"
         }
       ]
     },
@@ -711,29 +711,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10studio_udp10write_be32EPhj",
-          "sha256": "55ce18b59bf6f2cc65f687349d297503633435df18c293c0a791d1acf27d8d2e"
-        }
-      ]
-    },
-    {
-      "assumption_id": "external:_ZNSt6vectorIhSaIhEE6insertIPKhvEEN9__gnu_cxx17__normal_iteratorIPhS1_EENS6_IS4_S1_EET_SA_",
-      "kind": "library_behavior",
-      "statement": "std::vector<uint8_t>::insert copies the bytes from arg3 up to arg4 to the position arg2 of the vector at arg1. It is described only for the end of a vector that already has room for them, and for bytes outside the vector. Then it writes the copies behind the last byte, moves the end of the vector behind them and returns arg2. It throws nothing, frees nothing and changes no other memory. sha256 reserves the padded length before its only call.",
-      "guarantor": "library",
-      "guarantor_detail": "The C++ library headers bits/stl_vector.h and bits/vector.tcc, as the analysed build compiles them",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires readable(arg1, 24) ∧ aligned(arg1, 8) ∧ initialized(arg1, 24) ∧ arg2 = ptr(arg1 + 8) ∧ 0 ≤ distance(arg3, arg4) ∧ distance(arg3, arg4) ≤ distance(ptr(arg1 + 8), ptr(arg1 + 16)) ∧ plain(arg3, distance(arg3, arg4)) ∧ separate(arg3, distance(arg3, arg4), arg1, 24) ∧ separate(arg3, distance(arg3, arg4), ptr(arg1 + 8), distance(arg3, arg4)) ∧ separate(arg1, 24, ptr(arg1 + 8), distance(arg3, arg4)); changes ptr(arg1 + 8), distance(arg3, arg4); changes arg1 + 8, 8; ensures result = arg2 ∧ ptr(arg1 + 8) = arg2 + old(distance(arg3, arg4)) ∧ plain(arg2, old(distance(arg3, arg4))) ∧ same(arg2, arg3, old(distance(arg3, arg4)))",
-      "origin": "model",
-      "source_refs": [
-        "gameserver/src/udp_protocol.hpp: sha256, padded",
-        "libstdc++ 13, bits/stl_vector.h and bits/vector.tcc: insert(const_iterator, It, It), _M_range_insert",
-        "C++17 [vector.modifiers]: no reallocation happens if the new size fits the capacity"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "_ZNSt6vectorIhSaIhEE6insertIPKhvEEN9__gnu_cxx17__normal_iteratorIPhS1_EENS6_IS4_S1_EET_SA_@app/src/media.cpp",
-          "sha256": "e25b49ab510b41f242fb854f9e780c321c4459750b6270ea29d82a430fa6b2b0"
+          "sha256": "215f9f5e03cc652857722c2a21da50e66c8cebb4bb399c3fadf2e90fde58072b"
         }
       ]
     },
@@ -773,7 +751,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10studio_udp11hmac_sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
-          "sha256": "34e36e5445745c87146269abb2623782b6ff2ac2996b3f077c40dcaca0845dca"
+          "sha256": "37c523d69c9400340bde1bf7aa359257f7d6897dec16ff330a59e4e61752ba77"
         },
         {
           "kind": "direct_callers",
@@ -783,7 +761,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10studio_udp6sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "bc8d736d335a803bd35febbda852cdf447ce844100fc2660e4576c4a4c917b75"
+          "sha256": "9deab92c8093014eee634746d81422405d707d5cd25ecf006b4b916a43176f3e"
         }
       ]
     },
@@ -859,7 +837,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10studio_udp6sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "bc8d736d335a803bd35febbda852cdf447ce844100fc2660e4576c4a4c917b75"
+          "sha256": "9deab92c8093014eee634746d81422405d707d5cd25ecf006b4b916a43176f3e"
         }
       ]
     },
@@ -880,7 +858,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10studio_udp11hmac_sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
-          "sha256": "34e36e5445745c87146269abb2623782b6ff2ac2996b3f077c40dcaca0845dca"
+          "sha256": "37c523d69c9400340bde1bf7aa359257f7d6897dec16ff330a59e4e61752ba77"
         },
         {
           "kind": "direct_callers",
@@ -912,7 +890,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN10studio_udp11hmac_sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
-          "sha256": "11adf5212a0b973d8d5ca62611298cb48a517ff4c686d898c621c1ca299cecd2"
+          "sha256": "b42220249e96810135e788c2c2dafb68c00041f022901589a94cd84acfb8eada"
         }
       ]
     },
@@ -933,7 +911,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN10studio_udp11hmac_sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
-          "sha256": "11adf5212a0b973d8d5ca62611298cb48a517ff4c686d898c621c1ca299cecd2"
+          "sha256": "b42220249e96810135e788c2c2dafb68c00041f022901589a94cd84acfb8eada"
         }
       ]
     },
@@ -956,7 +934,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN10studio_udp11hmac_sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
-          "sha256": "11adf5212a0b973d8d5ca62611298cb48a517ff4c686d898c621c1ca299cecd2"
+          "sha256": "b42220249e96810135e788c2c2dafb68c00041f022901589a94cd84acfb8eada"
         }
       ]
     },
@@ -978,7 +956,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN10studio_udp6sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "3241456cd31deaecd7ef6a89756e5444258a57b8729599585fa38d36221fcb0c"
+          "sha256": "f26dcd9ac8fa7a641826f22d4777bb2f88bcf94b2c88d12bdbbb5b50d26e08b9"
         }
       ]
     },
@@ -1000,7 +978,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN10studio_udp6sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "3241456cd31deaecd7ef6a89756e5444258a57b8729599585fa38d36221fcb0c"
+          "sha256": "f26dcd9ac8fa7a641826f22d4777bb2f88bcf94b2c88d12bdbbb5b50d26e08b9"
         }
       ]
     },
@@ -1021,7 +999,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10studio_udp6sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "bc8d736d335a803bd35febbda852cdf447ce844100fc2660e4576c4a4c917b75"
+          "sha256": "9deab92c8093014eee634746d81422405d707d5cd25ecf006b4b916a43176f3e"
         }
       ]
     },
@@ -1192,12 +1170,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10studio_udp10hex_encodeB5cxx11EPKhm",
-          "sha256": "a055bde576b763e861d51f91b6d4885ecf2b20127110caf81aaba00d99b979e9"
+          "sha256": "7939fb75bac51cf04c7b76f38869a80d8cbe601f6c9ec70507206c3a83886c45"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10studio_udp16base64url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "f635a05120422fe560168b90c610900e48ee32154ccda7e2f75bcd977d446d41"
+          "sha256": "44c3fdd108750226b8793273702b5d14cce9e8ff3d3f6f464d628412353a59fd"
         }
       ]
     },
@@ -1217,7 +1195,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10studio_udp16base64url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "f635a05120422fe560168b90c610900e48ee32154ccda7e2f75bcd977d446d41"
+          "sha256": "44c3fdd108750226b8793273702b5d14cce9e8ff3d3f6f464d628412353a59fd"
         }
       ]
     },
@@ -1237,7 +1215,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10studio_udp10hex_encodeB5cxx11EPKhm",
-          "sha256": "a055bde576b763e861d51f91b6d4885ecf2b20127110caf81aaba00d99b979e9"
+          "sha256": "7939fb75bac51cf04c7b76f38869a80d8cbe601f6c9ec70507206c3a83886c45"
         }
       ]
     },
@@ -1258,12 +1236,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10studio_udp10hex_encodeB5cxx11EPKhm",
-          "sha256": "a055bde576b763e861d51f91b6d4885ecf2b20127110caf81aaba00d99b979e9"
+          "sha256": "7939fb75bac51cf04c7b76f38869a80d8cbe601f6c9ec70507206c3a83886c45"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10studio_udp16base64url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "f635a05120422fe560168b90c610900e48ee32154ccda7e2f75bcd977d446d41"
+          "sha256": "44c3fdd108750226b8793273702b5d14cce9e8ff3d3f6f464d628412353a59fd"
         },
         {
           "kind": "function_closure",
@@ -1299,12 +1277,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_protocol_test.cpp",
-          "sha256": "558d9b817fa7d526e3385122b0d50e775fb5b3fd0068291a3c20c8519188c924"
+          "sha256": "27318cc5c7d6d33c397eebabdf79d7a2e1e6075a1dc4a3904ceaa4d8202f1081"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_server.cpp",
-          "sha256": "a34cc7a9971f1030bbd0a1142774ee7ee1f0dd44f8efc29f352f24963e50f1f1"
+          "sha256": "80acf7379c950ad48cf406294a3034fc47511466562ee51a3544b1786dc4dee8"
         },
         {
           "kind": "direct_callers",
@@ -1346,12 +1324,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_protocol_test.cpp",
-          "sha256": "558d9b817fa7d526e3385122b0d50e775fb5b3fd0068291a3c20c8519188c924"
+          "sha256": "27318cc5c7d6d33c397eebabdf79d7a2e1e6075a1dc4a3904ceaa4d8202f1081"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_server.cpp",
-          "sha256": "a34cc7a9971f1030bbd0a1142774ee7ee1f0dd44f8efc29f352f24963e50f1f1"
+          "sha256": "80acf7379c950ad48cf406294a3034fc47511466562ee51a3544b1786dc4dee8"
         },
         {
           "kind": "function_closure",
@@ -1384,7 +1362,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10studio_udp11hmac_sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
-          "sha256": "34e36e5445745c87146269abb2623782b6ff2ac2996b3f077c40dcaca0845dca"
+          "sha256": "37c523d69c9400340bde1bf7aa359257f7d6897dec16ff330a59e4e61752ba77"
         },
         {
           "kind": "direct_callers",
@@ -1399,7 +1377,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10studio_udp6sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "bc8d736d335a803bd35febbda852cdf447ce844100fc2660e4576c4a4c917b75"
+          "sha256": "9deab92c8093014eee634746d81422405d707d5cd25ecf006b4b916a43176f3e"
         },
         {
           "kind": "function_closure",
@@ -1414,12 +1392,12 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_protocol_test.cpp",
-          "sha256": "558d9b817fa7d526e3385122b0d50e775fb5b3fd0068291a3c20c8519188c924"
+          "sha256": "27318cc5c7d6d33c397eebabdf79d7a2e1e6075a1dc4a3904ceaa4d8202f1081"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_server.cpp",
-          "sha256": "4a131a315363a0341b4705d21d2e24911659b797682cd7445f88bf7e5626cbbd"
+          "sha256": "44ac91f3ad5d963c2eb805f0859b17bb3ed2e455ec94f47653a9eb9123aa8272"
         }
       ]
     },
@@ -1441,12 +1419,12 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_protocol_test.cpp",
-          "sha256": "558d9b817fa7d526e3385122b0d50e775fb5b3fd0068291a3c20c8519188c924"
+          "sha256": "27318cc5c7d6d33c397eebabdf79d7a2e1e6075a1dc4a3904ceaa4d8202f1081"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_server.cpp",
-          "sha256": "4a131a315363a0341b4705d21d2e24911659b797682cd7445f88bf7e5626cbbd"
+          "sha256": "44ac91f3ad5d963c2eb805f0859b17bb3ed2e455ec94f47653a9eb9123aa8272"
         }
       ]
     },
@@ -1467,12 +1445,12 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_protocol_test.cpp",
-          "sha256": "558d9b817fa7d526e3385122b0d50e775fb5b3fd0068291a3c20c8519188c924"
+          "sha256": "27318cc5c7d6d33c397eebabdf79d7a2e1e6075a1dc4a3904ceaa4d8202f1081"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_server.cpp",
-          "sha256": "4a131a315363a0341b4705d21d2e24911659b797682cd7445f88bf7e5626cbbd"
+          "sha256": "44ac91f3ad5d963c2eb805f0859b17bb3ed2e455ec94f47653a9eb9123aa8272"
         }
       ]
     },
@@ -1493,12 +1471,12 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_protocol_test.cpp",
-          "sha256": "558d9b817fa7d526e3385122b0d50e775fb5b3fd0068291a3c20c8519188c924"
+          "sha256": "27318cc5c7d6d33c397eebabdf79d7a2e1e6075a1dc4a3904ceaa4d8202f1081"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_server.cpp",
-          "sha256": "4a131a315363a0341b4705d21d2e24911659b797682cd7445f88bf7e5626cbbd"
+          "sha256": "44ac91f3ad5d963c2eb805f0859b17bb3ed2e455ec94f47653a9eb9123aa8272"
         }
       ]
     },
@@ -1519,12 +1497,12 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_protocol_test.cpp",
-          "sha256": "558d9b817fa7d526e3385122b0d50e775fb5b3fd0068291a3c20c8519188c924"
+          "sha256": "27318cc5c7d6d33c397eebabdf79d7a2e1e6075a1dc4a3904ceaa4d8202f1081"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_server.cpp",
-          "sha256": "4a131a315363a0341b4705d21d2e24911659b797682cd7445f88bf7e5626cbbd"
+          "sha256": "44ac91f3ad5d963c2eb805f0859b17bb3ed2e455ec94f47653a9eb9123aa8272"
         }
       ]
     },
@@ -1545,7 +1523,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_server.cpp",
-          "sha256": "4a131a315363a0341b4705d21d2e24911659b797682cd7445f88bf7e5626cbbd"
+          "sha256": "44ac91f3ad5d963c2eb805f0859b17bb3ed2e455ec94f47653a9eb9123aa8272"
         }
       ]
     },
@@ -1565,12 +1543,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10studio_udp13pack_datagramEhjRKN8nlohmann4jsonE@gameserver/src/udp_protocol_test.cpp",
-          "sha256": "8fa4243ee6c45e6919297fdf71be4728aa7759ca10a80b70e8bc9ff80a65ad30"
+          "sha256": "2f79999ff46bc71d1b854fbea82d25bcd7502bcd825efb5ce7705ec8076e43d0"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10studio_udp13pack_datagramEhjRKN8nlohmann4jsonE@gameserver/src/udp_server.cpp",
-          "sha256": "51b479f6a510e3040def3abd7b0472fbf6d2c28b5c0a7bd6e0fdcc0472dca14f"
+          "sha256": "1d9ec68481cc0b62e704d91999ae6e6d5ff44eba9baf505950a18cd92fa6cb29"
         }
       ]
     },
@@ -1591,12 +1569,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10studio_udp13pack_datagramEhjRKN8nlohmann4jsonE@gameserver/src/udp_protocol_test.cpp",
-          "sha256": "8fa4243ee6c45e6919297fdf71be4728aa7759ca10a80b70e8bc9ff80a65ad30"
+          "sha256": "2f79999ff46bc71d1b854fbea82d25bcd7502bcd825efb5ce7705ec8076e43d0"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10studio_udp13pack_datagramEhjRKN8nlohmann4jsonE@gameserver/src/udp_server.cpp",
-          "sha256": "51b479f6a510e3040def3abd7b0472fbf6d2c28b5c0a7bd6e0fdcc0472dca14f"
+          "sha256": "1d9ec68481cc0b62e704d91999ae6e6d5ff44eba9baf505950a18cd92fa6cb29"
         }
       ]
     },
@@ -1617,7 +1595,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10studio_udp13pack_datagramEhjRKN8nlohmann4jsonE@gameserver/src/udp_server.cpp",
-          "sha256": "51b479f6a510e3040def3abd7b0472fbf6d2c28b5c0a7bd6e0fdcc0472dca14f"
+          "sha256": "1d9ec68481cc0b62e704d91999ae6e6d5ff44eba9baf505950a18cd92fa6cb29"
         }
       ]
     },
@@ -1638,7 +1616,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10studio_udp15unpack_datagramEPKhmRNS_13DatagramFrameE",
-          "sha256": "c8e1ea8f19047747c0ce9cb3267df61b7cf6f87ab4073393f7e22a2e1dbfd247"
+          "sha256": "330af9f441ad07da9d83e61b95042e3423a8111294a31338d4987d3ea7fb7051"
         }
       ]
     },
@@ -1659,12 +1637,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10studio_udp15unpack_datagramEPKhmRNS_13DatagramFrameE",
-          "sha256": "c8e1ea8f19047747c0ce9cb3267df61b7cf6f87ab4073393f7e22a2e1dbfd247"
+          "sha256": "330af9f441ad07da9d83e61b95042e3423a8111294a31338d4987d3ea7fb7051"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN10studio_udp15unpack_datagramEPKhmRNS_13DatagramFrameE",
-          "sha256": "cb400d061f32cc17cbf42bf3f1169491ca4435211f5bc2f7a7bb6a3fd181e1de"
+          "sha256": "b4a24b3300eea254dd225f72e734b2585dd56c1f9172a7f99973cc603a688261"
         }
       ]
     }
@@ -1688,15 +1666,11 @@
     },
     {
       "subject": "the JSON library (nlohmann::json)",
-      "reason": "pack_datagram relies on dump() to return complete, correctly escaped text. unpack_datagram relies on parse(text, nullptr, false) to return a discarded value for malformed text instead of throwing. Clients choose the text. Identical calls give identical results. None of its functions is described for the model. dump() needs the whole tree below the value to be intact and of limited depth. Assigning or destroying a value can free any number of blocks, and a description can name only one. No condition can say either of these, so both functions stay outside the model."
+      "reason": "pack_datagram relies on dump() to return complete, correctly escaped text. unpack_datagram relies on parse(text, nullptr, false) to return a discarded value for malformed text instead of throwing. Clients choose the text. Identical calls give identical results. Nothing here describes the library, so the models of both functions contain its code as the analysed build compiles it. The code of pack_datagram also calls sscanf, which has no description, so no question about pack_datagram can be answered yet. dump() also needs the whole tree below the value to be intact and of limited depth, and no condition can say that."
     },
     {
-      "subject": "the parameter map of a ticket (std::map<std::string, std::string>)",
-      "reason": "verify_session_ticket collects the ticket's name=value pairs in a std::map. Looking up a name needs the whole tree of the map to be intact, and destroying the map frees one block for every entry. No condition can say the first, and a description can name only one freed block. So the functions of the map are not described, and both compiled versions of verify_session_ticket stay outside the model."
-    },
-    {
-      "subject": "a byte vector that has to grow (std::vector<unsigned char>::insert)",
-      "reason": "The description of this function covers only a call that adds bytes at the end of a vector that already has room for them, as in sha256. If the room is missing, the function moves the content to a new block and frees the old one. That call is not covered, so no result can rest on it."
+      "subject": "functions that the compiler writes",
+      "reason": "The source declares no constructor and no destructor for DatagramFrame and SessionTicketClaims, so the compiler writes them. They have no entry here, so no question about them alone can be asked. If a function of this contract calls one, the model of that function contains its code."
     },
     {
       "subject": "programs that contain this header",
@@ -1735,6 +1709,13 @@
       "main_path": "gameserver/src/udp_server.cpp",
       "callers_checked": true,
       "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "glibc-2.39",
+      "sha256": "e681940ba56f360e35aab6e4d5c8461391169ffcc56802a7331a367c551cd15a",
+      "sizes": []
     }
   ]
 }

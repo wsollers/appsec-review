@@ -6,6 +6,8 @@ import ctypes as c
 import os
 from concurrent.futures import ProcessPoolExecutor
 
+from batches import in_time
+
 LIBRARY = "/usr/lib/llvm-18/lib/libclang.so.1"
 RESOURCES = "/usr/lib/llvm-18/lib/clang/18"
 DETAILED_PREPROCESSING, INCOMPLETE = 0x01, 0x02
@@ -84,5 +86,5 @@ def scan(item: dict) -> dict:
 
 
 def regions(request: dict) -> dict:
-    with ProcessPoolExecutor(2, max_tasks_per_child=1) as pool:
-        return {"units": list(pool.map(scan, request["units"]))}
+    pool = ProcessPoolExecutor(2, max_tasks_per_child=1)
+    return {"units": in_time(pool, scan, request["units"], request["seconds"])}

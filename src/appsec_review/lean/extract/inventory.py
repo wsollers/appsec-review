@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import posixpath
 import re
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -384,7 +385,11 @@ def code_arguments(argv: Sequence[str], source: str) -> tuple[str, ...]:
     rest = iter(argv[1:])
     for a in rest:
         if a in WITH_VALUE:
-            out += [a, next(rest, "")]
+            value = next(rest, "")
+            if (a, value) == ("-Xclang", "-include"):
+                next(rest, None), next(rest, None)  # -Xclang and the header
+            else:
+                out += [a, value]
         elif a in VISIBLE_WITH_VALUE:
             next(rest, None)
         elif not (VISIBLE.match(a) or a.startswith(("-L", "-l", "-Wl,")) or a.endswith("/" + source) or a == source):
@@ -394,6 +399,12 @@ def code_arguments(argv: Sequence[str], source: str) -> tuple[str, ...]:
 
 #: Keys that an assumption and a model can use as the name of a function.
 NAMEABLE = re.compile(r"[A-Za-z0-9_$.@?/+-]+")
+
+#: Where a capture has the source tree.
+TARGET = "/target"
+
+#: What models of functions that nobody wrote, such as implicit members, are named after.
+GENERATED = "generated"
 
 
 @dataclass
@@ -415,6 +426,9 @@ class Program:
     ``keys`` maps every body to its inventory key and ``stands_for`` to the body that represents
     it. Copies are merged only when they have one definition in the source, they and everything they
     call are the same, and none of them uses a variable that each unit has its own copy of.
+
+    A function from a header is named after the header if all its copies are the same. If it were named
+    after the first unit that has it, a new or removed unit would rename it and change all its callers.
     """
 
     def __init__(self, capture: Capture, project: Project | None = None) -> None:
@@ -441,7 +455,7 @@ class Program:
         self._merge()
         self.project.know(self.is_ambiguous, {
             key: name for key, name in self.keys.items() if self.bodies[key].internal and NAMEABLE.fullmatch(name)
-        })
+        }, self.written_in)
 
     def _constant_elsewhere(self, name: str) -> str | None:
         if name not in self._constants:
@@ -513,15 +527,23 @@ class Program:
         members: dict[int, list[Key]] = {}
         for key in sorted(self.bodies):
             members.setdefault(group[key], []).append(key)
-        variants: dict[str, int] = {}
-        for rows in members.values():
-            variants[rows[0][1]] = variants.get(rows[0][1], 0) + 1
+        variants = Counter(rows[0][1] for rows in members.values())
+        written = Counter((rows[0][1], self._written(rows[0])) for rows in members.values())
         self.stands_for: dict[Key, Key] = {}
         self.keys: dict[Key, str] = {}
+        self.written_in: dict[Key, str] = {}
         for rows in members.values():
             first = rows[0]
-            alone = variants[first[1]] == 1 and not self.bodies[first].internal
-            name = symbol_key(first[1], None if alone else first[0])
+            body, file = self.bodies[first], self._written(first)
+            if body.internal:
+                shared = (file is not None and file not in self.capture.units and written[first[1], file] == 1
+                          and not body.definition.own_state)
+                name = symbol_key(first[1], file if shared else first[0])
+            else:
+                shared = variants[first[1]] == 1
+                name = symbol_key(first[1], None if shared else first[0])
+            if shared:
+                self.written_in[first] = file or GENERATED
             for key in rows:
                 self.stands_for[key], self.keys[key] = first, name
         self.by_key: dict[str, Key] = {self.keys[k]: k for k in self.bodies if self.stands_for[k] == k}
@@ -533,6 +555,11 @@ class Program:
         } | {
             self.keys[t] for b in self.bodies.values() for s in b.definition.addresses for t in self.resolve(b.key[0], s)
         }
+
+    def _written(self, key: Key) -> str | None:
+        """The file a body is written in, as inventories show it. None if that can depend on the unit."""
+        start = self.bodies[key].start
+        return start[0].removeprefix(f"{TARGET}/").lstrip("/") if start else None
 
     def canonical(self, key: Key) -> Key:
         return self.stands_for.get(key, key)
@@ -564,7 +591,7 @@ class Origins:
 
     source_root: Path
     outside: Mapping[str, OutsideSource]
-    target: str = "/target"
+    target: str = TARGET
 
     def locate(self, file: str) -> tuple[str, OutsideSource | None]:
         if file.startswith(self.target + "/"):
@@ -612,7 +639,7 @@ def fingerprints(program: Program, origins: Origins) -> Iterator[FunctionFingerp
             text = lines_sha256(content[path], place.start, place.end)
         yield FunctionFingerprint(
             linkage_name=key[1],
-            unit=None if name == key[1] else key[0],
+            unit=name[len(key[1]) + 1 :] or None,
             qualified_name=printable(place.qualified_name, 5000),
             source_path=path,
             start_line=place.start,
@@ -645,4 +672,5 @@ def build_inventory(
         extractor=extractor_tool(),
         functions=tuple(fingerprints(program, origins)),
         incomplete_units=tuple(IncompleteUnit(p, printable(r)) for p, r in sorted(program.incomplete.items())),
+        unit_count=len(program.capture.units),
     )

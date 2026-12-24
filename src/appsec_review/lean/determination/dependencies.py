@@ -10,11 +10,14 @@ from ._fields import Fields, plain
 from .claims import Claim
 from .component import ComponentContract, ExternalAssumption, Program
 from .description_tests import DescriptionRecord, checkable_descriptions, description_sha256
+from .disagreements import NATIVE_HARNESS, KnownDisagreements
 from .facts import (
     NOT_ATTEMPTED,
     ContractNeeds,
     FactNeed,
     FactProof,
+    LeftOut,
+    Work,
     facts_needed,
     relied_assumptions,
     relied_functions,
@@ -22,7 +25,7 @@ from .facts import (
 from .finding_words import FindingWords
 from .identity import Dependency, Tool
 from .inventory import CallGraph
-from .model import FunctionCorrespondence, ModelManifest, UncaughtException, assumption_index
+from .model import FunctionCorrespondence, ModelDisagreement, ModelManifest, UncaughtException, assumption_index
 from .other_builds import OtherBuild, other_builds_at
 from .proposition import FrozenProposition, used_assumptions
 from .result import BuildDifference, FactUse, RunUse
@@ -107,6 +110,8 @@ class DecisionState:
     ``failures`` holds what ``index_failures`` found: every standing answer about the words of a finding.
     ``description_tests`` holds what ``index_tests`` found in the comparisons of all contracts. While it is
     None, nobody looked whether a real call contradicts a description, and no refutation may rest on one.
+    ``disagreements`` holds the inputs on which this or an earlier round saw the compiled code do what no run
+    of a model did. While it is None, nobody looked, and no refutation may rest on a model.
     """
 
     contract: ComponentContract
@@ -122,7 +127,8 @@ class DecisionState:
     proof_library_sha256: str | None = None
     failures: Mapping[str, tuple[StatementCheck, ...]] = field(default_factory=dict)
     description_tests: Mapping[str, DescriptionRecord] | None = None
-    _needs: dict[tuple[str, str], tuple[FactNeed, ...]] = field(
+    disagreements: KnownDisagreements | None = None
+    _needs: dict[tuple[str, str], Work] = field(
         default_factory=dict, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -159,7 +165,7 @@ class Grounds:
     ``stated`` are the functions that the statement or one of those proofs is about. ``proved`` are
     the facts with nothing left to prove: not for this contract's functions, not for another contract
     that keeps the same fact, and not for a fact that one of the proofs relies on. ``parts`` holds what
-    those other contracts add.
+    those other contracts add. ``left_out`` are the members for which a fact needs no proof.
     """
 
     needs: tuple[FactNeed, ...]
@@ -169,6 +175,7 @@ class Grounds:
     stated: tuple[str, ...]
     proved: frozenset[str]
     parts: tuple[Part, ...] = ()
+    left_out: tuple[LeftOut, ...] = ()
 
     @classmethod
     def of(cls, proposition: FrozenProposition, state: DecisionState) -> Grounds:
@@ -186,7 +193,7 @@ class Grounds:
             return cls(needs, uses[name], relied_assumptions((*assumptions, *facts), needs, states[name].contract),
                        relied_functions(functions, needs),
                        tuple(sorted({*stated, *(row.function_id for row in needs if row.function_id)})),
-                       frozenset(fact for where, fact in proved if where == name), parts)
+                       frozenset(fact for where, fact in proved if where == name), parts, needed[name].left_out)
 
         return ground(own, proposition.assumption_ids, proposition.model_functions, proposition.stated_functions,
                       tuple(Part(states[name], needed[name].facts, ground(name, (), (), ()))
@@ -249,14 +256,31 @@ def model_dependencies(key: str, assumption_ids: tuple[str, ...], contract: Comp
     return _sorted(rows)
 
 
+def _callbacks(function_id: str, state: DecisionState) -> Dependency:
+    """What pointers in the inputs of a comparison can lead to.
+
+    These are the functions that the contract names, with their code. Where it names none that fits, the inputs use
+    functions of the build that have a model. A record does not say whether its inputs had such a pointer, so the
+    functions without a model count for every record.
+    """
+    known = {row.name: row.keys for row in state.manifest.named_functions}
+    named = [[name, [[key, state.graph.digest(K.FUNCTION_CLOSURE, key)] for key in known.get(name, ())]]
+             for name in state.contract.callback_names(function_id)]
+    return Dependency(K.CALLBACKS, function_id, canonical_json_sha256(
+        {"named": named, "without_model": sorted(row.key for row in state.manifest.boundary_functions)}))
+
+
 def correspondence_dependencies(function_id: str, state: DecisionState) -> tuple[Dependency, ...]:
+    """For a comparison of the model with the compiled code. What the contract says about outside functions is not
+    part of it: ``DescriptionTests`` have the result for each description."""
     row = state.manifest.function(function_id)
     if row is None:
         raise ValueError(f"{function_id} is not in the manifest")
     return _sorted([
         state.graph.dependency(K.FUNCTION_CLOSURE, row.key), Dependency(K.MODEL, function_id, row.model_sha256),
         _tool(K.LEAN_TOOLCHAIN, state.manifest.lean_toolchain),
-        Dependency(K.ENVIRONMENT, "native-harness", state.native_environment_sha256),
+        Dependency(K.ENVIRONMENT, NATIVE_HARNESS, state.native_environment_sha256),
+        _callbacks(function_id, state),
     ])
 
 
@@ -469,12 +493,15 @@ def _run_dependencies(used: RunUse, proposition: FrozenProposition, state: Decis
 
 
 def _fact_dependencies(ground: Grounds) -> list[Dependency]:
-    """One row for each fact: everything that has to be proved for it, and what came of that."""
+    """One row for each fact: everything that has to be proved for it, what came of that, and why the rest needs no proof."""
     rows: dict[str, list[object]] = {}
     for need, use in zip(ground.needs, ground.facts):
         rows.setdefault(need.fact, []).append([
             need.function_id, need.statement.ref.sha256 if need.statement else None,
             use.proof.sha256 if use.proof else None, use.problem])
+    for left in ground.left_out:
+        rows.setdefault(left.members[0].fact, []).append([
+            left.content_sha256, *left.listed, None, *(row.key for row in left.members)])
     return [Dependency(K.FACT_PROOF, name, canonical_json_sha256(found)) for name, found in rows.items()]
 
 
@@ -505,15 +532,26 @@ def recorded_calls(ground: Grounds, state: DecisionState) -> tuple[tuple[str, De
     """The descriptions used here that real calls can contradict, with what they say. None if nobody looked."""
     described, found = checkable_descriptions(state.contract, state.manifest), state.description_tests
     return tuple((name, None if found is None else found.get(
-        description_sha256(described[name]), DescriptionRecord(name))) for name in ground.assumption_ids
+        description_sha256(described[name], state.contract), DescriptionRecord(name))) for name in ground.assumption_ids
         if name in described)
 
 
+def contradicted_models(ground: Grounds,
+                        state: DecisionState) -> tuple[tuple[str, tuple[ModelDisagreement, ...] | None], ...]:
+    """Each modeled function used here, with the inputs that show its model wrong. None if nobody looked."""
+    known = state.disagreements
+    return tuple((name, None if known is None else known.against(state.manifest.function(name), state.graph))
+                 for name in ground.functions)
+
+
 def _tested_dependencies(ground: Grounds, state: DecisionState) -> list[Dependency]:
-    """Whether a real call contradicts each description. More calls that fit don't make a decision stale."""
-    return [Dependency(K.DESCRIPTION_TESTS, name, None if row is None or row.missing and not row.contradictions
-                       else canonical_json_sha256(["contradicted", bool(row.contradictions)]))
-            for name, row in recorded_calls(ground, state)]
+    """Whether something real contradicts each description and each model. More of the same doesn't make a decision stale."""
+    return [*(Dependency(K.DESCRIPTION_TESTS, name, None if row is None or row.missing and not row.contradictions
+                         else canonical_json_sha256(["contradicted", bool(row.contradictions)]))
+              for name, row in recorded_calls(ground, state)),
+            *(Dependency(K.MODEL_DISAGREEMENT, name, None if found is None else canonical_json_sha256(
+                ["contradicted", *sorted({row.kind.value for row in found})]))
+              for name, found in contradicted_models(ground, state))]
 
 
 def leaves_out_exceptions(ground: Grounds, state: DecisionState) -> tuple[str, ...]:
@@ -554,7 +592,8 @@ def decision_dependencies(claim: Claim, proposition: FrozenProposition, state: D
                           used: RunUse = RunUse(), outcome: Outcome | None = None) -> tuple[Dependency, ...]:
     """Everything a decision rests on. A carried decision needs all of it unchanged.
 
-    A confirmation rests on a failure of the native code, so tests of descriptions can't change it.
+    A confirmation rests on a failure of the native code, so neither tests of descriptions nor anything
+    that is wrong with a model can change it.
 
     The translator is not listed. What an edit to it can change is here by itself: the models, which
     of the claimed functions have one, and the generated assumptions.

@@ -217,20 +217,50 @@ def pins_of(got: Outcome) -> dict[str, str | None]:
     return {item["subject"]: item["sha256"] for item in rows[-1]["describes"]}
 
 
-def test_a_library_function_behind_a_described_one_is_pinned_to_the_image(bench: Bench) -> None:
+def test_a_library_function_behind_a_described_one_is_pinned_to_its_library_file(bench: Bench) -> None:
     libc = LinkedLibrary("lib/libc.so.6", "c" * 64, None, ("recv", "sendto"))
     got = bench.run({NAME: sending(bench, "sendto")}, SENDS, native=FakeNative(files=(libc,)))
     published = ComponentContract.from_mapping(got.read("lean_component_contract", f"{NAME}/component-contract.json"))
 
-    assert got.messages == "" and published.assumptions[-1].pinned and pins_of(got)["sendto"] == fakes.IMAGE.sha256
+    assert got.messages == "" and published.assumptions[-1].pinned and pins_of(got)["sendto"] == libc.sha256
     assert "library:sendto" not in {row.assumption_id for row in manifest_of(got).generated_assumptions}
     assert [row.symbols for row in manifest_of(got).linked_libraries] == [("sendto",)]
 
     settings = save_round(got, NAME, bench.folder)
-    for image, disposition in ((fakes.IMAGE, "reused"), (CHANGED_IMAGE, "invalidated")):
-        later = bench.run({NAME: published.to_dict()}, SENDS, settings, native=FakeNative(image))
+    for image, file, disposition in ((CHANGED_IMAGE, libc, "reused"),
+                                     (fakes.IMAGE, replace(libc, sha256="d" * 64), "invalidated")):
+        later = bench.run({NAME: published.to_dict()}, SENDS, settings, native=FakeNative(image, files=(file,)))
         assert later.dispositions(NAME, "assumption")["external:send"] == disposition
-        assert pins_of(later)["sendto"] == image.sha256
+        assert pins_of(later)["sendto"] == file.sha256
+
+
+@pytest.mark.parametrize(("file", "image", "puts"), [
+    pytest.param("c", "b", "reused", id="nothing-changed"),
+    pytest.param("c", "e", "reused", id="only-the-image"),
+    pytest.param("d", "e", "invalidated", id="the-library-file"),
+    pytest.param(None, "b", "regenerated", id="no-longer-found"),
+])
+def test_what_is_assumed_of_a_library_counts_until_the_projects_own_library_file_changes(
+    bench: Bench, file: str | None, image: str, puts: str,
+) -> None:
+    """The tool image is the same in every run."""
+    contract = bench.contract()
+
+    def run(file: str | None, image: str, settings: str = "") -> Outcome:
+        def scopes(run_root: Path) -> Any:
+            reason, found, unavailable = fakes.scopes(FILES)(run_root)
+            receipt = {"image": {"image_tag": "project-build:local", "image_id": f"sha256:{image * 64}"}}
+            return reason, [replace(scope, build_receipt=receipt) for scope in found], unavailable
+
+        rows = (LinkedLibrary("lib/libc.so.6", file * 64, None, ("puts",)),) if file else ()
+        return bench.run({NAME: contract}, settings=settings, native=FakeNative(files=rows), scopes=scopes)
+
+    settings = save_round(run("c", "b"), NAME, bench.folder)
+    got = run(file, image, settings)
+
+    assert got.dispositions(NAME, "assumption")["external:puts"] == puts
+    [row] = [row for row in manifest_of(got).generated_assumptions if row.assumption_id == "external:puts"]
+    assert [pin.sha256 for pin in row.describes] == [(file or image) * 64]
 
 
 def test_a_library_function_that_the_described_code_never_calls_is_named_in_a_gap(bench: Bench) -> None:
@@ -334,6 +364,44 @@ def test_contracts_with_the_same_functions_compile_each_model_once(bench: Bench)
         assert files_of(got.out / artifact / "second") == files_of(alone.out / artifact / "second")
     built, before = (files_of(row.out / "lean_model_generation_tool_io" / "second" / "lean" / "out") for row in (got, alone))
     assert built == before and built
+
+
+def compiled_by(outcome: Outcome, sha256: str = "") -> str:
+    """The setting with which a later run takes over what this one compiled."""
+    index = outcome.out / "lean_model_generation_tool_io" / "compiled-models.json"
+    return (f'previous_models = {{ path = "{index.parent}", '
+            f'sha256 = "{sha256 or hashlib.sha256(index.read_bytes()).hexdigest()}" }}')
+
+
+def test_a_later_run_compiles_only_the_models_that_changed(bench: Bench) -> None:
+    contract, changed = bench.contract(CALLS, ("low", "next", "last")), {**CALLS, "a.c": CALLS["a.c"].replace("and 1", "and 3")}
+    before = bench.run({NAME: contract}, CALLS)
+    again, less = FakeLean(), FakeLean()
+    same = bench.run({NAME: contract}, CALLS, compiled_by(before), lean=fakes.lean(again))
+    third = bench.run({NAME: contract}, changed, compiled_by(same), lean=fakes.lean(less))
+    alone = bench.run({NAME: contract}, changed)
+
+    first = before.result["compiled_models"]
+    assert first == {"compiled": first["compiled"], "reused": 0, "previous_unusable": None} and first["compiled"] > 3
+    assert again.compiled == [] and same.result["compiled_models"] == {**first, "compiled": 0, "reused": first["compiled"]}
+    assert {name.rsplit("/", 1)[-1] for name in less.compiled} == {"low", "next"}
+    assert third.result["compiled_models"]["compiled"] == len(less.compiled)
+    # Reuse changes nothing in what the run publishes.
+    for artifact in ("lean_model_package", "lean_model_manifest", "lean_model_generation_tool_io/packets/lean/out"):
+        assert files_of(third.out / artifact) == files_of(alone.out / artifact) != {}
+
+
+@pytest.mark.parametrize("sha256, tool, reason", [
+    ("0" * 64, fakes.LEAN, "its SHA-256 differs"), ("", replace(fakes.LEAN, sha256="b" * 64), "another Lean compiled them")],
+    ids=["another list", "another image"])
+def test_compiled_models_that_do_not_fit_are_made_again(bench: Bench, sha256: str, tool: Any, reason: str) -> None:
+    contracts, lean = {NAME: bench.contract()}, FakeLean()
+    before = bench.run(contracts)
+    got = bench.run(contracts, settings=compiled_by(before, sha256), lean=fakes.lean(lean, tool))
+
+    said = got.result["compiled_models"]
+    assert said["compiled"] == len(lean.compiled) > 0 and said["reused"] == 0 and reason in said["previous_unusable"]
+    assert got.component(NAME)["status"] == "generated" and got.messages == before.messages
 
 
 def test_the_contract_and_the_setting_name_the_functions_left_to_an_assumption(bench: Bench) -> None:
@@ -466,7 +534,7 @@ def test_a_boundary_function_the_build_does_not_have_fails_the_component(bench: 
 def test_a_unit_that_does_not_compile_is_named_and_the_others_are_still_modeled(bench: Bench) -> None:
     got = bench.run({NAME: bench.contract()}, {**FILES, "b.c": "error no such header"})
 
-    assert "b.c did not compile" in got.messages and "no such header" in got.messages
+    assert "1 of 2 files did not compile" in got.messages and "b.c: error no such header" in got.messages
     assert got.component(NAME)["status"] == "generated"
     assert got.read("lean_source_regions", f"{fakes.PROFILE}/source-regions.json")["incomplete_units"] == ["b.c"]
 
@@ -479,7 +547,7 @@ def test_a_unit_whose_command_lost_an_option_is_named_and_the_others_are_still_m
 
     got = bench.run({NAME: bench.contract()}, scopes=scopes)
 
-    assert "b.c did not compile" in got.messages and "@flags.rsp" in got.messages
+    assert "1 of 2 files did not compile" in got.messages and "@flags.rsp" in got.messages
     assert got.result["terminal_status"] == "COMPLETED_WITH_GAPS"
     assert got.component(NAME)["status"] == "generated"
     assert got.read("lean_source_regions", f"{fakes.PROFILE}/source-regions.json")["incomplete_units"] == ["b.c"]
@@ -489,6 +557,10 @@ def test_a_build_without_any_compiled_unit_still_leaves_its_evidence(bench: Benc
     got = bench.run({NAME: bench.contract()}, {name: "error no such header" for name in FILES})
 
     assert got.component(NAME)["status"] == "failed" and "no compile unit could be compiled" in got.messages
+    [said] = [row["reason"] for row in got.result["gaps"] if "did not compile" in row["reason"]]
+    assert said.startswith("2 of 2 files did not compile") and "a.c: error no such header" in said
+    named = got.out / said.split("incomplete_units of ")[1]
+    assert [row["path"] for row in json.loads(named.read_text())["incomplete_units"]] == ["a.c", "b.c"]
     assert got.has("lean_snapshot_inventory") and got.has("lean_source_regions")
     saved = load_capture(got.out / "lean_model_generation_tool_io" / fakes.PROFILE / "capture", got.out.parents[4])
     assert all(unit.error for unit in saved.capture.units.values())
@@ -524,6 +596,8 @@ def test_who_can_change_what_a_fact_speaks_of_is_worked_out_once_for_all_contrac
         fact = next(item for item in published.assumptions if item.assumption_id == row.assumption_id)
         assert row.answers(fact.content_sha256, row.listed) and row.listed == (row.contract_id,), "it is about the fact as the later jobs read it"
         assert {item.key: item.ways for item in row.functions} == {"set": (AccessWay.WRITE,), "bump": (AccessWay.WRITE,)}
+        assert manifest_of(got, row.contract_id).fact_access == (row,)
+    assert manifest_of(got, "plain").fact_access == (), "somebody looked, and this contract has no such fact"
     assert got.result["object_facts"] == {fakes.PROFILE: {"facts": 2, "answered": 2, "obstacles": {}}}
 
 

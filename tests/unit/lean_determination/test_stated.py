@@ -1,6 +1,7 @@
 """Reading a statement's own Lean text back, for a search that aims at what it says."""
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 
 import pytest
@@ -99,26 +100,64 @@ def test_a_long_condition_is_read_for_the_first_indexes(need: str, indexes: int)
 def test_a_long_sum_is_not_read_in_part() -> None:
     statement = Scene.of("total(i, 4000, u8(out + i)) = 9", "n.toNat = 7", parameters=OUT, result="Unit").statement(NO_UB)
     said = stated.read(statement, statement.constant.rpartition(".")[0])
-    assert (len(said.allowed), len(said.unread)) == (1, 1)
+    assert [str(node).count("'+'") for node in said.allowed if "'='" in str(node)] == [0], "only the condition on n"
+    assert len(said.unread) == 1
 
 
 @pytest.mark.parametrize("need, conditions", (
     ("chained(i, n.toNat, 4, 4 + u8(out + i), u8(out + i + 1) = 35)", 2), ("chained(i, n.toNat, 4, 4 + u8(out + i))", 2),
     ("every(k, 3, chained(i, u8(out + k), 1, u8(out + 8 * k + i)))", 1),
-    ("different_objects(out, ptr(out)) /\\ !(dangling(ptr(out)))", 1)),
-    ids=["entries", "entries-without-a-condition", "chains-in-a-loop", "objects"])
+    ("different_objects(out, ptr(out)) /\\ !(dangling(ptr(out)))", 1), ("not_in_variable(ptr(out))", 1)),
+    ids=["entries", "entries-without-a-condition", "chains-in-a-loop", "objects", "variable"])
 def test_the_newer_forms_are_read(need: str, conditions: int) -> None:
     statement = Scene.of(need, parameters=OUT, result="Unit").statement(NO_UB)
     said = stated.read(statement, statement.constant.rpartition(".")[0])
     assert said.unread == () and len(said.allowed) == 1 and said.allowed[0].size > conditions
 
 
+def test_a_list_is_left_out_of_the_search() -> None:
+    statement = Scene.of("linked(x, out, ptr(x + 8), from_heap(x))", "n.toNat = 7", parameters=OUT, result="Unit").statement(NO_UB)
+    said = stated.read(statement, statement.constant.rpartition(".")[0])
+    assert (len(said.allowed), len(said.unread)) == (1, 1) and "linked'" in said.unread[0]
+
+
+TABLE = (("p", "table *", "Ptr"), ("n", "size_t", "BitVec 64"))
+
+
+@pytest.mark.parametrize("need, unread", (
+    ("map(p, 72) /\\ u64(p + 40) <= 64", 0),
+    ("each(i, u64(p + 40), u64(entry(p, 72, i) + 8) < 65535 /\\ every(k, 6, 1 <= u64(entry(p, 72, i) + 16 + 8 * k)))", 0),
+    ("each(i, u64(p + 40), u64(entry(p, 72, i) + 40) = 0 \\/ text(entry(p, 72, i) + 32) = text(entry(p, 72, i)))", 0),
+    ("each(i, u64(p + 40), each(j, u64(p + 40), i != j -> ptr(entry(p, 72, i) + 64) != ptr(entry(p, 72, j) + 64)))", 0),
+    ("each(i, n.toNat, u8(p + i) = 7)", 0), ("each(i, u64(p + 40), string(entry(p, 72, i)) /\\ u8(entry(p, 72, i) + 32) = 7)", 1),
+    ("map(p, 72) /\\ apart(map(p, 72), p + 48, 8) /\\ n.toNat = 7", 1)),
+    ids=["count", "limits", "texts", "pairs", "array", "part of an entry", "part"])
+def test_conditions_about_maps_and_counts_are_read(need: str, unread: int) -> None:
+    """Of a condition that nothing here reads, the other parts are still read, each with what stands before it."""
+    statement = Scene.of(need, parameters=TABLE, result="Unit").statement(NO_UB)
+    said = stated.read(statement, statement.constant.rpartition(".")[0])
+    assert (len(said.unread), len(said.allowed) > 1) == (unread, unread > 0)
+    assert any(word in str(said.allowed) for word in ("'each'", "'map'"))
+    assert not unread or "value=7" in str([row.value.at(1) if row.op == "each" else row for row in said.allowed])
+
+
 @contracts
 def test_every_form_in_the_published_contracts_is_known(contract: ComponentContract) -> None:
-    """One index of each loop shows the form of the rest."""
+    """One index of each loop shows the form of the rest.
+
+    The search leaves out that a library's object is valid or apart from others: the inputs it makes are like that.
+    """
+    seen = set()
     for function in contract.functions:
         for need in function.preconditions:
             if need.lean_expr not in (None, "allocations_succeed"):
                 here = scope(contract, function)
-                text = lean_condition(condition(need.lean_expr, here))
-                assert stated._Reader(dict(here.parameters), 1).read(stated._nested(text), {}).size, need.lean_expr
+                types = dict(here.parameters)
+                for part in stated._pieces(stated._nested(lean_condition(condition(need.lean_expr, here)))):
+                    said = str(part)
+                    if (said, str(types)) not in seen and set(re.findall(r"CxxObjects\.\w+", said)) <= {stated.TEXT}:
+                        seen.add((said, str(types)))
+                        try:
+                            assert stated._Reader(types, 1).read([part], {}).size, need.lean_expr
+                        except stated._TooLong:
+                            assert "total'" in said, need.lean_expr

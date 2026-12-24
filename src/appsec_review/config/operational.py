@@ -621,6 +621,7 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting(None, ('turn_limits', 'max_requests_per_turn'), category='coverage', value_type='positive_integer'),
     OperationalSetting(None, ('turn_limits', 'max_window_lines'), category='coverage', value_type='positive_integer'),
     OperationalSetting(None, ('turn_limits', 'response_remediation_attempts'), category='execution', value_type='nonnegative_integer'),
+    OperationalSetting(None, ('inference', 'refusal_fallback_models'), category='execution', value_type='model_list'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'min_requests_per_turn'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'max_requests_per_turn'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'max_text_chars'), category='coverage', value_type='positive_integer'),
@@ -898,11 +899,13 @@ _IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float] = {
 
 def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
     from .efficacy_report import EfficacyReportSettings
+    from .inference_settings import InferenceSettings
     # Keep historical d26ca274 section defaults frozen so persisted configuration revisions
     # predating these tables verify base_resolved_sha256 without drift, while widened shipped
     # appsec-review.toml values classify cleanly as coverage operational deltas.
     return {
         ("reporting", "efficacy_report"): EfficacyReportSettings().view(),
+        ("inference",): InferenceSettings().view(),
         ("turn_limits",): {
             "min_requests_per_turn": 1,
             "max_requests_per_turn": 12,
@@ -945,6 +948,9 @@ def _valid_operational_value(setting: OperationalSetting, value: Any) -> bool:
         return isinstance(value, str) and re.fullmatch(r"[1-9][0-9]*[mg]", value) is not None
     if setting.value_type == "boolean":
         return type(value) is bool
+    if setting.value_type == "model_list":
+        from .inference_settings import valid_model_list
+        return valid_model_list(value)
     if setting.value_type == "backoff":
         return (isinstance(value, (list, tuple)) and len(value) <= 16 and
                 all(type(item) is int and 0 <= item <= 3600 for item in value) and

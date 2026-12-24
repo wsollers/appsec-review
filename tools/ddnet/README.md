@@ -13,7 +13,7 @@ checkout and does not use the live Dagster stack. Pins and limits are in `snapsh
 | `history NAME [--check]` | Runs only the commit-history job and the five jobs it needs, under the same configuration |
 | `job NAME JOB [--check]` | The same for any other job of a facts run, for example to prove the build alone |
 | `lean NAME [--check]` | Runs the jobs of a facts run, ESBMC, and Lean model generation for the contracts in `data/lean/components` |
-| `github-scan NAME [--build-only] [--suite SUITE]` | Runs GitHub's default suite and then its extended suite as separate results, or only the one named. The results contain the code around each location, because CodeQL does not name the commit |
+| `github-scan NAME [--build-only \| --keep-database] [--suite SUITE]` | Runs GitHub's default suite and then its extended suite as separate results, or only the one named. `--keep-database` queries the last scan's database without building again. The results contain the code around each location, because CodeQL does not name the commit |
 
 Run `config` again after `appsec-review.toml`, `snapshots.toml` or an image changes, including when
 `audit-buildenv-cpp:local` moves to or from a snapshot's image for a live review. `facts`, `history`, `job`,
