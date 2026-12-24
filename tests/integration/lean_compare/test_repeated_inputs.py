@@ -18,7 +18,8 @@ int high(unsigned x) { return x ^ 2; }
 int pick(unsigned x, const int *at) { return small(x) ? low(x) : high(x) + *at; }
 [[gnu::always_inline]] inline int spelled(unsigned x) { return x ^ 4; }
 int calls(unsigned x) { return spelled(x) + low(x); }
-[[gnu::flatten]] int flat(unsigned x) { return low(x) + 1; }
+int near(unsigned x) { return x ^ 8; }
+[[gnu::flatten]] int flat(unsigned x) { return near(x) + 1; }
 }
 """
 #: The wrong model of `small` takes 10 too, so only that number shows it. The native code then calls `high`.
@@ -61,7 +62,7 @@ def test_the_same_input_agrees_with_the_right_model(results: tuple[Comparison, C
 
 
 def test_code_that_the_compiler_puts_into_a_caller_may_have_run(comparer: Comparer) -> None:
-    """The native build keeps `spelled` a function of its own. Nothing can keep `low` out of `flat`, so the
+    """The native build keeps `spelled` a function of its own. Nothing can keep `near` out of `flat`, so the
     blocks that ran don't tell whether it did."""
     case = "case 0 0 1 i 5"
     runs = {r.key[1]: r.repeated[case] for r in comparer.compare(UNIT, ["calls", "flat"], 4, 2, 1, {
@@ -69,4 +70,4 @@ def test_code_that_the_compiler_puts_into_a_caller_may_have_run(comparer: Compar
     every = {(UNIT, "calls"), (UNIT, "spelled"), (UNIT, "low")}
     assert {x.result for x in runs.values()} == {AGREED}
     assert runs["calls"].sure == runs["calls"].possible == every
-    assert (runs["flat"].sure, runs["flat"].possible) == ({(UNIT, "flat")}, {(UNIT, "flat"), (UNIT, "low")})
+    assert (runs["flat"].sure, runs["flat"].possible) == ({(UNIT, "flat")}, {(UNIT, "flat"), (UNIT, "near")})
