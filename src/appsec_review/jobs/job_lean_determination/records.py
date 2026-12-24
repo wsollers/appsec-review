@@ -104,6 +104,8 @@ class ProofTry:
     ``function`` is the module of the model that the lemmas are about. ``compiled_lemmas`` counts those of
     the answer that compile, which can be some of a refused one.
     ``usage_reported`` is false when the provider gave no token counts; the counts are then zero.
+    ``cache_tokens`` of the input were read from the provider's cache and ``cache_write_tokens`` were stored
+    there. Each is left out when the provider did not say.
     ``folder`` holds the request, the answer and the checker's output in ``lean_determination_tool_io``.
     ``refused_by`` has the models that refused the question, so ``model`` was asked instead of them.
     """
@@ -121,6 +123,8 @@ class ProofTry:
     provider: str
     model: str
     folder: str
+    cache_tokens: int | None = optional_field(None)
+    cache_write_tokens: int | None = optional_field(None)
     refused_by: tuple[str, ...] = optional_field(())
 
     @classmethod
@@ -131,6 +135,7 @@ class ProofTry:
             read.optional("refusal", lambda name: read.enum(name, Refusal)), read.text("explanation", 20_000),
             read.optional("proof_source_sha256", read.sha256), read.integer("compiled_lemmas"), read_cost(read),
             _read_use(read), read.boolean("usage_reported"), read.text("provider"), read.text("model"), read.text("folder"),
+            read.optional("cache_tokens", read.integer), read.optional("cache_write_tokens", read.integer),
             tuple(read.optional("refused_by", lambda name: read.scalars(name, "text")) or ()))
         read.done()
         if (result.refusal is not None) != (result.result is TryResult.REFUSED):

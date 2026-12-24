@@ -74,7 +74,7 @@ flowchart LR
 ## Model usage
 
 The job uses the same role (`lean_proof_writer`), skill (`lean-proof-search`), model and limits as the
-determination job. Each fact gets its own session. The model sees the statement of the fact, the Lean model
+determination job, and the same fixed text in the system part of the request. Each fact gets its own session. The model sees the statement of the fact, the Lean model
 and the checker's errors. It is not told which claims rest on the fact, and it is never shown where a claim
 came from or what other tools said about it. See
 [Model usage](job_lean_determination.md#model-usage) of the determination job.
