@@ -35,12 +35,12 @@ RANGES: dict[str, tuple[tuple[int, int | tuple[int] | None], ...]] = {
 #: The facts that say something about an address or a number, and need no byte there.
 NO_RANGE = frozenset({
     "aligned", "distance", "different_objects", "dangling", "from_malloc", "from_new", "from_new_array", "from_heap",
-    "is_function", "not_in_variable", "finite", "nan", "trunc",
+    "is_function", "not_in_variable", "in_variable", "finite", "nan", "trunc",
 })  # fmt: skip
 #: Everything else that a condition is made of. What is inside is looked at on its own.
 OTHER = frozenset({
     "∧", "∨", "→", "¬", "=", "≤", "<", "+", "-", "*", "number", "parameter", "signed", "unsigned", "null", "move+", "move-",
-    "every", "total", "chained", "index", "passed", "range",
+    "every", "total", "chained", "index", "passed", "range", "named",
 })  # fmt: skip
 
 
@@ -71,6 +71,8 @@ ENDING = Uses()
 @lru_cache(maxsize=4096)
 def read_uses(statement: str, text: str) -> Uses | None:
     """What the description ``text`` of the function in a generated ``statement`` says, or None if it is no help."""
+    # Which variables stay as they are says nothing about bytes behind an argument.
+    text = ";".join(row for row in text.split(";") if row.split()[:1] != ["keeps"])
     try:
         said = Outside.read("external:", Signature.read(statement), (), text)
         if said.unknown:

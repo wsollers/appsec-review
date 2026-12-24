@@ -10,8 +10,8 @@ from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.bundle import disagreeing, load_bundle, save_bundle
 from appsec_review.lean.determination.disagreements import KnownDisagreements
 from tests.unit.lean_determination.examples import (
-    FUNCTIONS, Target, claim, confirmed, finished, follows, freeze, function, seen)
-from tests.unit.lean_determination.test_disagreements import answering, held, parts
+    FUNCTIONS, Target, claim, confirmed, finished, follows, freeze, function, seen, sha)
+from tests.unit.lean_determination.test_disagreements import NEW_TRANSLATOR, answering, held, parts
 
 READ, PARSE, SERVE = FUNCTIONS
 
@@ -110,18 +110,26 @@ def test_a_copy_that_is_in_the_same_build(ran_first: bool) -> None:
     assert against(both("one"), known, INT, UINT) == [INT, UINT]
 
 
-@pytest.mark.parametrize("ran, callee, left", [
-    (("parse", INT), "", []), (("parse",), "", [INT, UINT]), (("parse", INT), "other", [UINT])],
-    ids=["ran", "did-not-run", "calls-another-one"])
-def test_a_copy_of_a_called_function_ends_with_it(ran: tuple[str, ...], callee: str, left: list[str]) -> None:
-    """The input can't be run for the copy. Its model does the same only if what it calls does the same."""
+@pytest.mark.parametrize("ran, callee, copy, left", [
+    (("parse", INT), "", {}, []),
+    (("parse",), "", {}, [INT, UINT]),
+    (("parse", INT), "other", {}, [UINT]),
+    (("parse", INT), "", {"types_sha256": sha("a member further on")}, [UINT]),
+], ids=["ran", "did-not-run", "calls-another-one", "other-layout"])
+def test_a_copy_of_a_called_function_ends_with_it(
+        ran: tuple[str, ...], callee: str, copy: dict[str, str], left: list[str]) -> None:
+    """The input can't be run for the copy. Its model does the same only if what it calls does the same.
+
+    length<Small> and length<Wide> have the same code if both return a member with the same number, but it is at
+    another offset.
+    """
     def both(name: str, parse: str, **more: Any) -> Target:
         return Target(name=name, scope=("parse", "check"), functions=(
-            function(INT, 1, "clamp"), function(UINT, 30, "clamp", (callee,) if callee else ()),
+            function(INT, 1, "clamp"), function(UINT, 30, "clamp", (callee,) if callee else (), **copy),
             function("parse", 11, parse, (INT,)), function("check", 40, "check", (UINT,)),
             *([function(callee, 50, callee)] if callee else ()), SERVE), **more)
     item = seen(both("one", "parse"))
-    now = both("two", "parse 2")
+    now = both("two", "parse 2", rewritten=(INT, UINT), **NEW_TRANSLATOR)
     assert against(now, of(now, item), INT, UINT, "parse") == [INT, UINT, "parse"]
     now = answering(now, item, functions=ran)
     assert against(now, of(now, item), INT, UINT, "parse") == left
@@ -159,6 +167,35 @@ def test_a_template_that_is_called_with_a_lambda_that_got_another_number(
     known = of(now, item)
     rests_on = [row.function_id for row in now.manifest.closure(R1)]
     assert against(now, known, *rests_on), f"nothing stops a refutation in {R1}; gaps: {gaps(now, item)}"
+
+
+@pytest.mark.parametrize("old, new", [
+    ("ZZ5parseiEN4Step3getEv", "ZZ5parseiEN4Step3getE_0v"),
+    ("Z3runIZ5parseiE4StepEiT_", "Z3runIZ5parseiE4Step_0EiT_"),
+    ("ZZ5parseiENKUlZ5parseiEUliE_E_clES_", "ZZ5parseiENKUlZ5parseiEUliE_E0_clES_"),
+], ids=["method-of-a-local-class", "template-with-a-local-class", "lambda-that-takes-a-lambda"])
+def test_other_names_with_a_number_that_a_new_neighbour_moves(old: str, new: str) -> None:
+    """A second class Step or a second lambda is added in front. The recorded name is still there, but it is new code.
+
+    The names are those of clang. The code of the old one changes as well if it names something with such a number.
+    """
+    one = calling(old, "old")
+    item = seen(one, old)
+    now = Target(name="two", scope=("parse",), functions=(
+        function(old, 1, "new neighbour"), function(new, 30, "old, calling _0"),
+        function("parse", 11, "parse 2", tuple(sorted((old, new)))), SERVE))
+    assert against(now, of(now, item), old, new) == [old, new]
+    assert gaps(now, item) == []
+
+
+@pytest.mark.parametrize("old, new", [
+    ("Z6read_1i", "Z6read_2i"), ("ZZ5parseiEN4Step3getEv", "ZZ5parseiEN4Next3getEv"),
+    ("ZZ5parseiEN4Step3getEv", "ZZ5parseiEN4Step3setE_0v")], ids=["plain", "other-class", "other-method"])
+def test_names_that_differ_in_more_than_such_a_number_are_left_alone(old: str, new: str) -> None:
+    item = seen(calling(old, "old"), old)
+    now = Target(name="two", scope=("parse",), functions=(
+        function(old, 1, "old"), function(new, 30, "new"), function("parse", 11, "parse 2", tuple(sorted((old, new)))), SERVE))
+    assert against(now, of(now, item), old, new) == [old]
 
 
 # -- the rules for clearing, with rows as the comparisons will write them
@@ -203,8 +240,39 @@ def test_a_copy_whose_own_model_was_never_run() -> None:
     ids=["nobody-recorded", "not-run", "ran"])
 def test_changed_code_where_a_called_function_no_longer_runs(answer: dict[str, Any], left: list[str]) -> None:
     item = seen(Target())
-    changed = Target(name="next", functions=(READ, function("parse", 11, "parse 2", ("read_u16",)), SERVE))
+    changed = Target(name="next", rewritten=("read_u16",), **NEW_TRANSLATOR, functions=(
+        READ, function("parse", 11, "parse 2", ("read_u16",)), SERVE))
     assert held(answering(changed, item, **answer), item) == left
+
+
+@pytest.mark.parametrize("read, parse, left", [
+    ("read", "parse 2", ["read_u16"]), ("read 2", "parse", ["parse"]), ("read 2", "parse 2", [])],
+    ids=["the-caller-changed", "the-called-one-changed", "both-changed"])
+def test_a_function_that_was_not_translated_anew_stays_wrong(read: str, parse: str, left: list[str]) -> None:
+    """read_u16 was wrong for a value that parse passed on. parse passes another one now, so the input agrees.
+
+    The digest of a model also covers what it calls. So parse has a new one after a change in read_u16, although it
+    may be the one with the mistake.
+    """
+    item = seen(Target())
+    rows = function("read_u16", 1, read), function("parse", 11, parse, ("read_u16",)), SERVE
+    ran = {"functions": ("parse", "read_u16")}
+    now = answering(Target(name="next", functions=rows), item, **ran)
+    assert held(now, item) == left
+    assert all("the translator have not" in KnownDisagreements.of((item,), parts(now)).explain(
+        item, now.manifest.function(name), now.graph) for name in left)
+    fixed = Target(name="next", functions=rows, rewritten=("parse", "read_u16"), **NEW_TRANSLATOR)
+    assert held(answering(fixed, item, **ran), item) == []
+    older = replace(item, translator_sha256=None)
+    assert held(answering(fixed, older, **ran), older) == left
+
+
+def test_a_function_that_only_got_another_name_stays_wrong() -> None:
+    item = seen(Target())
+    rows = function("read_le16", 1, "read"), function("parse", 11, "parse 2", ("read_le16",)), SERVE
+    now = answering(Target(name="next", scope=("parse",), functions=rows), item, functions=("parse", "read_le16"))
+    assert held(now, item) == ["read_le16"]
+    assert gaps(now, item) == [(["read_u16"], ("read_le16",))]
 
 
 @pytest.mark.parametrize("kind", list(V.DisagreementKind))

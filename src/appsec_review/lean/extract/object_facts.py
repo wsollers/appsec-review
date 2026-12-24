@@ -28,7 +28,7 @@ CONTENTS = {"initialized", "plain", "terminated", "strlen", "lacks", "same", "pt
 #: Facts about the allocation, which only a release changes, and those about a value that is already read.
 ALLOCATION = {"readable", "writable", "aligned", "distance", "separate", "different_objects", "dangling", "allocated", "created",
               "from_malloc", "from_new", "from_new_array", "from_heap", "is_function", "finite", "nan", "trunc", "not_in_variable",
-              "a member", IS_SET}
+              "in_variable", "a member", IS_SET}
 #: Objects that are never released. One of a library can be, by another function of the library.
 UNRELEASED = {"variable", "local", "constant", "text", "function", "versions"}
 #: More bytes than this are treated as everything up to the end of the object.
@@ -214,7 +214,7 @@ class _Look:
         self.index: Mapping[str, int] = {n: k for k, (n, _) in enumerate(types)}
         returned = result_type(module, fn.ret) if "result" in listed.text else None
         self.term = condition(listed.text, Scope(
-            types, returned, variables=None, functions=function_names(listed.text)))
+            types, returned, variables=None, functions=function_names(listed.text), named=None))
         self.regions: set[Region] = set()
         self.reached = False
         #: Where the entries of each linked list can start.

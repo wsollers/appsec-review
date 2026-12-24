@@ -682,6 +682,13 @@ def _check_start(output: Path, registered: Mapping[str, Any], known: Mapping[str
         check_other_projects(run, known[OTHER_PROJECTS_IMAGE])
 
 
+def _check_earlier(record: RunRecord, continues: str | None) -> None:
+    """Refuse a run that continues an earlier one without being named that way: it may lack fixes that only it needs."""
+    earlier = record.previous_run.id if record.previous_run else None
+    if (earlier or record.follows) and (continues is None or earlier not in (None, continues)):
+        raise ValueError(f"{record.run_id} continues {earlier or 'an earlier round'}, and was not named as such")
+
+
 def read_runs(list_id: str, known: Mapping[str, Any], rows: Iterable[Mapping[str, str]], folder: Path,
               bundled: Sequence[BundledLibrary] = ()) -> Answers:
     """The pipeline's answers from its runs, each given as the output of ``job_lean_round_record`` and a digest.
@@ -713,6 +720,7 @@ def read_runs(list_id: str, known: Mapping[str, Any], rows: Iterable[Mapping[str
             raise ValueError(f"{run_id} did not read {list_id}")
         if run_id not in named:
             raise ValueError(f"{run_id} is not a run that was named for {list_id}")
+        _check_earlier(saved.record, named[run_id].get("continues"))
         _check_source(run_id, list_id, saved.record.snapshot, (row for part in saved.parts for row in part.claims.claims))
         if saved.attempt:
             _check_start(folder / row["path"], named[run_id], known)

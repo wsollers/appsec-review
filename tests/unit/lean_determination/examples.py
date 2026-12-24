@@ -89,6 +89,7 @@ from appsec_review.lean.determination.model import (
     ModelDisagreement,
     ModelFunction,
     ModelManifest,
+    ModelVariable,
     ModelParameter,
     NamedFunction,
     NativeBuild,
@@ -333,7 +334,9 @@ class Target:
             tuple(rows), tuple({item.assumption_id: item for _, item in self.generated}.values()), Cost(wall_ms=5),
             uncaught_exceptions=self.uncaught, searches=self.searches, other_builds=self.builds,
             boundary_functions=self.boundary, fact_access=self.access, named_functions=tuple(NamedFunction(name, tuple(
-                key for key, row in graph.rows.items() if row.linkage_name == name)) for name in named)))
+                key for key, row in graph.rows.items() if row.linkage_name == name)) for name in named),
+            named_variables=tuple(ModelVariable(name, name, "char[256]", 256, False)
+                                  for name in self.contract.variable_names)))
 
     @cached_property
     def state(self) -> DecisionState:
