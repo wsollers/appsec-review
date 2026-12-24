@@ -78,6 +78,17 @@
         "$ref": "#/$defs/file"
       }
     },
+    "before_main": {
+      "type": "array",
+      "description": "The keys of the functions that the program loader starts before main, by priority. Most of them give global variables their first value. Absent in older inventories, which does not mean that there are none.",
+      "maxItems": 1000000,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 5000
+      }
+    },
     "file_versions": {
       "type": "array",
       "description": "The versions of each file from which the build makes different code for different programs. Each version is a unit of its own. Absent when there are none, and in older inventories.",

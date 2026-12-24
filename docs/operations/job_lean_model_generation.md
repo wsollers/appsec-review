@@ -1015,6 +1015,16 @@ took is in `summary.json` and not in the manifest.
 An assumption about the whole program, such as `model:one-thread:<function>`, is invalidated by any code change.
 So is one about the callers of a function that can be reached through a function pointer, because any
 code could be such a caller.
+
+An assumption about every caller also depends on the code that runs before `main`, such as constructors of global
+objects, because this code can set the variables that the callers use. The inventory lists in `before_main` what the
+program loader starts. Any change to one of these functions, or to a function that they use or pass on, invalidates the
+assumption, even if it sets another variable. An inventory without the list counts as different. The list doesn't show:
+
+- code in assembly outside a function, and code of installed libraries that runs before `main`
+- the order between files: the linker decides which of two files with the same priority starts first
+- functions that choose another function when the program is loaded (`ifunc`)
+
 A file that does not compile has the same effect on everything that rests on code, because the unread
 file could call or replace any of it.
 

@@ -93,6 +93,11 @@ def _missing_commits(required: Sequence[Mapping[str, Any]], target: str, checkou
                 row["commit"] is None or _git(checkout, "merge-base", "--is-ancestor", row["commit"], "HEAD").returncode)]
 
 
+def _by_repair(required: Sequence[Mapping[str, Any]], only: bool) -> list[Mapping[str, Any]]:
+    """The fixes that only a repaired run needs, or the others. A restart avoids the former, so they refuse no run."""
+    return [row for row in required if bool(row.get("repaired_only")) is only]
+
+
 def _wrong_settings(config: Path, wanted: Mapping[str, str]) -> list[str]:
     """What this configuration file sets otherwise than the run needs. A profile cannot change these settings."""
     job = tomllib.loads(config.read_text(encoding="utf-8")).get("jobs", {}).get(MODEL_JOB, {})
@@ -151,7 +156,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error(f"{folders[0]} has no contract for {args.target or known['target']}")
     found = compare_entries(listed, selection.readable, args.source)
     refused = [f"the pipeline lacks {row}" for row in _missing_commits(
-        registry["required_commits"], known["target"], args.pipeline,
+        _by_repair(registry["required_commits"], False), known["target"], args.pipeline,
         bool(named[0].get("continues") if args.repair else args.continues))]
     image = registry.get(OTHER_PROJECTS_IMAGE, {}).get(known["target"])
     refused += _wrong_settings(args.config or args.pipeline / "appsec-review.toml", {
@@ -169,6 +174,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     for path, name in found.unanswered:
         print(f"note: {name} in {path} is in several contracts and none answers for it")
     print(f"note: {found.not_here} functions of contracts for other commits are not in this source")
+    if args.repair:
+        for row in _missing_commits(_by_repair(registry["required_commits"], True), known["target"], args.pipeline, True):
+            print(f"note: for a repaired run, the pipeline lacks {row}")
     if refused:
         print("\n".join(["REFUSED", *refused]))
         return 1
