@@ -934,9 +934,11 @@ class ContractWriter:
         return tuple(dict.fromkeys(self.d.program.keys[body] for body in bodies))
 
     def read(self, text: str, parameters: tuple[tuple[str, str], ...], result: str | None = None) -> expressions.Term:
-        """A condition with its macros filled in. It may name any function, and ``named`` checks the names."""
+        """A condition with its macros filled in. It may name any function or variable. ``named`` checks the functions, and the
+        generator checks the variables."""
         text = self.fill(text)
-        return expressions.condition(text, expressions.Scope(parameters, result, functions=expressions.function_names(text)))
+        names = expressions.function_names(text)
+        return expressions.condition(text, expressions.Scope(parameters, result, functions=names, named=None))
 
     def condition(self, function: Function, key: str, text: str, lean: str,
                   assumptions: str | list[str], wording: bool = False, confirms_only: bool = False) -> dict[str, Any]:

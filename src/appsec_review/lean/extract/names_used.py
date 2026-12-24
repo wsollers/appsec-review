@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.component import Program as ContractProgram
-from appsec_review.lean.determination.dependencies import callers_unseen
+from appsec_review.lean.determination.dependencies import program_unseen
 from appsec_review.lean.determination.model import ModelManifest
 from appsec_review.lean.determination.searching import DefinitionSearch, NameUse, ProgramSearch, WantedNames, why_not_met
 
@@ -153,7 +153,7 @@ class NamesUsed:
         uses: dict[tuple[str, str], NameUse] = {}
         outside: set[str] = set()
         missing: list[str] = []
-        if why := callers_unseen(item, self.code.graph):
+        if why := program_unseen(item, self.code.graph):
             missing.append(f"For this program, {why}.")
         missing += [f"{unit} did not compile." for unit in sorted(self.program.incomplete)]
         missing += [f"{unit} has assembly outside its functions." for unit in sorted({unit for unit, _ in bodies})

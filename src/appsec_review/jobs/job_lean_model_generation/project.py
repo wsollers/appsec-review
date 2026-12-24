@@ -4,6 +4,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import posixpath
+import re
 import shutil
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
@@ -32,11 +34,11 @@ from appsec_review.lean.determination.searching import WantedNames
 from appsec_review.lean.extract.build_difference import BuildCommand, Invocation, front_end
 from appsec_review.lean.extract.build_image import BuildImageError, build_image_request
 from appsec_review.lean.extract.capture import (
-    Capture,
-    CaptureError,
-    CapturedUnit,
-    CompileUnit,
     PRECOMPILED,
+    Capture,
+    CapturedUnit,
+    CaptureError,
+    CompileUnit,
     base_arguments,
     capture,
     native_request,
@@ -50,11 +52,13 @@ from appsec_review.lean.saved_capture import folder_sha256
 from appsec_review.observability.findings.target_identity import ResolvedTargetIdentity
 
 from .built import Outputs, outputs_of
+from .generated import build_text
 
 NATIVE_TOOL_ID = "tool-native-cpp"
 TARGET = "/target"
 SYSROOT = "/sysroot"
 MOUNTS = {"build": "/build", "sysroot": SYSROOT}
+IN_BUILD = re.compile(r"((?:--sysroot=|(?:-isystem|-iquote|-idirafter|-include|-imacros|-I)=?)?)/build(/.*)?", re.S)
 CONTENT_ALGORITHM = "sha256-bounded-tree-v1"
 IN_IMAGE = Path(__file__).with_name("in_image")
 SHOWN_OPTIONS = 8
@@ -184,7 +188,9 @@ class Project:
 
     ``repeats`` has the further commands of files that the build compiles more than once. ``commands`` has
     all commands of each file with what the build's own command has besides. ``image`` is the image that the build
-    receipt names, and ``outputs`` are the files that the build left.
+    receipt names, and ``outputs`` are the files that the build left. ``generated`` are the text files that the build
+    wrote. They stand where the build wrote them and count as files of the target. ``headers_only`` has the files
+    that are compiled and not among the units because they add no code, with the reason.
     """
 
     source_root: Path
@@ -196,6 +202,8 @@ class Project:
     commands: Mapping[str, tuple[BuildCommand, ...]] = field(default_factory=dict)
     image: Mapping[str, Any] | None = None
     outputs: Outputs = field(default_factory=Outputs)
+    generated: tuple[str, ...] = ()
+    headers_only: Mapping[str, str] = field(default_factory=dict)
 
 
 def optimization(argv: Sequence[str]) -> str:
@@ -220,20 +228,47 @@ def distinct_commands(units: Collection[CompileUnit], recorded: Mapping[str, str
     return tuple(found.values())
 
 
+def copy_writable(source: Path, destination: Path) -> None:
+    """Copy a folder of accepted files, which are read-only, so that others can be added to it."""
+    shutil.copytree(source, destination, symlinks=True, copy_function=shutil.copyfile)
+    for folder, _, _ in os.walk(destination):
+        os.chmod(folder, 0o755)
+
+
+def in_target(value: str, place: str) -> str:
+    """A path in the build folder, or an option with one, as it is with that folder at ``place`` in the project."""
+    found = IN_BUILD.fullmatch(value)
+    return found[1] + posixpath.normpath(f"{TARGET}/{place}{found[2] or ''}") if found else value
+
+
 def open_project(scope: IndexScope, folder: Path) -> Project:
-    """Prepare the accepted files of ``scope``. ``folder`` is used only for a project below the target root.
+    """Prepare the accepted files of ``scope``. A copy of them goes to ``folder``, with the files that the build wrote.
+
+    Generated files count as code of the target, because they are part of its programs. Without a mapping the scope
+    does not say where they were. They are then mounted beside the target and do not count.
 
     A file that is not C or C++ is returned as failed, because the inventory must not describe the
-    project as complete without it. Each unit keeps the options that the C++ job removed from its command,
-    so that :func:`base_arguments` can refuse it.
+    project as complete without it. The same holds for a generated file that cannot be compiled. Each unit keeps the
+    options that the C++ job removed from its command, so that :func:`base_arguments` can refuse it.
     """
     prefix = project_prefix(scope.root)
-    source = scope.case_root / "source"
-    if prefix:
-        shutil.copytree(source, folder / "source" / prefix, symlinks=True)
+    source, written = scope.case_root / "source", build_text(scope)
+    place = written.place if written else None
+    if prefix or place:
+        copy_writable(source, folder / "source" / prefix)
         source = folder / "source"
+    if written and place:
+        scope = replace(scope, compile_commands=(*scope.compile_commands, *written.commands))
+        for inner, _, _ in os.walk(scope.case_root / "build"):  # A command can run in a folder without text files.
+            (source / prefix / place / os.path.relpath(inner, scope.case_root / "build")).mkdir(parents=True, exist_ok=True)
+        for path, file in written.files.items():
+            (source / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(file, source / path)
     supported, unsupported = partition_compile_commands(scope.compile_commands)
     rows = container_compile_database(scope.root, supported, TARGET, case_root=scope.case_root)
+    if place:
+        rows = [{"file": row["file"], "directory": in_target(row["directory"], place),
+                 "arguments": [in_target(value, place) for value in row["arguments"]]} for row in rows]
     recorded = {TARGET: f"{TARGET}/{prefix}".rstrip("/")}
     commands: dict[str, list[CompileUnit]] = defaultdict(list)
     built: dict[str, set[BuildCommand]] = defaultdict(set)
@@ -247,13 +282,16 @@ def open_project(scope: IndexScope, folder: Path) -> Project:
         built[path].add(BuildCommand(unit, (*command.get("left_out_options", ()), *[level] * (level != "-O0")),
                                      command.get("build_compiler")))
     units = {path: distinct_commands(found, recorded) for path, found in sorted(commands.items())}
-    failed = tuple(CapturedUnit(row.path, (), TARGET, None, None, f"not C or C++: {row.reason}") for row in unsupported)
-    mounts = {scope.case_root / name: target for name, target in MOUNTS.items() if (scope.case_root / name).is_dir()}
+    unread = {**{row.path: f"not C or C++: {row.reason}" for row in unsupported}, **(written.unread if written else {})}
+    failed = tuple(CapturedUnit(path, (), TARGET, None, None, reason) for path, reason in unread.items())
+    mounts = {scope.case_root / name: target for name, target in MOUNTS.items()
+              if (scope.case_root / name).is_dir() and not (place and name == "build")}
     receipt = scope.build_receipt or {}
     return Project(source, recorded, mounts, tuple(found[0] for found in units.values()), failed,
                    {path: found[1:] for path, found in units.items() if len(found) > 1},
                    {path: tuple(sorted(found, key=repr)) for path, found in sorted(built.items())},
-                   None if uses_windows_container(receipt) else receipt_build_image(receipt), outputs_of(scope))
+                   None if uses_windows_container(receipt) else receipt_build_image(receipt), outputs_of(scope),
+                   tuple(sorted(written.files)) if written else (), written.headers_only if written else {})
 
 
 class NativeTools(Protocol):

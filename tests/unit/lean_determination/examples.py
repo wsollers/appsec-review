@@ -63,6 +63,7 @@ from appsec_review.lean.determination.identity import (
     Cost,
     Dependency,
     DocumentRef,
+    FileRef,
     NamedValue,
     SnapshotRef,
     SourceLocation,
@@ -89,6 +90,7 @@ from appsec_review.lean.determination.model import (
     ModelDisagreement,
     ModelFunction,
     ModelManifest,
+    ModelVariable,
     ModelParameter,
     NamedFunction,
     NativeBuild,
@@ -254,6 +256,8 @@ class Target:
     harness: str = "native"
     #: How many files the build compiles, with the incomplete ones. None is an older inventory.
     files: int | None = None
+    #: The compiled files that the build generated.
+    build_wrote: tuple[FileRef, ...] = ()
 
     def changed(self, name: str, *changed: FunctionFingerprint, removed: tuple[str, ...] = (),
                 **settings: Any) -> Target:
@@ -272,7 +276,8 @@ class Target:
         own = any(row.linkage_name == "main" for row in self.functions)
         return CallGraph(closed(SnapshotInventory(
             f"inventory-{self.name}", self.snapshot, "release", V.RepresentationKind.LLVM_IR, "rules-1",
-            tool("extractor"), self.functions if own else (*self.functions, MAIN), self.incomplete, self.files)))
+            tool("extractor"), self.functions if own else (*self.functions, MAIN), self.incomplete, self.files,
+            self.build_wrote)))
 
     @cached_property
     def assumption(self) -> ExternalAssumption:
@@ -333,7 +338,9 @@ class Target:
             tuple(rows), tuple({item.assumption_id: item for _, item in self.generated}.values()), Cost(wall_ms=5),
             uncaught_exceptions=self.uncaught, searches=self.searches, other_builds=self.builds,
             boundary_functions=self.boundary, fact_access=self.access, named_functions=tuple(NamedFunction(name, tuple(
-                key for key, row in graph.rows.items() if row.linkage_name == name)) for name in named)))
+                key for key, row in graph.rows.items() if row.linkage_name == name)) for name in named),
+            named_variables=tuple(ModelVariable(name, name, "char[256]", 256, False)
+                                  for name in self.contract.variable_names)))
 
     @cached_property
     def state(self) -> DecisionState:

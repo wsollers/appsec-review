@@ -12,6 +12,7 @@ from ._fields import Document, Fields, optional_field, unique_by
 from .identity import (
     Dependency,
     DocumentRef,
+    FileRef,
     OutsideSource,
     SnapshotRef,
     Tool,
@@ -162,6 +163,9 @@ class SnapshotInventory(Document):
 
     ``unit_count`` is how many files the build compiles, with those in ``incomplete_units``. It is
     null in inventories from before it was recorded.
+
+    ``generated_sources`` are the files that the build wrote and compiled or included. The target's
+    checkout does not have them, so their text is published next to the inventory.
     """
 
     SCHEMA: ClassVar[str] = SNAPSHOT_INVENTORY_SCHEMA
@@ -175,6 +179,7 @@ class SnapshotInventory(Document):
     functions: tuple[FunctionFingerprint, ...]
     incomplete_units: tuple[IncompleteUnit, ...]
     unit_count: int | None = optional_field(None)
+    generated_sources: tuple[FileRef, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> SnapshotInventory:
@@ -187,8 +192,10 @@ class SnapshotInventory(Document):
             read.items("functions", FunctionFingerprint.from_mapping, limit=1_000_000),
             read.items("incomplete_units", IncompleteUnit.from_mapping, limit=100_000),
             read.optional("unit_count", read.integer),
+            read.optional("generated_sources", lambda name: read.items(name, FileRef.from_mapping, limit=100_000)) or (),
         )
         read.done()
+        unique_by(result.generated_sources, lambda row: row.path, "inventory.generated_sources")
         if result.unit_count is not None and result.unit_count < len(result.incomplete_units):
             raise ValueError("inventory.unit_count is smaller than the number of incomplete units")
         known = unique_by(result.functions, lambda row: row.key, "inventory.functions")

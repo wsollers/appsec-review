@@ -90,12 +90,12 @@ def lean_modules(libraries: Iterable[LibraryModule], *, shared: bool = False, ma
 
 def scope_with(libraries: tuple[LibraryModule, ...], parameters: tuple[tuple[str, str], ...],
                result: str | None = None, *, variables: tuple[str, ...] = (), functions: tuple[str, ...] = (),
-               registers: tuple[RegisterLayout, ...] = ()) -> Scope:
+               registers: tuple[RegisterLayout, ...] = (), named: tuple[tuple[str, int], ...] = ()) -> Scope:
     """What a condition can name: no parameter that is a ``double``. Raises ``ExpressionError`` if two libraries share a word."""
     doubles = tuple(name for name, kind in parameters if kind == DOUBLE)
     first, *others = (row.words for row in libraries) if libraries else (LibraryWords.shared(),)
     return replace(first.along_with(others).scope(tuple(row for row in parameters if row[1] != DOUBLE), result, variables,
-                                                  functions), registers=registers, unnamed=doubles)
+                                                  functions), registers=registers, unnamed=doubles, named=named)
 
 
 @lru_cache(maxsize=64)

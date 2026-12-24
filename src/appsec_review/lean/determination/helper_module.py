@@ -27,7 +27,7 @@ NAMESPACE = "Determination"
 # statements that need it import it. So an added definition leaves every other statement as it is.
 _LATER = (("differentObjects'",), ("dangling'",), ("usedGone'",), ("walk'", "chained'", "chainThere'"), ("varied'",),
           ("function'",), ("errno'", "hasErrno'", "errnoFrom'"),
-          ("stores'", "places'", "disjoint'", "scan'", "takenFirst'", "assigned'"), ("notInVariable'",),
+          ("stores'", "places'", "disjoint'", "scan'", "takenFirst'", "assigned'"), ("notInVariable'",), ("inVariable'",),
           ("variedBut'",), ("calledBack'",), ("follow'", "linked'", "linkThere'"), ("releasedList'",),
           ("takenEach'",))
 _OUTCOME = "CxxModel.Outcome"

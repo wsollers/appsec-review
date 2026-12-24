@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -57,7 +58,7 @@ def Model.t.{name}.run (ext : Ext) (this_ : Ptr) (mode : BitVec 32) : M (BitVec 
 }.items()}
 PARAMETERS = (("this_", "Connection *", "Ptr"), ("mode", "int", "BitVec 32"))
 LOG = {"log": ("void (i32)", "returns; changes elsewhere")}
-FACTS = {"BELOW": "every(i, 2, u8(this_ + 4 * i) < 4)"}
+FACTS = {"BELOW": "every(i, 2, u8(this_ + 4 * i) < 4)", "NO-TRACE": "ptr(variable(trace)) = null"}
 SLOTS = "changes every(i, 2, this_ + 4 * i, 1)"
 FILE = "with f = ptr(variable(sent)); changes f, 1 if f ≠ null"
 
@@ -67,9 +68,17 @@ def of(model: str, row: str, *needs: str, outside: Mapping[str, tuple[str, str]]
                    facts=FACTS, **more)
 
 
-def about_the_fact(scene: Scene) -> LeanStatement:
+def tracing() -> Scene:
+    """The line may also go to a file. Its variable and what is said about it are not in the function's code."""
+    scene = of("relay", f"with f = ptr(variable(trace)); changes f, 1 if f ≠ null; {SLOTS}", *USUAL, FACTS["NO-TRACE"],
+               keeps=("BELOW", "NO-TRACE"))
+    row = ModelVariable("trace", "net::trace", "FILE *", 8, False)
+    return replace(scene, manifest=replace(scene.manifest, named_variables=(row,)))
+
+
+def about_the_fact(scene: Scene, name: str = "BELOW") -> LeanStatement:
     """That the function leaves the fact true."""
-    scene, fact = pinned(scene, "read_u16"), scene.contract.assumption("BELOW")
+    scene, fact = pinned(scene, "read_u16"), scene.contract.assumption(name)
     assert fact is not None
     said = fact_statement(fact, "parse", scene.contract, scene.manifest, scene.graph).statement
     assert said is not None
@@ -88,12 +97,14 @@ STATEMENTS = {name: scene.statement(NO_UB) for name, scene in {
     "MOVED": of("moved", "with c = ptr(this_); changes c, 1", *BEHIND),
     "IDLE": of("relay", FILE, *USUAL, "ptr(variable(sent)) = null", **SENT),
     "UNSET": of("relay", FILE, *USUAL, **SENT),
+    "TRACED": tracing(),
     # What a description says about the arguments and about variables stands beside the table.
     "NOTED": of("noted", f"{FILE}; {SLOTS}", *USUAL, "terminated(this_)", keeps=("BELOW",), **SENT, outside={"log": (
         "void (i32, ptr)",
         "returns; requires terminated(arg2); ensures unchanged(variable(sent), 8); changes elsewhere")}),
 }.items()}
 STATEMENTS["KEEPER"] = about_the_fact(of("relay", SLOTS, *USUAL, keeps=("BELOW",)))
+STATEMENTS["UNTRACED"] = about_the_fact(tracing(), "NO-TRACE")
 VERDICTS = """\
 import CxxProof.Frame
 set_option linter.unusedVariables false
@@ -306,6 +317,33 @@ theorem keeper : KEEPER.statement := by
   rw [relayed (x := { a with calls := m.calls + 1 }) hr hv low]
   exact .inr hk
 
+-- That also works if one of the facts is about a variable that the model doesn't name.
+theorem traced : TRACED.statement := by
+  intro e m t mode he ha
+  obtain ⟨-, -, hp, hw, hb, hs, hn⟩ := ha
+  obtain ⟨_, a, hc, hr⟩ := logged (P := TRACED.Answer0 t mode m mode)
+    (he m mode ⟨⟨⟨⟨hs, fun _ => hs⟩, fun no => absurd hn no⟩, reached hw⟩, hb, hs, hn⟩)
+    (fun r h => by cases r with | ok v a => exact ⟨v, a, rfl⟩ | _ => exact False.elim h) (Model.t.relay.site 0)
+  obtain ⟨-, hk, -⟩ := hc
+  obtain ⟨v, hv, low⟩ := first (a := a) (t := t) hk
+  refine ⟨0, ?_⟩
+  show returned' (Model.t.relay.run e t mode m) _
+  rw [relayed (x := { a with calls := m.calls + 1 }) hr hv low]
+  exact True.intro
+
+theorem untraced : UNTRACED.statement := by
+  intro e m t mode he ha
+  obtain ⟨-, -, hp, hw, hb, ⟨hs, hn⟩, -⟩ := ha
+  obtain ⟨_, a, hc, hr⟩ := logged (P := UNTRACED.Answer0 t mode m mode)
+    (he m mode ⟨⟨⟨⟨hs, fun _ => hs⟩, fun no => absurd hn no⟩, reached hw⟩, hb, hs, hn⟩)
+    (fun r h => by cases r with | ok v a => exact ⟨v, a, rfl⟩ | _ => exact False.elim h) (Model.t.relay.site 0)
+  obtain ⟨-, hk, ht⟩ := hc
+  obtain ⟨v, hv, low⟩ := first (a := a) (t := t) hk
+  refine ⟨0, ?_⟩
+  unfold UNTRACED.Holds UNTRACED.outcome
+  rw [relayed (x := { a with calls := m.calls + 1 }) hr hv low]
+  exact .inr ht
+
 -- Memory outside the ranges stays.
 theorem beside : BESIDE.statement := by
   intro e m t mode he ha
@@ -434,6 +472,9 @@ theorem slots_self (m : Mem) : Slots m T m = m := by
   show taken' (taken' m m (.loc (.dyn 0) _) 1) m (.loc (.dyn 0) _) 1 = m
   rw [taken_self, taken_self]
 
+example : TRACED.satisfiable := ⟨{ dyn := #[slots 1 1], glob :=
+  [("trace", { kind := .global, align := 8, data := (List.replicate 8 (Byte.val 0)).toArray })] }, T, 0#32, by decide⟩
+example : ¬ TRACED.Allowed { dyn := #[slots 1 1] } T 0#32 := by decide
 example : KEEPER.satisfiable := ⟨{ dyn := #[slots 1 1] }, T, 0#32, by decide⟩
 example : KEEPER.exercised := by
   intro k hk

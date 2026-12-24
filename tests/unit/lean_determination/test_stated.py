@@ -107,8 +107,9 @@ def test_a_long_sum_is_not_read_in_part() -> None:
 @pytest.mark.parametrize("need, conditions", (
     ("chained(i, n.toNat, 4, 4 + u8(out + i), u8(out + i + 1) = 35)", 2), ("chained(i, n.toNat, 4, 4 + u8(out + i))", 2),
     ("every(k, 3, chained(i, u8(out + k), 1, u8(out + 8 * k + i)))", 1),
-    ("different_objects(out, ptr(out)) /\\ !(dangling(ptr(out)))", 1), ("not_in_variable(ptr(out))", 1)),
-    ids=["entries", "entries-without-a-condition", "chains-in-a-loop", "objects", "variable"])
+    ("different_objects(out, ptr(out)) /\\ !(dangling(ptr(out)))", 1), ("not_in_variable(ptr(out))", 1),
+    ("in_variable(ptr(out), variable(text))", 1)),
+    ids=["entries", "entries-without-a-condition", "chains-in-a-loop", "objects", "variable", "one-variable"])
 def test_the_newer_forms_are_read(need: str, conditions: int) -> None:
     statement = Scene.of(need, parameters=OUT, result="Unit").statement(NO_UB)
     said = stated.read(statement, statement.constant.rpartition(".")[0])

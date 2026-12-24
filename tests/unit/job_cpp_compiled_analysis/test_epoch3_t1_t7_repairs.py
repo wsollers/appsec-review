@@ -337,10 +337,10 @@ def test_t6_t7_streaming_clangd_yaml_and_infer_timeout_override(tmp_path: Path) 
     assert state.count == 2
     assert len(ref_only) == 1 and ref_only[0].tag == "Refs"
 
-    # T7: default ContainerExecutor path upgrades tool-infer timeout to >=3600s while keeping 4g and --jobs 1.
+    # T7: default ContainerExecutor path upgrades tool-infer timeout to >=3600s while keeping 4g and one analysis process.
     cat = load_catalog(ROOT)
     base_infer = cat.tool("tool-infer")
     assert base_infer.timeout_seconds == 600
     assert cpp_job.INFER_TIMEOUT_SECONDS == 3600
     assert cpp_job.INFER_MEMORY_LIMIT == "4g"
-    assert cpp_job.INFER_JOBS == "1"
+    assert cpp_job.INFER_ANALYSIS_JOBS == "1"
