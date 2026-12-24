@@ -303,6 +303,18 @@
       "target": "ddnet"
     },
     {
+      "commit": "19c608201d159934cc0ae14d4e9c206b9d1778ea",
+      "target": "ddnet"
+    },
+    {
+      "commit": "40b9981d6455bd2f7afbb078dc055dc0287a0f4c",
+      "continued_only": true
+    },
+    {
+      "commit": "f0563267c44e43cf08f29a0c1fbbd484e8120cfd",
+      "continued_only": true
+    },
+    {
       "commit": "7b5b2ff234eecfdf8b344395d1e60d258f3713b5",
       "target": "appsec-review-smoke-cpp"
     },
@@ -347,7 +359,7 @@
     {
       "commit": null,
       "continued_only": true,
-      "still_missing": "the fix so that a new initial value of a global variable that can change asks the questions about callers and the program again"
+      "still_missing": "the fix so that a value that is set before main (an initializer that calls a function, the constructor of a global object, a constructor function) asks the questions about every caller again"
     },
     {
       "commit": null,
@@ -372,7 +384,7 @@
     {
       "commit": null,
       "target": "ddnet",
-      "still_missing": "the fix so that the C++ files that the target's own build generates are modeled or counted as unread, because callers in them are not seen today"
+      "still_missing": "the design session's check on the whole DDNet build that with 19c608201 every contract keeps its models and the inventory differs only as intended"
     },
     {
       "commit": null,
