@@ -94,7 +94,8 @@ such a failure could be impossible.
   if the time of the job was over. The next run asks again only in these two cases.
 - **Asked once:** The question is the same for every claim with the same call and answer, so one answer serves them
   all, also in later rounds. The worst answer to a question counts. `lean_outside_answer_check` holds the answers of
-  this run, and [`job_lean_round_record`](job_lean_round_record.md) saves each of them with every contract.
+  this run, and [`job_lean_round_record`](job_lean_round_record.md) saves each of them with every contract. A renamed
+  or new contract gets the earlier answers too.
 
 A `yes` can only confirm a claim. It never helps to refute one.
 
