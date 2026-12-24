@@ -129,6 +129,7 @@ def builtin_registry(*, validate: bool = False) -> JobRegistry:
     from appsec_review.jobs.job_sanitizer_build import build_job as build_sanitizer_build
     from appsec_review.jobs.job_security_tagging import build_job as build_security_tagging
     from appsec_review.jobs.job_source_history_analysis import build_job as build_source_history
+    from appsec_review.jobs.job_source_only_judgment import build_job as build_source_only_judgment
     from appsec_review.jobs.job_svf_alias_analysis import build_job as build_svf_alias_analysis
     from appsec_review.jobs.job_target_acquisition import build_job as build_target_acquisition
     from appsec_review.jobs.job_target_analysis_plan import build_job as build_analysis_plan
@@ -208,6 +209,7 @@ def builtin_registry(*, validate: bool = False) -> JobRegistry:
     registry.register("job_document_issue_analysis", build_document_issue_analysis)
     registry.register("job_independent_review_club", lambda: build_independent_review_club(infer=infer))
     registry.register("job_inference_security_review", lambda: build_inference_review(infer=infer))
+    registry.register("job_source_only_judgment", lambda: build_source_only_judgment(infer=infer))
     registry.register("job_lean_finding_verification", lambda: build_lean_finding_verification(infer=infer))
     registry.register("job_lean_claim_intake", build_lean_claim_intake)
     registry.register("job_lean_proposition_freeze", lambda: build_lean_proposition_freeze(infer=infer))

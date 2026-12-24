@@ -3,7 +3,7 @@ title: "Review metrics"
 kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
-jobs: ["job_inference_security_review"]
+jobs: ["job_inference_security_review", "job_source_only_judgment"]
 last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Review metrics
@@ -69,7 +69,8 @@ inclusive process resource samples must not be added across overlapping spans.
 
 The current summary schema is `appsec-review/run-metrics/7`. `/7` adds `triage_reduction` (see
 [triage reduction](#triage-reduction)); historical `/6` summaries lack it, and its absence is not
-zero reduction. `/6` added `operation_progress`,
+zero reduction. Newer `/7` summaries also have `source_only_judgment` (see
+[judgment from the source alone](#judgment-from-the-source-alone)); its absence says nothing about agreement. `/6` added `operation_progress`,
 `operation_hotspots` and the `resource_spans` `phases`, `expected`, `thread_states` and
 `progress_count` fields (see [operation progress and hotspots](#operation-progress-and-hotspots)).
 Historical `/5` summaries lack them, and their absence is not zero; `/4` summaries also lack
@@ -160,6 +161,23 @@ is incomplete, or `integrity_gap_codes` is non-empty (`review_handoff_unavailabl
 `lead_outcome_mismatch`, `lead_outcome_missing`, `lead_package_unlinked`, `duplicate_unresolved`,
 `review_incomplete`, `proposal_claim_missing`). When the inputs cannot be read or verified the
 section is `available: false` with null counts and ratios, never zero.
+
+## Judgment from the source alone
+
+The `source_only_judgment` section (`appsec-review/source-only-judgment-metrics/1`) counts the verdicts of
+[`job_source_only_judgment`](job_source_only_judgment.md) and compares them with the review's own states. It
+reads only the accepted summary of that job and names it with its hash in `source`.
+
+- `counts`: `findings`, `judged`, `gaps`, `real`, `not_real`, `cannot_tell`, and the comparison `agree`,
+  `differ`, `not_comparable`. A finding is not comparable when one of the two sides is undecided.
+- `agreement_ratio` = `agree` / (`agree` + `differ`), and null when nothing can be compared.
+- `gap_codes`: findings without a verdict, by reason. `answered_by`: verdicts per model that answered.
+- `usage`: calls, tokens and time of all findings together. Findings run at the same time, so `elapsed_ms`
+  is more than the time the job took.
+
+Agreement compares two opinions. It doesn't show that either of them is right. A run without an accepted
+summary has `available: false`, null counts and `integrity_gap_codes: ["summary_unavailable"]`, never zeros.
+A run with the job switched off has `status: "disabled"`.
 
 ## Operation progress and hotspots
 

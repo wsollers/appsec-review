@@ -13,9 +13,13 @@ from appsec_review.lean.determination.inventory import CallGraph, FunctionFinger
 from tests.unit.lean_determination.examples import Target, function
 
 
+VALUES = ("1" * 64, "2" * 64)
+
+
 def _functions(pick: random.Random, names: list[str], known: list[str]) -> tuple[FunctionFingerprint, ...]:
     return tuple(function(name, 1 + 10 * n, pick.choice("ab"), tuple(sorted(pick.sample(known, pick.randint(0, 2)))),
-                          address_taken=pick.random() < .15, has_indirect_calls=pick.random() < .15)
+                          address_taken=pick.random() < .15, has_indirect_calls=pick.random() < .15,
+                          values_elsewhere_sha256=pick.choice([None, None, *VALUES]))
                  for n, name in enumerate(names))
 
 
@@ -25,6 +29,7 @@ def _edited(pick: random.Random, old: tuple[FunctionFingerprint, ...]) -> tuple[
     names = [row.key for row in kept] + ["new"] * (pick.random() < .3)
     rows = [row if pick.random() > .2 else _functions(pick, [row.key], names)[0] for row in kept]
     rows = [replace(row, address_taken=not row.address_taken) if pick.random() < .05 else row for row in rows]
+    rows = [replace(row, values_elsewhere_sha256=pick.choice([None, *VALUES])) if pick.random() < .05 else row for row in rows]
     rows += _functions(pick, names[len(kept):], names)
     return tuple(replace(row, callees=tuple(name for name in row.callees if name in names)) for row in rows)
 

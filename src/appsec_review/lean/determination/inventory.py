@@ -12,6 +12,7 @@ from ._fields import Document, Fields, optional_field, unique_by
 from .identity import (
     Dependency,
     DocumentRef,
+    FileRef,
     OutsideSource,
     SnapshotRef,
     Tool,
@@ -75,6 +76,11 @@ class FunctionFingerprint:
     ``receives_object`` says whether a member function gets its object as ``this``. It is False only
     if the debug information calls the function static. None means that it is no member or that this
     is unknown, as in an older inventory. A static function can still be passed a pointer to one.
+
+    ``values_elsewhere_sha256`` covers the initial values of changeable variables that the function names and
+    another file defines. ``representation_sha256`` has only their names. A model treats such a variable as
+    unknown, so ``own_digest`` leaves the values out, but they can decide what a caller passes. It is None if
+    there is no such variable, or in an older inventory.
     """
 
     linkage_name: str
@@ -96,6 +102,7 @@ class FunctionFingerprint:
     interface_sha256: str | None = optional_field(None)
     code_elsewhere: tuple[CodeLines, ...] = optional_field(())
     receives_object: bool | None = optional_field(None)
+    values_elsewhere_sha256: str | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> FunctionFingerprint:
@@ -108,6 +115,7 @@ class FunctionFingerprint:
             read.optional("interface_sha256", read.sha256),
             read.optional("code_elsewhere", lambda name: read.items(name, CodeLines.from_mapping, limit=100_000)) or (),
             read.optional("receives_object", read.boolean),
+            read.optional("values_elsewhere_sha256", read.sha256),
         )
         read.done()
         rows = sorted(result.written_at, key=lambda row: (row.source_path, row.start_line))
@@ -162,6 +170,9 @@ class SnapshotInventory(Document):
 
     ``unit_count`` is how many files the build compiles, with those in ``incomplete_units``. It is
     null in inventories from before it was recorded.
+
+    ``generated_sources`` are the files that the build wrote and compiled or included. The target's
+    checkout does not have them, so their text is published next to the inventory.
     """
 
     SCHEMA: ClassVar[str] = SNAPSHOT_INVENTORY_SCHEMA
@@ -175,6 +186,7 @@ class SnapshotInventory(Document):
     functions: tuple[FunctionFingerprint, ...]
     incomplete_units: tuple[IncompleteUnit, ...]
     unit_count: int | None = optional_field(None)
+    generated_sources: tuple[FileRef, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> SnapshotInventory:
@@ -187,8 +199,10 @@ class SnapshotInventory(Document):
             read.items("functions", FunctionFingerprint.from_mapping, limit=1_000_000),
             read.items("incomplete_units", IncompleteUnit.from_mapping, limit=100_000),
             read.optional("unit_count", read.integer),
+            read.optional("generated_sources", lambda name: read.items(name, FileRef.from_mapping, limit=100_000)) or (),
         )
         read.done()
+        unique_by(result.generated_sources, lambda row: row.path, "inventory.generated_sources")
         if result.unit_count is not None and result.unit_count < len(result.incomplete_units):
             raise ValueError("inventory.unit_count is smaller than the number of incomplete units")
         known = unique_by(result.functions, lambda row: row.key, "inventory.functions")
@@ -212,6 +226,10 @@ class CallGraph:
     called from anywhere, so both cases widen the digest instead of being ignored. A caller digest
     includes the functions its callers use, because one of those may check the input. When a unit
     failed to compile, callers cannot be enumerated and caller digests are unknown.
+
+    Caller digests and the digest of the program also cover the initial values that other files give to
+    the variables used there. For a caller digest this includes the function itself and what it calls, because
+    a condition at its entry can be about such a variable. The closure digest leaves these values out.
     """
 
     inventory: SnapshotInventory
@@ -233,7 +251,7 @@ class CallGraph:
         for row in self.inventory.functions:
             for callee in row.callees:
                 self._callers[callee].add(row.key)
-        self._program = self._digest(self.rows)
+        self._program = self._digest(self.rows, self.rows)
 
     def callees(self, key: str) -> tuple[str, ...]:
         row = self.rows[key]
@@ -261,10 +279,16 @@ class CallGraph:
                     pending.append(item)
         return seen
 
-    def _digest(self, keys: Iterable[str]) -> str:
+    def _digest(self, keys: Iterable[str], used: Iterable[str] = ()) -> str:
+        """Digest of these functions, and of the initial values that other files give to variables of those in ``used``."""
+        given = self.values_elsewhere(used)
         return canonical_json_sha256([
             self.inventory.representation.value, self.inventory.normalization,
-            sorted((key, self._own[key]) for key in keys)])
+            sorted((key, self._own[key]) for key in keys), *([given] if given else ())])
+
+    def values_elsewhere(self, keys: Iterable[str]) -> list[tuple[str, str]]:
+        """The functions among these that have ``values_elsewhere_sha256``, with it."""
+        return sorted((key, value) for key in keys if (value := self.rows[key].values_elsewhere_sha256) is not None)
 
     def closure(self, key: str) -> set[str]:
         """The function and everything it can call."""
@@ -307,12 +331,16 @@ class CallGraph:
             return None
         if kind is DependencyKind.DIRECT_CALLERS:
             return (self._program if self.rows[key].address_taken
-                    else self._digest(self.around(key, self._callers[key])))
+                    else self._with_callers(key, self._callers[key]))
         if kind is DependencyKind.TRANSITIVE_CALLERS:
             reached = self._reach((key,), backwards=True)
             return (self._program if any(self.rows[item].address_taken for item in reached)
-                    else self._digest(self.around(key, reached)))
+                    else self._with_callers(key, reached))
         raise ValueError(f"{kind.value} is not a code dependency")
+
+    def _with_callers(self, key: str, callers: Iterable[str]) -> str:
+        around = self.around(key, callers)
+        return self._digest(around, around | self.closure(key))
 
     def dependency(self, kind: DependencyKind, key: str) -> Dependency:
         return Dependency(kind, key, self.digest(kind, key))

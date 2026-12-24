@@ -526,6 +526,9 @@
     "remediation_reviewer": {
       "responsibility": "Independently assess one inert correction and bounded static or compile-check evidence without declaring a runtime fix."
     },
+    "source_only_judge": {
+      "responsibility": "Decide from the text of one finding and the target's source alone whether it is real, not real or cannot be told; recorded only."
+    },
     "lean_obligation_writer": {
       "responsibility": "Translate one candidate finding intersecting a modeled Lean 4 component into a bounded mathematical specification theorem or counterexample witness obligation without widening model authority."
     },
@@ -1062,6 +1065,12 @@
       "path": "pipeline/skills/independent-club-workflow/SKILL.md",
       "jobs": [
         "job_independent_review_club"
+      ]
+    },
+    "source-only-judgment": {
+      "path": "pipeline/skills/source-only-judgment/SKILL.md",
+      "jobs": [
+        "job_source_only_judgment"
       ]
     },
     "lean-finding-verification": {

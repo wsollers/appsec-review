@@ -26,7 +26,7 @@ from appsec_review.lean.determination.component import (
     Precondition,
     Program,
 )
-from appsec_review.lean.determination.dependencies import DecisionState
+from appsec_review.lean.determination.dependencies import DecisionState, callers_unseen
 from appsec_review.lean.determination.identity import Cost, Dependency, SourceLocation
 from appsec_review.lean.determination.inventory import IncompleteUnit
 from appsec_review.lean.determination.proposition import FrozenProposition, Property
@@ -326,8 +326,9 @@ class Alone(Target):
             replace(row, preconditions=()) for row in base.functions)))
 
 
-@pytest.mark.parametrize("missing", [(), (IncompleteUnit("src/other.cpp", "clang stopped with an error"),)],
-                         ids=["all-compiled", "one-file-missing"])
+@pytest.mark.parametrize("missing", [(), (IncompleteUnit("src/other.cpp", "clang stopped with an error"),),
+                                     (IncompleteUnit("build/codec.cpp", "The build recorded no text of it."),)],
+                         ids=["all-compiled", "one-file-missing", "one-generated-file-missing"])
 def test_nothing_is_refuted_while_a_file_of_the_build_was_not_compiled(missing: tuple[IncompleteUnit, ...]) -> None:
     """Even if the function asks nothing of its callers, a thread in the missing file could change its memory."""
     bare = Alone(incomplete=missing)
@@ -335,7 +336,9 @@ def test_nothing_is_refuted_while_a_file_of_the_build_was_not_compiled(missing: 
         (name, one_thread(name, name, bare.graph)) for name in ("parse", "read_u16")))
     _, row, proposition, state = case(target)
     assert [(item.reason, item.subject) for item in refutation_obstacles(row, proposition, state)] == [
-        (R.ASSUMPTION_NOT_SUPPORTED, "model:one-thread:parse")] * len(missing)
+        *[(R.ASSUMPTION_NOT_SUPPORTED, "model:one-thread:parse"), (R.CALLERS_NOT_COVERED, "server")] * len(missing)]
+    assert [callers_unseen(row, target.graph) for row in target.programs] == [
+        f"a call in {row.path} would not be seen, because that file was not compiled" for row in missing] or not missing
     assert bool(check_determination(refuted(target, row, proposition), row, proposition, state)) == bool(missing)
 
 
