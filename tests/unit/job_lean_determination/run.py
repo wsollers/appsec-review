@@ -74,6 +74,7 @@ from appsec_review.runtime.artifacts import (
 )
 from appsec_review.runtime.configuration import CONFIGURATION_SCHEMA, REVISION_SCHEMA
 from appsec_review.runtime.oom_guard import synthesize_degraded_job_artifacts
+from appsec_review.storage.shared import publication_scope
 from tests.unit.job_lean_statement_check import scene
 from tests.unit.job_lean_statement_check.scene import checker, failure_reader, reply, write_source
 from tests.unit.lean_determination import runs
@@ -652,7 +653,8 @@ def run(root: Path, given: Given, writer: Writer | None = None, *, name: str = "
             return context, {}
         for validate in job.input_validators:
             validate(context, None)
-        result = job.handler(context)
+        with publication_scope(context):
+            result = job.handler(context)
         for trace in attempt.rglob("traceback.txt"):
             raise AssertionError(trace.read_text())
         assert bench.closed or not bench.used

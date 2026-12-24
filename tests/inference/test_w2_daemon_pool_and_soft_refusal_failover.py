@@ -32,12 +32,10 @@ from appsec_review.inference.cyber_filter import (
     raise_for_soft_cyber_refusal,
     soft_cyber_refusal_provider_error,
 )
-from appsec_review.inference.errors import ExecutionContractError, FailureCategory, ModelTimeout
+from appsec_review.inference.errors import ExecutionContractError, ModelTimeout
 from appsec_review.inference.execution import (
     CallContext,
     Execution,
-    RetryPolicy,
-    promote_copilot_cyber_refusal_for_failover,
     step_down_gemini_reasoning_on_timeout,
 )
 from appsec_review.inference.request import ModelRequest, ModelResult, ReviewModelRequest
@@ -309,7 +307,8 @@ def fake_copilot_runtime(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
                     capabilities=None,
                     billing=None,
                 )
-                for model_id in ("gemini-4-neon", "gemini-4-hydrogen", "gpt-6.3-astra", "claude-sonnet-5.5")
+                for model_id in ("gemini-4-neon", "gemini-helium", "gemini-4-hydrogen", "gpt-6.3-astra",
+                                 "claude-sonnet-5.5")
             ]
 
         async def create_session(self, **options):
@@ -541,10 +540,10 @@ def test_pool_idle_ttl_reaping_broken_client_eviction_compatibility_signature_an
     assert fake_copilot_runtime.live == 0
 
 
-def test_live_http_200_soft_prose_cyber_refusal_routes_attempt_2_to_hydrogen_in_run_cell_and_logs_prompt(
+def test_live_http_200_soft_prose_cyber_refusal_moves_to_the_next_model_in_run_cell_and_logs_prompt(
     fake_copilot_runtime, tmp_path: Path
 ) -> None:
-    """Reproduce ANOM-008 from live run 2026-12-17-0002: HTTP-200 non-JSON prose refusal fails over on Attempt 2."""
+    """Reproduce ANOM-008 from live run 2026-12-17-0002: HTTP-200 non-JSON prose refusal fails over at once."""
     run_root = tmp_path / "runs" / "2026-12-17-0002"
     ctx = CallContext(
         run_root=run_root,
@@ -557,12 +556,12 @@ def test_live_http_200_soft_prose_cyber_refusal_routes_attempt_2_to_hydrogen_in_
         lane="hunt",
     )
 
-    def reply_soft_then_hydrogen(call_num: int, model: str, _reasoning: str, _prompt: str) -> str:
+    def reply_soft_then_answer(call_num: int, model: str, _reasoning: str, _prompt: str) -> str:
         if call_num == 1:
             assert model == "gemini-4-neon"
             # Exact HTTP-200 prose refusal observed 3x in 2026-12-17-0002!
             return "The model returned no content because the response was blocked by content filtering."
-        assert model == "gemini-4-hydrogen"
+        assert model == "gemini-helium"
         return json.dumps(
             {
                 "schema": TURN_SCHEMA,
@@ -574,7 +573,7 @@ def test_live_http_200_soft_prose_cyber_refusal_routes_attempt_2_to_hydrogen_in_
             }
         )
 
-    fake_copilot_runtime.reply_fn = reply_soft_then_hydrogen
+    fake_copilot_runtime.reply_fn = reply_soft_then_answer
     spec, cap = _cell_spec_and_cap(model="gemini-4-neon", reasoning="high")
 
     out = run_cell(
@@ -593,17 +592,15 @@ def test_live_http_200_soft_prose_cyber_refusal_routes_attempt_2_to_hydrogen_in_
     )
 
     assert out.record.status is CellStatus.SUCCEEDED
-    # Attempt 1 on gemini-4-neon@high -> Attempt 2 immediately rescued on gemini-4-hydrogen@high (NOT 3x neon!).
+    # One attempt: neon refuses once (NOT 3x neon!), the next refusal fallback model answers.
     assert fake_copilot_runtime.seen_models == [
         ("gemini-4-neon", "high"),
-        ("gemini-4-hydrogen", "high"),
+        ("gemini-helium", "high"),
     ]
 
-    r1 = _load_receipt(out.receipt_paths[0], cell_fingerprint(spec, cap), 1)
-    assert (r1["status"], r1["gap_class"], r1["reason"]) == ("failed", "worker_gap", "content_filter")
-    r2 = _load_receipt(out.receipt_paths[1], cell_fingerprint(spec, cap), 2)
-    assert r2["status"] == "succeeded"
-    assert r2["effective_model"] == "gemini-4-hydrogen"
+    receipt, = (_load_receipt(path, cell_fingerprint(spec, cap), 1) for path in out.receipt_paths)
+    assert (receipt["status"], receipt["effective_model"]) == ("succeeded", "gemini-helium")
+    assert receipt["refusal_fallback"]["refused_models"] == ["gemini-4-neon"]
 
     # Cyber-filter logger recorded the exact wire prompt and emitted MODEL_CYBER_FILTER_REJECTED with content_filter.
     rej_index = run_root / "data" / "logs" / "cyber-filter-rejections" / "index.jsonl"
@@ -622,10 +619,10 @@ def test_live_http_200_soft_prose_cyber_refusal_routes_attempt_2_to_hydrogen_in_
     assert len(completed) == 2
     assert completed[0]["details"]["failure_code"] == "content_filter"
     assert completed[0]["details"]["input_tokens"] == 310
-    assert completed[1]["details"]["served_model"] == "gemini-4-hydrogen"
+    assert completed[1]["details"]["served_model"] == "gemini-helium"
 
 
-def test_execution_unconditionally_routes_provider_and_model_output_cyber_refusals_on_attempt_2() -> None:
+def test_provider_and_model_output_cyber_refusals_are_recognized_and_move_to_the_next_model() -> None:
     # 1. Positive soft-prose cyber refusal detection + ProviderError conversion.
     for refusal_prose in (
         "The model returned no content because the response was blocked by content filtering.",
@@ -655,7 +652,7 @@ def test_execution_unconditionally_routes_provider_and_model_output_cyber_refusa
 
     base_req = _plan_req(model="gemini-4-neon", reasoning="high")
 
-    # 3. Direct step_down_gemini_reasoning_on_timeout routes BOTH ProviderError AND ModelOutputError cyber refusals.
+    # 3. BOTH ProviderError AND ModelOutputError cyber refusals are recognized.
     moe_prose = ModelOutputError(
         "expected JSON",
         raw_response="The model returned no content because the response was blocked by content filtering.",
@@ -674,20 +671,13 @@ def test_execution_unconditionally_routes_provider_and_model_output_cyber_refusa
         moe_flagged,
     ):
         assert is_cyber_refusal_exception(cyber_err) is True
-        stepped = step_down_gemini_reasoning_on_timeout(base_req, 2, cyber_err)
-        assert (stepped.model, stepped.reasoning) == ("gemini-4-hydrogen", "high")
-        promoted = promote_copilot_cyber_refusal_for_failover(
-            cyber_err, provider="copilot-sdk", model="gemini-4-neon"
-        )
-        assert isinstance(promoted, ProviderError) and promoted.retryable is True
 
     # Non-cyber ModelOutputError does NOT cross-model failover.
     ordinary_moe = ModelOutputError("bad json", raw_response="I cannot emit a JSON payload.", failure_class="no_json_object")
     assert is_cyber_refusal_exception(ordinary_moe) is False
     assert step_down_gemini_reasoning_on_timeout(base_req, 2, ordinary_moe) == base_req
 
-    # 4. Execution.call + Execution.retry routes ModelOutputError cyber-refusal on Attempt 2 to gemini-4-hydrogen
-    # even when caller passes retry_reason="schema" and RetryPolicy has on_invalid_output=False!
+    # 4. Execution.call sends a ModelOutputError cyber refusal to the next model, beyond its own call limit.
     seen_models: list[tuple[str, str]] = []
 
     def fake_infer_moe_refusal(req: ModelRequest, *, timeout_seconds: int) -> ModelResult:
@@ -697,17 +687,7 @@ def test_execution_unconditionally_routes_provider_and_model_output_cyber_refusa
             raise moe_prose
         return ModelResult(PLAN_VALUE, input_tokens=40, output_tokens=15, served_provider="copilot-sdk", served_model=req.model)
 
-    execution = Execution(timeout_seconds=30, max_calls=3, sleep=lambda _s: None)
-    policy = RetryPolicy(max_attempts=3, on_provider_error=True, on_invalid_output=False)
-    with pytest.raises(ModelOutputError) as first_err:
-        execution.call(fake_infer_moe_refusal, base_req, timeout_seconds=10)
-    assert execution.retry(1, first_err.value, policy) is True
-    rescued = execution.call(
-        fake_infer_moe_refusal,
-        base_req,
-        timeout_seconds=10,
-        retry_count=1,
-        retry_reason=FailureCategory.SCHEMA.value,
-    )
+    execution = Execution(timeout_seconds=30, max_calls=1, sleep=lambda _s: None)
+    rescued = execution.call(fake_infer_moe_refusal, base_req, timeout_seconds=10)
     assert rescued.proposal == PLAN_VALUE
-    assert seen_models == [("gemini-4-neon", "high"), ("gemini-4-hydrogen", "high")]
+    assert seen_models == [("gemini-4-neon", "high"), ("gemini-helium", "high")]

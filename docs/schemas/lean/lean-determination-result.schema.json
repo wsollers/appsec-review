@@ -351,6 +351,14 @@
         ]
       },
       "description": "Only in a refutation that relies on a proved fact about an object, and in every one of those. Added by code and checked by nobody. no_earlier_memory_error: no write that leaves another object, or goes through a dead pointer, happened earlier in the same run of the program. Such an error is a finding of its own."
+    },
+    "unchanging": {
+      "type": "array",
+      "maxItems": 100000,
+      "items": {
+        "$ref": "#/$defs/unchanging_member"
+      },
+      "description": "Members of the objects' classes that the contract does not list and that need no proof."
     }
   },
   "$defs": {
@@ -1612,6 +1620,14 @@
           },
           "uniqueItems": true,
           "description": "The differences to the deployed program that touch any of this."
+        },
+        "unchanging": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "$ref": "#/$defs/unchanging_member"
+          },
+          "description": "Members of the objects' classes that the contract does not list and that need no proof."
         }
       }
     },
@@ -1657,6 +1673,34 @@
             "maxLength": 2000,
             "pattern": "\\S"
           }
+        }
+      }
+    },
+    "unchanging_member": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fact",
+        "key",
+        "name"
+      ],
+      "description": "A member of an object's class that the fact needs no proof for, because it cannot change the object in any program of the contract, going by their compiled code. key is its key in the inventory. What functions outside the build change is taken from written rules that nobody proved.",
+      "properties": {
+        "fact": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S"
         }
       }
     }

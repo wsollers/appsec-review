@@ -1494,6 +1494,15 @@ def _render_llm_section(ctx: Mapping[str, Any]) -> str:
                 f' · Secondary/Failover lane: <strong>{fmt_int(h_calls)}</strong> calls '
                 f'({esc(_fmt_pct(h_share))}; {fmt_int(h_first)} first-attempt, {fmt_int(h_ret)} retry)'
             )
+        refusals = _as_map(failover.get("refusal_fallback"))
+        refused_requests = _to_int(refusals.get("refused_requests"), 0)
+        if refused_requests > 0:
+            unanswered = _to_int(refusals.get("unanswered_requests"), 0)
+            extra_fo += (
+                f' · Refused requests: <strong>{fmt_int(refused_requests)}</strong> '
+                f'({fmt_int(refused_requests - unanswered)} answered by a fallback model, '
+                f'{fmt_int(unanswered)} by none)'
+            )
         failover_html = (
             f'<div class="failover-bar">'
             f'  <span class="fo-lbl">DISPATCH &amp; FAILOVER MIX</span>'

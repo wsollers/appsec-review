@@ -47,6 +47,7 @@ from appsec_review.inference.execution import (
     RetryPolicy,
     step_down_gemini_reasoning_on_timeout,
 )
+from appsec_review.inference.refusal_fallback import with_refusals
 from appsec_review.inference.response_remediation import (
     emit_remediation_exhausted,
     emit_remediation_started,
@@ -922,7 +923,8 @@ def run_planner(brief: Brief, *, settings: HuntingSettings, profile: Any, infer:
             attempt["error"] = (
                 "cyber_policy_refusal" if exc.code == "content_filter_json" else type(exc).__name__
             )
-            category, candidate_gap = FailureCategory.PROVIDER, f"{FALLBACK_GAP}:provider_error"
+            category = FailureCategory.PROVIDER
+            candidate_gap = with_refusals(f"{FALLBACK_GAP}:provider_error", exc)
         except ModelOutputError as exc:
             if not is_remediable_output_failure(exc):
                 last_error = exc
@@ -936,8 +938,13 @@ def run_planner(brief: Brief, *, settings: HuntingSettings, profile: Any, infer:
                 prior = diag.previous_response
                 attempt["errors"] = errors
                 category, candidate_gap = FailureCategory.SCHEMA, None
+        finally:
+            if execution.last_call_fallback is not None and execution.last_request is not None:
+                current = execution.last_request
+                attempt.update(model=current.model, reasoning=current.reasoning,
+                               refusal_fallback=execution.last_call_fallback)
         if result is not None:
-            usage = execution.receipts[-1].usage
+            usage = execution.last_call_usage
             attempt["usage"] = {**usage.actual, "source": usage.source, "unavailable_reason": usage.unavailable_reason}
             if over_cap is not None:
                 attempt["over_cap"] = {
