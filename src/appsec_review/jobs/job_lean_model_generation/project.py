@@ -36,6 +36,7 @@ from appsec_review.lean.extract.capture import (
     CaptureError,
     CapturedUnit,
     CompileUnit,
+    PRECOMPILED,
     base_arguments,
     capture,
     native_request,
@@ -239,7 +240,8 @@ def open_project(scope: IndexScope, folder: Path) -> Project:
     for command, row in zip(supported, rows, strict=True):
         path = prefix + row["file"][len(TARGET) + 1:]
         unit = CompileUnit(path, row["directory"], without_optimization(row["arguments"]),
-                           tuple(command.get("dropped_options", ())))
+                           (*command.get("dropped_options", ()),
+                            *(option for option in command.get("left_out_options", ()) if PRECOMPILED in option)))
         level = optimization(row["arguments"])
         commands[path].append(unit)
         built[path].add(BuildCommand(unit, (*command.get("left_out_options", ()), *[level] * (level != "-O0")),

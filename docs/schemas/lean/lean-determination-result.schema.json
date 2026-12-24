@@ -1051,6 +1051,10 @@
             "$ref": "#/$defs/scripted_answer"
           },
           "description": "What stand-ins for outside functions answered in this run. Empty when nothing was replaced."
+        },
+        "map_keys_ascending": {
+          "type": "boolean",
+          "description": "Whether the keys of each std::map in the input were in ascending order under the map's own comparison. Left out when the statement names no map, when a map could not be checked, and for a run of the whole program."
         }
       }
     },

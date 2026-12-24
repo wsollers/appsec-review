@@ -18,6 +18,7 @@ from pathlib import Path
 
 import libraries
 import skipped
+from batches import in_time
 
 SYMBOLIZER = "/usr/bin/llvm-symbolizer-18"
 FRAME = re.compile(r"^\s*#(\d+) 0x[0-9a-f]+ .*?\(([^()]+)\+0x([0-9a-f]+)\)")
@@ -55,8 +56,7 @@ def capture(request: dict) -> dict:
         digest = hashlib.sha256(out.read_bytes()).hexdigest() if ok else None
         return {"name": item["name"], "ok": ok, "sha256": digest, "error": "" if ok else text}
 
-    with ThreadPoolExecutor(2) as pool:
-        units = list(pool.map(one, request["units"]))
+    units = in_time(ThreadPoolExecutor(2), one, request["units"], request["seconds"])
     versions = {}
     for compiler in sorted({u["argv"][0] for u in request["units"]}):
         versions[compiler] = run([compiler, "--version"], ".")[1].splitlines()[0]
