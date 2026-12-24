@@ -5,7 +5,7 @@ are read from there, because compiled models are only usable under the same Lean
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 import hashlib
 from pathlib import Path
@@ -21,7 +21,7 @@ from appsec_review.storage.atomic import canonical_json_sha256
 
 JOB_ID = "job_lean_determination"
 #: Raise this when the job starts to search differently, so that earlier failed searches are repeated.
-_SEARCH_VERSION = 2
+_SEARCH_VERSION = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,10 +88,14 @@ class DeterminationSettings:
     def budget(self) -> Budget:
         return Budget(rounds=self.rounds, cases=self.cases, seed=self.seed, edits=self.edits)
 
-    def search_sha256(self, guidance_sha256: str) -> str:
-        """Everything that decides what a search may find. An earlier failure counts only while it is equal."""
+    def search_sha256(self, guidance_sha256: str, fixed_text_sha256: str, fallback_models: Sequence[str] = ()) -> str:
+        """Everything that decides what a search may find. An earlier failure counts only while it is equal.
+
+        ``fallback_models`` may have written some of the proofs that failed.
+        """
         return canonical_json_sha256({
-            "version": _SEARCH_VERSION, "guidance": guidance_sha256,
+            "version": _SEARCH_VERSION, "guidance": guidance_sha256, "fixed_text": fixed_text_sha256,
             "inputs": hashlib.sha256(Path(counterexample.__file__).read_bytes()).hexdigest(),
             "lemmas": [proof_library_digest(), map_lemmas_digest()], "tries": self.tries_per_function, "seconds": self.proof_seconds,
-            "model": asdict(self.model), "counterexample": asdict(self.budget)})
+            "model": asdict(self.model), "counterexample": asdict(self.budget),
+            **({"fallback_models": list(fallback_models)} if fallback_models else {})})

@@ -1916,6 +1916,7 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
     )
     from appsec_review.runtime import execution_safety as safety
     from appsec_review.inference.execution import Execution, RetryPolicy
+    from appsec_review.inference.refusal_fallback import refusal_fallback_of, with_refusals
     from appsec_review.storage import atomic_bytes
     from appsec_review.storage.shared import safe_path
     from appsec_review.jobs.build_discovery import normalize_build_recipe
@@ -1964,7 +1965,8 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
         if cache_path.stat().st_size > 2 * (limits.max_response_bytes + limits.max_evidence_bytes) + 4096:
             raise ValueError("feedback cache exceeds its bound")
         cached = json.loads(cache_path.read_bytes())
-        if set(cached) != {"key", "proposal", "documents", "status"} or cached["key"] != key:
+        if (set(cached) - {"refusal_fallback"} != {"key", "proposal", "documents", "status"}
+                or cached["key"] != key):
             raise ValueError("feedback cache identity mismatch")
         augmented = evidence_catalog(catalog, cached["documents"])
         documents = cached["documents"]
@@ -1985,8 +1987,11 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
             raise ValueError("feedback cache is not a complete validated final")
         metrics["evidence_bytes"] = sum(len(item["content"].encode()) for item in documents)
         return finish({"status": "ACCEPTED", "proposal": cached["proposal"], "documents": documents,
-                       "calls": 0, "errors": [], "gap": None, "cache_key": key, "cache_hit": True})
+                       "calls": 0, "errors": [], "gap": None, "cache_key": key, "cache_hit": True,
+                       **({"refusal_fallback": cached["refusal_fallback"]} if "refusal_fallback" in cached else {})})
+    # `calls` leaves out the calls to refusal fallback models, which don't use up the limits here.
     documents, calls, rounds, errors = {}, 0, 0, []
+    fallback: dict[str, Any] = {}
     current = request
     retry_count, retry_reason = 0, None
     rem_used = 0
@@ -2009,7 +2014,7 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
                 schema=current.schema,
                 role=_planning_role_id(current.role),
                 provider=current.provider,
-                model=current.model,
+                model=(engine.last_request or current).model,
                 context=context,
                 run_root=run_root,
                 job_id="job_target_analysis_plan",
@@ -2039,7 +2044,7 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
             return False
         rem_used += 1
         last_fault_cause = diag.fault_cause
-        if calls >= engine.max_calls:
+        if calls >= engine.max_calls - engine.fallback_calls:
             engine.extend_for_remediation(
                 extra_calls=1,
                 extra_timeout_seconds=call_timeout_seconds if calls >= limits.max_calls else 0.0,
@@ -2058,7 +2063,7 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
             schema=current.schema,
             role=_planning_role_id(current.role),
             provider=current.provider,
-            model=current.model,
+            model=(engine.last_request or current).model,
             context=context,
             run_root=run_root,
             job_id="job_target_analysis_plan",
@@ -2096,7 +2101,7 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
             errors = [("feedback_response_byte_bound" if "byte bound" in str(exc) else "model_output_invalid")
                       if isinstance(exc, ModelOutputError) else
                       exc.code if isinstance(exc, CopilotRoutingError) else
-                      "model_provider_failure" if isinstance(exc, ProviderError) else
+                      with_refusals("model_provider_failure", exc) if isinstance(exc, ProviderError) else
                       "internal_feedback_deadline" if isinstance(exc, ExecutionLimit) and
                       exc.code == "execution_deadline" else
                       exc.code if isinstance(exc, ExecutionLimit) else "model_timeout"]
@@ -2113,8 +2118,11 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
             current = replace(current, repair_errors=tuple(errors), prior_response=None, remediation_attempt=0)
             continue
         finally:
-            calls = engine.calls
+            calls = engine.calls - engine.fallback_calls
             metrics["response_bytes"] = engine.response_bytes
+        answered = refusal_fallback_of(result)
+        if answered is not None:
+            fallback = {"refusal_fallback": answered}
         if on_call:
             on_call("COMPLETED", calls, key, None, result)
         raw_size = len(result.raw_response.encode()) if result.raw_response is not None else 0
@@ -2242,7 +2250,7 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
                             schema=current.schema,
                             role=_planning_role_id(current.role),
                             provider=current.provider,
-                            model=current.model,
+                            model=(engine.last_request or current).model,
                             context=context,
                             run_root=run_root,
                             job_id="job_target_analysis_plan",
@@ -2257,9 +2265,10 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
                         needed_calls = calls + 1 + eff_remediation
                         if needed_calls > call_limit:
                             call_limit = needed_calls
-                        if needed_calls > engine.max_calls:
+                        own_calls = engine.max_calls - engine.fallback_calls
+                        if needed_calls > own_calls:
                             engine.extend_for_remediation(
-                                extra_calls=needed_calls - engine.max_calls,
+                                extra_calls=needed_calls - own_calls,
                                 extra_timeout_seconds=call_timeout_seconds,
                             )
                     current = replace(current, summary={**request.summary,
@@ -2299,7 +2308,7 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
                         schema=current.schema,
                         role=_planning_role_id(current.role),
                         provider=current.provider,
-                        model=current.model,
+                        model=(engine.last_request or current).model,
                         context=context,
                         run_root=run_root,
                         job_id="job_target_analysis_plan",
@@ -2309,9 +2318,9 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
                 if not withheld:
                     atomic_bytes(safe_path(cache_root, key + ".json"), canonical_json({
                         "key": key, "status": "COMPLETE", "proposal": proposal,
-                        "documents": list(documents.values())}))
+                        "documents": list(documents.values()), **fallback}))
                 return finish({"status": status, "proposal": proposal, "documents": list(documents.values()),
-                        "calls": calls, "errors": [], "gap": (
+                        "calls": engine.calls, "errors": [], **fallback, "gap": (
                             "model abstained: " + "; ".join(
                                 f"{item['build_unit_id']}: {model_safe(item['reason'])}" for item in withheld)
                             if withheld else None), "cache_key": key, "cache_hit": False})
@@ -2323,7 +2332,7 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
             continue
     _log_exhausted(last_fault_cause or "schema_validation_error")
     return finish({"status": "BUDGET_EXCEEDED", "proposal": None, "documents": list(documents.values()),
-            "calls": calls, "errors": model_safe(errors[:20]), "gap": (
+            "calls": engine.calls, "errors": model_safe(errors[:20]), **fallback, "gap": (
                 "bounded feedback exhausted: " + "; ".join(model_safe(errors[:20]))),
             "cache_key": key, "cache_hit": False})
 

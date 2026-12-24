@@ -44,6 +44,11 @@ as a hypothesis whose ``lean_expr`` is a list of clauses separated by ``;``::
 ``changes variables``  the call may change every variable of the program that is not constant, also behind a
                        library function. That is for one that calls back into the program without being
                        given the address of a function.
+``changes elsewhere``  the call may change memory to which none of its arguments leads, such as a connection through
+                       which a log line is sent. One of the ``limits`` of the description is then an assumption
+                       that names this memory for each function a statement can be about (``elsewhere.py``). A
+                       function that it does not name has no statement. A test of the description calls the
+                       function alone, so it says nothing about what a caller does after such a change.
 ``releases P``         the call releases the heap object that starts at P, as ``free`` would. For the
                        call to be covered, P has to be the start of a live heap object. Any later use
                        or release of that object is an error in the model. At most once, because two
@@ -130,6 +135,7 @@ from .frame import Code, Frame
 from .vocabulary import ModelErrorKind
 
 if TYPE_CHECKING:
+    from .elsewhere import Context
     from .model import ModelVariable
 
 PREFIX = "external:"
@@ -322,6 +328,8 @@ class Outside:
     """Why the compiled code can return although the text says that it never does."""
     release_list: Term | None = None
     """The ``linked`` whose entries it releases."""
+    elsewhere: bool = field(default=False, repr=False)
+    """Whether it also changes memory that only the function a statement is about can name."""
 
     @classmethod
     def read(cls, assumption_id: str, signature: Signature, callers: tuple[str, ...], text: str,
@@ -339,7 +347,7 @@ class Outside:
             raise ExpressionError(f"it has to start with {' or '.join(map(repr, _FIRST))}, as in '{EXAMPLE}'")
         before = Scope(signature.parameters, variables=None, functions=functions)
         after = Scope(signature.parameters, signature.result, variables=None, functions=functions)
-        calls_back = False
+        calls_back = elsewhere = False
         changes: list[tuple[Term, Term, Term | None]] = []
         found: dict[str, str] = {}
         for row in rows:
@@ -347,10 +355,12 @@ class Outside:
             if word not in ("requires", "format", "scan", "changes", "releases", "creates", "ensures") or (
                     bool(rest) == (word == "creates")):
                 raise ExpressionError(f"{row!r} is not a clause; the clauses are 'requires C', 'format P', 'scan F, S', "
-                                      "'changes P, N', 'changes P, N if C', 'changes variables', 'releases P', 'creates' "
-                                      "and 'ensures C'")
+                                      "'changes P, N', 'changes P, N if C', 'changes variables', 'changes elsewhere', 'releases P', "
+                                      "'creates' and 'ensures C'")
             if row == "changes variables":
                 calls_back = True
+            elif row == "changes elsewhere":
+                elsewhere = True
             elif word == "changes":
                 span, _, only = rest.partition(" if ")
                 start, size = clause(word, region, span, before)
@@ -370,13 +380,17 @@ class Outside:
             raise ExpressionError("ensures: it says what is true once the call has returned, and with 'throws' it never does")
         if first == "throws" and code.returns is not None and "requires" not in found:
             raise ExpressionError(f"throws: the compiled code of {signature.symbol} can return. {code.returns}")
+        if elsewhere and first not in ("returns", "returns or ends"):
+            raise ExpressionError(f"changes elsewhere: nothing says what holds there when an exception leaves "
+                                  f"{signature.symbol}, so the text has to start with 'returns' or 'returns or ends'")
         said = required(clause("requires", condition, found["requires"], before)) if "requires" in found else []
         freed = clause("releases", to_release, found["releases"], before) if "releases" in found else None
         release_list = freed if freed is not None and freed.op == "linked" else None
         releases: Term | None = freed if release_list is None else release_list.args[0]
         start = clause("format", place, found["format"], before) if "format" in found else None
         scan = signature.scanned(*clause("scan", two_places, found["scan"], before)) if "scan" in found else None
-        if scan is not None and (first != "returns" or calls_back or changes or found.keys() - {"scan", "requires", "ensures"}):
+        if scan is not None and (first != "returns" or calls_back or elsewhere or changes
+                                 or found.keys() - {"scan", "requires", "ensures"}):
             raise ExpressionError(f"scan: it says that {signature.symbol} returns and all that it changes, so besides it the "
                                   "text can only have 'returns', 'requires C' and 'ensures C'")
         needed = [*said,
@@ -422,7 +436,7 @@ class Outside:
         frame = Frame.of(signature.parameters, variables, code, calls_back=calls_back, data=data)
         return cls(assumption_id, signature, callers, first != "throws", first in ("returns or throws", "throws"),
                    first == "returns or ends", covered, tuple(changes), releases, "creates" in found, ensures, scan, frame,
-                   tuple(sorted(unknown)), code.returns if first == "throws" else None, release_list)
+                   tuple(sorted(unknown)), code.returns if first == "throws" else None, release_list, elsewhere)
 
     def with_errno(self) -> Outside:
         """The same for a statement that needs to know what may happen to ``errno``."""
@@ -472,12 +486,13 @@ class Outside:
         return frozenset(always).union(
             *(BROKEN.get(row.name, ()) for row in self.covered.walk() if row.op == "fact"))
 
-    def kept(self, returned: bool = True) -> str:
+    def kept(self, returned: bool = True, first: str = BEFORE) -> str:
         """The memory after a covered call as a Lean expression, without the change to the list of calls.
 
         A call that ends the program has not released anything. With ``scan`` the result says what has changed.
+        ``first`` is memory before the call, already with what the call changes elsewhere.
         """
-        memory = BEFORE if self.scan is None else (
+        memory = first if self.scan is None else (
             f"(takenFirst' {BEFORE} {AFTER} {_SCANNED} {scanned_places(self.scan)})")
         for start, size, when in self.changes:
             what = "taken'" if when is None else "takenIf'"
@@ -489,26 +504,37 @@ class Outside:
         memory = self.frame.around(memory)
         return f"(grown' {memory} {AFTER})" if self.creates else memory
 
-    def definitions(self, number: int, long: bool = False,
-                    write: Callable[[Term], str] = lean_condition) -> tuple[str, ...]:
-        """The Lean definitions, of which ``Outside<number>`` is the assumption. ``write`` puts a condition in Lean."""
-        binders = f" ({BEFORE} : {MEM})" + "".join(f" ({name} : {lean_type(kind)})" for name, kind in
-                                                 self.signature.parameters)
-        on = f" {BEFORE}" + "".join(f" {name}" for name, _ in self.signature.parameters)
+    def definitions(self, number: int, long: bool = False, write: Callable[[Term], str] = lean_condition,
+                    table: Context | None = None) -> tuple[str, ...]:
+        """The Lean definitions, of which ``Outside<number>`` is the assumption. ``write`` puts a condition in Lean.
+
+        With a ``table``, each of them also takes the inputs of the function that the statement is about.
+        """
+        own = f" ({BEFORE} : {MEM})" + "".join(f" ({name} : {lean_type(kind)})" for name, kind in
+                                             self.signature.parameters)
+        given, passed = ("", "") if table is None else (table.given, table.passed)
+        binders = given + own
+        on = f"{passed} {BEFORE}" + "".join(f" {name}" for name, _ in self.signature.parameters)
         values = ", ".join(encoded(kind, name) for name, kind in self.signature.parameters)
         returns = self.signature.result != "Unit"
         left = f"{f' ({RESULT} : {lean_type(self.signature.result)})' if returns else ''} ({AFTER} : {MEM})"
-        kept, stopped = (f"{AFTER} = {{ {self.kept(returned)} with calls := {AFTER}.calls }}" for returned in (True, False))
+        first = BEFORE if table is None else table.start
+        kept, stopped = (f"{AFTER} = {{ {self.kept(returned, first)} with calls := {AFTER}.calls }}"
+                         for returned in (True, False))
         some = f"∃ {RESULT} : {lean_type(self.signature.result)}, value' = {encoded(self.signature.result, RESULT)} ∧ "
         ends = (f"{kept} ∧ Returned{number}{on} {AFTER}" if not returns else
                 f"{kept} ∧ {some}Returned{number}{on} {RESULT} {AFTER}" if self.scan is None else
                 f"{some}{kept} ∧ Returned{number}{on} {RESULT} {AFTER}")
         value = "value'" if returns else ".unit"
+        # The facts that a table keeps held before the call, so memory that stays as it was is always an answer. That is
+        # not so once an object is released that one of them is about.
+        kept_facts = () if table is None else table.returned
         possible = (f"(∃ {f'{value} ' if returns else ''}{AFTER}, Answer{number}{on} (.ok {value} {AFTER})) →\n    "
-                    if self.ensures is not None else "")
+                    if self.ensures is not None or kept_facts and self.releases is not None else "")
         true = [*(() if self.scan is None else (
             f"(assigned' {AFTER} {_SCANNED} {scanned_places(self.scan)} = true)",)),
-                *(() if self.ensures is None else (write(self.ensures),))]
+                *(() if self.ensures is None else (write(self.ensures),)), *kept_facts]
+        covered = [*(() if self.covered is None else (write(self.covered),)), *(() if table is None else table.covered)]
         returned = (
             f"/-- What is true once such a call has returned. -/\ndef Returned{number}{binders}{left} : Prop :=\n  "
             + (" ∧ ".join(true) or "True"),
@@ -517,7 +543,7 @@ class Outside:
         return (
             f"/-- The calls to `{self.symbol}` that the assumption about it covers. -/\n"
             f"def Covered{number}{binders} : Prop :=\n  "
-            + (write(self.covered) if self.covered is not None else "True"),
+            + (" ∧ ".join(covered) or "True"),
             decidable(f"Covered{number}", binders, on, long, self.terms),
             *(returned if self.returns else ()),
             f"/-- How such a call may end, and what it leaves in memory. -/\n"
@@ -528,7 +554,7 @@ class Outside:
             + "  | _ => False",
             f"/-- The assumption about `{self.symbol}`. A call that is not covered may do anything"
             f"{', and so may one that no return could answer as assumed' if possible else ''}. -/\n"
-            f"def Outside{number} (ext' : {EXT}) : Prop :=\n  ∀{binders}, Covered{number}{on} →\n"
+            f"def Outside{number} (ext' : {EXT}){given} : Prop :=\n  ∀{own}, Covered{number}{on} →\n"
             f"    {possible}Answer{number}{on} (ext' \"{self.symbol}\" [{values}] {BEFORE})",
         )
 
@@ -551,7 +577,8 @@ class Outside:
         stored = None if self.scan is None else (
             f"the first n places that the conversions of the text at {say(self.scan.args[0])} store to (n is the "
             "returned value; with -1 it can be any number of them from the first on)")
-        ranges = " and ".join(filter(None, (_ranges(self.changes), stored, self.frame.words)))
+        apart = "memory to which none of its arguments leads, as said separately for this code" if self.elsewhere else None
+        ranges = " and ".join(filter(None, (_ranges(self.changes), stored, self.frame.words, apart)))
         way = ("never returns: it always throws an exception" if not self.returns else
                "returns or throws an exception" if self.throws else
                "returns or ends the program there" if self.ends else "returns")
@@ -579,7 +606,8 @@ class Outside:
                    "from the first on can hold a new number, because glibc also returns -1 when it runs out of memory after "
                    "it has stored some. The others keep what they held.")
         elif self.ensures is None:
-            yield f"Nothing is assumed about what {name} returns{' or writes' if ranges else ''}."
+            yield (f"Nothing is assumed about what {name} returns{' or writes' if ranges else ''}"
+                   f"{', except what is said separately about memory elsewhere' if self.elsewhere else ''}.")
         if self.returns and self.ensures is not None:
             yield (f"Once {name} has returned, this is true: {say(self.ensures, False)}. In the exact notation: "
                    f"{show(self.ensures, False)}")
@@ -613,6 +641,10 @@ class Outside:
             yield (f"The assumption says that {name} never returns, so a fault in the code after a call does not count. Check "
                    "in the documentation that every call the assumption covers throws."
                    + (f" Its compiled code can return: {self.doubt}" if self.doubt is not None else ""))
+        if self.elsewhere and self.covered is not None and any(
+                row.op == "fact" and row.name == "format" for row in self.covered.walk()):
+            yield (f"Nothing checks whether what the format of {name} reads lies in memory that the call changes elsewhere. "
+                   "The statement takes it that the call reads all of it before it changes that memory.")
         if unset and (open_ranges := self.unstated):
             yield only_written(name, open_ranges)
         if self.releases is not None and not any(

@@ -134,7 +134,7 @@ def _prepare(unit: UnitContext, own: Limited, resolved: Mapping[str, Any], claim
     job, repository_root = unit.job, Path(unit.job.repository_root)
     settings = _search_settings(resolved)
     writer = ProofWriter(repository_root, Path(job.run_root), settings, recorded(infer, unit), job.config.job_id)
-    settings_sha256 = settings.search_sha256(writer.guidance_sha256)
+    settings_sha256 = settings.search_sha256(writer.guidance_sha256, writer.fixed_text.sha256, writer.fallback_models)
     preparation = Preparation(meter)
     checking = StatementCheckSettings.from_mapping(resolved["jobs"][CHECK_JOB_ID]["settings"])
     statement_checkers = checking_agents(Checker.configured(checking, repository_root).agent,

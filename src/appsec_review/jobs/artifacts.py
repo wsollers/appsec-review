@@ -4108,7 +4108,7 @@ LEAN_NEXT_RUN_SETTINGS = Artifact(
     sensitivity='internal',
     store='retrieval',
     query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
-    description='The previous_run and previous_rounds settings with which a later run continues from this one.',
+    description='The previous_run, previous_rounds and previous_models settings with which a later run continues from this one.',
 )
 
 # 44. job_poc_generation

@@ -12,6 +12,7 @@ from appsec_review.jobs.job_lean_correspondence.correspond import ComponentRound
 from appsec_review.jobs.job_lean_correspondence.described import LATER, NEVER_CALLED, descriptions, readable
 from appsec_review.lean.compare.descriptions import CallChecks, Contradiction
 from appsec_review.lean.determination.bundle import CorrespondencePart
+from appsec_review.lean.determination.component import ElsewhereRow
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.model import (
     BoundaryBody,
@@ -143,6 +144,21 @@ def test_a_description_that_cannot_be_read_is_not_handed_to_the_comparison() -> 
 
     assert known == []
     assert "can't be read" in (by_function(done)["parse"].not_run or "")
+
+
+def test_a_call_that_changes_memory_elsewhere_is_not_tested() -> None:
+    """The recorded calls don't have the parameters that name this memory."""
+    table = replace(RECV, assumption_id="RECV-REACHES", lean_expr=None, ends_by_exception=False,
+                    elsewhere=(ElsewhereRow(SCOPE, "changes p, 4"),))
+    described = replace(RECV, lean_expr="returns; changes elsewhere", ends_by_exception=False, limits=("RECV-REACHES",))
+    scene = target(facts=(described, table))
+
+    known, _ = readable(descriptions(state_of(scene)).values())
+    done = run(scene, Fake(ALL_GOOD))
+
+    assert known == []
+    document = by_function(done)["parse"]
+    assert document.checked == 0 and "depends on the function whose call leads to it" in (document.not_run or "")
 
 
 def test_only_a_description_that_says_so_leaves_out_calls_that_throw() -> None:

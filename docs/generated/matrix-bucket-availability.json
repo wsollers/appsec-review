@@ -9759,7 +9759,7 @@
       "authority": "producer_evidence",
       "bucket": "review_products",
       "dataset": "lean_next_run_settings",
-      "description": "The previous_run and previous_rounds settings with which a later run continues from this one.",
+      "description": "The previous_run, previous_rounds and previous_models settings with which a later run continues from this one.",
       "family": "formal_verification",
       "gap": [
         "T-157"
