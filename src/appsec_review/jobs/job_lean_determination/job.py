@@ -20,6 +20,7 @@ from appsec_review.jobs.artifacts import (
     LEAN_MODEL_DISAGREEMENT,
     LEAN_PROOF_SOURCE,
 )
+from appsec_review.jobs.lean_code import lean_code_identity
 from appsec_review.lean.determination.acceptance import check_complete
 from appsec_review.lean.determination.identity import Cost
 from appsec_review.lean.determination.disagreements import Unfound
@@ -189,4 +190,5 @@ def build_job(*, infer: Infer = default_infer, open_toolbox: OpenToolbox = Works
         input_validators=(configured(JOB_ID, TOPOLOGY, DeterminationSettings.from_mapping),),
         output_validators=(_validate_output,), result_transform=job_status,
         schema_identity=LEAN_DETERMINATION_ROUND_ITEMS.schema,
+        external_input_identity=lean_code_identity(JOB_ID),
     )
