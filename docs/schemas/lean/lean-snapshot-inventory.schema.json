@@ -77,6 +77,17 @@
       "items": {
         "$ref": "#/$defs/file"
       }
+    },
+    "before_main": {
+      "type": "array",
+      "description": "The keys of the functions that the program loader starts before main, by priority. Most of them give global variables their first value. Absent in older inventories, which does not mean that there are none.",
+      "maxItems": 1000000,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 5000
+      }
     }
   },
   "$defs": {

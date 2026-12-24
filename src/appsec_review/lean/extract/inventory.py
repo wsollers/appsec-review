@@ -50,6 +50,10 @@ PLACEMENT = re.compile(
 DECLARED = re.compile(r"(?:\w+ )*(?:external|extern_weak) ")
 #: The start of a variable whose definition here gives way to one of another unit.
 REPLACEABLE = re.compile(r"(?:\w+ )*(?:weak|common|linkonce) ")
+#: A list of functions that the program loader starts before ``main``, besides ``llvm.global_ctors``.
+LOADED = re.compile(r', section "\.(?:preinit_array|init_array|ctors)')
+#: An entry of ``llvm.global_ctors``: its priority and its function.
+STARTED = re.compile(r'\{ i32 (\d+), ptr (@(?:"[^"]*"|[-\w$.]+))')
 COMDAT = re.compile(r',? ?\bcomdat(?:\(\$(?:"(?:[^"\\]|\\.)*"|[-\w$.]+)\))?')
 LAMBDA_PLACE = re.compile(r"\(((?:lambda|unnamed [a-z]+|anonymous [a-z]+)) at [^()]*?:\d+:\d+\)")
 SYMBOL_LIMIT = 4096
@@ -179,8 +183,18 @@ class UnitDigests:
             return None
         return self.constant(name)[0]
 
-    def given(self, name: str) -> tuple[str | None, frozenset[str]] | None:
-        """What this unit gives a variable for all units: its content if it can change later, and the variables
+    def started(self) -> list[tuple[int, str]]:
+        """The functions that the program loader starts before ``main``, with their priority, in the order of the lists."""
+        out: list[tuple[int, str]] = []
+        for name, text in self.m.globals_text.items():
+            if name == "llvm.global_ctors" or LOADED.search(text):
+                listed = {self.m.resolve(unquote(row[2])): (at, int(row[1])) for at, row in enumerate(STARTED.finditer(text))}
+                rows = sorted((*listed.get(function, (len(listed), 65535)), function) for function in self.constant(name)[1])
+                out += [(priority, function) for _, priority, function in rows]
+        return out
+
+    def given(self, name: str) -> tuple[str, bool, frozenset[str]] | None:
+        """What this unit gives a variable for all units: its content, whether that can change later, and the variables
         in it that another unit can give their value. None if this unit does not define it."""
         found = self.m.resolve(name)
         text = self.m.globals_text.get(found)
@@ -189,7 +203,7 @@ class UnitDigests:
             return None
         content, _, _, declared = self.constant(found)
         kind = re.search(r"\b(global|constant)\b", text)
-        return content if kind and kind[1] == "global" else None, declared
+        return content, kind is not None and kind[1] == "global", declared
 
     # functions
 
@@ -602,17 +616,20 @@ class Program:
 
     def given(self, name: str) -> tuple[frozenset[str], frozenset[str]]:
         """The initial values that the units of the build give a changeable variable, normally one, and the variables
-        that its definition or that of a constant leaves to other units."""
+        that its definition or that of a constant leaves to other units. The only value of a constant is left out,
+        because the representation has it. If units give it several, as with a weak one, they are all here."""
         if name not in self._given:
             rows = [row for unit in self.digests.values() if (row := unit.given(name)) is not None]
-            self._given[name] = (frozenset(value for value, _ in rows if value is not None),
-                                 frozenset(other for _, further in rows for other in further))
+            values = frozenset(value for value, _, _ in rows)
+            self._given[name] = (values if len(values) > 1 or any(changeable for _, changeable, _ in rows) else frozenset(),
+                                 frozenset(other for _, _, further in rows for other in further))
         return self._given[name]
 
     def values_elsewhere(self, key: Key) -> str | None:
         """Digest of the initial values of changeable variables that a function names and another unit can define,
-        and of those that they lead to. The representation has only the names of these variables, because no
-        model relies on such a value. None if there are none. One that no unit defines is not mentioned."""
+        of constants that units define differently, and of those that they lead to. No model relies on such a value,
+        so the representation does not show all of them. None if there are none. One that no unit defines is not
+        mentioned."""
         seen: set[str] = set()
         pending = set(self.bodies[key].definition.declared)
         rows: set[tuple[str, str]] = set()
@@ -623,6 +640,12 @@ class Program:
             rows.update((name, value) for value in values)
             pending |= further - seen
         return digest(*(text for row in sorted(rows) for text in row)) if rows else None
+
+    def before_main(self) -> tuple[str, ...]:
+        """What the program loader starts before ``main``, by priority and then by unit."""
+        rows = [(priority, self.keys[body]) for unit, digests in self.digests.items()
+                for priority, symbol in digests.started() for body in self.resolve(unit, symbol)]
+        return tuple(dict.fromkeys(key for _, key in sorted(rows, key=lambda row: row[0])))
 
     def is_ambiguous(self, unit: str, symbol: str) -> bool:
         """Whether a call could reach bodies that are not copies of each other."""
@@ -722,4 +745,5 @@ def build_inventory(
         functions=tuple(fingerprints(program, origins)),
         incomplete_units=tuple(IncompleteUnit(p, printable(r)) for p, r in sorted(program.incomplete.items())),
         unit_count=len(program.capture.units),
+        before_main=program.before_main(),
     )

@@ -41,8 +41,8 @@ def test_the_causes_agree_with_the_digests(seed: int) -> None:
     met: set[tuple[bool, bool]] = set()
     for _ in range(150):
         before = _functions(pick, names, names)
-        old = Target("one", before).graph
-        new = Target("two", _edited(pick, before)).graph
+        old, new = (CallGraph(replace(graph.inventory, before_main=pick.choice([None, (), ("main",)]) if pick.random() < .1 else ()))
+                    for graph in (Target("one", before).graph, Target("two", _edited(pick, before)).graph))
         for row in diff_inventories(old, new):
             if row.change in {V.FunctionChangeKind.ADDED, V.FunctionChangeKind.REMOVED}:
                 assert (row.key in old.rows) != (row.key in new.rows)
