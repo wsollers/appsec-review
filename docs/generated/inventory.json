@@ -53134,7 +53134,7 @@
     "src/appsec_review/lean/extract/pointers.py": "fb5cb077e77d2b12c2cccac42952fcb48e52dcae7d52e07309320c8f7d907837",
     "src/appsec_review/lean/extract/recursion.py": "bdf7212326f10c666b41161f21b08614d1af8f0ea103b626eec5d3c6ba13b276",
     "src/appsec_review/lean/extract/regions.py": "23f9b078900571f3ebb31af422d5171cef7a94fa6103900677bc3c93527cc280",
-    "src/appsec_review/lean/extract/returning.py": "d790429420a0fbb093e4835c6654ed9e3d58cadabd88847ef45d664e9045ef91",
+    "src/appsec_review/lean/extract/returning.py": "a59d937b85068ad3f602e5e760b07dd36a71cdcc26263b5d4dcb4809f0384aca",
     "src/appsec_review/lean/extract/ssa.py": "bcde440864be451884cccd78cbb43c6822f604a88cf15aa31d59bc264a8c540c",
     "src/appsec_review/lean/extract/starts.py": "e67752f1749b756b2350286264b39d795464dd984efd88166b6b2b5eb89dab27",
     "src/appsec_review/lean/extract/statics.py": "decc00059f4f37cef402da1e92c6636d2c5454955c1b1f221a9caaae2c133838",
