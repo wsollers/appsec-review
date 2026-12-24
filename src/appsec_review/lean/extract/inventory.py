@@ -707,19 +707,48 @@ def target_lines(rows: Iterable[tuple[str, int]], origins: Origins) -> Iterator[
         yield CodeLines(path, lines[0], lines[-1])
 
 
+def closing_lines(places: Mapping[str, Place], content: Mapping[str, bytes]) -> dict[str, list[tuple[str, int]]]:
+    """The lines on which a function ends with a closing brace and the next one begins.
+
+    No instruction has to stand at the brace, so the debug information does not tell where it is. Without
+    this, such a line would seem to belong to the next function alone.
+    """
+    begins: dict[str, dict[int, list[str]]] = {}
+    for name, place in places.items():
+        if place.file in content and place.start is not None:
+            begins.setdefault(place.file, {}).setdefault(place.start, []).append(name)
+    found: dict[str, list[tuple[str, int]]] = {}
+    for file, rows in begins.items():
+        lines, starts = content[file].split(b"\n"), sorted(rows)
+        for number, line in enumerate(starts):
+            if line > len(lines) or not lines[line - 1].lstrip().startswith(b"}"):
+                continue
+            for before in reversed(starts[:number]):
+                for name in rows[before]:
+                    if line > (places[name].end or line):
+                        found.setdefault(name, []).append((file, line))
+                # A function that is written inside another one says nothing about the end of the outer one.
+                if not all(name.startswith("_ZZ") for name in rows[before]):
+                    break
+    return found
+
+
 def fingerprints(program: Program, origins: Origins) -> Iterator[FunctionFingerprint]:
+    places = {name: program.places[key[0]].of(key[1]) for name, key in sorted(program.by_key.items())}
     content: dict[str, bytes] = {}
-    for name in sorted(program.by_key):
+    for file in sorted({place.file for place in places.values() if place.file}):
+        path, outside = origins.locate(file)
+        if path is not None and outside is None:
+            source = origins.source_root / path
+            content[file] = source.read_bytes() if source.is_file() else b""
+    closing = closing_lines(places, content)
+    for name, place in places.items():
         key = program.by_key[name]
         body = program.bodies[key]
-        place = program.places[key[0]].of(key[1])
         path, outside = origins.locate(place.file) if place.file else (None, None)
         text = None
-        if path is not None and outside is None and place.start is not None and place.end is not None:
-            if path not in content:
-                file = origins.source_root / path
-                content[path] = file.read_bytes() if file.is_file() else b""
-            text = lines_sha256(content[path], place.start, place.end)
+        if place.file in content and place.start is not None and place.end is not None:
+            text = lines_sha256(content[place.file], place.start, place.end)
         yield FunctionFingerprint(
             linkage_name=key[1],
             unit=name[len(key[1]) + 1 :] or None,
@@ -738,7 +767,7 @@ def fingerprints(program: Program, origins: Origins) -> Iterator[FunctionFingerp
             address_taken=name in program.address_taken,
             has_indirect_calls=body.definition.indirect,
             interface_sha256=program.interface(key),
-            code_elsewhere=tuple(target_lines(place.elsewhere, origins)),
+            code_elsewhere=tuple(target_lines((*place.elsewhere, *closing.get(name, ())), origins)),
             receives_object=place.receives_object,
             values_elsewhere_sha256=program.values_elsewhere(key),
         )
