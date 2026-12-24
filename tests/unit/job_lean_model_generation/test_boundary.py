@@ -16,7 +16,7 @@ from appsec_review.lean.determination.model import (
     BoundaryBody, BoundaryFunction, ModelManifest, ReturnReason, check_manifest,
 )
 from appsec_review.lean.determination.outside import Signature
-from appsec_review.lean.determination.vocabulary import BoundarySource, ReturnKind
+from appsec_review.lean.determination.vocabulary import BoundarySource, FormalRole, ReturnKind
 from appsec_review.lean.extract.boundary import blocking_functions, bounded_program, with_boundary
 from appsec_review.lean.extract.inventory import Origins, Program
 from appsec_review.lean.extract.manifest import ManifestError, Toolchain, build_manifest
@@ -121,6 +121,24 @@ def test_the_code_is_compared_with_an_assumption_that_a_function_never_returns(
         "boundary function stop does not list that external:stop says it ends the program",)
     with pytest.raises(ValueError, match="does not follow from the bodies"):
         BoundaryFunction.from_mapping({**manifest.to_dict()["boundary_functions"][1], "contradicted": not contradicted}, "row")
+
+
+@pytest.mark.parametrize("code, lean_expr, listed", [
+    ("call void @__cxa_throw(ptr null, ptr null, ptr null) ; unreachable", "throws; requires arg1 > 0", False),
+    ("call void @__cxa_throw(ptr null, ptr null, ptr null) ; unreachable", "returns", True),
+    ("unreachable", "throws", True),
+    ("call void @abort() ; unreachable", "throws", True),
+], ids=["throws", "said-to-return", "runs-off", "aborts"])
+def test_a_function_that_is_described_as_throwing_does_not_have_to_end_the_program(
+        tmp_path: Path, code: str, lean_expr: str, listed: bool) -> None:
+    code_ = Code(tmp_path, {"a.c": f"never stop ir {code}\n"
+                                   "next ir %r = call i32 @stop(i32 %x) ; unreachable\n"}, ("next",))
+    contract = code_.contract("stop")
+    contract = replace(contract, assumptions=tuple(
+        replace(row, lean_expr=lean_expr, formal_role=FormalRole.HYPOTHESIS) if row.assumption_id == "external:stop" else row
+        for row in contract.assumptions))
+    stop, = code_.manifest(contract).boundary_functions
+    assert stop.said_to_end == ("external:stop",) * listed
 
 
 def test_a_boundary_leaves_constants_readable(tmp_path: Path) -> None:

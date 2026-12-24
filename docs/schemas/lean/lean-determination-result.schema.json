@@ -98,6 +98,7 @@
         "statement_not_bound",
         "statement_not_accepted",
         "assumption_not_supported",
+        "caller_without_source",
         "assumption_unconfirmed",
         "model_contradicted",
         "native_result_not_modeled",
@@ -855,7 +856,7 @@
             "no",
             "cannot_tell"
           ],
-          "description": "The agent's answer whether a direct caller hands on something that the condition depends on. Only when code above the direct callers was missing. A yes in answer needs no here."
+          "description": "The agent's answer whether a direct caller hands on something that the condition depends on. Only for a condition about the direct callers. A yes in answer needs no here."
         }
       }
     },
@@ -1042,6 +1043,10 @@
             "$ref": "#/$defs/scripted_answer"
           },
           "description": "What stand-ins for outside functions answered in this run. Empty when nothing was replaced."
+        },
+        "map_keys_ascending": {
+          "type": "boolean",
+          "description": "Whether the keys of each std::map in the input were in ascending order under the map's own comparison. Left out when the statement names no map, when a map could not be checked, and for a run of the whole program."
         }
       }
     },
@@ -1626,6 +1631,7 @@
           "enum": [
             "may_change",
             "can_call",
+            "caller_without_source",
             "is_called",
             "calls_caller",
             "other_writes",

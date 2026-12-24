@@ -23,7 +23,7 @@ from .identity import (
     read_ref,
     read_tool,
 )
-from .source_lists import SourceList, asks_about_callers, left_out, read_source_lists, rules_out_yes
+from .source_lists import SourceList, left_out, read_source_lists, rules_out_yes
 from .vocabulary import (
     SHOWN_BY_SOURCE,
     AssumptionKind,
@@ -38,6 +38,7 @@ from .vocabulary import (
     RemainingEffect,
     ReproductionLevel,
     RunEnding,
+    SourceListKind,
     StandingAssumption,
     UndecidedReason,
     VariantKind,
@@ -156,6 +157,10 @@ class NativeReproduction:
     limits. ``reproduced`` also means that the inputs met the preconditions of the function the run
     started at. ``scripted`` lists what stand-ins for outside functions answered in this run. A run of
     the whole program has none.
+
+    ``map_keys_ascending`` says whether every ``std::map`` that the run started with had its keys in order, as in
+    any program. It is false when one did not, and null when that is not known for a map in the conditions of
+    ``started_at``, or when they name none.
     """
 
     level: ReproductionLevel
@@ -166,6 +171,7 @@ class NativeReproduction:
     binary_sha256: str
     log_sha256: str
     scripted: tuple[ScriptedAnswer, ...] = ()
+    map_keys_ascending: bool | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> NativeReproduction:
@@ -173,11 +179,14 @@ class NativeReproduction:
         result = cls(read.enum("level", ReproductionLevel), read.identifier("started_at"),
                      read.scalars("setup", "identifier"), read.boolean("reproduced"), read.text("observation"),
                      read.sha256("binary_sha256"), read.sha256("log_sha256"),
-                     read.items("scripted", ScriptedAnswer.from_mapping))
+                     read.items("scripted", ScriptedAnswer.from_mapping),
+                     read.optional("map_keys_ascending", read.boolean))
         read.done()
         unique_by(result.scripted, lambda row: row.content_sha256, f"{where}.scripted")
         if result.scripted and result.level is ReproductionLevel.PROGRAM:
             raise ValueError(f"{where} is a run of the whole program, so nothing in it can be a stand-in")
+        if result.map_keys_ascending is not None and result.level is ReproductionLevel.PROGRAM:
+            raise ValueError(f"{where} is a run of the whole program, which builds its maps itself")
         return result
 
 
@@ -457,7 +466,7 @@ class CheckUse:
 
     ``missing`` has the source that the model was not shown, with only the lists that lacked something.
     ``passes_on`` is its answer whether a direct caller hands on something the condition depends on. It is
-    there only when code above the direct callers was missing, and a yes needs a no there.
+    there only for a condition about the direct callers, and a yes needs a no there.
     """
 
     subject: CheckSubject
@@ -483,11 +492,17 @@ class CheckUse:
             raise ValueError(f"{where}.missing is only for lists of an answer that lacked something")
         if result.answer is CheckAnswer.YES and rules_out_yes(result.missing):
             raise ValueError(f"{where}.answer cannot be yes when source that decides it was missing")
-        if result.passes_on is not None and not asks_about_callers(result.subject, result.missing):
-            raise ValueError(f"{where}.passes_on is only for a condition whose callers' callers were not shown")
+        if result.passes_on is not None and (result.subject is not CheckSubject.ASSUMPTION or result.record is None):
+            raise ValueError(f"{where}.passes_on is only for an answer about an assumption")
         if result.answer is CheckAnswer.YES and result.passes_on not in (None, CheckAnswer.NO):
             raise ValueError(f"{where}.answer cannot be yes when a direct caller may hand on what it was given")
         return result
+
+    @property
+    def caller_without_source(self) -> bool:
+        """Whether this stays open because code without source calls the function directly."""
+        return self.answer is CheckAnswer.CANNOT_TELL and any(
+            row.kind is SourceListKind.CALLER_WITHOUT_SOURCE for row in self.missing)
 
 
 @dataclass(frozen=True, slots=True)

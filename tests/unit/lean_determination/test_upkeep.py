@@ -10,8 +10,9 @@ from typing import Any
 
 import pytest
 
+from appsec_review.lean.determination import render
 from appsec_review.lean.determination import vocabulary as V
-from appsec_review.lean.determination.acceptance import undecided
+from appsec_review.lean.determination.acceptance import check_determination, undecided
 from appsec_review.lean.determination.bundle import RoundBundle
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.component import ExternalAssumption, Precondition, Program
@@ -578,6 +579,31 @@ def test_a_decision_is_not_kept_once_its_statement_is_refused_or_its_checker_rep
         assert row.outcome is V.Outcome.UNDECIDED and plan.queue == (row,)
         assert sorted((item.kind, item.subject) for item in row.decision.changes) == [
             (K.STATEMENT_CHECK, name) for name in changed]
+
+
+def test_a_statement_that_would_be_written_differently_now_is_frozen_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nothing in the target changed, but the program that writes the Lean text did."""
+    one = Target()
+    first, two = decided(one), one.changed("two", function("unrelated", 31, "unrelated"))
+    old, (row,) = first.results[0], first.claims.claims
+    carried = replace(old, contract=two.contract.ref, model=two.manifest.ref, snapshot=two.manifest.snapshot)
+    written = render.render_statement
+
+    def otherwise(*questions: render.Question) -> render.LeanStatement:
+        text = written(*questions)
+        return replace(text, source=f"{text.source}\n")
+
+    def refused() -> bool:
+        problems = check_determination(carried, row, first.propositions[0], two.state)
+        return any("not what its property" in item for item in problems)
+
+    assert not refused()
+    monkeypatch.setattr(render, "render_statement", otherwise)
+    assert refused()
+    claimed = planned(first, two).claims[0]
+    assert claimed.statement and claimed.statement.action is A.REDO
+    assert claimed.outcome is V.Outcome.UNDECIDED and claimed.decision.action is A.RECHECK
+    assert "not what its property" in claimed.decision.reason
 
 
 def test_a_refutation_is_not_kept_once_its_never_returns_is_no_longer_confirmed() -> None:

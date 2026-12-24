@@ -26,6 +26,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
+from functools import cached_property
 from hashlib import sha256
 from itertools import islice
 from pathlib import Path
@@ -54,11 +55,15 @@ from .expressions import ERRNO, ERRNO_STORAGE
 from .facts import FactStatement
 from .failures import confirmed_by_result
 from .identity import NamedValue, SourceLocation, lines_sha256
+from .layout import Types
 from .library_module import about_contents
+from .map_keys import ascending
 from .model import ModelFunction
 from .proposition import FrozenProposition, LeanStatement
-from .repair import Types, repaired
+from .repair import Attempt as Changing
+from .repair import repaired
 from .result import Counterexample, NativeReproduction, SatisfiabilityCheck, SensitivityCheck, VersionEvidence
+from .statement_check import keys_problem, map_problem
 from .vocabulary import (
     AssumptionKind,
     DisagreementKind,
@@ -822,25 +827,49 @@ def with_object(case: Input, rng: random.Random) -> Input:
         *((kind, moved(x), y) if kind == "p" else (kind, x, y) for kind, x, y in case.args), ("p", at, 0)])
 
 
+@dataclass(frozen=True)
+class Typed:
+    """The types of what a function receives, for reading and changing its cases.
+
+    ``rows`` are the parameters, with ``None`` for each object that the function does not receive. ``held`` has
+    the type of each variable whose contents a type describes.
+    """
+
+    types: Types
+    rows: tuple[Any, ...]
+    held: Mapping[str, int]
+
+    @classmethod
+    def of(cls, comparer: Comparer, start: Entry, translated: Translated) -> Typed:
+        unit = comparer.library.project.units[translated.unit]
+        types = Types(unit.module)
+        held = {v.kind: v.type for v in variables(comparer.library.project.statics, comparer.library.state(start.key))
+                if v.type is not None and v.module is unit.module and types.size(v.type) == v.storage.size}
+        return cls(types, (*parameters(unit.module, unit.layout, translated.function),
+                           *(None for _ in unreceived(start.statement, start.space, translated))), held)
+
+
 def planned(comparer: Comparer, start: Entry, count: int, seed: int) -> Any:
-    """Generated cases for a function. Every other one is changed to meet the conditions of its statement."""
+    """Generated cases for a function. Every other one is changed to meet the conditions of its statement.
+
+    In all of them a map has its keys in order. No program can start with another one.
+    """
     plan = comparer.plan(start.key, count, seed, CONTROLS)
     if isinstance(plan, Comparison):
         return plan
     near, said = numbers(start), stated.read(start.statement, start.space)
-    objects = unreceived(start.statement, start.space, plan.translated)
-    unit = comparer.library.project.units[plan.translated.unit]
-    rows, types = parameters(unit.module, unit.layout, plan.translated.function), Types(unit.module)
-    held = {v.kind: v.type for v in variables(comparer.library.project.statics, comparer.library.state(start.key))
-            if v.type is not None and v.module is unit.module and types.size(v.type) == v.storage.size}
+    typed = Typed.of(comparer, start, plan.translated)
+    given = [row for row in typed.rows if row is not None]
 
     def aimed(case: Input, n: int) -> Input:
         rng = random.Random(f"{seed}:{n}")
         if n % 2:
-            case = fitted(case, near, unit.module, rows, rng)
-        for _ in objects:
+            case = fitted(case, near, typed.types.module, given, rng)
+        for _ in typed.rows[len(given):]:
             case = with_object(case, rng)
-        return repaired(case, said, types, [*rows, *(None for _ in objects)], rng, held) if n % 2 else case
+        if typed.types.trees:
+            case = Changing(typed.types, typed.rows, said, case, (), rng, typed.held).arranged().case
+        return repaired(case, said, typed.types, typed.rows, rng, typed.held) if n % 2 else case
 
     return replace(plan, cases=[aimed(case, n) for n, case in enumerate(plan.cases)])
 
@@ -972,6 +1001,8 @@ class _Runs(_Asked):
     #: The number of each replayed case in the native build's own output.
     numbers: dict[str, str] = field(default_factory=dict)
     folder: Path | None = None
+    #: Whether the maps of each input that was asked about have their keys in order.
+    ordered: dict[str, bool | None] = field(default_factory=dict)
 
     def ask(self, cases: Mapping[str, Input], others: Mapping[str, str] | None = None) -> None:
         self.cases |= cases
@@ -1124,7 +1155,29 @@ class _Runs(_Asked):
         return SourceLocation(path, line, line, function=name if name and len(name) <= 1000 else None,
                               line_sha256=digest)
 
-    def reproduction(self, failure: Failure) -> NativeReproduction:
+    @cached_property
+    def typed(self) -> Typed:
+        return Typed.of(self.comparer, self.start, self.plan.translated)
+
+    @cached_property
+    def said(self) -> stated.Stated:
+        return stated.read(self.start.statement, self.start.space)
+
+    def keys_ascending(self, cid: str) -> bool | None:
+        """Whether each ``std::map`` of an input has its keys in order. The native run starts from the same bytes."""
+        given, typed = input_of(cid), self.typed
+        if given not in self.ordered:
+            self.ordered[given] = ascending(Changing(typed.types, typed.rows, self.said, self.cases[given], (),
+                                                     random.Random(0), typed.held))
+        return self.ordered[given]
+
+    def ruled_out(self, cid: str) -> bool:
+        """Whether no failure of a run can confirm: its input breaks the contract's limits, or has a map that no
+        program is known to build."""
+        return self.answers[cid].within is False or keys_problem(
+            self.keys_ascending(cid), self.start.function_id, self.question.contract) is not None
+
+    def reproduction(self, cid: str, failure: Failure) -> NativeReproduction:
         assert self.folder is not None
         name = "memory" if failure.memory_build else "address"
         level = self.question.level(self.start)
@@ -1132,7 +1185,8 @@ class _Runs(_Asked):
         how = direct if level is ReproductionLevel.FUNCTION_HARNESS else ""
         return NativeReproduction(level, self.start.function_id, self.question.setup(self.start),
                                   failure.reproduced, failure.observation[:1900] + how,
-                                  _digest(self.folder / name), _digest(self.folder / f"{name}.out"))
+                                  _digest(self.folder / name), _digest(self.folder / f"{name}.out"),
+                                  map_keys_ascending=self.keys_ascending(cid))
 
     @property
     def files(self) -> tuple[Path, ...]:
@@ -1177,10 +1231,11 @@ def search(question: Question, budget: Budget = Budget()) -> SearchResult:  # no
     for n, one in enumerate(versions):
         found = _search(one, budget, question.folder / f"version{n}")
         tried[one.start.function_id] = found
-        if found.as_claimed and not any(_shortfall(found)):
+        if found.as_claimed and not any(_shortfall(found, question.contract)):
             break
     own = tried[question.proposition.function_id]
-    best = min((r for r in tried.values() if r.counterexample is not None), key=_shortfall, default=own)
+    best = min((r for r in tried.values() if r.counterexample is not None),
+               key=lambda found: _shortfall(found, question.contract), default=own)
     compared = [r.compared for r in tried.values() if r.compared is not None]
     return SearchResult(
         best.counterexample, best.as_claimed, own.satisfiability, own.exercised,
@@ -1249,12 +1304,14 @@ def _breaks(asked: _Asked, cid: str) -> str:
             f"Input: {given or 'no arguments'}.")[:4000]
 
 
-def _shortfall(result: SearchResult) -> tuple[bool, ...]:
+def _shortfall(result: SearchResult, contract: ComponentContract) -> tuple[bool, ...]:
     """What keeps a version's counterexample from confirming the finding, most important first."""
     example = result.counterexample
     assert example is not None
     native = example.native
-    return (not result.as_claimed, example.satisfies_limits is False, native is None or not native.reproduced,
+    return (not result.as_claimed,
+            example.satisfies_limits is False or native is not None and map_problem(native, contract) is not None,
+            native is None or not native.reproduced,
             native is None or native.level is ReproductionLevel.FUNCTION_HARNESS, not example.satisfies_preconditions)
 
 
@@ -1267,7 +1324,7 @@ def _search(question: Question, budget: Budget, work: Path) -> SearchResult:
             runs.ask(runs.generate(str(n), budget.cases, budget.seed + n))
             allowed, seen = runs.allowed, runs.seen()
             if None not in seen.values() and any(
-                    a.within is not False and runs.looks_claimed(a) for a in allowed.values()):
+                    runs.looks_claimed(a) and not runs.ruled_out(cid) for cid, a in allowed.items()):
                 break
         answered = [cid for cid, a in allowed.items() if a.run.status in ANSWERED]
         runs.replay(answered, work / "native")
@@ -1311,17 +1368,18 @@ def _search(question: Question, budget: Budget, work: Path) -> SearchResult:
 def _best(runs: _Runs, failures: Mapping[str, Failure], log_sha256: str) -> tuple[Counterexample | None, bool]:
     """The most useful failing input: the claimed failure, then another native failure, then the rest.
 
-    Among equals, an input within the contract's limits comes first, because only that one can confirm.
+    Among equals, an input that can confirm comes first: one within the contract's limits, with maps that a
+    program can build.
     """
     question = runs.question
     rows = []
     for cid, failure in failures.items():
         example = Counterexample(question.proposition.ref.sha256, runs.values(cid), True, failure.kind,
-                                 runs.site(failure), log_sha256, runs.reproduction(failure), version=question.version,
+                                 runs.site(failure), log_sha256, runs.reproduction(cid, failure), version=question.version,
                                  satisfies_limits=runs.answers[cid].within, ending=failure.ending)
         matches = counterexample_matches(question.claim, question.proposition, example, question.shared)
         rows.append(((not (failure.reproduced and matches), not failure.reproduced, not matches,
-                      runs.answers[cid].within is False, runs.size(cid), cid), example))
+                      runs.ruled_out(cid), runs.size(cid), cid), example))
     if not rows:
         return None, False
     rank, example = min(rows, key=lambda row: row[0])
@@ -1333,8 +1391,8 @@ def _from_entry(question: Question, budget: Budget, example: Counterexample,
     """Make the failure of an internal function happen again from an entry function.
 
     Returns the example with the native run that starts at the entry and the files of that run, or
-    the unchanged example with the reasons. A run that breaks the limits of its entry is used only when
-    no other was found, and the reasons then say so.
+    the unchanged example with the reasons. A run that breaks the limits of its entry, or has a map that no
+    program is known to build, is used only when no other was found, and the reasons then say so.
     """
     if example.ending is RunEnding.THROWS:
         return example, ("a native run does not say where an exception was thrown, so none was followed from an entry",), ()
@@ -1353,31 +1411,32 @@ def _from_entry(question: Question, budget: Budget, example: Counterexample,
             for k in range(budget.rounds):
                 runs.ask(runs.generate(str(k), budget.cases, budget.seed + k))
                 likely = [cid for cid, a in runs.answers.items() if a.allowed and runs.looks_claimed(a)]
-                if any(runs.answers[cid].within is not False for cid in likely):
+                if not all(runs.ruled_out(cid) for cid in likely):
                     break
-            likely.sort(key=lambda cid: (runs.answers[cid].within is False, runs.size(cid), cid))
+            likely.sort(key=lambda cid: (runs.ruled_out(cid), runs.size(cid), cid))
             runs.replay(likely, work / str(n), VARIANT_RUNS)
         except NotRun as e:
             notes.append(f"{entry.function_id}: {e}"[:2000])
             continue
         log = work / f"{n}.jsonl"
         runs.write(log, question.proposition.ref.sha256, seed=budget.seed, entry=entry.function_id, search_log_sha256=example.log_sha256)
-        broke_limits = False
+        ruled_out = False
         for cid in runs.native:
-            failure, within = runs.failure(cid), runs.answers[cid].within
+            failure = runs.failure(cid)
             if failure.reproduced and (failure.kind, failure.ending, runs.site(failure)) == (
                     example.model_error, example.ending, example.site):
-                native = runs.reproduction(failure)
+                native = runs.reproduction(cid, failure)
                 inputs = ", ".join(f"{v.name} = {v.value}" for v in runs.values(cid) if v.name != "case")
                 said = f"{native.observation} Called from {entry.function_id} with {inputs}; case {cid} in the log."
                 native = replace(native, observation=said[:2000])
-                found = replace(example, native=native, log_sha256=_digest(log), satisfies_limits=within)
-                if within is not False:
+                found = replace(example, native=native, log_sha256=_digest(log),
+                                satisfies_limits=runs.answers[cid].within)
+                if not runs.ruled_out(cid):
                     return found, (), (log, *runs.files)
-                beyond, broke_limits = beyond or (found, (log, *runs.files)), True
+                beyond, ruled_out = beyond or (found, (log, *runs.files)), True
         tried = len(inputs_of(runs.allowed))
-        notes.append(f"{entry.function_id}: only inputs that break the contract's limits led to the same failure"
-                     if broke_limits else
+        notes.append(f"{entry.function_id}: only inputs that break the contract's limits, or whose maps are not known "
+                     "to be in order, led to the same failure" if ruled_out else
                      f"{entry.function_id}: none of {tried} allowed inputs led to the same failure")
     if beyond is not None:
         return beyond[0], tuple(notes), beyond[1]

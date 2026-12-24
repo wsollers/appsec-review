@@ -59,6 +59,15 @@
       "items": {
         "$ref": "#/$defs/incomplete_unit"
       }
+    },
+    "unit_count": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "How many files the build compiles, with the incomplete ones. Absent in older inventories.",
+      "minimum": 0,
+      "maximum": 9223372036854775807
     }
   },
   "$defs": {

@@ -385,7 +385,11 @@ def code_arguments(argv: Sequence[str], source: str) -> tuple[str, ...]:
     rest = iter(argv[1:])
     for a in rest:
         if a in WITH_VALUE:
-            out += [a, next(rest, "")]
+            value = next(rest, "")
+            if (a, value) == ("-Xclang", "-include"):
+                next(rest, None), next(rest, None)  # -Xclang and the header
+            else:
+                out += [a, value]
         elif a in VISIBLE_WITH_VALUE:
             next(rest, None)
         elif not (VISIBLE.match(a) or a.startswith(("-L", "-l", "-Wl,")) or a.endswith("/" + source) or a == source):
@@ -668,4 +672,5 @@ def build_inventory(
         extractor=extractor_tool(),
         functions=tuple(fingerprints(program, origins)),
         incomplete_units=tuple(IncompleteUnit(p, printable(r)) for p, r in sorted(program.incomplete.items())),
+        unit_count=len(program.capture.units),
     )

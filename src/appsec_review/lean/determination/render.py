@@ -1110,13 +1110,27 @@ def stated_questions(proposition: FrozenProposition, contract: ComponentContract
     return _stated(proposition, contract, manifest).questions
 
 
+def _as_frozen(proposition: FrozenProposition, contract: ComponentContract, manifest: ModelManifest) -> Versions:
+    versions = _stated(proposition, contract, manifest)
+    if (versions.property, render_statement(*versions.questions)) != (proposition.property, proposition.statement):
+        raise ValueError("the frozen Lean text is not what its property and contract render to")
+    return versions
+
+
+def not_as_frozen(proposition: FrozenProposition, contract: ComponentContract, manifest: ModelManifest) -> str | None:
+    """Why these records don't render to the frozen Lean text, for example because rendering has changed since."""
+    try:
+        _as_frozen(proposition, contract, manifest)
+    except ValueError as error:
+        return f"the statement does not follow from its parts: {error}"
+    return None
+
+
 def describe(proposition: FrozenProposition, claim: Claim, contract: ComponentContract,
              manifest: ModelManifest) -> Reading:
     """Raises ``ValueError`` when the Lean text is not what these records render to."""
-    versions = _stated(proposition, contract, manifest)
+    versions = _as_frozen(proposition, contract, manifest)
     questions = versions.questions
-    if (versions.property, render_statement(*questions)) != (proposition.property, proposition.statement):
-        raise ValueError("the frozen Lean text is not what its property and contract render to")
     terms = [term for question in questions for term in (
         *question.allowed, *(term for _, term in question.limits), *(term for _, term in question.terms),
         *(term for row in question.outside for term in row.terms),

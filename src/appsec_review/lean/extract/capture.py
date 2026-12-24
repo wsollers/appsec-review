@@ -18,7 +18,7 @@ from typing import Any
 
 from appsec_review.container_runtime.executor import ContainerExecutor, ExecutionRequest, Mount
 from appsec_review.jobs.compiler_options import split_code_loading_options
-from appsec_review.jobs.precompiled_headers import frontend_headers, split_forced_headers
+from appsec_review.jobs.precompiled_headers import frontend_headers
 from appsec_review.lean.left_files import read_left_file
 
 HARNESS = Path(__file__).resolve().parent / "harness"
@@ -41,8 +41,12 @@ CAPTURE_FLAGS = (
 COMPILERS = {"clang": "clang-18", "clang++": "clang++-18", "clang-18": "clang-18", "clang++-18": "clang++-18"}
 WITH_VALUE = {"-o", "-MF", "-MT", "-MQ"}
 DROPPED = {"-c", "-MD", "-MMD", "-MP", "-S", "-emit-llvm"}
-FORCED_HEADER = re.compile(r"--?(?:include|imacros).*")
+INCLUDED_HEADER = re.compile(r"(?:-include(?!-pch$)|--include=)(.+)", re.S)
+PRECOMPILED = "-include-pch"
 SHOWN_OPTIONS = 5
+#: A container run begins no other file after this time. Each command in it may take another 300 seconds,
+#: and ``tool.toml`` of the image ends the run after 600.
+START_SECONDS = 240
 
 
 class CaptureError(Exception):
@@ -119,42 +123,46 @@ def remap(text: str, roots: Mapping[str, str]) -> str:
     return text
 
 
-def header_as_text(unit: CompileUnit) -> list[str]:
-    """The options of the unit's command, with a header that the build precompiled included as text.
+def past_the_driver(arguments: Sequence[str]) -> list[str]:
+    """The same options, with each header that they include handed to Clang's front end directly.
 
-    The precompiled file fits only the build's own options, for example its optimization level. Its text is
-    known if the command also includes the header it is named after, as CMake writes it. Clang loads the
-    precompiled file before every other forced header, so with another one the order would not be the same.
+    For ``-include H``, Clang's driver loads ``H.pch`` or ``H.gch`` instead if there is one next to ``H``. That fits
+    only the options it was made with, for example the build's optimization level. The front end includes the text.
+    The headers go first, because the front end handles them in order and the driver's own would have preceded them.
     """
-    arguments = list(unit.argv[1:])
-    if not any("-include-pch" in argument for argument in arguments):
-        return arguments
-    rest, headers = split_forced_headers(arguments)
-    if any("-include-pch" in argument for argument in rest):
-        raise CaptureError(f"{unit.path}: the build compiles it with a precompiled header, and its command doesn't "
-                           "include the header that this was made from")
-    if len(headers) > 1 or any(FORCED_HEADER.fullmatch(argument) for argument in rest):
-        raise CaptureError(f"{unit.path}: the build compiles it with a precompiled header and with other headers "
-                           "that its command includes, and their order isn't known")
-    return [*rest, *frontend_headers(headers)]
+    headers: list[str] = []
+    rest: list[str] = []
+    given = iter(arguments)
+    for argument in given:
+        if argument in ("-include", "--include"):
+            headers += [value for value in (next(given, None),) if value is not None]
+        elif (found := INCLUDED_HEADER.fullmatch(argument)) is not None:
+            headers.append(found[1])
+        else:
+            rest.append(argument)
+            if argument == "-Xclang":
+                rest += [value for value in (next(given, None),) if value is not None]
+    return [*frontend_headers(headers), *rest]
 
 
 def base_arguments(unit: CompileUnit, roots: Mapping[str, str]) -> tuple[str, ...]:
     """The unit's own compile command, with output options removed and host paths remapped.
 
     A command with an option that loads code or reads more options from a file is refused. Such an option
-    can change the program, so IR made without it might describe another one.
+    can change the program, so IR made without it might describe another one. So is one that loads a
+    precompiled header: the C++ job includes its text instead wherever the command names that.
     """
     name = PurePosixPath(unit.argv[0]).name
     if name not in COMPILERS:
         raise CaptureError(f"{unit.path}: compiler {name} is not available in the tool image")
-    refused = sorted({*unit.removed, *split_code_loading_options(unit.argv[1:])[1]})
+    refused = sorted({*unit.removed, *split_code_loading_options(unit.argv[1:])[1],
+                      *(option for option in unit.argv[1:] if PRECOMPILED in option)})
     if refused:
         shown = [option[:200] for option in refused[:SHOWN_OPTIONS]] + ["..."] * (len(refused) > SHOWN_OPTIONS)
         raise CaptureError(f"{unit.path}: the build compiles it with options that can change the program and are "
                            f"not used here: {', '.join(shown)}")
     out = [COMPILERS[name]]
-    args = iter(header_as_text(unit))
+    args = iter(past_the_driver(unit.argv[1:]))
     for a in args:
         if a in WITH_VALUE:
             next(args, None)
@@ -191,6 +199,39 @@ def native_request(
     return json.loads(read_left_file(result))
 
 
+def native_units(
+    executor: ContainerExecutor,
+    source_root: Path,
+    work: Path,
+    operation: str,
+    units: Sequence[Mapping[str, Any]],
+    mounts: Sequence[Mount] = (),
+    memory: str | None = None,
+) -> dict[str, Any]:
+    """Run ``operation`` on each unit, in as many container runs as the time limit of one makes necessary.
+
+    The files of an earlier run get its number in front, so ``work`` has the receipt of each.
+    """
+    made: list[dict[str, Any]] = []
+    compilers: dict[str, str] = {}
+    left, runs = list(units), 0
+    while True:
+        part = native_request(executor, source_root, work,
+                              {"operation": operation, "units": left, "seconds": START_SECONDS}, mounts, memory)
+        made += part["units"]
+        compilers |= part.get("compilers", {})
+        names = {row["name"] for row in part["units"]}
+        rest = [row for row in left if row["name"] not in names]
+        if not rest:
+            return {"compilers": compilers, "units": made}
+        if len(rest) == len(left):
+            raise CaptureError(f"native tool run did none of the {len(left)} files that it was given")
+        left, runs = rest, runs + 1
+        for name in ("request.json", "result.json", "execution.json"):
+            if os.path.lexists(work / name):
+                (work / name).rename(work / f"{runs}-{name}")
+
+
 def capture(
     executor: ContainerExecutor,
     source_root: Path,
@@ -223,7 +264,7 @@ def capture(
             continue
         base[u.path] = (argv, cwd, f"{n:04d}.ll")
         rows.append({"name": u.path, "argv": [*argv, *CAPTURE_FLAGS], "cwd": cwd, "output": f"{n:04d}.ll"})
-    result = native_request(executor, source_root, work, {"operation": "capture", "units": rows}, extra)
+    result = native_units(executor, source_root, work, "capture", rows, extra)
     out = Capture(source_root, result["compilers"], failed, {str(m.source): m.target for m in extra})
     for r in result["units"]:
         argv, cwd, name = base[r["name"]]

@@ -55,10 +55,11 @@ class CheckSubject(StrEnum):
 
 
 class SourceListKind(StrEnum):
-    """Which part of the source a question needs to show. The first two have to be complete for a yes."""
+    """Which part of the source a question needs to show. The first three have to be complete for a yes."""
 
     MAY_CHANGE = "may_change"
     CAN_CALL = "can_call"
+    CALLER_WITHOUT_SOURCE = "caller_without_source"
     IS_CALLED = "is_called"
     CALLS_CALLER = "calls_caller"
     OTHER_WRITES = "other_writes"
@@ -391,6 +392,7 @@ class UndecidedReason(StrEnum):
     STATEMENT_NOT_BOUND = "statement_not_bound"
     STATEMENT_NOT_ACCEPTED = "statement_not_accepted"
     ASSUMPTION_NOT_SUPPORTED = "assumption_not_supported"
+    CALLER_WITHOUT_SOURCE = "caller_without_source"
     ASSUMPTION_UNCONFIRMED = "assumption_unconfirmed"
     DESCRIPTION_CONTRADICTED = "description_contradicted"
     DESCRIPTION_TESTS_MISSING = "description_tests_missing"

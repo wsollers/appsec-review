@@ -59,9 +59,10 @@ _MATCHES_VERSIONS = (f"{_MATCHES[:-1]}, in each compiled version of the function
                      "well if the finding can only be about a version that the statement does not cover.")
 _SHOWS = "If this test fails, is that the reported failure, at the reported place?"
 _ESTABLISHED = "Does the source shown make this condition true in every case it covers?"
-_HANDS_ON = ("The code that calls the direct callers is not shown. Does one of the direct callers hand on something that its "
-             "own caller gave it, or that code not shown sets, and that this condition depends on, without first making sure "
-             "that the condition holds?")
+_HANDS_ON = ("Look at each direct caller by itself, as if nothing were known about the code that calls it, even where that "
+             "code is shown. Does one of them hand on something that its own caller gave it, or that code outside it and "
+             "outside what it calls sets, and that this condition depends on, without first making sure that the condition "
+             "holds?")
 _OUTSIDE = ("Is this condition really about something outside the source shown, and does nothing in "
             "the source shown contradict it?")
 _THROUGH_WRAPPER = ("Does the source shown, together with the documented behaviour of what it calls outside "
@@ -297,7 +298,7 @@ class StatementCheckRequest(Document):
     ``conditions`` are what the statement relies on, the one that is asked about, or for input limits
     all that are listed. ``omitted`` names source that was too large to show. ``lists`` says the same for
     code, which list each missing part belongs to, and is not shown to the agent. ``caller_question`` is
-    asked as well when the code that calls the direct callers is missing.
+    asked as well when the condition is only about the direct callers.
     """
 
     SCHEMA: ClassVar[str] = STATEMENT_CHECK_REQUEST_SCHEMA
@@ -316,7 +317,7 @@ class StatementCheckRequest(Document):
 
     def __post_init__(self) -> None:
         if self.caller_question is not None and not asks_about_callers(self.subject, self.lists):
-            raise ValueError("request.caller_question is only for a condition whose callers' callers are not shown")
+            raise ValueError("request.caller_question is only for a condition about the direct callers")
         for line in self.reading:
             start, _, named = line.partition(": ")
             by_code = self.subject is CheckSubject.ASSUMPTION and start.startswith(_GRANTED) and "\n" not in line
@@ -357,10 +358,10 @@ class StatementCheck(Document):
 
     ``lists`` says which lists of source the question had and what of each was missing. A yes does not
     count when a function was missing that may change what is asked about, or that can call the
-    function. When only code above the direct callers was missing, ``passes_on`` is the agent's answer
-    whether a direct caller hands on something the condition depends on, and a yes counts only if that
-    is ``no``. When a yes does not count, ``answer`` is ``cannot_tell`` and ``said`` keeps what the
-    agent answered.
+    function. For a condition that is only about the direct callers, ``passes_on`` is the agent's answer
+    whether one of them hands on something the condition depends on, and a yes counts only if that is
+    ``no``. When a yes does not count, ``answer`` is ``cannot_tell`` and ``said`` keeps what the agent
+    answered.
     """
 
     SCHEMA: ClassVar[str] = STATEMENT_CHECK_SCHEMA
@@ -414,7 +415,7 @@ class StatementCheck(Document):
             raise ValueError("check.lists is about shown source, and the question which failures a finding "
                              "reports shows none")
         if result.passes_on is not None and not asks_about_callers(result.subject, result.lists):
-            raise ValueError("check.passes_on is only for a condition whose callers' callers were not shown")
+            raise ValueError("check.passes_on is only for a condition about the direct callers")
         if result.answer is CheckAnswer.YES:
             if result.lists is not None and rules_out_yes(result.lists):
                 raise ValueError("check.answer cannot be yes when source that decides it was missing")
@@ -622,8 +623,8 @@ def assumption_task(assumption: ExternalAssumption, excerpts: Iterable[Excerpt],
     names a caller's duty or other contracts needs its own ``contract``, and ``others`` with the rest. So
     does a description that takes something for granted, which its reader must know is decided apart from it.
 
-    When the code that calls the direct callers is missing, the agent is also asked whether one of them
-    hands on what it was given. If one does, this source does not show that the condition holds.
+    For a condition that is only about the direct callers, the agent is also asked whether one of them hands
+    on what it was given. If one does, the condition rests on code that it does not record.
     """
     if not assumption.pinned:
         raise ValueError(f"assumption {assumption.assumption_id} does not name the code it is about")
@@ -949,15 +950,27 @@ _ON_A_MAP = re.compile(r"\b(?:map|entry)\s*\(")
 def map_problem(native: NativeReproduction, contract: ComponentContract) -> str | None:
     """Why a native run may have started with a ``std::map`` that no program can build, if it may.
 
-    ``map(p, SIZE)`` leaves the order of the keys open, because no access to memory depends on it. Code that looks
-    up or inserts then takes a path that it never takes in a real program. A run of the whole program builds its
-    maps itself. For any other run, what counts are the conditions of the function that it started in.
+    A run of the whole program builds its maps itself.
     """
-    scoped = None if native.level is ReproductionLevel.PROGRAM else contract.function(native.started_at)
+    return None if native.level is ReproductionLevel.PROGRAM else keys_problem(
+        native.map_keys_ascending, native.started_at, contract)
+
+
+def keys_problem(ascending: bool | None, started_at: str, contract: ComponentContract) -> str | None:
+    """Why no program may be able to build the maps that a call starts with, if that is so.
+
+    ``map(p, SIZE)`` leaves the order of the keys open, because no access to memory depends on it. Code that looks
+    up or inserts then takes a path that it never takes in a real program. ``ascending`` is what the search found
+    out about that order. Where it does not know, the conditions of the function say whether there is a map.
+    """
+    if ascending is not None:
+        return None if ascending else (
+            "the run started with a std::map whose keys are not in order, and no program can build one")
+    scoped = contract.function(started_at)
     named = [row.precondition_id for row in (scoped.preconditions if scoped else ())
              if row.lean_expr is not None and _ON_A_MAP.search(row.lean_expr)]
     return None if not named else (
-        f"the run started with a std::map ({', '.join(named)} of {native.started_at}), and nothing checked that its keys "
+        f"the run started with a std::map ({', '.join(named)} of {started_at}), and nothing checked that its keys "
         "are in order")
 
 

@@ -75,6 +75,29 @@
     "camera.register_game_routes.-unnamed-.operator:173b8f3479": "this_:Ptr req:Ptr res:Ptr"
   },
   "outside": {
-    "getenv": "ptr (ptr)"
+    "_ZNKSt7__cxx1119basic_ostringstreamIcSt11char_traitsIcESaIcEE3strEv": "void (ptr, ptr)",
+    "_ZNKSt9basic_iosIcSt11char_traitsIcEEcvbEv": "i1 (ptr)",
+    "_ZNKSt9basic_iosIcSt11char_traitsIcEEntEv": "i1 (ptr)",
+    "_ZNSirsERi": "ptr (ptr, ptr)",
+    "_ZNSolsEPFRSt8ios_baseS0_E": "ptr (ptr, ptr)",
+    "_ZNSolsEi": "ptr (ptr, i32)",
+    "_ZNSolsEm": "ptr (ptr, i64)",
+    "_ZNSt7__cxx1119basic_istringstreamIcSt11char_traitsIcESaIcEEC1ERKNS_12basic_stringIcS2_S3_EESt13_Ios_Openmode": "void (ptr, ptr, i32)",
+    "_ZNSt7__cxx1119basic_istringstreamIcSt11char_traitsIcESaIcEED1Ev": "void (ptr)",
+    "_ZNSt7__cxx1119basic_ostringstreamIcSt11char_traitsIcESaIcEEC1Ev": "void (ptr)",
+    "_ZNSt7__cxx1119basic_ostringstreamIcSt11char_traitsIcESaIcEED1Ev": "void (ptr)",
+    "_ZSt7getlineIcSt11char_traitsIcESaIcEERSt13basic_istreamIT_T0_ES7_RNSt7__cxx1112basic_stringIS4_S5_T1_EE": "ptr (ptr, ptr)",
+    "_ZStlsISt11char_traitsIcEERSt13basic_ostreamIcT_ES5_PKc": "ptr (ptr, ptr)",
+    "_ZStlsISt11char_traitsIcEERSt13basic_ostreamIcT_ES5_c": "ptr (ptr, i8)",
+    "_ZStlsIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_St5_Setw": "ptr (ptr, i32)",
+    "_ZStlsIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_St8_SetfillIS3_E": "ptr (ptr, i8)",
+    "_ZStlsIcSt11char_traitsIcESaIcEERSt13basic_ostreamIT_T0_ES7_RKNSt7__cxx1112basic_stringIS4_S5_T1_EE": "ptr (ptr, ptr)",
+    "_ZStrsIcSt11char_traitsIcESaIcEERSt13basic_istreamIT_T0_ES7_RNSt7__cxx1112basic_stringIS4_S5_T1_EE": "ptr (ptr, ptr)",
+    "__isoc99_sscanf": "i32 (ptr, ptr, ptr)",
+    "connect": "i32 (i32, ptr, i32)",
+    "freeaddrinfo": "void (ptr)",
+    "getaddrinfo": "i32 (ptr, ptr, ptr, ptr)",
+    "getenv": "ptr (ptr)",
+    "socket": "i32 (i32, i32, i32)"
   }
 }
