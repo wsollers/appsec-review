@@ -51,13 +51,17 @@ def test_a_function_that_could_reach_beyond_memory_does_not_run(symbol: str) -> 
 
 
 def test_a_description_answers_for_a_function_that_must_not_run() -> None:
-    assert chosen_calls(calling("system"), ("a.c", "start"), {("system", "p")}) == (
+    assert chosen_calls(calling("system"), ("a.c", "start"), {("system", "p", "i")}) == (
         Outside("system", "system", "p", "i", chosen=True),
     )
 
 
-@pytest.mark.parametrize("described", [set(), {("system", "")}, {("unlink", "p")}], ids=["none", "arguments", "name"])
-def test_an_answer_needs_a_description_of_this_very_call(described: set[tuple[str, str]]) -> None:
+@pytest.mark.parametrize(
+    "described",
+    [set(), {("system", "", "i")}, {("system", "p", "l")}, {("unlink", "p", "i")}],
+    ids=["none", "arguments", "result", "name"],
+)
+def test_an_answer_needs_a_description_of_this_very_call(described: set[tuple[str, str, str]]) -> None:
     with pytest.raises(NotRecorded, match="calls system, and no assumption says in Lean what it may answer"):
         chosen_calls(calling("system"), ("a.c", "start"), described)
 

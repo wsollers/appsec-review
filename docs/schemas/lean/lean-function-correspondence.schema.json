@@ -712,7 +712,7 @@
               "type": "null"
             }
           ],
-          "description": "Null when no assumption describes the function."
+          "description": "Null when no assumption describes the function, or several do."
         },
         "recorded": {
           "type": "integer",
@@ -725,6 +725,29 @@
           "minimum": 0,
           "maximum": 9223372036854775807,
           "description": "Answers picked because they satisfy the description."
+        },
+        "assumption_ids": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 1024,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "description": "The assumptions about the function if there are several. Then assumption_id is null."
+        },
+        "untried": {
+          "type": "array",
+          "maxItems": 1024,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          },
+          "description": "Clauses of the assumptions that chosen answers may never have used, so nothing shows what the caller does then."
         }
       }
     },

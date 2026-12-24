@@ -696,28 +696,55 @@ def judge_stop(native: Run, model: Run, case: Case) -> Verdict:
 
 
 def judge_load(native: Run, model: Run, case: Case) -> Verdict:
-    """The model stopped at a load of an indeterminate value. Only the memory build can confirm it."""
+    """The model stopped at a load of an indeterminate value. Only the memory build can confirm it.
+
+    The address build goes on after the load, so only the memory build can say which calls came before it."""
     assert model.site is not None
     memory, here = native.memory, case.locate(model.site)
-    if memory is not None and memory.report.get("tool") == "memory":
+    if memory is None or memory.status in ("harness", "refused"):
+        return Verdict("inconclusive", UNOBSERVED[model.kind])
+    unwatched = case.unwatched(model.site)
+    if memory.report.get("tool") == "memory":
         there = report_location(memory.report, case.contracts)
         if there is None:
             return Verdict("inconclusive", ELSEWHERE)
-        if there == here:
-            if len(native.calls) <= len(model.calls):
-                if native.status == "refused":
-                    return Verdict("inconclusive", f"native calls {native.detail}, maybe before it reads the indeterminate value")
-                if stopped_elsewhere(native, here, case):
-                    return Verdict("inconclusive", ANOTHER_ERROR)
-            return Verdict("error", model.kind)
-        if why := case.unwatched(model.site):
-            return Verdict("inconclusive", why)
-        return Verdict("mismatch", f"indeterminate value read at {here} in the model, at {there} in native")
-    if memory is not None and memory.status in ("ok", "threw"):
-        if why := case.unwatched(model.site):
-            return Verdict("inconclusive", why)
+        if there != here:
+            if unwatched:
+                return Verdict("inconclusive", unwatched)
+            if any(f[0] in case.outside for f in memory.report.get("frames", [])):
+                return Verdict("inconclusive", OUTSIDE_READ)
+            return Verdict("mismatch", f"indeterminate value read at {here} in the model, at {there} in native")
+        if found := other_calls(memory, model):
+            return found
+        if len(native.calls) > len(model.calls):
+            return Verdict("error", model.kind)  # The address build got past the load, and ended after it.
+        if native.status == "refused":
+            return Verdict("inconclusive", f"native calls {native.detail}, maybe before it reads the indeterminate value")
+        if stopped_elsewhere(native, here, case):
+            return Verdict("inconclusive", ANOTHER_ERROR)
+        return Verdict("error", model.kind)
+    if unwatched:
+        return Verdict("inconclusive", unwatched)
+    # The memory build went past the load, so all calls of the model are behind it.
+    if len(memory.calls) > len(model.calls) and (found := other_calls(memory, model)):
+        return found
+    if memory.status in ("ok", "threw"):
         return Verdict("mismatch", f"model reads an indeterminate value at {here}, native does not")
     return Verdict("inconclusive", UNOBSERVED[model.kind])
+
+
+def other_calls(memory: Run, model: Run) -> Verdict | None:
+    """How the calls that the memory build made differ from those of the model, or None.
+
+    ``judge_calls`` has compared the model's calls with the address build, so a memory build that made others
+    took another path."""
+    theirs, mine = [c.detail for c in memory.calls], [c.detail for c in model.calls]
+    if theirs[: len(mine)] != mine:
+        return Verdict("inconclusive", OTHER_PATH)
+    if len(theirs) == len(mine):
+        return None
+    name = theirs[len(mine)].split()[0]
+    return Verdict("mismatch", f"native calls {name} (call {len(mine)}) before it reads the indeterminate value, the model does not")
 
 
 def stopped_elsewhere(native: Run, here: tuple[str, int] | None, case: Case) -> bool:

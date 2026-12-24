@@ -585,6 +585,8 @@ class Generator:
     def is_empty(self, d: dict[str, Any]) -> bool:
         if d.get("tag") not in ("DW_TAG_structure_type", "DW_TAG_class_type"):
             return False
+        if "DIFlagFwdDecl" in str(d.get("flags", "")):
+            return False  # The unit only declares it, so its members are missing here.
         for x in self.members(d):
             if x.get("tag") == "DW_TAG_member" and "DIFlagStaticMember" not in str(x.get("flags", "")):
                 return False
