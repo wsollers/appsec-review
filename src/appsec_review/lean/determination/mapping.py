@@ -91,7 +91,7 @@ from .render import (
     version_of,
 )
 from .result import DeterminationResult
-from .tracing import functions_at, may_be_generated
+from .tracing import functions_at, why_unclear
 from .unmodeled import may_wait, never_ends, not_modeled, why_may_wait
 from .vocabulary import (
     DependencyKind,
@@ -522,10 +522,12 @@ def _claimed_functions(claim: Claim, graph: CallGraph) -> frozenset[str]:
     for place in claim.locations:
         where = f"{place.path}:{place.start_line}"
         keys = functions_at(place, graph)
-        if not keys or may_be_generated(place, graph):
+        if not keys:
             raise NotRendered(UndecidedReason.CODE_NOT_TRACEABLE,
-                              f"no compiled function of the target is known to hold {where}" if not keys else
-                              f"{where} may run as part of a function that the compiler generated", where)
+                              f"no compiled function of the target is known to hold {where}", where)
+        if (why := why_unclear(place, graph)) is not None:
+            raise NotRendered(UndecidedReason.CODE_NOT_TRACEABLE,
+                              f"it is not clear which function the code at {where} belongs to: {why}", where)
         found |= keys
     return frozenset(found)
 

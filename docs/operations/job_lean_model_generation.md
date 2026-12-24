@@ -100,7 +100,7 @@ file of the manifest:
 | --- | --- |
 | `project`, `build_unit_id` | the other project |
 | `source_path`, `start_line`, `end_line`, `qualified_name` | the function there. Without lines and name, the row is about the whole file |
-| `code_elsewhere` | more lines that the function runs, such as the default value of a member |
+| `code_elsewhere` | more lines that the function runs, such as the default value of a member, and the line of its closing brace if another function begins there |
 | `function_ids` | the functions of the manifest it was compared with. Empty if the row is only about its lines, for example because only the other project has code there |
 | `result` | `same`, `different` or `not_compared` |
 | `reason` | the nearest difference, or why there was no comparison. Null for `same` |
@@ -766,6 +766,11 @@ the object then needs no proof.
 Code outside the build is not followed. What such a function does with memory comes from a hand-written rule in
 `lean/extract/pointers.py`, also for memory it keeps and uses in a later call, such as the buffer given to `setvbuf`
 or a value that SQLite releases later. A function without a rule counts as able to change everything it can reach.
+The arguments that `main` gets in `argv` belong to the program: C keeps what the program last stored in them, so outside
+code changes them only if it is given their address. The environment (`envp`) counts as memory of the library.
+Files, directory entries, times, results of `getenv`, requests of curl, and connections and statements of SQLite are
+memory of the library too, but hold no address of the program unless the program stores it there itself. What the
+program gives a library for later, such as an option of curl, is in the rules.
 
 It is worked out once for all contracts of a build profile, and only if one of them has such a fact. An answer
 belongs to the exact text of the fact. It has `obstacles` where something could not be followed, for example a file

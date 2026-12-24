@@ -414,17 +414,17 @@ def _ends(rule: str, ends: str, proof: str, value: str = "") -> MapLemma:
     text = "(t : StringAt m (.dyn b) 32 q N text)"
     statement, given = {
         "EndsNothing": (f"{head} : EndsAt {ends} m b 32 []", ""),
-        "EndsText": (f"{head} {{q : Ptr}} {{N : BitVec 64}} {{text : List Nat}} {text} :\n    EndsAt {ends} m b 32 text", " t"),
+        "EndsText": (f"{head} {{q : Ptr}} {{N : BitVec 64}} {{text : List Nat}} {text} :\n    EndsAt {ends} m b 32 (text.map .dyn)", " t"),
         "EndsTexts": (f"""\
-{head} {{q q' : Ptr}} {{N N' : BitVec 64}} {{text own : List Nat}}
-    {text} (v : StringAt m (.dyn b) 64 q' N' own) (far : ∀ e ∈ own, e ∉ text) :
-    EndsAt {ends} m b 32 (text ++ own)""", " t v far"),
+{head} {{q q' : Ptr}} {{N N' : BitVec 64}} {{text text' : List Nat}}
+    {text} (v : StringAt m (.dyn b) 64 q' N' text') (far : ∀ e ∈ text', e ∉ text) :
+    EndsAt {ends} m b 32 ((text ++ text').map .dyn)""", " t v far"),
         "EndsTextAnd V": (f"""\
-{head} {{q : Ptr}} {{N : BitVec 64}} {{text own : List Nat}}
+{head} {{q : Ptr}} {{N : BitVec 64}} {{text : List Nat}} {{own : List BlockId}}
     {text} (v : EndsAt {value} m b 64 own)
-    (far : ∀ e ∈ own, e ∉ text ∧ e ≠ b) : EndsAt {ends} m b 32 (text ++ own)""", " t v far"),
+    (far : ∀ e ∈ own, (∀ a ∈ text, e ≠ .dyn a) ∧ e ≠ .dyn b) : EndsAt {ends} m b 32 (text.map .dyn ++ own)""", " t v far"),
         "EndsNumberAnd V": (f"""\
-{head} {{n : Nat}} {{own : List Nat}} (hb : Blk m (.dyn b) .new 16 n) (hn : 40 ≤ n)
+{head} {{n : Nat}} {{own : List BlockId}} (hb : Blk m (.dyn b) .new 16 n) (hn : 40 ≤ n)
     (v : EndsAt {value} m b 40 own) : EndsAt {ends} m b 32 own""", " hb hn v"),
     }[rule]
     return MapLemma("ends", statement, f"  {proof}{given}", True)
@@ -470,9 +470,9 @@ def _offered(row: _Match) -> MapLemma:
     wp ({call} (.loc r 0)) Q E m""", f"""\
   wp_imp ({rule} hr v (node_block h hb) (Shape.node_wide size)) fun _ m' ⟨e, s⟩ => by subst e; exact q m' s""", True)
     return MapLemma("erase", f"""\
-{head} {{b : Nat}} {{l1 l2 own : List Nat}} {{Q : Ptr → Mem → Prop}}
+{head} {{b : Nat}} {{l1 l2 : List Nat}} {{own : List BlockId}} {{Q : Ptr → Mem → Prop}}
     (h : nodes m size (.loc c i) = some (l1 ++ b :: l2)) (ends : EndsAt {row.open["D"]} m b 32 own)
-    (ho : ∀ e ∈ own, e < m.dyn.size ∧ c ≠ .dyn e ∧ e ∉ l1 ++ b :: l2)
+    (ho : ∀ e ∈ own, rank e < m.dyn.size ∧ c ≠ e ∧ ∀ a ∈ l1 ++ b :: l2, e ≠ .dyn a)
     (q : ∀ m', nodes m' size (.loc c i) = some (l1 ++ l2) → Same (Kept c i (l1 ++ b :: l2) b own) m m' →
       Q (startOr (.loc c (i + 8)) l2.head?) m') :
     wp ({call} (.loc c i) (start b)) Q E m""", f"""\

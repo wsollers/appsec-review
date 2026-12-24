@@ -205,6 +205,37 @@ no claim is refuted (`correspondence_missing`), and a gap names what was lost.
   search step with their causes. If that was every input, the claim is undecided with `inputs_not_compared`.
 - **A confirmation** never depends on these records, because the native code failed as well.
 
+### Claimed code that no comparison ran
+
+The [model comparison](job_lean_correspondence.md#which-lines-the-inputs-reached) says something about the code that its
+inputs ran and nothing about the rest. A model can be wrong there without any sign of it. A finding is therefore
+only refuted if an input on which the model and the compiled function agreed ran the code that the finding names.
+Otherwise it is undecided with `claimed_place_not_compared`, and the search for a proof doesn't start.
+
+- **Which lines count:** Every named line that has code, in every function of the statement that contains it. That
+  includes code from a header that the compiler put into the function.
+- **A finding about a whole function** needs all of the function's recorded lines. It is one that gives no lines, or
+  only lines before the first one with code. The line on which a function begins isn't enough, because every call
+  reaches it.
+- **Code that wasn't recorded** counts as not run. That is a record without `places`, a named line that has no code,
+  and code that only runs while an exception passes through.
+- **After a change elsewhere in the file** the named lines are found again as long as the function's own text is the
+  same. Code from another file can't be found again, so a finding there needs a new comparison.
+- **A bounded comparison** needs this too. A model that was proved to do the same as the compiled function doesn't.
+- **A confirmation** never depends on this, because the native code failed as well.
+
+What the comparisons left out elsewhere doesn't stop a refutation, but the result shows it:
+
+- `correspondence[].lines` lists for each function the code that no agreed input ran (`not_reached`), the lines of
+  which only a part ran (`partly_reached`), files whose lines can't be found again (`unplaced`), and how many inputs
+  returned (`returned`). It is left out if nobody recorded it.
+- `claimed_lines` is about the finding's own lines. `partly_reached` are those of which only a part ran, such as an
+  `if (a && b)` whose second condition was never evaluated. `no_code` are those without recorded code, next to others
+  that ran. The field is left out if there are none.
+
+Code that no input can reach looks the same as code that the inputs missed. A finding there stays undecided
+([T-5297](../TODO.md#t-5297-refute-findings-about-code-that-no-input-can-reach)).
+
 ### Functions that are said never to return
 
 A model stops at the call of such a function, so everything after the call counts as never reached. If the
