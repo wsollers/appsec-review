@@ -68,9 +68,9 @@ prod stack to dev the same way.
 | `copilot-carbon-prod` | `profiles/copilot-carbon-prod.toml` merged over `appsec-review.toml` | Gemini 4 Carbon through Copilot (`gemini-4-carbon`) at `high` reasoning across all jobs and roles, including `strong` | prod-like per-call token/timeout/turn limits (`800k`/`256k`, `600-2400s`), exploration, `7` teams, `"all"` packages and `10B`/`1B` aggregate AI budgets |
 | `copilot-prod-astra-6.2` | `profiles/copilot-prod-astra-6.2.toml` merged over `appsec-review.toml` | GPT 6.2 Astra through Copilot (`gpt-6.2-astra`) at `high` reasoning across all jobs and roles, including `strong` | prod-like per-call token/timeout/turn limits (`800k`/`256k`, `600-2400s`), exploration, `7` teams, `"all"` packages and `10B`/`1B` aggregate AI budgets |
 | `copilot-prod-opus-5.5` | `profiles/copilot-prod-opus-5.5.toml` merged over `appsec-review.toml` | Claude Opus 5.5 through Copilot (`claude-opus-5.5`) at `high` reasoning across all jobs and roles, including `strong` | prod-like per-call token/timeout/turn limits (`800k`/`256k`, `600-2400s`), exploration, `7` teams, `"all"` packages and `10B`/`1B` aggregate AI budgets |
-| `copilot-prod-opus-5.6` | [`profiles/copilot-prod-opus-5.6.toml`](../../profiles/copilot-prod-opus-5.6.toml) merged over `appsec-review.toml` | Controlled Wave-7 production counterpart to `copilot-prod-neon-hydrogen`: `claude-opus-5.6` through Copilot across every primary, analytical, reviewer, Club, PoC, remediation, and Lean role (`high` on analytical/adversarial/verifier/judge/reviewer/PoC/Lean; `medium` on build, OWASP `direct` worker, triage, hunt `planner`, Club `fast`, and remediation writer; `<=200k` in / `32,768` out, `360-480s`) with `gemini-4-hydrogen` (`high`) on `models.fallback` for Attempt-2 cyber-refusal failover, and `claude-sonnet-5.5` (`high`) to check the Lean statements | `max_attempts = 3`, `require_distinct_model_for_ship_blocking = false`, `7` review teams, `6` club teams (`max_concurrent_inflight_calls = 12`, 100% allocated to `claude-opus-5.6`), `max_reanalysis_bounces = 1`, Lean `max_candidates = 300`, `"all"` packages, `10B` in / `1B` out (`page_size = 25`) budgets |
-| `copilot-prod-neon` | [`profiles/copilot-prod-neon.toml`](../../profiles/copilot-prod-neon.toml) merged over `appsec-review.toml` | Tri-family Copilot production profile: `gemini-4-neon` (`high` on discovery, `inside_out`, reconciliation, conflict-gated `adjudication_judge` with `r3_tiebreak_enabled = true`, and PoC; `medium` on hunt `planner`, OWASP `direct` assessment with `800`-line bounds, and remediation writing; `<=200k` in / `32,768` out, `300-360s`, 3-tier timeout ladder + `gemini-4-hydrogen` `high` Attempt-3/refusal rescue); `claude-sonnet-5.5` (`high`, `<=200k` in / `64,000` out, `300s`) on 3rd-family blind `independent_verifier` (`ship_blocking` eligible across both Neon & Astra origins); `gpt-6.3-astra` (`high`, `<=256k` in / `128k` out, `300s`) on target/build planning, post-build, SCA, triage, Club Turn-0 framing & `outside_in`, Blue falsification, and remediation/OWASP review | tight per-call timeouts (`300-360s`, `1200s` club workers), `selective_followup_enabled = true`, `max_reanalysis_bounces = 2` (ISR + Club), consolidated `red_output` (`196,608` bytes, `16` proposals, `128` obligations), `max_concurrent_inflight_calls = 28`, exploration, `7` review teams (`14` club teams), `"all"` packages and `10B` in / `1B` out (`page_size = 100`) budgets |
-| `copilot-prod-neon-hydrogen` | [`profiles/copilot-prod-neon-hydrogen.toml`](../../profiles/copilot-prod-neon-hydrogen.toml) merged over `appsec-review.toml` | Astra-free Copilot production profile: `gemini-4-neon` across every AI-calling role (`high` on discovery, `inside_out`, reconciliation, Blue, blinded `independent_verifier`, conflict-gated `adjudication_judge`, OWASP/remediation reviewers, target planning, post-build, SCA, and PoC; `medium` on build repair, OWASP `direct` worker, Club `outside_in`, triage, hunt `planner`, and remediation writer; `<=200k` in / `32,768` out, `300-360s`) with automatic `gemini-4-hydrogen` (`high`) failover on Attempt-3 deliberation timeouts and Attempt-2 hard/JSON cyber refusals (`models.fallback = gemini-4-hydrogen` verified at intake preflight) | `max_attempts = 3` (ISR + PoC + Club + remediation + `retries = 2` on all 5 single-model jobs), `require_distinct_model_for_ship_blocking = false`, `7` review teams, `6` club teams (`max_concurrent_inflight_calls = 12`, 100% allocated to `gemini-4-neon`), `max_reanalysis_bounces = 1`, `"all"` packages, `10B` in / `1B` out (`page_size = 100`) budgets |
+| `copilot-prod-opus-5.6` | [`profiles/copilot-prod-opus-5.6.toml`](../../profiles/copilot-prod-opus-5.6.toml) merged over `appsec-review.toml` | Controlled Wave-7 production counterpart to `copilot-prod-neon-hydrogen`: `claude-opus-5.6` through Copilot across every primary, analytical, reviewer, Club, PoC, remediation, and Lean role (`high` on analytical/adversarial/verifier/judge/reviewer/PoC/Lean; `medium` on build, OWASP `direct` worker, triage, hunt `planner`, Club `fast`, and remediation writer; `<=200k` in / `32,768` out, `360-480s`) with `gemini-4-hydrogen` (`high`) on `models.fallback` for timeouts, the [refusal list](#when-a-copilot-model-refuses) for refused requests, and `claude-sonnet-5.5` (`high`) to check the Lean statements | `max_attempts = 3`, `require_distinct_model_for_ship_blocking = false`, `7` review teams, `6` club teams (`max_concurrent_inflight_calls = 12`, 100% allocated to `claude-opus-5.6`), `max_reanalysis_bounces = 1`, Lean `max_candidates = 300`, `"all"` packages, `10B` in / `1B` out (`page_size = 25`) budgets |
+| `copilot-prod-neon` | [`profiles/copilot-prod-neon.toml`](../../profiles/copilot-prod-neon.toml) merged over `appsec-review.toml` | Tri-family Copilot production profile: `gemini-4-neon` (`high` on discovery, `inside_out`, reconciliation, conflict-gated `adjudication_judge` with `r3_tiebreak_enabled = true`, and PoC; `medium` on hunt `planner`, OWASP `direct` assessment with `800`-line bounds, and remediation writing; `<=200k` in / `32,768` out, `300-360s`, 3-tier timeout ladder with `gemini-4-hydrogen` `high` on Attempt 3); `claude-sonnet-5.5` (`high`, `<=200k` in / `64,000` out, `300s`) on 3rd-family blind `independent_verifier` (`ship_blocking` eligible across both Neon & Astra origins); `gpt-6.3-astra` (`high`, `<=256k` in / `128k` out, `300s`) on target/build planning, post-build, SCA, triage, Club Turn-0 framing & `outside_in`, Blue falsification, and remediation/OWASP review | tight per-call timeouts (`300-360s`, `1200s` club workers), `selective_followup_enabled = true`, `max_reanalysis_bounces = 2` (ISR + Club), consolidated `red_output` (`196,608` bytes, `16` proposals, `128` obligations), `max_concurrent_inflight_calls = 28`, exploration, `7` review teams (`14` club teams), `"all"` packages and `10B` in / `1B` out (`page_size = 100`) budgets |
+| `copilot-prod-neon-hydrogen` | [`profiles/copilot-prod-neon-hydrogen.toml`](../../profiles/copilot-prod-neon-hydrogen.toml) merged over `appsec-review.toml` | Astra-free Copilot production profile: `gemini-4-neon` across every AI-calling role (`high` on discovery, `inside_out`, reconciliation, Blue, blinded `independent_verifier`, conflict-gated `adjudication_judge`, OWASP/remediation reviewers, target planning, post-build, SCA, and PoC; `medium` on build repair, OWASP `direct` worker, Club `outside_in`, triage, hunt `planner`, and remediation writer; `<=200k` in / `32,768` out, `300-360s`) with automatic `gemini-4-hydrogen` (`high`) failover on Attempt-3 deliberation timeouts (`models.fallback = gemini-4-hydrogen` verified at intake preflight) and the [refusal list](#when-a-copilot-model-refuses) for refused requests | `max_attempts = 3` (ISR + PoC + Club + remediation + `retries = 2` on all 5 single-model jobs), `require_distinct_model_for_ship_blocking = false`, `7` review teams, `6` club teams (`max_concurrent_inflight_calls = 12`, 100% allocated to `gemini-4-neon`), `max_reanalysis_bounces = 1`, `"all"` packages, `10B` in / `1B` out (`page_size = 100`) budgets |
 | `copilot-prod-neon-no-build` | [`profiles/copilot-prod-neon-no-build.toml`](../../profiles/copilot-prod-neon-no-build.toml) merged over `appsec-review.toml` | Controlled source-only A/B counterpart to `copilot-prod-neon` (`[build_capture] mode = "disabled"`, equivalent to `--profile copilot-prod-neon --no-build`) | Identical model routing, limits, team capacity and budgets to `copilot-prod-neon`, with target builds, compiler-artifact collection, sanitizer rebuilds and build-mode CodeQL policy-disabled (`SKIPPED_POLICY`) while source-only scanners and source-mode CodeQL run unchanged |
 | `copilot-prod-hybrid` | [`profiles/copilot-prod-hybrid.toml`](../../profiles/copilot-prod-hybrid.toml) merged over `appsec-review.toml` | Tri-family Copilot production alias sharing the same `gemini-4-neon` + `claude-sonnet-5.5` (`independent_verifier`) + `gpt-6.3-astra` routing and Hydrogen rescue behavior as `copilot-prod-neon` | identical timeouts (`300-360s`), `red_output`, `selective_followup_enabled = true`, `max_reanalysis_bounces = 2`, `14` club inflight, `7` review / `6` club teams, `"all"` packages and `10B` in / `1B` out (`page_size = 100`) budgets |
 | `copilot-fast-triage` | [`profiles/copilot-fast-triage.toml`](../../profiles/copilot-fast-triage.toml) merged over `appsec-review.toml` | Role-specialized Copilot fast-triage hybrid: `gemini-4-carbon` on discovery, OWASP worker, PoC/remediation writing and conflict-gated `adjudication_judge` (`when = "conflict"`, `r3_tiebreak_enabled = false`); distinct `gpt-6.3-astra` on planning, build, post-build, SCA, triage, `blue_team_refuter`, `independent_verifier` (`ship_blocking` eligible), and blinded review | fast 45-minute (`2,700s`), `1,500`-turn, `50M`-token (`45M` in / `5M` out) inference ceiling, `4` teams, `40` packages, `exploration_enabled = false`, `selective_followup_enabled = false`, `max_reanalysis_bounces = 0`, `job_independent_review_club` disabled (`enabled = false`) |
@@ -187,7 +187,8 @@ alter historical runs.
 
 Use the dedicated login below, verify the authenticated account and enabled exact model IDs,
 and verify reasoning and transport limit support before launching. Catalog verification is not
-an inference smoke test or proof of production-limit enforcement. There is no model substitution.
+an inference smoke test or proof of production-limit enforcement. Only a refusal moves a request to
+another model; see [When a Copilot model refuses](#when-a-copilot-model-refuses).
 After all existing Dagster runs are terminal and image pins pass:
 
 ```bash
@@ -202,6 +203,46 @@ PowerShell uses `-Profile copilot-carbon-prod` on the corresponding scripts. Reb
 dependencies, SDK/runtime or verifier need changing; profile TOML is mounted source, not an
 image payload. All Copilot-backed profiles use the same Copilot image
 tag and overlay; changing profiles does not change the login or borrow Git credentials.
+
+## When a Copilot model refuses
+
+Some models refuse security questions that others answer. A refused request goes to the next model of
+this list in [`appsec-review.toml`](../../appsec-review.toml), until one answers:
+
+```toml
+[inference]
+refusal_fallback_models = ["gemini-4-neon", "gemini-helium", "gemini-4-hydrogen", "claude-opus-5.5"]
+```
+
+| Question | Answer |
+| --- | --- |
+| Which calls | Every model call of a review job that uses `copilot-sdk`, except those of `job_lean_statement_check` ([T-5295](../TODO.md#t-5295-finish-the-fallback-for-refused-model-calls)). Other providers keep their behavior, and nothing is sent to a provider that the run doesn't use. |
+| What starts it | Only a refusal: a content-filter error, a reply that says the model won't answer, or such a sentence inside the JSON answer. Timeouts, invalid answers and other errors take their usual path, including the Gemini steps after a timeout. |
+| What is sent | The same request. Only the model changes. A reasoning level that the next model doesn't have becomes its next lower one, and its token limits can only make the request's limits smaller. |
+| How often | One call per model, without the model that refused. These calls don't use up the job's own attempts (`max_attempts`). They do count in its token budget, its cost and its deadline, so either can end the list early. |
+| After an answer | The answering model keeps the rest of that conversation, for example the next turns of a review cell. A new cell starts with the configured model again. |
+| A malformed answer | It counts as an answer. The job asks the same model to correct it, as it would the configured model. |
+| No model answers | The same gap as without the list. It names each model that refused, and each that failed for another reason. |
+
+**In a run:** each record of an answer has `refusal_fallback` with the requested model, the answering
+model and the models that refused. The event `MODEL_REFUSAL_FALLBACK` and the metrics count this per job
+([telemetry](../architecture/telemetry.md)). Stored answers and recordings stay separate per model.
+Rules that need two different models compare the models that answered. The order is fixed, so a verifier
+can end up on the author's model. Its result then doesn't count as confirmed by a different model.
+
+**Lean jobs:** the author of the statements and the writer of the proofs use the list too. Each try in their
+records names the model that answered and, in `refused_by`, those that refused. An answer counts the same
+from any model: Lean checks each proof, and another agent checks each statement. A proof search that found
+nothing runs again once the list changes.
+
+**Before a run:** `job_review_intake` checks that the account can use the listed models. A missing one is
+a gap, not a reason to block the review; at a refusal it is skipped.
+
+**Switch it off** with `refusal_fallback_models = []`, in `appsec-review.toml` or in a profile. Do this
+for a comparison of models, where an answer from another model would distort the result.
+
+The second model that some jobs try after a timeout (the club's reconciliation, the OWASP assessment)
+doesn't get requests that a Copilot model refused.
 
 ## Copilot with a separate GitHub identity
 
@@ -231,7 +272,8 @@ credential helper and GitHub CLI configuration are not changed.
 The check above authenticates and checks the model catalog, without starting a review or making
 an inference request. Missing login, missing SDK/runtime, disabled models, unavailable exact model
 IDs fail explicitly; reasoning support must also be verified and is checked when sending a
-model request. There is no model or account fallback.
+model request. There is no other account to fall back to, and only a
+[refusal](#when-a-copilot-model-refuses) moves a request to another model.
 Copilot's Haiku ID is dotted (`claude-haiku-5.5`); Claude CLI's is `claude-haiku-5-5`.
 The inherited profiles described above are separate selections. Do not change to a different
 model merely to pass preflight.

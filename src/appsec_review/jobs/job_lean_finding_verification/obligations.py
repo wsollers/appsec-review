@@ -14,6 +14,7 @@ from appsec_review.inference import (
     Infer,
     ModelOutputError,
     ModelRequest,
+    ModelResult,
     ProviderError,
     emit_remediation_exhausted,
     emit_remediation_started,
@@ -24,6 +25,7 @@ from appsec_review.inference import (
     resolve_response_remediation_attempts,
 )
 from appsec_review.inference.errors import ModelTimeout
+from appsec_review.inference.refusal_fallback import RefusalFallback, refusal_fallback_of, unanswered_refusal
 from appsec_review.inference.response_contract import compile_response_contract
 from appsec_review.interchange import ProducerStatus
 from appsec_review.jobs.accepted_review import open_source_context_core
@@ -44,6 +46,7 @@ from appsec_review.lean import (
     safe_item_call,
     validate_lean_document,
 )
+from appsec_review.observability.model_calls import call_model
 from appsec_review.runtime import execution_safety as safety
 from appsec_review.runtime.job import JobContext
 from appsec_review.runtime.units import UnitContext
@@ -593,6 +596,18 @@ def _select_modules_for_candidate(
     return selected
 
 
+def measured(infer: Infer, unit: UnitContext) -> Infer:
+    """Every call, also one to a fallback model, in the telemetry of the run."""
+    def call(request: Any, *, timeout_seconds: int) -> ModelResult:
+        job = unit.job
+        return call_model(
+            infer, request, timeout_seconds=timeout_seconds, run_root=Path(job.run_root), run_id=job.run_id,
+            job_id=job.config.job_id, attempt_id=job.attempt_id, step_id=unit.step_id, task_id=unit.task_id,
+            retry_count=getattr(request, "remediation_attempt", 0),
+        )
+    return call
+
+
 def formulate_obligations_unit(
     unit: UnitContext,
     settings: LeanFindingVerificationSettings,
@@ -690,6 +705,7 @@ def formulate_obligations_unit(
             }
     elif modeled_indices:
         assert effective_infer is not None
+        model_call = measured(effective_infer, unit)
         guidance_prompt, guidance_sha256 = publish_worker_guidance(
             repository_root,
             run_root,
@@ -816,6 +832,15 @@ def formulate_obligations_unit(
                 max_output_tokens=profile.max_output_tokens,
             )
 
+            asked_model = profile.model
+
+            def _ask(req: ModelRequest) -> ModelResult:
+                nonlocal asked_model
+                asked_model = req.model
+                return model_call(req, timeout_seconds=profile.timeout_seconds)
+
+            refusals = RefusalFallback()
+            answered_by: dict[str, Any] | None = None
             current_req = base_request
             rem_used = 0
             provider_attempts = 0
@@ -828,7 +853,8 @@ def formulate_obligations_unit(
                 parsed_prop: Any = None
                 total_calls += 1
                 try:
-                    result = effective_infer(current_req, timeout_seconds=profile.timeout_seconds)
+                    result = refusals.call(_ask, current_req, retry=total_calls > 1)
+                    answered_by = refusal_fallback_of(result)
                     raw_out = result.raw_response
                     parsed_prop = result.proposal
                     validated = validate_obligation_proposal(
@@ -846,7 +872,7 @@ def formulate_obligations_unit(
                             role=WORKER_ROLE,
                             cell_id=cand.claim_id,
                             provider=profile.provider,
-                            model=profile.model,
+                            model=asked_model,
                             run_root=run_root,
                             job_id=job_ctx.config.job_id,
                         )
@@ -862,6 +888,7 @@ def formulate_obligations_unit(
                             "remediation_attempts_used": rem_used,
                             "proposal": validated,
                             "errors": recorded_errors,
+                            **({"refusal_fallback": answered_by} if answered_by else {}),
                         },
                     )
                     return {
@@ -869,8 +896,10 @@ def formulate_obligations_unit(
                         "status": "formulated" if validated["disposition"] == "formulated" else validated["disposition"],
                         "proposal": validated,
                         "reason": validated["rationale"],
+                        **({"refusal_fallback": answered_by} if answered_by else {}),
                     }
                 except (ObligationProposalRejected, ModelOutputError) as exc:
+                    answered_by = refusal_fallback_of(exc) or answered_by
                     remediable = isinstance(exc, ObligationProposalRejected) or is_remediable_output_failure(
                         exc,
                         raw_output=raw_out,
@@ -895,7 +924,7 @@ def formulate_obligations_unit(
                             role=WORKER_ROLE,
                             cell_id=cand.claim_id,
                             provider=profile.provider,
-                            model=profile.model,
+                            model=asked_model,
                             run_root=run_root,
                             job_id=job_ctx.config.job_id,
                         )
@@ -914,7 +943,7 @@ def formulate_obligations_unit(
                             role=WORKER_ROLE,
                             cell_id=cand.claim_id,
                             provider=profile.provider,
-                            model=profile.model,
+                            model=asked_model,
                             run_root=run_root,
                             job_id=job_ctx.config.job_id,
                         )
@@ -937,6 +966,7 @@ def formulate_obligations_unit(
                             "remediation_attempts_used": rem_used,
                             "proposal": None,
                             "errors": recorded_errors[:16],
+                            **({"refusal_fallback": answered_by} if answered_by else {}),
                         },
                     )
                     return {
@@ -950,6 +980,7 @@ def formulate_obligations_unit(
                     raise
                 except Exception as exc:  # noqa: BLE001
                     provider_attempts += 1
+                    answered_by = refusal_fallback_of(exc)
                     err_desc = f"{type(exc).__name__}: {exc}"[:300]
                     recorded_errors.append(err_desc)
                     is_timeout = isinstance(exc, (ModelTimeout, TimeoutError))
@@ -957,6 +988,7 @@ def formulate_obligations_unit(
                         (settings.retry.retry_on_timeout if is_timeout else settings.retry.retry_on_provider_error)
                         and isinstance(exc, (ProviderError, ModelTimeout, TimeoutError, RuntimeError, OSError))
                         and not safety.active()
+                        and not unanswered_refusal(exc)
                         and provider_attempts < settings.retry.max_attempts
                     )
                     if can_retry:
@@ -981,6 +1013,7 @@ def formulate_obligations_unit(
                             "remediation_attempts_used": rem_used,
                             "proposal": None,
                             "errors": recorded_errors[:16],
+                            **({"refusal_fallback": answered_by} if answered_by else {}),
                         },
                     )
                     return {

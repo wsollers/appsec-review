@@ -652,7 +652,13 @@ assumption. Two changes don't show in these pins:
 A contract can state a fact about an object that several functions share, for example that a counter never
 goes above 4. Such an assumption has `keepers`, the functions that keep it true. This job follows the pointers of
 each program that the contract names and lists every compiled function that can write, release or create such an
-object. The [statement check](job_lean_statement_check.md) needs that list.
+object. The [statement check](job_lean_statement_check.md) needs that list. Each manifest repeats the answers about
+its own contract in `fact_access` (null if nobody looked), because a member of the object's class that cannot change
+the object then needs no proof.
+
+Code outside the build is not followed. What such a function does with memory comes from a hand-written rule in
+`lean/extract/pointers.py`, also for memory it keeps and uses in a later call, such as the buffer given to `setvbuf`
+or a value that SQLite releases later. A function without a rule counts as able to change everything it can reach.
 
 It is worked out once for all contracts of a build profile, and only if one of them has such a fact. An answer
 belongs to the exact text of the fact. It has `obstacles` where something could not be followed, for example a file
@@ -1103,7 +1109,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L691) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L693) |
 
 ### Accepted input declarations
 

@@ -26,6 +26,7 @@ from appsec_review.config.inference_review import InferenceSecurityReviewSetting
 from appsec_review.guidance.compose import compose_bundle, load_registry, pin_bundle, render_prompt
 from appsec_review.inference import ModelResult, ReviewModelRequest
 from appsec_review.inference.execution import CallContext
+from appsec_review.inference.refusal_fallback import FALLBACK_PROVIDER
 from appsec_review.inference.response_remediation import resolve_response_remediation_attempts
 from appsec_review.jobs.job_independent_review_club.dissection_scope import (
     DISSECTION_ENTITY_PREFIXES,
@@ -2816,7 +2817,10 @@ def preverify_independent_club_propositions(
                 used_last_resort_non_distinct = False
                 executed_provider, executed_model = _executed_model_from_outcome(outcome, active_spec)
                 if (
-                    outcome.record.status is not CellStatus.SUCCEEDED
+                    # A refused Copilot request has already been to every model of the refusal fallback,
+                    # or the fallback is switched off.
+                    not (outcome.refused and active_spec.provider == FALLBACK_PROVIDER)
+                    and outcome.record.status is not CellStatus.SUCCEEDED
                     and outcome.record.status is not CellStatus.NOT_LAUNCHED
                     and not any(
                         g.gap_class in {GapClass.AUTHORITY_ERROR, GapClass.BUDGET_GAP}

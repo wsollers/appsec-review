@@ -461,7 +461,9 @@ class _Generation:
         blocking = blocking_functions(contract, program, profile.graph)
         package, rebound = self.model(name, folder, contract, program, profile, blocking)
         manifest = replace(package.manifest, build=replace(package.manifest.build, project=profile.root),
-                           other_builds=profile.others.rows(package.manifest))
+                           other_builds=profile.others.rows(package.manifest),
+                           fact_access=None if profile.access is None else tuple(
+                               row for row in profile.access.facts if row.contract_id == name))
         if problems := check_manifest(manifest, rebound.contract):
             raise ValueError("; ".join(problems))
         document = manifest.to_dict()

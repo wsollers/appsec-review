@@ -409,6 +409,11 @@ def _rests_on(row: FindingDecision, answers: Answers) -> Iterator[Line | Bullets
     proved = sum(fact.proof is not None for _, fact in row.facts)
     yield (Strong("Proved: "), "the statement itself" + (
         f", and {many(proved, 'proof')} that the target's own objects are as it needs them." if proved else "."))
+    if row.unchanging:
+        yield (Strong("Read from the compiled code by following every pointer, not proved: "),
+               f"{many(len({member.key for _, member in row.unchanging}), 'function')} of the objects' classes that the "
+               "contract does not mention cannot change what is proved about the objects. They are listed under the "
+               "facts about objects. ", *_LIBRARY_RULES)
     if searched := row.resting_on(Ground.SEARCHED):
         yield (Strong("Confirmed by a search of every program and of what it links: "),
                f"{many(len(searched), 'assumption')}.")
@@ -591,6 +596,10 @@ def _checks(row: FindingDecision, places: Places, *, only_open: bool = False) ->
     yield Details(f"{title} ({len(table)})", (Table(("Question", "Answer", "Its reason", "Agents"), tuple(table)),))
 
 
+_LIBRARY_RULES: Line = (Strong("Assumed: "), "functions outside the build change only what a hand-written rule for "
+                        "each of them says. A function without a rule counts as able to change everything it can reach.")
+
+
 def _facts(row: FindingDecision, places: Places) -> Iterator[Block]:
     if not row.facts:
         return
@@ -600,8 +609,13 @@ def _facts(row: FindingDecision, places: Places) -> Iterator[Block]:
         proof: Line = (places.document(contract_id or row.contract_id, fact.proof, "proved") if fact.proof
                        else fact.problem or "not proved")
         table.append((Code(fact.fact), Code(function), proof, Code(contract_id) if contract_id else "this one"))
+    left_out = tuple((Code(member.fact), Code(member.name), "the hand-written library rules",
+                      Code(contract_id) if contract_id else "this one") for contract_id, member in row.unchanging)
     yield Details(f"Facts about objects ({len(table)})", (
-        Table(("Fact", "Kept by", "Result", "Contract"), tuple(table)),))
+        Table(("Fact", "Kept by", "Result", "Contract"), tuple(table)),
+        *((Para((Strong("Not mentioned in the contract, and no proof needed: "), "in the contract's programs these "
+                 "functions cannot change the object. ", *_LIBRARY_RULES)),
+           Table(("Fact", "Function", "Assumed for this", "Contract"), left_out)) if left_out else ())))
 
 
 _BASIS = {

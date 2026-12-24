@@ -851,9 +851,9 @@ def test_cells_turn_k_content_filter_and_model_output_error_retry_in_place_and_e
         (1, "gemini-4-neon", "high"),
         (2, "gemini-4-neon", "high"),
         (3, "gemini-4-neon", "high"),
-        (3, "gemini-4-hydrogen", "high"),
-        (3, "gemini-4-hydrogen", "high"),
-        (4, "gemini-4-hydrogen", "high"),
+        (3, "gemini-helium", "high"),
+        (3, "gemini-helium", "high"),
+        (4, "gemini-helium", "high"),
     ]
     cf_receipt = _load_receipt(out_cf.receipt_paths[0], cell_fingerprint(spec, cap), 1)
     assert cf_receipt["turns"][3]["execution"]["retry_count"] == 0

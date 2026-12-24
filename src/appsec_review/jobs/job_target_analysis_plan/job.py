@@ -596,7 +596,8 @@ def build_job(*, infer: Infer | None = None, fail_task: str | None = None) -> Jo
         plan["coverage_gaps"] = [*plan["coverage_gaps"], *gaps]
         _publish_build_graph(plan)
         plan["feedback"] = [{"cache_key": value["cache_key"], "cache_hit": value["cache_hit"],
-                             "calls": value["calls"], "status": value["status"], "metrics": value["metrics"]}
+                             "calls": value["calls"], "status": value["status"], "metrics": value["metrics"],
+                             **({"refusal_fallback": value["refusal_fallback"]} if "refusal_fallback" in value else {})}
                             for value in results]
         plan["contradictions"] = [*plan.get("contradictions", []), *errors[:20]]
         return {"plan": plan, "gaps": gaps, "model_calls": sum(value["calls"] for value in results),

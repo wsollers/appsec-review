@@ -22,6 +22,9 @@ from appsec_review.inference import (
     is_remediable_output_failure,
 )
 from appsec_review.inference.errors import CopilotRoutingError, ExecutionContractError, ModelTokenCapExceeded
+from appsec_review.inference.refusal_fallback import (
+    FALLBACK_PROVIDER, RefusalFallback, resolve_refusal_fallback_models, unanswered_refusal,
+)
 from appsec_review.inference.response_contract import compile_response_contract
 from appsec_review.lean.contracts import LeanModelProfile, LeanRetrySettings
 from appsec_review.lean.determination.identity import Agent, Cost
@@ -57,7 +60,11 @@ class Fault(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class Reply(Generic[T]):
-    """One model call. ``answer`` is null when the call gave nothing usable, and ``fault`` says why."""
+    """One question to the model. ``answer`` is null when it gave nothing usable, and ``fault`` says why.
+
+    ``refused_by`` has the models that refused the question before the one that ``agent`` names was asked,
+    or all that refused when no model answered. ``cost`` includes their calls.
+    """
 
     answer: T | None
     fault: Fault | None
@@ -68,6 +75,7 @@ class Reply(Generic[T]):
     agent: Agent
     asked: Mapping[str, Any]
     answered: Any
+    refused_by: tuple[str, ...] = ()
 
 
 class ModelAgent(Generic[T]):
@@ -75,6 +83,7 @@ class ModelAgent(Generic[T]):
 
     ``read`` turns a raw answer into its value, or says what is wrong with its form. It gets the
     question too. ``job_id`` is the running job, when a worker serves more than its own.
+    ``fallback_models`` are asked in turn when the model refuses a question.
     """
 
     def __init__(self, repository_root: Path, run_root: Path, worker_id: str, name: str, *,
@@ -84,13 +93,18 @@ class ModelAgent(Generic[T]):
         self.worker, self.name, self.run_root = SPECIALIZED_WORKERS[worker_id], name, run_root
         self.job_id = job_id or self.worker.job
         self.profile, self.retry, self.infer, self.read = profile, retry, infer, read
+        self.fallback_models = (resolve_refusal_fallback_models(run_root=run_root)
+                                if profile.provider == FALLBACK_PROVIDER else ())
         self.guidance, self.guidance_sha256 = publish_worker_guidance(
             repository_root, run_root, worker_id,
             model={"provider": profile.provider, "model": profile.model, "reasoning": profile.reasoning})
 
     def answer(self, summary: Mapping[str, Any], paths: tuple[str, ...], subject: str,
                calls: int) -> tuple[Reply[T], ...]:
-        """Ask until an answer is usable, at most ``calls`` times. Only the last reply can have an answer."""
+        """Ask until an answer is usable, at most ``calls`` times. Only the last reply can have an answer.
+
+        Asking the fallback models about a refused question counts as one time.
+        """
         event = {"schema": self.worker.response, "role": self.worker.role, "cell_id": subject,
                  "provider": self.profile.provider, "model": self.profile.model, "run_root": self.run_root,
                  "job_id": self.job_id}
@@ -98,9 +112,12 @@ class ModelAgent(Generic[T]):
         errors: tuple[str, ...] = ()
         previous = cause = None
         repairs = 0
+        refusals = RefusalFallback(self.fallback_models)
         while True:
-            reply, fault = self._ask(summary, paths, errors, previous, repairs)
+            reply, fault = self._ask(summary, paths, errors, previous, repairs, refusals, retry=bool(replies))
             replies.append(reply)
+            if reply.refused_by:
+                event["model"] = reply.agent.model
             if reply.answer is not None:
                 if repairs:
                     emit_remediation_succeeded(attempt=repairs, max_attempts=self.retry.max_attempts,
@@ -119,7 +136,8 @@ class ModelAgent(Generic[T]):
                                          fault_cause=fault.fault_cause, error_count=len(errors), **event)
 
     def _ask(self, summary: Mapping[str, Any], paths: tuple[str, ...], errors: tuple[str, ...],
-             previous: str | None, repairs: int) -> tuple[Reply[T], Any]:
+             previous: str | None, repairs: int, refusals: RefusalFallback, *,
+             retry: bool) -> tuple[Reply[T], Any]:
         profile, schema, role = self.profile, self.worker.response, self.worker.role
         asked = {**summary, "guidance_bundle_sha256": self.guidance_sha256,
                  "response_contract": compile_response_contract(schema, role=role)}
@@ -134,9 +152,17 @@ class ModelAgent(Generic[T]):
         result = answered = fault = None
         kind, explanation, again = None, "", False
         tokens: tuple[int | None, int | None] = (None, None)
-        answer = None
+        answer, unanswered = None, False
+        models: list[str] = []
+        received: list[ModelResult] = []
+
+        def dispatch(candidate: ModelRequest) -> ModelResult:
+            models.append(candidate.model)
+            received.append(self.infer(candidate, timeout_seconds=profile.timeout_seconds))
+            return received[-1]
+
         try:
-            result = self.infer(request, timeout_seconds=profile.timeout_seconds)
+            result = refusals.call(dispatch, request, retry=retry)
             answered, tokens = result.proposal, (result.input_tokens, result.output_tokens)
             answer, problems = self.read(answered, asked)
             if problems:
@@ -165,15 +191,20 @@ class ModelAgent(Generic[T]):
             kind, explanation = Fault.MODEL_FAILED, _said(error)
             wanted = self.retry.retry_on_timeout if isinstance(error, TimeoutError) else (
                 self.retry.retry_on_provider_error)
+            unanswered = unanswered_refusal(error)
             again = (wanted and isinstance(error, (ProviderError, TimeoutError, RuntimeError, OSError))
-                     and not safety.active())
+                     and not safety.active() and not unanswered)
         served = getattr(result, "served_provider", None), getattr(result, "served_model", None)
-        provider, model = served if all(served) else (profile.provider, served[1] or profile.model)
-        cost = Cost(wall_ms=(time.monotonic_ns() - started) // 1_000_000, model_calls=1,
-                    input_tokens=tokens[0] or 0, output_tokens=tokens[1] or 0)
+        asked_model = models[-1] if models and not unanswered else profile.model
+        provider, model = served if all(served) else (profile.provider, served[1] or asked_model)
+        refused = received if result is None else received[:-1]
+        cost = Cost(wall_ms=(time.monotonic_ns() - started) // 1_000_000, model_calls=len(models) or 1,
+                    input_tokens=(tokens[0] or 0) + sum(row.input_tokens or 0 for row in refused),
+                    output_tokens=(tokens[1] or 0) + sum(row.output_tokens or 0 for row in refused))
         return Reply(answer, kind, printable(explanation) if kind else "", again, cost, None not in tokens,
                      Agent(AuthorKind.MODEL, self.name, provider, model, self.guidance_sha256),
-                     {**asked, "repair_errors": list(errors), "prior_response": previous}, answered), fault
+                     {**asked, "repair_errors": list(errors), "prior_response": previous}, answered,
+                     refusals.refused_models), fault
 
 
 def _said(error: BaseException) -> str:

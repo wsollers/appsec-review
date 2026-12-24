@@ -9,6 +9,7 @@ from typing import Any
 from appsec_review.config.loader import (
     OVERLAY_LAYER, PENDING_JOBS, PROFILE_LAYER, overlay_capacity_keys, profile_override_keys)
 from appsec_review.config.host_pins import HOST_PINS_LAYER, parse_host_pins
+from appsec_review.inference.refusal_fallback import FALLBACK_PROVIDER
 from appsec_review.interchange import path_gap_records
 from appsec_review.jobs.artifacts import Artifact, BINARY_EVIDENCE, MODEL_PREFLIGHT, REVIEW_INTAKE
 from appsec_review.jobs.cataloging import Bounds, inventory, source_fingerprint, write_json
@@ -21,6 +22,7 @@ JOB_ID = "job_review_intake"
 PRODUCES = (MODEL_PREFLIGHT, BINARY_EVIDENCE, REVIEW_INTAKE)
 CONSUMES = ()
 PREFLIGHT_SCHEMA = "appsec-review/model-preflight/1"
+REFUSAL_FALLBACK_REASON = "used only after a refusal"
 ModelCheck = Callable[..., Mapping[str, Any]]
 TOPOLOGY = {
     "model_preflight": ("resolve_models", "verify_models"),
@@ -181,7 +183,8 @@ def required_models(document: Mapping[str, Any]) -> tuple[list[dict[str, Any]], 
     (``runtime.selection.resolved_job_is_enabled``: ``jobs.<id>.settings.enabled`` is not ``false``)
     and, in a collection-only run, part of its frozen graph. The rest are recorded with the reason they
     are not required, so a connectivity gate never blocks a review on a model only a disabled job
-    or a disabled model setting names, and the handoff still shows every configured pair.
+    or a disabled model setting names, and the handoff still shows every configured pair. The refusal
+    fallback models are checked in the same way: a missing one is a gap, not a blocked review.
     """
     from appsec_review.runtime.selection import resolved_job_is_enabled
     jobs = document.get("jobs", {})
@@ -198,6 +201,14 @@ def required_models(document: Mapping[str, Any]) -> tuple[list[dict[str, Any]], 
             reason = ("job disabled" if not job_enabled else
                       "model setting disabled" if not item["enabled"] else "job outside the collection graph")
             not_required.append({**item, "reason": reason})
+    if any(item["provider"] == FALLBACK_PROVIDER for item in required):
+        section = document.get("inference")
+        models = section.get("refusal_fallback_models", ()) if isinstance(section, Mapping) else ()
+        named = _pairs(required)
+        not_required += [
+            {"job_id": "inference", "setting": "inference.refusal_fallback_models", "provider": FALLBACK_PROVIDER,
+             "model": model, "enabled": True, "reason": REFUSAL_FALLBACK_REASON}
+            for model in models if (FALLBACK_PROVIDER, model) not in named]
     return required, not_required
 
 
@@ -229,16 +240,18 @@ def verify_configured_models(check_models: Callable[..., Mapping[str, Any]], req
             if entry.get("available") is True:
                 continue
             detail = str(entry.get("detail") or report.get("error") or "not reported")
-            jobs = sorted({item["job_id"] for item in everything
-                           if (item["provider"], item["model"]) == (provider, name)})
+            uses = [item for item in everything if (item["provider"], item["model"]) == (provider, name)]
+            jobs = sorted({item["job_id"] for item in uses})
             record = {"provider": provider, "model": name, "detail": detail, "jobs": jobs}
             if (provider, name) in gating:
                 document["unavailable"].append(record)
             else:
+                fallback = any(item.get("reason") == REFUSAL_FALLBACK_REASON for item in uses)
+                use = "a refusal fallback model" if fallback else f"configured by disabled {', '.join(jobs)}"
                 document["unavailable_not_required"].append(record)
                 document["gaps"].append(producer_gap(
                     GapCode.PRODUCER_BLOCKED,
-                    f"{provider}/{name} unavailable ({detail}); configured by disabled {', '.join(jobs)}",
+                    f"{provider}/{name} unavailable ({detail}); {use}",
                     unit_id=unit_id, scope_id=f"{provider}/{name}", retryable=True))
     return document
 
