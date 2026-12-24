@@ -52,6 +52,17 @@ def contract_of(program: Program, graph: CallGraph, own: Collection[str], listed
     return contract, Exceptions(program, graph, Origins(program.capture.source_root, {"/": fakes.IMAGE})), keys
 
 
+@pytest.mark.parametrize(("main_path", "uses", "missing"), [
+    ("a.cpp", [("setvbuf", "main", "inc/shared.h", 1)], ()),
+    ("inc/shared.h", [], ("For this program, the analysed build has no main function in inc/shared.h.",)),
+])
+def test_a_program_is_named_by_the_file_that_is_compiled(
+        tmp_path: Path, main_path: str, uses: list[tuple[str, str, str, int]], missing: tuple[str, ...]) -> None:
+    listed = [{**row, "main_path": main_path} for row in programs("a")]
+    found, = search(tmp_path, "header main call setvbuf", "parse and 1", listed=listed)
+    assert (used(found), found.missing) == (uses, missing)
+
+
 def used(found: ProgramSearch) -> list[tuple[str, str, str | None, int | None]]:
     return [(row.name, row.user, row.source_path, row.line) for row in found.uses]
 

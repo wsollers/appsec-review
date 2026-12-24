@@ -199,7 +199,8 @@ def test_a_manifest_without_unchecked_limits_differs_from_one_that_found_none() 
               UncheckedLimit(None, None, None, V.LimitAccess.WRITE, None))
 
     def read(found: tuple[UncheckedLimit, ...] | None) -> tuple[UncheckedLimit, ...] | None:
-        given = replace(manifest, functions=tuple({**rows, "parse": replace(rows["parse"], unchecked_limits=found)}.values()))
+        given = replace(manifest, functions=tuple({**rows, "parse": replace(
+            rows["parse"], unchecked_limits=found, unchecked_elements=None)}.values()))
         (written,) = (row for row in given.to_dict()["functions"] if row["function_id"] == "parse")
         assert ("unchecked_limits" in written) is (found is not None)
         row = closed(given).function("parse")
@@ -223,6 +224,39 @@ def test_an_unchecked_limit_names_a_whole_place_once(limits: list[dict[str, Any]
         ModelManifest.from_mapping(raw)
 
 
+def with_elements(limits: list[dict[str, Any]] | None, elements: list[dict[str, Any]] | None) -> dict[str, Any]:
+    raw = Target().manifest.to_dict()
+    raw["functions"][0] |= {"unchecked_limits": limits, "unchecked_elements": elements}
+    return raw
+
+
+PLACE = {"source_path": PATH, "line": 7, "column": None, "access": "write", "called_from": None}
+
+
+@pytest.mark.parametrize("field", ["unchecked_elements", "unchecked_use"])
+@pytest.mark.parametrize("places", [None, [], [PLACE, {**PLACE, "line": 8}]], ids=["nobody-looked", "none", "two"])
+def test_a_manifest_that_does_not_say_differs_from_one_that_found_none(
+    field: str, places: list[dict[str, Any]] | None) -> None:
+    raw = Target().manifest.to_dict()
+    raw["functions"][0][field] = places
+    read = closed(ModelManifest.from_mapping(raw))
+    assert (field in read.to_dict()["functions"][0]) is (places is not None)
+    assert getattr(read.functions[0], field) == (
+        None if places is None else tuple(UncheckedLimit.from_mapping(row, "") for row in places))
+
+
+@pytest.mark.parametrize("limits, elements, message", [
+    ([], [PLACE, PLACE], "unchecked_elements must not contain duplicates"),
+    ([PLACE], [PLACE], "must not repeat unchecked_limits"),
+    (None, [], "unchecked_elements requires unchecked_limits"),
+], ids=["twice", "in-both-lists", "alone"])
+def test_an_unchecked_element_is_listed_once(
+    limits: list[dict[str, Any]] | None, elements: list[dict[str, Any]], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        ModelManifest.from_mapping(with_elements(limits, elements))
+
+
 @pytest.mark.parametrize("found", [None, False, True])
 def test_a_manifest_says_whether_anybody_looked_for_stored_pointers(found: bool | None) -> None:
     manifest = Target().manifest
@@ -241,8 +275,8 @@ def test_stored_pointers_are_only_known_of_a_function_with_a_model(answer: bool)
     row = raw["functions"][0]
     row.update(status="not_modeled", model_symbol=None, model_sha256=None, result_type=None,
                not_modeled_reason="inline_assembly", not_modeled_detail="asm at line 3",
-               unchecked_limits=None, uses_stored_pointers=answer)
-    with pytest.raises(ValueError, match="requires a model"):
+               unchecked_limits=None, unchecked_elements=None, unchecked_use=None, uses_stored_pointers=answer)
+    with pytest.raises(ValueError, match="uses_stored_pointers requires a model"):
         ModelManifest.from_mapping(raw)
 
 
@@ -273,8 +307,8 @@ def test_an_own_object_belongs_to_one_parameter(rows: list[dict[str, Any]], mess
 
 def test_an_own_object_requires_a_list_of_limits() -> None:
     raw = with_own_objects([OWN])
-    del raw["functions"][0]["unchecked_limits"]
-    with pytest.raises(ValueError, match="requires unchecked_limits"):
+    del raw["functions"][0]["unchecked_limits"], raw["functions"][0]["unchecked_elements"]
+    with pytest.raises(ValueError, match="own_objects requires unchecked_limits"):
         ModelManifest.from_mapping(raw)
 
 

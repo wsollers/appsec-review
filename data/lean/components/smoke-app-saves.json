@@ -342,8 +342,8 @@
         },
         {
           "precondition_id": "handler-resolver",
-          "statement": "require_subject is the calling handler's copy, which holds a function.",
-          "lean_expr": "initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null",
+          "statement": "require_subject is the calling handler's copy, which holds a plain function.",
+          "lean_expr": "initialized(require_subject + 16, 16) ∧ is_function(ptr(require_subject + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\") ∧ ptr(require_subject + 24) ≠ null",
           "assumption_ids": [
             "handler-resolver"
           ]
@@ -635,8 +635,8 @@
       "preconditions": [
         {
           "precondition_id": "server-and-resolver",
-          "statement": "server is a live httplib::Server and require_subject holds a function.",
-          "lean_expr": "writable(server, 120) ∧ aligned(server, 8) ∧ readable(require_subject, 32) ∧ aligned(require_subject, 8) ∧ initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null ∧ separate(server, 120, require_subject, 32)",
+          "statement": "server is a live httplib::Server and require_subject holds a plain function.",
+          "lean_expr": "writable(server, 120) ∧ aligned(server, 8) ∧ readable(require_subject, 32) ∧ aligned(require_subject, 8) ∧ initialized(require_subject + 16, 16) ∧ is_function(ptr(require_subject + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\") ∧ ptr(require_subject + 24) ≠ null ∧ separate(server, 120, require_subject, 32)",
           "assumption_ids": [
             "route-registration"
           ]
@@ -680,8 +680,8 @@
         },
         {
           "precondition_id": "source-resolver",
-          "statement": "The handler at x0 holds a function.",
-          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "statement": "The handler at x0 holds a plain function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ is_function(ptr(x0 + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\") ∧ ptr(x0 + 24) ≠ null",
           "assumption_ids": [
             "source-resolver"
           ]
@@ -716,8 +716,8 @@
         },
         {
           "precondition_id": "source-resolver",
-          "statement": "The handler at x0 holds a function.",
-          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "statement": "The handler at x0 holds a plain function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ is_function(ptr(x0 + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\") ∧ ptr(x0 + 24) ≠ null",
           "assumption_ids": [
             "source-resolver"
           ]
@@ -745,7 +745,7 @@
         {
           "precondition_id": "ended-handler-state",
           "statement": "The handler says whether it holds a function.",
-          "lean_expr": "initialized(this_ + 16, 8)",
+          "lean_expr": "initialized(this_ + 16, 8) ∧ (ptr(this_ + 16) = null ∨ is_function(ptr(this_ + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\"))",
           "assumption_ids": [
             "ended-handler-state"
           ],
@@ -781,8 +781,8 @@
         },
         {
           "precondition_id": "source-resolver",
-          "statement": "The handler at x0 holds a function.",
-          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "statement": "The handler at x0 holds a plain function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ is_function(ptr(x0 + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\") ∧ ptr(x0 + 24) ≠ null",
           "assumption_ids": [
             "source-resolver"
           ]
@@ -817,8 +817,8 @@
         },
         {
           "precondition_id": "source-resolver",
-          "statement": "The handler at x0 holds a function.",
-          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "statement": "The handler at x0 holds a plain function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ is_function(ptr(x0 + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\") ∧ ptr(x0 + 24) ≠ null",
           "assumption_ids": [
             "source-resolver"
           ]
@@ -846,7 +846,7 @@
         {
           "precondition_id": "ended-handler-state",
           "statement": "The handler says whether it holds a function.",
-          "lean_expr": "initialized(this_ + 16, 8)",
+          "lean_expr": "initialized(this_ + 16, 8) ∧ (ptr(this_ + 16) = null ∨ is_function(ptr(this_ + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\"))",
           "assumption_ids": [
             "ended-handler-state"
           ],
@@ -882,8 +882,8 @@
         },
         {
           "precondition_id": "source-resolver",
-          "statement": "The handler at x0 holds a function.",
-          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "statement": "The handler at x0 holds a plain function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ is_function(ptr(x0 + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\") ∧ ptr(x0 + 24) ≠ null",
           "assumption_ids": [
             "source-resolver"
           ]
@@ -918,8 +918,8 @@
         },
         {
           "precondition_id": "source-resolver",
-          "statement": "The handler at x0 holds a function.",
-          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "statement": "The handler at x0 holds a plain function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ is_function(ptr(x0 + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\") ∧ ptr(x0 + 24) ≠ null",
           "assumption_ids": [
             "source-resolver"
           ]
@@ -947,7 +947,7 @@
         {
           "precondition_id": "ended-handler-state",
           "statement": "The handler says whether it holds a function.",
-          "lean_expr": "initialized(this_ + 16, 8)",
+          "lean_expr": "initialized(this_ + 16, 8) ∧ (ptr(this_ + 16) = null ∨ is_function(ptr(this_ + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\"))",
           "assumption_ids": [
             "ended-handler-state"
           ],
@@ -983,8 +983,8 @@
         },
         {
           "precondition_id": "source-resolver",
-          "statement": "The handler at x0 holds a function.",
-          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "statement": "The handler at x0 holds a plain function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ is_function(ptr(x0 + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\") ∧ ptr(x0 + 24) ≠ null",
           "assumption_ids": [
             "source-resolver"
           ]
@@ -1019,8 +1019,8 @@
         },
         {
           "precondition_id": "source-resolver",
-          "statement": "The handler at x0 holds a function.",
-          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "statement": "The handler at x0 holds a plain function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ is_function(ptr(x0 + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\") ∧ ptr(x0 + 24) ≠ null",
           "assumption_ids": [
             "source-resolver"
           ]
@@ -1048,7 +1048,7 @@
         {
           "precondition_id": "ended-handler-state",
           "statement": "The handler says whether it holds a function.",
-          "lean_expr": "initialized(this_ + 16, 8)",
+          "lean_expr": "initialized(this_ + 16, 8) ∧ (ptr(this_ + 16) = null ∨ is_function(ptr(this_ + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\"))",
           "assumption_ids": [
             "ended-handler-state"
           ],
@@ -1084,8 +1084,8 @@
         },
         {
           "precondition_id": "source-resolver",
-          "statement": "The handler at x0 holds a function.",
-          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "statement": "The handler at x0 holds a plain function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ is_function(ptr(x0 + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\") ∧ ptr(x0 + 24) ≠ null",
           "assumption_ids": [
             "source-resolver"
           ]
@@ -1120,8 +1120,8 @@
         },
         {
           "precondition_id": "source-resolver",
-          "statement": "The handler at x0 holds a function.",
-          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "statement": "The handler at x0 holds a plain function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ is_function(ptr(x0 + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\") ∧ ptr(x0 + 24) ≠ null",
           "assumption_ids": [
             "source-resolver"
           ]
@@ -1149,7 +1149,7 @@
         {
           "precondition_id": "ended-handler-state",
           "statement": "The handler says whether it holds a function.",
-          "lean_expr": "initialized(this_ + 16, 8)",
+          "lean_expr": "initialized(this_ + 16, 8) ∧ (ptr(this_ + 16) = null ∨ is_function(ptr(this_ + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\"))",
           "assumption_ids": [
             "ended-handler-state"
           ],
@@ -1185,8 +1185,8 @@
         },
         {
           "precondition_id": "source-resolver",
-          "statement": "The handler at x0 holds a function.",
-          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "statement": "The handler at x0 holds a plain function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ is_function(ptr(x0 + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\") ∧ ptr(x0 + 24) ≠ null",
           "assumption_ids": [
             "source-resolver"
           ]
@@ -1221,8 +1221,8 @@
         },
         {
           "precondition_id": "source-resolver",
-          "statement": "The handler at x0 holds a function.",
-          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "statement": "The handler at x0 holds a plain function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ is_function(ptr(x0 + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\") ∧ ptr(x0 + 24) ≠ null",
           "assumption_ids": [
             "source-resolver"
           ]
@@ -1250,7 +1250,7 @@
         {
           "precondition_id": "ended-handler-state",
           "statement": "The handler says whether it holds a function.",
-          "lean_expr": "initialized(this_ + 16, 8)",
+          "lean_expr": "initialized(this_ + 16, 8) ∧ (ptr(this_ + 16) = null ∨ is_function(ptr(this_ + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\"))",
           "assumption_ids": [
             "ended-handler-state"
           ],
@@ -1286,8 +1286,8 @@
         },
         {
           "precondition_id": "source-resolver",
-          "statement": "The handler at x0 holds a function.",
-          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "statement": "The handler at x0 holds a plain function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ is_function(ptr(x0 + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\") ∧ ptr(x0 + 24) ≠ null",
           "assumption_ids": [
             "source-resolver"
           ]
@@ -1322,8 +1322,8 @@
         },
         {
           "precondition_id": "source-resolver",
-          "statement": "The handler at x0 holds a function.",
-          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "statement": "The handler at x0 holds a plain function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ is_function(ptr(x0 + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\") ∧ ptr(x0 + 24) ≠ null",
           "assumption_ids": [
             "source-resolver"
           ]
@@ -1351,7 +1351,7 @@
         {
           "precondition_id": "ended-handler-state",
           "statement": "The handler says whether it holds a function.",
-          "lean_expr": "initialized(this_ + 16, 8)",
+          "lean_expr": "initialized(this_ + 16, 8) ∧ (ptr(this_ + 16) = null ∨ is_function(ptr(this_ + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\"))",
           "assumption_ids": [
             "ended-handler-state"
           ],
@@ -1379,8 +1379,8 @@
         },
         {
           "precondition_id": "handler-resolver",
-          "statement": "The handler's copy of require_subject holds a function.",
-          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "statement": "The handler's copy of require_subject holds a plain function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ is_function(ptr(this_ + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\") ∧ ptr(this_ + 24) ≠ null",
           "assumption_ids": [
             "handler-resolver"
           ]
@@ -1432,8 +1432,8 @@
         },
         {
           "precondition_id": "handler-resolver",
-          "statement": "The handler's copy of require_subject holds a function.",
-          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "statement": "The handler's copy of require_subject holds a plain function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ is_function(ptr(this_ + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\") ∧ ptr(this_ + 24) ≠ null",
           "assumption_ids": [
             "handler-resolver"
           ]
@@ -1485,8 +1485,8 @@
         },
         {
           "precondition_id": "handler-resolver",
-          "statement": "The handler's copy of require_subject holds a function.",
-          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "statement": "The handler's copy of require_subject holds a plain function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ is_function(ptr(this_ + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\") ∧ ptr(this_ + 24) ≠ null",
           "assumption_ids": [
             "handler-resolver"
           ]
@@ -1538,8 +1538,8 @@
         },
         {
           "precondition_id": "handler-resolver",
-          "statement": "The handler's copy of require_subject holds a function.",
-          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "statement": "The handler's copy of require_subject holds a plain function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ is_function(ptr(this_ + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\") ∧ ptr(this_ + 24) ≠ null",
           "assumption_ids": [
             "handler-resolver"
           ]
@@ -1591,8 +1591,8 @@
         },
         {
           "precondition_id": "handler-resolver",
-          "statement": "The handler's copy of require_subject holds a function.",
-          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "statement": "The handler's copy of require_subject holds a plain function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ is_function(ptr(this_ + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\") ∧ ptr(this_ + 24) ≠ null",
           "assumption_ids": [
             "handler-resolver"
           ]
@@ -1644,8 +1644,8 @@
         },
         {
           "precondition_id": "handler-resolver",
-          "statement": "The handler's copy of require_subject holds a function.",
-          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "statement": "The handler's copy of require_subject holds a plain function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ is_function(ptr(this_ + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\") ∧ ptr(this_ + 24) ≠ null",
           "assumption_ids": [
             "handler-resolver"
           ]
@@ -1697,8 +1697,8 @@
         },
         {
           "precondition_id": "handler-resolver",
-          "statement": "The handler's copy of require_subject holds a function.",
-          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "statement": "The handler's copy of require_subject holds a plain function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ is_function(ptr(this_ + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\") ∧ ptr(this_ + 24) ≠ null",
           "assumption_ids": [
             "handler-resolver"
           ]
@@ -1930,12 +1930,12 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN6camera20parse_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ]
     },
@@ -1957,12 +1957,12 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN6camera20parse_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ]
     },
@@ -1984,12 +1984,12 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN6camera20parse_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ]
     },
@@ -2022,7 +2022,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN6camera23inspect_minidump_headerERKSt6vectorIhSaIhEE",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ]
     },
@@ -2288,7 +2288,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_119base64_decode_bytesERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ]
     },
@@ -2397,7 +2397,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_110with_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt8multimapIS5_S5_St4lessIS5_ESaISt4pairIS6_S5_EEE@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ]
     },
@@ -2527,42 +2527,42 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_111relay_replyERKN7httplib6ResultERNS0_8ResponseEPKcS7_@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_4clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_5clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_6clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ]
     },
@@ -2593,11 +2593,12 @@
       "guarantor": "caller",
       "guarantor_detail": "The main function in api.cpp, the only caller",
       "formal_role": "hypothesis",
-      "lean_expr": "writable(server, 120) ∧ aligned(server, 8) ∧ readable(require_subject, 32) ∧ aligned(require_subject, 8) ∧ initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null ∧ separate(server, 120, require_subject, 32)",
+      "lean_expr": "writable(server, 120) ∧ aligned(server, 8) ∧ readable(require_subject, 32) ∧ aligned(require_subject, 8) ∧ initialized(require_subject + 16, 16) ∧ is_function(ptr(require_subject + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\") ∧ ptr(require_subject + 24) ≠ null ∧ separate(server, 120, require_subject, 32)",
       "origin": "model",
       "source_refs": [
-        "app/src/api.cpp: main",
-        "third_party/studio_compat/httplib.h: Server"
+        "app/src/api.cpp: main, subject",
+        "third_party/studio_compat/httplib.h: Server",
+        "The C++ library header bits/std_function.h: _Function_base, _Function_handler"
       ],
       "describes": [
         {
@@ -2609,6 +2610,11 @@
           "kind": "function_closure",
           "subject": "_ZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
           "sha256": "dd93ca29c6710bda71adf62a95e1128695df0861a65077b29726abc49fd189f3"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ]
     },
@@ -2634,7 +2640,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ]
     },
@@ -2656,37 +2662,37 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_4clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_5clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_6clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ]
     },
@@ -2706,37 +2712,37 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_4clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_5clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_6clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ]
     },
@@ -2763,37 +2769,37 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_4clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_5clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_6clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ]
     },
@@ -3113,16 +3119,17 @@
     {
       "assumption_id": "source-resolver",
       "kind": "caller_obligation",
-      "statement": "The handler at x0 holds a function in its copy of require_subject. register_save_crash_routes makes each temporary from the resolver that main passes, which is the function subject, and a copy of a std::function that holds a function holds one too. Each handler is moved from at most once, and a handler that was moved from is only destroyed after that.",
+      "statement": "The handler at x0 holds a plain function in its copy of require_subject. At offset 16 of the copy is then the address of the function with which the C++ library copies and destroys every plain function of this type in a std::function. register_save_crash_routes makes each temporary from the resolver that main passes, which is the function subject, and a copy of a std::function holds the same function. Each handler is moved from at most once, and a handler that was moved from is only destroyed after that.",
       "guarantor": "caller",
       "guarantor_detail": "register_save_crash_routes and std::function, for the resolver that main passes",
       "formal_role": "hypothesis",
-      "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+      "lean_expr": "initialized(x0 + 16, 16) ∧ is_function(ptr(x0 + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\") ∧ ptr(x0 + 24) ≠ null",
       "origin": "model",
       "source_refs": [
         "app/src/save_crash.cpp: register_save_crash_routes",
         "app/src/api.cpp: main, subject",
-        "third_party/studio_compat/httplib.h: Server::Get, Server::Post"
+        "third_party/studio_compat/httplib.h: Server::Get, Server::Post",
+        "The C++ library header bits/std_function.h: _Function_base, _Function_handler"
       ],
       "describes": [
         {
@@ -3198,7 +3205,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ]
     },
@@ -3291,15 +3298,17 @@
     {
       "assumption_id": "ended-handler-state",
       "kind": "caller_obligation",
-      "statement": "The pointer in the handler that says whether it holds a function has a value. register_save_crash_routes and std::function only destroy handlers that a constructor made, and every constructor sets it. It is null after the handler was moved from.",
+      "statement": "The pointer in the handler that says whether it holds a function has a value. register_save_crash_routes and std::function only destroy handlers that a constructor made, and every constructor sets it. It is null after the handler was moved from. Otherwise it is the function that copies and destroys a plain function in a std::function, because main passes only the function subject.",
       "guarantor": "caller",
       "guarantor_detail": "register_save_crash_routes and std::function, each for handlers they made",
       "formal_role": "hypothesis",
-      "lean_expr": "initialized(this_ + 16, 8)",
+      "lean_expr": "initialized(this_ + 16, 8) ∧ (ptr(this_ + 16) = null ∨ is_function(ptr(this_ + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\"))",
       "origin": "model",
       "source_refs": [
         "app/src/save_crash.cpp: register_save_crash_routes",
-        "third_party/studio_compat/httplib.h: Server::Handler, Server::Get, Server::Post"
+        "third_party/studio_compat/httplib.h: Server::Handler, Server::Get, Server::Post",
+        "app/src/api.cpp: main, subject",
+        "The C++ library header bits/std_function.h: _Function_base, _Function_handler"
       ],
       "describes": [
         {
@@ -3441,21 +3450,27 @@
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_6D2Ev@app/src/save_crash.cpp",
           "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ]
     },
     {
       "assumption_id": "handler-resolver",
       "kind": "data_invariant",
-      "statement": "Every handler object that the server can call holds a function in its copy of require_subject. The server only calls handlers that std::function made with the move constructor or the copy constructor of the handler class, and both give the new handler the function of the one it is made from. The handlers are const lambdas without the word mutable, so a call cannot change the copy, and optional_subject gets it as a const reference. No other code can reach it. Moving a handler empties the one it is made from, which is only destroyed after that. The destructor ends the handler.",
+      "statement": "Every handler object that the server can call holds a plain function in its copy of require_subject. At offset 16 of the copy is then the address of the function with which the C++ library copies and destroys every plain function of this type in a std::function. The server only calls handlers that std::function made with the move constructor or the copy constructor of the handler class, and both give the new handler the function of the one it is made from. The handlers are const lambdas without the word mutable, so a call cannot change the copy, and optional_subject gets it as a const reference. No other code can reach it. Moving a handler empties the one it is made from, which is only destroyed after that. The destructor ends the handler.",
       "guarantor": "component_owner",
       "guarantor_detail": "The constructors of the handler classes; a handler cannot change its own copy",
       "formal_role": "hypothesis",
-      "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+      "lean_expr": "initialized(this_ + 16, 16) ∧ is_function(ptr(this_ + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\") ∧ ptr(this_ + 24) ≠ null",
       "origin": "model",
       "source_refs": [
         "app/src/save_crash.cpp: register_save_crash_routes",
-        "app/src/api.cpp: main"
+        "app/src/api.cpp: main, subject",
+        "The C++ library header bits/std_function.h: _Function_base, _Function_handler"
       ],
       "describes": [
         {
@@ -3641,7 +3656,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ],
       "keepers": {
@@ -3686,7 +3701,7 @@
         "wordings": [
           {
             "function_id": "anonymous-namespace-.optional_subject:6b22039da1",
-            "lean_expr": "initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null",
+            "lean_expr": "initialized(require_subject + 16, 16) ∧ is_function(ptr(require_subject + 16), \"_ZNSt17_Function_handlerIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN7httplib7RequestEEPSA_E10_M_managerERSt9_Any_dataRKSD_St18_Manager_operation\") ∧ ptr(require_subject + 24) ≠ null",
             "object": null,
             "apart_by": null
           }
@@ -3783,42 +3798,42 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_110hex_encodeB5cxx11EPKhm@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_110sha256_hexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_110url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_110with_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt8multimapIS5_S5_St4lessIS5_ESaISt4pairIS6_S5_EEE@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_113base64_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_119base64_decode_bytesERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/save_crash.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN6camera20parse_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN6camera23inspect_minidump_headerERKSt6vectorIhSaIhEE",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ]
     },

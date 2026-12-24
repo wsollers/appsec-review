@@ -17,6 +17,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cache, cached_property
 from pathlib import Path
+from typing import NamedTuple
 
 from appsec_review.lean.determination._fields import LIST_LIMIT, MODEL_LIST_LIMIT
 from appsec_review.lean.determination.component import ComponentContract, ContractFunction, ExternalAssumption
@@ -74,6 +75,7 @@ from appsec_review.lean.determination.vocabulary import (
 from . import callbacks, contracts
 from .capture import CAPTURE_FLAGS
 from .debuginfo import declared_const, parameter_types, source_type, variable_text
+from .elements import ElementLimits
 from .indirect import Table
 from .installed import Installed
 from .inventory import Origins, Places, Program, digest, printable, tool
@@ -151,7 +153,8 @@ def _member_rule() -> Dependency:
     """The code that decides how far a pointer to a member may reach, so other edits don't reopen the question."""
     parts = (_Translator.gep, _Translator.accessed, _Translator.member_limit, _Translator.own_pointer, _Translator.limit,
              _Translator.offsets)
-    files = (Path(__file__).with_name(f"{name}.py").read_text("utf-8") for name in ("limits", "loops", "outside_uses", "pointees", "pointers"))
+    names = "elements", "limits", "loops", "outside_uses", "pointees", "pointers"
+    files = (Path(__file__).with_name(f"{name}.py").read_text("utf-8") for name in names)
     text = digest(*map(inspect.getsource, parts), *files)
     return Dependency(DependencyKind.TRANSLATOR, "lean-extract/member-bounds", text)
 
@@ -167,6 +170,17 @@ def model_digest(library: Library, key: Key, support_sha256: str) -> str:
     """
     layout = str(library.project.registers(*key))
     return digest(support_sha256, *(x for item in sorted(library.texts(key).items()) for x in item), *([layout] if layout else []))
+
+
+def own_text_digest(library: Library, key: Key, support_sha256: str) -> str:
+    """The same without the text of what the function calls, so it stays when only that changes.
+
+    A call cycle is printed into the module of one of its functions, so each of them has the text of all.
+    """
+    rows = [library.entry(key), *map(library.module, library.cycle(key) or (key,))]
+    modules = {row.name: row.text for row in rows}
+    layout = str(library.project.registers(*key))
+    return digest(support_sha256, *(x for item in sorted(modules.items()) for x in item), layout)
 
 
 def contract_function(row: FunctionFingerprint, role: FunctionRole) -> ContractFunction:
@@ -277,14 +291,15 @@ def base_assumptions(chain: Toolchain) -> list[ExternalAssumption]:
             AssumptionKind.MODEL_ABSTRACTION,
             "An access that leaves a member, an element or a base class of an object but stays inside the same "
             "allocation is an error in the model only where the code names that part right at the access. All other "
-            "accesses that may do so are listed with the function as unchecked limits. A call of a function outside the "
+            "accesses that may do so are listed with the function, those that only leave an element of an array under "
+            "unchecked elements and the others under unchecked limits. A call of a function outside the "
             "model counts as using the memory that its description in the contract names, and without a description as "
             "using everything around each pointer that it can reach. A pointer that the function "
             "receives, reads from memory it did not write or gets from a function outside the model is bounded only by "
             "the memory that the contract describes. A parameter named under own objects counts as pointing to one whole "
-            "object, so the list holds only if the contract describes nothing before or behind that object.",
+            "object, so the lists hold only if the contract describes nothing before or behind that object.",
             Guarantor.TRANSLATOR,
-            "The list comes from the compiled code and its debug information, and covers everything the function calls.",
+            "The lists come from the compiled code and its debug information, and cover everything the function calls.",
             [_member_rule()],
         ),
     ]
@@ -631,6 +646,15 @@ def refusal_detail(
     return refusal_reason(own_reasons[0].construct), printable("\n".join(shown), DETAIL_LIMIT)
 
 
+class Unchecked(NamedTuple):
+    """The accesses that may leave a part of an object, those that may leave an element of an array, and the
+    parameters that both lists take for one whole object, with its size."""
+
+    limits: list[Place]
+    elements: list[Place]
+    own: dict[int, int]
+
+
 class ModelFacts:
     """What the models of a library decide, whatever Lean rejects. Of the contract only the descriptions of functions
     outside the model matter, for ``places``.
@@ -639,10 +663,10 @@ class ModelFacts:
     library and call graph."""
 
     def __init__(self, library: Library, graph: CallGraph) -> None:
-        self.library, self.graph, self.limits = library, graph, Limits(library)
+        self.library, self.graph, self.limits, self.elements = library, graph, Limits(library), ElementLimits(library)
         self._digests: dict[Key, str] = {}
         #: By function and the descriptions of the functions outside the model that it can call.
-        self._places: dict[tuple[Key, tuple[tuple[tuple[str, str], Uses], ...]], tuple[list[Place], dict[int, int]]] = {}
+        self._places: dict[tuple[Key, tuple[tuple[tuple[str, str], Uses], ...]], Unchecked] = {}
         self._stored: dict[Key, bool] = {}
         self._errors: dict[Key, frozenset[str]] = {}
         self._module_errors: dict[str, frozenset[str]] = {}
@@ -660,12 +684,13 @@ class ModelFacts:
             self._digests[key] = model_digest(self.library, key, self.support.sha256)
         return self._digests[key]
 
-    def places(self, key: Key, described: Described) -> tuple[list[Place], dict[int, int]]:
+    def places(self, key: Key, described: Described) -> Unchecked:
         calls = self.library.externals(key) if described else {}
         own = sorted((symbol, type_) for symbol, types in calls.items() for type_ in types if (symbol, type_) in described)
         known = key, tuple((call, described[call]) for call in own)
         if known not in self._places:
-            self._places[known] = self.limits.checked(key, dict(known[1]))
+            places, own = self.limits.checked(key, dict(known[1]))
+            self._places[known] = Unchecked(places, self.elements.places(key, own, dict(known[1])), own)
         return self._places[known]
 
     def uses_stored_pointers(self, key: Key) -> bool:
@@ -883,15 +908,18 @@ class _Builder:
         names = assumed[key]
         called = [*t.callees, *(table.functions if table else ())]
         callees = tuple(sorted({ids[self.program.keys[c]] for c in called}))
-        places, own = self.facts.places(definition, described)
+        found = self.facts.places(definition, described)
+        unchecked, elements = (self.unchecked(definition, places) for places in (found.limits, found.elements))
         return ModelFunction(
             *common, FunctionModelStatus.MODELED, f"{module.name}.run",
             self.facts.digest(definition),
             self.parameters(t, module.needs_ext, module.needs_fuel, table is not None or bool(self.library.recursive(definition))),
             lean_type(t.program.ret), self.variables(definition), callees, names,
-            error_kinds(self.facts.errors(definition)), None, None, self.depends(key, names), self.unchecked(definition, places),
+            error_kinds(self.facts.errors(definition)), None, None, self.depends(key, names), unchecked,
             self.registers(t), self.facts.uses_stored_pointers(definition),
-            tuple(OwnObject(t.program.params[n][0], size) for n, size in sorted(own.items())),
+            tuple(OwnObject(t.program.params[n][0], size) for n, size in sorted(found.own.items())),
+            tuple(row for row in elements if row not in set(unchecked)),
+            model_text_sha256=own_text_digest(self.library, definition, self.facts.support.sha256),
         )  # fmt: skip
 
     def unchecked(self, key: Key, places: Iterable[Place]) -> tuple[UncheckedLimit, ...]:

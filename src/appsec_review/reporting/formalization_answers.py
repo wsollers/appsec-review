@@ -140,7 +140,8 @@ class Answer:
     finding got a Lean statement, or that a tool could compile the code its harness needs. The outcome
     ``not_tested`` is for a tool whose harness nobody could write, because the writing session was blocked or never
     started. It says nothing about the tool, unlike ``undecided``. ``harness_by`` is the model that wrote the harness or
-    native test, or that gave a reason for leaving it out.
+    native test, or that gave a reason for leaving it out. ``favourable`` marks an undecided answer of CBMC or ESBMC
+    that is a refutation in the reading of its result that is best for the tool, if the finding is not real.
     """
 
     finding_id: str
@@ -164,6 +165,7 @@ class Answer:
     third_party: tuple[str, ...] = ()
     object_facts: bool = False
     harness_by: str | None = None
+    favourable: bool = False
     cost: Cost = Cost()
 
     @classmethod
@@ -190,6 +192,7 @@ class Answer:
             callers_rule_out_input=raw.get("callers_rule_out_input", False), described=tuple(raw.get("described", ())),
             stops_only=tuple(raw.get("stops_only", ())), third_party=tuple(raw.get("third_party", ())),
             object_facts=raw.get("object_facts", False), harness_by=raw.get("harness_by"),
+            favourable=raw.get("favourable", False),
             cost=Cost.from_mapping(raw["cost"], "answer.cost") if "cost" in raw else Cost(), **asked)
         if extra := sorted(set(result.stops_only) - set(result.described)):
             raise ValueError(f"stops_only names {extra[0]}, which is not in described")
@@ -197,9 +200,26 @@ class Answer:
             raise ValueError("callers_rule_out_input is set without judged_callers")
         if result.harness_by and (method not in TOOLS or result.outcome == NOT_TESTED):
             raise ValueError("harness_by is only for a tool that tested the finding")
+        if result.favourable and (method not in REFUTING_TOOLS or result.outcome != UNDECIDED):
+            raise ValueError("favourable is only for a finding that CBMC or ESBMC left undecided")
         if method == "sanitizers" and result.outcome == REFUTED:
             return replace(result, problems=(*result.problems, "sanitizers cannot show that a failure is impossible"))
         return result
+
+
+def _repeated(raw: Iterable[Mapping[str, Any]], method: str, rows: Mapping[str, Answer]) -> tuple[Mapping[str, Any], ...]:
+    """The harnesses or tests of a tool that were corrected once, with the results of both runs."""
+    found = tuple(raw)
+    if found and method not in TOOLS:
+        raise ValueError("repeated is only for a tool that runs a harness or test")
+    for row in found:
+        if row["finding_id"] not in rows or not row["corrected"]:
+            raise ValueError(f"repeated needs an answer about {row['finding_id']} and what was corrected")
+        for name in ("first", "second"):
+            one_of(row[name]["outcome"], ("holds", "fails", UNDECIDED), f"outcome of the {name} run")
+    if len({row["finding_id"] for row in found}) < len(found):
+        raise ValueError("a harness or test may be corrected only once")
+    return found
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,7 +230,9 @@ class Answers:
     any finding was judged. ``refused`` is what models used up in sessions that they refused to finish, which
     ``total`` leaves out. ``upkeep`` says what the pipeline reused or made again in a round, and ``runs``
     whether each run it was read from finished, with the attempts of its jobs. ``second`` has the answers of a
-    second attempt after a broad failure. They count only for the findings in ``stopped``.
+    second attempt after a broad failure. They count only for the findings in ``stopped``. ``repeated`` has both
+    results of each harness or test that was corrected once, and ``note`` is what a reader has to know about how
+    these answers came about.
     """
 
     list_id: str
@@ -223,6 +245,8 @@ class Answers:
     runs: tuple[Mapping[str, Any], ...] = ()
     second: Mapping[str, Answer] = field(default_factory=dict)
     stopped: frozenset[str] = frozenset()
+    repeated: tuple[Mapping[str, Any], ...] = ()
+    note: str | None = None
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> Answers:
@@ -231,7 +255,8 @@ class Answers:
         rows = unique_by_finding((Answer.from_mapping(row, method) for row in raw["answers"]), "answers")
         total, build, refused = (Cost.from_mapping(raw[name], f"answers.{name}") if raw.get(name) is not None else None
                                  for name in ("total_cost", "build_cost", "refused_cost"))
-        return cls(raw["list_id"], method, rows, tuple(raw.get("upkeep", ())), total, build, refused)
+        return cls(raw["list_id"], method, rows, tuple(raw.get("upkeep", ())), total, build, refused,
+                   repeated=_repeated(raw.get("repeated", ()), method, rows), note=raw.get("note"))
 
 
 # -- pipeline runs ---------------------------------------------------------------------------------------
@@ -318,7 +343,8 @@ class _Run:
                    {name: index_failures(part.statement_checks, checkers) for name, part in bundles.items()},
                    recorded_tests(bundles.values()), KnownDisagreements.of(
                        recorded_disagreements(bundles.values()), (ModeledPart(
-                           part.manifest, graphs[name], part.correspondences) for name, part in bundles.items())),
+                           part.manifest, graphs[name], part.correspondences) for name, part in bundles.items()),
+                       (row for part in bundles.values() for row in part.kept_clearances)),
                    shared_problems(bundles.values()))
 
     def state(self, contract_id: str, result: DeterminationResult) -> DecisionState:

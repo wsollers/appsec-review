@@ -23,6 +23,7 @@ SAID = {
     "clear": ("void (ptr, i32)", "returns; requires 0 ≤ arg2.toInt; changes arg1, 4 * arg2.toInt"),
     "behind": ("void (ptr)", "returns; requires plain(ptr(arg1 + 32), 13)"),
     "say": ("void (ptr)", "returns; requires terminated(arg1)"),
+    "note": ("void (ptr)", "returns; requires terminated(arg1); ensures unchanged(variable(counter), 8)"),
     "same": ("ptr (ptr)", "returns; changes arg1, 12; ensures result = arg1"),
     "find": ("void (ptr, ptr)", "returns; requires readable(arg1, 12); changes arg2, 8; ensures plain(arg2, 8) ∧ ptr(arg2) = arg1"),
 }
@@ -102,6 +103,10 @@ SEND = "i32 (ptr, ptr, ptr, i32)"
         ("void (ptr, i32)", "returns; requires u32(arg1) = 7 ∨ arg2.toInt = 0", Uses((Range(0, 0, 4),))),
         ("void (ptr)", "returns; requires arg1 = null ∨ terminated(arg1)", Uses((Range(0),))),
         ("i64 (ptr)", "returns; ensures result.toInt ≥ 0", Uses()),
+        ("void (ptr)", "returns; ensures unchanged(variable(counter), 8) ∧ i32(variable(counter) + 8) = 1", Uses()),
+        ("void (ptr)", "returns; requires readable(variable(counter), 8); changes variable(counter), 4", Uses()),
+        ("void (ptr)", "returns; changes variable(last), 8", Uses(stores=True)),
+        ("void (ptr)", "returns; changes variable(last), 8; ensures ptr(variable(last)) = arg1", Uses(stores=True)),
         ("void (ptr)", "returns; changes variables", Uses(stores=True)),
         ("void (ptr)", "returns; changes elsewhere", Uses(stores=True)),
         ("void (ptr, ptr)", "returns; changes arg1, 8; ensures plain(arg1, 8) ∧ ptr(arg1) = arg2",
@@ -109,7 +114,8 @@ SEND = "i32 (ptr, ptr, ptr, i32)"
     ],
     ids=["send", "fill", "twice-and-one", "start-of-the-caller", "product", "size-in-memory", "half-plain", "few-bytes",
          "pointer-in-memory", "either",
-         "text", "nothing", "variables", "elsewhere", "stores-a-pointer"],
+         "text", "nothing", "one-variable", "changes-a-number", "changes-a-variable", "stores-in-a-variable",
+         "variables", "elsewhere", "stores-a-pointer"],
 )  # fmt: skip
 def test_what_a_description_says_about_memory(compiled: str, text: str, uses: Uses) -> None:
     found = read_uses(statement("f", compiled), text)
@@ -126,8 +132,8 @@ def test_the_arguments_that_a_format_prints_count_in_full() -> None:
 @pytest.mark.parametrize(
     ("compiled", "text"),
     [("void (ptr)", "returns; requires pretty(arg1)"), ("void (ptr)", "changes arg1, 8"), ("void (float)", "returns"),
-     ("void (ptr)", "returns; changes variable(counter), 4")],
-    ids=["unknown-word", "no-outcome", "type", "variable"],
+     ("void (ptr)", "returns; changes variable(a b), 4")],
+    ids=["unknown-word", "no-outcome", "type", "no-name"],
 )  # fmt: skip
 def test_a_description_that_cannot_be_read_does_not_help(compiled: str, text: str) -> None:
     assert read_uses(statement("f", compiled), text) is None

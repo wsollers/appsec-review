@@ -1,11 +1,14 @@
 """Snapshot identity, file and record references, dependencies and cost."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from hashlib import sha256
 
 from ._fields import Document, Fields
 from .vocabulary import AuthorKind, DependencyKind
+
+_VERSION = re.compile(r"\+[0-9a-f]{8}\Z")
 
 
 @dataclass(frozen=True, slots=True)
@@ -285,3 +288,14 @@ def read_cost(read: Fields, name: str = "cost") -> Cost:
 def symbol_key(linkage_name: str, unit: str | None) -> str:
     """One compiled definition. ``unit`` is set when the linkage name alone is ambiguous."""
     return linkage_name if unit is None else f"{linkage_name}@{unit}"
+
+
+def version_unit(path: str, digest: str) -> str:
+    """The unit of one more version of a source file. A build can compile a file for two programs with other options,
+    and then each version is a unit of its own. The first one has the path itself."""
+    return f"{path}+{digest[:8]}"
+
+
+def source_of_unit(unit: str) -> str:
+    """The source file that a unit was compiled from."""
+    return _VERSION.sub("", unit)

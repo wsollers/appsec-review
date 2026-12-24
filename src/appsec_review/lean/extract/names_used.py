@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.component import Program as ContractProgram
 from appsec_review.lean.determination.dependencies import program_unseen
+from appsec_review.lean.determination.identity import source_of_unit
 from appsec_review.lean.determination.model import ModelManifest
 from appsec_review.lean.determination.searching import DefinitionSearch, NameUse, ProgramSearch, WantedNames, why_not_met
 
@@ -176,7 +177,7 @@ class NamesUsed:
         found: dict[tuple[str, str], NameUse] = {}
         missing = [f"{unit} did not compile." for unit in sorted(self.program.incomplete)]
         for unit, digests in sorted(self.program.digests.items()):
-            if unit != main_path and "main" in digests.m.defines:
+            if source_of_unit(unit) != main_path and "main" in digests.m.defines:
                 continue
             if digests.m.module_asm and self.code.has_assembly(unit):
                 missing.append(f"{unit} has assembly outside its functions.")
@@ -220,7 +221,7 @@ class NamesUsed:
         """Every function that can run: from ``main``, from the loader's lists, and from the contract's functions."""
         found = dict.fromkeys((*self.code.reached(main_path), *own))
         for unit, digests in self.program.digests.items():
-            if unit == main_path or "main" not in digests.m.defines:
+            if source_of_unit(unit) == main_path or "main" not in digests.m.defines:
                 for name, text in digests.m.globals_text.items():
                     if _LISTS.search(text):
                         found |= dict.fromkeys(self.code.held(unit, name))

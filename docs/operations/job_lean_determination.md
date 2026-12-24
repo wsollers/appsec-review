@@ -158,15 +158,23 @@ no claim is refuted (`correspondence_missing`), and a gap names what was lost.
   record. An agreement counts only for the model that was compared.
 - **After a change of the code:** The same input can then lead to other values in the functions that ran, so an
   agreement no longer shows that a function whose own code is unchanged is modeled correctly. It ends the difference
-  only for functions whose own code and model are both new. A new translator or support library alone isn't enough,
-  because the edit may have nothing to do with the mistake. Once the code of all functions is as recorded again, an
-  agreement counts for each of them that ran.
+  only for functions whose own code and model are both new, and for those that were cleared before the change (see the
+  next point). A new translator or support library alone isn't enough, because the edit may have nothing to do with the
+  mistake. Once the code of all functions is as recorded again, an agreement counts for each of them that ran.
 - **What to do about a difference:** If the translator, the support library or the test program was wrong, correct it
-  before the code changes, and let the next round's comparison run the same input again. The job doesn't remember
-  that this ended the difference. When only some of the functions change later, it counts again for the others.
-  After a change of the code, only new code of the function itself helps. The same goes for another function with the
-  same code as the one that was run. Starting over with a run that continues no earlier round always works. The
-  reason of each undecided claim says this.
+  **before the code changes**, and let the next round's comparison run the same input again. If both agree, that round
+  remembers it for each function that the comparison lists as having run. When the code changes later, the difference
+  stays ended for such a function if the input still runs it, both still agree and the text of its own model is the
+  same. The result names the comparison that ended a difference, under `ended`, also if it is one of an earlier round.
+- **What not to change after such a round:** The translator and the support library, and the test program if that was
+  what you corrected. Once the code has changed, each of these edits makes the difference count again: any edit of the
+  support library, an edit of the translator that changes the text of the function's model, and any other test program
+  than the corrected one. If you need such an edit, make it before the code changes and run another round first.
+- **What isn't remembered:** An agreement without a list of the functions that ran, one on code that had already
+  changed, and one of a function that has another symbol now.
+- **After a change of the code** nothing but new code of the function itself helps if no round had cleared it. The same
+  goes for another function with the same code as the one that was run. Starting over with a run that continues no
+  earlier round always works. The reason of each undecided claim says this.
 - **How long an unmatched result counts:** The same, but a new model of a function also ends it for that function.
   The compiled code may have been right all along, with a value that wasn't tried.
 - **New names:** A static function is named after a file that contains it. A lambda or a class inside a function is

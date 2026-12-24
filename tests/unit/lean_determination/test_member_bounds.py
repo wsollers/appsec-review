@@ -266,8 +266,8 @@ def test_an_overflow_of_a_whole_array_still_is() -> None:
 
 def test_a_manifest_without_the_list_refutes_no_overflow() -> None:
     _, row, proposition, state = case(Target(limits=None))
-    (found,) = refutation_obstacles(row, proposition, state)
-    assert (found.reason, found.subject) == (R.MEMBER_BOUNDS_NOT_CHECKED, MEMBER_ASSUMPTION)
+    assert [(found.reason, found.subject) for found in refutation_obstacles(row, proposition, state)] == [
+        (R.MEMBER_BOUNDS_NOT_CHECKED, MEMBER_ASSUMPTION), (R.ELEMENT_BOUNDS_NOT_CHECKED, MEMBER_ASSUMPTION)]
 
 
 def test_other_findings_can_still_be_refuted() -> None:

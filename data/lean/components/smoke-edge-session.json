@@ -302,7 +302,7 @@
         {
           "kind": "direct_callers",
           "subject": "_Z12session_openPKc",
-          "sha256": "d24dcc33fd05f8e6c722b3090cc319c9d18b8b6b1dc794595af5e2ae04ea4879"
+          "sha256": "9e135b21aa651c8c1611bc7812cd2988ac2f2b3c09e93759f4dd330c57df67ac"
         }
       ]
     },
@@ -328,22 +328,22 @@
         {
           "kind": "transitive_callers",
           "subject": "_Z13session_closeP7Session",
-          "sha256": "85e7a5bd36a5171f11ca70c2a25532f360e26796fc31057a855a12646aee0740"
+          "sha256": "59d87e713dbc75d95f8d6ab079cd8fa5214ea9fe6866c470ae8db533d79192a0"
         },
         {
           "kind": "transitive_callers",
           "subject": "_Z13session_rekeyP7SessionPKcm",
-          "sha256": "017de15dbf5de07bdba485785c20f311b420fef173f7c7ae7c7a91043aef99e3"
+          "sha256": "c245a4094288a94c3f152782a9d2736929df669ef314bed41899559b1e610a6b"
         },
         {
           "kind": "transitive_callers",
           "subject": "_Z13session_touchP7SessionPKc",
-          "sha256": "0ec830ec448a2533b9d920f4fab52e5c8022e98c09658b06d757575eca88bc2e"
+          "sha256": "ced62ebd50b84b9254da05267d03220ddf681cad514c6adfb947cbeff9fb4c8a"
         },
         {
           "kind": "transitive_callers",
           "subject": "_Z15session_set_tagP7SessionPKc",
-          "sha256": "c5068d7fe1d574abf86a8ca02fa3b4b0c7165691f64824066c6bde68f1c36d69"
+          "sha256": "f768cca7f17d980f422c41b3e3ebf008fc8270765e16171cf26a1c49f774875c"
         }
       ]
     },
@@ -370,7 +370,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_Z18emit_session_auditPK7SessioniPcm",
-          "sha256": "f098dc9b4324a5845f89f8833d11a7699d85cf09f402755d192039b8e5befba9"
+          "sha256": "13feab548f1deec9380ba8ccc1c1e96c2e3e0cc89282c3292162d0355f85d676"
         }
       ]
     },
@@ -419,7 +419,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ],
       "keepers": {
@@ -490,7 +490,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ],
       "keepers": {
@@ -561,7 +561,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ],
       "keepers": {
@@ -632,7 +632,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ],
       "keepers": {
@@ -704,22 +704,22 @@
         {
           "kind": "transitive_callers",
           "subject": "_Z13session_rekeyP7SessionPKcm",
-          "sha256": "017de15dbf5de07bdba485785c20f311b420fef173f7c7ae7c7a91043aef99e3"
+          "sha256": "c245a4094288a94c3f152782a9d2736929df669ef314bed41899559b1e610a6b"
         },
         {
           "kind": "transitive_callers",
           "subject": "_Z13session_touchP7SessionPKc",
-          "sha256": "0ec830ec448a2533b9d920f4fab52e5c8022e98c09658b06d757575eca88bc2e"
+          "sha256": "ced62ebd50b84b9254da05267d03220ddf681cad514c6adfb947cbeff9fb4c8a"
         },
         {
           "kind": "transitive_callers",
           "subject": "_Z15session_set_tagP7SessionPKc",
-          "sha256": "c5068d7fe1d574abf86a8ca02fa3b4b0c7165691f64824066c6bde68f1c36d69"
+          "sha256": "f768cca7f17d980f422c41b3e3ebf008fc8270765e16171cf26a1c49f774875c"
         },
         {
           "kind": "transitive_callers",
           "subject": "_Z18emit_session_auditPK7SessioniPcm",
-          "sha256": "f098dc9b4324a5845f89f8833d11a7699d85cf09f402755d192039b8e5befba9"
+          "sha256": "13feab548f1deec9380ba8ccc1c1e96c2e3e0cc89282c3292162d0355f85d676"
         }
       ]
     },
@@ -767,7 +767,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_Z13session_closeP7Session",
-          "sha256": "85e7a5bd36a5171f11ca70c2a25532f360e26796fc31057a855a12646aee0740"
+          "sha256": "59d87e713dbc75d95f8d6ab079cd8fa5214ea9fe6866c470ae8db533d79192a0"
         }
       ]
     },
@@ -793,7 +793,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_Z13session_touchP7SessionPKc",
-          "sha256": "0ec830ec448a2533b9d920f4fab52e5c8022e98c09658b06d757575eca88bc2e"
+          "sha256": "ced62ebd50b84b9254da05267d03220ddf681cad514c6adfb947cbeff9fb4c8a"
         }
       ]
     },
@@ -819,7 +819,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_Z15session_set_tagP7SessionPKc",
-          "sha256": "c5068d7fe1d574abf86a8ca02fa3b4b0c7165691f64824066c6bde68f1c36d69"
+          "sha256": "f768cca7f17d980f422c41b3e3ebf008fc8270765e16171cf26a1c49f774875c"
         }
       ]
     },
@@ -845,7 +845,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_Z13session_rekeyP7SessionPKcm",
-          "sha256": "017de15dbf5de07bdba485785c20f311b420fef173f7c7ae7c7a91043aef99e3"
+          "sha256": "c245a4094288a94c3f152782a9d2736929df669ef314bed41899559b1e610a6b"
         }
       ]
     },
@@ -865,7 +865,7 @@
         {
           "kind": "direct_callers",
           "subject": "_Z18emit_session_auditPK7SessioniPcm",
-          "sha256": "ac817688980e859f1dfb0b495b5882c856d19aaa289769dcb20b4ee2b6db6cbd"
+          "sha256": "37492dce927b6327e80e5680a21fa41b33c409216cbdc07267ed6826dfeb821f"
         },
         {
           "kind": "function_closure",
@@ -891,7 +891,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_Z14sample_pid_rssPKcPcm",
-          "sha256": "e32a257d9fb20591d781842684b86f65f046a55421dd3ff08035f35e4e9a3742"
+          "sha256": "220ec0351e699206e3e6c4c55ee207b8a797d320ba581106ffcfc42b5a6a1afe"
         }
       ]
     },
@@ -912,7 +912,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_Z14sample_pid_rssPKcPcm",
-          "sha256": "e32a257d9fb20591d781842684b86f65f046a55421dd3ff08035f35e4e9a3742"
+          "sha256": "220ec0351e699206e3e6c4c55ee207b8a797d320ba581106ffcfc42b5a6a1afe"
         }
       ]
     }

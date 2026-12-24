@@ -41,6 +41,7 @@
         "DN-5869BB": "52c9ae5b47b482dcb807240a2eb5fe02d8c6daa98d0d9be1a4edb947e55e51aa",
         "DN-73A56D": "3aa75d6b2dffffdeadc5b77eeb5d0402fc5422a6e8e18770176d185ff7bbd841",
         "DN-75A81A": "2ed731a3434c6410ba541aae8739349feee00d953a525b36293fd9098118678d",
+        "DN-7B4958": "3a24cddf9ef510aba1bf7a741e219c33d885aab788b0a551b2aaa9a6e2559288",
         "DN-7FAA89": "4b620afa8f96b868b136917660b06001d70c2038c61936cf8429a27c273a779e",
         "DN-84ED6B": "cf52e26396c35b30544d171177979792d0abb3c102024271829a8deae508b2be",
         "DN-8C2C92": "a930780df8f43fd4c48ec28730f19fc7e0d9db101e38a9dd4637cdcb6f76dcbf",
@@ -288,6 +289,18 @@
       "commit": "561f4f40675fb8daf655eb2f9579f90330e32501"
     },
     {
+      "commit": "8b800d7140ddc63572aeb606080d042610e687ca"
+    },
+    {
+      "commit": "c2ae8a4923385994bf4217e5ad1fa9bd25332e9b"
+    },
+    {
+      "commit": "862195e277d5c8b5454b74c91ecec2a9b405a33a"
+    },
+    {
+      "commit": "33ea2255be305a71843d57b76c4791390af55424"
+    },
+    {
       "commit": "fd89b5e7387bb9f1f19a900f71da7ea06f22deb6",
       "target": "ddnet"
     },
@@ -336,11 +349,23 @@
       "target": "ddnet"
     },
     {
+      "commit": "b6f640cb79878f403c226705ad8ad38ac8ee9c87",
+      "target": "ddnet"
+    },
+    {
       "commit": "40b9981d6455bd2f7afbb078dc055dc0287a0f4c",
       "continued_only": true
     },
     {
       "commit": "f0563267c44e43cf08f29a0c1fbbd484e8120cfd",
+      "continued_only": true
+    },
+    {
+      "commit": "516e69dcd3b58eaf8f5c19a19caaccd5162dbe7a",
+      "continued_only": true
+    },
+    {
+      "commit": "28850e0f2a2c99eaac8aa5b8f920a5960614aa87",
       "continued_only": true
     },
     {
@@ -377,11 +402,19 @@
     },
     {
       "commit": null,
-      "still_missing": "the fix so that a description that a real function broke during the search stops every finding that rests on it, not only those whose functions the searched one can reach. If the list of differences of one contract is damaged and its record is missing, no claim of another contract may be refuted either"
+      "still_missing": "a passed repeated test of 8b800d714, so that a description that a real function broke during the search stops every finding that rests on it, also if the list of differences of a contract is damaged or its record is missing"
     },
     {
       "commit": null,
-      "still_missing": "the fix so that 'no undefined behavior' doesn't refute a finding whose reported limit is smaller than the one the model checks: an access from one array element into the next, or the use of memory that is allocated but not in use. A repeated test follows"
+      "still_missing": "the rule so that 'no undefined behavior' doesn't refute a finding whose reported limit is smaller than the one the model checks: an access from one array element into the next (listed since c2ae8a492), or the use of memory that is allocated but not in use. A repeated test follows"
+    },
+    {
+      "commit": null,
+      "still_missing": "the fix for findings about a read through an end iterator or from an empty map, set or list: the model has to report the read, or the rule that stops a wrong refutation has to recognize the finding. A repeated test follows"
+    },
+    {
+      "commit": null,
+      "still_missing": "the fix so that the search never starts with a variable of another library type (such as unordered_map, list or deque) as it is before its constructor ran, and a check that a std::string in a variable is valid before its input may confirm anything"
     },
     {
       "commit": null,
@@ -391,12 +424,17 @@
     {
       "commit": null,
       "continued_only": true,
-      "still_missing": "the fix so that after a change of the code only new code of the function itself lets a recorded difference end, not a changed translator or support library alone"
+      "still_missing": "a passed repeated test of 516e69dcd, so that after a change of the code only new code of the function itself lets a recorded difference end"
     },
     {
       "commit": null,
       "continued_only": true,
-      "still_missing": "the fix so that a value that is set before main (an initializer that calls a function, the constructor of a global object, a constructor function) asks the questions about every caller again"
+      "still_missing": "a passed repeated test of 28850e0f2, so that a change of a value that is set before main (an initializer that calls a function, the constructor of a global object, a constructor function) asks the questions about every caller again"
+    },
+    {
+      "commit": null,
+      "repaired_only": true,
+      "still_missing": "the fix so that a resumed run repeats finished Lean results if the code that made them has changed. Until then, a repair that touches a Lean job which had ended needs a restart from that job (--restart-from-job)"
     },
     {
       "commit": null,
@@ -411,7 +449,7 @@
     {
       "commit": null,
       "target": "ddnet",
-      "still_missing": "the fix so that the search for a counterexample can place variables that only a condition of the contract names (in_variable, from bee15604e)"
+      "still_missing": "a passed repeated test of 862195e27 and 33ea2255b, so that the search for a counterexample can place variables that only a condition of the contract names (in_variable, from bee15604e)"
     },
     {
       "commit": null,
@@ -421,17 +459,12 @@
     {
       "commit": null,
       "target": "ddnet",
-      "still_missing": "the design session's check on the whole DDNet build that with 19c608201 every contract keeps its models and the inventory differs only as intended"
+      "still_missing": "the design session's check on the whole DDNet build that with 19c608201 and b6f640cb7 every contract keeps its models and the inventory differs only as intended"
     },
     {
       "commit": null,
       "target": "ddnet",
-      "still_missing": "the fix so that files that one tool of DDNet compiles a second time with other options no longer count as not compiled"
-    },
-    {
-      "commit": null,
-      "target": "ddnet",
-      "still_missing": "the change so that uses of the names behind the limits stream-buffers, no-jump-out and no-cancellation inside third-party libraries become a named assumption, and its test"
+      "still_missing": "the design session's two changes to the library limits. With one of them, uses of the names behind stream-buffers, no-jump-out and no-cancellation inside third-party libraries become a named assumption. Its test belongs to it"
     }
   ],
   "other_projects_image": {

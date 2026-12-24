@@ -14,6 +14,7 @@ from appsec_review.lean.compare.inputs import Generator, NoGenerator
 from appsec_review.lean.compare.judge import Case, Run, judge, parse
 from appsec_review.lean.compare.run import Comparer, Comparison, _Plan
 from appsec_review.lean.extract.library import Library
+from appsec_review.lean.extract.pointed_variables import storage
 from appsec_review.lean.extract.translate import Project, Translated
 
 from ..lean_extract.programs import project
@@ -171,6 +172,20 @@ def test_the_table_of_addresses_leaves_variables_out() -> None:
     assert isinstance(plan, _Plan) and isinstance(plan.result, Comparison)
     assert list(comparer.variables([plan])) == ["v"]
     assert comparer.symbols("0.cpp", [], [plan]) == {}
+
+
+def test_a_variable_that_only_the_caller_asks_about_is_set_and_linked() -> None:
+    library = Library(project(PROGRAM, "@w = dso_local global i32 3, align 4\n"))
+    comparer = Comparer(library, None, None, None, None)  # type: ignore[arg-type]
+    w = storage(library.project.statics, "w")
+    assert w is not None
+    found = {}
+    for name, beside in (("own", {}), ("more", {"w": w})):
+        plan = comparer.plan(("0.cpp", "f"), 40, 1, 2, beside=beside)
+        assert isinstance(plan, _Plan)
+        kinds = {tuple(b.kind for b in case.buffers if b.kind.startswith("g:")) for case in plan.cases}
+        found[name] = kinds, list(comparer.variables([plan])), comparer.linked_units("0.cpp", [plan])
+    assert found == {"own": ({("g:v",)}, ["v"], []), "more": ({("g:v", "g:w")}, ["v", "w"], ["1.cpp"])}
 
 
 ASKING = project(

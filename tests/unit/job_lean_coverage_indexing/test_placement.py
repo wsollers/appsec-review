@@ -1,10 +1,14 @@
 """Where a function of the target is in the built files, and what is said when that is not clear."""
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from appsec_review.lean.coverage.binaries import ARCHIVE, Binary, BinaryEvidence, DebugFunction, IMAGE, OBJECT
 from appsec_review.lean.coverage.placement import Matcher, Wanted, unlisted
+from appsec_review.lean.coverage.programs import program_rows
+from appsec_review.lean.determination.component import Program
 
 PATH = "src/packet.cpp"
 PARSE = "_ZN3net5parseEPKhm"
@@ -123,3 +127,16 @@ def test_functions_the_inventory_does_not_list() -> None:
     rows, unknown = unlisted(evidence, frozenset({PARSE, "main"}), frozenset({(PARSE, PATH), ("main", "src/main.cpp")}))
     # A second ``main`` is another function, although the name is in the inventory.
     assert set(rows) == {("_ZN3net5extraEv", PATH), ("main", PATH)} and unknown == 1
+
+
+@pytest.mark.parametrize(("debug_state", "check"), [("usable", "debug_information"), ("none", "build_record")])
+def test_a_program_is_found_by_the_file_that_was_compiled(debug_state: str, check: str) -> None:
+    """The text of ``main`` can be in a header that several programs include."""
+    rows = [debug("main", path="src/common.h", unit="src/store.cpp")] if debug_state == "usable" else []
+    evidence = built([("main", "T", 0x1000)], rows, objects=(("src/store.cpp", ("main",)),), debug_state=debug_state)
+    contract = SimpleNamespace(programs=[Program(name, f"src/{name}.cpp", True, None) for name in ("store", "load")])
+    gaps: list[str] = []
+    store, load = program_rows("tools", contract, {}, Matcher(evidence),
+                               SimpleNamespace(gap=lambda *row: gaps.append(row[1])))
+    assert [file["binary"] for file in store["files"]] == ["server"] and not load["files"] and gaps == ["tools/load"]
+    assert answer(evidence, Wanted("main", "src/store.cpp", "main", None, None, None)) == ("in_binary", None, check)

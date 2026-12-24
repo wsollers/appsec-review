@@ -17,7 +17,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from math import inf
 
-from appsec_review.lean.determination.expressions import ExpressionError, Sort, Term, show
+from appsec_review.lean.determination.expressions import ExpressionError, Sort, Term, mentioned_variables, show
+from appsec_review.lean.determination.model import ModelVariable
 from appsec_review.lean.determination.outside import Outside, Signature
 
 #: The size of a pointer in bytes.
@@ -40,7 +41,7 @@ NO_RANGE = frozenset({
 #: Everything else that a condition is made of. What is inside is looked at on its own.
 OTHER = frozenset({
     "∧", "∨", "→", "¬", "=", "≤", "<", "+", "-", "*", "number", "parameter", "signed", "unsigned", "null", "move+", "move-",
-    "every", "total", "chained", "index", "passed", "range", "named",
+    "every", "total", "chained", "index", "passed", "range", "named", "variable",
 })  # fmt: skip
 
 
@@ -73,8 +74,10 @@ def read_uses(statement: str, text: str) -> Uses | None:
     """What the description ``text`` of the function in a generated ``statement`` says, or None if it is no help."""
     # Which variables stay as they are says nothing about bytes behind an argument.
     text = ";".join(row for row in text.split(";") if row.split()[:1] != ["keeps"])
+    # A variable that the model does not use counts too, because the call can leave a pointer in it.
+    variables = [ModelVariable(name, name, "", 1, False) for name in mentioned_variables(text)]
     try:
-        said = Outside.read("external:", Signature.read(statement), (), text)
+        said = Outside.read("external:", Signature.read(statement), (), text, variables)
         if said.unknown:
             return None
         rows = [term for term in (said.covered, *(t for row in said.changes for t in row)) if term is not None]
@@ -99,7 +102,9 @@ def _less_than_a_pointer(size: Term) -> bool:
 def _ranges(term: Term) -> Iterator[Range | None]:
     """Every range that a condition is about, whether the condition says that it is there or not.
 
-    None is for one that does not start at an argument, but at a pointer that the function finds in memory."""
+    None is for one that starts at a pointer that the function finds in memory. One that starts at a variable of
+    the program is left out, because the function gets there without a pointer of the caller.
+    """
     if term.op != "fact":
         if term.op not in OTHER:
             raise ExpressionError(f"it is not known what {term.op} is about")
@@ -122,7 +127,7 @@ def _range(start: Term, size: Term | tuple[int] | None) -> Iterator[Range | None
     while start.op in ("move+", "move-"):
         sign, (start, step) = 1 if start.op == "move+" else -1, start.args
         offset = None if offset is None or step.op != "number" else offset + sign * step.value
-    if start.op == "null":
+    if start.op in ("null", "variable"):
         return
     if start.op != "parameter":
         yield None
