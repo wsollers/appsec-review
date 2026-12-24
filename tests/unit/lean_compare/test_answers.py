@@ -54,6 +54,14 @@ def test_what_is_printed_reads_back_the_same() -> None:
     assert read_answers(" ".join(words(answers))) == answers
 
 
+def test_the_unset_end_of_a_new_object_is_not_printed() -> None:
+    """A model of a large structure would otherwise make every case line megabytes long."""
+    made = Answer("make", "", "p", values=(At("o", 0),), new=(New("m", (0x41, None, 7, *[None] * 200_000)),))
+    text = " ".join(words((made,)))
+    assert " m 16 200003 41??07 0 " in text and len(text) < 100
+    assert read_answers(text) == (made,)
+
+
 def test_a_case_without_answers_keeps_its_form() -> None:
     assert words(()) == []
 
@@ -77,7 +85,7 @@ def test_other_buffer_numbers_reach_every_place() -> None:
         "1 f p> r 0 0 1 a 0 0 0011 1 0 i 5 0 0",
         "1 f p> r 0 0 1 a 0 0 0011 1 0 n 0 0",
         "1 f p> r 0 0 1 a 0 0 001 0 0 0",
-        "1 f > r 0 0 0 1 m 16 4 0011 0 0",
+        "1 f > r 0 0 0 1 m 16 1 0011 0 0",
         "1 f > r 0 0 0 1 z 16 1 00 0 0",
         "1 f > r 0 0 0 1 m 16 4 0011==22 0 0",
         "1 f p r 0 0 0 0 0",

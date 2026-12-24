@@ -154,13 +154,14 @@ def native_symbols(names: Mapping[str, str], wrapped: Mapping[str, int] = Mappin
 
 
 def lean_driver(
-    entries: Sequence[Entry], imports: Sequence[str], limit: int, described: Sequence[str] = (), choosing: bool = False
+    entries: Sequence[Entry], imports: Sequence[str], limit: int, described: Sequence[str] = (),
+    choosing: Sequence[Sequence[int]] | None = None,
 ) -> str:
     """A Lean program that runs every entry on the cases of a file. ``described`` names the modules with
-    descriptions of functions outside the models. It checks their calls against them or, when ``choosing``,
-    makes up the answers of these functions and writes only those."""
+    descriptions of functions outside the models. It checks their calls against them. With ``choosing``, the
+    numbers that each entry compares with, it makes up the answers of these functions and writes only those."""
     used = [*sorted(set(imports)), *described]
-    out = [f"import CxxModel.{'Choose' if choosing else 'Answers'}", *(f"import {m}" for m in used), "", "open CxxModel", ""]
+    out = [f"import CxxModel.{'Answers' if choosing is None else 'Choose'}", *(f"import {m}" for m in used), "", "open CxxModel", ""]
     def open_calls(m: LeanModule | None) -> bool:
         return m is not None and m.needs_ext
 
@@ -206,9 +207,14 @@ def lean_driver(
     out.append('  | _, _ => M.stuck "case does not fit the function" default')
     out += ["", "def constants : List (String × Block) :="]
     out.append("  " + (" ++ ".join(f"{m}.globals" for m in sorted(set(imports))) or "[]"))
-    kind, name, start = ("Choose.Rule", "rule", "Choose.main") if choosing else ("Answers.Description", "description", "Answers.main")
+    kind, name, start, more = "Answers.Description", "description", "Answers.main", ""
+    if choosing is not None:
+        kind, name, start, more = "Choose.Rule", "rule", "Choose.main", " compared"
+        out += ["", "def compared : Nat → List Int"]
+        out += [f"  | {n} => [{', '.join(map(str, numbers))}]" for n, numbers in enumerate(choosing) if numbers]
+        out.append("  | _ => []")
     out += ["", f"def described : List {kind} :="]
     out.append(f"  [{', '.join(f'{m}.{name}' for m in described)}]")
     out += ["", "def main (args : List String) : IO UInt32 :="]
-    out += [f"  {start} table described constants {limit} args", ""]
+    out += [f"  {start} table described constants {limit}{more} args", ""]
     return "\n".join(out)

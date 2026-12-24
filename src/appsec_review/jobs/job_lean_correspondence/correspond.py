@@ -159,7 +159,7 @@ class _Results:
         Changes nothing if the outcome can't be written, because then only this function may stay without one."""
         out, described = self.out, self.out.described
         overturned = name in out.kept and self._gives_way(name, result)
-        names = self.names() if result.repeated or result.difference else {}
+        names = self.names() if result.repeated or result.differences else {}
         if overturned:
             # The new record has the ID of the old one. What its calls showed takes the place of reasons for not knowing.
             old = {tests_id(item, out.records[name]) for item in needed(self.state.manifest, name, self.rows)}

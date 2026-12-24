@@ -116,12 +116,12 @@ def answer : P Answer := do
     let align ← nat
     let size ← nat
     let data ← data
-    if data.length ≠ size || data.contains keptByte then throw "object content does not match its size"
+    if data.length > size || data.contains keptByte then throw "object content does not match its size"
     pure {
       owned := kind == "l"
       block := {
         kind := if kind == "m" then .malloc else if kind == "n" then .new else if kind == "a" then .newArray else .global
-        align, data := data.toArray }
+        align, data := data.toArray ++ Array.replicate (size - data.length) .undef }
       links := ← links })
   let released ← many (← nat) place
   pure { symbol, arguments, results, ending, values, reads, writes, new, released }

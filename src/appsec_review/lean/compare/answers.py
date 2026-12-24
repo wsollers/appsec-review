@@ -20,6 +20,7 @@ stored at a place, plus an offset.
 In ``<hex>``, ``??`` is a byte nobody set, and ``**`` one that belongs to the library: it can be copied,
 but a case in which the program reads it proves nothing. ``==``, only in a write, is a byte with its old
 value. The call may have written that value, so a byte nobody had set then counts as ``**``.
+The bytes of a new object can end early. Nobody set the rest.
 """
 
 from __future__ import annotations
@@ -125,7 +126,10 @@ class New:
     links: tuple[tuple[int, Pointer], ...] = ()
 
     def words(self) -> list[str]:
-        return [self.kind, str(self.align), str(len(self.data)), _hex(self.data), *_links(self.links)]
+        n = len(self.data)
+        while n and self.data[n - 1] is None:
+            n -= 1
+        return [self.kind, str(self.align), str(len(self.data)), _hex(self.data[:n]), *_links(self.links)]
 
 
 @dataclass(frozen=True)
@@ -317,6 +321,6 @@ def _write(found: Iterator[str]) -> Write:
 def _new(found: Iterator[str]) -> New:
     kind, align, size = _next(found), _count(found), _count(found)
     data = _bytes(found)
-    if kind not in OBJECTS or len(data) != size or KEPT in data:
+    if kind not in OBJECTS or len(data) > size or KEPT in data:
         raise AnswerError(f"not a new object: {kind} of {size} bytes with {len(data)}")
-    return New(kind, data, align, _linked(found, size))
+    return New(kind, (*data, *[None] * (size - len(data))), align, _linked(found, size))
