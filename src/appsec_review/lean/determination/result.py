@@ -23,6 +23,7 @@ from .identity import (
     read_ref,
     read_tool,
 )
+from .libraries import ThirdPartyCode
 from .source_lists import SourceList, left_out, read_source_lists, rules_out_yes
 from .vocabulary import (
     SHOWN_BY_SOURCE,
@@ -383,6 +384,8 @@ class AssumptionUse:
     ``callers`` are the functions of the target that call what the assumption is about. Any of them
     could break a ``judged`` one, and only the independent check in ``checks`` read them. ``calls`` is
     null for an assumption that no recorded call can contradict, and while nobody looked at the calls.
+    ``third_party`` are the libraries that do what a ``searched`` one rules out for the project's own code.
+    The decision assumes that they work as documented.
     """
 
     assumption_id: str
@@ -390,13 +393,15 @@ class AssumptionUse:
     support: AssumptionSupport
     callers: tuple[str, ...]
     calls: RecordedCalls | None = optional_field(None)
+    third_party: tuple[ThirdPartyCode, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> AssumptionUse:
         read = Fields(raw, where)
         result = cls(read.identifier("assumption_id"), read.sha256("content_sha256"),
                      read.enum("support", AssumptionSupport), read.keys("callers"),
-                     read.optional("calls", lambda name: RecordedCalls.from_mapping(read.take(name), f"{where}.{name}")))
+                     read.optional("calls", lambda name: RecordedCalls.from_mapping(read.take(name), f"{where}.{name}")),
+                     read.optional("third_party", lambda name: read.items(name, ThirdPartyCode.from_mapping)) or ())
         read.done()
         if result.callers and result.support is not AssumptionSupport.JUDGED:
             raise ValueError(f"{where} names callers, so it is judged")

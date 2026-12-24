@@ -675,6 +675,78 @@
         "calls": {
           "$ref": "#/$defs/recorded_calls",
           "description": "Left out for an assumption that no recorded call can contradict, and while nobody looked at the calls."
+        },
+        "third_party": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/third_party_code"
+          },
+          "description": "The libraries that do what a searched condition rules out for the project's own code. The decision assumes that they work as documented. Left out when there are none."
+        }
+      }
+    },
+    "third_party_code": {
+      "type": "object",
+      "description": "A library that a decision trusts to work as documented. linked: a file of the build image, with the package that owns it. bundled: a copy in the target's repository, with the release that it was compared with.",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "name",
+        "version",
+        "path",
+        "purl",
+        "names"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "linked",
+            "bundled"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "\\S"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "\\S"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S"
+        },
+        "purl": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1000,
+              "pattern": "\\S"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "names": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1024,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z_$.?][A-Za-z0-9_$.@?]*$"
+          },
+          "description": "The functions and variables that the library uses although the condition rules them out."
         }
       }
     },

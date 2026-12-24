@@ -211,6 +211,24 @@ This also applies to functions that the claimed function calls and to facts abou
 of another contract. A function without compiled code in the build, such as `abort` from the C library, has no
 such check. The independent check judges its assumption.
 
+### Refutations that trust third-party code
+
+Some descriptions hold only if the program never uses certain functions, such as `fopencookie`. Only the
+project's own code has to follow that. A library that does it is assumed to work as documented, and the decision
+says so in the assumption concerned:
+
+```json
+{"assumption_id": "limit:glibc-2.39/stream-buffers", "support": "searched", "...": "...",
+ "third_party": [{"kind": "linked", "name": "libbsd0", "version": "0.12.1-1build1.1",
+                  "path": "/usr/lib/x86_64-linux-gnu/libbsd.so.0.12.1",
+                  "purl": "pkg:deb/ubuntu/libbsd0@0.12.1-1build1.1", "names": ["fopencookie"]}]}
+```
+
+`kind` is `linked` for a library of the build image and `bundled` for a copy in the target's repository, which has
+no `purl`. The field is left out if no library does it. To count the refutations that trust third-party code, count
+those with this field in at least one assumption. Which uses are third-party is in
+[Uses in third-party code](job_lean_model_generation.md#uses-in-third-party-code).
+
 ### How a proof is made
 
 A proof consists of groups of lemmas. Each group is about one function and is a Lean module of its own.
