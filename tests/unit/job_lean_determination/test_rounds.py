@@ -48,6 +48,7 @@ from tests.unit.lean_determination.examples import (
     seen,
     sha,
     throwing,
+    tool,
 )
 from tests.unit.lean_determination.runs import make_run, no_contract
 
@@ -277,7 +278,7 @@ def test_a_difference_that_the_comparison_found_stops_a_refutation(tmp_path: Pat
 def test_a_disagreement_ends_when_the_comparison_ran_the_input_again(tmp_path: Path) -> None:
     before = first(tmp_path, searched=lambda _, statement: passes(statement, disagreements=(WRONG,)))
     item, = before.disagreements
-    place = edited(before.given.target, "parse")
+    place = edited(before.given.target, "parse", translator=tool("translator", "2"), rewritten=("read_u16",))
     record = place.compared.correspondences["parse"]
     again = replace(record, tested=replace(record.tested, rechecked=(
         Rechecked(item.ref.sha256, functions=("parse", "read_u16")),)))
