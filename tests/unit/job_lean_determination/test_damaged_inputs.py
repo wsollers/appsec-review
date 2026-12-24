@@ -15,6 +15,8 @@ from tests.unit.job_lean_determination.run import (
     Given,
     Ran,
     Writer,
+    differing,
+    fails,
     finding,
     lemma,
     lemmas,
@@ -24,7 +26,7 @@ from tests.unit.job_lean_determination.run import (
 )
 from tests.unit.job_lean_determination.test_two_jobs import with_a_fact
 from tests.unit.job_lean_statement_check.scene import BUFFER_SOURCE
-from tests.unit.lean_determination.examples import freeze, sha
+from tests.unit.lean_determination.examples import freeze, seen, sha
 
 REFUTED = ("refuted", None)
 CUT = "{"
@@ -74,6 +76,21 @@ def test_a_damaged_comparison_counts_as_none(tmp_path: Path, artifact: Artifact)
     assert set(done.decided.values()) == {("undecided", "correspondence_missing")} and not done.writer.requests
     scope, reason = gaps(done)[-1]
     assert (scope, artifact.name in reason, "can't be read" in reason) == ("packet", True, True)
+
+
+@pytest.mark.parametrize("left, said", [(CUT, "can't be read"), (None, "were not published")], ids=["cut", "missing"])
+@pytest.mark.parametrize("answers, decided", [
+    ({}, ("undecided", "correspondence_missing")), ({"searched": lambda _, statement: fails(statement)}, ("confirmed", None)),
+], ids=["holds", "fails"])
+def test_a_lost_difference_may_be_about_any_model(
+        tmp_path: Path, left: str | None, said: str, answers: dict[str, Any], decided: tuple[str, str | None]) -> None:
+    given = two()
+    files = differing(given, seen(given.target, claim=None))
+    files[A.LEAN_COMPARISON_DISAGREEMENT] = dict.fromkeys(files[A.LEAN_COMPARISON_DISAGREEMENT], CUT) if left else {}
+    done = run(tmp_path, given, files=files, **answers)
+    assert set(done.decided.values()) == {decided} and not done.writer.requests
+    (_, reason), = gaps(done)
+    assert said in reason and "no claim of any contract can be refuted" in reason
 
 
 @pytest.mark.parametrize("wrong", [7, None, ["x"], "x"])

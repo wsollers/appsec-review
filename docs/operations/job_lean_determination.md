@@ -112,11 +112,14 @@ is wrong, and a proof about it shows nothing about the program. The search publi
 | The compiled function did something else than the model | `correspondence_disagrees` | `model_contradicted` |
 | The language leaves the result open, and the compiled function matched none of the runs that were tried | `native_result_not_modeled` | `native_result_not_modeled` |
 
+The [model comparison](job_lean_correspondence.md) of the same run records such inputs as well, as
+`lean_comparison_disagreement`. They count here for every claim, as `model_contradicted`.
+
 - **What counts as resting on it:** The claimed function itself, a function it calls, or a function that a proved
   fact is about.
 - **Which models count as wrong:** The model of the function that was run and of every modeled function that ran
-  for this input, because nobody knows which of them is wrong. The search doesn't record which ones ran, so all that
-  the function can reach count. If the record names them (`traced`), only those count.
+  for this input, because nobody knows which of them is wrong. The comparison names the ones that ran if it saw them
+  (`traced`), and then only those count. The search doesn't record them, so all that the function can reach count.
 - **The order of the claims doesn't matter.** When all claims are decided, the job checks each refutation again,
   also those it kept from an earlier round. A withdrawn one keeps its proof in the result.
 - **In which contracts:** In every contract that models one of these functions.
@@ -320,6 +323,8 @@ The job ends with gaps that name each claim that a failure or a limit left open.
   - Without exactly one readable statement or result, the claim is undecided because of `tool_failure`. The next
     round does it again.
   - A comparison counts as not made, a fact as not proved.
+  - A `lean_comparison_disagreement` can be about any model. So no function of the run counts as compared, and no
+    claim of any contract can be refuted. A listed one that wasn't published counts the same.
   - An answer of the independent check may have been a "no". So no answer to the same question counts, not even
     one from an earlier round. If the record doesn't even show which question it answers, no answer counts at all.
   - Without lemmas from the facts job, the proof search starts without them.
@@ -391,6 +396,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_lean_model_generation` | `lean_model_generation_tool_io` | `appsec-review/container-execution/1` | current_out | optional | gap |
 | `job_lean_correspondence` | `lean_function_correspondence` | `appsec-review/lean-function-correspondence/1` | current_out | optional | gap |
 | `job_lean_correspondence` | `lean_correspondence_round_items` | `appsec-review/lean-correspondence-round-items/1` | current_out | optional | gap |
+| `job_lean_correspondence` | `lean_comparison_disagreement` | `appsec-review/lean-model-disagreement/1` | current_out | optional | gap |
 | `job_lean_correspondence` | `lean_description_tests` | `appsec-review/lean-description-tests/1` | current_out | optional | gap |
 | `job_lean_proposition_freeze` | `lean_frozen_proposition` | `appsec-review/lean-frozen-proposition/1` | current_out | optional | gap |
 | `job_lean_proposition_freeze` | `lean_unfrozen_result` | `appsec-review/lean-determination-result/1` | current_out | optional | gap |
@@ -504,40 +510,45 @@ flowchart LR
   producer7 --> input7 --> job
   input7 -. schema .-> input_schema7
   producer8["job_lean_correspondence"]
-  input8["lean_description_tests"]
-  input_schema8["appsec-review/lean-description-tests/1"]
+  input8["lean_comparison_disagreement"]
+  input_schema8["appsec-review/lean-model-disagreement/1"]
   producer8 --> input8 --> job
   input8 -. schema .-> input_schema8
-  producer9["job_lean_proposition_freeze"]
-  input9["lean_frozen_proposition"]
-  input_schema9["appsec-review/lean-frozen-proposition/1"]
+  producer9["job_lean_correspondence"]
+  input9["lean_description_tests"]
+  input_schema9["appsec-review/lean-description-tests/1"]
   producer9 --> input9 --> job
   input9 -. schema .-> input_schema9
   producer10["job_lean_proposition_freeze"]
-  input10["lean_unfrozen_result"]
-  input_schema10["appsec-review/lean-determination-result/1"]
+  input10["lean_frozen_proposition"]
+  input_schema10["appsec-review/lean-frozen-proposition/1"]
   producer10 --> input10 --> job
   input10 -. schema .-> input_schema10
-  producer11["job_lean_statement_check"]
-  input11["lean_statement_check"]
-  input_schema11["appsec-review/lean-statement-check/1"]
+  producer11["job_lean_proposition_freeze"]
+  input11["lean_unfrozen_result"]
+  input_schema11["appsec-review/lean-determination-result/1"]
   producer11 --> input11 --> job
   input11 -. schema .-> input_schema11
-  producer12["job_lean_fact_proof"]
-  input12["lean_fact_round_items"]
-  input_schema12["appsec-review/lean-fact-round-items/1"]
+  producer12["job_lean_statement_check"]
+  input12["lean_statement_check"]
+  input_schema12["appsec-review/lean-statement-check/1"]
   producer12 --> input12 --> job
   input12 -. schema .-> input_schema12
   producer13["job_lean_fact_proof"]
-  input13["lean_fact_proof"]
-  input_schema13["appsec-review/lean-fact-proof/1"]
+  input13["lean_fact_round_items"]
+  input_schema13["appsec-review/lean-fact-round-items/1"]
   producer13 --> input13 --> job
   input13 -. schema .-> input_schema13
   producer14["job_lean_fact_proof"]
-  input14["lean_fact_lemmas"]
-  input_schema14["appsec-review/lean-fact-lemmas/1"]
+  input14["lean_fact_proof"]
+  input_schema14["appsec-review/lean-fact-proof/1"]
   producer14 --> input14 --> job
   input14 -. schema .-> input_schema14
+  producer15["job_lean_fact_proof"]
+  input15["lean_fact_lemmas"]
+  input_schema15["appsec-review/lean-fact-lemmas/1"]
+  producer15 --> input15 --> job
+  input15 -. schema .-> input_schema15
   output0["lean_determination_result"]
   output_schema0["appsec-review/lean-determination-result/1"]
   job --> output0
