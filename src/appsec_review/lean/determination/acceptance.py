@@ -46,6 +46,7 @@ from .facts import entry_problems, misfiled_state, relying_on_facts
 from .failures import confirmed_by_result, endings_of, faults_of, needs_classes, why_not_covered
 from .identity import Cost, Dependency, DocumentRef, SourceLocation
 from .inventory import CallGraph
+from .libraries import ThirdPartyCode
 from .library_module import libraries_behind
 from .member_bounds import MEMBER_ASSUMPTION, only_past_the_end, unseen, why_out_of_bounds
 from .model import FunctionCorrespondence, assumption_index
@@ -68,7 +69,7 @@ from .result import (
     SharedPart,
     UnchangingMember,
 )
-from .searching import why_not_met
+from .searching import third_party_code, why_not_met
 from .source_lists import left_out
 from .statement_check import FINDING, has_known_caller, input_limits_sha256, map_problem, reported_inputs, start_problem
 from .tracing import follow_claim, functions_at, may_be_generated, removal_neighbours
@@ -258,16 +259,47 @@ def _support(assumption: ExternalAssumption, ground: Grounds,
 
 def _assumption_uses(ground: Grounds, state: DecisionState) -> tuple[AssumptionUse, ...]:
     known, calls = assumption_index(state.contract, state.manifest), dict(recorded_calls(ground, state))
+    left = _untried(ground, state)
     return tuple(AssumptionUse(item, known[item].content_sha256, *_support(known[item], ground, state),
-                               _recorded(calls.get(item)))
+                               _recorded(calls.get(item)), left.get(item, ()), _third_party(known[item], state))
                  for item in ground.assumption_ids if item in known)
+
+
+def _third_party(assumption: ExternalAssumption, state: DecisionState) -> tuple[ThirdPartyCode, ...]:
+    if not assumption.searched:
+        return ()
+    return third_party_code(assumption, state.contract, state.manifest.searches)
+
+
+_ANY_CALL = "any call"
+
+
+def _untried(ground: Grounds, state: DecisionState) -> dict[str, tuple[str, ...]]:
+    """By assumption, what the comparisons that the decision uses don't show about the calls it describes."""
+    rows: dict[str, dict[str, list[str]]] = {}
+    for name in ground.functions:
+        record = state.correspondences.get(name)
+        if record is None or record.tested is None or correspondence_use(name, state).level is CorrespondenceLevel.NONE:
+            continue
+        for calls in record.tested.replaced:
+            for item in (calls.assumption_id,) if calls.assumption_id else calls.assumption_ids:
+                for clause in calls.untried if calls.recorded or calls.chosen else (_ANY_CALL,):
+                    rows.setdefault(item, {}).setdefault(clause, []).append(name)
+    return {item: tuple(dict.fromkeys(_unseen(clause, names) for clause, names in sorted(clauses.items())))
+            for item, clauses in rows.items()}
+
+
+def _unseen(clause: str, names: list[str]) -> str:
+    more = f" and {len(names) - 3} more" * (len(names) > 3)
+    text = f"{clause} (compared: {', '.join(names[:3])}{more})"
+    return text if len(text) <= 2000 else text[:1997] + "..."
 
 
 def _recorded(row: DescriptionRecord | None) -> RecordedCalls | None:
     if row is None:
         return None
     return RecordedCalls(row.checked, row.undecided, tuple(dict.fromkeys(map(_contradiction, row.contradictions)))[:20],
-                         tuple(row.not_run), len(row.missing))
+                         tuple(row.not_run), len(row.missing), row.unchecked)
 
 
 def _contradiction(row: FoundContradiction) -> str:
@@ -536,7 +568,7 @@ def _blind_spots(claim: Claim, proposition: FrozenProposition, state: DecisionSt
                     yield Obstacle(UndecidedReason.ELEMENT_BOUNDS_NOT_CHECKED, MEMBER_ASSUMPTION, (
                         f"{why}. {text} The claim does not clearly say that the whole array or block is left."))
         if proposition.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
-            for text in dict.fromkeys(item for row in questions for item in beyond_use(row, claim, state.manifest, failure)):
+            for text in dict.fromkeys(item for row in questions for item in beyond_use(row, claim, state.manifest, failure, kinds)):
                 yield Obstacle(UndecidedReason.USED_PART_NOT_CHECKED, None, (
                     f"{why}. {text} The claim could be about such an access. Only a property that states this limit can answer it."))
     if unset is not None:

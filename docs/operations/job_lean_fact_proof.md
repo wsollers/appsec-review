@@ -136,7 +136,8 @@ A fact that has a counterexample, or for which the writer found no proof, is not
 
 An interrupted job starts over as a whole in a new attempt, like every other job. All components share one
 attempt, because the runtime gives a job one attempt for all its parts. A finished job is reused while its
-inputs, settings and code stay the same, also when the determination job is repeated.
+inputs, settings and [code](recovery-repair.md#lean-jobs-repeat-when-their-code-changes) stay the same, also when
+only the determination job is repeated.
 
 The search settings belong to `job_lean_determination`, so changing them does not make the runtime repeat
 this job. Restart from this job to try the unproved facts with the new settings.

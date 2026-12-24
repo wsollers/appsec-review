@@ -320,7 +320,9 @@ it was.
   before the files were counted have no numbers.
 - Findings undecided for the same reason, in one group with the text of the reason once.
 - For each refuted finding, the statement and what it rests on, in separate groups: proved, judged by an
-  agent, described functions of the target, and libraries that are assumed to work as documented.
+  agent, described functions of the target, and libraries that are assumed to work as documented. An
+  assumption that a search of the programs confirmed names the libraries that do what the project's own code
+  must not do.
 - For each refuted finding that relies on a proof about an object, that this takes for granted that no memory
   error happened earlier in the same run of the program. Nobody checks that. If Lean confirmed a memory
   error in the same program, the page names it there. The decision stays as it is.
@@ -366,13 +368,15 @@ build links from the system is not looked up yet ([T-5291](../TODO.md)).
 
 **When the job fails:** It stops if a finding is missing, has two decisions or differs from what the Lean
 jobs were given, or if the findings were read again after the Lean run was saved. In the last case, rerun
-the Lean jobs and then this one. Missing dependency records only make the page say that nothing was
-looked up.
+the Lean jobs and then this one. Missing or failed dependency records only make the page say that nothing
+was looked up.
 
 **When a Lean job fails:** With the Lean jobs on, this job and `job_detailed_finding_report` wait for
 [`job_lean_round_record`](job_lean_round_record.md). If a Lean job before it fails, both reports wait until it
 is run again. A Lean job that finishes with gaps does not stop them. The page then says that the Lean run is
-not complete, and why.
+not complete, and why. Under Dagster a job that fails twice also finishes with gaps. If that is
+[`job_lean_claim_intake`](job_lean_claim_intake.md), the reports say that no finding was judged and give its
+error message, but they cannot list the findings that were given to Lean.
 
 **When no contract got a model:** The Lean jobs judged nothing and saved no run. This job and
 `job_detailed_finding_report` still make their reports and say at the top that no finding was judged, and

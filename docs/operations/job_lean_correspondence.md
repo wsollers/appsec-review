@@ -60,6 +60,32 @@ could not start. Such a record says nothing about the function, and the next rou
 The last part is left out when the model calls outside functions, when the function makes more than 4,096
 allocations, or when the function ends with an exception whose destructor is the project's own.
 
+### Which lines the inputs reached
+
+A comparison can agree on every input and still never have come near the line that a finding is about. A record
+with results from the native program therefore says where the inputs went:
+
+- `places` has one row per source file. `reached` lists the lines that an input ran on which the model and the
+  code agreed. `not_reached` lists the lines that have some code which no such input ran. A line with several
+  parts, such as `if (a && b)`, can be in both lists.
+- `returned` counts the agreed inputs on which the function returned normally: without an error, an exception
+  or a stop of the program.
+- `written_at` names the file, the first and last line and the digest of the function's text when the record
+  was written. The line numbers in `places` and `uncovered` are from that time.
+
+An input that ends in an agreed error reached the lines up to the error and nothing after it. If the place of the
+error is not certain, or the function called itself, the record leaves lines out rather than claim them. Code that
+runs only while an exception passes through the function is never listed as not reached. The lists only cover
+the compared function, including code that the compiler put into it from elsewhere, for example from a header.
+
+The lines come from the address build. Clang writes down the source lines of each part of the program that it
+counts, and the native program reports which parts ran and in what order. `places` is missing if that table does not
+fit the program, or if the function has too many lines. Nobody knows then what was reached.
+
+If text is inserted above a function, the function moves but its record stays as it was. The reader has to shift
+the lines by the difference between `written_at` and the present inventory. If the function's own text changed, even
+only in a comment, the job compares it again.
+
 ### Functions that call code outside the model
 
 A model has no code for a function outside it. The compiled program runs the real function, and the
@@ -97,11 +123,15 @@ If a function calls one of them by name, all its outside functions get **chosen 
 - `replaced` counts these answers as `chosen` and not as `recorded`.
 
 Such a record says that the model and the code agree when the outside functions behave as the assumptions say. It
-says nothing about whether they really do, so their descriptions keep `not_run`. Never chosen are an
-exception, an object that a library keeps for itself, what a call reads, a new object that the call only stores a
-pointer to, and a new pointer in a variable. Of a list, only the first entry is released. A change behind two
-pointers may never be chosen either. `untried` in `replaced` lists the clauses of the assumption that possibly no answer used, so
-the record says nothing about how the function goes on after them. An input is inconclusive if no
+says nothing about whether they really do, so their descriptions keep `not_run`.
+
+The numbers in the answers are random, come from the assumption, are arguments of the call, or are ones that the
+function itself compares with, because a wrong comparison shows only there. If the assumption allows it, an answer
+can hand over new objects as the result, behind an argument or in a variable, link up to 4 of them to a list, and
+release a whole list. For such a description, every second call looks first for an answer with a new object. Never
+chosen are an exception, an object that a library keeps for itself, and what a call reads. A change behind two
+pointers may never be chosen either. `untried` in `replaced` lists the clauses of the assumption that possibly no
+answer used, so the record says nothing about how the function goes on after them. An input is inconclusive if no
 allowed answer is found or a run makes more than 64 calls. A function stays at `none`, with the reason, if one of
 its outside functions has no description that this works with. The stand-ins change only memory that the call can
 reach through its arguments, so the comparison says nothing about code that depends on other changes.
@@ -135,12 +165,20 @@ the return value, the memory it may change, the objects it creates or releases, 
 | `undecided` | Calls that reach bytes whose value the model does not know. They count neither for nor against it. |
 | `contradictions` | Up to 20 calls that broke a clause, with the function, the input, the clause and what was seen. |
 | `not_run` | Why no call was checked, for example `no compared input called it`, or because the description names a program variable that the function's model does not use. |
+| `repeated` | Inputs that broke an earlier text of the description and had to run again, each with the reason if its calls could not be checked. |
 
 One contradiction means that the assumption is wrong. This job only publishes it. The deciding jobs
 [refuse every refutation](job_lean_determination.md#descriptions-that-a-real-call-contradicted) that rests on
 this description, in any contract. They also refuse one if a record is missing, so this job writes a record for
 every description that a function's code can use, even if nothing was run. Calls that all fit are evidence from
 tests and not a proof. A record with `not_run`, or with undecided calls only, says nothing.
+
+When the Lean text of a description changes, the inputs that broke the old text run again, and their calls are checked
+against the new one. A call that breaks both counts against the new text as well. Some inputs give no answer, for
+example because the function has other parameters now or no longer makes the call. A gap then names the description,
+the function and the input, in every later round, and blocks nothing. An input over 4 MB is never kept. Its
+contradiction counts against every later text of the same description, because nothing can show that the text allows
+the call.
 
 `basis` names the description, the contract, the function, its code and the comparison that the record is about.
 A record without it, or with another one, is made again.
@@ -179,9 +217,11 @@ after its factors were checked, which can never be true.
 ### Inputs on which they differ
 
 `lean_comparison_disagreement` keeps such inputs, because another seed or number of inputs may not produce them again.
-Each comparison adds the smallest one of each function. A record has the input, what differed, and the modeled
-functions that ran. A function without code of its own in the native build counts as run if one that calls it
-ran. If the build cannot show what ran, `traced` is false and the record lists everything that the function can call.
+Each comparison adds up to 5 for each function: the smallest input of every path through the code on which the two
+sides differ. If there are more paths, those that differ in another way come first. A record has the input, what
+differed, and the modeled functions that ran. A function that the compiler left out of the native build, or put
+into a caller, counts as run if one that calls it ran. If the build cannot show what ran, `traced` is false and the
+record lists everything that the function can call.
 
 The deciding jobs hold back every refutation that uses one of these functions, also in later rounds and in other
 contracts. To end this, the same input has to run again. Each comparison therefore also runs the inputs of all saved
@@ -194,8 +234,8 @@ result in `rechecked`:
 | The input no longer fits, or nobody can tell | A row with the reason in `problem`. The function stays undecided. |
 | They still differ | No row, but a new `lean_comparison_disagreement`. |
 
-An input does not fit if the function has other parameters, or if a structure has another size or its members
-other places. Members that changed their meaning but not their place are not noticed.
+An input does not fit if the function has other parameters or a structure has another size. Members that moved
+or changed their meaning within the same size are not noticed.
 
 ### Which build is compared
 
@@ -208,8 +248,9 @@ after them, for the model and for the native side. The comparison then adds:
   other build stopped at another error, which may have come first, the input is inconclusive.
 - A fixed pattern in all memory that was never set: new heap storage, and local variables whenever their lifetime
   starts or ends. A byte that only one side has set is therefore visible.
-- `-D__always_inline__=__unused__`, which gives functions of the C++ library code of their own when the
-  library asks for them to be compiled into their callers only.
+- `-D__always_inline__=__unused__` and `-Dalways_inline=__unused__`, which give functions code of their own when the
+  source asks for them to be compiled into their callers. The compiler still lists every function that it put into
+  a caller anyway, as it does for a caller marked `flatten`.
 - A changed setting of the C++ library that compiles `std::string` into the program. The installed library
   has it precompiled, where a sanitizer doesn't see a wrong access.
 
@@ -251,6 +292,16 @@ Some inputs cannot decide anything. They are counted as inconclusive with the re
   add whose result depends on whether the processor rounds once or twice.
 - The model reports an uninitialized value in an atomic update or in printed text, or text printed over its
   own arguments. The sanitizers do not check these.
+- Neither side finishes. Each input gets 5 seconds of processor time, 10 seconds in all, and 100,000 steps of the
+  model. After 3 inputs that ran into the time limit, the other inputs of the same function get 1 second, and after
+  10 of them half a second. For such an input the model gets only 5,000 steps, and the wrong models don't run.
+  If a loop of the model needs more memory than there is before its steps run out, Lean starts again with the next
+  input. If only one side finishes, the function has no level.
+- Both sides call the same outside function, and it does not come back.
+- A null pointer to an object becomes a pointer to a base class further into it, as in `map.find(key)->second` for a
+  missing key. The model stops there. No sanitizer checks this step, so the program goes on and crashes near
+  address 0 at the first use. If that is at the same line, both sides agree on the error. Otherwise nothing says
+  which came first.
 
 ## Settings
 
@@ -345,7 +396,7 @@ the result is the same:
 - the functions that the contract names for its callbacks
 - what the contract says about the functions outside the model that it calls. Who else calls these does not matter.
 - the compiled functions that get no model, if a pointer in the inputs can lead to a function
-- the inputs of earlier rounds that have to run again
+- the inputs of earlier rounds that have to run again, because the two sides differed or a call broke a description
 
 If one of them differs, the function is compared again. A comparison is not used for another contract if the function
 could not be compared, an input failed, or a part of the evidence was missing, such as the memory sanitizer build.
@@ -377,7 +428,7 @@ flowchart TD
   kept --> records
   judge --> described["lean_description_tests: do the calls fit the assumptions?"]
   judge --> differ["lean_comparison_disagreement: inputs on which they differ"]
-  round -- inputs that differed before --> inputs
+  round -- inputs that differed or broke a description before --> inputs
   judge --> io["lean_correspondence_tool_io: transcripts and receipts"]
   holds --> items["lean_correspondence_round_items: what happened to each record"]
 ```
@@ -390,8 +441,8 @@ flowchart TD
 | `TRUNCATED` | Functions were not reached in time. Each function that the contract names goes first, together with everything it calls. Claims about the others cannot be dismissed. | Raise `total_seconds`, or name the saved round of this run in `previous_rounds` of the next one, which then continues with the functions that are left. |
 | `PRODUCER_BLOCKED` | No comparison could start for a component, or its functions could not be compared because an image is missing, is not the pinned one, or has another Lean version than the models were made with. | Restore the image, or rerun `job_lean_model_generation` when the new image is wanted. Then resume the run. |
 | `PROVENANCE_UNAVAILABLE` | The model that would be tested is not the one the manifest names. | Rerun `job_lean_model_generation`. |
-| `PRODUCER_REPORTED_GAP` | The library cannot compare some functions, a part of the evidence is missing, such as the memory sanitizer build, or an assumption could not be checked against any call. | Each record says why. |
-| `INPUT_UNAVAILABLE` | The inputs or the earlier round of one component could not be read, or the inputs on which a model and its code differed in the round of any contract. | Fix the named input. The other components are not affected. Without those inputs the functions stay undecided. |
+| `PRODUCER_REPORTED_GAP` | The library cannot compare some functions, a part of the evidence is missing, such as the memory sanitizer build, or an assumption could not be checked against any call. Also inputs that broke an earlier text of an assumption and don't show whether the text in its place is right. | Each record says why. |
+| `INPUT_UNAVAILABLE` | The inputs or the earlier round of one component could not be read, or the inputs of any contract's round on which a model and its code differed or that broke a description. | Fix the named input. The other components are not affected. Without those inputs the functions stay undecided. |
 
 A disagreement or a contradicted assumption is a result and not a gap. A disagreement can be a fault of the model or of the
 comparison, so the reason gives one example, and the transcript lists every input that disagreed. A `tested` record can
@@ -430,7 +481,7 @@ Apply the [four walk checks](../processes/walk-charter.md#5-accepting-a-job-the-
 `previous_rounds` in the settings of `job_lean_model_generation` names the saved round of each contract.
 A record is kept unchanged, with the same hash, while all of these are the same:
 
-- its function and its model;
+- its function, including the text of its source, and its model;
 - the functions that the contract names as possible targets of a pointer (`is_function` in the function's
   preconditions, in the assumptions behind them, in the invariants it keeps, or in a description of an outside
   function), and the code of these functions;
@@ -461,7 +512,8 @@ The saved round holds claim IDs and earlier outcomes for other jobs. This job lo
 the inventory, the correspondence records, the results about assumptions and the inputs on which a model and its code
 differed, and does not check the rest of the round. It reads those inputs from the saved rounds of all contracts.
 
-Within one run, the job is repeated as a whole. A repeated job still keeps the records of the earlier round,
+Within one run, the job is repeated as a whole, also when its
+[code](recovery-repair.md#lean-jobs-repeat-when-their-code-changes) has changed. A repeated job still keeps the records of the earlier round,
 but not those of its own earlier attempt: these comparisons are made again. After a complete saved round
 that is little work. In a first run over all contracts it can be many hours, so check the images before it starts.
 
@@ -491,7 +543,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `compare` | `compare.function_correspondence` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_correspondence/job.py#L248) |
+| `compare` | `compare.function_correspondence` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_correspondence/job.py#L259) |
 
 ### Accepted input declarations
 
@@ -501,6 +553,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_lean_model_generation` | `lean_snapshot_inventory` | `appsec-review/lean-snapshot-inventory/1` | current_out | optional | gap |
 | `job_lean_model_generation` | `lean_model_manifest` | `appsec-review/lean-model-manifest/1` | current_out | optional | gap |
 | `job_lean_model_generation` | `lean_model_generation_tool_io` | `appsec-review/container-execution/1` | current_out | optional | gap |
+| `job_cpp_compiled_analysis` | `cpp_case_material` | `application/octet-stream` | current_out | optional | gap |
 
 ### Published dataset declarations
 
@@ -558,6 +611,11 @@ flowchart LR
   input_schema3["appsec-review/container-execution/1"]
   producer3 --> input3 --> job
   input3 -. schema .-> input_schema3
+  producer4["job_cpp_compiled_analysis"]
+  input4["cpp_case_material"]
+  input_schema4["application/octet-stream"]
+  producer4 --> input4 --> job
+  input4 -. schema .-> input_schema4
   output0["lean_comparison_disagreement"]
   output_schema0["appsec-review/lean-model-disagreement/1"]
   job --> output0

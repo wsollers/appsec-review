@@ -9,7 +9,7 @@ by whoever asks. All else comes from the build and the harness.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 import hashlib
@@ -23,6 +23,7 @@ from appsec_review.lean.determination.model import ModelFunction
 from appsec_review.lean.determination.outside import Outside
 from appsec_review.storage.atomic import canonical_json_sha256
 
+from .broken import Replay, replays
 from .described import descriptions, readable
 
 #: The names that the contract gives a function's callbacks, or None for a function that the build doesn't have.
@@ -39,11 +40,14 @@ class Origin:
 
 @dataclass(frozen=True)
 class Made:
-    """A comparison without its transcript and its cost, which count only where it was made."""
+    """A comparison without its transcript and its cost, which count only where it was made.
+
+    ``ran`` is what the transcript says about saved inputs."""
 
     result: Comparison
     contract_sha256: str
     origin: Origin
+    ran: Mapping[str, Replay] = field(default_factory=dict)
 
 
 @dataclass
@@ -111,4 +115,4 @@ class ContractComparisons:
         if result.reason or result.failed or result.externals is None or (about := self._about(row, again)) is None:
             return
         self._made.setdefault(about, []).append(
-            Made(replace(result, transcript="", seconds=0.0), self._said(result), self.origin))
+            Made(replace(result, transcript="", seconds=0.0), self._said(result), self.origin, replays(result.transcript)))

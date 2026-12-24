@@ -18,6 +18,7 @@ from appsec_review.jobs.artifacts import (
     LEAN_UNFROZEN_RESULT,
 )
 from appsec_review.jobs.job_lean_finding_verification.verifier import build_lean_runner
+from appsec_review.jobs.lean_code import lean_code_identity
 from appsec_review.jobs.lean_sources import generated_sources
 from appsec_review.lean.asking import recorded
 from appsec_review.lean.determination.claims import Claim
@@ -263,4 +264,5 @@ def build_job(*, infer: Infer = default_infer,
         dispatch=DispatchClass.REVIEW_GRAPH, input_validators=(_validate_input,),
         output_validators=(_validate_output,), result_transform=_job_status,
         schema_identity=LEAN_FREEZE_ROUND_ITEMS.schema,
+        external_input_identity=lean_code_identity(JOB_ID),
     )

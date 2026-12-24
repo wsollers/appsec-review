@@ -131,7 +131,7 @@ def test_a_module_adds_nothing_to_a_proof_but_its_lemmas(name: str) -> None:
     assert [row for row in imports if not re.fullmatch(rf"Cxx(Model|Proof)(\.\w+)*{own}", row)] == []
     assert [word for word in FORBIDDEN_SAFETY_PROOF_TACTICS if re.search(rf"\b{word.strip()}\b", code)] == []
     # Each of these would act on every proof that imports the library. A scoped one waits for its namespace to be opened.
-    assert re.findall(r"^\s*(?:@\[(?!inherit_doc |reducible\]|scoped )|(?:attribute|instance|(?:builtin_)?initialize|set_option|"
+    assert re.findall(r"^\s*(?:@\[(?!inherit_doc |reducible\]|scoped )|(?:attribute|instance|(?:builtin_)?initialize|set_option(?! \S+ \S+ in$)|"
                       r"notation|infix\w*|prefix|postfix|syntax|macro|elab\w*|declare_\w+)\b).*", code, re.MULTILINE) == []
     # Names of analyzed programs: mangled names, and modules and suffixes that the generator writes.
     assert re.findall(r"_Z\w+|\bModel\.\w+|\b\w+_[0-9a-f]{8,}\b", text) == []

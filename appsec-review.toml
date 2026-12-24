@@ -2075,6 +2075,9 @@ target = ""
 previous_rounds = []
 boundary_functions = []
 other_projects_tool_id = ""
+# Limits for following the pointers of one program, in processor time and in memory on top of what is loaded.
+program_seconds = 1800
+program_memory_mb = 4096
 tool_id = "tool-lean"
 memory = "4g"
 memory_swap = "4g"

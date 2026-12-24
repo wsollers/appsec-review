@@ -38,6 +38,7 @@ from appsec_review.jobs.artifacts import (
     REVIEW_INTAKE,
 )
 from appsec_review.jobs.cpp_index_scopes import IndexScope, accepted_cpp_scopes, project_prefix
+from appsec_review.jobs.lean_code import lean_code_identity
 from appsec_review.lean.determination._fields import is_source_path, plain
 from appsec_review.lean.determination.answering import ContractChoice, choose_contracts
 from appsec_review.lean.determination.bundle import RoundBundle, load_bundle
@@ -88,6 +89,7 @@ from appsec_review.runtime.artifacts import sanitize_instance_slug
 from appsec_review.runtime.configuration import configuration_snapshot
 from appsec_review.storage.atomic import atomic_json, file_sha256
 
+from .alone import alone
 from .built import built_programs
 from .functions import Comparison, FunctionRow, counted, function_rows, new_elsewhere
 from .named import doubts
@@ -450,8 +452,12 @@ class _Generation:
         # An answer counts only for the text of a fact as published. Later pinning changes only library functions,
         # and a fact about an object does not rest on those.
         moved = [rebind_contract(contract, graph, {}).contract for contract in contracts]
-        found, threads = program_access(program, graph, moved, graph.inventory.inventory_id.removeprefix("inventory:"))
-        profile = graph.inventory.build_profile
+        profile, settings = graph.inventory.build_profile, self.settings
+        found, threads = program_access(
+            program, graph, moved, graph.inventory.inventory_id.removeprefix("inventory:"),
+            alone=lambda step: alone(step, settings.program_seconds, settings.program_memory_mb),
+            report=lambda reason: self.gap(f"for build profile {profile}, nothing is known about who changes an object or which "
+                                           f"thread writes what in one of the programs: {reason}"[:4000], profile))
         if found is not None:
             document = found.to_dict()
             ObjectAccess.from_mapping(document)
@@ -758,5 +764,5 @@ def build_job(*, native_factory: NativeFactory = ContainerTools, lean_factory: L
         JOB_ID, "lean_model_generation", UnitExecutor(units).execute, units=units,
         produces=PRODUCES, consumes=CONSUMES, target_access=TargetAccess.ACCEPTED_EVIDENCE,
         input_validators=(_validate_input,), schema_identity=LEAN_MODEL_ROUND_ITEMS.schema,
-        external_input_identity=contracts_identity,
+        external_input_identity=lean_code_identity(JOB_ID, contracts_identity),
     )

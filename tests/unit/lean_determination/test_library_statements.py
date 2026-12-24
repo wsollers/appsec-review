@@ -80,6 +80,16 @@ def test_library_named_only_in_a_condition_is_part_of_the_statement(need: str) -
     assert "ext'" not in statement.source
 
 
+@pytest.mark.parametrize("need, larger", [
+    ("apart(box(b), q, 8)", False), ("¬ apart(box(b), q, 8)", True), ("apart(box(b), box(q)) → count(b) = 0", True),
+    ("disjoint(box(b), (q, 8))", False), ("¬ disjoint(box(b), (q, 8))", True),
+    ("distinct(box(b, 4))", False), ("¬ distinct(box(b, 4))", True),
+    ("inside(box(b), box(q))", True), ("count(b) = 0 ∨ inside(box(b), box(q))", True), ("¬ inside(box(b), box(q))", False)])
+def test_condition_that_puts_one_object_into_another_hides_accesses(need: str, larger: bool) -> None:
+    found = unseen(without_calls("box(b)", need).question(NO_UB), only_past_end=False)
+    assert bool(found) is larger
+
+
 @pytest.mark.parametrize("need", ["string(b)", "has_text(b)"])
 def test_word_that_every_library_has_needs_no_library(need: str) -> None:
     statement = without_calls(need).statement(NO_UB)
@@ -162,6 +172,25 @@ COUNT = "Int.toNat (((number' mem' (moved' b (40 : Int)) 8).getD 0 : Nat) : Int)
 def test_a_list_of_memory_with_nothing_in_common_can_be_described(need: str, said: list[str]) -> None:
     allowed = definition(Scene.of(need, parameters=BOX).statement(NO_UB).source, "Allowed")
     assert [row for row in said if row not in allowed] == []
+
+
+@pytest.mark.parametrize("piece", ["{}", "each(i, u64(q), {})"], ids=["once", "for-each"])
+def test_the_size_of_a_piece_at_null_need_not_have_a_value(piece: str) -> None:
+    start, end = ("ptr(b)", "ptr(b + 8)") if piece == "{}" else ("ptr(b + 16 * i)", "ptr(b + 16 * i + 8)")
+    size = f"distance({start}, {end})"
+
+    def needed(more: str) -> str:
+        need = f"disjoint((q, 8), {piece.format(f'({start}, {size})')}){more}"
+        return definition(Scene.of(need, parameters=BOX).statement(NO_UB).source, "Allowed")
+    first = needed("")
+    unless_null, valued = r"≠ CxxModel\.Ptr\.null\) → ", r"\(distance' [^=]*\)\.isSome = true"
+    asked = re.search(f"{unless_null}.*?{valued}", first)
+    assert asked is not None and len(re.findall(valued, first)) == 1
+    # The start is read whether it is null or not.
+    assert re.search(r"\(pointer' [^=]*\)\.isSome = true", first[:asked.start()]) is not None
+    # That only a start that is not null asks for the size is no answer to a later question about the same size.
+    if piece == "{}":
+        assert len(re.findall(valued, needed(f" ∧ {size} = 8"))) == 2
 
 
 @pytest.mark.parametrize("need, why", [

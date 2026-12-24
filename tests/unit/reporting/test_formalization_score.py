@@ -13,14 +13,16 @@ import pytest
 from appsec_review.interchange import GapCode, ProducerStatus
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.acceptance import undecided as without_answer
-from appsec_review.lean.determination.bundle import save_bundle
+from appsec_review.lean.determination.bundle import recorded_clearances, recorded_disagreements, save_bundle
 from appsec_review.lean.determination.claims import Claim, SourceLocation
 from appsec_review.lean.determination.component import ExternalAssumption, FactKeepers
 from appsec_review.lean.determination.dependencies import Grounds
+from appsec_review.lean.determination.disagreements import KnownDisagreements
 from appsec_review.lean.determination.facts import NOT_ATTEMPTED
 from appsec_review.lean.determination.finding_words import FindingWords
 from appsec_review.lean.determination.identity import Cost, Dependency, OutsideSource
 from appsec_review.lean.determination.inventory import IncompleteUnit
+from appsec_review.lean.determination.libraries import ThirdPartyCode
 from appsec_review.lean.determination.model import BoundaryBody, BoundaryFunction, ReturnReason
 from appsec_review.lean.determination.result import CheckUse, FactUse, ScriptedAnswer
 from appsec_review.lean.determination.rounds import RoundItem
@@ -82,14 +84,19 @@ from tests.unit.lean_determination.examples import (
     closed,
     confirmed,
     finished,
+    follows,
     freeze,
+    function,
     native,
     part_checks,
     refuted,
+    seen,
     sha,
     shared,
+    tool,
 )
 from tests.unit.lean_determination.runs import DONE, Decided, Run, after, make_run, no_contract
+from tests.unit.lean_determination.test_disagreements import answering, parts
 
 YES, NO, UNSURE = V.CheckAnswer.YES, V.CheckAnswer.NO, V.CheckAnswer.CANNOT_TELL
 KEPT, REDONE = V.DecisionBasis.CARRIED_OVER, V.DecisionBasis.REDONE
@@ -735,6 +742,20 @@ def test_bundle_tells_described_functions_of_the_project_from_third_party_code()
         (), ("Packet library",))
 
 
+def test_bundle_names_the_libraries_that_a_limit_of_the_models_trusts() -> None:
+    target = Target()
+    row = claim(target)
+    proposition = freeze(target, row)
+    made = refuted(target, row, proposition)
+    trusted = ThirdPartyCode(V.ThirdPartyKind.LINKED, "libssl3", "3.0", "/usr/lib/libssl.so.3", "pkg:deb/libssl3@3.0",
+                             ("longjmp",))
+    for libraries, expected in (((trusted,), ("libssl3",)), ((), ())):
+        uses = (replace(made.assumptions[0], third_party=libraries), *made.assumptions[1:])
+        whole = finished(target, (row,), (proposition,), (replace(made, assumptions=uses),))
+        [found] = answers_from_parts("list-1", [[whole]], LISTED).rows.values()
+        assert (found.third_party, found.described) == (expected, ())
+
+
 def test_bundle_takes_a_stop_only_from_the_check_of_the_compiled_code() -> None:
     fact = outside_fact("read_u16")
     target, name = replace(Target(), generated=(("parse", fact),)), fact.assumption_id
@@ -954,6 +975,37 @@ def test_two_components_that_contradict_each_other_settle_nothing() -> None:
     found = answers_from_parts("list-1", runs, LISTED).rows["V-1"]
     assert found.outcome == "refuted" and settle(found, unasked=True) == "undecided"
     assert wrongly_dismissed(case(pipeline=found), "pipeline")
+
+
+def test_a_difference_that_an_earlier_round_ended_does_not_come_back() -> None:
+    """The model of parse was wrong and was corrected. After that only the function it calls got new code."""
+    def target(name: str, read: str, **changes: Any) -> Target:
+        return Target(name=name, functions=(function("read_u16", 1, read), function("parse", 11, "parse", ("read_u16",)),
+                                            function("serve", 21, "serve", ("parse",))), **changes)
+
+    def save(now: Target, make: Any, last: Any = None, **changes: Any) -> Any:
+        row = claim(now)
+        proposition = freeze(now, row)
+        result = make(now, row, proposition, **changes)
+        return finished(now, (row,), (proposition,), (follows(result, last) if last else result,), last)
+
+    corrected = {"translator": tool("translator", "2"), "rewritten": ("parse", "read_u16")}
+    ran = {"functions": ("parse", "read_u16")}
+    one = target("one", "read")
+    difference = seen(one)
+    first = replace(save(one, confirmed), disagreements=(difference,))
+    two = answering(target("two", "read", earlier=one, **corrected), difference, **ran)
+    second = save(two, confirmed, first)
+    three = answering(target("three", "new code", earlier=two, **corrected), difference, **ran)
+    known = KnownDisagreements.of(recorded_disagreements([second]), parts(three), recorded_clearances([second]))
+    row = claim(three)
+    third = save(three, refuted, second, state=replace(three.checked(row, freeze(three, row)), disagreements=known))
+    assert third.kept_clearances and not third.clearances
+
+    kept, forgotten = (answers_from_parts("list-1", [[bundle]], LISTED).rows["V-1"] for bundle in (
+        third, replace(third, kept_clearances=())))
+    assert (kept.outcome, kept.problems) == ("refuted", ())
+    assert forgotten.outcome == "refuted" and forgotten.problems
 
 
 def test_saved_run_gives_an_answer_for_every_claim_and_its_whole_cost(tmp_path: Path) -> None:

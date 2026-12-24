@@ -7,6 +7,10 @@ contents of the variables those functions name, and in the libraries that become
 Naming a function counts as using it, whether the code calls it or stores its address. A part that can't be read
 is listed as missing, so that nobody takes a name without a use there for one that is never used.
 
+Two things about a use decide later whether it counts, so they are found here: which package of the build image a
+library belongs to, and whether a signal handler of the program can reach a jump such as ``longjmp``. A library that
+sets its own handler and calls the project's code from it is not seen here.
+
 A definition of its own, such as ``operator new``, takes the place of the library's in the whole program, whether or
 not the program's code ever names it. It can come from the program's files or from anything that the build linked.
 That is why this search also reads the finished program: its symbol table and the libraries that it asks for.
@@ -17,24 +21,39 @@ from __future__ import annotations
 import re
 from collections import deque
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.component import Program as ContractProgram
 from appsec_review.lean.determination.dependencies import program_unseen
 from appsec_review.lean.determination.identity import source_of_unit
+from appsec_review.lean.determination.libraries import Package
 from appsec_review.lean.determination.model import ModelManifest
-from appsec_review.lean.determination.searching import DefinitionSearch, NameUse, ProgramSearch, WantedNames, why_not_met
+from appsec_review.lean.determination.searching import (
+    JUMPS,
+    DefinitionSearch,
+    NameUse,
+    ProgramSearch,
+    WantedNames,
+    why_not_met,
+)
 
 from .debuginfo import variable_text
 from .inventory import DEBUG_CALL, TOKEN, Key, Program, printable
-from .llir import unquote
+from .llir import Instr, unquote
 from .returning import place_of
+from .ssa import callee_name
 from .translate import exported
 from .uncaught import ASSEMBLY, Exceptions
 
 #: They bring in code that no build shows.
 LOADERS = ("dlmopen", "dlopen", "dlsym", "dlvsym")
+#: They make their second argument the handler of a signal.
+_SETS_HANDLER = frozenset({"signal", "ssignal", "bsd_signal", "sysv_signal", "__sysv_signal"})
+#: They can do so too, but which function they set is not read here.
+_SETS_UNREAD = frozenset({"sigaction", "__sigaction", "sigset", "sigvec", "syscall"})
+#: ``SIG_IGN``. ``SIG_DFL`` is a null pointer.
+_IGNORED = re.compile(r"inttoptr ?\( ?i64 1 to ptr ?\)")
 #: Lists of functions that the program loader starts.
 _LISTS = re.compile(r', section "\.(?:preinit_array|init_array|ctors|fini_array|dtors)')
 _CONTINUED = re.compile(r"\s{3,}|\s*\]")
@@ -48,7 +67,8 @@ _REASONS = 5
 class LinkedFile:
     """A library file, or one object of an archive, with the searched names it imports and what it needs.
 
-    ``defines`` has the names of which it is an additional definition, not the usual one.
+    ``defines`` has the names of which it is an additional definition, not the usual one. ``package`` is the owner
+    of a file that imports a searched name.
     """
 
     sha256: str
@@ -56,6 +76,7 @@ class LinkedFile:
     needs: tuple[str, ...]
     missing: tuple[str, ...]
     defines: frozenset[str] = frozenset()
+    package: Package | None = None
 
 
 @dataclass(frozen=True)
@@ -153,6 +174,7 @@ class NamesUsed:
         bodies = self._reached(item.main_path, own)
         uses: dict[tuple[str, str], NameUse] = {}
         outside: set[str] = set()
+        jumps: dict[tuple[str, str], set[Key]] = {}
         missing: list[str] = []
         if why := program_unseen(item, self.code.graph):
             missing.append(f"For this program, {why}.")
@@ -166,6 +188,11 @@ class NamesUsed:
                 if found.symbol in names:
                     use = self._use(body, found)
                     uses.setdefault((use.name, use.user), use)
+                    if use.name in JUMPS:
+                        jumps.setdefault((use.name, use.user), set()).add(self.program.stands_for.get(body, body))
+        if jumps and (handlers := self._in_handlers(bodies)) is not None:
+            uses |= {key: replace(uses[key], outside_handlers=True)
+                     for key, where in jumps.items() if handlers.isdisjoint(where)}
         if loading := sorted(outside.intersection(LOADERS)):
             missing.append(f"The program uses {', '.join(loading)}, which can load code that is not known here.")
         for use in self._of_libraries(outside, names, missing):
@@ -235,6 +262,67 @@ class NamesUsed:
                     found[other] = None
                     pending.append(other)
         return tuple(found)
+
+    def _in_handlers(self, bodies: Iterable[Key]) -> frozenset[Key] | None:
+        """Every function that can run in a signal handler of a program with these functions.
+
+        None if the code doesn't show which function handles a signal, or what a handler calls.
+        """
+        found: set[Key] = set()
+        for body in bodies:
+            if (handlers := self._handlers(body)) is None:
+                return None
+            found |= handlers
+        pending = deque(found)
+        while pending:
+            body = pending.popleft()
+            if (code := self._instructions(body)) is None:
+                return None
+            for ins in code:
+                name = callee_name(ins)
+                if ins.op not in ("call", "invoke", "callbr") or name.startswith("llvm."):
+                    continue
+                if not name or not self.code.bodies(body[0], name) and name.removeprefix("\x01") not in _SETS_HANDLER:
+                    return None
+            for other in {x for row in self._mentioned(body) for x in self.code.bodies(body[0], row.name)} - found:
+                found.add(other)
+                pending.append(other)
+        return frozenset(found)
+
+    def _handlers(self, body: Key) -> set[Key] | None:
+        """The functions that this one makes signal handlers, or None if that can't be told."""
+        unit, symbol = body
+        named = {row.symbol for row in self._mentioned(body)}
+        if named & _SETS_UNREAD:
+            return None
+        if not named & _SETS_HANDLER:
+            return set()
+        if (code := self._instructions(body)) is None:
+            return None
+        found, calls = set[Key](), 0
+        for ins in code:
+            if ins.op not in ("call", "invoke") or callee_name(ins).removeprefix("\x01") not in _SETS_HANDLER:
+                continue
+            calls += 1
+            if not ins.args or len(ins.args) != 2:
+                return None
+            handler = ins.args[1]
+            if handler.kind == "null" or handler.kind == "expr" and _IGNORED.fullmatch(str(handler.data)):
+                continue
+            if handler.kind != "global" or not (held := self.code.held(unit, handler.data)):
+                return None
+            found.update(held)
+        # Another way to name one of them, such as to keep its address, can set a handler that is not seen here.
+        written = sum(any(name.removeprefix("\x01") in _SETS_HANDLER for name in self._led_to(unit, item))
+                      for item, _ in self._written(self.program.digests[unit].m.defines[symbol], symbol))
+        return found if written == calls else None
+
+    def _instructions(self, body: Key) -> list[Instr] | None:
+        try:
+            code = self.program.digests[body[0]].m.function(body[1], keep=False)
+        except (KeyError, ValueError):
+            return None
+        return None if code is None else [ins for block in code.blocks for ins in block.instrs]
 
     def _mentioned(self, body: Key) -> tuple[_Mention, ...]:
         """The names in the code of a function, with those that the variables it names hold."""
@@ -327,7 +415,7 @@ class NamesUsed:
                 missing.append(f"The build image does not have {_some(file.missing)}, which {path} needs.")
             for name in names:
                 if name in file.imports:
-                    yield NameUse(name, path, None, None, file.sha256)
+                    yield NameUse(name, path, None, None, file.sha256, file.package)
 
     def _of_loaded(self, sonames: list[str], names: tuple[str, ...], missing: list[str]) -> Iterator[NameUse]:
         """The definitions in the libraries that a finished program asks for."""

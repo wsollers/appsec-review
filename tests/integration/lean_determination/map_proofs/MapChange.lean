@@ -26,7 +26,7 @@ import Model.src_t_cpp.operator_0da2671e
 import Model.src_t_cpp.operator_d0b3d4de
 import Model.src_t_cpp.operator_d73eea4e
 
-/-! Functions of a map that may be changed, for `MapInsert` and `MapErase`. -/
+/-! Functions of a map that may be changed, for `MapInsert`. -/
 namespace Shared
 open CxxModel CxxProof CxxMaps Model.src_t_cpp
 

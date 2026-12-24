@@ -94,7 +94,8 @@ such a failure could be impossible.
   if the time of the job was over. The next run asks again only in these two cases.
 - **Asked once:** The question is the same for every claim with the same call and answer, so one answer serves them
   all, also in later rounds. The worst answer to a question counts. `lean_outside_answer_check` holds the answers of
-  this run, and [`job_lean_round_record`](job_lean_round_record.md) saves each of them with every contract.
+  this run, and [`job_lean_round_record`](job_lean_round_record.md) saves each of them with every contract. A renamed
+  or new contract gets the earlier answers too.
 
 A `yes` can only confirm a claim. It never helps to refute one.
 
@@ -111,8 +112,11 @@ a description that such a call contradicted. The claim is then undecided with `d
   in every contract that describes the same function with the same Lean text. The English words don't matter, and
   neither does the type that the function is compiled with, because calls with different arguments give one
   function several types. A description with another Lean text starts without contradictions.
-- **How long it counts:** In all later rounds that continue this one, until the Lean text changes. A corrected text
-  ends it at once, and the wrong text counts again if it comes back. `kept_description_tests` of the round keeps it.
+- **How long it counts:** In all later rounds that continue this one, until the Lean text changes. The wrong text
+  counts again if it comes back. `kept_description_tests` of the round keeps it. The comparison
+  [runs the input again](job_lean_correspondence.md#whether-a-description-fits) with a corrected text, so a call that
+  this text doesn't allow either counts against it too. Without its input, a contradiction also counts against the
+  corrected text.
   A later comparison that passes doesn't end it, because the records don't show whether the same call was checked
   again ([T-5294](../TODO.md)). If the comparison itself was at fault, start a run that continues no earlier round.
 - **The order of the claims doesn't matter.** What the search for one claim finds also stops the refutations that this
@@ -120,6 +124,10 @@ a description that such a call contradicted. The claim is then undecided with `d
 - **A missing record** can hide a contradiction. If a function was compared but has no readable record for a
   description, the claim is undecided with `description_tests_missing`, and a gap gives the number for each
   contract.
+- **What the comparisons didn't show** doesn't stop a refutation, but the result says it for each assumption.
+  `untried` lists what an outside function may do and never did when the functions of the decision were compared,
+  for example `throws (compared: parse)`. `any call` means that no agreed input called it. `calls.unchecked` lists the
+  clauses that none of the checked calls could contradict. It is left out when a comparison didn't record them.
 - **Calls that were not checked** don't stop a refutation. The result shows them.
 - **A confirmation** never depends on these records, because the native code failed as well.
 
@@ -229,6 +237,24 @@ instead of compiling them again.
   `reused`. `previous_unusable` has the reason if the list did not fit. `<component>/taken-over-models.json` in
   the tool files names each module that was taken over, with the SHA-256 of its file. The log of each proof check has the
   digest of the list and of these names under `taken_over`, or null if nothing was taken over.
+
+### Refutations that trust third-party code
+
+Some descriptions hold only if the program never uses certain functions, such as `fopencookie`. Only the
+project's own code has to follow that. A library that does it is assumed to work as documented, and the decision
+says so in the assumption concerned:
+
+```json
+{"assumption_id": "limit:glibc-2.39/stream-buffers", "support": "searched", "...": "...",
+ "third_party": [{"kind": "linked", "name": "libbsd0", "version": "0.12.1-1build1.1",
+                  "path": "/usr/lib/x86_64-linux-gnu/libbsd.so.0.12.1",
+                  "purl": "pkg:deb/ubuntu/libbsd0@0.12.1-1build1.1", "names": ["fopencookie"]}]}
+```
+
+`kind` is `linked` for a library of the build image and `bundled` for a copy in the target's repository, which has
+no `purl`. The field is left out if no library does it. To count the refutations that trust third-party code, count
+those with this field in at least one assumption. Which uses are third-party is in
+[Uses in third-party code](job_lean_model_generation.md#uses-in-third-party-code).
 
 ### How a proof is made
 
@@ -441,8 +467,11 @@ An `undecided` result alone is not a gap. The result names its reasons.
 
 An interrupted job starts over as a whole in a new attempt, like every other job. Nothing is read from
 the old attempt, but its model calls stay in the telemetry. A finished job is reused while its inputs,
-settings and code stay the same. A repeated job does not prove the facts again, because they belong to
-`job_lean_fact_proof`.
+settings and [code](recovery-repair.md#lean-jobs-repeat-when-their-code-changes) stay the same. So after a rule
+is corrected, a resumed run drops the old decisions and decides every finding again.
+
+A repeated job does not prove the facts again, because they belong to `job_lean_fact_proof`. Most changes to the
+Lean code repeat that job too.
 
 If you change the search settings of a run, for example the number of tries, this job uses the new values
 when it is repeated. The runtime does not repeat `job_lean_fact_proof` because of that. To try the unproved

@@ -5,15 +5,18 @@ generated code that breaks them fails here. Skips, naming the gap, when Docker o
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
 
+from appsec_review.jobs.job_lean_determination.pieces import Draft, Lemma, assemble
 from appsec_review.lean.determination.checker import ProofChecker, ProofModule
 from appsec_review.lean.determination.identity import Tool
 from appsec_review.lean.extract.library import support_digest
 from appsec_review.lean.map_lemmas import map_lemmas, with_map_lemmas
+from appsec_review.lean.map_lemmas.shapes import OPENED, map_functions
 from tests.integration.lean_determination.test_checker_lean import listed
 from tests.integration.lean_determination.test_counterexample_containers import ROOT, compile_and_model
 from tests.unit.lean_determination.examples import Target, claim
@@ -30,6 +33,8 @@ void drop(Table& t, unsigned long k) { auto at = t.find(k); if (at != t.end()) t
 """
 FUEL, KEY, VALUE = ("fuel", "", "Nat"), ("k", "unsigned long", "BitVec 64"), ("v", "unsigned long", "BitVec 64")
 READ, CHANGED = ("t", "const Table &", "Ptr"), ("t", "Table &", "Ptr")
+
+
 @dataclass(frozen=True)
 class Asked:
     """A function, the modules of its proof and what the last of them says about it."""
@@ -40,19 +45,29 @@ class Asked:
     modules: tuple[str, ...]
     lemma: str
     may_throw: bool = False
+    generated: bool = False
 
 
 ASKED = {
     "total": Asked("_Z5totalRKSt3mapImmSt4lessImESaISt4pairIKmmEEE", (READ,), "BitVec 64",
                    ("MapEnd", "MapWalk"), "Total.total_ok h vals"),
     "value": Asked("_Z5valueRKSt3mapImmSt4lessImESaISt4pairIKmmEEEm", (READ, KEY), "BitVec 64",
-                   ("MapEnd", "MapKey", "MapSearch"), "Value.value_ok (k := k) h vals"),
+                   ("MapValue",), "Value.value_ok (k := k) h vals", generated=True),
     "put": Asked("_Z3putRSt3mapImmSt4lessImESaISt4pairIKmmEEEmm", (CHANGED, KEY, VALUE), "Unit",
                  ("MapKey", "MapChange", "MapPlace", "MapHint", "MapNode", "MapInsert"),
                  "Put.put_ok (k := k) (v := v) (fun _ _ => trivial) h vals", may_throw=True),
     "drop": Asked("_Z4dropRSt3mapImmSt4lessImESaISt4pairIKmmEEEm", (CHANGED, KEY), "Unit",
-                  ("MapKey", "MapChange", "MapErase"), "Drop.drop_ok (k := k) h vals"),
+                  ("MapDrop",), "Drop.drop_ok (k := k) h vals", generated=True),
 }
+
+
+def by_code(texts: Mapping[str, str], function: str) -> tuple[ProofModule, ...]:
+    """The lemmas that code writes about the map functions that ``function`` calls, as the proof job hands them over."""
+    made = map_functions(texts, [function])
+    assert made.found and not made.unknown
+    return tuple(assemble(Draft(OPENED, tuple(Lemma(one.name, one.statement, one.proof, one.offered) for one in row.lemmas)),
+                          f"{row.function.rsplit('.', 1)[-1]}_1", (row.function,), (), None).module for row in made.found)
+
 
 @pytest.mark.time_budget(900, reason="compiles a generated model, the lemmas about maps and a proof")
 @pytest.mark.parametrize("function", sorted(ASKED))
@@ -66,7 +81,9 @@ def test_a_function_that_uses_a_map_is_proved_for_every_valid_map(tmp_path: Path
     frozen = scene.frozen(claim(Target(), cwe="CWE-125", hint=None), replace(NO_UB, may_throw=asked.may_throw))
     statement = frozen.statement
     proofs = Path(__file__).parent / "map_proofs"
+    texts = library.texts((UNIT, asked.symbol))
     proof = with_map_lemmas((
+        *(by_code(texts, library.module((UNIT, asked.symbol)).name) if asked.generated else ()),
         *(ProofModule(f"AppsecReviewProof.{name}", (proofs / f"{name}.lean").read_text()) for name in asked.modules),
         ProofModule("AppsecReviewProof.Main", f"""\
 import {statement.module}

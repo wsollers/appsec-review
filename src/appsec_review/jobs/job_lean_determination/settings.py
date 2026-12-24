@@ -16,6 +16,7 @@ from appsec_review.lean.contracts import LeanModelProfile, LeanRetrySettings, _b
 from appsec_review.lean.determination import counterexample
 from appsec_review.lean.determination.counterexample import Budget
 from appsec_review.lean.map_lemmas import map_lemmas_digest
+from appsec_review.lean.map_lemmas.shapes import shapes_digest
 from appsec_review.lean.proof_library import proof_library_digest
 from appsec_review.storage.atomic import canonical_json_sha256
 
@@ -96,6 +97,7 @@ class DeterminationSettings:
         return canonical_json_sha256({
             "version": _SEARCH_VERSION, "guidance": guidance_sha256, "fixed_text": fixed_text_sha256,
             "inputs": hashlib.sha256(Path(counterexample.__file__).read_bytes()).hexdigest(),
-            "lemmas": [proof_library_digest(), map_lemmas_digest()], "tries": self.tries_per_function, "seconds": self.proof_seconds,
+            "lemmas": [proof_library_digest(), map_lemmas_digest(), shapes_digest()],
+            "tries": self.tries_per_function, "seconds": self.proof_seconds,
             "model": asdict(self.model), "counterexample": asdict(self.budget),
             **({"fallback_models": list(fallback_models)} if fallback_models else {})})

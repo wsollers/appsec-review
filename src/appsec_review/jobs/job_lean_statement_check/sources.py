@@ -50,6 +50,7 @@ _CAN_CALL = "NOT SHOWN, BUT THEY CAN CALL THE FUNCTION"
 _ALL_AROUND = "THE ONLY FUNCTIONS IN WHICH THE ORDER MATTERS"
 _IS_CALLED = "NOT SHOWN, BUT SHOWN CODE CALLS THEM"
 _CALLS_CALLER = "NOT SHOWN, BUT THEY CALL ONE OF THE CALLERS"
+_PART_OF_CALLERS = "READ EACH OF THESE AS PART OF EVERY FUNCTION THAT CALLS IT"
 _NO_SOURCE = "NO SOURCE HERE, BUT THEY CALL THE FUNCTION DIRECTLY"
 _NO_SOURCE_ABOVE = "NO SOURCE HERE, BUT THEY CAN REACH THE FUNCTION THROUGH ONE OF ITS CALLERS"
 _INCLUDE = re.compile(r'\s*#\s*(?:include|import)\s*(?:"([^"]+)"|<([^>]*/[^>]+)>)')
@@ -62,7 +63,8 @@ _IN_TABLE = "NAMED OUTSIDE EVERY FUNCTION, SUCH AS IN A TABLE, SO CODE THAT READ
 _PASSED_ON = re.compile(r"(::\s*)?\b([A-Za-z_]\w*)\b"
                         r"(?!\s*(?:<[^<>;(){}]*(?:<[^<>;(){}]*>[^<>;(){}]*)*>)?\s*\()")
 # What the compiler calls the code that makes a unit's global objects before main, and that destroys their arrays.
-_START_UP = ("__cxx_global_var_init", "__cxx_global_array_dtor", "_GLOBAL__")
+_INITIALIZER = "__cxx_global_var_init"
+_START_UP = (_INITIALIZER, "__cxx_global_array_dtor", "_GLOBAL__")
 _STARTS_THREAD = re.compile(r"thread_?(?:create|new|start|spawn)|create_?thread|thrd_create|_M_start_thread|_beginthread"
                             r"|GOMP_parallel|__kmpc_fork_call", re.IGNORECASE)
 _HANDLES_SIGNALS = re.compile(r"(?:bsd_|__sysv_)?signal|sigaction|sigset|timer_create|SetConsoleCtrlHandler")
@@ -789,8 +791,13 @@ def for_assumption(code: Code, assumption: ExternalAssumption, others: Mapping[s
     called, only_direct = {*direct, *every, *whole}, set(direct).difference(every)
     if not called:
         return shown.result(*groups)
-    groups += _brings(code, shown, called & code.graph.rows.keys())
-    return shown.result(*groups, lists=_unread_callers(code, shown, only_direct, called - only_direct))
+    alone = not every and not subjects(kind.PROGRAM)
+    groups += _brings(code, shown, called & code.graph.rows.keys(), alone=alone)
+    lists = _unread_callers(code, shown, only_direct, called - only_direct)
+    if only_direct:
+        _part_of_callers(code, shown, only_direct)
+        lists += (_further_up(code, shown, only_direct, alone=alone),)
+    return shown.result(*groups, lists=lists)
 
 
 def _with_threads(code: Code, assumption: ExternalAssumption) -> Selection | None:
@@ -907,10 +914,20 @@ def _may_change(code: Code, shown: _Shown, having: set[str]) -> tuple[_Group, ..
             _Group(kind.CAN_CALL, _CAN_CALL, set(shown.access.around).__contains__, settled=True))
 
 
-def _brings(code: Code, shown: _Shown, called: Iterable[str]) -> tuple[_Group, ...]:
-    """Of the functions not shown, those that can reach ``called``, and those that shown code calls."""
+def _calling(code: Code, key: str) -> frozenset[str]:
+    """The functions that call this one, directly or perhaps through a pointer, or that hand it to other code."""
+    return frozenset(code.graph.callers(key)) | code.handing_on(key)
+
+
+def _brings(code: Code, shown: _Shown, called: Iterable[str], *, alone: bool = False) -> tuple[_Group, ...]:
+    """Of the functions not shown, those that can reach ``called``, and those that shown code calls.
+
+    With ``alone`` a condition records nobody but the direct callers. Then only these count as callers here,
+    because each of them has to make the condition true whoever calls it.
+    """
     called = tuple(called)
-    callers = {*_nearest_first(called, code.graph.callers), *shown.sure}
+    callers = ({row for key in called for row in _calling(code, key)} if alone
+               else {*_nearest_first(called, code.graph.callers), *shown.sure})
     below = {*shown.called(but=called), *shown.passed_on}
     return (_Group(SourceListKind.CAN_CALL, _CAN_CALL, callers.__contains__, also=_not_compiled(code)),
             _Group(SourceListKind.IS_CALLED, _IS_CALLED, below.__contains__))
@@ -933,13 +950,18 @@ def _starts_up(row: FunctionFingerprint) -> bool:
 def _start_up_shown(code: Code, shown: _Shown, row: FunctionFingerprint) -> bool:
     """Adds the text that start-up code was made from. Says whether all of it is shown.
 
-    A global object is written outside the functions of the unit's file or of a header it includes. Of the
-    headers only those count that name something this code calls. A name that none of them has was written
-    somewhere else, and an operator is called without its name.
+    A global object is written outside the functions of the unit's file or of a header it includes. The
+    compiled code of its initializer says in which file, so that one has to be known and shown. The call can
+    come from a macro or an alias in another header, so those that name something this code calls count too.
+    A name that none of them has was written somewhere else, and an operator is called without its name.
     """
     path = row.source_path or row.unit
     if path is None or not shown.all_outside_functions(path):
         return False
+    if row.linkage_name.startswith(_INITIALIZER):
+        places = sorted({place.source_path for place in row.code_elsewhere})
+        if not places or not all([shown.all_outside_functions(file) for file in places]):
+            return False
     words = {name: code.words_outside_functions(name) for name in (path, *code.headers(path))}
     needed = set[str]()
     for called in (code.graph.rows[key] for key in row.callees if key in code.graph.rows):
@@ -958,9 +980,9 @@ def _unread_callers(code: Code, shown: _Shown, only_direct: set[str], every: set
     """Names the callers that nobody can read and what runs them. Lists those that rule out a yes.
 
     For a duty of only the direct callers that is each of them. For one of every caller the code behind them
-    counts too, at every step, so it is only those that nothing in the source runs by name. A library may call
-    these, and nobody knows with what. The compiler's start-up code for global objects is no such caller if
-    the text it was made from is shown, because what it passes on is written there.
+    counts too, at every step, so it is only those that nothing in the source runs by name, or that a pointer can
+    reach as well. A library may call these, and nobody knows with what. The compiler's start-up code for global
+    objects is no such caller if the text it was made from is shown, because what it passes on is written there.
     """
     rows, unknown = code.graph.rows, list[str]()
     unread = set(_without_source(code, only_direct))
@@ -968,6 +990,10 @@ def _unread_callers(code: Code, shown: _Shown, only_direct: set[str], every: set
     above = [key for key in _nearest_first(every & rows.keys(), lambda key: code.sure_callers(key) | code.handing_on(key))
              if not _written_here(rows[key]) and key not in first]
     direct, further = list[str](), list[str]()
+
+    def by_start_up(key: str) -> bool:
+        return any(_starts_up(rows[item]) for item in _nearest_first((key,), code.sure_callers))
+
     for number, key in enumerate((*first, *above)):
         behind, text = _next_written(code, (key,), code.sure_callers), _place_of(rows[key])
         counts = key in unread
@@ -976,7 +1002,11 @@ def _unread_callers(code: Code, shown: _Shown, only_direct: set[str], every: set
             text += ", which makes or destroys global objects" + (
                 "" if seen else ", and not all of the text it was made from is shown")
             counts = counts or not seen
-        elif not behind and any(_starts_up(rows[item]) for item in _nearest_first((key,), code.sure_callers)):
+        elif rows[key].address_taken and (behind or by_start_up(key)):
+            text += (f", called by {_place_of(behind[0]) if behind else 'the code that makes global objects'} and perhaps "
+                     "through a pointer, so it is not known what it passes on")
+            counts = True
+        elif not behind and by_start_up(key):
             text += ", called by the code that makes global objects"
         elif not behind:
             guess = _next_written(code, (key,), code.graph.callers)
@@ -995,20 +1025,38 @@ def _unread_callers(code: Code, shown: _Shown, only_direct: set[str], every: set
     for heading, names in ((_NO_SOURCE, direct), (_NO_SOURCE_ABOVE, further)):
         if names:
             shown.note(_listing(heading, names))
-    lists = (SourceList.of(SourceListKind.CALLER_WITHOUT_SOURCE, unknown),)
-    return (*lists, _further_up(code, shown, only_direct)) if only_direct else lists
+    return (SourceList.of(SourceListKind.CALLER_WITHOUT_SOURCE, unknown),)
 
 
-def _further_up(code: Code, shown: _Shown, called: Iterable[str]) -> SourceList:
+def _part_of_callers(code: Code, shown: _Shown, called: Iterable[str]) -> None:
+    """Names the direct callers whose own callers the condition records as well.
+
+    Such a caller may hand on what it was given, because the decision is made again when one of its callers
+    changes. The agent then asks these callers whether they do. A caller that nobody calls, or that recorded
+    calls lead back to, stays in the question, so that somebody is always asked.
+    """
+    recorded = code.graph.rows.keys() & set(called)
+    above = {key: _calling(code, key) for key in recorded}
+
+    def returns(key: str) -> bool:
+        return any(key in above[item] for item in (key, *_nearest_first((key,), lambda item: above[item] & recorded)))
+
+    calling = frozenset().union(*above.values())
+    inner = sorted(key for key in recorded & calling if above[key] and not returns(key))
+    for text in _listings(_PART_OF_CALLERS, [_place_of(code.graph.rows[key]) for key in inner]) if inner else ():
+        shown.note(text)
+
+
+def _further_up(code: Code, shown: _Shown, called: Iterable[str], *, alone: bool) -> SourceList:
     """Who calls the direct callers of ``called``, for a condition that is only about these callers.
 
     They are named and not shown, because an answer must not rest on code that the condition does not record.
-    They matter when a caller only hands on what it was given.
+    They matter when a caller only hands on what it was given. Unless the condition is about these callers
+    ``alone``, a function that did not fit is already named as one that can call the function.
     """
-    callers = {row for key in code.graph.rows.keys() & set(called)
-               for row in code.graph.callers(key) | code.handing_on(key)}
+    callers = {row for key in code.graph.rows.keys() & set(called) for row in _calling(code, key)}
     names = [_place_of(row) for row in sorted(_next_written(code, callers, code.graph.callers), key=lambda row: row.key)
-             if shown.is_missing(row.key) and not shown.is_named(row.key)]
+             if shown.is_missing(row.key) and (alone or not shown.is_named(row.key))]
     if names:
         shown.note(_listing(_CALLS_CALLER, names))
     return SourceList.of(SourceListKind.CALLS_CALLER, names)

@@ -78,15 +78,22 @@ class AssumptionSupport(StrEnum):
     """What a decision has for an assumption besides its text.
 
     ``proved`` is a kernel-checked proof about the generated models. ``searched`` means that a search
-    of every program found no use of what nothing may use. ``judged`` means that code in the target
-    could break it and only the independent check read that code. ``assumed`` is about something
-    outside the target.
+    of every program found that the project's own code doesn't use what nothing may use. Uses in
+    third-party code are listed next to it. ``judged`` means that code in the target could break it and
+    only the independent check read that code. ``assumed`` is about something outside the target.
     """
 
     ASSUMED = "assumed"
     JUDGED = "judged"
     SEARCHED = "searched"
     PROVED = "proved"
+
+
+class ThirdPartyKind(StrEnum):
+    """Where the third-party code is: in a file that the build links, or in a copy in the target's repository."""
+
+    LINKED = "linked"
+    BUNDLED = "bundled"
 
 
 class RemainingEffect(StrEnum):

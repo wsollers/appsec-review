@@ -1,11 +1,14 @@
 """The synthetic target of ``examples.py`` with the signatures a generated model really has."""
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import patch
 
+from appsec_review.lean.determination import render
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.blind_spots import hint_of
 from appsec_review.lean.determination.claims import Claim
@@ -19,6 +22,7 @@ from appsec_review.lean.determination.mapping import Choice, freeze
 from appsec_review.lean.determination.model import LeanModule, ModelManifest, ModelParameter, ModelVariable
 from appsec_review.lean.determination.proposition import FrozenProposition, LeanStatement, Property
 from appsec_review.lean.determination.render import (
+    Form,
     Question,
     Reading,
     describe,
@@ -37,6 +41,14 @@ COPY = (("p", "const uint8_t *", "Ptr"), ("n", "size_t", "BitVec 64"), ("out", "
 SCALE = (("fuel", "", "Nat"), ("count", "uint32_t", "BitVec 32"), ("each", "uint32_t", "BitVec 32"))
 NO_UB = Property(T.NO_UNDEFINED_BEHAVIOR)
 UNITS = ("src/server.cpp", "src/tool.cpp")
+
+
+@contextmanager
+def only(form: Form) -> Iterator[None]:
+    """Statements are written as if only this form would fit."""
+    source = render._source
+    with patch.object(render, "_source", lambda rows, name, imports, _=None: source(rows, name, imports, form)):
+        yield
 
 
 def ensures(text: str) -> Property:
@@ -174,6 +186,10 @@ class Scene:
         function = self.manifest.function("parse")
         assert function is not None
         return render_statement(*read_versions(asked, function, self.contract, self.manifest).questions)
+
+    def in_form(self, form: Form, asked: Property = NO_UB) -> LeanStatement:
+        with only(form):
+            return self.statement(asked)
 
     def freeze(self, claim: Claim, asked: Property = NO_UB, function_id: str = "parse",
                **changes: Any) -> FrozenProposition | DeterminationResult:
