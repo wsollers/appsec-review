@@ -54,7 +54,7 @@ assumed about it depends on the input. ``Outside`` then takes ``mem'`` and the a
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 import hashlib
 import re
@@ -62,6 +62,7 @@ import re
 from .blind_spots import why_unset
 from .claims import Claim
 from .component import ComponentContract, ExternalAssumption, Precondition, elsewhere_of
+from .container_ends import reads_nodes, why_absent
 from .elsewhere import TAKEN, Elsewhere
 from .expressions import (
     AFTER,
@@ -1190,6 +1191,7 @@ def describe(proposition: FrozenProposition, claim: Claim, contract: ComponentCo
          f"At least one input is allowed{fitting}. In the Lean text: satisfiable.", *each(_must_occur)),
         (*_not_covered(versions), *each(lambda row: _unseen_accesses(row, leaves_array, past_end)),
          *each(lambda row: _smaller_limits(row, claim, leaves_array, manifest, failure)),
+         *each(lambda row: _absent_elements(row, claim, proposition.claimed_error_kinds, manifest, failure)),
          *(each(_unseen_unset) if unset else ()),
          *each(lambda row: _left_out(row, proposition, claim, contract, manifest, unset))),
         each(lambda row: _warnings(row, proposition, unset, leaves_array, manifest)),
@@ -1547,6 +1549,16 @@ def _smaller_limits(question: Question, claim: Claim, leaves_array: bool, manife
     for text in beyond_use(question, claim, manifest, failure) if leaves_array and is_open else ():
         yield (f"ACCESSES TO A PART OF AN ARRAY OR BLOCK THAT IS NOT IN USE. {text} The finding could be about such an access, so "
                "the statement cannot dismiss it.")
+
+
+def _absent_elements(question: Question, claim: Claim, kinds: Collection[ModelErrorKind], manifest: ModelManifest,
+                     failure: str | None) -> Iterator[str]:
+    if question.template is not PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
+        return
+    if (why := why_absent(claim, kinds, question.function, manifest, failure)) is not None:
+        yield f"READS OF AN ELEMENT THAT A CONTAINER DOES NOT HAVE. {why[0].upper()}{why[1:]} The statement cannot dismiss that."
+    elif (text := reads_nodes(question.function, manifest)) is not None:
+        yield f"Reads of an element that a container does not have. {text}"
 
 
 SAY_SET = "Its clause 'requires' can say so, for example with initialized(...)"

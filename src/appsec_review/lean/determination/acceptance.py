@@ -15,6 +15,7 @@ from appsec_review.storage.atomic import canonical_json_sha256
 from .blind_spots import STACK_ASSUMPTION, about_a_stop, hint_of, out_of_stack, why_unset
 from .claims import Claim, ClaimSet
 from .component import ExternalAssumption
+from .container_ends import why_absent
 from .description_tests import DescriptionRecord, FoundContradiction
 from .dependencies import (
     DecisionState,
@@ -510,6 +511,11 @@ def _blind_spots(claim: Claim, proposition: FrozenProposition, state: DecisionSt
     counted = _counts_memory(claim, proposition)
     unset = why_unset(claim, failure, kinds) if (
         proposition.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR) else None
+    if proposition.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
+        rows = (state.manifest.function(item) for item in proposition.stated_functions)
+        for text in dict.fromkeys(why_absent(claim, kinds, row, state.manifest, failure) for row in rows if row is not None):
+            if text is not None:
+                yield Obstacle(UndecidedReason.ABSENT_ELEMENT_NOT_CHECKED, None, f"{text} A proof would not rule it out.")
     if why is None and unset is None and not endless and not counted:
         return
     try:
@@ -836,7 +842,7 @@ def _undecided_problems(result: DeterminationResult, claim: Claim, proposition: 
                   UndecidedReason.STACK_USE_NOT_MODELED,
                   UndecidedReason.DISPUTED_ASSUMPTION, UndecidedReason.MEMBER_BOUNDS_NOT_CHECKED,
                   UndecidedReason.ELEMENT_BOUNDS_NOT_CHECKED, UndecidedReason.USED_PART_NOT_CHECKED,
-                  UndecidedReason.UNSET_DATA_NOT_COVERED,
+                  UndecidedReason.ABSENT_ELEMENT_NOT_CHECKED, UndecidedReason.UNSET_DATA_NOT_COVERED,
                   UndecidedReason.RELEASE_NOT_MODELED, UndecidedReason.CONCURRENCY_NOT_MODELED,
                   UndecidedReason.COST_NOT_MODELED, UndecidedReason.ASSUMPTION_UNCONFIRMED,
                   UndecidedReason.STOP_NOT_ACCEPTED, UndecidedReason.FAILURE_CLASS_NOT_CONFIRMED,

@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 
 from .blind_spots import rule_of, words_of
 from .claims import Claim
+from .container_ends import called_directly, without_arguments
 from .expressions import Term, parameters_of, reads_memory, show
 from .member_bounds import OF_A_NUMBER, ORDER, RANGES, moved_from, places_of, said_by
 from .model import ModelFunction, ModelManifest, ModelParameter
@@ -94,7 +95,6 @@ _HANDS_OUT = frozenset({
     "operator[]", "front", "back", "data", "c_str", "begin", "end", "cbegin", "cend", "rbegin", "rend", "crbegin", "crend",
     "pop_back", "remove_prefix", "remove_suffix", "first", "last", "subspan"})
 _TO_ONE = re.compile(r"[\w: ]+&{1,2}")
-_LIBRARY = re.compile(r"(?:std|__gnu_cxx|__gnu_debug)::")
 _LENGTH_WORDS = frozenset({
     "n", "sz", "cnt", "num", "number", "used", "avail", "available", "fill", "filled", "limit", "max", "min", "cap", "capacity", "end"})
 _LENGTH_ENDS = ("len", "length", "size", "count", "bytes")
@@ -166,24 +166,12 @@ def _listed(function: ModelFunction, other: LimitAccess | None) -> Iterator[str]
 
 def _of_containers(function: ModelFunction, manifest: ModelManifest) -> Iterator[str]:
     """The functions of a container that the code calls itself. What the library does inside is not meant."""
-    rows = {row.function_id: row for row in manifest.functions}
-    found = {}
-    for row in manifest.closure(function.function_id):
-        if _LIBRARY.match(row.qualified_name) is None:
-            for name in (_without_arguments(rows[item].qualified_name) for item in row.callees if item in rows):
-                kind = _CONTAINER.fullmatch(name)
-                if kind is not None and kind[2] in _HANDS_OUT and (kind[1], kind[2]) != ("basic_string", "operator[]"):
-                    found[f"std::{kind[1].removeprefix('basic_')}::{kind[2]}"] = True
+    kinds = filter(None, map(_CONTAINER.fullmatch, called_directly(function, manifest)))
+    found = {f"std::{kind[1].removeprefix('basic_')}::{kind[2]}" for kind in kinds
+             if kind[2] in _HANDS_OUT and (kind[1], kind[2]) != ("basic_string", "operator[]")}
     if found:
         yield (f"The code uses {', '.join(sorted(found))}, which do not check the size. The memory of such an object can be "
                f"larger than its size(). {_REST}")
-
-
-def _without_arguments(name: str) -> str:
-    """The name of a function without template arguments."""
-    while (shorter := re.sub(r"(?<!operator)(?<!operator<)<[^<>]*>", "", name)) != name:
-        name = shorter
-    return name.strip()
 
 
 def _behind_parameters(question: Question, manifest: ModelManifest) -> Iterator[str]:
@@ -226,7 +214,7 @@ def _is_one_object(function: ModelFunction, row: ModelParameter, at: int | None,
     """Whether the bytes are those of one object. The generator lists the use of the arrays in it."""
     if at is None or at < 0 or size.low is None or size.low != size.high:
         return False
-    return _TO_ONE.fullmatch(_without_arguments(row.source_type)) is not None or any(
+    return _TO_ONE.fullmatch(without_arguments(row.source_type)) is not None or any(
         own.parameter == row.name and own.size >= at + size.low for own in function.own_objects)
 
 

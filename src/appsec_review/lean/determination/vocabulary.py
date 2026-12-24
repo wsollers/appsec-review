@@ -383,6 +383,7 @@ class UndecidedReason(StrEnum):
     MEMBER_BOUNDS_NOT_CHECKED = "member_bounds_not_checked"
     ELEMENT_BOUNDS_NOT_CHECKED = "element_bounds_not_checked"
     USED_PART_NOT_CHECKED = "used_part_not_checked"
+    ABSENT_ELEMENT_NOT_CHECKED = "absent_element_not_checked"
     DISPUTED_ASSUMPTION = "disputed_assumption"
     INPUT_NOT_RULED_OUT = "input_not_ruled_out"
     ASSUMPTIONS_NOT_SATISFIABLE = "assumptions_not_satisfiable"

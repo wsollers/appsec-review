@@ -437,6 +437,10 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
         "The model does not know which part of an array is in use",
         "The finding is or may be about going past the received bytes, the counted entries or the size of a vector. The memory "
         "behind that is allocated, so the model reports nothing there. It can confirm this finding but not refute it."),
+    _R.ABSENT_ELEMENT_NOT_CHECKED: ReasonText(
+        "The model may miss a read of an element that a container does not have",
+        "The finding is or may be about using the result of a search that found nothing, or the first element of an empty "
+        "container. The model often reports nothing there, so no proof here would notice that."),
     _R.MEMBER_BOUNDS_NOT_CHECKED: ReasonText(
         "The model may miss an access past a part of an object",
         "The finding is or may be about leaving an array or a member. The model does not report every access that ends "

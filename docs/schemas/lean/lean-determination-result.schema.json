@@ -89,6 +89,7 @@
         "member_bounds_not_checked",
         "element_bounds_not_checked",
         "used_part_not_checked",
+        "absent_element_not_checked",
         "disputed_assumption",
         "input_not_ruled_out",
         "assumptions_not_satisfiable",
