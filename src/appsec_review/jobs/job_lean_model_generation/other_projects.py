@@ -19,7 +19,9 @@ from typing import Any
 
 from appsec_review.jobs.cpp_index_scopes import IndexScope, project_prefix
 from appsec_review.jobs.job_cpp_compiled_analysis.job import normalize_compile_db
+from appsec_review.lean.determination._fields import is_source_path
 
+from .generated import REPLACED
 from .project import TARGET, NativeTools, Project, open_project
 
 SOURCE = re.compile(r"\.(?:c|cc|cp|cpp|cxx|c\+\+|C|CPP|m|mm|cu|S|s)$")
@@ -158,12 +160,25 @@ def build_of(other: OtherProject, main: IndexScope, source_root: Path, tools: Na
     """How ``other`` compiles its files. ``folder`` has to stay as long as the result is used."""
     if other.scope is not None:
         project = open_project(other.scope, folder)
-        return ProjectBuild(project, files.with_main(project.commands))
+        return ProjectBuild(project, built_mains(project, files))
     folder.mkdir(parents=True)
     found = tools.configure(source_root, other.root, folder)
     if found["exit_code"]:
         raise ValueError(f"it can't be configured here: {first_error(found['output'])}")
     return configured_build(found, other.root, main, source_root, files, folder)
+
+
+def built_mains(project: Project, files: Files) -> tuple[str, ...]:
+    """The files with a ``main`` that a built project compiles or includes, and nothing if the text of one is unknown."""
+    replaced = {row.path for row in project.failed if row.error == REPLACED}
+    texts = Files({**{path: file for path, file in files.paths.items() if path not in replaced},
+                   **{path: project.source_root / path for path in project.generated}})
+    compiled = {*project.commands, *(row.path for row in project.failed)}
+    if not compiled <= texts.paths.keys():
+        return ()
+    included = texts.reached(compiled, {path for path in texts.paths if SOURCE.search(path)})
+    found = texts.with_main(compiled | included)
+    return found if all(map(is_source_path, found)) else ()
 
 
 def first_error(output: str) -> str:

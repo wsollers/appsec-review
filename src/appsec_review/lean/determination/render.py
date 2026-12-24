@@ -93,6 +93,7 @@ from .expressions import (
     is_long,
     lean_condition,
     member_reads,
+    mentioned_variables,
     negated,
     not_in,
     openings,
@@ -205,6 +206,8 @@ class Question:
     """The described libraries whose objects the conditions or the functions in ``outside`` are about."""
     elsewhere: tuple[Elsewhere, ...] = ()
     """What functions in ``outside`` change although none of their arguments leads there."""
+    foreign: tuple[ModelVariable, ...] = ()
+    """The variables that a condition names although the function's model does not use them."""
 
     def term(self, name: str) -> Term:
         return dict(self.terms)[name]
@@ -428,7 +431,8 @@ def read_question(chosen: Property, function: ModelFunction, contract: Component
     ``named`` is a pointer that the function does not receive. Only the property and ``given`` can use it.
     """
     module, parameters, takes_ext, takes_fuel, result = _signature(function, manifest)
-    known, variables = parameters, tuple(row.name for row in function.variables)
+    foreign = _foreign(chosen, function, contract, manifest, given)
+    known, variables = parameters, tuple(row.name for row in (*function.variables, *foreign))
     if named is not None:
         if named in dict(parameters) or named in KEYWORDS or _NAME.fullmatch(named) is None:
             raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
@@ -438,7 +442,8 @@ def read_question(chosen: Property, function: ModelFunction, contract: Component
     try:
         libraries = described_libraries(contract.libraries)
         own, before, after = (scope_with(libraries, *row, variables=variables, functions=manifest.function_names,
-                                         registers=function.registers) for row in ((parameters,), (known,), (known, result)))
+                                         registers=function.registers, named=manifest.variable_sizes)
+                              for row in ((parameters,), (known,), (known, result)))
     except ExpressionError as error:
         raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, str(error)) from error
     scoped = contract.function(function.function_id)
@@ -470,7 +475,7 @@ def read_question(chosen: Property, function: ModelFunction, contract: Component
             raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
                               f"{name}: {show(term, False)} mentions neither the result nor memory after the call")
         terms.append((name, term))
-    outside = _outside(function, contract, manifest, libraries) if takes_ext else ()
+    outside = _outside(function, contract, manifest, libraries, foreign) if takes_ext else ()
     elsewhere = _elsewhere(function, contract, manifest, own, outside)
     if any(row.changes for row in elsewhere) and (taken := sorted(
             name for name, _ in known if TAKEN.fullmatch(name) or any(name in dict(row.entry) for row in elsewhere))):
@@ -483,7 +488,7 @@ def read_question(chosen: Property, function: ModelFunction, contract: Component
     question = Question(function, module, parameters, takes_fuel, result, preconditions, chosen.template,
                         chosen.may_throw, tuple(terms), outside,
                         _stops(function, manifest, outside) if chosen.may_abort else (), limits, keeps, named, libraries,
-                        elsewhere)
+                        elsewhere, foreign)
     if question.errno:
         question = replace(question, outside=tuple(row.with_errno() for row in outside))
     if not question.only_returns and not keeps:
@@ -540,8 +545,37 @@ def _signature(function: ModelFunction,
     return module, tuple(parameters), takes_ext, takes_fuel, result
 
 
+def _foreign(chosen: Property, function: ModelFunction, contract: ComponentContract, manifest: ModelManifest,
+             given: Iterable[Precondition]) -> tuple[ModelVariable, ...]:
+    """The variables that this question's conditions name although no code of the model uses them.
+
+    The function can reach such a variable only through a pointer. Nothing is known about what is stored there except
+    what a condition says. Of what is assumed about outside functions, only the part that a call has to meet counts
+    here. The rest would only allow more, so it is left out for a variable that nothing else is about.
+    """
+    own, scoped = {row.name for row in function.variables}, contract.function(function.function_id)
+    rows = [row for row in manifest.named_variables if row.name not in own]
+    if scoped is None or not rows:
+        return ()
+    texts = [*(row.lean_expr for row in (*scoped.required, *scoped.limits, *given)),
+             chosen.ensures, chosen.effect, chosen.guard, chosen.measure, chosen.bound]
+    index = assumption_index(contract, manifest)
+    tables = {}
+    for item in {item for row in manifest.closure(function.function_id) for item in row.assumption_ids if item in index}:
+        texts += [part for part in (index[item].lean_expr or "").split(";") if part.split()[:1] == ["requires"]]
+        if (table := elsewhere_of(index[item], index)) is not None:
+            tables[table.assumption_id] = table.elsewhere_for(function.function_id)
+    for place in filter(None, tables.values()):
+        texts.append(place.lean_expr)
+        for fact in (index[item] for item in place.keeps if item in index):
+            worded = fact.keepers.worded(function.function_id) if fact.keepers is not None else None
+            texts.append(fact.lean_expr if worded is None else worded.lean_expr)
+    named = {name for text in texts if text for name in mentioned_variables(text)}
+    return tuple(row for row in rows if row.name in named)
+
+
 def _outside(function: ModelFunction, contract: ComponentContract, manifest: ModelManifest,
-             libraries: tuple[LibraryModule, ...]) -> tuple[Called, ...]:
+             libraries: tuple[LibraryModule, ...], foreign: tuple[ModelVariable, ...]) -> tuple[Called, ...]:
     """What the contract assumes about every function outside the model that this one can reach."""
     generated = {row.assumption_id: row for row in manifest.generated_assumptions
                  if row.assumption_id.startswith(PREFIX) and not ends_program(row.statement)}
@@ -561,7 +595,8 @@ def _outside(function: ModelFunction, contract: ComponentContract, manifest: Mod
             f"contract as a hypothesis, with formal text such as '{EXAMPLE}'", silent[0])
     for item in reached:
         try:
-            rows.append(_outside_function(known[item], generated[item], covered, function.variables, manifest, libraries))
+            rows.append(_outside_function(known[item], generated[item], covered, (*function.variables, *foreign), manifest,
+                                          libraries))
         except ExpressionError as error:
             raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, f"assumption {item}: {error}", item) from error
     first: dict[tuple[str, tuple[str, ...]], Called] = {}
@@ -673,7 +708,7 @@ def describe_outside(assumption: ExternalAssumption, manifest: ModelManifest,
                      contract: ComponentContract | None = None) -> tuple[str, ...]:
     """What a statement takes from this assumption about a function outside the model, in words.
 
-    No single statement is meant, so this is for one that uses every variable of the model and ``errno``. Empty
+    No single statement is meant, so this is for one that names every variable of the manifest and ``errno``. Empty
     for every other assumption. Raises ``NotRendered`` if its formal text has no exact meaning. One that was
     copied from a library's descriptions needs the contract, which has the words of that library.
     """
@@ -684,9 +719,8 @@ def describe_outside(assumption: ExternalAssumption, manifest: ModelManifest,
     if assumption.library is not None and contract is None:
         raise ValueError(f"assumption {assumption.assumption_id} is from a library, so its contract is needed to read it")
     try:
-        variables = {row.name: row for function in manifest.functions for row in function.variables}
         libraries = described_libraries(contract.libraries) if contract is not None else ()
-        found = _outside_function(assumption, generated, manifest.functions, variables.values(), manifest,
+        found = _outside_function(assumption, generated, manifest.functions, manifest.variables, manifest,
                                   libraries).with_errno()
     except ExpressionError as error:
         raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
@@ -718,7 +752,7 @@ def describe_elsewhere(table: ExternalAssumption, contract: ComponentContract, m
                 continue
             parameters = _signature(function, manifest)[1]
             try:
-                scope = scope_with(libraries, parameters, variables=tuple(part.name for part in function.variables),
+                scope = scope_with(libraries, parameters, variables=manifest.nameable(function), named=manifest.variable_sizes,
                                    functions=manifest.function_names, registers=function.registers)
             except ExpressionError as error:
                 raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, str(error)) from error
@@ -1378,6 +1412,10 @@ def _assumed(question: Question, proposition: FrozenProposition, contract: Compo
                           for row in question.function.variables)
         yield ("The code uses storage that exists for the whole run. It may hold anything, also undefined bytes, "
                f"wherever no precondition rules it out: {shown}.")
+    if question.foreign:
+        shown = ", ".join(f"{row.qualified_name} ({row.source_type})" for row in question.foreign)
+        yield (f"The conditions also name storage that the code does not use by name: {shown}. A pointer may lead there. It "
+               "may hold anything, wherever no precondition rules it out.")
     if question.errno:
         yield ("errno is 4 bytes that hold some number and are separate from every variable and constant. Every function "
                "outside the model may change it. No function that the model has a rule for changes it there.")

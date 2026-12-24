@@ -1206,7 +1206,8 @@ def test_catalog_invalid_db_and_branch_failure_edges(tmp_path: Path) -> None:
     assert any("no valid bounded record set" in g for g in bin_corrupt["projects"][cid]["gaps"])
 
     infer_timeout = eh["infer.projects"](u2)
-    assert any("Infer timed out" in g for g in infer_timeout["projects"][cid]["gaps"])
+    assert any("Infer capture was cut off at its time limit: unknown of 1 source files captured" in g
+               for g in infer_timeout["projects"][cid]["gaps"])
     assert any("Infer report unavailable or invalid" in g for g in infer_timeout["projects"][cid]["gaps"])
     assert any("Infer capture count was unavailable" in g for g in infer_timeout["projects"][cid]["gaps"])
 
@@ -1244,7 +1245,7 @@ def test_catalog_invalid_db_and_branch_failure_edges(tmp_path: Path) -> None:
         cpp_job._infer_index(u2, cid, cataloged, exec_meta)
 
 
-def test_infer_runs_single_worker_within_4g_and_classifies_worker_signal_kills(
+def test_infer_analyzes_with_one_worker_within_4g_and_classifies_worker_signal_kills(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from appsec_review.container_runtime.catalog import load_catalog
@@ -1270,6 +1271,8 @@ def test_infer_runs_single_worker_within_4g_and_classifies_worker_signal_kills(
     class InferSignalExecutor:
         def execute(self, req: Any) -> ExecutionResult:
             seen_requests.append(req)
+            if req.argv[1] == "capture":
+                return _exec_result(unit.job.run_root, req.scratch_root, req.tool_id)
             res = _exec_result(unit.job.run_root, req.scratch_root, req.tool_id, exit_code=1, oom_killed=False)
             infer_out = req.scratch_root / "infer-out"
             infer_out.mkdir(parents=True, exist_ok=True)
@@ -1287,12 +1290,8 @@ def test_infer_runs_single_worker_within_4g_and_classifies_worker_signal_kills(
 
     # Case 1: OCaml worker SIGKILL (-7) in infer-out/logs while PID 1 exits 1 with executor oom_killed=False.
     infer_oom = handlers["infer.projects"](unit)
-    assert len(seen_requests) == 1
-    infer_argv = list(seen_requests[0].argv)
-    jobs_idx = infer_argv.index("--jobs")
-    assert infer_argv[jobs_idx + 1] == "1"
-    assert ("--jobs", "2") not in zip(infer_argv, infer_argv[1:])
-    assert seen_requests[0].memory == "4g"
+    assert [(req.argv[1], req.argv[req.argv.index("--jobs") + 1], req.memory) for req in seen_requests] == [
+        ("capture", "4", "4g"), ("analyze", "1", "4g")]
 
     proj_oom = infer_oom["projects"][cid]
     assert proj_oom["oom_killed"] is True
@@ -1385,8 +1384,8 @@ def test_infer_bounds_pathological_procedures_and_records_explicit_gaps(
     handlers = {item.unit_id: item.handler for item in job_inst.units}
 
     bounded_out = handlers["infer.projects"](unit)
-    assert len(seen_requests) == 1
-    req = seen_requests[0]
+    assert len(seen_requests) == 2
+    req = seen_requests[1]
     argv = list(req.argv)
     assert argv[argv.index("--jobs") + 1] == "1"
     assert argv[argv.index("--pulse-max-heap") + 1] == str(cpp_job.INFER_PULSE_MAX_HEAP_WORDS)
@@ -1464,7 +1463,9 @@ def test_infer_recovers_partial_report_from_results_db_after_incomplete_run(
             seen_requests.append(req)
             infer_out = req.scratch_root / "infer-out"
             infer_out.mkdir(parents=True, exist_ok=True)
-            if req.argv[1] == "run":
+            if req.argv[1] == "capture":
+                return _exec_result(unit.job.run_root, req.scratch_root, req.tool_id)
+            if req.argv[1] == "analyze":
                 (infer_out / ".infer_runstate.json").write_text("{}", encoding="utf-8")
                 (infer_out / "results.db").write_bytes(b"SQLite format 3\x00")
                 (infer_out / "logs").write_text(
@@ -1500,7 +1501,7 @@ def test_infer_recovers_partial_report_from_results_db_after_incomplete_run(
     handlers = {item.unit_id: item.handler for item in job_inst.units}
 
     out = handlers["infer.projects"](unit)
-    assert len(seen_requests) == 2
+    assert [req.argv[1] for req in seen_requests] == ["capture", "analyze", "report"]
     proj = out["projects"][cid]
     assert proj["oom_killed"] is True
     assert proj["report_recovered"] is True

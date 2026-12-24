@@ -68,6 +68,15 @@
       "description": "How many files the build compiles, with the incomplete ones. Absent in older inventories.",
       "minimum": 0,
       "maximum": 9223372036854775807
+    },
+    "generated_sources": {
+      "type": "array",
+      "description": "The files that the build wrote and compiled or included. The checkout does not have them. Absent when there are none, and in older inventories.",
+      "minItems": 1,
+      "maxItems": 100000,
+      "items": {
+        "$ref": "#/$defs/file"
+      }
     }
   },
   "$defs": {
@@ -353,6 +362,26 @@
           "minLength": 1,
           "maxLength": 2000,
           "pattern": "\\S"
+        }
+      }
+    },
+    "file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
         }
       }
     }

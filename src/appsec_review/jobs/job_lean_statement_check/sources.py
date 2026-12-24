@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import posixpath
 import re
+from types import MappingProxyType
 
 from appsec_review.jobs.job_lean_statement_check.signatures import Signatures
 from appsec_review.jobs.job_lean_statement_check.thread_notes import RUNS_FIRST, STARTS, thread_notes
@@ -71,10 +72,11 @@ def _readable(line: str) -> str:
 
 
 class SourceFiles:
-    """The target's files, as lines that can be put in a request."""
+    """The target's files and those that its build generated, as lines that can be put in a request."""
 
-    def __init__(self, root: Path) -> None:
-        self.tree = SourceTree(root)
+    def __init__(self, root: Path, generated: Mapping[str, bytes] = MappingProxyType({})) -> None:
+        self.tree = SourceTree(root).including(generated)
+        self._generated = tuple(sorted(generated))
         self._root = Path(root).resolve(strict=True)
         self._lines: dict[str, tuple[str, ...] | None] = {}
         self._by_name: dict[str, list[str]] | None = None
@@ -110,6 +112,10 @@ class SourceFiles:
                 place = Path(folder).relative_to(self._root)
                 for file in files:
                     self._by_name.setdefault(file, []).append((place / file).as_posix())
+            for path in self._generated:
+                found = self._by_name.setdefault(posixpath.basename(path), [])
+                if path not in found:
+                    found.append(path)
         return self._by_name.get(name, [])
 
 
@@ -616,6 +622,9 @@ def for_statement(code: Code, claim: Claim, proposition: FrozenProposition) -> S
     shown.functions(_nearest_first(stated, code.called_in_model), "which the checked function calls")
     _versions(code, shown, stated)
     _symbols(code, shown, (name for name in code.manifest.function_names if f'"{name}"' in proposition.statement.source))
+    for row in code.manifest.named_variables:
+        if f'"{row.name}"' in proposition.statement.source:
+            shown.note(f'The variable "{row.name}" is {row.qualified_name} ({row.source_type}, {row.size} bytes).')
     for flow in claim.alert.data_flows if claim.alert else ():
         for step in flow:
             if step.location is not None:

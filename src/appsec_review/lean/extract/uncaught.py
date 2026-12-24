@@ -24,7 +24,7 @@ from itertools import islice
 import re
 
 from appsec_review.lean.determination.component import ComponentContract
-from appsec_review.lean.determination.dependencies import callers_unseen
+from appsec_review.lean.determination.dependencies import program_unseen
 from appsec_review.lean.determination.component import Program as ContractProgram
 from appsec_review.lean.determination.inventory import CallGraph
 from appsec_review.lean.determination.model import ModelManifest, ProgramExceptions, UncaughtException, UncaughtReason
@@ -237,7 +237,7 @@ class Exceptions:
         self, item: ContractProgram, functions: Mapping[str, str], about: Callable[[str, str], tuple[str, ...]]
     ) -> Iterator[UncaughtException]:
         stack, general = None, list[UncaughtReason]()
-        if why := callers_unseen(item, self.graph):
+        if why := program_unseen(item, self.graph):
             general.append(UncaughtReason(UncaughtKind.CALLERS_NOT_CHECKED, f"For this program, {why}.", item.main_path, None))
         else:
             stack = self._stack(item.main_path)

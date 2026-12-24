@@ -123,6 +123,14 @@
         "$ref": "#/$defs/named_function"
       }
     },
+    "named_variables": {
+      "type": "array",
+      "description": "The variables that the contract names with in_variable(p, variable(name)) or keeps variable(name), and the only ones that a statement can name like this. No model has to use them, and none is constant. Absent when there are none.",
+      "maxItems": 1024,
+      "items": {
+        "$ref": "#/$defs/variable"
+      }
+    },
     "variable_starts": {
       "type": "array",
       "description": "What the variables of the models hold before any code of the program runs. There is a row for each variable of a function that is not constant, and for those that the contents of another row lead to. Absent when there are none.",
@@ -1032,7 +1040,7 @@
             "array",
             "null"
           ],
-          "description": "The variables that the bodies can write, themselves or through what they call, by the names in the variables of the functions. Constant ones are not listed. Any other variable of the manifest that is missing here keeps its contents. Null if the code does not show it.",
+          "description": "The variables that the bodies can write, themselves or through what they call, by the names in named_variables and in the variables of the functions. Constant ones are not listed. Any other variable of the manifest that is missing here keeps its contents. Null if the code does not show it.",
           "maxItems": 1024,
           "items": {
             "type": "string",
@@ -2051,7 +2059,7 @@
             "type": "string",
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
           },
-          "description": "The functions of this manifest that it was compared with. Empty where only the other project has code."
+          "description": "The functions of this manifest that it was compared with. Empty where only the other project has code, or a version of a function that this build has not while it also has each version of this build."
         },
         "result": {
           "type": "string",

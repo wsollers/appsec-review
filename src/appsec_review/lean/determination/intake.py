@@ -45,6 +45,14 @@ class SourceTree:
         self._root = Path(root).resolve(strict=True)
         self._files: dict[str, bytes | None] = {}
 
+    def including(self, files: Mapping[str, bytes]) -> SourceTree:
+        """This tree with files that the build generated, at the paths an inventory gives them."""
+        if not files:
+            return self
+        tree = SourceTree(self._root)
+        tree._files = {**self._files, **files}
+        return tree
+
     def content(self, path: str) -> bytes | None:
         """A file's bytes, or ``None`` when the snapshot has no such file inside its root."""
         if path not in self._files:
