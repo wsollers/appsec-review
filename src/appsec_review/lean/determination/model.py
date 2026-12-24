@@ -247,10 +247,11 @@ class RegisterLayout:
 
 @dataclass(frozen=True, slots=True)
 class OwnObject:
-    """A parameter that points to a class of ``size`` bytes, and for which ``unchecked_limits`` is shorter.
+    """A parameter that points to an object of a type with ``size`` bytes.
 
-    The model reports the left out accesses if the memory ends with that one object. A proof covers this only
-    if the contract says nothing about bytes before the pointer or ``size`` and more bytes behind it.
+    In ``own_objects``, ``unchecked_limits`` is shorter for it. The model reports the left out accesses if the memory
+    ends with that one object. A proof covers this only if the contract says nothing about bytes before the pointer or
+    ``size`` and more bytes behind it.
     """
 
     parameter: str
@@ -279,6 +280,8 @@ class ModelFunction:
     ``unchecked_use`` has the places that use memory by position, or give it to the library with a length, where
     only a part of the memory may be in use: an array of fixed size, memory that the code allocates, or memory
     behind a pointer that the code reads. Null means for all three lists that nobody looked.
+    ``object_sizes`` has the pointer and reference parameters whose type says what they point to, except arrays, also
+    those behind an alias, and types without a size. A parameter that is missing is not known.
     ``registers`` has one entry for each parameter or result of the Lean type ``Held n``.
 
     ``model_text_sha256`` covers only the generated text of the function itself and the support library, not the
@@ -318,6 +321,7 @@ class ModelFunction:
     unchecked_elements: tuple[UncheckedLimit, ...] | None = optional_field(None)
     unchecked_use: tuple[UncheckedLimit, ...] | None = optional_field(None)
     model_text_sha256: str | None = optional_field(None)
+    object_sizes: tuple[OwnObject, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> ModelFunction:
@@ -340,6 +344,7 @@ class ModelFunction:
             read.optional("unchecked_elements", lambda name: read.items(name, UncheckedLimit.from_mapping, limit=10_000)),
             read.optional("unchecked_use", lambda name: read.items(name, UncheckedLimit.from_mapping, limit=10_000)),
             read.optional("model_text_sha256", read.sha256),
+            read.optional("object_sizes", lambda name: read.items(name, OwnObject.from_mapping, minimum=1)) or (),
         )
         read.done()
         types = {**{item.name: item.lean_type for item in result.parameters}, None: result.result_type}
@@ -361,11 +366,14 @@ class ModelFunction:
             raise read.fail("uses_stored_pointers", "requires a model")
         if result.model_text_sha256 is not None and not result.modeled:
             raise read.fail("model_text_sha256", "requires a model")
-        unique_by(result.own_objects, lambda row: row.parameter, f"{where}.own_objects")
         if result.own_objects and result.unchecked_limits is None:
             raise read.fail("own_objects", "requires unchecked_limits")
-        if not {row.parameter for row in result.own_objects} <= {item.name for item in result.parameters}:
-            raise read.fail("own_objects", "must name parameters of the model")
+        if result.object_sizes and not result.modeled:
+            raise read.fail("object_sizes", "requires a model")
+        for name, objects in (("own_objects", result.own_objects), ("object_sizes", result.object_sizes)):
+            unique_by(objects, lambda row: row.parameter, f"{where}.{name}")
+            if not {row.parameter for row in objects} <= {item.name for item in result.parameters}:
+                raise read.fail(name, "must name parameters of the model")
         model = (result.model_symbol, result.model_sha256, result.result_type)
         reason = (result.not_modeled_reason, result.not_modeled_detail)
         if result.modeled and (None in model or any(item is not None for item in reason)):

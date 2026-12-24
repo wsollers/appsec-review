@@ -384,6 +384,16 @@ def render(result: Mapping[str, Any]) -> str:
                   "of wrong ones are for certain labels only."]
         lines += _table(("Method", "Lists", "All", "Where such a finding was confirmed", "Where one is labelled real",
                          "Wrong among all other refutations"), facts_rows)
+    untried = [(_NAMES[row["method"]], row["lists"], row["untried_code"]["all"]["untried_code"]["of"],
+                *(_share(part) if part["of"] else "none with a certain label"
+                  for part in (row["untried_code"]["certain"][name] for name in ("untried_code", "others"))))
+               for row in result["refutations"] if row["untried_code"]["all"]["untried_code"]["of"]]
+    if untried:
+        lines += ["### Refutations whose models have code that no comparison ran", "",
+                  "No input on which the model and the compiled code agreed ran all code of the functions that the proof "
+                  "uses. Where code never ran, the model could be wrong without a sign."]
+        lines += _table(("Method", "Lists", "Refutations", "Wrong, certain labels only", "Wrong among all others"),
+                        untried)
     libraries = [(_NAMES[row["method"]], row["lists"], name, part["of"], _share(certain[name]) if name in certain
                   else "none judged") for row in result["refutations"]
                  for certain in ({"any library": row["third_party"]["certain"]["third_party"],

@@ -176,6 +176,10 @@ class FactKeepers:
     with the same ID, words, expression and classes, and lists its own functions. It is proved when it
     is proved in all of them. ``starts_by`` names a ``caller_obligation`` for an object that somebody
     outside every contract creates with the fact already true, such as a local variable of a caller.
+
+    ``needs`` names other facts that every function in ``kept_by`` may use on entry too, such as where a
+    stored pointer leads. ``facts_needed`` checks that each of them holds whenever this one does. Two facts
+    may name each other.
     """
 
     classes: tuple[str, ...]
@@ -185,6 +189,7 @@ class FactKeepers:
     wordings: tuple[FactWording, ...] = ()
     contracts: tuple[str, ...] = ()
     starts_by: str | None = None
+    needs: tuple[str, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> FactKeepers:
@@ -194,7 +199,8 @@ class FactKeepers:
                      read.scalars("kept_by", "identifier"), read.scalars("ended_by", "identifier"),
                      read.items("wordings", FactWording.from_mapping),
                      read.optional("contracts", lambda name: read.scalars(name, "identifier", limit=64)) or (),
-                     read.optional("starts_by", read.identifier))
+                     read.optional("starts_by", read.identifier),
+                     read.optional("needs", lambda name: read.scalars(name, "identifier", limit=64)) or ())
         read.done()
         unknown = sorted(unique_by(result.wordings, lambda row: row.function_id, f"{where}.wordings").keys()
                          - set(result.listed))
@@ -580,6 +586,10 @@ def _check_facts(contract_id: str, functions: Mapping[str, ContractFunction],
                              "each contract in the other's keepers.contracts")
         if contract_id in fact.keepers.contracts:
             raise ValueError(f"contract assumption {name} names its own contract in keepers.contracts")
+        if wrong := sorted(item for item in fact.keepers.needs
+                           if item == name or item not in assumptions or not assumptions[item].internal):
+            raise ValueError(f"contract assumption {name} names {wrong} in keepers.needs, which must each be another "
+                             "data_invariant of this contract")
         _check_duties(name, fact.keepers, functions, assumptions)
         for item in (*fact.keepers.established_by, *fact.keepers.ended_by):
             owner = constructed_class(functions[item].qualified_name)

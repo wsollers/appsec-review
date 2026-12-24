@@ -336,6 +336,8 @@ The result for `c1e0c638e` also holds for `author.py` `7590b39fa8ea` (commit `1d
 `tests/unit/lean_determination/member_findings.json` has six more findings: four about members and two
 about data that was never set. What is expected of each was written down before any model was asked, and
 `test_member_findings.py` runs these expected answers through the job. No model has been asked about them yet.
+For the four about members, the best possible result is now a confirmation: their functions also get an output
+buffer, and the contract says only how much fits into it, so a proof does not refute them (`used_part_not_checked`).
 
 ## Settings
 
