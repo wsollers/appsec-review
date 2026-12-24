@@ -95,6 +95,7 @@
         "assumptions_not_satisfiable",
         "correspondence_missing",
         "correspondence_disagrees",
+        "claimed_place_not_compared",
         "no_proof_or_counterexample",
         "resource_limit",
         "not_reached",
@@ -362,6 +363,17 @@
         "$ref": "#/$defs/unchanging_member"
       },
       "description": "Members of the objects' classes that the contract does not list and that need no proof."
+    },
+    "claimed_lines": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/claimed_lines"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "What a refutation's comparisons leave open at the claimed place itself. null means nothing."
     }
   },
   "$defs": {
@@ -868,6 +880,17 @@
           "items": {
             "$ref": "#/$defs/ended_disagreement"
           }
+        },
+        "lines": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/compared_lines"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The code that the comparison left out. null means that no level holds or that nobody recorded which code ran."
         }
       }
     },
@@ -1826,6 +1849,107 @@
         },
         "record": {
           "$ref": "#/$defs/reference"
+        }
+      }
+    },
+    "code_lines": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source_path",
+        "start_line",
+        "end_line"
+      ],
+      "description": "Whole lines of one source file.",
+      "properties": {
+        "source_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+        },
+        "start_line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "end_line": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "compared_lines": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "not_reached",
+        "partly_reached",
+        "unplaced"
+      ],
+      "description": "The code of a function that its comparison left out, by lines of the current source.",
+      "properties": {
+        "not_reached": {
+          "type": "array",
+          "maxItems": 32768,
+          "items": {
+            "$ref": "#/$defs/code_lines"
+          },
+          "description": "No agreed input ran any code of these lines. A range goes on across lines without code."
+        },
+        "partly_reached": {
+          "type": "array",
+          "maxItems": 32768,
+          "items": {
+            "$ref": "#/$defs/code_lines"
+          },
+          "description": "Agreed inputs ran only a part of the code on these lines."
+        },
+        "unplaced": {
+          "type": "array",
+          "maxItems": 1024,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+          },
+          "description": "Files with code that was recorded in an earlier snapshot. Nobody knows on which lines it is now."
+        },
+        "returned": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "The agreed inputs on which the function returned. null means that nobody counted them."
+        }
+      }
+    },
+    "claimed_lines": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "partly_reached",
+        "no_code"
+      ],
+      "description": "Claimed code that a refutation rests on although its comparison shows less than all of it.",
+      "properties": {
+        "partly_reached": {
+          "type": "array",
+          "maxItems": 32768,
+          "items": {
+            "$ref": "#/$defs/code_lines"
+          },
+          "description": "Agreed inputs ran only a part of the code on these lines."
+        },
+        "no_code": {
+          "type": "array",
+          "maxItems": 32768,
+          "items": {
+            "$ref": "#/$defs/code_lines"
+          },
+          "description": "No comparison recorded any code on these lines: there is none, or it only runs while an exception passes through."
         }
       }
     }

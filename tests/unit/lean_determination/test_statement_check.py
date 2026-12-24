@@ -213,7 +213,8 @@ def test_a_shared_assumption_is_asked_about_once_in_an_order_that_follows_the_no
     rows = [claim(target, claim_id=f"V-{index}", title=f"Finding {index}") for index in range(8)]
     tasks = [task for row in rows for task in (
         statement_task(row, freeze(target, row), target.contract, target.manifest, (EXCERPT,)),
-        assumption_task(target.assumption, (EXCERPT,)), kind_task(target.assumption, target.contract, (EXCERPT,)))]
+        assumption_task(target.assumption, (EXCERPT,), contract=target.contract),
+        kind_task(target.assumption, target.contract, (EXCERPT,)))]
     one = in_random_order(tasks, "one")
     assert len(one) == 10 and one == in_random_order(tasks[::-1], "one")
     assert one != in_random_order(tasks, "two") and one != tuple(dict.fromkeys(

@@ -13,6 +13,7 @@ from functools import partial
 
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.identity import Cost, DocumentRef, SourceLocation
+from appsec_review.lean.determination.inventory import CodeLines
 from appsec_review.lean.determination.result import NamedValue, NativeReproduction, RecordedCalls
 from appsec_review.lean.determination.reuse import UNFINISHED
 from appsec_review.lean.determination.run_record import JobState
@@ -23,6 +24,7 @@ from appsec_review.lean.determination.vocabulary import (
     AssumptionSupport,
     CheckAnswer,
     CheckSubject,
+    CorrespondenceLevel,
     DecisionBasis,
     ModelErrorKind,
     Outcome,
@@ -67,6 +69,7 @@ from .library_advisories import LibraryAdvisories, LookupAnswer, LookupState
 TITLE = "Lean decisions about the supplied findings"
 # A longer list of findings starts folded.
 _OPEN_ROWS = 12
+_RANGES = 10
 _LONG_TEXT = 800
 _NAMED_PROGRAMS = 3
 BUILD_FILES = "build-files"
@@ -702,6 +705,13 @@ def _evidence(row: FindingDecision, places: Places) -> Iterator[Block]:
         weakest = min(result.correspondence, key=lambda item: item.level.rank)
         lines.append(f"The model was compared with the compiled code for {many(len(result.correspondence), 'function')}. "
                      f"Weakest level: {words(weakest.level)}.")
+    if result.claimed_lines:
+        if result.claimed_lines.partly_reached:
+            lines.append(("Test inputs ran only a part of the claimed code at ",
+                          *_line_ranges(result.claimed_lines.partly_reached), "."))
+        if result.claimed_lines.no_code:
+            lines.append(("The comparison recorded no code at ", *_line_ranges(result.claimed_lines.no_code),
+                          ". There is none, or it only runs while an exception passes through."))
     if result.satisfiability:
         lines.append(("Input that meets all assumptions" + (" and reaches the claimed situation" if
                       result.satisfiability.exercised else ""), ": ", *_values(result.satisfiability.inputs), "."))
@@ -725,8 +735,39 @@ def _evidence(row: FindingDecision, places: Places) -> Iterator[Block]:
                   *((", ", places.document(row.contract_id, result.proposition, "fixed statement"))
                     if result.proposition else ()), "."))
     yield Details("Evidence and records", (Bullets(tuple(lines)),))
+    if result.outcome is Outcome.REFUTED and (left := tuple(_not_run(row))):
+        yield Details("Code that the comparison did not run", (
+            Para("A mistake in the model of this code would not have been noticed. Every claimed line with code ran at least in part."), Bullets(left)))
     if row.proposition:
         yield Details("The statement in Lean", (Listing(row.proposition.statement.source),))
+
+
+def _line_ranges(rows: Sequence[CodeLines]) -> list[Span]:
+    shown = codes(f"{row.source_path}:{row.start_line}" + (f"-{row.end_line}" if row.end_line > row.start_line else "")
+                  for row in rows[:_RANGES])
+    return [*shown, f" and {many(len(rows) - _RANGES, 'more place')}"] if len(rows) > _RANGES else shown
+
+
+def _not_run(row: FindingDecision) -> Iterator[Line]:
+    """For each function that a decision rests on, the code that no agreed input of its comparison ran."""
+    unknown = []
+    for item in row.result.correspondence:
+        if item.level is CorrespondenceLevel.PROVEN:
+            continue
+        if item.lines is None:
+            unknown.append(row.function_name(item.function_id))
+            continue
+        parts = [part for part in (
+            ["never run: ", *_line_ranges(item.lines.not_reached)] if item.lines.not_reached else [],
+            ["only partly run: ", *_line_ranges(item.lines.partly_reached)] if item.lines.partly_reached else [],
+            ["recorded in an earlier version, now on unknown lines of ", *codes(item.lines.unplaced)]
+            if item.lines.unplaced else [],
+            ["it never returned"] if item.lines.returned == 0 else []) if part]
+        if parts:
+            yield (Code(row.function_name(item.function_id)), ": ",
+                   *(span for at, part in enumerate(parts) for span in (("; ", *part) if at else part)), ".")
+    if unknown:
+        yield ("Nobody recorded which code ran: ", *codes(unknown), ".")
 
 
 def _native_lines(row: FindingDecision) -> Iterator[Line]:

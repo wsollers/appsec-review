@@ -67,6 +67,7 @@ from appsec_review.lean.extract.leanprint import lean_type  # noqa: E402
 from appsec_review.lean.extract.library import LeanBuild, Library  # noqa: E402
 from appsec_review.lean.extract.llir import Function as Compiled, Layout, Param, Value, type_text  # noqa: E402
 from appsec_review.lean.extract.manifest import (  # noqa: E402
+    ModelManifest,
     ModelPackage,
     Toolchain,
     build_manifest,
@@ -640,6 +641,9 @@ def function_record(d: Description) -> dict[str, Any]:
 
 MACRO = re.compile(r"\{(\w+):([^{}]*)\}")
 MEMBER = re.compile(r"\{(\w+(?:::\w+)*)((?:\.\w+)*)\}")
+VARIABLE = re.compile(r"\bvariable\(([^\s()]+)\)")
+#: What a text says about where a pointer leads, without looking at the memory there.
+PLACE = re.compile(r"different_objects\((?:[^()]|\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))*\)|\bptr\(variable\([^\s()]+\)\) = null")
 OFFSETS = re.compile(r"(\b[A-Za-z]\w*|\)) \+ (\d+) \+ (\d+)\b(?! \*)")
 
 
@@ -700,6 +704,8 @@ class Writers:
     A function counts if it stores to the member, overwrites it or an object that contains it, or passes
     its address to a parameter that is not a pointer to const. A private member has no other way to change in
     valid C++, except through memory that is not declared as the class.
+
+    ``Class::ms_member`` is a static member. A function counts if it does anything but read it.
     """
 
     def __init__(self, d: Description) -> None:
@@ -714,6 +720,8 @@ class Writers:
         return sorted(rows.values(), key=lambda row: (str(row.source_path), row.start_line or 0, row.key))
 
     def of_member(self, member: str) -> list[FunctionFingerprint]:
+        if member not in self.found and "." not in member:
+            self.found[member] = self.of_variable(member)
         if member not in self.found:
             name = full_name(*self.d.members.of_class(member.partition(".")[0]))
             offset = int(expand(f"{{{member}}}", {}, self.d.members))
@@ -721,6 +729,24 @@ class Writers:
             if not self.found[member]:
                 raise SystemExit(f"no function writes {member}")
         return self.found[member]
+
+    def of_variable(self, name: str) -> list[FunctionFingerprint]:
+        rows = self.of_symbol(f"_ZN{''.join(f'{len(part)}{part}' for part in name.split('::'))}E")
+        if not rows:
+            raise SystemExit(f"no function writes {name}")
+        return rows
+
+    def of_symbol(self, symbol: str) -> list[FunctionFingerprint]:
+        """The functions that do anything with a variable except read it."""
+        used = re.compile(rf"@{re.escape(symbol)}(?![\w.$])")
+        read = re.compile(rf"\s*%\S+ = load [^@]*{used.pattern}")
+        units = {path: unit.module for path, unit in self.d.program.project.units.items() if symbol in unit.module.globals_text}
+        if holding := [item for module in units.values() for item, text in module.globals_text.items()
+                       if item != symbol and used.search(text)]:
+            raise SystemExit(f"{symbol}: other variables hold its address: {holding}")
+        return [row for key, (unit, own) in self.d.program.by_key.items()
+                if unit in units and (row := self.d.graph.rows.get(key)) is not None
+                and any(used.search(line) and not read.match(line) for line in units[unit].defines[own])]
 
     def users_of(self, name: str) -> list[tuple[FunctionFingerprint, str, str]]:
         """The functions that belong to the class or to one around it, or whose code touches either."""
@@ -901,6 +927,15 @@ REPEATED = {
 }
 
 
+def called(callees: Mapping[str, Iterable[str]], start: str) -> set[str]:
+    """``start`` and every function that its model can run."""
+    seen, todo = {start}, [start]
+    while todo:
+        todo += (new := {*callees.get(todo.pop(), ())} - seen)
+        seen |= new
+    return seen
+
+
 class ContractWriter:
     def __init__(self, d: Description, component: Mapping[str, Any]) -> None:
         self.d, self.component = d, component
@@ -917,8 +952,20 @@ class ContractWriter:
             for name, _, parameter in f.parameters:
                 if name == "this_" and "dereferenceable" in parameter.attrs:
                     self.sizes.setdefault(class_name(f), set()).add(parameter.attrs["dereferenceable"])
+        #: Duties that leave the object of a fact alone, for functions that do not receive it.
+        self.apart: set[str] = set()
+        for pattern, _, *other in (words for row in own for words in row.get("wordings", ())):
+            for f in self.functions if other else ():
+                if applies(pattern, f):
+                    name, duty = other
+                    try:
+                        term = self.read(self.known[duty]["lean"], (*(row[:2] for row in f.parameters), (name, "Ptr")))
+                    except expressions.ExpressionError as error:
+                        raise SystemExit(f"{duty} in the words of {f.row.qualified_name}: {error}") from error
+                    self.apart.add(duty)
+                    self.formal.setdefault(duty, set()).add(expressions.show(term))
         for row in own:  # a fact about `this` that no method needs in its own words
-            if "lean" in row:
+            if "lean" in row and row["id"] not in self.apart:
                 self.formal[row["id"]] = {expressions.show(self.read(row["lean"], (("this_", "Ptr"),)))}
 
     @cached_property
@@ -934,11 +981,11 @@ class ContractWriter:
         return tuple(dict.fromkeys(self.d.program.keys[body] for body in bodies))
 
     def read(self, text: str, parameters: tuple[tuple[str, str], ...], result: str | None = None) -> expressions.Term:
-        """A condition with its macros filled in. It may name any function or variable. ``named`` checks the functions, and the
-        generator checks the variables."""
+        """A condition with its macros filled in. It may name any function or variable: ``named`` and
+        ``check_variables`` check them."""
         text = self.fill(text)
         names = expressions.function_names(text)
-        return expressions.condition(text, expressions.Scope(parameters, result, functions=names, named=None))
+        return expressions.condition(text, expressions.Scope(parameters, result, variables=None, functions=names, named=None))
 
     def condition(self, function: Function, key: str, text: str, lean: str,
                   assumptions: str | list[str], wording: bool = False, confirms_only: bool = False) -> dict[str, Any]:
@@ -1064,7 +1111,7 @@ class ContractWriter:
                 rows.append(Dependency(DependencyKind.LIBRARY, subject, self.d.origins.outside["/"].sha256))
             elif subject:
                 rows.append(graph.dependency(DependencyKind(kind), self.d.program_key(subject)))
-            elif item["id"] in self.starts - self.users.keys():
+            elif item["id"] in (self.starts | self.apart) - self.users.keys():
                 raise SystemExit(f"{item['id']} supports no precondition, so the pin {pin} has to name a function")
             else:
                 rows += [graph.dependency(DependencyKind(kind), f.row.key) for f in self.users.get(item["id"], ())]
@@ -1078,7 +1125,7 @@ class ContractWriter:
         out = []
         for key, item in self.known.items():
             formal = self.formal_text(key, item) if key in used else item.get("lean")
-            if formal or key in used or item.get("ends"):
+            if formal or key in used or item.get("ends") or item.get("elsewhere"):
                 statement = " ".join((*self.fill(item["statement"]).split(), *REPEATED[item.get("repeated")].split(),
                                       *self.writers(item).split()))
                 if len(statement) > 2000:
@@ -1086,10 +1133,26 @@ class ContractWriter:
                 out.append({
                     "assumption_id": key, "kind": item["kind"], "statement": statement,
                     "guarantor": item["guarantor"], "guarantor_detail": self.fill(item["why"]),
-                    "formal_role": "hypothesis" if formal else "ambient", "lean_expr": formal, "origin": "model",
-                    "source_refs": item.get("refs", []), "describes": self.describes(item),
-                    "keepers": self.keepers(item)})
+                    "formal_role": "hypothesis" if formal or item.get("elsewhere") else "ambient", "lean_expr": formal,
+                    "origin": "model", "source_refs": item.get("refs", []), "describes": self.describes(item),
+                    "keepers": self.keepers(item), "limits": item.get("limits", []), "elsewhere": self.elsewhere(item)})
         return out
+
+    def elsewhere(self, item: Mapping[str, Any]) -> list[dict[str, Any]] | None:
+        """Which memory calls to outside functions change although none of their arguments leads there.
+
+        Each `[[assumption.elsewhere]]` is about the functions in `of`, and its `lean` names the memory with their
+        parameters. `runs` are the component's functions that the outside code calls, and `keeps` the facts that
+        hold afterwards because these functions keep them. The outside functions say `changes elsewhere` in their
+        `[[outside_use]]` and name this assumption in `limits`.
+        """
+        def named(patterns: list[str]) -> list[str]:
+            if idle := [row for row in patterns if not any(applies(row, f) for f in self.functions)]:
+                raise SystemExit(f"{item['id']} names functions that {self.component['id']} does not have: {idle}")
+            return [f.id for f in self.functions if applies(patterns, f)]
+
+        return [{"function_ids": named(row["of"]), "lean_expr": expand(row["lean"], self.component["macros"], self.d.members),
+                 "keeps": row.get("keeps", []), "runs": named(row.get("runs", []))} for row in item.get("elsewhere", ())] or None
 
     def keepers(self, item: Mapping[str, Any]) -> dict[str, Any] | None:
         """For a fact that a class keeps itself: which of its functions make it true, keep it and end it.
@@ -1103,6 +1166,9 @@ class ContractWriter:
 
         `wordings` says the fact in the words of other functions, as pairs of a name pattern and an expression.
         They are no preconditions. One for a function that makes the fact true may name its `result`.
+        A function that does not receive the object needs two more: a name for the object, which the expression then
+        uses, and the duty of the callers that nothing the function writes is part of it. The `lean` of that duty
+        uses the same name.
 
         `starts_by` names the duty of whoever creates the object with the fact already true. `needs` names the
         other facts that a function needs to keep this one, mostly one that says where a stored pointer leads.
@@ -1130,25 +1196,26 @@ class ContractWriter:
                 key = contract_function(f.row, f.role).function_id
                 part = part or ("ended_by" if constructed_class(name) else "kept_by")
                 rows[part].append(key)
-                texts = {self.wordings.get(item["id"], {}).get(f.row.key)} - {None}
-                for pattern, text in item.get("wordings", ()):
+                texts = {(self.wordings.get(item["id"], {}).get(f.row.key),)} - {(None,)}
+                for pattern, text, *other in item.get("wordings", ()):
                     if part != "ended_by" and applies(pattern, f):
                         used.add(pattern)
-                        texts.add(self.wording(f, item["id"], text, part == "established_by"))
+                        texts.add((self.wording(f, item["id"], text, part == "established_by", *other[:1]), *other))
                 if len(texts) > 1:
                     raise SystemExit(f"{item['id']} has more than one wording for {name}: {sorted(texts)}")
-                rows["wordings"] += [{"function_id": key, "lean_expr": text} for text in texts]
-        if unused := {pattern for pattern, _ in item.get("wordings", ())} - used:
+                rows["wordings"] += [{"function_id": key, **dict(zip(("lean_expr", "object", "apart_by"), row))} for row in texts]
+        if unused := {pattern for pattern, *_ in item.get("wordings", ())} - used:
             raise SystemExit(f"{item['id']} has wordings for functions that neither make nor keep it: {sorted(unused)}")
         if item.get("contracts"):
             rows["contracts"] = [contract_id(name) for name in item["contracts"]]
         return {**rows, **({"starts_by": item["starts_by"]} if "starts_by" in item else {}),
                 **({"needs": list(item["needs"])} if item.get("needs") else {})}
 
-    def wording(self, function: Function, key: str, text: str, established: bool) -> str:
+    def wording(self, function: Function, key: str, text: str, established: bool, *objects: str) -> str:
         """A fact in the words of one function, which may name its result if it makes the fact true."""
         try:
-            term = self.read(text, tuple(row[:2] for row in function.parameters), function.returns if established else None)
+            known = (*(row[:2] for row in function.parameters), *((name, "Ptr") for name in objects))
+            term = self.read(text, known, function.returns if established else None)
             return expressions.show(term, not established)
         except expressions.ExpressionError as error:
             raise SystemExit(f"{key} in the words of {function.row.qualified_name}: {error}") from error
@@ -1167,7 +1234,11 @@ class ContractWriter:
 
         A log line can change memory that no argument leads to. Whether that matters depends on what the
         caller reads next, so the text of a row with `by_contract` ends with the component's own part. If the
-        component's calls pass a pointer that leads to such memory, that part adds clauses to the formal text.
+        component's calls pass a pointer that leads to such memory, that part adds clauses to the formal text. If
+        none does, it can add `changes elsewhere` and name the assumption that says where in `limits`. The row's
+        `unnamed` is what its text says about such memory if no assumption names it. A component can also add
+        clauses to a row without `by_contract`, for example that the call leaves a variable alone that only this
+        component's conditions name.
         """
         described = library_symbols(self.d.config)
         reached = {name: types for name, types in self.d.outside_types(self.functions, self.named).items() if name not in described}
@@ -1176,9 +1247,10 @@ class ContractWriter:
         if unknown := set().union(*(self.d.externals(f) for f in self.functions), *called) - {*rows, *described}:
             raise SystemExit(f"{self.component['id']} calls functions that no assumption describes: {sorted(unknown)}")
         own = {row["symbol"]: row for row in self.component.get("outside_use", ())}
-        if wrong := own.keys() ^ {symbol for symbol in reached if rows[symbol].get("by_contract")}:
+        needed = {symbol for symbol in reached if rows[symbol].get("by_contract")}
+        if wrong := needed ^ {symbol for symbol, part in own.items() if symbol in needed or symbol not in reached or "lean" not in part}:
             raise SystemExit(f"{self.component['id']}.toml needs [[outside_use]] for each row it reaches that says by_contract, "
-                             f"and for no other: {sorted(wrong)}")
+                             f"and otherwise only for one it reaches and adds a `lean` to: {sorted(wrong)}")
         if silent := sorted(symbol for symbol in reached if "lean" not in rows[symbol] and not rows[symbol].get("ends")):
             raise SystemExit(f"{self.component['id']} reaches {', '.join(silent)}. The row in udp-components.toml keeps the code out "
                              "of the models here, but has no `lean`, so the contract cannot describe the function and the model "
@@ -1186,8 +1258,9 @@ class ContractWriter:
         for symbol in sorted(reached):
             item = rows[symbol]
             if part := own.get(symbol):
-                item = {**item, "statement": f"{item['statement']} {part['statement']}",
-                        "refs": list(dict.fromkeys((*item["refs"], *part["refs"])))}
+                unnamed = "" if "limits" in part else item.get("unnamed", "")
+                item = {**item, "statement": " ".join(filter(None, (item["statement"], unnamed, part["statement"]))),
+                        "limits": part.get("limits", []), "refs": list(dict.fromkeys((*item["refs"], *part["refs"])))}
                 if "lean" in part:
                     item["lean"] = with_clauses(item["lean"], expand(part["lean"], self.component["macros"], self.d.members))
             if item.get("ends") and item.get("library"):
@@ -1235,8 +1308,9 @@ class ContractWriter:
             return ""
         shown = ", ".join(f"{plain_name(row.qualified_name)} ({Path(str(row.source_path)).name}:{row.start_line})"
                           for row in self.d.writers.of(item["state"]))
-        return (f"In this build, only these functions write {', '.join(item['state'])} through a pointer, reference or object of "
-                f"the class: {shown}.")
+        how = ("through a pointer, reference or object of the class" if any("." in name for name in item["state"])
+               else "or pass on its address")
+        return f"In this build, only these functions write {', '.join(item['state'])} {how}: {shown}."
 
     def libraries(self) -> list[dict[str, Any]]:
         """The library files that describe a function which the component reaches."""
@@ -1262,9 +1336,39 @@ class ContractWriter:
         contract = ComponentContract.from_mapping(document)
         check_places(contract, self.d.capture.source_root)
         package = model_package(self.d, contract, self.component["id"])
+        self.check_variables(contract, package.manifest)
         add_libraries(self.d, contract, package)
         document["assumptions"] += other_types(contract.assumptions, package.manifest.generated_assumptions)
         return ComponentContract.from_mapping(document)
+
+    def check_variables(self, contract: ComponentContract, manifest: ModelManifest) -> None:
+        """Each condition names only variables that the build has, and a fact lists who could change it.
+
+        If a fact is about the memory that a variable leads to, that is every function whose model has the variable.
+        If it only says which object that is, it is every function whose model can give the variable another value. What a
+        function outside the model does to the variable is in the conditions about that function.
+        """
+        models = {row.function_id: {item.name for item in row.variables} for row in manifest.functions if row.modeled}
+        callees = {row.function_id: row.callees for row in manifest.functions if row.modeled}
+        reached = {f.id: called(callees, f.id) for f in self.functions if f.id in models}
+        said = [(f.function_id, row.precondition_id, row.lean_expr) for f in contract.functions for row in f.preconditions]
+        for fact in contract.assumptions:
+            text, keepers = fact.lean_expr or "", fact.keepers
+            if keepers is None or not (names := {*VARIABLE.findall(text)}):
+                continue
+            listed = (*keepers.established_by, *keepers.kept_by)
+            said += [(key, fact.assumption_id, keepers.wording(key) or text) for key in listed]
+            storing = {row.key for name in names for row in self.d.writers.of_symbol(name)}
+            changing = {f.id for f in self.d.functions if f.row.key in storing}
+            if behind := {*VARIABLE.findall(PLACE.sub("", text))}:
+                changing |= {key for key in reached if models[key] & behind}
+            if missing := sorted(key for key in reached.keys() - {*listed, *keepers.ended_by}
+                                 if not changing.isdisjoint(reached[key])):
+                raise SystemExit(f"{fact.assumption_id} does not say what these functions do to it: {missing}")
+        listed = {row.name for row in manifest.named_variables}
+        for key, name, text in said:
+            if unknown := {*VARIABLE.findall(text or "")} - models.get(key, {*VARIABLE.findall(text or "")}) - listed:
+                raise SystemExit(f"{name}: neither the model of {key} nor the manifest has {sorted(unknown)}")
 
     def interfaces(self) -> list[dict[str, Any]]:
         """What outside the source feeds the component. Every entry must be reachable from one of the starts."""

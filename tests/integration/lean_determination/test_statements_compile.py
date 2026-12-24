@@ -810,3 +810,9 @@ def compiled(tmp_path: Path, models: Mapping[str, tuple[str, str]], statements: 
 
 def test_every_template_compiles_and_decides(tmp_path: Path) -> None:
     assert compiled(tmp_path, MODELS, STATEMENTS, VERDICTS) == {}
+
+
+@pytest.mark.time_budget(600, reason="compiles the proof library and a proof for every input")
+def test_a_buffer_can_grow_and_stay_another_object(tmp_path: Path) -> None:
+    proof = (Path(__file__).parent / "regrown_proof.lean").read_text(encoding="utf-8")
+    assert compiled(tmp_path, {"regrown": MODELS["regrown"]}, {"REGROWN": STATEMENTS["REGROWN"]}, proof) == {}

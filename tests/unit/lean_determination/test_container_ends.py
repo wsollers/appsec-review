@@ -21,6 +21,7 @@ E = V.ModelErrorKind
 R = V.UndecidedReason
 MAP_STEP = "std::_Rb_tree_const_iterator<std::pair<int const, int> >::operator->"
 VECTOR_FRONT = "std::vector<int, std::allocator<int> >::front"
+INTS = "std::vector<int, std::allocator<int> >"
 PLAIN = "helper"
 
 
@@ -40,12 +41,29 @@ def test_the_name_of_a_template_without_its_arguments(name: str, expected: str) 
 @pytest.mark.parametrize("kinds", [
     (), (E.NULL_DEREFERENCE,), (E.OUT_OF_BOUNDS_READ,), (E.INVALID_FREE,), (E.CALLEE_PRECONDITION,),
     (E.SIGNED_OVERFLOW, E.DANGLING_POINTER)])
-@pytest.mark.parametrize("name", [MAP_STEP, VECTOR_FRONT])
-def test_every_claim_counts_where_an_element_is_read_without_a_check(
-    name: str, kinds: tuple[V.ModelErrorKind, ...]) -> None:
+def test_every_claim_counts_where_an_element_is_read_without_a_check(kinds: tuple[V.ModelErrorKind, ...]) -> None:
     for rule, statement in (("CWE-476", "The session was removed."), (None, "The code assumes that the player exists.")):
-        assert text_of(calling(name), about(rule, statement), *kinds) is not None
+        for name in (MAP_STEP, VECTOR_FRONT):
+            assert text_of(calling(name), about(rule, statement), *kinds) is not None
         assert text_of(calling(PLAIN), about(rule, statement), *kinds) is None
+
+
+@pytest.mark.parametrize(("name", "expected"), [
+    (f"{INTS}::operator[]", True),
+    (f"{INTS}::data", True),
+    (f"std::data<{INTS} >", True),
+    (f"std::begin<{INTS} >", True),
+    ("std::deque<int, std::allocator<int> >::operator[]", True),
+    ("std::span<int>::operator[]", True),
+    ("std::ranges::__cust_access::_Data::operator()<std::span<int>&>", True),
+    (f"{INTS}::size", False),
+    # These have an element, or a character that ends the text, at every index they accept.
+    ("std::bitset<8>::operator[]", False),
+    ("std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::operator[]", False),
+])
+def test_the_first_element_can_be_missing_however_it_is_read(name: str, expected: bool) -> None:
+    for statement in ("The code assumes that at least one player is there.", "A removed session is used again."):
+        assert (text_of(calling(name), about(None, statement)) is not None) is expected
 
 
 @pytest.mark.parametrize(("rule", "statement", "kind", "expected"), [

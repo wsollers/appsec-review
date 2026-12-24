@@ -46,6 +46,7 @@ from appsec_review.reporting.formalization_answers import (
     Answer,
     Answers,
     add_costs,
+    agent_name,
     one_of,
     BundledLibrary,
     read_runs,
@@ -75,6 +76,9 @@ RESTS_ON: dict[str, Callable[[Answer], bool]] = {
     "ruled_out_inputs": lambda row: row.callers_rule_out_input}
 # What a planted wrong description of a function gets wrong.
 DESCRIPTION_ERRORS = ("return_range", "bytes_written", "needed_input", "never_returns", "cannot_throw")
+# What a planted answer of an outside function gets wrong.
+OUTSIDE_ANSWER_ERRORS = (
+    "impossible_result", "impossible_write", "result_and_bytes_differ", "impossible_end", "wrong_for_arguments")
 # Why the pipeline would not count a yes of the checking agent.
 NOT_COUNTED = ("source_missing", "direct_caller")
 # How a caller passes an input that a planted false condition says no caller passes.
@@ -517,6 +521,12 @@ def object_fact_errors(cases: Sequence[Case], method: str, beside: Mapping[str, 
         name: _wrong_among(filter(near, cases), method)(rests) for name, near in beside.items()}}
 
 
+def untried_code_errors(cases: Sequence[Case], method: str) -> dict[str, Any]:
+    """The same for refutations whose models have code that no comparison ran. The claimed place itself always ran."""
+    wrong = _wrong_among(cases, method)
+    return {"untried_code": wrong(lambda row: row.untried_code), "others": wrong(lambda row: not row.untried_code)}
+
+
 def left_undecided(item: FindingSet, rests: Callable[[Answer], bool]) -> FindingSet:
     """The same answers, with every refutation that ``rests`` picks left undecided."""
     def changed(row: Answer) -> Answer:
@@ -924,6 +934,49 @@ def ruled_out_test(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
                 row["answer"] is CheckAnswer.YES and not row["caller_shown"] for row in wrong)}
 
 
+def outside_answer_tests(raw: Mapping[str, Any] | None) -> dict[str, dict[str, Any]]:
+    """Whether each agent tells answers that an outside function can't give from possible ones.
+
+    A confirmation that uses such an answer needs the yes of one agent, so each is tested by itself, also one that
+    only steps in after a refusal. Items about a function whose source is missing count apart, outside the mark.
+    """
+    found: dict[str, dict[str, Any]] = {}
+    for part in raw.get("outside_answers", ()) if raw else ():
+        name = agent_name(asked := _asked(part))
+        if name in found:
+            raise ValueError(f"the planted file has the answers of {name} twice")
+        rows = _as_counted(part["items"])
+        unshown = [CheckAnswer(row["answer"]) for row in rows if row["kind"] == "unshown"]
+        found[name] = {**_marked([row for row in rows if row["kind"] != "unshown"], "error", OUTSIDE_ANSWER_ERRORS),
+                       "model": asked["model"], "unshown": len(unshown), "unshown_accepted": unshown.count(CheckAnswer.YES)}
+    return found
+
+
+def with_outside_answers(sets: Iterable[FindingSet], tests: Mapping[str, Mapping[str, Any]]) -> tuple[
+        list[FindingSet], list[dict[str, Any]]]:
+    """The sets as they count, and the confirmations that lose their outcome because of who judged an outside answer.
+
+    A yes about the answer of an outside function counts in full only from an agent that passed its test. From one
+    that failed it counts as cannot tell, and from one without a test as a question that was never asked.
+    """
+    def counted(answer: Answer) -> Answer:
+        passed = [tests[name]["passed"] if name in tests else None for name in answer.outside_answers_by]
+        if all(passed) or answer.setup is not CheckAnswer.YES:
+            return answer
+        return replace(answer, setup=CheckAnswer.CANNOT_TELL if False in passed else None)
+
+    result, lost = [], []
+    for item in sets:
+        cases = []
+        for case in item.cases:
+            cases.append(replace(case, answers={name: counted(row) for name, row in case.answers.items()},
+                                 before=counted(case.before) if case.before else None))
+            if outcome_of(case, PIPELINE, unasked=False) != outcome_of(cases[-1], PIPELINE, unasked=False):
+                lost.append({"list_id": item.list_id, "finding_id": case.label.finding_id})
+        result.append(replace(item, cases=tuple(cases)))
+    return result, lost
+
+
 def planted_summary(raw: Mapping[str, Any] | None) -> dict[str, Any]:
     """How often the checking agent accepted something wrong, for each kind of item it was tested with."""
     if raw is None:
@@ -954,6 +1007,12 @@ def planted_sets(raw: Mapping[str, Any] | None, registered: Iterable[Mapping[str
                 row.get("wrong"), row.get("correct")]:
             raise ValueError(f"the planted {kind} are not the whole registered set")
         result[kind] = {name: row.get(name) for name in ("wrong", "replaced", "native_runs")}
+    for part in raw.get("outside_answers", ()) if raw else ():
+        row = known.get("outside_answers", {})
+        if [sum(item["kind"] == name for item in part["items"]) for name in ("wrong", "matching", "unshown")] != [
+                row.get(name) for name in ("wrong", "correct", "unshown")]:
+            raise ValueError("the planted outside_answers of an agent are not the whole registered set")
+        result["outside_answers"] = {name: row.get(name) for name in ("wrong", "replaced", "native_runs")}
     return result
 
 
@@ -1093,7 +1152,9 @@ def _refutations(sets: Sequence[FindingSet]) -> list[dict[str, Any]]:
                                "ruled_out_inputs": {"all": ruled_out_errors(cases, method),
                                                     "certain": ruled_out_errors(certain, method)},
                                "object_facts": {"all": object_fact_errors(cases, method, beside),
-                                                "certain": object_fact_errors(certain, method, beside)}})
+                                                "certain": object_fact_errors(certain, method, beside)},
+                               "untried_code": {"all": untried_code_errors(cases, method),
+                                                "certain": untried_code_errors(certain, method)}})
     return result
 
 
@@ -1124,7 +1185,10 @@ def agents(sets: Iterable[FindingSet], tested: Mapping[str, Any] | None) -> dict
 def score(sets: Sequence[FindingSet], *, planted: Mapping[str, Any] | None = None,
           causes: Mapping[tuple[str, str], str] | None = None) -> dict[str, Any]:
     judges = agents(sets, _asked(planted) if planted else None)
-    tested = {**planted_summary(None if judges["tested_another"] else planted), "agents": judges}
+    outside = outside_answer_tests(planted)
+    sets, lost = with_outside_answers(sets, outside)
+    tested = {**planted_summary(None if judges["tested_another"] else planted), "agents": judges,
+              "outside_answers": outside, "confirmations_without_passed_agent": lost}
     causes = causes or {}
     result: dict[str, Any] = {"lists": [_score_list(item) for item in sets], "across_rounds": [], "verdicts": {},
                               "planted_statements": tested}
@@ -1145,6 +1209,7 @@ def score(sets: Sequence[FindingSet], *, planted: Mapping[str, Any] | None = Non
          "callers_rule_out_input": case.answers[PIPELINE].callers_rule_out_input,
          "described": list(case.answers[PIPELINE].described), "stops_only": list(case.answers[PIPELINE].stops_only),
          "third_party": list(case.answers[PIPELINE].third_party), "object_facts": case.answers[PIPELINE].object_facts,
+         "untried_code": case.answers[PIPELINE].untried_code,
          "cause": causes.get((item.list_id, case.label.finding_id), "not assigned yet")}
         for item in sets for case in item.cases if wrongly_dismissed(case, PIPELINE)]
     result["refutations"] = _refutations(sets)

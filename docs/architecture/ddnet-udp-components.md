@@ -65,10 +65,10 @@ other component uses them.
 | | Component | Files | Functions | With a model | Contract |
 |---|---|---|---|---|---|
 | 1 | `codec`: variable-length integers, packer and unpacker | `compression`, `packer` | 23 | 23 | [published](../../data/lean/components/ddnet-udp-codec-20.2.1.json) |
-| 2 | `packet`: packet and chunk headers, Huffman coding, tokens of connectionless packets, 0.7 control messages | `network.cpp`, `huffman`, `protocolglue`, part of `network.h` | 49 | 49 | [published](../../data/lean/components/ddnet-udp-packet-20.2.1.json) |
+| 2 | `packet`: packet and chunk headers, Huffman coding, tokens of connectionless packets, 0.7 control messages | `network.cpp` without `CPacketChunkUnpacker`, `huffman`, `protocolglue`, part of `network.h` | 45 | 45 | [published](../../data/lean/components/ddnet-udp-packet-20.2.1.json) |
 | 3 | `message-id`: numbers and UUIDs of messages | `uuid_manager`, `protocol_ex` | 25 | 25 | [published](../../data/lean/components/ddnet-udp-message-id-20.2.1.json) |
 | 4 | `snapshot`: game state snapshots and the differences between them | `snapshot` | 58 | 58 | [published](../../data/lean/components/ddnet-udp-snapshot-20.2.1.json) |
-| 5 | `connection`: one peer's connection, resending, ring buffer | `network_conn`, `ringbuffer` | 79 | 79 | [published](../../data/lean/components/ddnet-udp-connection-20.2.1.json) |
+| 5 | `connection`: one peer's connection, the chunks of its packets, resending, ring buffer | `network_conn`, `ringbuffer`, `CPacketChunkUnpacker` | 83 | 83 | [published](../../data/lean/components/ddnet-udp-connection-20.2.1.json) |
 | 6 | `server`: the server socket and its connections | `network_server` | 41 | 41 | not yet (T2c) |
 | 7 | `client`: the client socket and STUN | `network_client`, `network_stun` | 37 | 37 | [published](../../data/lean/components/ddnet-udp-client-20.2.1.json) |
 | 8 | `console`: the TCP remote console | `network_console`, `network_console_conn` | 24 | 24 | [published](../../data/lean/components/ddnet-udp-console-20.2.1.json) |
@@ -82,7 +82,7 @@ The counts are those of `udp-functions-20.2.1.json`, which lists every function.
 | Component | Calls these components | Called from outside the UDP code by |
 |---|---|---|
 | `codec` | – | Message handling in the server and the client, registration with the master server, demo and ghost files, teehistorian, the tools `demo_extract_chat` and `twping` |
-| `packet` | `connection`, once: a chunk with an unexpected number asks for a resend | Engine start and stop, demo and ghost files, the server's connectionless replies, 0.7 translation in the server and the client |
+| `packet` | – | Engine start and stop, demo and ghost files, the server's connectionless replies, 0.7 translation in the server and the client |
 | `message-id` | `codec` | Message handling, startup registration of names, map and demo files, teehistorian, scores and saves, the tools `map_test` and `uuid` |
 | `snapshot` | `message-id`, `codec` | The snapshot code of the server and the client, demo files, teehistorian, 0.7 translation in the client |
 | `connection` | `packet` | Assertion logger (ring buffer only) |
@@ -104,8 +104,6 @@ The counts are those of `udp-functions-20.2.1.json`, which lists every function.
 - `CNetBase` has three static members: the Huffman coder, set up once by `CNetBase::Init`, and two optional
   network log files.
 - `CHuffman`: 513 tree nodes, a table of 1,024 entries for decoding, the start node and the node count.
-- `CPacketChunkUnpacker`: one received packet, its sender, the connection it belongs to and the position of
-  the next chunk.
 - `CNetTokenCache`: known tokens and packets that wait for one. Only the client and the tool `twping` use it.
 
 **`message-id`**
@@ -123,6 +121,9 @@ The counts are those of `udp-functions-20.2.1.json`, which lists every function.
 - `CNetConnection`: one of six states, the last sequence numbers sent, received and acknowledged (modulo
   1,024), tokens, times, the peer's address, the packet under construction, and 32 KiB of chunks that may have
   to be sent again.
+- `CPacketChunkUnpacker`: one received packet, its sender, the connection it belongs to and the position of
+  the next chunk. It belongs here and not to `packet` because it reads and changes the connection. A chunk with an
+  unexpected number makes it ask for a resend.
 - `CRingBufferBase`: linked blocks inside the memory of its owner, and a function called for each block it
   drops.
 
@@ -155,10 +156,10 @@ starts at an entry or at the whole program.
 | Component | Outside data | It arrives at |
 |---|---|---|
 | `codec` | Message bytes from datagrams, demo and ghost files | `CUnpacker::Reset` and the `Get` functions, `CVariableInt::Decompress`. Received values are packed again by the `Add` functions |
-| `packet` | Datagrams, demo and ghost files | `CNetBase::UnpackPacketFlags`, `CNetBase::UnpackPacket`, `CPacketChunkUnpacker`, `CNetChunkHeader::Unpack`, `CNetBase::Decompress`. Received data that is sent on passes through the sending functions, the client's token cache, `CNetChunkHeader::Pack` and `CNetBase::Compress`. The client also converts received pickups and player flags |
+| `packet` | Datagrams, demo and ghost files | `CNetBase::UnpackPacketFlags`, `CNetBase::UnpackPacket`, `CNetChunkHeader::Unpack`, `CNetBase::Decompress`. Received data that is sent on passes through the sending functions, the client's token cache, `CNetChunkHeader::Pack` and `CNetBase::Compress`. The client also converts received pickups and player flags |
 | `message-id` | Message numbers from datagrams; UUIDs from datagrams, map and demo files and the score database | `UnpackMessageId`, `CUuidManager::LookupUuid`, `ParseUuid` |
 | `snapshot` | Demo files, snapshots and acknowledged ticks from datagrams | `CSnapshotDelta::UnpackDelta`, `CSnapshot::IsValid`, `CSnapshotDelta::CreateDelta`, `CSnapshotStorage::Get`, `CSnapshotStorage::PurgeUntil` |
-| `connection` | Unpacked packets, and received data that is kept for later or sent on | `CNetConnection::Feed`. Kept or forwarded data passes through `QueueChunk`, `Flush`, `Update`, `Disconnect` and `ResumeConnection` |
+| `connection` | Unpacked packets, and received data that is kept for later or sent on | `CPacketChunkUnpacker`, `CNetConnection::Feed`. Kept or forwarded data passes through `QueueChunk`, `Flush`, `Update`, `Disconnect` and `ResumeConnection` |
 | `server` | Datagrams | `CNetServer::Recv` |
 | `client` | Datagrams, the STUN servers in DDNet's info file | `CNetClient::Recv`, `CNetClient::Update`, `CNetClient::FeedStunServer`. What was received also decides what `Send`, `State` and `GetConnectivity` do |
 | `console` | TCP data | `CNetConsole::Update`, `CNetConsole::Recv`, `CNetConsole::Send` |
@@ -200,12 +201,26 @@ clients. So it calls the UDP code while a UDP function is logging. This can chan
 - the socket's flag that marks it as broken
 - what the open files of the network log hold, but not which files are open
 
-A formal text can only name memory that an argument or a global variable leads to. In most calls neither leads to any
-of this, so the shared text of a logging function treats this memory as unchanged, and no statement may claim that it is.
-Each contract that reaches a logging or sending function says which of this memory its own functions read afterwards, and
-whether their results or their memory use depend on it. In the inputs that is an `[[outside_use]]` row. The tool stops
-if one is missing. Where the arguments of a component's own calls do lead to this memory, the row also has a `lean`
-part, which lets it change. In `console`, the callbacks log the address text of a client, which lies in the console.
+Each contract that reaches a logging or sending function has an `[[outside_use]]` row for it. The row says which of this
+memory the contract's own functions read afterwards. The tool stops if one is missing. There are three cases:
+
+- **The row's formal text says nothing about this memory.** No function of the contract reads it after the call. The
+  shared text treats it as unchanged and says that no statement may claim so.
+- **It lets an argument's memory change.** The arguments of the call lead to this memory. In `console`, the callbacks log
+  the address text of a client, which lies in the console.
+- **It says `changes elsewhere`.** A function reads this memory after the call, but no argument leads there. The assumption
+  `LOG-LINE-CHANGES` then has a row for each function that can reach the call. It names the memory that can hold anything
+  afterwards, the function that a log line can run, and the facts that this function needs and keeps. If one of these facts
+  is false before the call, nothing is known about the call. `packet` and `connection` do this.
+
+After a call of a sending or logging function, every global or static variable that can change may hold anything. If a
+function then uses memory behind a pointer, a condition has to say `not_in_variable(p)`: the pointer leads into no such
+variable. For `this_`, that is a duty of the callers of its own, such as `CONNECTION-NOT-IN-VARIABLE`. For an argument, it
+is part of the condition that keeps the argument apart from the other memory. It is stated only if it is true for every
+caller in every program of the contract. Where a caller does pass a static array, the condition names that array with
+`in_variable`, and the row of each function that is called before the array is read says `keeps variable(<name>)`. The
+game client passes such an array as the reason of `CNetConnection::Disconnect`. The functions called before are `time_get`
+and `net_udp_send`.
 
 `net_udp_send` logs only in two cases. Each contract that sends has a named assumption for both:
 
@@ -234,6 +249,10 @@ gives the exceptions, and the tool fills in the rest:
   when such a function is called, a `[[require]]` with `wording = true` says it in that function's words. If
   the function only makes or keeps it, the assumption says it under `wordings`, as pairs of a name and an
   expression.
+- A function that keeps the fact without receiving the object gets a longer row: name, expression, a name for the
+  object, and the ID of an assumption by the callers that keeps the object apart from what the function changes.
+- A fact can also be about a static member such as `CNetBase::ms_DataLogSent`. It must then list every function that
+  could change the variable, or the memory it leads to if the fact is about that. The tool stops if one is missing.
 
 Functions of several components can keep the same fact, for example when a method of one component writes to
 an object of another. A `[[fact]]` row in the shared file then holds its ID, text, `state`, `classes` and `lean`
@@ -253,15 +272,16 @@ counterexample has to respect it, but a proof cannot use it.
 Every function in the table has a model. Some things can still leave a finding undecided:
 
 - **Calls through a stored function pointer:** The ring buffer and the server call functions whose addresses were
-  stored earlier. The model stops at such a call unless a condition names the functions with `is_function`. So far
-  only `console` does this: its callbacks are `CEcon::NewClientCallback` and `CEcon::DelClientCallback`. The model
-  job can report a gap there, because `CServer::NewClientNoAuthCallback` and `CServer::DelClientCallback` have the
-  same types and `server.cpp:3446` uses their addresses. The list is still complete: that line passes them to
-  `CNetServer`, and only `econ.cpp:85` sets the callbacks of the console.
+  stored earlier. The model stops at such a call unless a condition names the functions with `is_function`. The ring
+  buffer and `console` do this. The callbacks of `console` are `CEcon::NewClientCallback` and `CEcon::DelClientCallback`.
+  The model job can report a gap there, because `CServer::NewClientNoAuthCallback` and `CServer::DelClientCallback` have
+  the same types and `server.cpp:3446` uses their addresses. The list is still complete: that line passes them to
+  `CNetServer`, and only `econ.cpp:85` sets the callbacks of the console. The callbacks of the server have no names yet.
 - **Contents of global variables:** A condition can name a variable, but the contracts do not say yet what the
-  configuration and the Huffman coder hold or whether the files of the network log are open.
+  configuration holds or whether the network log is on.
 - **What a connection holds after a log line:** On the server, a line can change a connection that the calling function
-  uses afterwards. No argument of the call leads there, so no condition can say what it holds then.
+  uses afterwards. A proof then knows only that the facts listed in `LOG-LINE-CHANGES` are true again. A finding that
+  depends on which values the connection holds after such a line stays undecided.
 
 ## Using the contracts in a run
 
