@@ -376,8 +376,9 @@ def render(result: Mapping[str, Any]) -> str:
                  for name, part in (("any library", row["third_party"]["all"]["third_party"]),
                                     *row["third_party"]["all"]["libraries"].items()) if part["of"]]
     if libraries:
-        lines += ["### Refutations that rest on a description of third-party code", "",
-                  "They count in all four results. One refutation can rest on several libraries."]
+        lines += ["### Refutations that rest on third-party code", "",
+                  "They need a description of what a library does, or a limit of the models that only the library's own "
+                  "code breaks. They count in all four results. One refutation can rest on several libraries."]
         lines += _table(("Method", "Lists", "Library", "Refutations", "Wrong, certain labels only"), libraries)
     if descriptions["wrong"]:
         lines += ["### Planted wrong descriptions, by what was wrong", "", "Too few of each kind for a rate."]

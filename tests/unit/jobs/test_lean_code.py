@@ -32,6 +32,7 @@ KEYED = ("job_lean_claim_intake", "job_lean_correspondence", "job_lean_coverage_
          "job_lean_statement_check")
 NOT_KEYED = ("job_lean_finding_verification", "job_lean_formalization", "job_lean_history")
 MODEL, DECISION = "job_lean_model_generation", "job_lean_determination"
+STATEMENTS = "job_lean_proposition_freeze"
 GENERAL = ("__init__.py", "application_paths.py", "config/", "container_runtime/", "guidance/", "inference/",
            "interchange.py", "jobs/__init__.py", "jobs/artifacts.py", "observability/", "runtime/", "signing/",
            "storage/")
@@ -193,6 +194,28 @@ def test_a_change_that_belongs_to_a_later_job_keeps_the_models(copy: Path, chang
     _append(copy / changed)
     assert code_of(MODEL, copy) == models
     assert code_of(DECISION, copy) != decisions
+
+
+@pytest.mark.parametrize("changed", (
+    SOURCES + "jobs/job_lean_determination/job.py",
+    SOURCES + "jobs/job_lean_statement_check/questions.py",
+    SOURCES + "lean/compare/judge.py",
+    SOURCES + "lean/proof_library/CxxProof.lean",
+    "pipeline/skills/lean-proof-search/SKILL.md",
+))
+def test_a_change_after_the_freeze_keeps_the_statements(copy: Path, changed: str) -> None:
+    statements, decisions = code_of(STATEMENTS, copy), code_of(DECISION, copy)
+    _append(copy / changed)
+    assert code_of(STATEMENTS, copy) == statements
+    assert code_of(DECISION, copy) != decisions
+
+
+def test_a_change_in_the_review_or_the_reports_repeats_no_lean_job(copy: Path) -> None:
+    before = {job_id: code_of(job_id, copy) for job_id in KEYED}
+    for name in ("jobs/accepted_review.py", "jobs/job_inference_security_review/job.py",
+                 "jobs/job_dossier_publication/job.py", "jobs/lean_decisions.py", "reporting/linked_page.py"):
+        _append(copy / SOURCES / name)
+    assert {job_id: code_of(job_id, copy) for job_id in KEYED} == before
 
 
 def test_a_file_that_is_added_or_removed_changes_the_key(copy: Path) -> None:
