@@ -1,4 +1,4 @@
-"""Cycle-free Python ``Artifact`` catalog for all 53 pipeline jobs.
+"""Cycle-free Python ``Artifact`` catalog for all 65 pipeline jobs.
 
 Each producer job re-exports its own ``Artifact`` constants and declares ``PRODUCES``.
 Consumer jobs import the exact ``Artifact`` objects from the upstream job module or from
@@ -3375,6 +3375,40 @@ SCORES_AND_FINDINGS = Artifact(
     description='Confirmed and corroborated security findings with CVSS/severity scores.',
 )
 
+# 43a. job_source_only_judgment
+SOURCE_ONLY_JUDGMENT_SUMMARY = Artifact(
+    job='job_source_only_judgment',
+    name='source_only_judgment_summary',
+    pattern='*.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/source-only-judgment-summary/1',
+    step='acceptance',
+    family='inference_review',
+    disposition='protected',
+    authority='producer_evidence',
+    sensitivity='sensitive',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description="Verdict of the source-only judge on every finding beside the review's own state; read by reports and metrics, never by an agent.",
+)
+SOURCE_ONLY_JUDGMENTS = Artifact(
+    job='job_source_only_judgment',
+    name='source_only_judgments',
+    pattern='*.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/source-only-judgment/1',
+    step='judge',
+    family='inference_review',
+    disposition='protected',
+    authority='producer_evidence',
+    sensitivity='sensitive',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='One record per finding judged from the source alone: verdict, reason, source places, what was read, model, tokens and time.',
+)
+
 # 43b. job_lean_finding_verification
 LEAN_FINDING_VERIFICATION_SUMMARY = Artifact(
     job='job_lean_finding_verification',
@@ -4489,7 +4523,7 @@ OPENVEX_EXPORT_ACCOUNTING = Artifact(
 )
 
 # ---------------------------------------------------------------------------
-# Canonical per-job produces mapping (all 51 jobs)
+# Canonical per-job produces mapping (all 65 jobs)
 # ---------------------------------------------------------------------------
 
 ARTIFACTS_BY_JOB: Mapping[str, tuple[Artifact, ...]] = MappingProxyType({
@@ -4776,6 +4810,10 @@ ARTIFACTS_BY_JOB: Mapping[str, tuple[Artifact, ...]] = MappingProxyType({
         REVIEW_DECISION_BASES,
         REVIEW_AUDIT_CONTINUATIONS,
         SCORES_AND_FINDINGS,
+    ),
+    "job_source_only_judgment": (
+        SOURCE_ONLY_JUDGMENT_SUMMARY,
+        SOURCE_ONLY_JUDGMENTS,
     ),
     "job_lean_finding_verification": (
         LEAN_FINDING_VERIFICATION_SUMMARY,

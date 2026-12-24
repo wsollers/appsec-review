@@ -58,6 +58,8 @@ SPECIALIZED_WORKERS = {
     "remediation_reviewer": Worker("job_remediation_validation", "remediation_reviewer",
         "remediation_assessment", "appsec-review/worker-turn/1", "relation_id",
         skill="stateful-invariant-analysis"),
+    "source_only_judge": Worker("job_source_only_judgment", "source_only_judge", "judge_finding_from_source",
+        "appsec-review/source-only-answer/1", "read_source_lines", skill="source-only-judgment"),
     "lean_obligation": Worker("job_lean_finding_verification", "lean_obligation_writer",
         "formulate_lean_obligation", "appsec-review/lean-obligation-proposal/1", "modeled_symbol",
         skill="lean-finding-verification"),

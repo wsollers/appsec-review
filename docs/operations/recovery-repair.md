@@ -69,9 +69,8 @@ fingerprint changes cause whole-job recomputation, never partial or fallback out
 ## Operational configuration revisions
 
 `config.operational.OPERATIONAL_SETTINGS` explicitly declares exact execution, coverage, and
-`-dev`-only development leaves across 45 of the 48 configured jobs (the remaining three jobs have
-no independent mutable job-local setting and are explicitly accounted for in
-[job tuning](job-tuning.md)), while analyzer retries isolate per-attempt working directories as
+`-dev`-only development leaves across 55 of the 65 configured jobs (the remaining ten declare no
+independent mutable job-local setting; [job tuning](job-tuning.md) describes the settings), while analyzer retries isolate per-attempt working directories as
 documented in [analyzer attempt scopes](analyzer-attempt-scopes.md). Names or suffixes such as
 `timeout`, `workers` or `limit` never grant compatibility by convention: undeclared changes,
 authority, models, scope and output semantics remain material.

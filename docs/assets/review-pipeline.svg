@@ -10,7 +10,7 @@
   <text x="28" y="39" font-size="26" font-weight="bold">How an appsec-review run works</text>
   <text x="28" y="66" font-size="14">Pinned target in, evidence-linked deliverables &amp; named coverage gaps out  /  layout computed via layout_dfd</text>
   <g transform="translate(0 96)">
-    <text x="28" y="22" font-size="20" fill="#1a2f47" font-weight="bold">01   Six-stage review pipeline (60 registered jobs; 58 review_graph declarations)</text>
+    <text x="28" y="22" font-size="20" fill="#1a2f47" font-weight="bold">01   Six-stage review pipeline (65 registered jobs; 63 review_graph declarations)</text>
     <text x="28" y="45" font-size="13.5">A pinned checkout or multi-repository system enters Stage 1; every stage seals immutable outputs and named gaps.</text>
     <g transform="translate(0 -4)">
       <rect x="470.4" y="72" width="737.4" height="668" rx="10" fill="#f8fafc" stroke="#1a2f47" stroke-width="1.5" stroke-dasharray="6 4" fill-opacity="0.55" />

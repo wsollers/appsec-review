@@ -29,9 +29,9 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_publication_gate/job.py#L267) |
-| `gate` | `gate.classify` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_publication_gate/job.py#L260) |
-| `load` | `load.verify_review` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_publication_gate/job.py#L142) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_publication_gate/job.py#L274) |
+| `gate` | `gate.classify` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_publication_gate/job.py#L267) |
+| `load` | `load.verify_review` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_publication_gate/job.py#L145) |
 
 ### Accepted input declarations
 
@@ -79,6 +79,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_lean_finding_verification` | `lean_finding_verification_summary` | `appsec-review/lean-finding-verification-summary/1` | current_out | optional | gap |
 | `job_lean_finding_verification` | `lean_finding_results` | `appsec-review/lean-finding-result/1` | current_out | optional | gap |
 | `job_lean_finding_verification` | `lean_finding_witnesses` | `appsec-review/lean-counterexample-witness/1` | current_out | optional | gap |
+| `job_source_only_judgment` | `source_only_judgment_summary` | `appsec-review/source-only-judgment-summary/1` | current_out | optional | gap |
 
 ### Published dataset declarations
 
@@ -105,7 +106,7 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 
 Dispatch: `review_graph`. Review graph member: **true**. Enabled graph member: **true**.
 
-Declared predecessors: `job_dossier_publication`.
+Declared predecessors: `job_dossier_publication`, `job_source_only_judgment`.
 
 ### Declared dataflow
 
@@ -322,6 +323,11 @@ flowchart LR
   input_schema41["appsec-review/lean-counterexample-witness/1"]
   producer41 --> input41 --> job
   input41 -. schema .-> input_schema41
+  producer42["job_source_only_judgment"]
+  input42["source_only_judgment_summary"]
+  input_schema42["appsec-review/source-only-judgment-summary/1"]
+  producer42 --> input42 --> job
+  input42 -. schema .-> input_schema42
   output0["publication_gate_decisions"]
   output_schema0["appsec-review/final-publication-gate/2"]
   job --> output0
