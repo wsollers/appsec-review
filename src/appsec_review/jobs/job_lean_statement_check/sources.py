@@ -63,7 +63,8 @@ _IN_TABLE = "NAMED OUTSIDE EVERY FUNCTION, SUCH AS IN A TABLE, SO CODE THAT READ
 _PASSED_ON = re.compile(r"(::\s*)?\b([A-Za-z_]\w*)\b"
                         r"(?!\s*(?:<[^<>;(){}]*(?:<[^<>;(){}]*>[^<>;(){}]*)*>)?\s*\()")
 # What the compiler calls the code that makes a unit's global objects before main, and that destroys their arrays.
-_START_UP = ("__cxx_global_var_init", "__cxx_global_array_dtor", "_GLOBAL__")
+_INITIALIZER = "__cxx_global_var_init"
+_START_UP = (_INITIALIZER, "__cxx_global_array_dtor", "_GLOBAL__")
 _STARTS_THREAD = re.compile(r"thread_?(?:create|new|start|spawn)|create_?thread|thrd_create|_M_start_thread|_beginthread"
                             r"|GOMP_parallel|__kmpc_fork_call", re.IGNORECASE)
 _HANDLES_SIGNALS = re.compile(r"(?:bsd_|__sysv_)?signal|sigaction|sigset|timer_create|SetConsoleCtrlHandler")
@@ -949,13 +950,18 @@ def _starts_up(row: FunctionFingerprint) -> bool:
 def _start_up_shown(code: Code, shown: _Shown, row: FunctionFingerprint) -> bool:
     """Adds the text that start-up code was made from. Says whether all of it is shown.
 
-    A global object is written outside the functions of the unit's file or of a header it includes. Of the
-    headers only those count that name something this code calls. A name that none of them has was written
-    somewhere else, and an operator is called without its name.
+    A global object is written outside the functions of the unit's file or of a header it includes. The
+    compiled code of its initializer says in which file, so that one has to be known and shown. The call can
+    come from a macro or an alias in another header, so those that name something this code calls count too.
+    A name that none of them has was written somewhere else, and an operator is called without its name.
     """
     path = row.source_path or row.unit
     if path is None or not shown.all_outside_functions(path):
         return False
+    if row.linkage_name.startswith(_INITIALIZER):
+        places = sorted({place.source_path for place in row.code_elsewhere})
+        if not places or not all([shown.all_outside_functions(file) for file in places]):
+            return False
     words = {name: code.words_outside_functions(name) for name in (path, *code.headers(path))}
     needed = set[str]()
     for called in (code.graph.rows[key] for key in row.callees if key in code.graph.rows):
@@ -974,9 +980,9 @@ def _unread_callers(code: Code, shown: _Shown, only_direct: set[str], every: set
     """Names the callers that nobody can read and what runs them. Lists those that rule out a yes.
 
     For a duty of only the direct callers that is each of them. For one of every caller the code behind them
-    counts too, at every step, so it is only those that nothing in the source runs by name. A library may call
-    these, and nobody knows with what. The compiler's start-up code for global objects is no such caller if
-    the text it was made from is shown, because what it passes on is written there.
+    counts too, at every step, so it is only those that nothing in the source runs by name, or that a pointer can
+    reach as well. A library may call these, and nobody knows with what. The compiler's start-up code for global
+    objects is no such caller if the text it was made from is shown, because what it passes on is written there.
     """
     rows, unknown = code.graph.rows, list[str]()
     unread = set(_without_source(code, only_direct))
@@ -984,6 +990,10 @@ def _unread_callers(code: Code, shown: _Shown, only_direct: set[str], every: set
     above = [key for key in _nearest_first(every & rows.keys(), lambda key: code.sure_callers(key) | code.handing_on(key))
              if not _written_here(rows[key]) and key not in first]
     direct, further = list[str](), list[str]()
+
+    def by_start_up(key: str) -> bool:
+        return any(_starts_up(rows[item]) for item in _nearest_first((key,), code.sure_callers))
+
     for number, key in enumerate((*first, *above)):
         behind, text = _next_written(code, (key,), code.sure_callers), _place_of(rows[key])
         counts = key in unread
@@ -992,7 +1002,11 @@ def _unread_callers(code: Code, shown: _Shown, only_direct: set[str], every: set
             text += ", which makes or destroys global objects" + (
                 "" if seen else ", and not all of the text it was made from is shown")
             counts = counts or not seen
-        elif not behind and any(_starts_up(rows[item]) for item in _nearest_first((key,), code.sure_callers)):
+        elif rows[key].address_taken and (behind or by_start_up(key)):
+            text += (f", called by {_place_of(behind[0]) if behind else 'the code that makes global objects'} and perhaps "
+                     "through a pointer, so it is not known what it passes on")
+            counts = True
+        elif not behind and by_start_up(key):
             text += ", called by the code that makes global objects"
         elif not behind:
             guess = _next_written(code, (key,), code.graph.callers)

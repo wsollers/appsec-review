@@ -149,7 +149,10 @@ Some missing functions are listed by name, because the answer can depend on them
 
 A condition of callers that is recorded for the whole program gets the same lists, for the functions that rely on it.
 The compiler's start-up code for global objects (`__cxx_global_var_init`, `__cxx_global_array_dtor`, `_GLOBAL__?`)
-is the one kind of caller that nothing has to lead to.
+is the one kind of caller that nothing has to lead to. It still rules out a `yes` if the text it was made from isn't
+shown: everything outside functions in the unit's own file, in the file where the object is written, and in each
+header that names something it calls. A function without source that a pointer can reach as well as start-up code or a
+named caller rules out a `yes` too, because nobody knows what such a call passes on.
 
 A library can also call a function that the program gave it, such as the comparison for `qsort` or the start function
 of a thread. No list of callers has these calls. If the compiled code takes a function's address, the job therefore

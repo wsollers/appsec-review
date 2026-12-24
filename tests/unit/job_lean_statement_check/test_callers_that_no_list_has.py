@@ -9,6 +9,7 @@ import pytest
 
 from appsec_review.jobs.job_lean_statement_check.sources import Code, SourceFiles
 from appsec_review.lean.determination.component import ExternalAssumption
+from appsec_review.lean.determination.inventory import CodeLines
 from appsec_review.lean.determination.vocabulary import DependencyKind
 from tests.unit.job_lean_determination.run import usable
 from tests.unit.job_lean_statement_check.scene import SOURCE, functions_in, target
@@ -124,7 +125,10 @@ def test_only_what_the_compiler_makes_to_start_the_program_needs_no_caller(
         tmp_path: Path, kind: DependencyKind, name: str, where: dict[str, object], ends: tuple[str, str | None]) -> None:
     place, source = scene()
     source += "static int first = parse(nullptr, 1000);\n"
-    place = replace(place, functions=(*place.functions, function(name, 900, name, ("parse",), unit=PATH, **where)))
+    line = source.count("\n")
+    places = (CodeLines(PATH, line, line),) if name.startswith("__cxx_global_var_init") else ()
+    place = replace(place, functions=(
+        *place.functions, function(name, 900, name, ("parse",), unit=PATH, code_elsewhere=places, **where)))
     asks = Asked("no")
     assert decide(tmp_path, recorded(place, kind), source, asks).decided["V-1"] == ends
     named = told(asks)[1]
