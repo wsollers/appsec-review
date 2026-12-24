@@ -28341,6 +28341,16 @@
             "channel": "current_out",
             "kind": "json",
             "missing": "gap",
+            "output_kind": "lean_comparison_disagreement",
+            "pattern": "*/*.json",
+            "producer": "job_lean_correspondence",
+            "schema": "appsec-review/lean-model-disagreement/1"
+          },
+          {
+            "availability": "optional",
+            "channel": "current_out",
+            "kind": "json",
+            "missing": "gap",
             "output_kind": "lean_description_tests",
             "pattern": "*/*.json",
             "producer": "job_lean_correspondence",
@@ -28723,6 +28733,16 @@
             "pattern": "*/correspondence-round-items.json",
             "producer": "job_lean_correspondence",
             "schema": "appsec-review/lean-correspondence-round-items/1"
+          },
+          {
+            "availability": "optional",
+            "channel": "current_out",
+            "kind": "json",
+            "missing": "gap",
+            "output_kind": "lean_comparison_disagreement",
+            "pattern": "*/*.json",
+            "producer": "job_lean_correspondence",
+            "schema": "appsec-review/lean-model-disagreement/1"
           },
           {
             "availability": "optional",
@@ -31402,6 +31422,16 @@
             "pattern": "*/*.json",
             "producer": "job_lean_correspondence",
             "schema": "appsec-review/lean-function-correspondence/1"
+          },
+          {
+            "availability": "optional",
+            "channel": "current_out",
+            "kind": "json",
+            "missing": "gap",
+            "output_kind": "lean_comparison_disagreement",
+            "pattern": "*/*.json",
+            "producer": "job_lean_correspondence",
+            "schema": "appsec-review/lean-model-disagreement/1"
           },
           {
             "availability": "optional",
@@ -52790,7 +52820,7 @@
     "src/appsec_review/jobs/job_lean_coverage_indexing/settings.py": "e06458affa8c5b2aae0f9f80f1dcc59e722d689a86c3de67759d4b5dc310d65e",
     "src/appsec_review/jobs/job_lean_determination/__init__.py": "baacc481f433546830160c196544894ed5acfea23445e3a3f63da8263c6a8e01",
     "src/appsec_review/jobs/job_lean_determination/decide.py": "ff573aa5a86c1ae7474de1e26b8f38f03cdd9112ae702a59d27d62ed4d4b5927",
-    "src/appsec_review/jobs/job_lean_determination/inputs.py": "29440ff011c222bf3a5caa9faecff661768e462cfe44d9e32387c3ad4fb264b4",
+    "src/appsec_review/jobs/job_lean_determination/inputs.py": "a2d3b364c7289bd147080e87d03d54117a54f1b4d07fc2afb5ec765d93de85c9",
     "src/appsec_review/jobs/job_lean_determination/job.py": "694b0a98ab067f4266c2ec3a3ddf1535fd4ee5885d5b09949f1c2b9966fcf1be",
     "src/appsec_review/jobs/job_lean_determination/lemmas.py": "845b04ee4b04b8b17a66dcc1852e8d7aa1d03795173ba43c9d63bdd7458c469a",
     "src/appsec_review/jobs/job_lean_determination/measure.py": "9feb29453924dcaefda7b67ae63cdd5c6b293f213b80fab09866ee2d7f5d83f2",
@@ -52842,7 +52872,7 @@
     "src/appsec_review/jobs/job_lean_proposition_freeze/source.py": "f92013831609e537b3f1a26dba8194a113dda438576376a9ff7687472e353346",
     "src/appsec_review/jobs/job_lean_round_record/__init__.py": "6aeef8b5b4fd19f62de767f970b31d821fb6528dff48b1d2f674f3b9e1c42a89",
     "src/appsec_review/jobs/job_lean_round_record/assemble.py": "53bf6fa2d0088ca74de6f831b160f6c878c930175eb95cf419db0bc3dfdd36a7",
-    "src/appsec_review/jobs/job_lean_round_record/inputs.py": "33b4767c032a957e734c9997e67ab51ce1c38ffc9ca645a7128ab2ab1ea7333c",
+    "src/appsec_review/jobs/job_lean_round_record/inputs.py": "d8535aa5cf10b39b04edc96537d7217644381e8d02ffc7d914502a8adde97335",
     "src/appsec_review/jobs/job_lean_round_record/job.py": "891a3fc481029ce4f2f9e7c3484dc8847e384201ca0239a79aff9e61b523a669",
     "src/appsec_review/jobs/job_lean_round_record/records.py": "b84389710fcebd03252abbbf512d5f60bfda333efc9ca95c2a78547fb69d5de2",
     "src/appsec_review/jobs/job_lean_round_record/settings.py": "69608d08fee0e2383dfd25e4533e275d83a7d14411b51b77c63a7255103bb506",
