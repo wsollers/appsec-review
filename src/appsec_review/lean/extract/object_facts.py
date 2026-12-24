@@ -19,7 +19,7 @@ from math import gcd
 from ..determination.expressions import ERRNO, IS_SET, Scope, Term, condition, function_names
 from .leanprint import lean_type
 from .llir import Function, Module, Type
-from .objects import WORD, Access, Objects, Thing
+from .objects import WORD, Access, Group, Objects, Thing
 from .pointers import ANYWHERE, INLINE, STRING, ZERO, Shift, shift
 from .translate import RESERVED, ident, scalar
 
@@ -33,6 +33,8 @@ ALLOCATION = {"readable", "writable", "aligned", "distance", "separate", "differ
 UNRELEASED = {"variable", "local", "constant", "text", "function", "versions"}
 #: More bytes than this are treated as everything up to the end of the object.
 FAR = 1 << 40
+#: Stands for all code outside the build where callers are looked up. No function has this name.
+OUTSIDE = ""
 
 Places = set[tuple[Thing, Shift]]
 
@@ -67,8 +69,6 @@ class Found:
     changes: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
     #: Functions that could not be followed, with the reasons.
     unclear: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
-    #: Functions that can get an address in one of the objects.
-    holders: set[str] = field(default_factory=set)
     #: Listed functions that no object reaches.
     unreached: list[str] = field(default_factory=list)
 
@@ -109,13 +109,9 @@ class Changes:
         self.objects = objects
         self.accesses = objects.index()
         self.blind = objects.blind()
-        self.held: dict[Thing, set[str]] = defaultdict(set)
-        for i in objects.instances.values():
-            for n in range(i.base, i.base + len(i.code.names)):
-                for p in objects.leads(n):
-                    self.held[objects.places[p][0]].add(i.owner)
         #: The calls that lead to each function, and who calls whom. A call that library code makes counts
-        #: for the function using it.
+        #: for the function using it. ``given`` has the functions that code outside the build knows: every call
+        #: in ``objects.open`` leads to them, and ``OUTSIDE`` stands for everybody who can call them that way.
         self.sites: dict[str, list[int]] = defaultdict(list)
         self.callers: dict[str, set[str]] = defaultdict(set)
         self.callees: dict[str, set[str]] = defaultdict(set)
@@ -124,12 +120,17 @@ class Changes:
                 self.sites[key].append(site)
                 self.callers[key].add(objects.calls[site][0])
         self.direct = {key: frozenset(callers) for key, callers in self.callers.items()}
+        self.given = objects.known_outside()
+        self.through = {objects.calls[site][0] for site in objects.open}
         # Whoever calls code outside the build can run every function that such code can call.
-        for key in objects.called_outside({key for _, key in objects.instances}):
-            self.callers[key] |= objects.lost.keys()
+        self.callers[OUTSIDE] |= objects.lost.keys()
+        for key in self.given:
+            self.callers[key].add(OUTSIDE)
         for key, callers in self.callers.items():
+            objects.spend(len(callers))
             for caller in callers:
                 self.callees[caller].add(key)
+        self.above: dict[str, set[str]] = {}
 
     def about(self, listed: Iterable[Listed]) -> Found:
         out = Found()
@@ -142,6 +143,7 @@ class Changes:
         things = out.things
         changes = {t: self.accesses[t] for t in things}
         for r in out.regions:
+            self.objects.spend(len(changes[r.thing]))
             for a, users in changes[r.thing].items():
                 if r.meets(a):
                     for function, _ in users:
@@ -149,8 +151,6 @@ class Changes:
         for thing in things:
             if thing.owner:
                 out.changes[thing.owner].add("create")
-            for t in (thing, *thing.texts.values()):
-                out.holders |= self.held[t].union(*(self.held[g] for g in t.groups))
         for function, reasons in self.blind.items():
             out.unclear[function] |= reasons
         if any(t.escaped or t.kind == "library" for t in things):
@@ -170,10 +170,10 @@ class Changes:
         open_ = [(thing.owner, {thing}) for thing in things if thing.owner]
         if turning:
             open_ += [(key, {thing}) for thing in things if not thing.owner for key in above]
-        for site in {site for key in turning for site in self.sites[key]}:
-            owner, given = objects.calls[site][0], [n for n in objects.ends[site][1] if n is not None]
-            found = {objects.places[p][0] for n in given for p in objects.single(objects.leads(n))}
-            open_.append((owner, found.intersection(things) or set(things)))
+        here = set(things)
+        for site in {site for key in turning for site in (*self.sites[key], *(objects.open if key in self.given else ()))}:
+            found = set().union(*(self._among(n, here) for n in objects.ends[site][1] if n is not None))
+            open_.append((objects.calls[site][0], found or here))
         while open_:
             owner, here = open_.pop()
             new = here - existing[owner]
@@ -181,14 +181,34 @@ class Changes:
                 continue
             existing[owner] |= new
             own = {t for t in new if t.kind == "local" and t.owner == owner}
-            if own and owner not in self._above((owner,)):
+            if own and not self._calls_itself(owner):
                 new -= own
-            open_ += [(caller, new) for caller in self.callers.get(owner, ()) if new]
+            callers = self.callers.get(owner, ()) if new else ()
+            objects.spend(len(new) * (1 + len(callers)))
+            open_ += [(caller, new) for caller in callers]
         between = _closed(existing, self.callees) | existing.keys()
-        return set().union(*(self.direct.get(key, ()) for key in listed), between & above)
+        direct = [self.direct.get(key, ()) for key in listed]
+        if not self.given.isdisjoint(listed):
+            direct.append(self.through)
+        return set().union(*direct, between & above) - {OUTSIDE}
+
+    def _among(self, n: int, things: Collection[Thing]) -> set[Thing]:
+        """Which of these a register can lead to."""
+        out, open_ = set(), [self.objects.places[p][0] for p in self.objects.leads(n)]
+        self.objects.spend(len(open_))
+        for thing in open_:
+            out |= thing.members.keys() & things if isinstance(thing, Group) else {thing} & things
+        return out
+
+    def _calls_itself(self, key: str) -> bool:
+        if key not in self.above:
+            self.above[key] = self._above((key,))
+        return key in self.above[key]
 
     def _above(self, keys: Iterable[str]) -> set[str]:
-        return _closed(keys, self.callers)
+        out = _closed(keys, self.callers)
+        self.objects.spend(len(out))
+        return out
 
 
 def _closed(keys: Iterable[str], following: Mapping[str, Collection[str]]) -> set[str]:

@@ -98,11 +98,6 @@ def test_code_outside_the_build_is_named_only_for_objects_it_was_given(changes: 
     assert not about(changes, 1, HITS).unclear
 
 
-def test_everything_that_can_get_the_object_is_listed(changes: Changes) -> None:
-    assert plain(about(changes, 0, HITS).holders) == {
-        "may_write_directly", "other_only_reads", "other_field", "may_overflow_into"}
-
-
 def test_a_fact_about_an_object_that_never_exists_is_not_answered(changes: Changes) -> None:
     key = next(k for k in changes.objects.program.by_key if k.startswith("_Z10never_runs"))
     found = changes.about([Listed(key, "initialized(c, 4)")])
@@ -145,7 +140,7 @@ def test_describing_objects_together_loses_no_change(
     assert any(isinstance(t, solver.Group) for t, _ in together.objects.places)
     for case, text in [(k, HITS) for k in range(9)] + [(8, CELLS), (8, OWNED), (8, NAME)]:
         exact, got = about(changes, case, text), about(together, case, text)
-        assert set(exact.changes) <= set(got.changes) and exact.holders <= got.holders
+        assert set(exact.changes) <= set(got.changes)
         assert set(exact.unclear) <= set(got.unclear)
 
 

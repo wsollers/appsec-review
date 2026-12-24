@@ -435,6 +435,7 @@ class Objects:
         """Note what code outside the build gets, and return what is no address."""
         here = set()
         for p in places:
+            self.spend(1)
             thing = self.places[p][0]
             if thing is self.outside or thing.kind == "constant":
                 here.add(p)
@@ -1245,8 +1246,12 @@ class Objects:
 
     def called_outside(self, keys: Collection[str]) -> set[str]:
         """Which of these code outside the build can call, because it has their address."""
-        return {key for thing in self.things.values() if thing.escaped and thing.kind in CODE
-                for key in (thing.key or "").split("\0") if key in keys}
+        return self.known_outside().intersection(keys)
+
+    def known_outside(self) -> set[str]:
+        """The functions of the build that code outside of it has the address of. ``open`` has the calls that can lead to
+        all of them, and ``targets`` does not name them there."""
+        return {key for thing in self.outside.members if thing.kind in CODE for key in (thing.key or "").split("\0") if key}
 
     def single(self, points: Iterable[int]) -> set[int]:
         """These places with every group replaced by its members."""
@@ -1293,6 +1298,7 @@ class Objects:
         out = Changed()
         for owner, e, n in self.accesses:
             user = owner, e.line
+            self.spend(len(self.leads(n)))
             for p in self.leads(n):
                 thing, at = self.places[p]
                 if thing.kind not in ("constant", *CODE):

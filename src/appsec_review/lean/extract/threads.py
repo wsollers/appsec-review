@@ -23,6 +23,8 @@ from .pointers import ELSEWHERE, INLINE, STRING, ZERO, Address, Effect, Shift
 Node = tuple[str, str]
 #: What a copy of a function does in one line.
 User = tuple[Node, int | None]
+#: Stands for all code outside the build, which calls every function that it knows. No function has this name.
+OUTSIDE: Node = ("", "")
 
 ENDS_THE_PROGRAM = {"exit", "quick_exit"}
 
@@ -86,20 +88,21 @@ class Threads:
         self.objects = objects
         self.calls: dict[Node, set[Node]] = defaultdict(set)
         special: dict[int, set[Node]] = {}
-        outside = {(key, key) for thing in objects.things.values() if thing.escaped and thing.kind in CODE
-                   for key in (thing.key or "").split("\0") if key}
+        self.given = objects.known_outside()
+        given = {(key, key) for key in self.given}
         for site, i in enumerate(objects.calling):
             what = objects.calls[site][1].what
             to = {self._node(site, i, key) for key in objects.targets.get(site, ()) if key != "library"}
             if what in ELSEWHERE:
-                special[site] = to
+                special[site] = to | given if site in objects.open else to
             else:
                 self.calls[i.owner, i.key] |= to
         self.nodes = dict.fromkeys((i.owner, i.key) for i in (*objects.instances.values(), *objects.calling))
         #: Copies of functions that call code outside the build, which can call back.
         self.leaves = {node for node in self.nodes if node[0] in objects.lost}
         for node in self.leaves:
-            self.calls[node] |= outside
+            self.calls[node].add(OUTSIDE)
+        self.calls[OUTSIDE] = given
         self.starts = self._starts(special)
         self.shared = self._shared(special)
         self.writes = _Touched()
@@ -210,7 +213,8 @@ class Threads:
         o, pointers = self.objects, False
         for site in self._sites()[node]:
             named = isinstance(o.calls[site][1].callee, Address)
-            mine = {key for key in o.targets.get(site, ()) if key in o.homes and o.in_target(key)}
+            mine = {key for key in (*o.targets.get(site, ()), *(self.given if site in o.open else ()))
+                    if key in o.homes and o.in_target(key)}
             if mine and named:
                 return False
             pointers |= bool(mine)
@@ -315,8 +319,9 @@ class Threads:
                     lost_reads.add(node[0])
         things: dict[Thing, None] = {}
         for thing in uses.direct:
-            for t in thing.members if isinstance(thing, Group) else (thing,):
-                things[t if t.parent is None else t.parent] = None
+            for t in thing.whole() if isinstance(thing, Group) else (thing,):
+                if t.kind not in ("constant", *CODE):
+                    things[t if t.parent is None else t.parent] = None
         meanwhile, writes = self._meanwhile(found.others)
         reached = {}
         for thing in things:
