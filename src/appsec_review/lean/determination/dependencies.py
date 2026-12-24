@@ -41,7 +41,7 @@ from .statement_check import (
     reported_input_sha256,
     reported_inputs,
 )
-from .tracing import functions_at, may_be_generated
+from .tracing import functions_at, why_unclear
 from .vocabulary import (
     BuildComparisonResult,
     CheckSubject,
@@ -320,7 +320,7 @@ def _claimed_code(claim: Claim, manifest: ModelManifest, graph: CallGraph) -> De
     modeled = {row.key for row in manifest.functions if row.modeled}
     return Dependency(K.CLAIMED_CODE, "claim", canonical_json_sha256([
         {"functions": [[key, key in modeled] for key in sorted(functions_at(place, graph))],
-         "generated": may_be_generated(place, graph)} for place in claim.locations]))
+         "unclear": why_unclear(place, graph)} for place in claim.locations]))
 
 
 def containing_programs(claim: Claim, proposition: FrozenProposition, state: DecisionState) -> tuple[Program, ...]:

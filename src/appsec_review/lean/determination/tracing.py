@@ -5,6 +5,7 @@ another name or place. Any doubt is reported as unknown, which leaves the claim 
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
@@ -14,6 +15,13 @@ from .inventory import CallGraph, FunctionFingerprint
 from .result import RemovalEvidence
 from .vocabulary import ClaimGap, TraceStatus
 
+#: How the names of functions begin that the compiler makes without any code of the target in them: the end of the
+#: program after an exception that nothing may catch, and the access to a variable of a thread.
+_HELPERS = ("__clang_call_terminate", "_ZTW")
+#: The same for functions around code of the target that the debug information describes: the start and the end of
+#: variables.
+_DESCRIBED = ("__cxx_global_var_init", "__cxx_global_array_dtor", "_GLOBAL__", "__tls_init")
+
 
 def _last_line(place: SourceLocation) -> int | None:
     return place.end_line or place.start_line
@@ -21,10 +29,11 @@ def _last_line(place: SourceLocation) -> int | None:
 
 def _on_lines(place: SourceLocation, graph: CallGraph) -> list[FunctionFingerprint]:
     first, last = place.start_line, _last_line(place)
+    if first is None or last is None:
+        return []
     return [row for row in graph.inventory.functions
-            if row.in_target and row.source_path == place.path and first is not None and last is not None
-            and row.start_line is not None and row.end_line is not None
-            and row.start_line <= last and first <= row.end_line]
+            if row.in_target and row.source_path == place.path and row.start_line is not None
+            and row.end_line is not None and row.start_line <= last and first <= row.end_line]
 
 
 def _containing(place: SourceLocation, graph: CallGraph) -> list[FunctionFingerprint]:
@@ -53,28 +62,68 @@ def functions_at(place: SourceLocation, graph: CallGraph) -> set[str]:
     return {row.key for row in (*rows, *named)}
 
 
-def may_be_generated(place: SourceLocation, graph: CallGraph) -> bool:
-    """Whether a compiler-generated function without lines could hold the code at a location.
+def _may_hide_code(place: SourceLocation, graph: CallGraph) -> list[FunctionFingerprint]:
+    """The compiler-generated functions that could run code of a location without a word about it.
 
-    Such a function runs code written elsewhere, for example a member's initial value. It is ruled
-    out when the location names its function, or lies inside a function that spans several lines
-    and has no generated function of its own.
+    The debug information places the code of a function that it describes, and an inventory lists those lines.
+    A line between them may still hold a constant that the function uses. An inventory without any such lines
+    may be older than that list, so its functions say nothing.
+    """
+    first, last = place.start_line, _last_line(place)
+    rows = [row for row in graph.inventory.functions if row.in_target and row.start_line is None
+            and row.source_path in (place.path, None) and not row.linkage_name.startswith(_HELPERS)]
+    if first is None or last is None or not rows or not any(row.code_elsewhere for row in graph.inventory.functions):
+        return rows
+    found = []
+    for row in rows:
+        lines = [code for code in row.code_elsewhere if code.source_path == place.path]
+        described = row.qualified_name != row.linkage_name or row.linkage_name.startswith(_DESCRIBED)
+        if not described or lines and (min(code.start_line for code in lines) <= last
+                                       and first <= max(code.end_line for code in lines)):
+            found.append(row)
+    return found
+
+
+def _plain(name: str) -> str:
+    """A function's name without what reports often leave out: template arguments, parameters, ``(anonymous namespace)``."""
+    name = re.sub(r"\((lambda|(?:unnamed|anonymous) (?!namespace)\w+)\)", r"\1", name.replace("(anonymous namespace)::", ""))
+    operator = re.search(r"(?:^|::)operator(?:\(\)|(?=\W)[^(]*)", name)
+    start, end = operator.span() if operator else (len(name), len(name))
+    before, last = name[:start], name[start:end]
+    while (shorter := re.sub(r"<[^<>]*>", "", before)) != before:
+        before = shorter
+    return (before + last if operator else before.partition("(")[0]).strip()
+
+
+def _is_called(row: FunctionFingerprint, name: str) -> bool:
+    return bool(name) and f"::{_plain(row.qualified_name)}".endswith(f"::{name}")
+
+
+def why_unclear(place: SourceLocation, graph: CallGraph) -> str | None:
+    """Why ``functions_at`` may miss the function that a location is about, or None if nothing suggests that.
+
+    Lines inside one function that spans several lines are taken to be about it. Fewer lines are easily
+    those of a neighbour. So a location that names a function has to name one that is there, and a function
+    that the compiler generated must not possibly hold the same code.
     """
     first, last = place.start_line, _last_line(place)
     if first is None or last is None:
-        return False
-    hidden = [row for row in graph.inventory.functions
-              if row.in_target and row.start_line is None and row.source_path in (place.path, None)]
-    rows = _on_lines(place, graph)
-    if not hidden or place.function is not None and any(
-            row.qualified_name == place.function for row in (*rows, *hidden)):
-        return False
-    for row in rows:
+        return None
+    keys = functions_at(place, graph)
+    rows = [graph.rows[key] for key in keys]
+    if not rows or place.function is not None and any(row.qualified_name == place.function for row in rows):
+        return None
+    hidden = [row for row in _may_hide_code(place, graph) if row.key not in keys]
+    for row in _on_lines(place, graph):
         assert row.start_line is not None and row.end_line is not None
         if row.start_line <= first and last <= row.end_line and row.start_line < row.end_line:
-            return any(item.qualified_name.startswith((f"{row.qualified_name}::", f"{row.qualified_name}("))
-                       for item in hidden)
-    return True
+            hidden = [item for item in hidden
+                      if item.qualified_name.startswith((f"{row.qualified_name}::", f"{row.qualified_name}("))]
+            break
+    else:
+        if place.function is not None and not any(_is_called(row, _plain(place.function)) for row in rows):
+            return f"no compiled function there is called {place.function}"
+    return "it may run as part of a function that the compiler generated" if hidden else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,6 +221,8 @@ def follow_claim(claim: Claim, old: CallGraph, new: CallGraph) -> FollowedClaim:
         keys = sorted(functions_at(place, old))
         if not keys:
             return unknown(f"no compiled function was at {place.path}:{place.start_line or place.function}")
+        if (why := why_unclear(place, old)) is not None:
+            return unknown(f"{place.path}:{place.start_line}: {why}")
         traces = [(key, trace_function(key, old, new)) for key in keys]
         for key, trace in traces:
             if trace.status is TraceStatus.UNKNOWN:
@@ -185,8 +236,6 @@ def follow_claim(claim: Claim, old: CallGraph, new: CallGraph) -> FollowedClaim:
         places.update(dict.fromkeys(_relocated(place, [(old.rows[key], new.rows[target]) for key, target in kept])))
     if removed and found:
         return unknown("only part of the claimed code still exists")
-    if removed and any(may_be_generated(place, old) for place in claim.locations):
-        return unknown("the claimed code may have been in a compiler-generated function")
     if removed:
         return FollowedClaim(gone, TraceStatus.REMOVED, tuple(sorted(removed)), "none of the claimed code exists")
     if not found:

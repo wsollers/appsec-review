@@ -100,7 +100,7 @@ file of the manifest:
 | --- | --- |
 | `project`, `build_unit_id` | the other project |
 | `source_path`, `start_line`, `end_line`, `qualified_name` | the function there. Without lines and name, the row is about the whole file |
-| `code_elsewhere` | more lines that the function runs, such as the default value of a member |
+| `code_elsewhere` | more lines that the function runs, such as the default value of a member, and the line of its closing brace if another function begins there |
 | `function_ids` | the functions of the manifest it was compared with. Empty if the row is only about its lines, for example because only the other project has code there |
 | `result` | `same`, `different` or `not_compared` |
 | `reason` | the nearest difference, or why there was no comparison. Null for `same` |
