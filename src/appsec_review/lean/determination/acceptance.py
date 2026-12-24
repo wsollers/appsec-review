@@ -45,18 +45,20 @@ from .dependencies import (
 from .facts import entry_problems, misfiled_state, relying_on_facts
 from .failures import confirmed_by_result, endings_of, faults_of, needs_classes, why_not_covered
 from .identity import Cost, Dependency, DocumentRef, SourceLocation
-from .inventory import CallGraph
+from .inventory import CallGraph, CodeLines, FunctionFingerprint
 from .libraries import ThirdPartyCode
 from .library_module import libraries_behind
 from .member_bounds import MEMBER_ASSUMPTION, only_past_the_end, unseen, why_out_of_bounds
 from .model import FunctionCorrespondence, assumption_index
 from .proposition import FrozenProposition, check_coverage, check_proposition
+from .reached import ClaimedCode, claimed_code, compared_lines, placed, ranges
 from .render import SAY_SET, describe, not_as_frozen, stated_questions, unset_can_leave
-from .stated_limits import beyond_use, leaves_the_whole, open_elements
+from .stated_limits import beyond_use, open_elements
 from .result import (
     AssumptionUse,
     BuildUse,
     CheckUse,
+    ClaimedLines,
     CorrespondenceUse,
     Counterexample,
     DeterminationResult,
@@ -72,7 +74,7 @@ from .result import (
 from .searching import third_party_code, why_not_met
 from .source_lists import left_out
 from .statement_check import FINDING, has_known_caller, input_limits_sha256, map_problem, reported_inputs, start_problem
-from .tracing import follow_claim, functions_at, may_be_generated, removal_neighbours
+from .tracing import follow_claim, functions_at, removal_neighbours, why_unclear
 from .unmodeled import may_wait, never_ends, not_modeled, why_may_wait
 from .vocabulary import (
     AssumptionKind,
@@ -210,7 +212,7 @@ def uncovered_locations(claim: Claim, proposition: FrozenProposition,
     covered = {row.key for item in proposition.model_functions if (row := state.manifest.function(item))}
     return tuple(place for place in claim.locations
                  if not (found := functions_at(place, state.graph)) or not found <= covered
-                 or may_be_generated(place, state.graph))
+                 or why_unclear(place, state.graph) is not None)
 
 
 def correspondence_use(function_id: str, state: DecisionState) -> CorrespondenceUse:
@@ -220,8 +222,47 @@ def correspondence_use(function_id: str, state: DecisionState) -> Correspondence
         state.manifest.function(function_id), state.graph)) if known is not None else ()
     if record is None:
         return CorrespondenceUse(function_id, CorrespondenceLevel.NONE, None, ended)
-    current = not compare_dependencies(record.depends_on, correspondence_dependencies(function_id, state))
-    return CorrespondenceUse(function_id, record.level if current else CorrespondenceLevel.NONE, record.ref, ended)
+    if compare_dependencies(record.depends_on, correspondence_dependencies(function_id, state)):
+        return CorrespondenceUse(function_id, CorrespondenceLevel.NONE, record.ref, ended)
+    row = _compiled(function_id, state)
+    lines = compared_lines(record, row, state.manifest.snapshot) if row and record.level.rank else None
+    return CorrespondenceUse(function_id, record.level, record.ref, ended, lines)
+
+
+def _compiled(function_id: str, state: DecisionState) -> FunctionFingerprint | None:
+    modeled = state.manifest.function(function_id)
+    return state.graph.rows.get(modeled.key) if modeled is not None else None
+
+
+def _claimed(claim: Claim, proposition: FrozenProposition,
+             state: DecisionState) -> Iterable[tuple[SourceLocation, tuple[tuple[str, ClaimedCode], ...]]]:
+    """For each claimed place, what the comparison of every modeled function there ran of it.
+
+    A function without a comparison is left out, and so is one whose model is proved to match.
+    """
+    for place in claim.locations:
+        found, rows = functions_at(place, state.graph), []
+        for name in sorted(proposition.model_functions):
+            row, record = _compiled(name, state), state.correspondences.get(name)
+            if (row is None or record is None or row.key not in found
+                    or correspondence_use(name, state).level in (CorrespondenceLevel.NONE, CorrespondenceLevel.PROVEN)):
+                continue
+            rows.append((name, claimed_code(place, name, row, placed(record, row, state.manifest.snapshot))))
+        yield place, tuple(rows)
+
+
+def claimed_lines(claim: Claim, proposition: FrozenProposition, state: DecisionState) -> ClaimedLines | None:
+    """What the comparisons leave open at the claimed places without standing in the way of a refutation."""
+    partly, silent = set[CodeLines](), set[CodeLines]()
+    for place, rows in _claimed(claim, proposition, state):
+        partly.update(item for _, code in rows for item in code.partly)
+        if rows and place.start_line is not None:
+            lines = {*range(place.start_line, (place.end_line or place.start_line) + 1)}
+            silent.update(ranges(place.path, lines.difference(*(code.coded for _, code in rows))))
+    if not partly and not silent:
+        return None
+    return ClaimedLines(*(tuple(sorted(rows, key=lambda row: (row.source_path, row.start_line, row.end_line)))
+                          for rows in (partly, silent)))
 
 
 def _callers(assumption: ExternalAssumption, ground: Grounds, state: DecisionState) -> tuple[str, ...]:
@@ -404,6 +445,7 @@ def derived(claim: Claim, proposition: FrozenProposition, state: DecisionState, 
         "standing_assumptions": relying_on_facts(
             outcome is Outcome.REFUTED and bool(ground.facts or ground.parts)),
         "unchanging": _unchanging(ground),
+        "claimed_lines": claimed_lines(claim, proposition, state) if outcome is Outcome.REFUTED else None,
     }
 
 
@@ -419,6 +461,7 @@ _DERIVED = {
     "ruled_out_inputs": "result does not say which conditions leave out the reported input and what allowed that",
     "standing_assumptions": "result does not say what relying on a fact about an object takes for granted",
     "unchanging": "result does not list the members that a fact about an object needs no proof for",
+    "claimed_lines": "result does not say what the comparisons leave open at the claimed place",
 }
 
 
@@ -506,6 +549,8 @@ def refutation_obstacles(claim: Claim, proposition: FrozenProposition, state: De
             found.append(Obstacle(
                 R.CORRESPONDENCE_DISAGREES if record is not None and record.disagrees
                 else R.CORRESPONDENCE_MISSING, item, f"function {item} has no correspondence evidence"))
+    seen = {(name, code.problem) for _, rows in _claimed(claim, proposition, state) for name, code in rows if code.problem}
+    found.extend(Obstacle(R.CLAIMED_PLACE_NOT_COMPARED, name, text) for name, text in sorted(seen))
     # These come last, so that a result has this reason only when nothing else stands in the way.
     found.extend(_against_models(ground, state, DisagreementKind.NO_MATCHING_RUN))
     return tuple(found)
@@ -562,11 +607,10 @@ def _blind_spots(claim: Claim, proposition: FrozenProposition, state: DecisionSt
         texts = [text for row in questions for text in unseen(row, only_past_end=only_past_the_end(claim, failure))]
         for text in dict.fromkeys(texts):
             yield Obstacle(UndecidedReason.MEMBER_BOUNDS_NOT_CHECKED, MEMBER_ASSUMPTION, f"{why}. {text}")
-        if not leaves_the_whole(claim, failure):
-            for text in dict.fromkeys(open_elements(row.function) for row in questions):
-                if text is not None:
-                    yield Obstacle(UndecidedReason.ELEMENT_BOUNDS_NOT_CHECKED, MEMBER_ASSUMPTION, (
-                        f"{why}. {text} The claim does not clearly say that the whole array or block is left."))
+        for text in dict.fromkeys(open_elements(row.function) for row in questions):
+            if text is not None:
+                yield Obstacle(UndecidedReason.ELEMENT_BOUNDS_NOT_CHECKED, MEMBER_ASSUMPTION, (
+                    f"{why}. {text} The claim could be about such an access."))
         if proposition.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
             for text in dict.fromkeys(item for row in questions for item in beyond_use(row, claim, state.manifest, failure, kinds)):
                 yield Obstacle(UndecidedReason.USED_PART_NOT_CHECKED, None, (
@@ -881,7 +925,8 @@ def _undecided_problems(result: DeterminationResult, claim: Claim, proposition: 
                   UndecidedReason.RELEASE_NOT_MODELED, UndecidedReason.CONCURRENCY_NOT_MODELED,
                   UndecidedReason.COST_NOT_MODELED, UndecidedReason.ASSUMPTION_UNCONFIRMED,
                   UndecidedReason.STOP_NOT_ACCEPTED, UndecidedReason.FAILURE_CLASS_NOT_CONFIRMED,
-                  UndecidedReason.FAILURE_NOT_COVERED, UndecidedReason.NO_CLAIMED_FAILURE) and not any(
+                  UndecidedReason.FAILURE_NOT_COVERED, UndecidedReason.NO_CLAIMED_FAILURE,
+                  UndecidedReason.CLAIMED_PLACE_NOT_COMPARED) and not any(
             (row.reason, row.subject) == (reason, result.undecided_subject)
             for row in refutation_obstacles(claim, proposition, state)):
         yield f"nothing shows that {result.undecided_subject or 'the finding'} is {reason.value}"

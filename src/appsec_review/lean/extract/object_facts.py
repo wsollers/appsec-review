@@ -283,17 +283,25 @@ class _Look:
         self.reached = False
         #: Where the entries of each linked list can start.
         self.entries: dict[str, Places] = {}
+        #: What the pointers in the words can lead to, as long as ``entries`` stays the same.
+        self.found: dict[Term, Places] = {}
 
     def at(self, t: Term) -> None:
         """Note what a condition or number reads."""
         if t.op == "fact":
             self.fact(t)
         elif t.op == "linked":
-            found = self.entries[t.name] = self.places(t.args[0])
+            found = set(self.places(t.args[0]))
+            self.start(t.name, found)
             while not (more := self.places(t.args[1])) <= found:
                 found |= more
+                self.start(t.name, found)
         for x in t.args:
             self.at(x)
+
+    def start(self, index: str, entries: Places) -> None:
+        self.entries[index] = entries
+        self.found.clear()
 
     def fact(self, t: Term) -> None:
         contents = t.name in CONTENTS or t.name[:1] in "ui" and t.name[1:].isdigit()
@@ -323,6 +331,12 @@ class _Look:
 
     def places(self, p: Term) -> Places:
         """What a pointer can lead to. A group stands for its members."""
+        found = self.found.get(p)
+        if found is None:
+            found = self.found[p] = self._places(p)
+        return found
+
+    def _places(self, p: Term) -> Places:
         if p.op == "parameter":
             found = self.o.argument(self.key, self.index[p.name])
         elif p.op == "result":

@@ -180,6 +180,8 @@ def test_a_component_says_what_it_reads_after_a_call_with_effects_that_no_argume
     for reached, uses in ((["log"], ()), (["clock"], (use,)), (["clock"], ({**use, "symbol": "clock"},))):
         with pytest.raises(SystemExit, match=r"ring.toml needs \[\[outside_use\]\] for each row it reaches that says by_contract"):
             texts(reached, *uses)
+    kept = {"symbol": "clock", "statement": "It leaves the text alone.", "refs": ["clock.cpp:3"], "lean": "keeps variable(text)"}
+    assert texts(["clock"], kept) == {"clock": ("It counts. It leaves the text alone.", ["clock.cpp:3"])}
 
 
 def test_a_component_adds_what_a_call_can_change_through_its_own_arguments(udp_model):
@@ -196,6 +198,35 @@ def test_a_component_adds_what_a_call_can_change_through_its_own_arguments(udp_m
     assert row["lean"] == (
         "returns; requires (terminated(arg1) ∨ arg1 = null) ∧ (readable(arg2, 12)); "
         "ensures (unchanged(variable(files), 8)) ∧ (u32(arg2 + 8) < 3); changes arg2 + 8, 4 if u32(arg2 + 8) = 1")
+
+
+def test_a_component_names_the_memory_that_a_call_changes_although_no_argument_leads_there(udp_model):
+    log = {"symbol": "log", "statement": "A line can be sent.", "why": "", "refs": [], "by_contract": True, "lean": "returns",
+           "unnamed": "The text cannot say what that changes."}
+    named = {"symbol": "log", "statement": "LINES says what.", "refs": [], "lean": "changes elsewhere", "limits": ["LINES"]}
+    lines = {"id": "LINES", "kind": "library_behavior", "statement": "", "why": "", "elsewhere": [
+        {"of": ["CRing::Run"], "runs": ["CRing::Add"], "keeps": ["COUNT"], "lean": "changes {count:this_}, 4"}]}
+    functions = [SimpleNamespace(row=SimpleNamespace(qualified_name=f"CRing::{name}"), id=f"{name}-id", modeled=False)
+                 for name in ("Add", "Run")]
+    d = SimpleNamespace(functions=[], config={"outside": [log]}, members=SimpleNamespace(value=lambda _: "8"),
+                        outside_types=lambda *_: {"log": {"void (ptr)"}}, externals=lambda f: set())
+
+    def writer(use):
+        made = udp_model.ContractWriter(d, {"id": "ring", "macros": {"count": "$1 + {CRing.m_Count}"}, "outside_use": [use],
+                                            "assumption": [lines]})
+        made.functions = functions
+        return made
+
+    [row] = writer(named).outside()
+    assert (row["statement"], row["lean"], row["limits"]) == (
+        "A line can be sent. LINES says what.", "returns; changes elsewhere", ["LINES"])
+    [plain] = writer({"symbol": "log", "statement": "Nothing is read.", "refs": []}).outside()
+    assert (plain["statement"], plain["limits"]) == (
+        "A line can be sent. The text cannot say what that changes. Nothing is read.", [])
+    assert writer(named).elsewhere(lines) == [
+        {"function_ids": ["Run-id"], "lean_expr": "changes this_ + 8, 4", "keeps": ["COUNT"], "runs": ["Add-id"]}]
+    with pytest.raises(SystemExit, match=r"LINES names functions that ring does not have: \['CRing::Gone'\]"):
+        writer(named).elsewhere({**lines, "elsewhere": [{"of": ["CRing::Run", "CRing::Gone"], "lean": "changes nothing"}]})
 
 
 def test_a_component_cannot_reach_a_function_whose_code_only_this_tool_leaves_out(udp_model):
@@ -274,6 +305,59 @@ def test_a_fact_is_said_in_the_words_of_a_function_that_makes_it_true(udp_model,
         writer.keepers({**fact, "wordings": [["CRing::~CRing", "1 ≤ u32(this_)"]]})
     with pytest.raises(SystemExit, match="ROOM in the words of CRing::First: "):
         writer.keepers({**fact, "wordings": [["CRing::First", "1 ≤ u32(result)"]]})
+
+
+def test_a_function_that_does_not_receive_the_object_of_a_fact_names_it_and_who_keeps_it_apart(udp_model, monkeypatch):
+    pointer = SimpleNamespace(name="", attrs={})
+    functions = [SimpleNamespace(component="ring", row=SimpleNamespace(qualified_name=name, key=name), role="internal",
+                                 parameters=[(item, "Ptr", pointer)], returns="Unit")
+                 for name, item in (("CRing::Send", "this_"), ("CRing::Open", "pFile"))]
+    monkeypatch.setattr(udp_model, "contract_function", lambda row, role: SimpleNamespace(function_id=row.key))
+    fact = {"id": "LOG-APART", "kind": "data_invariant", "state": ["CRing::ms_pLog"], "classes": [], "starts_by": "NEW-RING",
+            "lean": "different_objects(this_, ptr(variable(log)))", "kept": ["CRing::Send", "CRing::Open"],
+            "wordings": [["CRing::Open", "different_objects(ring, ptr(variable(log)))", "ring", "NEW-LOG"]]}
+    duty = {"id": "NEW-LOG", "kind": "caller_obligation", "guarantor": "caller", "lean": "different_objects(ring, pFile)"}
+    writer = udp_model.ContractWriter(SimpleNamespace(functions=functions, members=SimpleNamespace(value=str), graph=None),
+                                      {"id": "ring", "macros": {}, "assumption": [fact, duty]})
+
+    assert writer.keepers(fact)["wordings"] == [
+        {"function_id": "CRing::Open", "lean_expr": fact["wordings"][0][1], "object": "ring", "apart_by": "NEW-LOG"}]
+    assert (writer.formal_text("LOG-APART", fact), writer.formal_text("NEW-LOG", duty)) == (fact["lean"], duty["lean"])
+    with pytest.raises(SystemExit, match="NEW-LOG supports no precondition, so the pin direct_callers has to name a function"):
+        writer.describes({**duty, "pins": ["direct_callers"]})
+
+
+def test_a_fact_about_a_variable_lists_every_function_that_could_change_it(udp_model):
+    functions = [SimpleNamespace(id=name, row=SimpleNamespace(key=name)) for name in ("open", "send", "start")]
+    calls = {"open": ("report",), "send": ("report",), "start": ("open",)}  # the model does not have `report`, which logs
+    d = SimpleNamespace(functions=[], members=SimpleNamespace(value=str),
+                        writers=SimpleNamespace(of_symbol=lambda _: [SimpleNamespace(key="open")]))
+    writer = udp_model.ContractWriter(d, {"id": "ring", "macros": {}})
+    writer.functions = d.functions = functions
+
+    def check(text, *listed, variables=("log",), worded=None, named=()):
+        keepers = SimpleNamespace(established_by=(), kept_by=listed, ended_by=(), wording=lambda key: worded)
+        writer.check_variables(
+            SimpleNamespace(functions=[SimpleNamespace(function_id="send", preconditions=[
+                SimpleNamespace(precondition_id="file", lean_expr=text)])],
+                assumptions=[SimpleNamespace(assumption_id="LOG", lean_expr=text, keepers=keepers)]),
+            SimpleNamespace(functions=[SimpleNamespace(function_id=f.id, modeled=True, callees=calls[f.id], variables=[
+                SimpleNamespace(name=name) for name in variables]) for f in functions],
+                named_variables=[SimpleNamespace(name=name) for name in named]))
+
+    place = "ptr(variable(log)) = null ∨ different_objects(ptr(this_ + 8), ptr(variable(log)))"
+    memory = "ptr(variable(log)) = null ∨ writable(ptr(variable(log)), 216)"
+    check(place, "open", "start")
+    check(memory, "open", "send", "start")
+    with pytest.raises(SystemExit, match=r"LOG does not say what these functions do to it: \['start'\]"):
+        check(place, "open", "send")
+    with pytest.raises(SystemExit, match=r"LOG does not say what these functions do to it: \['send'\]"):
+        check(memory, "open", "start")
+    with pytest.raises(SystemExit, match=r"file: neither the model of send nor the manifest has \['log'\]"):
+        check(place, "open", "start", variables=(), worded="this_ = null")
+    check(place, "open", "start", variables=(), named=("log",))
+    with pytest.raises(SystemExit, match=r"LOG: neither the model of open nor the manifest has \['size'\]"):
+        check(place, "open", "start", worded="u32(variable(size)) = 1")
 
 
 def test_contracts_that_share_a_fact_state_it_alike_and_name_each_other(udp_model, monkeypatch):
@@ -485,6 +569,8 @@ define void @assign(ptr %o, ptr %from) !dbg !36 {
 
 USER = """
 @count = internal global i32 0
+@_ZN6CStore7ms_FileE = global ptr null
+@_ZN6CStore8ms_File2E = global ptr null
 
 declare void @fill(ptr, ptr)
 
@@ -496,6 +582,22 @@ define internal void @helper(ptr %h) {
 
 define void @use(ptr %h) {
   call void @helper(ptr %h)
+  ret void
+}
+
+define void @open(ptr %f) {
+  store ptr %f, ptr @_ZN6CStore7ms_FileE, align 8
+  ret void
+}
+
+define void @send() {
+  %f = load ptr, ptr @_ZN6CStore7ms_FileE, align 8
+  call void @fill(ptr %f, ptr null)
+  ret void
+}
+
+define void @lend() {
+  call void @fill(ptr @_ZN6CStore7ms_FileE, ptr null)
   ret void
 }
 """
@@ -565,7 +667,7 @@ def test_what_was_saved_is_used_only_for_the_capture_it_belongs_to(saved_build, 
 def writers(udp_model, build, tmp_path, saved_build):
     program = saved_build.load_build(tmp_path, build, [])
     rows = {name: SimpleNamespace(key=name, qualified_name=name, source_path="store.cpp", start_line=line)
-            for name, line in (("setSize", 20), ("fill", 25), ("assign", 30))}
+            for name, line in (("setSize", 20), ("fill", 25), ("assign", 30), ("open", 40), ("send", 45), ("lend", 50))}
     d = SimpleNamespace(program=program, graph=SimpleNamespace(rows=rows))
     d.members = udp_model.Members(d)
     return udp_model.Writers(d)
@@ -579,6 +681,12 @@ def writers(udp_model, build, tmp_path, saved_build):
 ])
 def test_a_writer_is_found_however_it_reaches_the_member(writers, member, expected):
     assert [row.key for row in writers.of([member])] == [expected]
+
+
+def test_a_writer_of_a_static_member_stores_to_it_or_passes_its_address_on(writers):
+    assert [row.key for row in writers.of(["CStore::ms_File"])] == ["open", "lend"]
+    with pytest.raises(SystemExit, match="no function writes CStore::ms_File2"):
+        writers.of(["CStore::ms_File", "CStore::ms_File2"])
 
 
 @pytest.mark.parametrize(("written", "other"), [

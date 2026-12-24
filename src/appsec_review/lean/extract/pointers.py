@@ -463,8 +463,12 @@ class Reader:
 ELSEWHERE = ("thread", "threadend", "signal", "exit")
 #: What some functions of a library keep for others, which are not given the address again: exceptions, buffers of
 #: files and of streams, the values and functions to release them that a SQL statement has, the data and functions
-#: that are options of curl, and what code in Rust has from the program.
-FOR_LATER = ("exception", "stdio", "stream", "sqlite", "sqlitefree", "curldata", "curlcall", "rust")
+#: that are options of curl, what code in Rust has from the program, and signal handlers.
+FOR_LATER = ("exception", "stdio", "stream", "sqlite", "sqlitefree", "curldata", "curlcall", "rust", "handler")
+#: Memory of libraries that holds no address of the program unless the program stores it there: files, directory
+#: entries, times and the environment, requests of curl, and connections and statements of SQLite. What a library
+#: keeps in it for itself is in ``FOR_LATER``.
+CLOSED = ("libc", "curl", "handle")
 #: How the names start that the cxx crate gives to functions between C++ and Rust.
 BRIDGE = "cxxbridge1$"
 #: Those that nothing else outside the build has, by how the names of the functions start that use them. A function
@@ -482,7 +486,7 @@ def _rule(text: str) -> Effects:
     ``r0"`` that it is a text up to its end. ``r3+`` stands for argument 3 and all later ones.
     ``c0<1:2`` copies from 1 to 0 and ``s0<1`` stores the address 1 at 0. ``x0(1)`` calls 0 with 1,
     and ``x0(1)exit`` does so when the program ends: see ``ELSEWHERE``.
-    ``l0`` stores the address of memory of a library at 0. ``=0`` returns argument 0, ``>0`` an address
+    ``l0`` stores the address of such a handle at 0: see ``CLOSED``. ``=0`` returns argument 0, ``>0`` an address
     inside the same object, ``>new:0`` a new object of as many bytes as argument 0 says, ``>libc``
     memory of a library, ``>own`` such memory that each thread has for itself, and ``>kept`` any address
     that code outside the build has.
@@ -513,7 +517,7 @@ def _rule(text: str) -> Effects:
             out.steps += [Effect("recall", f" {what}", what=what) for what in m.groups()]
             out.steps.append(Effect("call", None, (f" {m[2]}",), callee=f" {m[1]}"))
         elif m := re.fullmatch(r"l(\d+)", word):
-            out.steps.append(Effect("recall", " l", what="library"))
+            out.steps.append(Effect("recall", " l", what="handle"))
             out.steps.append(Effect("store", None, (m[1], " l"), 8))
         elif m := re.fullmatch(r"=(\d+)", word):
             out.steps.append(Effect("join", RESULT, (m[1],)))
@@ -635,7 +639,6 @@ RULES = {
     "setjmp _setjmp __sigsetjmp": "w0=200",
     "longjmp siglongjmp": "r0",
     "atexit": "x0()exit",
-    "signal bsd_signal": "x1()signal >libc",
     "asin asinf acos acosf atan atanf atan2 atan2f sin sinf cos cosf tan tanf sinh cosh tanh exp expf exp2 log logf log2"
     " log2f log10 log10f pow powf sqrt sqrtf cbrt fmod fmodf floor floorf ceil ceilf round roundf trunc fabs hypot lround"
     " llround nextafter nextafterf": "",
@@ -757,6 +760,9 @@ RULES = {
 #: The class that puts together what a stream reads or writes.
 BUFFER = "basic_streambufIcSt11char_traitsIcEE"
 BASIC_STRING = "St7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE"
+TYPE_INFO = r"(10__cxxabiv1\d+__\w+?_type_info|St9type_info)"
+#: How the names of their virtual tables start.
+TYPE_INFO_TABLES = "_ZTVN10__cxxabiv1"
 #: Members of ``std::string`` that only read it and return no address.
 ONLY_READ = frozenset(
     "size length capacity max_size empty compare find rfind find_first_of find_last_of find_first_not_of "
@@ -1054,13 +1060,30 @@ def _written_out(name: str) -> Effects | None:
         b.add("keep", None, b.add("call", b.temp(), given, callee=run, what="thread"), what="library")
     elif name == "pthread_join":
         b.add("store", None, "1", b.add("recall", b.temp(), what="kept"), size=8)
+    elif name in ("signal", "bsd_signal"):
+        b.add("keep", None, "1", what="handler")
+        b.add("call", None, callee="1", what="signal")
+        b.add("join", RESULT, *(b.add("recall", b.temp(), what=what) for what in ("handler", "kept")))
     elif name == "sigaction":
         # The handler is the first member of the structure, and gets structures of the system.
         b.add("read", None, "1", size=152)
         b.add("write", None, "2", size=152)
-        b.add("store", None, "2", b.add("recall", b.temp(), what="libc"), size=8)
-        system = b.add("recall", b.temp(), what="libc")
-        b.add("call", None, None, system, system, callee=b.load("1"), what="signal")
+        for what in ("handler", "kept"):
+            b.add("store", None, "2", b.add("recall", b.temp(), what=what), size=8)
+        handler, system = b.load("1"), b.add("recall", b.temp(), what="library")
+        b.add("keep", None, handler, what="handler")
+        b.add("call", None, None, system, system, callee=handler, what="signal")
+    elif re.match(rf"_ZNK{TYPE_INFO}\w+PPvj?$", name):
+        # They move the address of an object to that of its base.
+        b.add("write", None, "2", size=8)
+        b.add("store", None, "2", b.add("move", b.temp(), b.load("2"), shift=ANYWHERE), size=8)
+    elif re.match(rf"_ZNK{TYPE_INFO}\d+__do_(upcast|dyncast)", name):
+        # The last argument is the result, which starts with the address of the base or of the whole object.
+        given, result = ("2", "3") if "__do_upcast" in name else ("4", "7")
+        b.add("write", None, result)
+        b.add("store", None, result, b.add("move", b.temp(), given, shift=ANYWHERE), size=8)
+    elif re.match(rf"_ZNK?{TYPE_INFO}(D[01]E|\d+__(is_|do_find_))", name):
+        pass  # what describes a class is a constant, which nothing changes or releases
     elif re.match(r"_ZSt18_Rb_tree_(in|de)crementPK?St18_Rb_tree_node_base$", name):
         n = b.temp()
         b.add("join", n, "0")
@@ -1110,10 +1133,51 @@ def _lines() -> dict[str, str]:
 
 #: Variables of the C++ library that only code in its headers sets, which is compiled with the program.
 SET_BY_HEADERS = frozenset({"_ZSt15__once_callable", "_ZSt11__once_call"})
+#: Variables of the C library with addresses of its files and of the environment.
+OF_LIBC = frozenset({"stdin", "stdout", "stderr", "environ", "__environ"})
+
+
+def _type_info_tables() -> dict[str, str]:
+    """The virtual tables of the objects that describe classes, which start with the address of such a table.
+
+    A program calls none of these functions. But a virtual call whose object is not known exactly can lead there,
+    since the table of each class has the address of what describes the class."""
+    own, any_type, of_class = "_ZNK10__cxxabiv1", "_ZNKSt9type_info", "_ZNK10__cxxabiv117__class_type_info"
+    catch = "10__do_catchEPKSt9type_infoPPvj"
+    plain = [f"{any_type}10__do_catchEPKS_PPvj",
+             f"{any_type}11__do_upcastEPKN10__cxxabiv117__class_type_infoEPPv"]
+    rows = {
+        "17__array_type_info": plain, "16__enum_type_info": plain, "20__function_type_info": plain,
+        "23__fundamental_type_info": plain,
+        "17__class_type_info": [
+            of_class + catch, f"{of_class}11__do_upcastEPKS0_PPv",
+            f"{of_class}11__do_upcastEPKS0_PKvRNS0_15__upcast_resultE",
+            f"{of_class}12__do_dyncastElNS0_10__sub_kindEPKS0_PKvS3_S5_RNS0_16__dyncast_resultE",
+            f"{of_class}20__do_find_public_srcElPKvPKS0_S2_"]}
+    for name in ("20__si_class_type_info", "21__vmi_class_type_info"):
+        rows[name] = [
+            of_class + catch, f"{of_class}11__do_upcastEPKS0_PPv",
+            f"{own}{name}11__do_upcastEPKNS_17__class_type_infoEPKvRNS1_15__upcast_resultE",
+            f"{own}{name}12__do_dyncastElNS_17__class_type_info10__sub_kindEPKS1_PKvS4_S6_RNS1_16__dyncast_resultE",
+            f"{own}{name}20__do_find_public_srcElPKvPKNS_17__class_type_infoES2_"]
+    for name, base in (("17__pbase_type_info", "S0_"), ("19__pointer_type_info", "NS_17__pbase_type_infoE"),
+                       ("29__pointer_to_member_type_info", "NS_17__pbase_type_infoE")):
+        rows[name] = [f"{own}17__pbase_type_info{catch}", plain[1], f"{own}{name}15__pointer_catchEPK{base}PPvj"]
+    out = {}
+    for name, members in rows.items():
+        pointer = own + name if name == "19__pointer_type_info" else any_type
+        function = own + name if name == "20__function_type_info" else any_type
+        first = [f"_ZN10__cxxabiv1{name}D1Ev", f"_ZN10__cxxabiv1{name}D0Ev",
+                 f"{pointer}14__is_pointer_pEv", f"{function}15__is_function_pEv"]
+        out[f"{TYPE_INFO_TABLES}{name}E"] = " ".join(first + members)
+    return out
+
+
 #: The virtual functions of library classes that a program derives from or makes objects of, in order.
 TABLES = {
     "_ZTVNSt6thread6_StateE": "_ZNSt6thread6_StateD1Ev _ZNSt6thread6_StateD0Ev __cxa_pure_virtual",
     "_ZTVSt11regex_error": "_ZNSt11regex_errorD1Ev _ZNSt11regex_errorD0Ev _ZNKSt13runtime_error4whatEv",
+    **_type_info_tables(),
 }
 
 

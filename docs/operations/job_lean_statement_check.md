@@ -143,16 +143,28 @@ Some missing functions are listed by name, because the answer can depend on them
 | --- | --- | --- |
 | `NOT SHOWN, BUT THEY MAY CHANGE IT` | For a fact about an object: functions that can get the object, or for which the source doesn't clearly show that they can't | `yes` is ruled out |
 | `NOT SHOWN, BUT THEY CAN CALL THE FUNCTION` | Callers at every step up. For a condition about the direct callers only: just these, and functions that hand the function on | `yes` is ruled out |
-| `NO SOURCE HERE, BUT THEY CALL THE FUNCTION DIRECTLY` | Direct callers that the compiler made or that belong to a library, with the target's functions that lead to them | For a condition about the direct callers only: `yes` is ruled out. For one about every caller or the whole program: only if nothing in the target's source leads to one of them |
+| `NO SOURCE HERE, BUT THEY CALL THE FUNCTION DIRECTLY` | Direct callers that the compiler made or that belong to a library, with the target's functions that lead to them. Also text that a shown file takes in with `#include` in the middle of a statement and that isn't shown | For a condition about the direct callers only: `yes` is ruled out. For one about every caller or the whole program: only for such text, or if nothing in the target's source leads to one of the callers |
 | `NOT SHOWN, BUT SHOWN CODE CALLS THEM` | Functions that shown code calls | `yes` is ruled out if one of them makes or changes the value in question |
 | `NOT SHOWN, BUT THEY CALL ONE OF THE CALLERS` | For a condition about the direct callers only: who calls these. They are named and never shown | `yes` is ruled out unless the model says that no direct caller hands on something the condition depends on |
 
 A condition of callers that is recorded for the whole program gets the same lists, for the functions that rely on it.
 The compiler's start-up code for global objects (`__cxx_global_var_init`, `__cxx_global_array_dtor`, `_GLOBAL__?`)
 is the one kind of caller that nothing has to lead to. It still rules out a `yes` if the text it was made from isn't
-shown: everything outside functions in the unit's own file, in the file where the object is written, and in each
-header that names something it calls. A function without source that a pointer can reach as well as start-up code or a
-named caller rules out a `yes` too, because nobody knows what such a call passes on.
+shown: everything outside functions in the unit's own file, in the file where the object is written, in each
+header that names something it calls, and in every file that one of these takes in there with `#include`. A function
+without source that a pointer can reach as well as start-up code or a named caller rules out a `yes` too, because
+nobody knows what such a call passes on.
+
+An `#include` in the middle of a statement, as in `static Handler all[] = {` followed by `#include "handlers.inc"`,
+puts part of the program into another file. If a shown line about callers does this, the other file is shown as well.
+If it doesn't fit or isn't in the source, the place is added to `NO SOURCE HERE, BUT THEY CALL THE FUNCTION DIRECTLY`,
+and a `yes` is ruled out. The same goes if it is not certain which file is meant. A file in angle brackets, or one that isn't beside the including file, counts
+only if the build made it or compiled code comes from it. The job finds such lines by reading the text, so an
+unfinished statement that a macro hides isn't noticed.
+
+If the contract says that outside code calls a function the condition is about, the question names it with the
+contract's description, under `Called from outside the source`. That is a caller like the others: the function has to
+make sure of the condition for whatever comes from there. A new way in ends the saved answer.
 
 A library can also call a function that the program gave it, such as the comparison for `qsort` or the start function
 of a thread. No list of callers has these calls. If the compiled code takes a function's address, the job therefore
@@ -188,7 +200,8 @@ is reopened when those functions change. The request names such a direct caller 
 EVERY FUNCTION THAT CALLS IT`, and the model asks the second question about it together with each of its callers. What
 that caller sets itself for the call is then decided. A global or a member that neither of the two sets isn't, because
 nothing records the code that sets it. The recorded callers have to be shown like any direct caller. A direct caller
-that nothing calls, or that recorded calls lead back to, is asked about by itself.
+is asked about by itself if nothing calls it, if recorded calls lead back to it, if the program takes its address, or if
+the contract says that something outside the source calls it.
 
 For the other lists, and for writes by other threads that aren't shown, the model's answer counts. Each saved answer
 has `lists`: every list its question had, how many entries were missing and up to 50 of their names. The decision

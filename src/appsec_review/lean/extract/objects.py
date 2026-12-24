@@ -32,13 +32,16 @@ from .pointers import (
     ANYWHERE,
     BRIDGE,
     BY_NUMBER,
+    CLOSED,
     FOR_LATER,
     INLINE,
     KEPT_APART,
+    OF_LIBC,
     RESULT,
     SET_BY_HEADERS,
     STRING,
     TABLES,
+    TYPE_INFO_TABLES,
     ZERO,
     Address,
     Effect,
@@ -84,6 +87,8 @@ MERGE = 2_000
 
 #: Kinds of things that a program calls. It keeps no address in them.
 CODE = ("function", "versions")
+#: The name of the memory that ``main`` is given.
+ARGUMENTS = "the arguments of main"
 
 Key = tuple[str, str]
 Reg = int | Address | None
@@ -128,6 +133,11 @@ class Thing:
     start: Shift = ZERO
     #: For a function: its body, or None if it is not part of the build.
     key: str | None = None
+
+    @property
+    def filled(self) -> bool:
+        """Whether code outside the build stores no address of the program there: see ``CLOSED`` in ``pointers``."""
+        return self.constant or self.kind == "closed"
 
 
 @dataclass(eq=False)
@@ -230,6 +240,8 @@ class Objects:
         self.big: dict[int, None] = {}
         self.huge: dict[int, None] = {}
         self.instances: dict[tuple[str, str], Instance] = {}
+        #: The same for each function, whoever uses the copy.
+        self.copies: dict[str, list[Instance]] = defaultdict(list)
         self.fixed: dict[tuple[Thing, Shift], int] = {}
         self.accesses: list[tuple[str, Effect, int]] = []
         self.calls: list[tuple[str, Effect, int]] = []
@@ -260,6 +272,10 @@ class Objects:
         #: Stands for the memory in ``outside`` where bytes are copied.
         self.abroad = Thing("copy", "", escaped=True)
         self.cell(self.abroad, ANYWHERE)
+        #: What the program stores through an address that such code gave it, which can be one of ``CLOSED`` memory.
+        self.entered = self.node()
+        self.entering = Thing("copy", "")
+        self.edge(self.cell(self.entering, ANYWHERE), self.entered)
         #: The calls that can lead to every function in ``outside``.
         self.open: dict[int, None] = {}
         #: Holds what is never an address: null, other constants, and text that is loaded as a number.
@@ -548,8 +564,10 @@ class Objects:
                 self.copied(copy, at, n)
             if thing.escaped:
                 self.edge(n, self.unknown)
-                if not thing.constant:
+                if not thing.filled:
                     self.edge(self.unknown, n)
+            if thing.kind == "closed":
+                self.edge(self.entered, n)
         return n
 
     def reader(self, thing: Thing, at: Shift) -> int:
@@ -796,10 +814,19 @@ class Objects:
         if target in m.globals_text:
             g = m.global_var(target)
             if target in TABLES and not m.defines_global(target):
-                table = self.shared(("outside", target), lambda: Thing("variable", target, constant=True))
-                for k, member in enumerate(TABLES[target].split(), 2):
-                    self.edge(self.known(self.thing(unit, member)), self.cell(table, Shift(k * WORD)))
-                return table
+                return self.library_table(unit, target)
+            if target.startswith("_ZTI") and not m.defines_global(target):  # it starts with the address of such a table
+                described = self.shared(("outside", target), lambda: Thing("variable", target, constant=True))
+                if not described.cells:
+                    self.edge(self.known(described, ANYWHERE), self.cell(described, ANYWHERE))
+                    for table in TABLES:
+                        if table.startswith(TYPE_INFO_TABLES):
+                            self.edge(self.known(self.library_table(unit, table), Shift(2 * WORD)), self.cell(described, ZERO))
+                return described
+            if target in OF_LIBC and not m.defines_global(target):
+                variable = self.shared(("outside", target), lambda: Thing("variable", target, WORD))
+                self.edge(self.known(self.closed("libc"), ANYWHERE), self.cell(variable, ZERO))
+                return variable
             if not m.defines_global(target):
                 kind, size = ("variable", WORD) if target in SET_BY_HEADERS else ("library", None)
                 return self.shared(("outside", target), lambda: Thing(kind, target, size))
@@ -830,6 +857,22 @@ class Objects:
         if bodies:
             return self.shared(("function", bodies[0]), lambda: Thing("function", name, key=bodies[0]))
         return self.shared(("function", name), lambda: Thing("function", name))
+
+    def library_table(self, unit: str, name: str) -> Thing:
+        """The virtual table of a library class."""
+        table = self.shared(("outside", name), lambda: Thing("variable", name, constant=True))
+        if not table.cells:
+            for k, member in enumerate(TABLES[name].split(), 2):
+                self.edge(self.known(self.thing(unit, member)), self.cell(table, Shift(k * WORD)))
+        return table
+
+    def closed(self, what: str) -> Thing:
+        """Memory of a library that holds no address of the program unless the program stores it there."""
+        out = self.shared(("closed", what), lambda: Thing("closed", "library"))
+        if not out.cells:
+            self.edge(self.known(out, ANYWHERE), self.cell(out, ANYWHERE))
+            self.leaving[out] = None
+        return out
 
     def shared(self, key: object, make: Callable[[], Thing]) -> Thing:
         if key not in self.things:
@@ -878,13 +921,14 @@ class Objects:
             for _ in range(len(code.names)):
                 self.node()
             found = self.instances[(owner, key)] = Instance(code, base, owner, key)
+            self.copies[key].append(found)
             self.waiting.append(found)
         return found
 
     def solve(self) -> Objects:
         for unit, d in self.units.items():
             for key in self.bodies(unit, "main")[:1] if "main" in d.m.defines else ():
-                self.start(key)
+                self.start(key, main=True)
             if "llvm.global_ctors" in d.m.globals_text:
                 g = d.m.global_var("llvm.global_ctors")
                 for _, a, _ in self.addresses(unit, g.init, g.ty):
@@ -1016,11 +1060,22 @@ class Objects:
         if len(now) > HUGE:
             self.huge[one] = None
 
-    def start(self, key: str) -> None:
+    def start(self, key: str, main: bool = False) -> None:
         """A function that the system calls."""
         i = self.instance(key, "")
         for k in range(i.code.parameters):
-            self.edge(self.known(self.library, ANYWHERE), i.base + k)
+            self.edge(self.arguments() if main and k == 1 else self.known(self.library, ANYWHERE), i.base + k)
+
+    def arguments(self) -> int:
+        """What ``main`` is given as ``argv``.
+
+        The array and its texts keep what the program last stored in them until it ends (C17 5.1.2.2.1), so no
+        code outside the build changes them unless it is given their address.
+        """
+        texts = self.shared(("arguments", "texts"), lambda: Thing("arguments", ARGUMENTS))
+        array = self.shared(("arguments", "array"), lambda: Thing("arguments", ARGUMENTS, element=WORD))
+        self.edge(self.known(texts, ANYWHERE), self.cell(array, ZERO))
+        return self.known(array)
 
     def replaced(self) -> None:
         """Functions of the build that take the place of a library function, such as ``operator new``."""
@@ -1085,7 +1140,8 @@ class Objects:
         elif op == "recall":
             kept = self.unknown if e.what == "kept" else self.kept.get(e.what)
             if kept is None:
-                kept = self.known(self.own if e.what == "own" else self.library, ANYWHERE)
+                kept = self.known(self.own if e.what == "own" else self.closed(e.what) if e.what in CLOSED else self.library,
+                                  ANYWHERE)
             self.edge(kept, dst)  # type: ignore[arg-type]
         elif op == "call":
             self.call(i, e, dst, src)
@@ -1148,6 +1204,7 @@ class Objects:
                     continue
                 if thing.kind == "library" or thing is self.outside:
                     self.edge(rule[1], self.unknown)
+                    self.edge(rule[1], self.entered)
                 elif isinstance(thing, Group):
                     self.edge(rule[1], self.entry(thing, at, rule[2]))
                 else:
@@ -1182,6 +1239,7 @@ class Objects:
                     continue
                 if thing is self.outside:
                     self.copy(rule[1], ZERO, None, self.abroad, ANYWHERE)
+                    self.copy(rule[1], ZERO, None, self.entering, ANYWHERE)
                 elif isinstance(thing, Group):
                     self.copy(rule[1], ZERO, None, self.sink(thing, at, rule[2]), ZERO)
                 else:
@@ -1314,7 +1372,7 @@ class Objects:
         self.cell(thing, ANYWHERE)  # none for a text
         for n in list(thing.cells.values()):
             self.edge(n, self.unknown)
-            if not thing.constant:
+            if not thing.filled:
                 self.edge(self.unknown, n)
 
     # -- answers -----------------------------------------------------------------------------
@@ -1332,15 +1390,14 @@ class Objects:
         """Everything that argument ``k`` of a function can point at, for all of its callers. Here and below, a place
         in a group stands for the one in each member."""
         out: set[int] = set()
-        for (_, name), i in self.instances.items():
-            if name == key and k < i.code.parameters:
+        for i in self.copies.get(key, ()):
+            if k < i.code.parameters:
                 out |= self.leads(i.base + k)
         return out
 
     def returned(self, key: str) -> set[int]:
         """Everything that the result of a function can point at."""
-        found = [i for (_, name), i in self.instances.items() if name == key]
-        return set().union(*(self.leads(i.base + i.code.names[RESULT]) for i in found))
+        return set().union(*(self.leads(i.base + i.code.names[RESULT]) for i in self.copies.get(key, ())))
 
     def variable(self, name: str) -> Thing:
         """A variable by the name it has in the model, which has the file of one that only its file can use."""
@@ -1355,6 +1412,8 @@ class Objects:
 
     def held(self, thing: Thing, at: Shift, size: int | None = WORD) -> set[int]:
         """The addresses stored in a part of an object, or of every object of a group."""
+        if thing is self.outside:  # all of them have the same contents, and the library is one of them
+            return set(self.leads(self.unknown))
         things = tuple(thing.whole()) if isinstance(thing, Group) else (thing,)
         self.spend(len(things))
         cells = {self.find(n) for t in things for c, n in t.cells.items() if c.meets(WORD, at, size)}

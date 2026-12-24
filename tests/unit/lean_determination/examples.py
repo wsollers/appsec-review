@@ -80,6 +80,7 @@ from appsec_review.lean.determination.model import (
     AgreedErrors,
     BoundaryBody,
     BoundaryFunction,
+    ComparedPlaces,
     Contradiction,
     Coverage,
     DescriptionBasis,
@@ -101,6 +102,7 @@ from appsec_review.lean.determination.model import (
     UncaughtException,
     UncaughtReason,
     UncheckedLimit,
+    WrittenAt,
     assumption_index,
 )
 from appsec_review.lean.determination.object_access import AccessWay, FactAccess, FoundObject, FunctionAccess, ObjectKind
@@ -256,6 +258,8 @@ class Target:
     recorded: tuple[tuple[str, Mapping[str, Any] | None], ...] = ()
     #: The test environment of the comparisons.
     harness: str = "native"
+    #: What to change in the lines that the comparison of a function recorded.
+    reached: tuple[tuple[str, Mapping[str, Any]], ...] = ()
     #: How many files the build compiles, with the incomplete ones. None is an older inventory.
     files: int | None = None
     #: The compiled files that the build generated.
@@ -392,12 +396,22 @@ class Target:
             V.CorrespondenceLevel.TESTED, None, False,
             NativeBuild(tool("clang"), ("-fsanitize=undefined",), "native-image", sha("binary")),
             TestedEvidence("random", 7, 100, 100, 0, 0, (AgreedErrors(V.ModelErrorKind.OUT_OF_BOUNDS_READ, 12),), (),
-                           Coverage("branches", 9, 10, ("line 12",)), 3, 3, (), (), sha("transcript")),
+                           Coverage("branches", 9, 10, ("line 12",)), 3, 3, (), (), sha("transcript"),
+                           **self.ran(self.graph.rows[row.key])),
             None, None, correspondence_dependencies(row.function_id, bare), Cost(container_ms=50)))
             for row in manifest.functions if row.modeled and row.function_id not in records}
         return replace(bare, correspondences=records, others={row.component: row.state for row in self.beside},
                        facts=index_facts(self.fact_proofs, self.checker, self.library), proof_library_sha256=self.library,
                        disagreements=KnownDisagreements())
+
+    def ran(self, row: FunctionFingerprint) -> dict[str, Any]:
+        """Which code agreed inputs ran: by default every line of the function, or what ``reached`` says about it."""
+        if row.source_path is None or row.start_line is None or row.end_line is None:
+            return {"places": None}
+        lines = tuple(range(row.start_line, row.end_line + 1))
+        return {"places": (ComparedPlaces(row.source_path, lines, ()),), "written_at": None if
+                row.source_text_sha256 is None else WrittenAt(row.source_path, *lines[:1], *lines[-1:], row.source_text_sha256),
+                **dict(self.reached).get(row.linkage_name, {})}
 
     @cached_property
     def fact_statements(self) -> tuple[FactStatement, ...]:
@@ -654,7 +668,7 @@ def _decided(target: Target, row: Claim, proposition: FrozenProposition, outcome
         V.DecisionBasis.FRESH, "First decision.", None, None, Cost(wall_ms=90, container_ms=80, cost_microusd=0),
         made["facts"], made["build"], made["remaining_effects"], shared=made["shared"],
         ruled_out_inputs=made["ruled_out_inputs"], standing_assumptions=made["standing_assumptions"],
-        unchanging=made["unchanging"])
+        unchanging=made["unchanging"], claimed_lines=made["claimed_lines"])
 
 
 def refuted(target: Target, row: Claim, proposition: FrozenProposition, *, state: DecisionState | None = None,

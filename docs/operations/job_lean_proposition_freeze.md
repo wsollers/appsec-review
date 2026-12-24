@@ -313,9 +313,8 @@ instructions, once each, on commit `c1e0c638e`. The other 20 were last asked on 
   of the words take for a finding about cost.
 - **Accesses outside an array:** all five got a statement that can decide them, including the two past a member
   inside the same object. The made-up model knows the end of every member. Where a real model does not, such a
-  finding can be confirmed but not refuted (`member_bounds_not_checked`). Since then two more rules apply to findings
-  that mean less than the whole array, `element_bounds_not_checked` and `used_part_not_checked`. They are not measured
-  here.
+  finding can be confirmed but not refuted (`member_bounds_not_checked`). Since then two more rules apply to these
+  findings, `element_bounds_not_checked` and `used_part_not_checked`. They are not measured here.
 - **The checking agent** is `claude-sonnet-5.5`. It was asked again about 17 of the 20. For 15 its answer was the
   same as before. One answer lost a kind, which made its statement usable. One gained a kind, which made its
   statement unusable. With its earlier answers the count is also 16. A job that had both answers of each
@@ -383,6 +382,17 @@ exists for that case alone. Its tries in the round items show `compile_failed`.
 Code that was removed ends as `code_not_traceable` here. A later job may replace that record after a
 source search confirms the removal. A claim of an earlier round also ends that way if this run has no function
 inventory of the round's build profile. The explanation then names the profile.
+
+A claim is about every compiled function that has code on its lines, and the proof has to cover all of
+them. Examples are two short functions on one line, a lambda and the function around it, or all versions
+of a template. A name in the claim doesn't narrow that. The claim ends as `code_not_traceable` if a function
+might be missing from that list:
+
+- The lines are not inside one function of several lines, and the claim names a function that isn't there.
+  Template arguments, parameters, `(anonymous namespace)` and outer scopes may be left out of the name.
+- A function that the compiler generated may hold code on those lines, but the debug information doesn't
+  say so. An example is a lambda on a line of its own in the initial value of a global variable. The full name
+  from the inventory settles it.
 
 ## Acceptance
 

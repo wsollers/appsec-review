@@ -19,7 +19,7 @@ from appsec_review.lean.determination.model import (
 from appsec_review.lean.determination.tracing import (
     follow_claim,
     functions_at,
-    may_be_generated,
+    why_unclear,
     trace_function,
 )
 from tests.unit.lean_determination.examples import (
@@ -170,7 +170,59 @@ def test_only_a_generated_function_may_lack_a_place(changes: dict[str, Any], mes
 ])
 def test_when_a_location_may_be_in_generated_code(place: SourceLocation, extra: FunctionFingerprint,
                                                   uncertain: bool) -> None:
-    assert may_be_generated(place, Target(functions=(*FUNCTIONS, extra)).graph) is uncertain
+    assert (why_unclear(place, Target(functions=(*FUNCTIONS, extra)).graph) is not None) is uncertain
+
+
+#: An inventory that lists the code functions have outside their own lines.
+LISTED = function("made", 41, "made", code_elsewhere=(CodeLines(PATH, 60, 60),))
+
+
+@pytest.mark.parametrize("name, changes, uncertain", [
+    ("__clang_call_terminate", {}, False),
+    ("_ZTW6logger", {}, False),
+    ("_GLOBAL__sub_I_parse.cpp", {}, False),
+    ("__cxx_global_var_init.3", {}, False),
+    ("__cxx_global_var_init.3", {"code_elsewhere": (CodeLines(PATH, 5, 6), CodeLines(PATH, 14, 14))}, True),
+    ("__cxx_global_var_init.3", {"code_elsewhere": (CodeLines(PATH, 13, 14),)}, False),
+    ("__cxx_global_var_init.3", {"code_elsewhere": (CodeLines(PATH, 5, 6), CodeLines(HEADER, 14, 14))}, False),
+    ("made_by_a_compiler_nobody_knows", {}, True),
+])
+def test_only_a_function_whose_code_has_no_known_place_makes_a_short_location_unclear(
+        name: str, changes: dict[str, Any], uncertain: bool) -> None:
+    short, extra = replace(FUNCTIONS[0], start_line=12, end_line=12), hidden(name, linkage_name=name, **changes)
+    place = SourceLocation(PATH, 12)
+    assert (why_unclear(place, Target(functions=(short, extra, LISTED)).graph) is not None) is uncertain
+    assert why_unclear(replace(place, function="read_u16"), Target(functions=(short, extra, LISTED)).graph) is None
+
+
+@pytest.mark.parametrize("written, reported, same", [
+    ("(anonymous namespace)::connect_in_progress", "connect_in_progress", True),
+    ("(anonymous namespace)::connect_in_progress", "in_progress", False),
+    ("net::Server::port", "Server::port", True),
+    ("net::Server::port", "Server::port() const", True),
+    ("net::Server::port", "Client::port", False),
+    ("net::Server::port", "Server", False),
+    ("Box<std::pair<int, long> >::put", "Box::put", True),
+    ("Box<int>::put", "Box<T>::put(const T &, int)", True),
+    ("Row::operator()", "Row::operator()(int) const", True),
+    ("Row::operator<", "operator<", True),
+    ("Row::operator<", "Row::operator<=", False),
+    ("Row::operator bool", "Row::operator bool() const", True),
+    ("parse::(unnamed)::operator()", "parse", False),
+])
+def test_a_name_may_leave_out_what_reports_leave_out(written: str, reported: str, same: bool) -> None:
+    target = Target(functions=(replace(FUNCTIONS[0], qualified_name=written, start_line=12, end_line=12),))
+    why = why_unclear(SourceLocation(PATH, 12, function=reported), target.graph)
+    assert why == (None if same else f"no compiled function there is called {reported}")
+
+
+def test_a_location_that_is_unclear_is_not_followed_into_a_later_version() -> None:
+    old = Target()
+    short = Target(functions=(FUNCTIONS[0], replace(FUNCTIONS[1], start_line=12, end_line=12), FUNCTIONS[2]))
+    for target, name, status in ((old, "other", V.TraceStatus.PRESENT), (short, "other", V.TraceStatus.UNKNOWN),
+                                 (short, "parse", V.TraceStatus.PRESENT)):
+        row = claim(target, locations=(SourceLocation(PATH, 12, function=name),))
+        assert follow_claim(row, target.graph, target.changed("two").graph).status is status
 
 
 def test_code_compiled_into_a_function_is_found_outside_its_own_lines() -> None:
@@ -182,7 +234,7 @@ def test_code_compiled_into_a_function_is_found_outside_its_own_lines() -> None:
     assert functions_at(SourceLocation(PATH, 15), target.graph) == {"parse", "made"}
     assert functions_at(SourceLocation(PATH, 16), target.graph) == {"parse"}
     assert functions_at(SourceLocation("src/other.cpp", 14), target.graph) == set()
-    assert may_be_generated(SourceLocation(PATH, 14), target.graph) is False
+    assert why_unclear(SourceLocation(PATH, 14), target.graph) is None
     assert problems(target, SourceLocation(PATH, 14)) == (f"the proof does not cover all code at {PATH}:14",)
     assert problems(target, SourceLocation(PATH, 16)) == ()
 

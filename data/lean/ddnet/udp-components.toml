@@ -7,7 +7,8 @@
 # matches none stops the tool. No network datagram reaches a `deferred` component. A component's file may
 # have [macros] and [[outside]] rows of its own. The macros work in that file only. The rows count for every
 # component, so each symbol may appear only once. If a row says `by_contract = true`, the effect of a call also
-# depends on what the caller does next. Each component that reaches the function says so in [[outside_use]].
+# depends on what the caller does next. Each component that reaches the function says so in [[outside_use]]. Such
+# a row can also add clauses to a row without `by_contract`.
 #
 # A [[fact]] is about objects that functions of several components change. Each of these components names it in
 # an [[assumption]] and says there which of its functions make the fact true, keep it and end it. A [[fact]] with
@@ -61,6 +62,12 @@ deviations = [
 
 # Lean conditions that functions of several components share. {Class.member} is a member's offset, {Class} a size.
 [macros]
+# The two files of the network log, and what an open file looks like in this version of glibc.
+sent_log = "ptr(variable(_ZN8CNetBase14ms_DataLogSentE))"
+received_log = "ptr(variable(_ZN8CNetBase14ms_DataLogRecvE))"
+open_file = "from_heap($1) ∧ writable($1, 216) ∧ 0xFBAD0000 ≤ u32($1) ∧ u32($1) ≤ 0xFBADFFFF"
+# $1 is a socket object. Its first field holds the kinds of address that it has a socket for.
+socket_block = "from_heap($1) ∧ u32($1) ≤ 15"
 # NETADDR up to its last member, the two-byte port at 20. Two bytes of padding follow.
 address_bytes = "22"
 # The members of connection $1 that its methods read before they write them. The first ten bytes are the security
@@ -92,11 +99,6 @@ u8($1 + {CAbstractPacker.m_Error}) ≤ 1
 ∧ ptr($1 + {CAbstractPacker.m_pEnd}) = ptr($1 + {CAbstractPacker.m_pBuffer}) + u64($1 + {CAbstractPacker.m_BufferSize})
 ∧ 0 ≤ distance(ptr($1 + {CAbstractPacker.m_pBuffer}), ptr($1 + {CAbstractPacker.m_pCurrent}))
 ∧ 0 ≤ distance(ptr($1 + {CAbstractPacker.m_pCurrent}), ptr($1 + {CAbstractPacker.m_pEnd}))'''
-unpacker_position = '''
-u8($1 + {CUnpacker.m_Error}) ≤ 1
-∧ 0 ≤ distance(ptr($1 + {CUnpacker.m_pStart}), ptr($1 + {CUnpacker.m_pCurrent}))
-∧ 0 ≤ distance(ptr($1 + {CUnpacker.m_pCurrent}), ptr($1 + {CUnpacker.m_pEnd}))
-∧ distance(ptr($1 + {CUnpacker.m_pStart}), ptr($1 + {CUnpacker.m_pEnd})) ≤ 0x7fffffff'''
 # How many bytes are left to unpack.
 unread = "distance(ptr($1 + {CUnpacker.m_pCurrent}), ptr($1 + {CUnpacker.m_pEnd}))"
 unread_start = "ptr($1 + {CUnpacker.m_pCurrent})"
@@ -184,9 +186,10 @@ loggers store the line in their own ring buffers. On the server, the logger send
 command is running, and to console clients during the call. That can change m_Construct, m_Sequence, m_LastSendTime and
 m_Buffer with its blocks in a client's CNetConnection, m_State and m_aErrorString of a console connection, the socket's flag
 `broken`, and what the open files of the network log hold. Which files are open stays the same, and so do g_UuidManager and
-the Huffman coder CNetBase::ms_Huffman. A formal text can only name memory that an argument or a variable leads to, so this
-one treats the rest as unchanged. This makes no difference to a function whose result and memory use do not depend on it
-after the call. No statement may claim that this memory stays the same."""
+the Huffman coder CNetBase::ms_Huffman."""
+unnamed = """A formal text can only name memory that an argument or a variable leads to, so this one treats the rest as
+unchanged. This makes no difference to a function whose result and memory use do not depend on it after the call. No
+statement may claim that this memory stays the same."""
 why = """dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread
 CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console
 clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72,
@@ -214,9 +217,10 @@ loggers store the line in their own ring buffers. On the server, the logger send
 command is running, and to console clients during the call. That can change m_Construct, m_Sequence, m_LastSendTime and
 m_Buffer with its blocks in a client's CNetConnection, m_State and m_aErrorString of a console connection, the socket's flag
 `broken`, and what the open files of the network log hold. Which files are open stays the same, and so do g_UuidManager and
-the Huffman coder CNetBase::ms_Huffman. A formal text can only name memory that an argument or a variable leads to, so this
-one treats the rest as unchanged. This makes no difference to a function whose result and memory use do not depend on it
-after the call. No statement may claim that this memory stays the same."""
+the Huffman coder CNetBase::ms_Huffman."""
+unnamed = """A formal text can only name memory that an argument or a variable leads to, so this one treats the rest as
+unchanged. This makes no difference to a function whose result and memory use do not depend on it after the call. No
+statement may claim that this memory stays the same."""
 why = """log.cpp:76-140 builds the line in a local buffer and hands it to the installed logger. On the main thread
 CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console
 clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72,
@@ -357,18 +361,20 @@ symbol = "_Z14net_udp_create7NETADDR"
 system = ["socket", "bind"]
 guarantor = "operating_system"
 repeated = "differs"
-statement = """`net_udp_create` returns a new socket object, or null if the operating system refuses. The type and the port of the
-address and the first four bytes of its IP address need values. The other twelve bytes are only copied. The program ends if
-there is no memory for the object, or if the operating system cannot close a socket that was opened. The function logs
-errors. A log line changes no connection here: the server opens its socket before clients or administrators can connect, and
-the loggers of the other programs send nothing."""
-why = """src/base/net.cpp:927-1036 allocates the object with malloc. If it cannot open a socket or an address is in use, it closes
-what it opened and frees the object (805-849). netaddr_to_sockaddr_in and netaddr_to_sockaddr_in6 copy the address (126-142).
-In the server, only CNetServer::Open calls it, before the consoles start (server.cpp:3419, 3448)."""
+statement = """`net_udp_create` returns a new socket object, or null if the operating system refuses. The first field of the
+object holds the kinds of address that it has a socket for, a number of at most 15. The type and the port of the address and
+the first four bytes of its IP address need values. The other twelve bytes are only copied. The program ends if there is no
+memory for the object, or if the operating system cannot close a socket that was opened. The function logs errors. A log
+line changes no connection here: the server opens its socket before clients or administrators can connect, and the loggers
+of the other programs send nothing."""
+why = """src/base/net.cpp:927-1036 allocates the object with malloc and adds only 1, 2, 4 and 8 to its first field. If it
+cannot open a socket or an address is in use, it closes what it opened and frees the object (805-849).
+netaddr_to_sockaddr_in and netaddr_to_sockaddr_in6 copy the address (126-142). In the server, only CNetServer::Open calls
+it, before the consoles start (server.cpp:3419, 3448)."""
 refs = ["src/base/net.cpp:126-142", "src/base/net.cpp:805-925", "src/base/net.cpp:927-1036", "src/engine/server/server.cpp:3403-3450"]
 lean = """returns or ends; requires readable(arg1, {NETADDR}) ∧ plain(arg1, {NETADDR.ip} + 4) ∧ plain(arg1 + {NETADDR.port}, 2);
 creates; ensures result = null
-∨ (created(result) ∧ from_heap(result) ∧ writable(result, {NETSOCKET_INTERNAL}))"""
+∨ (created(result) ∧ from_heap(result) ∧ writable(result, {NETSOCKET_INTERNAL}) ∧ u32(result) ≤ 15)"""
 
 [[outside]]
 symbol = "_Z13net_udp_closeP18NETSOCKET_INTERNAL"
@@ -659,6 +665,80 @@ lean = "{sequence_numbers:this_}"
 pins = ["program"]
 
 [[fact]]
+id = "SENT-LOG-FILE"
+statement = """CNetBase::ms_DataLogSent, the file for the network log of sent packets, is null or an open file. This holds
+when the program starts (LOG-FILES-START). OpenLog stores a file that was just opened, CloseLog closes the stored file and
+then stores null, and SendPacket writes to it."""
+why = """The member is private, and only OpenLog and CloseLog store it (network.cpp:494-532). SendPacket uses it with
+io_write and io_flush (202-210, 261-267), which leave the file open. fopen allocates a FILE, which takes 216 bytes in this
+version of glibc. While it is open, the upper half of its first 4 bytes holds the number 0xFBAD."""
+refs = ["src/engine/shared/network.h:655-670", "src/engine/shared/network.cpp:193-270", "src/engine/shared/network.cpp:490-532", "src/base/io.cpp:22-79", "src/base/io.cpp:212-234"]
+state = ["CNetBase::ms_DataLogSent"]
+classes = []
+lean = "{sent_log:} = null ∨ ({open_file:{sent_log:}})"
+pins = ["program"]
+
+[[fact]]
+id = "RECEIVED-LOG-FILE"
+statement = """CNetBase::ms_DataLogRecv, the file for the network log of received packets, is null or an open file. This
+holds when the program starts (LOG-FILES-START). OpenLog stores a file that was just opened, CloseLog closes the stored file
+and then stores null, and UnpackPacket writes to it."""
+why = """The member is private, and only OpenLog and CloseLog store it (network.cpp:494-532). UnpackPacket uses it with
+io_write and io_flush (301-308, 402-409), which leave the file open. fopen allocates a FILE, which takes 216 bytes in this
+version of glibc. While it is open, the upper half of its first 4 bytes holds the number 0xFBAD."""
+refs = ["src/engine/shared/network.h:655-670", "src/engine/shared/network.cpp:272-413", "src/engine/shared/network.cpp:490-532", "src/base/io.cpp:22-79", "src/base/io.cpp:212-234"]
+state = ["CNetBase::ms_DataLogRecv"]
+classes = []
+lean = "{received_log:} = null ∨ ({open_file:{received_log:}})"
+pins = ["program"]
+
+[[fact]]
+id = "SENT-LOG-FILE-APART"
+statement = """The file for the network log of sent packets is no part of the object that a method runs on, or there is no
+such file. This is about every connection, server and token cache. It holds for a new object (NEW-OBJECT-APART), and for
+every object when CloseLog returns. OpenLog keeps it, because it stores a file that was just opened."""
+why = """fopen allocates a FILE for each file it opens (io.cpp:78). None of these objects is ever put into it. Only OpenLog
+stores a file, and CloseLog stores null (network.cpp:494-532)."""
+refs = ["src/engine/shared/network.cpp:490-532", "src/engine/shared/engine.cpp:33-53", "src/base/io.cpp:22-79"]
+state = ["CNetBase::ms_DataLogSent"]
+classes = []
+lean = "different_objects(this_, {sent_log:})"
+pins = ["program"]
+
+[[fact]]
+id = "RECEIVED-LOG-FILE-APART"
+statement = """The file for the network log of received packets is no part of the object that a method runs on, or there is
+no such file. This is about every server. It holds for a new object (NEW-OBJECT-APART), and for every object when CloseLog
+returns. OpenLog keeps it, because it stores a file that was just opened."""
+why = """fopen allocates a FILE for each file it opens (io.cpp:78). None of these objects is ever put into it. Only OpenLog
+stores a file, and CloseLog stores null (network.cpp:494-532)."""
+refs = ["src/engine/shared/network.cpp:490-532", "src/engine/shared/engine.cpp:33-53", "src/base/io.cpp:22-79"]
+state = ["CNetBase::ms_DataLogRecv"]
+classes = []
+lean = "different_objects(this_, {received_log:})"
+pins = ["program"]
+
+[[fact]]
+id = "LOG-FILES-START"
+kind = "caller_obligation"
+guarantor = "toolchain"
+statement = "When the program starts, both files of the network log are null."
+why = """Both are static members that start as null (network.cpp:490-491)."""
+refs = ["src/engine/shared/network.cpp:490-491", "src/engine/shared/network.h:655-670"]
+pins = ["program"]
+
+[[fact]]
+id = "NEW-OBJECT-APART"
+kind = "caller_obligation"
+guarantor = "toolchain"
+statement = """A new connection, server or token cache gets memory that no open file uses. It can be a variable, memory from
+`new`, or a member of another such object."""
+why = """No two live objects share memory in C++ unless one is part of the other. A FILE that fopen returned stays
+allocated until fclose, and no code of these programs creates an object in it."""
+refs = ["src/engine/server/server.h:225-240", "src/engine/shared/network.h:426-445", "src/engine/shared/network.h:612-620", "src/base/io.cpp:22-79"]
+pins = ["program"]
+
+[[fact]]
 id = "SEND-BROKEN-PIPE"
 kind = "library_behavior"
 guarantor = "operating_system"
@@ -674,10 +754,11 @@ pins = ["program", "library:sendto"]
 [[fact]]
 id = "UNPACKER-STATE"
 statement = """The class keeps this fact: all four fields are set, and the error flag is 0 or 1. The start, the current position and the
-end point into one live buffer or just past its end, and the current position is not before the start. If the end is not
-before the start, the current position is not behind the end. Otherwise it is still at the start. The bytes from the current
-position to the end are initialized, may be written and are not part of the unpacker. This holds when Reset returns.
-Every other method keeps it, and so does `CUuidManager::UnpackUuid`, which reads a UUID with GetRaw."""
+end point into one live buffer or just past its end, so none of them is null, and the current position is not before the
+start. If the end is not before the start, the current position is not behind the end. Otherwise it is still at the start. The
+bytes from the current position to the end are initialized, may be written and are not part of the unpacker. This holds when
+Reset returns, because Reset never gets a null pointer. Every other method keeps it, and so does `CUuidManager::UnpackUuid`,
+which reads a UUID with GetRaw."""
 why = """Reset stores the buffer's start, the start plus an `int`, and a cleared flag (packer.cpp:96-102). The getters only move the
 current position, forward and no further than the end, and only set the flag (packer.cpp:104-222). The four fields are
 private, and the class has no friend and no subclass (packer.h:53-79)."""
@@ -702,9 +783,10 @@ lean = "{packer_buffer:this_}"
 [[fact]]
 id = "PACKER-STATE"
 statement = """The class keeps this fact: the current position, the end and the error flag are set, buffer ≤ current ≤ end, the end is
-the buffer plus its size, and the error flag is 0 or 1. It holds when Reset returns, and AddInt keeps it. AddRaw keeps it if
-`Size` is not negative, and so does `CUuidManager::PackUuid`, which adds 16 bytes with AddRaw. AddString keeps it if at
-least one byte of the buffer is free when it is called."""
+the buffer plus its size, and the error flag is 0 or 1. None of the three pointers is null, because the buffer is a member of
+the packer in both subclasses. The fact holds when Reset returns, and AddInt keeps it. AddRaw keeps it if `Size` is not
+negative, and so does `CUuidManager::PackUuid`, which adds 16 bytes with AddRaw. AddString keeps it if at least one byte of
+the buffer is free when it is called."""
 why = """Reset sets the three fields (packer.cpp:16-21). The Add methods compare with the end before they move the position forward
 (packer.cpp:23-94). All fields are private, so the two subclasses cannot write them either (packer.h:11-32)."""
 refs = ["src/engine/shared/packer.h:11-51", "src/engine/shared/packer.cpp:10-94"]
@@ -733,8 +815,8 @@ may have any value."""
 
 [[exclusion]]
 subject = "What the global variables hold that these functions read"
-reason = """No condition says yet which values the configuration (g_Config) has or whether the two files of the network log are
-open. What depends on them stays undecided."""
+reason = """No condition says yet which values the configuration (g_Config) has or whether the network log is
+on. What depends on them stays undecided."""
 
 [[exclusion]]
 subject = "Inline functions of the UDP headers that no compiled file calls"

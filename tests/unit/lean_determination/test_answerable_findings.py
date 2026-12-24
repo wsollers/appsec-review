@@ -16,7 +16,7 @@ from appsec_review.lean.determination.component import Precondition
 from tests.unit.lean_determination.examples import ROOT, Target
 from tests.unit.lean_determination.scenes import Scene
 from tests.unit.lean_determination.test_member_bounds import CALLED, INLINE, LIMIT, READER, TEXT, WHOLE
-from tests.unit.lean_determination.test_stated_limits import calling, getting
+from tests.unit.lean_determination.test_stated_limits import RECEIVED, READER as SOURCE, calling
 
 TIE = ("writable(r, 64)", "ptr(r) = r + 24")
 
@@ -32,7 +32,9 @@ def script(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
 
 
 def scene(*needs: str, component: str = "packet", **changes: Any) -> Scene:
-    return Scene.of(*(needs or WHOLE), target=Target(component=component), **{
+    if not needs:
+        needs, changes = (RECEIVED,), {"parameters": SOURCE, **changes}
+    return Scene.of(*needs, target=Target(component=component), **{
         "unchecked_limits": (), "unchecked_elements": (), "unchecked_use": (), "possible_errors": tuple(sorted(V.ModelErrorKind)), **changes})
 
 
@@ -56,27 +58,29 @@ def test_what_keeps_a_finding_open(script: ModuleType) -> None:
     def parse(made: Scene) -> Any:
         return next(row for row in script.rows(made.contract, made.manifest) if row.function == "parse")
 
-    assert parse(scene()).counted() == (True,) * 7
+    assert parse(scene()).counted() == (True,) * 6
+    # Nothing says how much of ``out`` holds something that can be read.
+    output = parse(scene(*WHOLE))
+    assert output.read == (script.IN_USE["The contract promises "],) and output.counted() == (*(True,) * 3, False, True, True)
     both = parse(scene(unchecked_limits=(LIMIT, CALLED)))
-    assert both.block == both.array == both.unclear == tuple(sorted((script.OWN, script.CALLED)))
-    assert both.places == ("src/packet.cpp:40",) and both.counted() == (*(True,) * 3, *(False,) * 3, True)
-    assert parse(scene(unchecked_limits=None, unchecked_elements=None)).block == (script.UNCHECKED,)
+    assert both.read == both.write == tuple(sorted((script.OWN, script.CALLED)))
+    assert both.places == ("src/packet.cpp:40",) and both.counted() == (*(True,) * 3, False, False, True)
+    assert parse(scene(unchecked_limits=None, unchecked_elements=None)).write == tuple(
+        sorted((script.UNCHECKED, script.UNCHECKED_ELEMENTS)))
     for changes, cause in (
             ({"unchecked_elements": (LIMIT,)}, script.ELEMENT), ({"unchecked_elements": None}, script.UNCHECKED_ELEMENTS),
-            ({"unchecked_use": (LIMIT,)}, script.IN_USE["Only a part "]),
             ({"unchecked_use": None}, script.IN_USE["Nobody checked "])):
         found = parse(scene(**changes))
-        assert found.unclear == (cause,) and found.counted() == (*(True,) * 5, False, True)
-    piece = parse(getting())
-    assert piece.block == piece.array == piece.unclear == (script.PIECE,) and piece.pointer == ()
-    data = parse(calling("std::vector<int>::data"))
-    assert (data.block, data.array, data.unclear, data.pointer) == ((), (script.CONTAINER,), (script.CONTAINER,), ())
+        assert found.read == found.write == (cause,) and found.counted() == (*(True,) * 3, False, False, True)
+    part = parse(scene(unchecked_use=(LIMIT,)))
+    assert (part.read, part.write) == ((), (script.IN_USE["Only a part "],))
+    end = parse(calling("std::vector<int>::end"))
+    assert (end.read, end.write, end.pointer) == ((script.CONTAINER,), (script.CONTAINER,), ())
     for name, cause in ("std::map<int, int>::erase", script.NODES), ("std::vector<int>::front", script.ELEMENTS):
         found = parse(calling(name))
-        assert found.pointer == (cause,) and cause in found.block and found.counted()[3:] == (False,) * 4
-    assert parse(scene(*TIE, parameters=READER)).block == (script.TIED,)
-    inline = parse(scene(INLINE, parameters=TEXT))
-    assert inline.block == () and script.INLINE in inline.unclear
+        assert found.pointer == (cause,) and cause in found.write and found.counted()[3:] == (False,) * 3
+    assert parse(scene(*TIE, parameters=READER)).write[-1:] == (script.TIED,)
+    assert script.INLINE in parse(scene(INLINE, parameters=TEXT)).write
     assert "entries" in parse(without_formal_text()).not_stated
 
 
@@ -88,10 +92,10 @@ def test_the_table_counts_each_contract_and_all_of_them(script: ModuleType, tmp_
     assert script.main([str(tmp_path / "run"), "--json", str(tmp_path / "rows.json")]) == 0
     lines = {line.split()[0]: line.split()[1:] for line in capsys.readouterr().out.partition("\n\n")[0].splitlines()}
     size = len(scene().contract.functions)
-    assert lines["clean"] == [str(size)] * 7
-    assert lines["lost"] == [str(size)] * 3 + [str(size - 1)] * 3 + [str(size)]
-    assert lines["informal"] == [str(size)] * 2 + ["0"] * 5
-    assert lines["total"] == [str(number) for number in (3 * size, 3 * size, 2 * size, *(2 * size - 1,) * 3, 2 * size)]
+    assert lines["clean"] == [str(size)] * 6
+    assert lines["lost"] == [str(size)] * 3 + [str(size - 1)] * 2 + [str(size)]
+    assert lines["informal"] == [str(size)] * 2 + ["0"] * 4
+    assert lines["total"] == [str(number) for number in (3 * size, 3 * size, 2 * size, *(2 * size - 1,) * 2, 2 * size)]
     assert len(json.loads((tmp_path / "rows.json").read_text(encoding="utf-8"))) == 3 * size
     assert script.main([str(tmp_path / "run"), "--contract", "clea"]) == 0
     assert "lost" not in capsys.readouterr().out.partition("\n\n")[0]
