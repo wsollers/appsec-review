@@ -11,7 +11,7 @@
   "translator": {
     "name": "lean-extract",
     "version": "1",
-    "sha256": "1689264232252ba08a2a7bdc956daf85e985587e82831436e8870603743bf434"
+    "sha256": "66bbf5372f8664e3b2c633d7247b7d4185cbb7b58a8ef7086fbc36f67b5ec5ba"
   },
   "support_library": {
     "name": "CxxModel",

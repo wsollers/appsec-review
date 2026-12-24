@@ -251,8 +251,11 @@ counterexample has to respect it, but a proof cannot use it.
 Every function in the table has a model. Some things can still leave a finding undecided:
 
 - **Calls through a stored function pointer:** The ring buffer and the server call functions whose addresses were
-  stored earlier. A condition can name them with `is_function`, but no published contract does so yet. Without it,
-  the model stops at such a call.
+  stored earlier. The model stops at such a call unless a condition names the functions with `is_function`. So far
+  only `console` does this: its callbacks are `CEcon::NewClientCallback` and `CEcon::DelClientCallback`. The model
+  job can report a gap there, because `CServer::NewClientNoAuthCallback` and `CServer::DelClientCallback` have the
+  same types and `server.cpp:3446` uses their addresses. The list is still complete: that line passes them to
+  `CNetServer`, and only `econ.cpp:85` sets the callbacks of the console.
 - **Contents of global variables:** A condition can name a variable, but the contracts do not say yet what the
   configuration and the Huffman coder hold or whether the files of the network log are open.
 - **What a connection holds after a log line:** On the server, a line can change a connection that the calling function

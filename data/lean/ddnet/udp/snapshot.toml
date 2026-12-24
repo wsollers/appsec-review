@@ -366,7 +366,8 @@ statement = """The class keeps this fact: all 32768 counters of the data rate ar
 a call of any other method, it holds after that call. UnpackDelta adds to one counter, and so does UndiffItem through the pointer that
 UnpackDelta passes to it. The fact ends when the object is destroyed."""
 why = """The array is private (snapshot.h:111). The first constructor sets all of it to 0 and the second copies it (snapshot.cpp:269-283). After
-that, UnpackDelta and UndiffItem only add to a counter (snapshot.cpp:246-267, 613-618)."""
+that, UnpackDelta and UndiffItem only add to a counter (snapshot.cpp:246-267, 613-618). UndiffItem writes only initialized integers to
+`pOut` (snapshot.cpp:251), so the fact does not depend on where `pOut` points."""
 refs = ["src/engine/shared/snapshot.h:93-128", "src/engine/shared/snapshot.cpp:246-283", "src/engine/shared/snapshot.cpp:555-623"]
 state = ["CSnapshotDelta.m_aSnapshotDataRate"]
 established = ["CSnapshotDelta::CSnapshotDelta"]
@@ -395,8 +396,9 @@ initialized. The default constructor establishes it. The copy constructor only r
 method, it holds after that call. UndiffItem adds to one of the counters through the pointer that UnpackDelta passes to it. The fact ends
 when the object is destroyed."""
 why = """CDemoEdit::CDemoEdit is the only caller. It copies the two objects that belong to CClient (demoedit.cpp:8-10, client.cpp:4058), which
-the default constructor made (client.h:211-212)."""
-refs = ["src/engine/shared/snapshot.h:93-128", "src/engine/shared/snapshot.cpp:269-290", "src/engine/shared/snapshot.cpp:555-623", "src/engine/client/demoedit.cpp:8-21", "src/engine/client/client.h:209-213", "src/engine/client/client.cpp:4054-4059"]
+the default constructor made (client.h:211-212). UndiffItem writes only initialized integers to `pOut` (snapshot.cpp:251), so the fact does
+not depend on where `pOut` points."""
+refs = ["src/engine/shared/snapshot.h:93-128", "src/engine/shared/snapshot.cpp:246-290", "src/engine/shared/snapshot.cpp:555-623", "src/engine/client/demoedit.cpp:8-21", "src/engine/client/client.h:209-213", "src/engine/client/client.cpp:4054-4059"]
 state = ["CSnapshotDelta.m_aItemSizes", "CSnapshotDelta.m_aSnapshotDataRate", "CSnapshotDelta.m_aSnapshotDataUpdates"]
 lean = "{numbers:this_}"
 established = ["CSnapshotDelta::CSnapshotDelta"]
