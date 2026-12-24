@@ -245,6 +245,8 @@ class Attempt:
             return NULL in (p, rest[0]) or p[0] != rest[0][0]
         if op == "dangling":
             return False  # a case has no object that is gone before the call
+        if op == "notInVariable":
+            return all(p[0] not in (at, pointer(kind, 0)[0]) for kind, at in self.stored.items())
         raise ValueError(f"no meaning for {op}")
 
     def walk(self, t: Node) -> tuple[int, bool]:
@@ -637,6 +639,8 @@ class Attempt:
             return n > 0 and self.make(t.value.at(rng.randrange(n))[0], False)
         if op == "hasEntry":
             return False  # what says how many entries there are changes that
+        if op == "notInVariable" and not want:
+            return False  # no pointer is led to a variable
         if not want:
             at = 1 if op == "owned" else 0
             return self.put(args[at], NULL)
@@ -738,6 +742,8 @@ class Attempt:
             return p[0] >= 0 and step > 0 and self.put(args[0], (p[0], p[1] - p[1] % step)) or self.aim(args[0])
         if op == "heap":
             return self.put(args[0], (p[0], 0)) if p[0] >= 0 else self.aim(args[0])
+        if op == "notInVariable":
+            return self.aim(args[0]) or self.put(args[0], NULL)
         if op == "differentObjects":
             return any(self.aim(args[n]) for n in rng.sample((0, 1), 2))
         if op == "lacks":
