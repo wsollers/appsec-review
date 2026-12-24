@@ -343,7 +343,8 @@ class _Run:
                    {name: index_failures(part.statement_checks, checkers) for name, part in bundles.items()},
                    recorded_tests(bundles.values()), KnownDisagreements.of(
                        recorded_disagreements(bundles.values()), (ModeledPart(
-                           part.manifest, graphs[name], part.correspondences) for name, part in bundles.items())),
+                           part.manifest, graphs[name], part.correspondences) for name, part in bundles.items()),
+                       (row for part in bundles.values() for row in part.kept_clearances)),
                    shared_problems(bundles.values()))
 
     def state(self, contract_id: str, result: DeterminationResult) -> DecisionState:

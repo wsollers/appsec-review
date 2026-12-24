@@ -1420,6 +1420,14 @@
           "items": {
             "$ref": "#/$defs/own_object"
           }
+        },
+        "model_text_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "Digest of the function's own model text and of the support library, without the text of the functions it calls. Null for a function that is not modeled. Without the key nobody recorded it."
         }
       }
     },

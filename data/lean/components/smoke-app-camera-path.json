@@ -64,7 +64,7 @@
       "unit": "app/src/camera_path.cpp",
       "source_path": "app/src/camera_path.cpp",
       "start_line": 117,
-      "end_line": 129,
+      "end_line": 117,
       "preconditions": [
         {
           "precondition_id": "track-storage",
@@ -97,7 +97,7 @@
         {
           "precondition_id": "editor-keys",
           "statement": "The editor holds a sound list of keys.",
-          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ u8(this_ + 56) ≤ 1",
+          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ different_objects(this_, ptr(this_)))) ∧ u8(this_ + 56) ≤ 1",
           "assumption_ids": [
             "editor-keys"
           ]
@@ -105,7 +105,7 @@
         {
           "precondition_id": "editor-previous",
           "statement": "The editor holds a sound list of the keys before the last edit.",
-          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
+          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))) ∧ different_objects(this_, ptr(this_ + 24)))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
           "assumption_ids": [
             "editor-previous"
           ]
@@ -160,7 +160,7 @@
         {
           "precondition_id": "editor-keys",
           "statement": "The editor holds a sound list of keys.",
-          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ u8(this_ + 56) ≤ 1",
+          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ different_objects(this_, ptr(this_)))) ∧ u8(this_ + 56) ≤ 1",
           "assumption_ids": [
             "editor-keys"
           ]
@@ -168,7 +168,7 @@
         {
           "precondition_id": "editor-previous",
           "statement": "The editor holds a sound list of the keys before the last edit.",
-          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
+          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))) ∧ different_objects(this_, ptr(this_ + 24)))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
           "assumption_ids": [
             "editor-previous"
           ]
@@ -203,7 +203,7 @@
         {
           "precondition_id": "next-keys",
           "statement": "next is a sound list of keys apart from the editor and its lists.",
-          "lean_expr": "writable(next, 24) ∧ aligned(next, 8) ∧ initialized(next, 24) ∧ separate(this_, 64, next, 24) ∧ ((ptr(next) = null ∧ ptr(next + 8) = null ∧ ptr(next + 16) = null) ∨ (from_new(ptr(next)) ∧ aligned(ptr(next), 8) ∧ aligned(ptr(next + 8), 8) ∧ 0 ≤ distance(ptr(next), ptr(next + 8)) ∧ distance(ptr(next), ptr(next + 8)) ≤ distance(ptr(next), ptr(next + 16)) ∧ plain(ptr(next), distance(ptr(next), ptr(next + 8))))) ∧ (ptr(next) = null ∨ (ptr(next) ≠ ptr(this_) ∧ ptr(next) ≠ ptr(this_ + 24)))",
+          "lean_expr": "writable(next, 24) ∧ aligned(next, 8) ∧ initialized(next, 24) ∧ separate(this_, 64, next, 24) ∧ ((ptr(next) = null ∧ ptr(next + 8) = null ∧ ptr(next + 16) = null) ∨ (from_new(ptr(next)) ∧ aligned(ptr(next), 8) ∧ aligned(ptr(next + 8), 8) ∧ 0 ≤ distance(ptr(next), ptr(next + 8)) ∧ distance(ptr(next), ptr(next + 8)) ≤ distance(ptr(next), ptr(next + 16)) ∧ plain(ptr(next), distance(ptr(next), ptr(next + 8))))) ∧ (ptr(next) = null ∨ (ptr(next) ≠ ptr(this_) ∧ ptr(next) ≠ ptr(this_ + 24))) ∧ different_objects(this_, ptr(next)) ∧ different_objects(next, ptr(this_)) ∧ different_objects(next, ptr(this_ + 24))",
           "assumption_ids": [
             "next-keys"
           ]
@@ -240,7 +240,7 @@
         {
           "precondition_id": "editor-keys",
           "statement": "The editor holds a sound list of keys.",
-          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ u8(this_ + 56) ≤ 1",
+          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ different_objects(this_, ptr(this_)))) ∧ u8(this_ + 56) ≤ 1",
           "assumption_ids": [
             "editor-keys"
           ]
@@ -248,7 +248,7 @@
         {
           "precondition_id": "editor-previous",
           "statement": "The editor holds a sound list of the keys before the last edit.",
-          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
+          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))) ∧ different_objects(this_, ptr(this_ + 24)))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
           "assumption_ids": [
             "editor-previous"
           ]
@@ -319,7 +319,7 @@
         {
           "precondition_id": "editor-keys",
           "statement": "The editor holds a sound list of keys.",
-          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ u8(this_ + 56) ≤ 1",
+          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ different_objects(this_, ptr(this_)))) ∧ u8(this_ + 56) ≤ 1",
           "assumption_ids": [
             "editor-keys"
           ]
@@ -327,7 +327,7 @@
         {
           "precondition_id": "editor-previous",
           "statement": "The editor holds a sound list of the keys before the last edit.",
-          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
+          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))) ∧ different_objects(this_, ptr(this_ + 24)))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
           "assumption_ids": [
             "editor-previous"
           ]
@@ -390,7 +390,7 @@
         {
           "precondition_id": "editor-keys",
           "statement": "The editor holds a sound list of keys.",
-          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ u8(this_ + 56) ≤ 1",
+          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ different_objects(this_, ptr(this_)))) ∧ u8(this_ + 56) ≤ 1",
           "assumption_ids": [
             "editor-keys"
           ]
@@ -398,7 +398,7 @@
         {
           "precondition_id": "editor-previous",
           "statement": "The editor holds a sound list of the keys before the last edit.",
-          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
+          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))) ∧ different_objects(this_, ptr(this_ + 24)))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
           "assumption_ids": [
             "editor-previous"
           ]
@@ -448,7 +448,7 @@
       "unit": "app/src/camera_path.cpp",
       "source_path": "app/src/camera_path.cpp",
       "start_line": 56,
-      "end_line": 114,
+      "end_line": 56,
       "preconditions": [
         {
           "precondition_id": "editor-storage",
@@ -481,7 +481,7 @@
         {
           "precondition_id": "editor-keys",
           "statement": "The editor holds a sound list of keys.",
-          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ u8(this_ + 56) ≤ 1",
+          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ different_objects(this_, ptr(this_)))) ∧ u8(this_ + 56) ≤ 1",
           "assumption_ids": [
             "editor-keys"
           ]
@@ -489,7 +489,7 @@
         {
           "precondition_id": "editor-previous",
           "statement": "The editor holds a sound list of the keys before the last edit.",
-          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
+          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))) ∧ different_objects(this_, ptr(this_ + 24)))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
           "assumption_ids": [
             "editor-previous"
           ]
@@ -513,7 +513,7 @@
       "unit": "app/src/camera_path.cpp",
       "source_path": "app/src/camera_path.cpp",
       "start_line": 20,
-      "end_line": 22,
+      "end_line": 20,
       "preconditions": [
         {
           "precondition_id": "new-timing",
@@ -763,7 +763,7 @@
       "unit": "app/src/camera_path.cpp",
       "source_path": "app/src/camera_path.cpp",
       "start_line": 51,
-      "end_line": 53,
+      "end_line": 51,
       "preconditions": [
         {
           "precondition_id": "new-path-key",
@@ -856,7 +856,7 @@
       "unit": "app/src/camera_path.cpp",
       "source_path": "app/src/camera_path.cpp",
       "start_line": 132,
-      "end_line": 135,
+      "end_line": 132,
       "preconditions": [
         {
           "precondition_id": "new-share-code",
@@ -1057,7 +1057,7 @@
         {
           "precondition_id": "editor-keys",
           "statement": "The editor holds a sound list of keys.",
-          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ u8(this_ + 56) ≤ 1",
+          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ different_objects(this_, ptr(this_)))) ∧ u8(this_ + 56) ≤ 1",
           "assumption_ids": [
             "editor-keys"
           ]
@@ -1065,7 +1065,7 @@
         {
           "precondition_id": "editor-previous",
           "statement": "The editor holds a sound list of the keys before the last edit.",
-          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
+          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))) ∧ different_objects(this_, ptr(this_ + 24)))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
           "assumption_ids": [
             "editor-previous"
           ]
@@ -1120,7 +1120,7 @@
         {
           "precondition_id": "editor-keys",
           "statement": "The editor holds a sound list of keys.",
-          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ u8(this_ + 56) ≤ 1",
+          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ different_objects(this_, ptr(this_)))) ∧ u8(this_ + 56) ≤ 1",
           "assumption_ids": [
             "editor-keys"
           ]
@@ -1128,7 +1128,7 @@
         {
           "precondition_id": "editor-previous",
           "statement": "The editor holds a sound list of the keys before the last edit.",
-          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
+          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))) ∧ different_objects(this_, ptr(this_ + 24)))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
           "assumption_ids": [
             "editor-previous"
           ]
@@ -1224,7 +1224,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_18key_jsonERKNS_7PathKeyE@app/src/camera_path.cpp",
-          "sha256": "78483c47bc601d79f7f3f7e1b904523a9e5483427626ca5c75b1743e11912d59"
+          "sha256": "a380348dc2bde4deb24afc6cafefc48c03bda1bef4c6b3ff47ef10b9c362afea"
         },
         {
           "kind": "direct_callers",
@@ -1234,12 +1234,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19run_dollyERKN8nlohmann4jsonE@app/src/camera_path.cpp",
-          "sha256": "3855f250a3b0cec8b996066118133d25bcd93720a0f7934b3fe693e379c67673"
+          "sha256": "4029b004dde0217d9e7900facfafe0a152dce0f81804b854c14c25f2ced52df0"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera19preview_camera_pathERKN8nlohmann4jsonE",
-          "sha256": "0273a0e4ea6b6830ef6aa953f1b97babee4fb9fa234d40e3070ea84745491c0f"
+          "sha256": "b46bcc4590e970b3e2176a8af4e179598da07caa8bce3987a074f6d5c689cdf1"
         },
         {
           "kind": "function_closure",
@@ -1249,7 +1249,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_19edit_keysERKN8nlohmann4jsonE@app/src/camera_path.cpp",
-          "sha256": "fc01caa44e8324591368523ca967b6a26d51e4959d96a7bf004c4d37ac4cb0b9"
+          "sha256": "30fad8734826c46c423ff2f025805a014bd80bb84e1f3055718fabf6b29ac2b8"
         },
         {
           "kind": "function_closure",
@@ -1259,7 +1259,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZN6camera19preview_camera_pathERKN8nlohmann4jsonE",
-          "sha256": "cb1e12f00fe09bf187a99c2befcd504466785771f756e3c13412084e60d2f9d2"
+          "sha256": "b04d85bb90584b3cb29b939805bf2992feaf1fb9dc2453dc1946503cd98dcefc"
         }
       ]
     },
@@ -1279,12 +1279,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_113seed_from_hexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/camera_path.cpp",
-          "sha256": "1548ad33082aa19bf78724a7f135bd72c6781325b3066429540547efdc63dc1b"
+          "sha256": "70ccc787808244c5a29f10f0f7f1bda3f3e68eecc51041c2f9b49fc5c2a2c00d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_114path_positionsERKNS_10PathTimingEi@app/src/camera_path.cpp",
-          "sha256": "3ff348f4eb4c1a336e85fc66a066e3db757e2ba4c32ad71b3c3a480632da0be1"
+          "sha256": "6e3d3fcbce0781560561e464d15d072a679a8b876f7929f9688293dc9643178a"
         },
         {
           "kind": "function_closure",
@@ -1316,7 +1316,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera19preview_camera_pathERKN8nlohmann4jsonE",
-          "sha256": "0273a0e4ea6b6830ef6aa953f1b97babee4fb9fa234d40e3070ea84745491c0f"
+          "sha256": "b46bcc4590e970b3e2176a8af4e179598da07caa8bce3987a074f6d5c689cdf1"
         }
       ]
     },
@@ -1343,7 +1343,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111plan_timingEiiiRNS_10PathTimingE@app/src/camera_path.cpp",
-          "sha256": "c824e33cec893bb85f5e1bd4c179d73f8d6e2c9610bf6b4b266786fc217cf5ce"
+          "sha256": "60a31d1bb4d542e462c1c62b63cd4791e0185b6bfa1668aec455bfe9171ddae6"
         },
         {
           "kind": "function_closure",
@@ -1370,12 +1370,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111plan_timingEiiiRNS_10PathTimingE@app/src/camera_path.cpp",
-          "sha256": "c824e33cec893bb85f5e1bd4c179d73f8d6e2c9610bf6b4b266786fc217cf5ce"
+          "sha256": "60a31d1bb4d542e462c1c62b63cd4791e0185b6bfa1668aec455bfe9171ddae6"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN6camera19preview_camera_pathERKN8nlohmann4jsonE",
-          "sha256": "cb1e12f00fe09bf187a99c2befcd504466785771f756e3c13412084e60d2f9d2"
+          "sha256": "b04d85bb90584b3cb29b939805bf2992feaf1fb9dc2453dc1946503cd98dcefc"
         }
       ]
     },
@@ -1395,7 +1395,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111plan_timingEiiiRNS_10PathTimingE@app/src/camera_path.cpp",
-          "sha256": "c824e33cec893bb85f5e1bd4c179d73f8d6e2c9610bf6b4b266786fc217cf5ce"
+          "sha256": "60a31d1bb4d542e462c1c62b63cd4791e0185b6bfa1668aec455bfe9171ddae6"
         },
         {
           "kind": "function_closure",
@@ -1426,7 +1426,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_114path_positionsERKNS_10PathTimingEi@app/src/camera_path.cpp",
-          "sha256": "3ff348f4eb4c1a336e85fc66a066e3db757e2ba4c32ad71b3c3a480632da0be1"
+          "sha256": "6e3d3fcbce0781560561e464d15d072a679a8b876f7929f9688293dc9643178a"
         },
         {
           "kind": "function_closure",
@@ -1451,7 +1451,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_114path_positionsERKNS_10PathTimingEi@app/src/camera_path.cpp",
-          "sha256": "3ff348f4eb4c1a336e85fc66a066e3db757e2ba4c32ad71b3c3a480632da0be1"
+          "sha256": "6e3d3fcbce0781560561e464d15d072a679a8b876f7929f9688293dc9643178a"
         },
         {
           "kind": "function_closure",
@@ -1476,37 +1476,37 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor4undoEv@app/src/camera_path.cpp",
-          "sha256": "dd603e147eb01a98853c9d2857f82b359fb5a48c574a3b1a9e3aa3177f75f222"
+          "sha256": "b304a5d11c8786ad295b56ad8e94e2ff551d67b84cb14eaf56954196cc92826a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6commitESt6vectorINS_7PathKeyESaIS2_EE@app/src/camera_path.cpp",
-          "sha256": "b5cc6f5ff8b16745b38c866a8cf619adc9aef2477aba3fc745ed5044714c6115"
+          "sha256": "26e28a321ac03d1b8bb4c8908515c30301044ba1c2e2fbb73a17d96504468da4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyE@app/src/camera_path.cpp",
-          "sha256": "5978875daefe53f06b6320be1a44267e999f5ac967596f95806261157dc56b44"
+          "sha256": "dfdca335ee04a71ee993e254a1225196f294912236848f5811265167fd7ff746"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6removeEv@app/src/camera_path.cpp",
-          "sha256": "ad2b02e03067a372eaa5b201c85d26298d03379c40d27bf12a46b2c25d1db0bc"
+          "sha256": "94182a219fcd5cfe65f5261eb437e60e87ad7c3b1aaae1b632dde3115bfba632"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6selectEm@app/src/camera_path.cpp",
-          "sha256": "e2608570810eaa8f68012573b92d15db8802597947608b885f9fab4b1dbc909f"
+          "sha256": "10a3a7a32b7f0a882ed66033f9e078de3a0ac6aa105f585d4458dd6282075fc4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditorC2Ev@app/src/camera_path.cpp",
-          "sha256": "08d59e3e3b814d821ed826419f17c96f5489320c74e782731493d9a38ebde803"
+          "sha256": "079c4931a474cceb3266b1243e937bcd5b01f1a674e27663c9192ce8b2e23c8b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditorD2Ev@app/src/camera_path.cpp",
-          "sha256": "802cc644d45d58f8f3e7ff7d777fc00b75c4225dcd54d2e10fd7baf43f0c19a5"
+          "sha256": "47867a0958900c377fdb8f6880a2122aea0180a5468fda369fa03c6383bfc051"
         },
         {
           "kind": "direct_callers",
@@ -1516,28 +1516,28 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_110PathEditor4keysEv@app/src/camera_path.cpp",
-          "sha256": "b7efb8c0e8838c9d477aa70452a11f044a263ae59c9dfcd713638bf8dbda3266"
+          "sha256": "7f7ee97c7756fd8ba615044af8299e196b4b7b690c70cf35acd6e8b81f22dbee"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_110PathEditor8selectedERNS_7PathKeyE@app/src/camera_path.cpp",
-          "sha256": "320d545267b78025c7b91819ab6737e7db858ed6ab33b698602275d01880e87a"
+          "sha256": "093620472947014e78cbef387262b304176889170cc73090623995e7442be718"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110PathEditorC2Ev@app/src/camera_path.cpp",
-          "sha256": "da3bb0846a53044a9bf7d9a0c3636bff49621f2cef71cf0e1dadcaf7a003ed88"
+          "sha256": "c971a5deb9e3221f3b494aa2fb0b2245234711fcbdeabd89f7994c86fbf137df"
         }
       ]
     },
     {
       "assumption_id": "editor-keys",
       "kind": "data_invariant",
-      "statement": "Every PathEditor holds its keys in a std::vector that has either no memory or a block of its own from new, whose used part is set and ends inside the block. The cursor is set, and can_undo_ is 0 or 1.",
+      "statement": "Every PathEditor holds its keys in a std::vector that has either no memory or a block of its own from new, whose used part is set and ends inside the block. The editor itself is not in that block. The cursor is set, and can_undo_ is 0 or 1.",
       "guarantor": "component_owner",
       "guarantor_detail": "The member functions of PathEditor. Its data is private",
       "formal_role": "hypothesis",
-      "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ u8(this_ + 56) ≤ 1",
+      "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ different_objects(this_, ptr(this_)))) ∧ u8(this_ + 56) ≤ 1",
       "origin": "model",
       "source_refs": [
         "app/src/camera_path.cpp: PathEditor, PathEditor::commit",
@@ -1547,82 +1547,82 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor4undoEv@app/src/camera_path.cpp",
-          "sha256": "dd603e147eb01a98853c9d2857f82b359fb5a48c574a3b1a9e3aa3177f75f222"
+          "sha256": "b304a5d11c8786ad295b56ad8e94e2ff551d67b84cb14eaf56954196cc92826a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6commitESt6vectorINS_7PathKeyESaIS2_EE@app/src/camera_path.cpp",
-          "sha256": "b5cc6f5ff8b16745b38c866a8cf619adc9aef2477aba3fc745ed5044714c6115"
+          "sha256": "26e28a321ac03d1b8bb4c8908515c30301044ba1c2e2fbb73a17d96504468da4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyE@app/src/camera_path.cpp",
-          "sha256": "5978875daefe53f06b6320be1a44267e999f5ac967596f95806261157dc56b44"
+          "sha256": "dfdca335ee04a71ee993e254a1225196f294912236848f5811265167fd7ff746"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6removeEv@app/src/camera_path.cpp",
-          "sha256": "ad2b02e03067a372eaa5b201c85d26298d03379c40d27bf12a46b2c25d1db0bc"
+          "sha256": "94182a219fcd5cfe65f5261eb437e60e87ad7c3b1aaae1b632dde3115bfba632"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6selectEm@app/src/camera_path.cpp",
-          "sha256": "e2608570810eaa8f68012573b92d15db8802597947608b885f9fab4b1dbc909f"
+          "sha256": "10a3a7a32b7f0a882ed66033f9e078de3a0ac6aa105f585d4458dd6282075fc4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditorC2Ev@app/src/camera_path.cpp",
-          "sha256": "08d59e3e3b814d821ed826419f17c96f5489320c74e782731493d9a38ebde803"
+          "sha256": "079c4931a474cceb3266b1243e937bcd5b01f1a674e27663c9192ce8b2e23c8b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditorD2Ev@app/src/camera_path.cpp",
-          "sha256": "802cc644d45d58f8f3e7ff7d777fc00b75c4225dcd54d2e10fd7baf43f0c19a5"
+          "sha256": "47867a0958900c377fdb8f6880a2122aea0180a5468fda369fa03c6383bfc051"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_110PathEditor4keysEv@app/src/camera_path.cpp",
-          "sha256": "b7efb8c0e8838c9d477aa70452a11f044a263ae59c9dfcd713638bf8dbda3266"
+          "sha256": "7f7ee97c7756fd8ba615044af8299e196b4b7b690c70cf35acd6e8b81f22dbee"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_110PathEditor8selectedERNS_7PathKeyE@app/src/camera_path.cpp",
-          "sha256": "320d545267b78025c7b91819ab6737e7db858ed6ab33b698602275d01880e87a"
+          "sha256": "093620472947014e78cbef387262b304176889170cc73090623995e7442be718"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110PathEditor4undoEv@app/src/camera_path.cpp",
-          "sha256": "a10aac431c72f1ab43854133df5ea345487b8671ca57a9df95b881ca985862b9"
+          "sha256": "10cef3f273dd2f9d5a010fc42e1091e5a09f993f8034632d709d65a5307062fa"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6commitESt6vectorINS_7PathKeyESaIS2_EE@app/src/camera_path.cpp",
-          "sha256": "4f3dcef38be66b5480dc4c256be00f5c7bf4ad4d65c5c3cfb12914ae14b32ae0"
+          "sha256": "a6e91dae208ab63394adbded5ab4bff38730e9130ed87eb8c5f79fa05a38388a"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyE@app/src/camera_path.cpp",
-          "sha256": "8dbaf10b22e5faa49f4ca03f7752ff04a70d3e227d2a840f8b8ddfa70ce81645"
+          "sha256": "433fc762839c1242145862f110314971b8d39bb0925900999c3a747ecc1f8ad7"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6removeEv@app/src/camera_path.cpp",
-          "sha256": "de4ff7a53320c34b5e25f9b72d1266981b70b9db68dbccf448ba62618403a496"
+          "sha256": "d5b34edf4d7a266a9449a5c857d470a56a1fa72c321d77653bd9cea95adcf8bf"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6selectEm@app/src/camera_path.cpp",
-          "sha256": "81defc06cfe629a9acd48b39664ea19d750c3565b1bdf1bc47dc98caf0d8d346"
+          "sha256": "8be5ecc223b65fea2685343304bd3ffde657fa2f5f7498d4da9e470416a2f046"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110PathEditorC2Ev@app/src/camera_path.cpp",
-          "sha256": "da3bb0846a53044a9bf7d9a0c3636bff49621f2cef71cf0e1dadcaf7a003ed88"
+          "sha256": "c971a5deb9e3221f3b494aa2fb0b2245234711fcbdeabd89f7994c86fbf137df"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110PathEditorD2Ev@app/src/camera_path.cpp",
-          "sha256": "e84989fa7865c3ffb0eb752f028013ca13b66563f17319f41455f60b05d23185"
+          "sha256": "c3a197a007c1b35f6a5c06eb6885aa66dd8eedbb7f42f2b26c9574b7bf99edfd"
         },
         {
           "kind": "function_closure",
@@ -1632,12 +1632,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZNK12_GLOBAL__N_110PathEditor8selectedERNS_7PathKeyE@app/src/camera_path.cpp",
-          "sha256": "5809d77c2df54bcaa7344e2b3a70f390a159bc0252c3d9956fbe3bfc04a0a8f2"
+          "sha256": "d177812d3e7a1c7cd0943ba14fc749e177bc0a407a60de3efd2c04e1a3fc2e45"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "57bd4ae3fae811d1c335337e4b76b1259ef1f6a1eee3677599225c83d146d03b"
         }
       ],
       "keepers": {
@@ -1667,11 +1667,11 @@
     {
       "assumption_id": "editor-previous",
       "kind": "data_invariant",
-      "statement": "Every PathEditor holds the keys before the last edit in a second std::vector. It has either no memory or a block of its own from new, whose used part is set and ends inside the block. The two lists never share a block.",
+      "statement": "Every PathEditor holds the keys before the last edit in a second std::vector. It has either no memory or a block of its own from new, whose used part is set and ends inside the block. The two lists never share a block, and the editor itself is in neither.",
       "guarantor": "component_owner",
       "guarantor_detail": "The member functions of PathEditor. Its data is private",
       "formal_role": "hypothesis",
-      "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
+      "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))) ∧ different_objects(this_, ptr(this_ + 24)))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
       "origin": "model",
       "source_refs": [
         "app/src/camera_path.cpp: PathEditor, PathEditor::commit, PathEditor::undo",
@@ -1681,82 +1681,82 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor4undoEv@app/src/camera_path.cpp",
-          "sha256": "dd603e147eb01a98853c9d2857f82b359fb5a48c574a3b1a9e3aa3177f75f222"
+          "sha256": "b304a5d11c8786ad295b56ad8e94e2ff551d67b84cb14eaf56954196cc92826a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6commitESt6vectorINS_7PathKeyESaIS2_EE@app/src/camera_path.cpp",
-          "sha256": "b5cc6f5ff8b16745b38c866a8cf619adc9aef2477aba3fc745ed5044714c6115"
+          "sha256": "26e28a321ac03d1b8bb4c8908515c30301044ba1c2e2fbb73a17d96504468da4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyE@app/src/camera_path.cpp",
-          "sha256": "5978875daefe53f06b6320be1a44267e999f5ac967596f95806261157dc56b44"
+          "sha256": "dfdca335ee04a71ee993e254a1225196f294912236848f5811265167fd7ff746"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6removeEv@app/src/camera_path.cpp",
-          "sha256": "ad2b02e03067a372eaa5b201c85d26298d03379c40d27bf12a46b2c25d1db0bc"
+          "sha256": "94182a219fcd5cfe65f5261eb437e60e87ad7c3b1aaae1b632dde3115bfba632"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6selectEm@app/src/camera_path.cpp",
-          "sha256": "e2608570810eaa8f68012573b92d15db8802597947608b885f9fab4b1dbc909f"
+          "sha256": "10a3a7a32b7f0a882ed66033f9e078de3a0ac6aa105f585d4458dd6282075fc4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditorC2Ev@app/src/camera_path.cpp",
-          "sha256": "08d59e3e3b814d821ed826419f17c96f5489320c74e782731493d9a38ebde803"
+          "sha256": "079c4931a474cceb3266b1243e937bcd5b01f1a674e27663c9192ce8b2e23c8b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditorD2Ev@app/src/camera_path.cpp",
-          "sha256": "802cc644d45d58f8f3e7ff7d777fc00b75c4225dcd54d2e10fd7baf43f0c19a5"
+          "sha256": "47867a0958900c377fdb8f6880a2122aea0180a5468fda369fa03c6383bfc051"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_110PathEditor4keysEv@app/src/camera_path.cpp",
-          "sha256": "b7efb8c0e8838c9d477aa70452a11f044a263ae59c9dfcd713638bf8dbda3266"
+          "sha256": "7f7ee97c7756fd8ba615044af8299e196b4b7b690c70cf35acd6e8b81f22dbee"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_110PathEditor8selectedERNS_7PathKeyE@app/src/camera_path.cpp",
-          "sha256": "320d545267b78025c7b91819ab6737e7db858ed6ab33b698602275d01880e87a"
+          "sha256": "093620472947014e78cbef387262b304176889170cc73090623995e7442be718"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110PathEditor4undoEv@app/src/camera_path.cpp",
-          "sha256": "a10aac431c72f1ab43854133df5ea345487b8671ca57a9df95b881ca985862b9"
+          "sha256": "10cef3f273dd2f9d5a010fc42e1091e5a09f993f8034632d709d65a5307062fa"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6commitESt6vectorINS_7PathKeyESaIS2_EE@app/src/camera_path.cpp",
-          "sha256": "4f3dcef38be66b5480dc4c256be00f5c7bf4ad4d65c5c3cfb12914ae14b32ae0"
+          "sha256": "a6e91dae208ab63394adbded5ab4bff38730e9130ed87eb8c5f79fa05a38388a"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyE@app/src/camera_path.cpp",
-          "sha256": "8dbaf10b22e5faa49f4ca03f7752ff04a70d3e227d2a840f8b8ddfa70ce81645"
+          "sha256": "433fc762839c1242145862f110314971b8d39bb0925900999c3a747ecc1f8ad7"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6removeEv@app/src/camera_path.cpp",
-          "sha256": "de4ff7a53320c34b5e25f9b72d1266981b70b9db68dbccf448ba62618403a496"
+          "sha256": "d5b34edf4d7a266a9449a5c857d470a56a1fa72c321d77653bd9cea95adcf8bf"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6selectEm@app/src/camera_path.cpp",
-          "sha256": "81defc06cfe629a9acd48b39664ea19d750c3565b1bdf1bc47dc98caf0d8d346"
+          "sha256": "8be5ecc223b65fea2685343304bd3ffde657fa2f5f7498d4da9e470416a2f046"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110PathEditorC2Ev@app/src/camera_path.cpp",
-          "sha256": "da3bb0846a53044a9bf7d9a0c3636bff49621f2cef71cf0e1dadcaf7a003ed88"
+          "sha256": "c971a5deb9e3221f3b494aa2fb0b2245234711fcbdeabd89f7994c86fbf137df"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110PathEditorD2Ev@app/src/camera_path.cpp",
-          "sha256": "e84989fa7865c3ffb0eb752f028013ca13b66563f17319f41455f60b05d23185"
+          "sha256": "c3a197a007c1b35f6a5c06eb6885aa66dd8eedbb7f42f2b26c9574b7bf99edfd"
         },
         {
           "kind": "function_closure",
@@ -1766,12 +1766,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZNK12_GLOBAL__N_110PathEditor8selectedERNS_7PathKeyE@app/src/camera_path.cpp",
-          "sha256": "5809d77c2df54bcaa7344e2b3a70f390a159bc0252c3d9956fbe3bfc04a0a8f2"
+          "sha256": "d177812d3e7a1c7cd0943ba14fc749e177bc0a407a60de3efd2c04e1a3fc2e45"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "57bd4ae3fae811d1c335337e4b76b1259ef1f6a1eee3677599225c83d146d03b"
         }
       ],
       "keepers": {
@@ -1815,27 +1815,27 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor4undoEv@app/src/camera_path.cpp",
-          "sha256": "dd603e147eb01a98853c9d2857f82b359fb5a48c574a3b1a9e3aa3177f75f222"
+          "sha256": "b304a5d11c8786ad295b56ad8e94e2ff551d67b84cb14eaf56954196cc92826a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6commitESt6vectorINS_7PathKeyESaIS2_EE@app/src/camera_path.cpp",
-          "sha256": "b5cc6f5ff8b16745b38c866a8cf619adc9aef2477aba3fc745ed5044714c6115"
+          "sha256": "26e28a321ac03d1b8bb4c8908515c30301044ba1c2e2fbb73a17d96504468da4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyE@app/src/camera_path.cpp",
-          "sha256": "5978875daefe53f06b6320be1a44267e999f5ac967596f95806261157dc56b44"
+          "sha256": "dfdca335ee04a71ee993e254a1225196f294912236848f5811265167fd7ff746"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6removeEv@app/src/camera_path.cpp",
-          "sha256": "ad2b02e03067a372eaa5b201c85d26298d03379c40d27bf12a46b2c25d1db0bc"
+          "sha256": "94182a219fcd5cfe65f5261eb437e60e87ad7c3b1aaae1b632dde3115bfba632"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6selectEm@app/src/camera_path.cpp",
-          "sha256": "e2608570810eaa8f68012573b92d15db8802597947608b885f9fab4b1dbc909f"
+          "sha256": "10a3a7a32b7f0a882ed66033f9e078de3a0ac6aa105f585d4458dd6282075fc4"
         },
         {
           "kind": "direct_callers",
@@ -1845,7 +1845,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_19edit_keysERKN8nlohmann4jsonE@app/src/camera_path.cpp",
-          "sha256": "fc01caa44e8324591368523ca967b6a26d51e4959d96a7bf004c4d37ac4cb0b9"
+          "sha256": "30fad8734826c46c423ff2f025805a014bd80bb84e1f3055718fabf6b29ac2b8"
         }
       ]
     },
@@ -1866,7 +1866,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditorD2Ev@app/src/camera_path.cpp",
-          "sha256": "802cc644d45d58f8f3e7ff7d777fc00b75c4225dcd54d2e10fd7baf43f0c19a5"
+          "sha256": "47867a0958900c377fdb8f6880a2122aea0180a5468fda369fa03c6383bfc051"
         },
         {
           "kind": "direct_callers",
@@ -1876,17 +1876,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_110PathEditor4keysEv@app/src/camera_path.cpp",
-          "sha256": "b7efb8c0e8838c9d477aa70452a11f044a263ae59c9dfcd713638bf8dbda3266"
+          "sha256": "7f7ee97c7756fd8ba615044af8299e196b4b7b690c70cf35acd6e8b81f22dbee"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_110PathEditor8selectedERNS_7PathKeyE@app/src/camera_path.cpp",
-          "sha256": "320d545267b78025c7b91819ab6737e7db858ed6ab33b698602275d01880e87a"
+          "sha256": "093620472947014e78cbef387262b304176889170cc73090623995e7442be718"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_19edit_keysERKN8nlohmann4jsonE@app/src/camera_path.cpp",
-          "sha256": "fc01caa44e8324591368523ca967b6a26d51e4959d96a7bf004c4d37ac4cb0b9"
+          "sha256": "30fad8734826c46c423ff2f025805a014bd80bb84e1f3055718fabf6b29ac2b8"
         }
       ]
     },
@@ -1907,27 +1907,27 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor4undoEv@app/src/camera_path.cpp",
-          "sha256": "dd603e147eb01a98853c9d2857f82b359fb5a48c574a3b1a9e3aa3177f75f222"
+          "sha256": "b304a5d11c8786ad295b56ad8e94e2ff551d67b84cb14eaf56954196cc92826a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6commitESt6vectorINS_7PathKeyESaIS2_EE@app/src/camera_path.cpp",
-          "sha256": "b5cc6f5ff8b16745b38c866a8cf619adc9aef2477aba3fc745ed5044714c6115"
+          "sha256": "26e28a321ac03d1b8bb4c8908515c30301044ba1c2e2fbb73a17d96504468da4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyE@app/src/camera_path.cpp",
-          "sha256": "5978875daefe53f06b6320be1a44267e999f5ac967596f95806261157dc56b44"
+          "sha256": "dfdca335ee04a71ee993e254a1225196f294912236848f5811265167fd7ff746"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6removeEv@app/src/camera_path.cpp",
-          "sha256": "ad2b02e03067a372eaa5b201c85d26298d03379c40d27bf12a46b2c25d1db0bc"
+          "sha256": "94182a219fcd5cfe65f5261eb437e60e87ad7c3b1aaae1b632dde3115bfba632"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6selectEm@app/src/camera_path.cpp",
-          "sha256": "e2608570810eaa8f68012573b92d15db8802597947608b885f9fab4b1dbc909f"
+          "sha256": "10a3a7a32b7f0a882ed66033f9e078de3a0ac6aa105f585d4458dd6282075fc4"
         },
         {
           "kind": "direct_callers",
@@ -1937,17 +1937,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_110PathEditor4keysEv@app/src/camera_path.cpp",
-          "sha256": "b7efb8c0e8838c9d477aa70452a11f044a263ae59c9dfcd713638bf8dbda3266"
+          "sha256": "7f7ee97c7756fd8ba615044af8299e196b4b7b690c70cf35acd6e8b81f22dbee"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_110PathEditor8selectedERNS_7PathKeyE@app/src/camera_path.cpp",
-          "sha256": "320d545267b78025c7b91819ab6737e7db858ed6ab33b698602275d01880e87a"
+          "sha256": "093620472947014e78cbef387262b304176889170cc73090623995e7442be718"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_19edit_keysERKN8nlohmann4jsonE@app/src/camera_path.cpp",
-          "sha256": "fc01caa44e8324591368523ca967b6a26d51e4959d96a7bf004c4d37ac4cb0b9"
+          "sha256": "30fad8734826c46c423ff2f025805a014bd80bb84e1f3055718fabf6b29ac2b8"
         }
       ]
     },
@@ -1967,27 +1967,27 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor4undoEv@app/src/camera_path.cpp",
-          "sha256": "dd603e147eb01a98853c9d2857f82b359fb5a48c574a3b1a9e3aa3177f75f222"
+          "sha256": "b304a5d11c8786ad295b56ad8e94e2ff551d67b84cb14eaf56954196cc92826a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6commitESt6vectorINS_7PathKeyESaIS2_EE@app/src/camera_path.cpp",
-          "sha256": "b5cc6f5ff8b16745b38c866a8cf619adc9aef2477aba3fc745ed5044714c6115"
+          "sha256": "26e28a321ac03d1b8bb4c8908515c30301044ba1c2e2fbb73a17d96504468da4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyE@app/src/camera_path.cpp",
-          "sha256": "5978875daefe53f06b6320be1a44267e999f5ac967596f95806261157dc56b44"
+          "sha256": "dfdca335ee04a71ee993e254a1225196f294912236848f5811265167fd7ff746"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6removeEv@app/src/camera_path.cpp",
-          "sha256": "ad2b02e03067a372eaa5b201c85d26298d03379c40d27bf12a46b2c25d1db0bc"
+          "sha256": "94182a219fcd5cfe65f5261eb437e60e87ad7c3b1aaae1b632dde3115bfba632"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6selectEm@app/src/camera_path.cpp",
-          "sha256": "e2608570810eaa8f68012573b92d15db8802597947608b885f9fab4b1dbc909f"
+          "sha256": "10a3a7a32b7f0a882ed66033f9e078de3a0ac6aa105f585d4458dd6282075fc4"
         },
         {
           "kind": "direct_callers",
@@ -1997,32 +1997,32 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_110PathEditor4keysEv@app/src/camera_path.cpp",
-          "sha256": "b7efb8c0e8838c9d477aa70452a11f044a263ae59c9dfcd713638bf8dbda3266"
+          "sha256": "7f7ee97c7756fd8ba615044af8299e196b4b7b690c70cf35acd6e8b81f22dbee"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_110PathEditor8selectedERNS_7PathKeyE@app/src/camera_path.cpp",
-          "sha256": "320d545267b78025c7b91819ab6737e7db858ed6ab33b698602275d01880e87a"
+          "sha256": "093620472947014e78cbef387262b304176889170cc73090623995e7442be718"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110PathEditor4undoEv@app/src/camera_path.cpp",
-          "sha256": "a10aac431c72f1ab43854133df5ea345487b8671ca57a9df95b881ca985862b9"
+          "sha256": "10cef3f273dd2f9d5a010fc42e1091e5a09f993f8034632d709d65a5307062fa"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyE@app/src/camera_path.cpp",
-          "sha256": "8dbaf10b22e5faa49f4ca03f7752ff04a70d3e227d2a840f8b8ddfa70ce81645"
+          "sha256": "433fc762839c1242145862f110314971b8d39bb0925900999c3a747ecc1f8ad7"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6removeEv@app/src/camera_path.cpp",
-          "sha256": "de4ff7a53320c34b5e25f9b72d1266981b70b9db68dbccf448ba62618403a496"
+          "sha256": "d5b34edf4d7a266a9449a5c857d470a56a1fa72c321d77653bd9cea95adcf8bf"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_19edit_keysERKN8nlohmann4jsonE@app/src/camera_path.cpp",
-          "sha256": "fc01caa44e8324591368523ca967b6a26d51e4959d96a7bf004c4d37ac4cb0b9"
+          "sha256": "30fad8734826c46c423ff2f025805a014bd80bb84e1f3055718fabf6b29ac2b8"
         }
       ]
     },
@@ -2043,12 +2043,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyE@app/src/camera_path.cpp",
-          "sha256": "5978875daefe53f06b6320be1a44267e999f5ac967596f95806261157dc56b44"
+          "sha256": "dfdca335ee04a71ee993e254a1225196f294912236848f5811265167fd7ff746"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_19edit_keysERKN8nlohmann4jsonE@app/src/camera_path.cpp",
-          "sha256": "fc01caa44e8324591368523ca967b6a26d51e4959d96a7bf004c4d37ac4cb0b9"
+          "sha256": "30fad8734826c46c423ff2f025805a014bd80bb84e1f3055718fabf6b29ac2b8"
         }
       ]
     },
@@ -2069,12 +2069,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6selectEm@app/src/camera_path.cpp",
-          "sha256": "e2608570810eaa8f68012573b92d15db8802597947608b885f9fab4b1dbc909f"
+          "sha256": "10a3a7a32b7f0a882ed66033f9e078de3a0ac6aa105f585d4458dd6282075fc4"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_19edit_keysERKN8nlohmann4jsonE@app/src/camera_path.cpp",
-          "sha256": "fc01caa44e8324591368523ca967b6a26d51e4959d96a7bf004c4d37ac4cb0b9"
+          "sha256": "30fad8734826c46c423ff2f025805a014bd80bb84e1f3055718fabf6b29ac2b8"
         }
       ]
     },
@@ -2094,23 +2094,23 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_110PathEditor8selectedERNS_7PathKeyE@app/src/camera_path.cpp",
-          "sha256": "320d545267b78025c7b91819ab6737e7db858ed6ab33b698602275d01880e87a"
+          "sha256": "093620472947014e78cbef387262b304176889170cc73090623995e7442be718"
         },
         {
           "kind": "function_closure",
           "subject": "_ZNK12_GLOBAL__N_110PathEditor8selectedERNS_7PathKeyE@app/src/camera_path.cpp",
-          "sha256": "5809d77c2df54bcaa7344e2b3a70f390a159bc0252c3d9956fbe3bfc04a0a8f2"
+          "sha256": "d177812d3e7a1c7cd0943ba14fc749e177bc0a407a60de3efd2c04e1a3fc2e45"
         }
       ]
     },
     {
       "assumption_id": "next-keys",
       "kind": "caller_obligation",
-      "statement": "next is a live std::vector of PathKey, 24 bytes, which the compiler makes for this call from a local vector of insert or remove. That local vector was filled just before. next has no memory or a block of its own from new, which neither list of the editor uses.",
+      "statement": "next is a live std::vector of PathKey, 24 bytes, which the compiler makes for this call from a local vector of insert or remove. That local vector was filled just before. next has no memory or a block of its own from new, which neither list of the editor uses. The editor is not in that block, and next is not in the block of either list.",
       "guarantor": "caller",
       "guarantor_detail": "PathEditor::insert and PathEditor::remove",
       "formal_role": "hypothesis",
-      "lean_expr": "writable(next, 24) ∧ aligned(next, 8) ∧ initialized(next, 24) ∧ separate(this_, 64, next, 24) ∧ ((ptr(next) = null ∧ ptr(next + 8) = null ∧ ptr(next + 16) = null) ∨ (from_new(ptr(next)) ∧ aligned(ptr(next), 8) ∧ aligned(ptr(next + 8), 8) ∧ 0 ≤ distance(ptr(next), ptr(next + 8)) ∧ distance(ptr(next), ptr(next + 8)) ≤ distance(ptr(next), ptr(next + 16)) ∧ plain(ptr(next), distance(ptr(next), ptr(next + 8))))) ∧ (ptr(next) = null ∨ (ptr(next) ≠ ptr(this_) ∧ ptr(next) ≠ ptr(this_ + 24)))",
+      "lean_expr": "writable(next, 24) ∧ aligned(next, 8) ∧ initialized(next, 24) ∧ separate(this_, 64, next, 24) ∧ ((ptr(next) = null ∧ ptr(next + 8) = null ∧ ptr(next + 16) = null) ∨ (from_new(ptr(next)) ∧ aligned(ptr(next), 8) ∧ aligned(ptr(next + 8), 8) ∧ 0 ≤ distance(ptr(next), ptr(next + 8)) ∧ distance(ptr(next), ptr(next + 8)) ≤ distance(ptr(next), ptr(next + 16)) ∧ plain(ptr(next), distance(ptr(next), ptr(next + 8))))) ∧ (ptr(next) = null ∨ (ptr(next) ≠ ptr(this_) ∧ ptr(next) ≠ ptr(this_ + 24))) ∧ different_objects(this_, ptr(next)) ∧ different_objects(next, ptr(this_)) ∧ different_objects(next, ptr(this_ + 24))",
       "origin": "model",
       "source_refs": [
         "app/src/camera_path.cpp: PathEditor::insert, PathEditor::remove, PathEditor::commit"
@@ -2119,17 +2119,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6commitESt6vectorINS_7PathKeyESaIS2_EE@app/src/camera_path.cpp",
-          "sha256": "b5cc6f5ff8b16745b38c866a8cf619adc9aef2477aba3fc745ed5044714c6115"
+          "sha256": "26e28a321ac03d1b8bb4c8908515c30301044ba1c2e2fbb73a17d96504468da4"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyE@app/src/camera_path.cpp",
-          "sha256": "8dbaf10b22e5faa49f4ca03f7752ff04a70d3e227d2a840f8b8ddfa70ce81645"
+          "sha256": "433fc762839c1242145862f110314971b8d39bb0925900999c3a747ecc1f8ad7"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6removeEv@app/src/camera_path.cpp",
-          "sha256": "de4ff7a53320c34b5e25f9b72d1266981b70b9db68dbccf448ba62618403a496"
+          "sha256": "d5b34edf4d7a266a9449a5c857d470a56a1fa72c321d77653bd9cea95adcf8bf"
         }
       ]
     },
@@ -2149,17 +2149,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6commitESt6vectorINS_7PathKeyESaIS2_EE@app/src/camera_path.cpp",
-          "sha256": "b5cc6f5ff8b16745b38c866a8cf619adc9aef2477aba3fc745ed5044714c6115"
+          "sha256": "26e28a321ac03d1b8bb4c8908515c30301044ba1c2e2fbb73a17d96504468da4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyE@app/src/camera_path.cpp",
-          "sha256": "5978875daefe53f06b6320be1a44267e999f5ac967596f95806261157dc56b44"
+          "sha256": "dfdca335ee04a71ee993e254a1225196f294912236848f5811265167fd7ff746"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6removeEv@app/src/camera_path.cpp",
-          "sha256": "ad2b02e03067a372eaa5b201c85d26298d03379c40d27bf12a46b2c25d1db0bc"
+          "sha256": "94182a219fcd5cfe65f5261eb437e60e87ad7c3b1aaae1b632dde3115bfba632"
         },
         {
           "kind": "direct_callers",
@@ -2169,7 +2169,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_19edit_keysERKN8nlohmann4jsonE@app/src/camera_path.cpp",
-          "sha256": "fc01caa44e8324591368523ca967b6a26d51e4959d96a7bf004c4d37ac4cb0b9"
+          "sha256": "30fad8734826c46c423ff2f025805a014bd80bb84e1f3055718fabf6b29ac2b8"
         }
       ]
     },
@@ -2190,12 +2190,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyEENKUlS3_S3_E_clES3_S3_@app/src/camera_path.cpp",
-          "sha256": "7916a9147e323b03a7c8b9b0611155cae7343820d6be1006b605313b82e998d8"
+          "sha256": "5d24f95d5e75498196bc5af0816026ac226fd8c587712a6de91ad339a464a3d9"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyE@app/src/camera_path.cpp",
-          "sha256": "8dbaf10b22e5faa49f4ca03f7752ff04a70d3e227d2a840f8b8ddfa70ce81645"
+          "sha256": "433fc762839c1242145862f110314971b8d39bb0925900999c3a747ecc1f8ad7"
         },
         {
           "kind": "function_closure",
@@ -2221,12 +2221,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyEENKUlS3_S3_E_clES3_S3_@app/src/camera_path.cpp",
-          "sha256": "7916a9147e323b03a7c8b9b0611155cae7343820d6be1006b605313b82e998d8"
+          "sha256": "5d24f95d5e75498196bc5af0816026ac226fd8c587712a6de91ad339a464a3d9"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_19edit_keysERKN8nlohmann4jsonE@app/src/camera_path.cpp",
-          "sha256": "fc01caa44e8324591368523ca967b6a26d51e4959d96a7bf004c4d37ac4cb0b9"
+          "sha256": "30fad8734826c46c423ff2f025805a014bd80bb84e1f3055718fabf6b29ac2b8"
         }
       ]
     },
@@ -2326,7 +2326,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "57bd4ae3fae811d1c335337e4b76b1259ef1f6a1eee3677599225c83d146d03b"
         }
       ],
       "keepers": {
@@ -2395,7 +2395,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19run_dollyERKN8nlohmann4jsonE@app/src/camera_path.cpp",
-          "sha256": "3855f250a3b0cec8b996066118133d25bcd93720a0f7934b3fe693e379c67673"
+          "sha256": "4029b004dde0217d9e7900facfafe0a152dce0f81804b854c14c25f2ced52df0"
         },
         {
           "kind": "function_closure",
@@ -2420,7 +2420,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19run_dollyERKN8nlohmann4jsonE@app/src/camera_path.cpp",
-          "sha256": "3855f250a3b0cec8b996066118133d25bcd93720a0f7934b3fe693e379c67673"
+          "sha256": "4029b004dde0217d9e7900facfafe0a152dce0f81804b854c14c25f2ced52df0"
         },
         {
           "kind": "direct_callers",
@@ -2460,7 +2460,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112encode_shareERKSt6vectorIhSaIhEERNS_9ShareCodeE@app/src/camera_path.cpp",
-          "sha256": "94df1a1ce682e4fca7718a3418d63c685a5c4a242dc39a528f039d01d35f3524"
+          "sha256": "c89849f48de9b0e091f082bb4722e17ad6b8e66754b0513b92a199aefcd02976"
         },
         {
           "kind": "direct_callers",
@@ -2500,7 +2500,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112encode_shareERKSt6vectorIhSaIhEERNS_9ShareCodeE@app/src/camera_path.cpp",
-          "sha256": "94df1a1ce682e4fca7718a3418d63c685a5c4a242dc39a528f039d01d35f3524"
+          "sha256": "c89849f48de9b0e091f082bb4722e17ad6b8e66754b0513b92a199aefcd02976"
         },
         {
           "kind": "direct_callers",
@@ -2561,7 +2561,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112encode_shareERKSt6vectorIhSaIhEERNS_9ShareCodeE@app/src/camera_path.cpp",
-          "sha256": "94df1a1ce682e4fca7718a3418d63c685a5c4a242dc39a528f039d01d35f3524"
+          "sha256": "c89849f48de9b0e091f082bb4722e17ad6b8e66754b0513b92a199aefcd02976"
         },
         {
           "kind": "direct_callers",
@@ -2622,7 +2622,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112encode_shareERKSt6vectorIhSaIhEERNS_9ShareCodeE@app/src/camera_path.cpp",
-          "sha256": "94df1a1ce682e4fca7718a3418d63c685a5c4a242dc39a528f039d01d35f3524"
+          "sha256": "c89849f48de9b0e091f082bb4722e17ad6b8e66754b0513b92a199aefcd02976"
         },
         {
           "kind": "function_closure",
@@ -2650,7 +2650,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112encode_shareERKSt6vectorIhSaIhEERNS_9ShareCodeE@app/src/camera_path.cpp",
-          "sha256": "94df1a1ce682e4fca7718a3418d63c685a5c4a242dc39a528f039d01d35f3524"
+          "sha256": "c89849f48de9b0e091f082bb4722e17ad6b8e66754b0513b92a199aefcd02976"
         },
         {
           "kind": "function_closure",
@@ -2660,7 +2660,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "57bd4ae3fae811d1c335337e4b76b1259ef1f6a1eee3677599225c83d146d03b"
         }
       ]
     },
@@ -2680,7 +2680,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112encode_shareERKSt6vectorIhSaIhEERNS_9ShareCodeE@app/src/camera_path.cpp",
-          "sha256": "94df1a1ce682e4fca7718a3418d63c685a5c4a242dc39a528f039d01d35f3524"
+          "sha256": "c89849f48de9b0e091f082bb4722e17ad6b8e66754b0513b92a199aefcd02976"
         },
         {
           "kind": "function_closure",
@@ -2708,12 +2708,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_113seed_from_hexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/camera_path.cpp",
-          "sha256": "1548ad33082aa19bf78724a7f135bd72c6781325b3066429540547efdc63dc1b"
+          "sha256": "70ccc787808244c5a29f10f0f7f1bda3f3e68eecc51041c2f9b49fc5c2a2c00d"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "57bd4ae3fae811d1c335337e4b76b1259ef1f6a1eee3677599225c83d146d03b"
         }
       ]
     },
@@ -2733,12 +2733,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_18key_jsonERKNS_7PathKeyE@app/src/camera_path.cpp",
-          "sha256": "78483c47bc601d79f7f3f7e1b904523a9e5483427626ca5c75b1743e11912d59"
+          "sha256": "a380348dc2bde4deb24afc6cafefc48c03bda1bef4c6b3ff47ef10b9c362afea"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_19edit_keysERKN8nlohmann4jsonE@app/src/camera_path.cpp",
-          "sha256": "fc01caa44e8324591368523ca967b6a26d51e4959d96a7bf004c4d37ac4cb0b9"
+          "sha256": "30fad8734826c46c423ff2f025805a014bd80bb84e1f3055718fabf6b29ac2b8"
         }
       ]
     },
@@ -2766,7 +2766,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZN6camera19preview_camera_pathERKN8nlohmann4jsonE",
-          "sha256": "cb1e12f00fe09bf187a99c2befcd504466785771f756e3c13412084e60d2f9d2"
+          "sha256": "b04d85bb90584b3cb29b939805bf2992feaf1fb9dc2453dc1946503cd98dcefc"
         }
       ]
     },
@@ -2789,12 +2789,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19run_dollyERKN8nlohmann4jsonE@app/src/camera_path.cpp",
-          "sha256": "3855f250a3b0cec8b996066118133d25bcd93720a0f7934b3fe693e379c67673"
+          "sha256": "4029b004dde0217d9e7900facfafe0a152dce0f81804b854c14c25f2ced52df0"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN6camera19preview_camera_pathERKN8nlohmann4jsonE",
-          "sha256": "cb1e12f00fe09bf187a99c2befcd504466785771f756e3c13412084e60d2f9d2"
+          "sha256": "b04d85bb90584b3cb29b939805bf2992feaf1fb9dc2453dc1946503cd98dcefc"
         }
       ]
     },
@@ -2814,7 +2814,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathTimingC2Ev@app/src/camera_path.cpp",
-          "sha256": "f4dbb1e9f4f72325a564bd97898b6bd7c416458c3a99b8cd97e0fa8dfb04e38e"
+          "sha256": "0d984e5ee7779c88f119b244ff2e6d0763ef07a7c944a4295b05f0259631432f"
         },
         {
           "kind": "function_closure",
@@ -2839,7 +2839,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_17PathKeyC2Ev@app/src/camera_path.cpp",
-          "sha256": "227b90828dda79a34cc328a4d064a4140daf8a0d5a9870bcf52b3489fa813144"
+          "sha256": "5d728593b350c7fc8119016c3db1cd78c00c6688f76d3147e996d2e2275d0afc"
         },
         {
           "kind": "function_closure",
@@ -2864,7 +2864,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19ShareCodeC2Ev@app/src/camera_path.cpp",
-          "sha256": "99649bbaefc0bf1e28a543a8e6a215e3261f1a021cbc77da7b6be64f622690c4"
+          "sha256": "e0ab7559e469b7a7289255c36a0ddefc9db30c91c1ef6cd651de2a0af139cb4f"
         },
         {
           "kind": "function_closure",
@@ -2894,22 +2894,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyE@app/src/camera_path.cpp",
-          "sha256": "5978875daefe53f06b6320be1a44267e999f5ac967596f95806261157dc56b44"
+          "sha256": "dfdca335ee04a71ee993e254a1225196f294912236848f5811265167fd7ff746"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6removeEv@app/src/camera_path.cpp",
-          "sha256": "ad2b02e03067a372eaa5b201c85d26298d03379c40d27bf12a46b2c25d1db0bc"
+          "sha256": "94182a219fcd5cfe65f5261eb437e60e87ad7c3b1aaae1b632dde3115bfba632"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_113seed_from_hexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/camera_path.cpp",
-          "sha256": "1548ad33082aa19bf78724a7f135bd72c6781325b3066429540547efdc63dc1b"
+          "sha256": "70ccc787808244c5a29f10f0f7f1bda3f3e68eecc51041c2f9b49fc5c2a2c00d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_114path_positionsERKNS_10PathTimingEi@app/src/camera_path.cpp",
-          "sha256": "3ff348f4eb4c1a336e85fc66a066e3db757e2ba4c32ad71b3c3a480632da0be1"
+          "sha256": "6e3d3fcbce0781560561e464d15d072a679a8b876f7929f9688293dc9643178a"
         },
         {
           "kind": "direct_callers",
@@ -2919,12 +2919,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyE@app/src/camera_path.cpp",
-          "sha256": "8dbaf10b22e5faa49f4ca03f7752ff04a70d3e227d2a840f8b8ddfa70ce81645"
+          "sha256": "433fc762839c1242145862f110314971b8d39bb0925900999c3a747ecc1f8ad7"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110PathEditor6removeEv@app/src/camera_path.cpp",
-          "sha256": "de4ff7a53320c34b5e25f9b72d1266981b70b9db68dbccf448ba62618403a496"
+          "sha256": "d5b34edf4d7a266a9449a5c857d470a56a1fa72c321d77653bd9cea95adcf8bf"
         },
         {
           "kind": "function_closure",
@@ -2939,7 +2939,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "57bd4ae3fae811d1c335337e4b76b1259ef1f6a1eee3677599225c83d146d03b"
         }
       ]
     }

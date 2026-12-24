@@ -568,17 +568,42 @@ class RuledOutInput:
 
 
 @dataclass(frozen=True, slots=True)
+class EndedDisagreement:
+    """An input on which the compiled code and an earlier model differed, and the comparison that ended this.
+
+    ``disagreement`` is the digest of the ``ModelDisagreement``. ``record`` can be a comparison of an earlier
+    round. The bundle then lists it under ``kept_clearances``.
+    """
+
+    disagreement: str
+    record: DocumentRef
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> EndedDisagreement:
+        read = Fields(raw, where)
+        result = cls(read.sha256("disagreement"), read_ref(read, "record"))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class CorrespondenceUse:
+    """How well the model of a function was compared. ``ended`` are earlier disagreements that don't count now."""
+
     function_id: str
     level: CorrespondenceLevel
     record: DocumentRef | None
+    ended: tuple[EndedDisagreement, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> CorrespondenceUse:
         read = Fields(raw, where)
         result = cls(read.identifier("function_id"), read.enum("level", CorrespondenceLevel),
-                     read.optional("record", lambda name: read_ref(read, name)))
+                     read.optional("record", lambda name: read_ref(read, name)),
+                     read.optional("ended", lambda name: read.items(
+                         name, EndedDisagreement.from_mapping, limit=100_000)) or ())
         read.done()
+        unique_by(result.ended, lambda row: row.disagreement, f"{where}.ended")
         if result.record is None and result.level is not CorrespondenceLevel.NONE:
             raise ValueError(f"{where} claims a level without a record")
         return result
