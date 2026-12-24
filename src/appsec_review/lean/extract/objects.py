@@ -32,13 +32,16 @@ from .pointers import (
     ANYWHERE,
     BRIDGE,
     BY_NUMBER,
+    CLOSED,
     FOR_LATER,
     INLINE,
     KEPT_APART,
+    OF_LIBC,
     RESULT,
     SET_BY_HEADERS,
     STRING,
     TABLES,
+    TYPE_INFO_TABLES,
     ZERO,
     Address,
     Effect,
@@ -130,6 +133,11 @@ class Thing:
     start: Shift = ZERO
     #: For a function: its body, or None if it is not part of the build.
     key: str | None = None
+
+    @property
+    def filled(self) -> bool:
+        """Whether code outside the build stores no address of the program there: see ``CLOSED`` in ``pointers``."""
+        return self.constant or self.kind == "closed"
 
 
 @dataclass(eq=False)
@@ -264,6 +272,10 @@ class Objects:
         #: Stands for the memory in ``outside`` where bytes are copied.
         self.abroad = Thing("copy", "", escaped=True)
         self.cell(self.abroad, ANYWHERE)
+        #: What the program stores through an address that such code gave it, which can be one of ``CLOSED`` memory.
+        self.entered = self.node()
+        self.entering = Thing("copy", "")
+        self.edge(self.cell(self.entering, ANYWHERE), self.entered)
         #: The calls that can lead to every function in ``outside``.
         self.open: dict[int, None] = {}
         #: Holds what is never an address: null, other constants, and text that is loaded as a number.
@@ -552,8 +564,10 @@ class Objects:
                 self.copied(copy, at, n)
             if thing.escaped:
                 self.edge(n, self.unknown)
-                if not thing.constant:
+                if not thing.filled:
                     self.edge(self.unknown, n)
+            if thing.kind == "closed":
+                self.edge(self.entered, n)
         return n
 
     def reader(self, thing: Thing, at: Shift) -> int:
@@ -800,10 +814,19 @@ class Objects:
         if target in m.globals_text:
             g = m.global_var(target)
             if target in TABLES and not m.defines_global(target):
-                table = self.shared(("outside", target), lambda: Thing("variable", target, constant=True))
-                for k, member in enumerate(TABLES[target].split(), 2):
-                    self.edge(self.known(self.thing(unit, member)), self.cell(table, Shift(k * WORD)))
-                return table
+                return self.library_table(unit, target)
+            if target.startswith("_ZTI") and not m.defines_global(target):  # it starts with the address of such a table
+                described = self.shared(("outside", target), lambda: Thing("variable", target, constant=True))
+                if not described.cells:
+                    self.edge(self.known(described, ANYWHERE), self.cell(described, ANYWHERE))
+                    for table in TABLES:
+                        if table.startswith(TYPE_INFO_TABLES):
+                            self.edge(self.known(self.library_table(unit, table), Shift(2 * WORD)), self.cell(described, ZERO))
+                return described
+            if target in OF_LIBC and not m.defines_global(target):
+                variable = self.shared(("outside", target), lambda: Thing("variable", target, WORD))
+                self.edge(self.known(self.closed("libc"), ANYWHERE), self.cell(variable, ZERO))
+                return variable
             if not m.defines_global(target):
                 kind, size = ("variable", WORD) if target in SET_BY_HEADERS else ("library", None)
                 return self.shared(("outside", target), lambda: Thing(kind, target, size))
@@ -834,6 +857,22 @@ class Objects:
         if bodies:
             return self.shared(("function", bodies[0]), lambda: Thing("function", name, key=bodies[0]))
         return self.shared(("function", name), lambda: Thing("function", name))
+
+    def library_table(self, unit: str, name: str) -> Thing:
+        """The virtual table of a library class."""
+        table = self.shared(("outside", name), lambda: Thing("variable", name, constant=True))
+        if not table.cells:
+            for k, member in enumerate(TABLES[name].split(), 2):
+                self.edge(self.known(self.thing(unit, member)), self.cell(table, Shift(k * WORD)))
+        return table
+
+    def closed(self, what: str) -> Thing:
+        """Memory of a library that holds no address of the program unless the program stores it there."""
+        out = self.shared(("closed", what), lambda: Thing("closed", "library"))
+        if not out.cells:
+            self.edge(self.known(out, ANYWHERE), self.cell(out, ANYWHERE))
+            self.leaving[out] = None
+        return out
 
     def shared(self, key: object, make: Callable[[], Thing]) -> Thing:
         if key not in self.things:
@@ -1101,7 +1140,8 @@ class Objects:
         elif op == "recall":
             kept = self.unknown if e.what == "kept" else self.kept.get(e.what)
             if kept is None:
-                kept = self.known(self.own if e.what == "own" else self.library, ANYWHERE)
+                kept = self.known(self.own if e.what == "own" else self.closed(e.what) if e.what in CLOSED else self.library,
+                                  ANYWHERE)
             self.edge(kept, dst)  # type: ignore[arg-type]
         elif op == "call":
             self.call(i, e, dst, src)
@@ -1164,6 +1204,7 @@ class Objects:
                     continue
                 if thing.kind == "library" or thing is self.outside:
                     self.edge(rule[1], self.unknown)
+                    self.edge(rule[1], self.entered)
                 elif isinstance(thing, Group):
                     self.edge(rule[1], self.entry(thing, at, rule[2]))
                 else:
@@ -1198,6 +1239,7 @@ class Objects:
                     continue
                 if thing is self.outside:
                     self.copy(rule[1], ZERO, None, self.abroad, ANYWHERE)
+                    self.copy(rule[1], ZERO, None, self.entering, ANYWHERE)
                 elif isinstance(thing, Group):
                     self.copy(rule[1], ZERO, None, self.sink(thing, at, rule[2]), ZERO)
                 else:
@@ -1330,7 +1372,7 @@ class Objects:
         self.cell(thing, ANYWHERE)  # none for a text
         for n in list(thing.cells.values()):
             self.edge(n, self.unknown)
-            if not thing.constant:
+            if not thing.filled:
                 self.edge(self.unknown, n)
 
     # -- answers -----------------------------------------------------------------------------
