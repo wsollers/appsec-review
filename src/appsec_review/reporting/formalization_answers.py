@@ -141,10 +141,11 @@ class Answer:
     refutation takes from a description instead of their code. ``stops_only`` names those of them where it
     only uses that the function never returns, and a check of the compiled code says the same.
     ``third_party`` names the libraries it takes the behavior of a function from. ``object_facts`` says that it
-    rests on a fact about an object, which leaves aside writes from memory errors elsewhere. ``outside_answers_by``
-    names the agents on whose yes a confirmation needs an answer that the search chose for an outside function, each
-    as ``agent_name`` writes it. ``modelled`` says that the
-    finding got a Lean statement, or that a tool could compile the code its harness needs. The outcome
+    rests on a fact about an object, which leaves aside writes from memory errors elsewhere. ``untried_code`` says
+    that it rests on a model with code that no input of its comparison ran, or with no record of what they ran.
+    ``outside_answers_by`` names the agents on whose yes a confirmation needs an answer that the search chose for an
+    outside function, each as ``agent_name`` writes it. ``modelled`` says that the finding got a Lean statement, or
+    that a tool could compile the code its harness needs. The outcome
     ``not_tested`` is for a tool whose harness nobody could write, because the writing session was blocked or never
     started. It says nothing about the tool, unlike ``undecided``. ``harness_by`` is the model that wrote the harness or
     native test, or that gave a reason for leaving it out. ``favourable`` marks an undecided answer of CBMC or ESBMC
@@ -171,6 +172,7 @@ class Answer:
     stops_only: tuple[str, ...] = ()
     third_party: tuple[str, ...] = ()
     object_facts: bool = False
+    untried_code: bool = False
     outside_answers_by: tuple[str, ...] = ()
     harness_by: str | None = None
     favourable: bool = False
@@ -504,7 +506,11 @@ def _rests_on(run: _Run, part: SavedPart, result: DeterminationResult,
     return {"judged_callers": callers, "judged_threads": threads, "callers_rule_out_input": never_arrives,
             "described": tuple(sorted(described)),
             "stops_only": tuple(sorted(described - effects)), "third_party": tuple(sorted(libraries)),
-            "object_facts": StandingAssumption.NO_EARLIER_MEMORY_ERROR in result.standing_assumptions}
+            "object_facts": StandingAssumption.NO_EARLIER_MEMORY_ERROR in result.standing_assumptions,
+            "untried_code": any(
+                row.level is not CorrespondenceLevel.PROVEN
+                and (row.lines is None or bool(row.lines.not_reached or row.lines.unplaced))
+                for rows in (result, *result.shared) for row in rows.correspondence)}
 
 
 def _library_name(item: ExternalAssumption) -> str:
