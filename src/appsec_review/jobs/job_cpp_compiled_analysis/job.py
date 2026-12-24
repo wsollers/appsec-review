@@ -928,8 +928,8 @@ class _NativeCppExecutor(ContainerExecutor):
 
     def execute(self, request: ExecutionRequest):
         if request.tool_id == "tool-native-cpp" and request.argv and request.argv[0] == "/opt/appsec/native.py":
-            driver_src = self.repository_root / "containers" / "tools" / "native-cpp" / "native.py"
-            if driver_src.is_file() and not driver_src.is_symlink():
+            driver_src = _native_driver(self.repository_root)
+            if driver_src is not None:
                 scratch = request.scratch_root.resolve()
                 scratch.mkdir(parents=True, exist_ok=True)
                 staged_driver = scratch / "_native_driver.py"
@@ -941,6 +941,18 @@ class _NativeCppExecutor(ContainerExecutor):
                     memory=request.memory or NATIVE_CPP_MEMORY,
                 )
         return super().execute(request)
+
+
+def _native_driver(repository_root: Path) -> Path | None:
+    """The checkout's driver script, which replaces the image's own copy, or None to use that copy."""
+    path = repository_root / "containers" / "tools" / "native-cpp" / "native.py"
+    return path if path.is_file() and not path.is_symlink() else None
+
+
+def native_driver_identity(_target: Path | None, _run_root: Path, repository_root: Path) -> str:
+    """The driver decides what the analyzers do, but neither the job's settings nor its image change with it."""
+    driver = _native_driver(repository_root)
+    return hashlib.sha256(canonical_json({"native_driver": file_sha256(driver) if driver else None})).hexdigest()
 
 
 def _lookup_build_receipt(unit: UnitContext, case_id: str) -> Mapping[str, Any] | None:
@@ -4416,6 +4428,7 @@ def build_job(*, executor_factory=None) -> Job:
         schema_identity=SCHEMA,
         implementation_identity=implementation,
         validation_identity=implementation,
+        external_input_identity=native_driver_identity,
         units=values,
         produces=PRODUCES,
         strict_gaps=False,
