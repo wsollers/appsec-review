@@ -372,7 +372,8 @@ def test_a_tested_function_says_which_lines_the_agreed_inputs_reached() -> None:
     one = closed(replace(record, tested=replace(record.tested, places=(row,), returned=88)))
     assert (one.tested.places, one.tested.returned) == ((row,), 88)
     assert closed(replace(record, tested=replace(record.tested, places=()))).tested.places == (), "no line of the target"
-    assert not {"places", "returned"} & set(record.to_dict()["tested"]), "older records keep their identity"
+    older = replace(record, tested=replace(record.tested, places=None, written_at=None))
+    assert not {"places", "returned", "written_at"} & set(older.to_dict()["tested"]), "older records keep their identity"
     for wrong in ({"places": (replace(row, reached=(4, 3)),)}, {"places": (replace(row, not_reached=(4, 4)),)},
                   {"places": (row, row)}, {"places": (ComparedPlaces("src/json.cpp", (), ()),)},
                   {"places": (replace(row, source_path="/usr/include/string"),)}, {"returned": 89}):

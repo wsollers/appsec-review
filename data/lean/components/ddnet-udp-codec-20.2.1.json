@@ -196,7 +196,7 @@
         },
         {
           "precondition_id": "position",
-          "statement": "Reset was called, so the current position, the end and the error flag are set. The end is the buffer plus its size, and the current position is in the buffer or at its end. The error flag is 0 or 1.",
+          "statement": "Reset was called, so the current position, the end and the error flag are set. The end is the buffer plus its size, and the current position is in the buffer or at its end. The error flag is 0 or 1. None of the three pointers is null, because the buffer is a member of the packer in both subclasses and Reset sets the other two from it.",
           "lean_expr": "initialized(this_ + 16, 32 + 1 - 16) ∧ u8(this_ + 32) ≤ 1 ∧ ptr(this_ + 24) = ptr(this_) + u64(this_ + 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ 0 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))",
           "assumption_ids": [
             "PACKER-STATE",
@@ -237,7 +237,7 @@
         },
         {
           "precondition_id": "position",
-          "statement": "Reset was called, so the current position, the end and the error flag are set. The end is the buffer plus its size, and the current position is in the buffer or at its end. The error flag is 0 or 1.",
+          "statement": "Reset was called, so the current position, the end and the error flag are set. The end is the buffer plus its size, and the current position is in the buffer or at its end. The error flag is 0 or 1. None of the three pointers is null, because the buffer is a member of the packer in both subclasses and Reset sets the other two from it.",
           "lean_expr": "initialized(this_ + 16, 32 + 1 - 16) ∧ u8(this_ + 32) ≤ 1 ∧ ptr(this_ + 24) = ptr(this_) + u64(this_ + 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ 0 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))",
           "assumption_ids": [
             "PACKER-STATE",
@@ -287,7 +287,7 @@
         },
         {
           "precondition_id": "position",
-          "statement": "Reset was called, so the current position, the end and the error flag are set. The end is the buffer plus its size, and the current position is in the buffer or at its end. The error flag is 0 or 1.",
+          "statement": "Reset was called, so the current position, the end and the error flag are set. The end is the buffer plus its size, and the current position is in the buffer or at its end. The error flag is 0 or 1. None of the three pointers is null, because the buffer is a member of the packer in both subclasses and Reset sets the other two from it.",
           "lean_expr": "initialized(this_ + 16, 32 + 1 - 16) ∧ u8(this_ + 32) ≤ 1 ∧ ptr(this_ + 24) = ptr(this_) + u64(this_ + 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ 0 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))",
           "assumption_ids": [
             "PACKER-STATE",
@@ -327,7 +327,7 @@
         },
         {
           "precondition_id": "buffer",
-          "statement": "`pData` and `pData + Size` point into one live buffer or just past its end. If `Size` is positive, the bytes between them are initialized, have any values and may be written, and the unpacker itself is not part of them.",
+          "statement": "`pData` and `pData + Size` point into one live buffer or just past its end. If `Size` is positive, the bytes between them are initialized, have any values and may be written, and the unpacker itself is not part of them. `pData` is not null, not even if `Size` is 0, because every caller passes a place in an array.",
           "lean_expr": "(0 ≤ Size.toInt → plain(pData, Size.toInt) ∧ writable(pData, Size.toInt) ∧ separate(this_, 32, pData, Size.toInt)) ∧ (Size.toInt < 0 → readable(pData + Size.toInt, 0 - Size.toInt))",
           "assumption_ids": [
             "UNPACKER-INPUT",
@@ -358,7 +358,7 @@
         },
         {
           "precondition_id": "state",
-          "statement": "Reset was called, and its buffer is still alive and unchanged. So all four fields are set, and the bytes from the current position to the end can be unpacked. They have any values.",
+          "statement": "Reset was called, and its buffer is still alive and unchanged. So all four fields are set, and the bytes from the current position to the end can be unpacked. They have any values. The start, the current position and the end are not null, because Reset is the first call on every unpacker and never gets a null pointer.",
           "lean_expr": "initialized(this_, 24 + 1) ∧ u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ 0 - 2147483648 ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ distance(ptr(this_), ptr(this_ + 16)) ≤ 2147483647 ∧ (0 ≤ distance(ptr(this_), ptr(this_ + 16)) → 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ (distance(ptr(this_), ptr(this_ + 16)) < 0 → ptr(this_ + 8) = ptr(this_)) ∧ (0 < distance(ptr(this_ + 8), ptr(this_ + 16)) → plain(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ writable(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ separate(this_, 32, ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))))",
           "assumption_ids": [
             "UNPACKER-STATE",
@@ -389,7 +389,7 @@
         },
         {
           "precondition_id": "state",
-          "statement": "Reset was called, and its buffer is still alive and unchanged. So all four fields are set, and the bytes from the current position to the end can be unpacked. They have any values.",
+          "statement": "Reset was called, and its buffer is still alive and unchanged. So all four fields are set, and the bytes from the current position to the end can be unpacked. They have any values. The start, the current position and the end are not null, because Reset is the first call on every unpacker and never gets a null pointer.",
           "lean_expr": "initialized(this_, 24 + 1) ∧ u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ 0 - 2147483648 ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ distance(ptr(this_), ptr(this_ + 16)) ≤ 2147483647 ∧ (0 ≤ distance(ptr(this_), ptr(this_ + 16)) → 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ (distance(ptr(this_), ptr(this_ + 16)) < 0 → ptr(this_ + 8) = ptr(this_)) ∧ (0 < distance(ptr(this_ + 8), ptr(this_ + 16)) → plain(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ writable(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ separate(this_, 32, ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))))",
           "assumption_ids": [
             "UNPACKER-STATE",
@@ -420,7 +420,7 @@
         },
         {
           "precondition_id": "state",
-          "statement": "Reset was called, and its buffer is still alive and unchanged. So all four fields are set, and the bytes from the current position to the end can be unpacked. They have any values.",
+          "statement": "Reset was called, and its buffer is still alive and unchanged. So all four fields are set, and the bytes from the current position to the end can be unpacked. They have any values. The start, the current position and the end are not null, because Reset is the first call on every unpacker and never gets a null pointer.",
           "lean_expr": "initialized(this_, 24 + 1) ∧ u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ 0 - 2147483648 ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ distance(ptr(this_), ptr(this_ + 16)) ≤ 2147483647 ∧ (0 ≤ distance(ptr(this_), ptr(this_ + 16)) → 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ (distance(ptr(this_), ptr(this_ + 16)) < 0 → ptr(this_ + 8) = ptr(this_)) ∧ (0 < distance(ptr(this_ + 8), ptr(this_ + 16)) → plain(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ writable(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ separate(this_, 32, ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))))",
           "assumption_ids": [
             "UNPACKER-STATE",
@@ -451,7 +451,7 @@
         },
         {
           "precondition_id": "state",
-          "statement": "Reset was called, and its buffer is still alive and unchanged. So all four fields are set, and the bytes from the current position to the end can be unpacked. They have any values.",
+          "statement": "Reset was called, and its buffer is still alive and unchanged. So all four fields are set, and the bytes from the current position to the end can be unpacked. They have any values. The start, the current position and the end are not null, because Reset is the first call on every unpacker and never gets a null pointer.",
           "lean_expr": "initialized(this_, 24 + 1) ∧ u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ 0 - 2147483648 ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ distance(ptr(this_), ptr(this_ + 16)) ≤ 2147483647 ∧ (0 ≤ distance(ptr(this_), ptr(this_ + 16)) → 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ (distance(ptr(this_), ptr(this_ + 16)) < 0 → ptr(this_ + 8) = ptr(this_)) ∧ (0 < distance(ptr(this_ + 8), ptr(this_ + 16)) → plain(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ writable(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ separate(this_, 32, ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))))",
           "assumption_ids": [
             "UNPACKER-STATE",
@@ -482,7 +482,7 @@
         },
         {
           "precondition_id": "state",
-          "statement": "Reset was called, and its buffer is still alive and unchanged. So all four fields are set, and the bytes from the current position to the end can be unpacked. They have any values.",
+          "statement": "Reset was called, and its buffer is still alive and unchanged. So all four fields are set, and the bytes from the current position to the end can be unpacked. They have any values. The start, the current position and the end are not null, because Reset is the first call on every unpacker and never gets a null pointer.",
           "lean_expr": "initialized(this_, 24 + 1) ∧ u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ 0 - 2147483648 ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ distance(ptr(this_), ptr(this_ + 16)) ≤ 2147483647 ∧ (0 ≤ distance(ptr(this_), ptr(this_ + 16)) → 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ (distance(ptr(this_), ptr(this_ + 16)) < 0 → ptr(this_ + 8) = ptr(this_)) ∧ (0 < distance(ptr(this_ + 8), ptr(this_ + 16)) → plain(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ writable(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ separate(this_, 32, ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))))",
           "assumption_ids": [
             "UNPACKER-STATE",
@@ -513,7 +513,7 @@
         },
         {
           "precondition_id": "state",
-          "statement": "Reset was called, and its buffer is still alive and unchanged. So all four fields are set, and the bytes from the current position to the end can be unpacked. They have any values.",
+          "statement": "Reset was called, and its buffer is still alive and unchanged. So all four fields are set, and the bytes from the current position to the end can be unpacked. They have any values. The start, the current position and the end are not null, because Reset is the first call on every unpacker and never gets a null pointer.",
           "lean_expr": "initialized(this_, 24 + 1) ∧ u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ 0 - 2147483648 ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ distance(ptr(this_), ptr(this_ + 16)) ≤ 2147483647 ∧ (0 ≤ distance(ptr(this_), ptr(this_ + 16)) → 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ (distance(ptr(this_), ptr(this_ + 16)) < 0 → ptr(this_ + 8) = ptr(this_)) ∧ (0 < distance(ptr(this_ + 8), ptr(this_ + 16)) → plain(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ writable(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ separate(this_, 32, ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))))",
           "assumption_ids": [
             "UNPACKER-STATE",
@@ -554,7 +554,7 @@
         },
         {
           "precondition_id": "position",
-          "statement": "Reset was called, so the current position, the end and the error flag are set. The end is the buffer plus its size, and the current position is in the buffer or at its end. The error flag is 0 or 1.",
+          "statement": "Reset was called, so the current position, the end and the error flag are set. The end is the buffer plus its size, and the current position is in the buffer or at its end. The error flag is 0 or 1. None of the three pointers is null, because the buffer is a member of the packer in both subclasses and Reset sets the other two from it.",
           "lean_expr": "initialized(this_ + 16, 32 + 1 - 16) ∧ u8(this_ + 32) ≤ 1 ∧ ptr(this_ + 24) = ptr(this_) + u64(this_ + 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ 0 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))",
           "assumption_ids": [
             "PACKER-STATE",
@@ -616,7 +616,7 @@
         },
         {
           "precondition_id": "position",
-          "statement": "Reset was called, so the current position, the end and the error flag are set. The end is the buffer plus its size, and the current position is in the buffer or at its end. The error flag is 0 or 1.",
+          "statement": "Reset was called, so the current position, the end and the error flag are set. The end is the buffer plus its size, and the current position is in the buffer or at its end. The error flag is 0 or 1. None of the three pointers is null, because the buffer is a member of the packer in both subclasses and Reset sets the other two from it.",
           "lean_expr": "initialized(this_ + 16, 32 + 1 - 16) ∧ u8(this_ + 32) ≤ 1 ∧ ptr(this_ + 24) = ptr(this_) + u64(this_ + 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ 0 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))",
           "assumption_ids": [
             "PACKER-STATE",
@@ -668,7 +668,7 @@
         },
         {
           "precondition_id": "state",
-          "statement": "Reset was called, and its buffer is still alive and unchanged. So all four fields are set, and the bytes from the current position to the end can be unpacked. They have any values.",
+          "statement": "Reset was called, and its buffer is still alive and unchanged. So all four fields are set, and the bytes from the current position to the end can be unpacked. They have any values. The start, the current position and the end are not null, because Reset is the first call on every unpacker and never gets a null pointer.",
           "lean_expr": "initialized(this_, 24 + 1) ∧ u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ 0 - 2147483648 ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ distance(ptr(this_), ptr(this_ + 16)) ≤ 2147483647 ∧ (0 ≤ distance(ptr(this_), ptr(this_ + 16)) → 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ (distance(ptr(this_), ptr(this_ + 16)) < 0 → ptr(this_ + 8) = ptr(this_)) ∧ (0 < distance(ptr(this_ + 8), ptr(this_ + 16)) → plain(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ writable(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ separate(this_, 32, ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))))",
           "assumption_ids": [
             "UNPACKER-STATE",
@@ -699,7 +699,7 @@
         },
         {
           "precondition_id": "state",
-          "statement": "Reset was called, and its buffer is still alive and unchanged. So all four fields are set, and the bytes from the current position to the end can be unpacked. They have any values.",
+          "statement": "Reset was called, and its buffer is still alive and unchanged. So all four fields are set, and the bytes from the current position to the end can be unpacked. They have any values. The start, the current position and the end are not null, because Reset is the first call on every unpacker and never gets a null pointer.",
           "lean_expr": "initialized(this_, 24 + 1) ∧ u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ 0 - 2147483648 ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ distance(ptr(this_), ptr(this_ + 16)) ≤ 2147483647 ∧ (0 ≤ distance(ptr(this_), ptr(this_ + 16)) → 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ (distance(ptr(this_), ptr(this_ + 16)) < 0 → ptr(this_ + 8) = ptr(this_)) ∧ (0 < distance(ptr(this_ + 8), ptr(this_ + 16)) → plain(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ writable(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ separate(this_, 32, ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))))",
           "assumption_ids": [
             "UNPACKER-STATE",
@@ -730,7 +730,7 @@
         },
         {
           "precondition_id": "state",
-          "statement": "Reset was called, and its buffer is still alive and unchanged. So all four fields are set, and the bytes from the current position to the end can be unpacked. They have any values.",
+          "statement": "Reset was called, and its buffer is still alive and unchanged. So all four fields are set, and the bytes from the current position to the end can be unpacked. They have any values. The start, the current position and the end are not null, because Reset is the first call on every unpacker and never gets a null pointer.",
           "lean_expr": "initialized(this_, 24 + 1) ∧ u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ 0 - 2147483648 ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ distance(ptr(this_), ptr(this_ + 16)) ≤ 2147483647 ∧ (0 ≤ distance(ptr(this_), ptr(this_ + 16)) → 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ (distance(ptr(this_), ptr(this_ + 16)) < 0 → ptr(this_ + 8) = ptr(this_)) ∧ (0 < distance(ptr(this_ + 8), ptr(this_ + 16)) → plain(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ writable(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ separate(this_, 32, ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))))",
           "assumption_ids": [
             "UNPACKER-STATE",
@@ -772,7 +772,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12CVariableInt4PackEPhii",
-          "sha256": "f574fc93a3802ec639289a26c57a42af4a8e2e8eeb1798ce24786cd2bba7e6e7"
+          "sha256": "803d397fa5eb0a764a9079444c6f91f35b39a85a7d60a5113a781303c6746c79"
         }
       ],
       "keepers": null
@@ -794,7 +794,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12CVariableInt6UnpackEPKhPii",
-          "sha256": "dd7efb3221853c2e9aeaf6fb5270af7f21c036750318435f13c81501f41c4340"
+          "sha256": "35de473a639fcbb4b6d6c2403f5e3f0f871f0efbfd6c0d984bb1e10d37092c47"
         }
       ],
       "keepers": null
@@ -816,7 +816,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12CVariableInt6UnpackEPKhPii",
-          "sha256": "dd7efb3221853c2e9aeaf6fb5270af7f21c036750318435f13c81501f41c4340"
+          "sha256": "35de473a639fcbb4b6d6c2403f5e3f0f871f0efbfd6c0d984bb1e10d37092c47"
         }
       ],
       "keepers": null
@@ -841,12 +841,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12CVariableInt8CompressEPKviPvi",
-          "sha256": "d7013cc6d850520da5a272307a21912905eaca7275e740ab32dc45806092c949"
+          "sha256": "5befbd8275ce38fdb0919e42b6010b1aa235d58cbb1c0eebe034ed33bb474153"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN13CDemoRecorder5WriteEiPKvi",
-          "sha256": "291dfa2d79b19c1516dde7be7f986703a8870ab1526eb8a7debc9bc1b601f3c7"
+          "sha256": "cca09c7857dff2e28cea3bed2a9bc46ec5c63705e9fae996fa7ef1f505edbef3"
         }
       ],
       "keepers": null
@@ -872,7 +872,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12CVariableInt10DecompressEPKviPvi",
-          "sha256": "528b065bc633d3b43f7ec5c389d1f6738a0b8f5aeb6f1068e4374fd581060685"
+          "sha256": "6b0fe14d1aa73231ea407052dbb0fd337f05128d77798fcc1a2aa8c657e6aeb0"
         }
       ],
       "keepers": null
@@ -880,9 +880,9 @@
     {
       "assumption_id": "UNPACKER-INPUT",
       "kind": "caller_obligation",
-      "statement": "CUnpacker::Reset gets a pointer into one live buffer, and `Size` leads to a place in the same buffer or just past its end. If `Size` is positive, the unpacker is not part of these bytes, and they are initialized and may be written, although the parameter is a pointer to const. The values of the bytes are not limited in any way.",
+      "statement": "CUnpacker::Reset gets a pointer into one live buffer, and `Size` leads to a place in the same buffer or just past its end. The pointer is never null, not even if `Size` is 0. If `Size` is positive, the unpacker is not part of these bytes, and they are initialized and may be written, although the parameter is a pointer to const. The values of the bytes are not limited in any way.",
       "guarantor": "caller",
-      "guarantor_detail": "Messages and connectionless packets lie in the receive buffer or a copy of it, within the size that UnpackPacket or FetchChunk found: server.cpp:1760, 3087; register.cpp:704; network_server.cpp:473-485; client.cpp:1418, 1641; sixup_translate_connless.cpp:12; twping.cpp:75. Others are messages that the program packed itself (client.cpp:1669), recorded messages (client.cpp:2797) or items of a checked snapshot (client.cpp:2445).",
+      "guarantor_detail": "Every pointer leads into an array. Packets lie in the receive buffer or a copy, within the size that UnpackPacket or FetchChunk found: server.cpp:1760, 3087; register.cpp:704; network_server.cpp:473-485; client.cpp:1418, 1641; sixup_translate_connless.cpp:12; twping.cpp:75; teehistorian.cpp:504. Others are messages the program packed itself (client.cpp:1669), recorded ones (client.cpp:2797) or items of a checked snapshot (client.cpp:2445).",
       "formal_role": "hypothesis",
       "lean_expr": "(0 ≤ Size.toInt → plain(pData, Size.toInt) ∧ writable(pData, Size.toInt) ∧ separate(this_, 32, pData, Size.toInt)) ∧ (Size.toInt < 0 → readable(pData + Size.toInt, 0 - Size.toInt))",
       "origin": "model",
@@ -902,7 +902,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker5ResetEPKvi",
-          "sha256": "4cb1c62dc78cdc9122d21ec8c6b16b1efce7d08c2238b3a8ca82f1b298bf556e"
+          "sha256": "fcf7384b534ffab6ab7f93c0353f911f1aa74014e4042d14df71ec394dafbf1a"
         },
         {
           "kind": "function_closure",
@@ -975,32 +975,32 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker6GetIntEv",
-          "sha256": "1327c72f50bf03941e540cbe894b971f895d8685850cf4bd268cd86805a5a4cb"
+          "sha256": "e8ecd57ac39e77a22928b2d6edc8356b5f32c68424db14b80f5677785b56f4b7"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker6GetRawEi",
-          "sha256": "b92351335eb3dd88a65eab5c8f164a0c1cb5545530c213ab6d1c6240e14badad"
+          "sha256": "9e61a5c392796dafe0af80ae45167e2de8e9ab4b005e6edb40edde583f8867ba"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker9GetStringEi",
-          "sha256": "9534e949183f6967a2d3d8ee162fab9fd0f13b122afb06cc712d39a9d29db06a"
+          "sha256": "87b82d20af1d7e91ffa1a311e7889636dd97c14b27890db94efa98fd39157605"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CUnpacker12CompleteDataEv",
-          "sha256": "0dcbc7645bd8cea257de7d2c528c3e876822399b98db8c2f8ed7f611521e6b10"
+          "sha256": "e3bb0f8f249169fa7984633d9f0c7e4ce0e550f7659e1708c684f67340328e43"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CUnpacker12CompleteSizeEv",
-          "sha256": "c6c3edd42ce4f24f659390e999b87411eb31be62e395144aecff5056318e5c2d"
+          "sha256": "2c515ac71faa7e0ae65b30d1fd52f4187176b4e01c5c37aa27193660336f8a54"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CUnpacker5ErrorEv",
-          "sha256": "47040fedb4142cfee737b83be96f1dc046f4a04f980781c4a429d1276250802d"
+          "sha256": "b785762b3c98f8c1b8a626db803049fab211225eba0b03bd4d7b68d3c09ee8a3"
         }
       ],
       "keepers": null
@@ -1008,7 +1008,7 @@
     {
       "assumption_id": "UNPACKER-STATE",
       "kind": "data_invariant",
-      "statement": "The class keeps this fact: all four fields are set, and the error flag is 0 or 1. The start, the current position and the end point into one live buffer or just past its end, and the current position is not before the start. If the end is not before the start, the current position is not behind the end. Otherwise it is still at the start. The bytes from the current position to the end are initialized, may be written and are not part of the unpacker. This holds when Reset returns. Every other method keeps it, and so does `CUuidManager::UnpackUuid`, which reads a UUID with GetRaw. In this build, only these functions write CUnpacker.m_pStart, CUnpacker.m_pCurrent, CUnpacker.m_pEnd, CUnpacker.m_Error through a pointer, reference or object of the class: CUnpacker::Reset (packer.cpp:96), CUnpacker::GetInt (packer.cpp:104), CUnpacker::GetUncompressedInt (packer.cpp:139), CUnpacker::GetString (packer.cpp:169), CUnpacker::GetRaw (packer.cpp:206).",
+      "statement": "The class keeps this fact: all four fields are set, and the error flag is 0 or 1. The start, the current position and the end point into one live buffer or just past its end, so none of them is null, and the current position is not before the start. If the end is not before the start, the current position is not behind the end. Otherwise it is still at the start. The bytes from the current position to the end are initialized, may be written and are not part of the unpacker. This holds when Reset returns, because Reset never gets a null pointer. Every other method keeps it, and so does `CUuidManager::UnpackUuid`, which reads a UUID with GetRaw. In this build, only these functions write CUnpacker.m_pStart, CUnpacker.m_pCurrent, CUnpacker.m_pEnd, CUnpacker.m_Error through a pointer, reference or object of the class: CUnpacker::Reset (packer.cpp:96), CUnpacker::GetInt (packer.cpp:104), CUnpacker::GetUncompressedInt (packer.cpp:139), CUnpacker::GetString (packer.cpp:169), CUnpacker::GetRaw (packer.cpp:206).",
       "guarantor": "component_owner",
       "guarantor_detail": "Reset stores the buffer's start, the start plus an `int`, and a cleared flag (packer.cpp:96-102). The getters only move the current position, forward and no further than the end, and only set the flag (packer.cpp:104-222). The four fields are private, and the class has no friend and no subclass (packer.h:53-79).",
       "formal_role": "hypothesis",
@@ -1023,7 +1023,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
+          "sha256": "c6fbd1793587e747ac341c3c819f626f3e0fcd156ce59b9741f23dd596cc0b41"
         }
       ],
       "keepers": {
@@ -1095,22 +1095,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker5ResetEv",
-          "sha256": "bda35ba33aa0825c2617101f16de6959caa79ef20019eab89ea477ac5ac35b31"
+          "sha256": "992ac1172848f84630b6e87e13508a0eed2054b8eb8f6846ed28400b067d8eaf"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker6AddIntEi",
-          "sha256": "cd0ac48dd117abe87cac6109361d19934d6ff18ad26be29f9d2a97fa79d01257"
+          "sha256": "997d3c7cdf6a3601ef0b49f4a5e2f4d64dec7e6709d9b013d14ac72b5f66f1d0"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker6AddRawEPKvi",
-          "sha256": "604a54e43563dcc04975df63c64f3b94ba36bd75974fc46224fc3c6a96f212c8"
+          "sha256": "ad7e21dc87bbc7236b4bdca89a3901d33cf16251fa5df5c92673cdd100022581"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker9AddStringEPKcib",
-          "sha256": "8a7d0b0f542e75079344d1a42485fef8876899a787f85a82ebf8099557b28c21"
+          "sha256": "f853d495bdddce5749ffe16ae4ff1920f8fd10086c7432443c1783b8a787ce87"
         },
         {
           "kind": "direct_callers",
@@ -1120,17 +1120,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK15CAbstractPacker4DataEv",
-          "sha256": "b186ab41cca0f5bda27955bc74d8be291c62948f02c8e4ff5b017aabf55342bb"
+          "sha256": "a3cde5b7081d3a50033ec159bab706fa79c25876bc2b3af7f49741b998837e5c"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK15CAbstractPacker4SizeEv",
-          "sha256": "b3dd6f84f575a41d20ad93fa8943f01eff735aec1d4a6187d214c7928c7c5516"
+          "sha256": "598f69d8590512972fc2daf98369575a8ca2d6a9961ae60dc2d35964a3fb3093"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK15CAbstractPacker5ErrorEv",
-          "sha256": "9633d95c083bc90beb7b628f35e620d444159b4e6e9a6ae07cb765564e088994"
+          "sha256": "e5261950536f848cde54837b4136113bf85bfefa51a79b360ec101e9d7b5c0e1"
         }
       ],
       "keepers": null
@@ -1152,7 +1152,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
+          "sha256": "c6fbd1793587e747ac341c3c819f626f3e0fcd156ce59b9741f23dd596cc0b41"
         }
       ],
       "keepers": {
@@ -1184,7 +1184,7 @@
     {
       "assumption_id": "PACKER-STATE",
       "kind": "data_invariant",
-      "statement": "The class keeps this fact: the current position, the end and the error flag are set, buffer ≤ current ≤ end, the end is the buffer plus its size, and the error flag is 0 or 1. It holds when Reset returns, and AddInt keeps it. AddRaw keeps it if `Size` is not negative, and so does `CUuidManager::PackUuid`, which adds 16 bytes with AddRaw. AddString keeps it if at least one byte of the buffer is free when it is called. In this build, only these functions write CAbstractPacker.m_pCurrent, CAbstractPacker.m_pEnd, CAbstractPacker.m_Error through a pointer, reference or object of the class: CAbstractPacker::Reset (packer.cpp:16), CAbstractPacker::AddInt (packer.cpp:23), CAbstractPacker::AddString (packer.cpp:37), CAbstractPacker::AddRaw (packer.cpp:81).",
+      "statement": "The class keeps this fact: the current position, the end and the error flag are set, buffer ≤ current ≤ end, the end is the buffer plus its size, and the error flag is 0 or 1. None of the three pointers is null, because the buffer is a member of the packer in both subclasses. The fact holds when Reset returns, and AddInt keeps it. AddRaw keeps it if `Size` is not negative, and so does `CUuidManager::PackUuid`, which adds 16 bytes with AddRaw. AddString keeps it if at least one byte of the buffer is free when it is called. In this build, only these functions write CAbstractPacker.m_pCurrent, CAbstractPacker.m_pEnd, CAbstractPacker.m_Error through a pointer, reference or object of the class: CAbstractPacker::Reset (packer.cpp:16), CAbstractPacker::AddInt (packer.cpp:23), CAbstractPacker::AddString (packer.cpp:37), CAbstractPacker::AddRaw (packer.cpp:81).",
       "guarantor": "component_owner",
       "guarantor_detail": "Reset sets the three fields (packer.cpp:16-21). The Add methods compare with the end before they move the position forward (packer.cpp:23-94). All fields are private, so the two subclasses cannot write them either (packer.h:11-32).",
       "formal_role": "hypothesis",
@@ -1198,7 +1198,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
+          "sha256": "c6fbd1793587e747ac341c3c819f626f3e0fcd156ce59b9741f23dd596cc0b41"
         }
       ],
       "keepers": {
@@ -1248,7 +1248,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker9AddStringEPKcib",
-          "sha256": "8a7d0b0f542e75079344d1a42485fef8876899a787f85a82ebf8099557b28c21"
+          "sha256": "f853d495bdddce5749ffe16ae4ff1920f8fd10086c7432443c1783b8a787ce87"
         }
       ],
       "keepers": null
@@ -1275,7 +1275,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker6AddRawEPKvi",
-          "sha256": "604a54e43563dcc04975df63c64f3b94ba36bd75974fc46224fc3c6a96f212c8"
+          "sha256": "ad7e21dc87bbc7236b4bdca89a3901d33cf16251fa5df5c92673cdd100022581"
         }
       ],
       "keepers": null
@@ -1294,22 +1294,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker5ResetEv",
-          "sha256": "bda35ba33aa0825c2617101f16de6959caa79ef20019eab89ea477ac5ac35b31"
+          "sha256": "992ac1172848f84630b6e87e13508a0eed2054b8eb8f6846ed28400b067d8eaf"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker6AddIntEi",
-          "sha256": "cd0ac48dd117abe87cac6109361d19934d6ff18ad26be29f9d2a97fa79d01257"
+          "sha256": "997d3c7cdf6a3601ef0b49f4a5e2f4d64dec7e6709d9b013d14ac72b5f66f1d0"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker6AddRawEPKvi",
-          "sha256": "604a54e43563dcc04975df63c64f3b94ba36bd75974fc46224fc3c6a96f212c8"
+          "sha256": "ad7e21dc87bbc7236b4bdca89a3901d33cf16251fa5df5c92673cdd100022581"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker9AddStringEPKcib",
-          "sha256": "8a7d0b0f542e75079344d1a42485fef8876899a787f85a82ebf8099557b28c21"
+          "sha256": "f853d495bdddce5749ffe16ae4ff1920f8fd10086c7432443c1783b8a787ce87"
         },
         {
           "kind": "direct_callers",
@@ -1319,17 +1319,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK15CAbstractPacker4DataEv",
-          "sha256": "b186ab41cca0f5bda27955bc74d8be291c62948f02c8e4ff5b017aabf55342bb"
+          "sha256": "a3cde5b7081d3a50033ec159bab706fa79c25876bc2b3af7f49741b998837e5c"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK15CAbstractPacker4SizeEv",
-          "sha256": "b3dd6f84f575a41d20ad93fa8943f01eff735aec1d4a6187d214c7928c7c5516"
+          "sha256": "598f69d8590512972fc2daf98369575a8ca2d6a9961ae60dc2d35964a3fb3093"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK15CAbstractPacker5ErrorEv",
-          "sha256": "9633d95c083bc90beb7b628f35e620d444159b4e6e9a6ae07cb765564e088994"
+          "sha256": "e5261950536f848cde54837b4136113bf85bfefa51a79b360ec101e9d7b5c0e1"
         }
       ],
       "keepers": null
@@ -1363,37 +1363,37 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker5ResetEPKvi",
-          "sha256": "4cb1c62dc78cdc9122d21ec8c6b16b1efce7d08c2238b3a8ca82f1b298bf556e"
+          "sha256": "fcf7384b534ffab6ab7f93c0353f911f1aa74014e4042d14df71ec394dafbf1a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker6GetIntEv",
-          "sha256": "1327c72f50bf03941e540cbe894b971f895d8685850cf4bd268cd86805a5a4cb"
+          "sha256": "e8ecd57ac39e77a22928b2d6edc8356b5f32c68424db14b80f5677785b56f4b7"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker6GetRawEi",
-          "sha256": "b92351335eb3dd88a65eab5c8f164a0c1cb5545530c213ab6d1c6240e14badad"
+          "sha256": "9e61a5c392796dafe0af80ae45167e2de8e9ab4b005e6edb40edde583f8867ba"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker9GetStringEi",
-          "sha256": "9534e949183f6967a2d3d8ee162fab9fd0f13b122afb06cc712d39a9d29db06a"
+          "sha256": "87b82d20af1d7e91ffa1a311e7889636dd97c14b27890db94efa98fd39157605"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CUnpacker12CompleteDataEv",
-          "sha256": "0dcbc7645bd8cea257de7d2c528c3e876822399b98db8c2f8ed7f611521e6b10"
+          "sha256": "e3bb0f8f249169fa7984633d9f0c7e4ce0e550f7659e1708c684f67340328e43"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CUnpacker12CompleteSizeEv",
-          "sha256": "c6c3edd42ce4f24f659390e999b87411eb31be62e395144aecff5056318e5c2d"
+          "sha256": "2c515ac71faa7e0ae65b30d1fd52f4187176b4e01c5c37aa27193660336f8a54"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CUnpacker5ErrorEv",
-          "sha256": "47040fedb4142cfee737b83be96f1dc046f4a04f980781c4a429d1276250802d"
+          "sha256": "b785762b3c98f8c1b8a626db803049fab211225eba0b03bd4d7b68d3c09ee8a3"
         }
       ],
       "keepers": null
@@ -1412,7 +1412,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN7CPackerC2Ev",
-          "sha256": "4d0e52d41801efc47bcd6ea1dccfa2d5db51ccd279eb3ffccaf2e6dda5f7a2b0"
+          "sha256": "6197b8b9be653d64122db4e00b99d7f3e5060dbc65c4b1db6be0c8548cd95a94"
         }
       ],
       "keepers": null
@@ -1456,7 +1456,7 @@
     },
     {
       "subject": "What the global variables hold that these functions read",
-      "reason": "No condition says yet which values the configuration (g_Config) has or whether the two files of the network log are open. What depends on them stays undecided."
+      "reason": "No condition says yet which values the configuration (g_Config) has or whether the network log is on. What depends on them stays undecided."
     },
     {
       "subject": "Inline functions of the UDP headers that no compiled file calls",
