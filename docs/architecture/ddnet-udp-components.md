@@ -241,7 +241,9 @@ expression. Each component names it in an `[[assumption]]` with only the ID and 
 `ended` and `wordings`. The tool states the fact in each contract in the same words and names the other
 contracts, because it is proved only when all of them have proved their part.
 
-`starts_by` names an assumption about whoever creates the object with the fact already true.
+`starts_by` names an assumption about whoever creates the object with the fact already true. `needs` names the
+other facts that a function needs to keep this one, mostly one that says where a stored pointer leads. For a shared
+fact it belongs in the `[[fact]]` row, because every contract has to name the same ones.
 
 A `[[require]]` with `confirms_only = true` states a limit that only the order of calls keeps. A
 counterexample has to respect it, but a proof cannot use it.

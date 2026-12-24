@@ -283,7 +283,8 @@ def test_contracts_that_share_a_fact_state_it_alike_and_name_each_other(udp_mode
                  for component, name, names in (("ring", "CRing<int>::Init", ["this_"]), ("ring", "CRing<int>::Clear", ["this_"]),
                                                 ("list", "CList::Take", ["this_", "pRing"]), ("open", "COpen::Fill", ["this_"]))]
     monkeypatch.setattr(udp_model, "contract_function", lambda row, role: SimpleNamespace(function_id=row.key))
-    fact = {"id": "ROOM", "statement": "The ring has room.", "why": "", "state": ["CRing.m_Size"], "lean": "1 ≤ u32(this_)"}
+    fact = {"id": "ROOM", "statement": "The ring has room.", "why": "", "state": ["CRing.m_Size"], "lean": "1 ≤ u32(this_)",
+            "needs": ["PLACE"]}
     take = {"id": "ROOM", "kept": ["CList::Take"], "wordings": [["CList::.*", "1 ≤ u32(pRing)"]], "starts_by": "NEW-RING"}
     duty = {"id": "NEW-RING", "kind": "caller_obligation", "guarantor": "caller", "statement": "It starts with room.", "why": ""}
 
@@ -305,11 +306,11 @@ def test_contracts_that_share_a_fact_state_it_alike_and_name_each_other(udp_mode
     assert [ring[key] for key in same] == [part[key] for key in same] and ring["lean_expr"] == "1 ≤ u32(this_)"
     assert ring["keepers"] == {
         "classes": ["CRing<int>"], "established_by": ["CRing<int>::Init"], "kept_by": ["CRing<int>::Clear"], "ended_by": [],
-        "wordings": [], "contracts": ["ddnet-udp.list"]}
+        "wordings": [], "contracts": ["ddnet-udp.list"], "needs": ["PLACE"]}
     assert part["keepers"] == {
         "classes": ["CRing<int>"], "established_by": [], "kept_by": ["CList::Take"], "ended_by": [],
         "wordings": [{"function_id": "CList::Take", "lean_expr": "1 ≤ u32(pRing)"}], "contracts": ["ddnet-udp.ring"],
-        "starts_by": "NEW-RING"}
+        "starts_by": "NEW-RING", "needs": ["PLACE"]}
     assert (start["formal_role"], start["lean_expr"]) == ("ambient", None)
     writer = udp_model.ContractWriter(SimpleNamespace(**vars(d), graph=None), shared["component"][1])
     with pytest.raises(SystemExit, match="NEW-RING supports no precondition, so the pin direct_callers has to name a function"):
