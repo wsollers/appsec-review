@@ -18,6 +18,7 @@ import subprocess
 import pytest
 
 from appsec_review.lean.contracts import ALLOWED_STANDARD_AXIOMS, LEAN_IMAGE_TAG_DEFAULT
+from appsec_review.lean.determination import checker as checker_module
 from appsec_review.lean.determination.checker import (
     CompiledModel,
     ProofCheck,
@@ -543,3 +544,36 @@ def Library.box.Lawful (count : CxxModel.Ptr → Nat) : Prop := count .null = 1
     assert done.evidence.problems(statement.sha256_with(support_digest()), checker.tool, proof_library_digest()) == ()
     assert check("⟨fun _ => 1, sorry⟩").refusal is Refusal.AXIOM_NOT_ALLOWED
     assert check("⟨fun _ => 2, one⟩").refusal is Refusal.DOES_NOT_COMPILE
+
+
+def test_the_library_and_the_statement_may_have_modules_of_one_package(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The statement has a helper that the library has too, and one from before the library was changed."""
+    both = StatementModule("Helpers.both", "import CxxModel\ndef Helpers.both (n : Nat) : Prop := n = 1\n")
+    older = StatementModule("Helpers.older", "import CxxModel\ndef Helpers.older (n : Nat) : Prop := n < 2\n")
+    monkeypatch.setattr(checker_module, "proof_library_modules", lambda: {
+        "CxxProof": "import CxxModel\nimport CxxProof.Helpers\n",
+        "CxxProof.Helpers": "import Helpers.both\nimport Helpers.newer\n"
+                            "theorem CxxProof.both_one : Helpers.both 1 := rfl\n"
+                            "theorem CxxProof.newer_one : Helpers.newer 1 := Nat.one_pos\n",
+        both.name: both.source,
+        "Helpers.newer": "import CxxModel\ndef Helpers.newer (n : Nat) : Prop := 0 < n\n"})
+    checker = ProofChecker(ROOT, tmp_path / "run")
+
+    def check(constant: str, first: StatementModule) -> ProofCheck:
+        statement = LeanStatement(f"Stated.{constant}", f"Stated.{constant}.statement", ("CxxModel", first.name, older.name),
+                                  f"def Stated.{constant}.statement : Prop := Helpers.both 1 ∧ Helpers.older 1\n",
+                                  (first, older))
+        question = checker.prepare_alone(statement)
+        return checker.check(question, THEOREM, (
+            f"import CxxProof\nimport Stated.{constant}\n"
+            f"theorem {THEOREM} : Stated.{constant}.statement := by\n"
+            "  have := CxxProof.newer_one\n"
+            "  exact ⟨CxxProof.both_one, by unfold Helpers.older; omega⟩\n"))
+
+    done = check("same", both)
+    assert done.evidence is not None and done.evidence.library_sha256 is not None, done.detail
+    # A name stands for one text. If it doesn't, the library's text is not taken for the statement's.
+    other = replace(both, source=both.source.replace("n = 1", "n = 1 ∧ 0 < n"))
+    done = check("changed", other)
+    assert done.evidence is None and done.refusal is Refusal.REDEFINED_CONSTANT, done.detail

@@ -210,6 +210,11 @@ def ends_program(statement: str) -> bool:
     return _ENDS.match(statement) is not None
 
 
+def always_throws(lean_expr: str | None) -> bool:
+    """Whether a description says that every call it covers throws, so that none comes back."""
+    return lean_expr is not None and lean_expr.split(";")[0].strip() == "throws"
+
+
 def stop_name(assumption_id: str, statement: str) -> str | None:
     """The name with which the model stops at this function, or None if the program does not end there."""
     found = _ENDS.match(statement)

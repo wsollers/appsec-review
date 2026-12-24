@@ -545,6 +545,22 @@
           ]
         },
         {
+          "precondition_id": "save-string-place",
+          "statement": "The std::string at raw is no part of a global or static variable.",
+          "lean_expr": "not_in_variable(raw)",
+          "assumption_ids": [
+            "save-string-place"
+          ]
+        },
+        {
+          "precondition_id": "save-text-place",
+          "statement": "The text of raw is no part of a global or static variable.",
+          "lean_expr": "not_in_variable(ptr(raw))",
+          "assumption_ids": [
+            "save-text-place"
+          ]
+        },
+        {
           "precondition_id": "memory",
           "statement": "Every request for memory succeeds.",
           "lean_expr": "allocations_succeed",
@@ -1908,6 +1924,60 @@
         "third_party/studio_compat/httplib.h: Server::handle_connection",
         "app/src/api.cpp: main, set_payload_max_length",
         "app/src/media.hpp: archive_limit",
+        "app/src/save_crash_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera20parse_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+        }
+      ]
+    },
+    {
+      "assumption_id": "save-string-place",
+      "kind": "caller_obligation",
+      "statement": "raw does not lie in a global or static variable. The save handler passes the body of a Request that is a local variable of handle_connection, and the test program passes strings that are local variables of its main function. Nothing else calls the function.",
+      "guarantor": "caller",
+      "guarantor_detail": "The save handler, with the request of the HTTP server, and the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "not_in_variable(raw)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_crash.cpp: register_save_crash_routes, the parse_save_container call",
+        "third_party/studio_compat/httplib.h: Server::handle_connection, req",
+        "app/src/save_crash_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera20parse_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+        }
+      ]
+    },
+    {
+      "assumption_id": "save-text-place",
+      "kind": "caller_obligation",
+      "statement": "The text of raw does not lie in a global or static variable. A std::string keeps its text inside the string object or in memory that it requested. The save handler passes the body of a Request that is a local variable of handle_connection, and the test program passes strings that are local variables of its main function. Nothing else calls the function.",
+      "guarantor": "caller",
+      "guarantor_detail": "The save handler, with the request of the HTTP server, and the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "not_in_variable(ptr(raw))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_crash.cpp: register_save_crash_routes, the parse_save_container call",
+        "third_party/studio_compat/httplib.h: Server::handle_connection, req",
         "app/src/save_crash_test.cpp: main"
       ],
       "describes": [
@@ -3897,7 +3967,12 @@
   "libraries": [
     {
       "library_id": "glibc-2.39",
-      "sha256": "26ca47362483fad5d7c1ea96b73316b5e5cd68791e23028bb7eced2bd7964b53",
+      "sha256": "e681940ba56f360e35aab6e4d5c8461391169ffcc56802a7331a367c551cd15a",
+      "sizes": []
+    },
+    {
+      "library_id": "libstdcxx-14.2.0",
+      "sha256": "326284dff4a4dcb147d8a7c8c1bd442a2736a151ec518dc065a82b6f602633a1",
       "sizes": []
     }
   ]

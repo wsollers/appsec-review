@@ -56,7 +56,7 @@ from appsec_review.lean.determination.description_tests import (
     needed,
     tests_id,
 )
-from appsec_review.lean.determination.disagreements import model_disagreement
+from appsec_review.lean.determination.disagreements import KnownDisagreements, model_disagreement
 from appsec_review.lean.determination.facts import FactProof, FactStatement, fact_needs, index_facts
 from appsec_review.lean.determination.identity import (
     Agent,
@@ -249,6 +249,8 @@ class Target:
     recorded: tuple[tuple[str, Mapping[str, Any] | None], ...] = ()
     #: The test environment of the comparisons.
     harness: str = "native"
+    #: How many files the build compiles, with the incomplete ones. None is an older inventory.
+    files: int | None = None
 
     def changed(self, name: str, *changed: FunctionFingerprint, removed: tuple[str, ...] = (),
                 **settings: Any) -> Target:
@@ -267,7 +269,7 @@ class Target:
         own = any(row.linkage_name == "main" for row in self.functions)
         return CallGraph(closed(SnapshotInventory(
             f"inventory-{self.name}", self.snapshot, "release", V.RepresentationKind.LLVM_IR, "rules-1",
-            tool("extractor"), self.functions if own else (*self.functions, MAIN), self.incomplete)))
+            tool("extractor"), self.functions if own else (*self.functions, MAIN), self.incomplete, self.files)))
 
     @cached_property
     def assumption(self) -> ExternalAssumption:
@@ -378,7 +380,7 @@ class Target:
             for row in manifest.functions if row.modeled and row.function_id not in records}
         return replace(bare, correspondences=records, others={row.component: row.state for row in self.beside},
                        facts=index_facts(self.fact_proofs, self.checker, self.library), proof_library_sha256=self.library,
-                       disagreements=())
+                       disagreements=KnownDisagreements())
 
     @cached_property
     def fact_statements(self) -> tuple[FactStatement, ...]:
@@ -671,10 +673,11 @@ def follows(result: DeterminationResult, previous: RoundBundle,
 
 
 def seen(target: Target, name: str = "parse", kind: V.DisagreementKind = V.DisagreementKind.DIFFERS,
-         **changes: Any) -> ModelDisagreement:
+         ran: tuple[str, ...] | None = None, **changes: Any) -> ModelDisagreement:
     """What the search for the claim found: the compiled function does something that its model doesn't."""
-    row = model_disagreement(kind, name, target.manifest, target.state.graph, claim(target).ref, "n = 3: 0 and 7",
-                             case="case 3 0", log_sha256=sha("search log"))
+    row = model_disagreement(kind, name, target.manifest, target.graph, claim=claim(target).ref, seen="n = 3: 0 and 7",
+                             test_sha256=target.compared.native_environment_sha256, case="case 3 0",
+                             log_sha256=sha("search log"), ran=ran)
     return closed(replace(row, **changes))
 
 

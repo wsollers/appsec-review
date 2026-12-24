@@ -18,6 +18,7 @@ import pytest
 from appsec_review.lean.contracts import LEAN_IMAGE_TAG_DEFAULT
 from appsec_review.lean.determination import render
 from appsec_review.lean.determination.component import FactWording, Precondition
+from appsec_review.lean.determination.named_reads import with_names
 from appsec_review.lean.determination.proposition import LeanStatement, Property
 from appsec_review.lean.determination.render import fact_question, render_statement
 from appsec_review.lean.extract.library import LeanBuild
@@ -235,6 +236,19 @@ def named(scene: Scene) -> LeanStatement:
         return scene.statement(NO_UB)
 
 
+def rows() -> Scene:
+    """Up to 9 objects like that one, in a row."""
+    parts = " ∧ ".join(f"u32(ptr(r + 8 * i) + {4 * number}) ≤ 99" for number in range(12))
+    return reader("readable(r, 72)", f"every(i, 9, ptr(r + 8 * i) = null ∨ ({parts}))",
+                  "disjoint(every(i, 9, every(k, 2, (ptr(r + 8 * i) + 24 * k, 24) if ptr(r + 8 * i) ≠ null)))")
+
+
+def shortest(scene: Scene) -> LeanStatement:
+    """The statement as it is written when it would be too long otherwise."""
+    with patch.object(render, "with_names", lambda text, indexed: with_names(text, True)):
+        return named(scene)
+
+
 def row(start: int, more: int) -> str:
     """A long condition on row i of a table of bytes with 20 in a row."""
     return " ∧ ".join(f"u8(r + 20 * i + {column}) ≤ {column * more} + i" for column in range(start, start + 10))
@@ -335,6 +349,8 @@ STATEMENTS = {
     "NESTEDTOO": NESTS.statement(ensures(" ∧ ".join(BUFFER).replace("(r", "(result"))),
     "LISTED": listed().statement(NO_UB),
     "NAMED": named(listed()),
+    "ROWS": rows().statement(NO_UB),
+    "SHORTEST": shortest(rows()),
     "MIXED": ASSERTS.compiled_twice(needs=NEEDS, model_symbol="Model.t.checked.run", assumption_ids=()).statement(STOPS),
 }
 VERDICTS = """
@@ -378,6 +394,18 @@ example (m : Mem) (r : Ptr) (h : NAMED.Allowed m r) : (pointer' m r).isSome = tr
 example (m : Mem) (r : Ptr) (h : NAMED.Allowed1 m r) : (pointer' m r).isSome = true := by
   simp only [NAMED.Allowed1] at h
   exact h.1.1.1
+
+-- The same for names inside a repeated condition.
+example : @SHORTEST.Allowed = @ROWS.Allowed := rfl
+example : @SHORTEST.statement = @ROWS.statement := rfl
+def two (second : Ptr) (x : Nat) : Mem := mem [
+  { kind := .new, data := (ptrBytes (P 1) ++ ptrBytes second ++ (List.replicate 7 (ptrBytes .null)).flatten).toArray },
+  bytes (List.replicate 72 0), bytes (x :: List.replicate 47 0)]
+example : SHORTEST.Allowed (two (P 2) 99) (P 0) := by decide +kernel
+example : ¬ SHORTEST.Allowed (two (P 2) 100) (P 0) := by decide +kernel
+example : ¬ SHORTEST.Allowed (two (P 1 24) 99) (P 0) := by decide +kernel
+example (m : Mem) (r : Ptr) (h : SHORTEST.Allowed1 m r) (i : Nat) (small : i < 9) : (pointer' m (moved' r (8 * i))).isSome = true :=
+  (h.1 i small).1
 
 -- A copy that is both out of bounds and overlapping is reported as out of bounds. One only overlaps.
 example : ¬ FAULTY.Holds 0 (mem [bytes [1, 2, 3, 4]]) (P 0) 4#64 (P 0 1) 4#64 := by decide
@@ -736,8 +764,12 @@ example : ¬ TOUCHED.statement := by
 
 
 def compiled(tmp_path: Path, models: Mapping[str, tuple[str, str]], statements: Mapping[str, LeanStatement],
-             verdicts: str) -> dict[str, str]:
-    """What Lean has against the models, the statements about them, or the verdicts."""
+             verdicts: str, **more: str) -> dict[str, str]:
+    """What Lean has against the models, the statements about them, or the verdicts.
+
+    ``more`` are further verdicts, each in a module with a time limit of its own. They can use what is
+    in ``Verdicts``, and import each other by name.
+    """
     docker = shutil.which("docker")
     if docker is None or subprocess.run([docker, "image", "inspect", LEAN_IMAGE_TAG_DEFAULT], capture_output=True,
                                         check=False).returncode:
@@ -748,10 +780,12 @@ def compiled(tmp_path: Path, models: Mapping[str, tuple[str, str]], statements: 
     build.add({f"Model.t.{name}": HEAD.replace("NAME", name).replace("GLOBALS", constants)
                + body.replace("(site ", f"(Model.t.{name}.site ") for name, (body, constants) in models.items()})
     build.add({name: source for row in statements.values() for name, source in row.sources.items()})
+    parts = {"Verdicts": "".join(f"import {row.module}\n" for row in statements.values()) + verdicts,
+             **{name: f"import Verdicts\n{text}" for name, text in more.items()}}
     for name, row in statements.items():
-        verdicts = re.sub(rf"\b{name}\.", f"{row.module}.", verdicts)
-    build.add({"Verdicts": "".join(f"import {row.module}\n" for row in statements.values()) + verdicts})
-    return build.compile([*(row.module for row in statements.values()), "Verdicts"])
+        parts = {part: re.sub(rf"\b{name}\.", f"{row.module}.", text) for part, text in parts.items()}
+    build.add(parts)
+    return build.compile([*(row.module for row in statements.values()), *parts])
 
 
 def test_every_template_compiles_and_decides(tmp_path: Path) -> None:

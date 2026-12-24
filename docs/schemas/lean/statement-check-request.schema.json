@@ -116,7 +116,7 @@
       "minLength": 1,
       "maxLength": 2000,
       "pattern": "\\S",
-      "description": "A second question, about what the direct callers hand on. Only when the code that calls them is not shown."
+      "description": "A second question, about what the direct callers hand on. Only for a condition about the direct callers."
     }
   },
   "$defs": {
@@ -406,6 +406,7 @@
           "enum": [
             "may_change",
             "can_call",
+            "caller_without_source",
             "is_called",
             "calls_caller",
             "other_writes",

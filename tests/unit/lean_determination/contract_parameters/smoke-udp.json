@@ -23,6 +23,7 @@
     "__errno_location": "ptr ()",
     "__isoc23_strtoll": "i64 (ptr, ptr, i32)",
     "__isoc23_strtoull": "i64 (ptr, ptr, i32)",
+    "__isoc99_sscanf": "i32 (ptr, ptr, ptr)",
     "strtod": "double (ptr, ptr)"
   }
 }

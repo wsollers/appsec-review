@@ -4,11 +4,13 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 from dataclasses import replace
 from functools import cached_property
+import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from appsec_review.jobs.artifacts import LEAN_SNAPSHOT_INVENTORY, REVIEW_INDEX_MANIFEST
 from appsec_review.jobs.job_lean_claim_intake.current_code import CommitBasis, established_commit
 from appsec_review.lean.claim_intake_settings import LeanClaimIntakeSettings
 from appsec_review.lean.determination.claims import Claim
@@ -56,6 +58,31 @@ def test_every_record_is_a_claim_or_a_listed_exclusion(review: Review) -> None:
     assert found.status["terminal_status"] == "COMPLETED_WITH_GAPS"
     assert any("1 records could not be read" in row for row in found.gaps)
     assert all(row["compiled_in"] == ["release"] for row in found.document["claims"])
+
+
+def test_a_scan_needs_no_review_index(review: Review) -> None:
+    found = review.run(review.checkout(), review_index=False,
+                       sarif=[{**review.supply("scan.sarif", scan(13)), "source_id": "codeql"}])
+    assert found.status["terminal_status"].startswith("SUCCEEDED")
+    assert [row.source_id for row in found.claims.claims] == ["codeql"]
+
+
+def test_the_findings_of_a_run_need_its_review_index(review: Review) -> None:
+    with pytest.raises(ValueError, match="job_review_data_indexing:index_manifest"):
+        review.run(review.checkout(), review_index=False, ledger=[proposed("a")])
+
+
+def test_claims_are_made_again_when_an_input_appears_or_changes(review: Review) -> None:
+    target, scans = review.checkout(), [{**review.supply("scan.sarif", scan(13)), "source_id": "codeql"}]
+    index = (REVIEW_INDEX_MANIFEST, "retrieval-manifest.json", b"{ }")
+    for present in (False, True):
+        found = review.run(target, review_index=present, sarif=scans)
+        assert review.out_of_date(found, target) == ()
+        review.republish(found, *index)
+        assert review.out_of_date(found, target) == ("upstream job_review_data_indexing current attempt changed",)
+    review.republish(found, LEAN_SNAPSHOT_INVENTORY, "part-0/snapshot-inventory.json",
+                     json.dumps(published(target)).encode())
+    assert "upstream job_lean_model_generation current attempt changed" in review.out_of_date(found, target)
 
 
 def test_answers_in_a_labelled_list_never_reach_the_output(review: Review) -> None:

@@ -112,6 +112,8 @@ starts no container.
 `counterexample_basis` is one of:
 
 - `direct`: the failure needs nothing beyond the function's own arguments.
+- `external_variable`: the function, or one it calls, names a variable that another file defines. ESBMC
+  gave it any value.
 - `stubbed_callee`: a function without a body was called on the way. Its result was arbitrary.
 - `arbitrary_object_state`: the object was in a state that real code may never produce.
 
@@ -120,7 +122,8 @@ Every result records:
 - **Limits:** `bounds` holds the input and loop limits, and whether the search was complete within them.
 - **Coverage:** `branch_coverage` counts the function's branch outcomes and those reached.
 - **Dependencies:** `dependencies` lists callees without a body and callees that ESBMC replaces with
-  its own model. `stubs_reached` lists the ones without a body that this check called.
+  its own model, and the variables another file defines. `stubs_reached` lists the callees without a
+  body that this check called.
 - **Attempts:** `rounds` holds each command with its limits, result, output and receipt.
 - **Assumptions:** `assumptions` and `input_limits` describe the harness.
 - **What it can miss:** `false_safe_conditions` is stored in every result that isn't a counterexample.
