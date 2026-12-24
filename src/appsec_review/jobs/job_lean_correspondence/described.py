@@ -17,10 +17,12 @@ from appsec_review.lean.determination.description_tests import (
     basis_of,
     checkable_descriptions,
     description_sha256,
+    needed,
     tests_id,
 )
 from appsec_review.lean.determination.expressions import ExpressionError
 from appsec_review.lean.determination.identity import Cost, DocumentRef
+from appsec_review.lean.determination.libraries import without_type
 from appsec_review.lean.determination.library_module import described_libraries
 from appsec_review.lean.determination.model import (
     Contradiction,
@@ -115,21 +117,26 @@ def _case(text: str) -> str:
     return printable(text, LONGEST_CASE) if len(text) <= LONGEST_CASE else f"case {text.split()[0]} of the transcript"
 
 
-def outdated_answers(record: FunctionCorrespondence, rows: Mapping[str, Described],
+def outdated_answers(state: DecisionState, record: FunctionCorrespondence, rows: Mapping[str, Described],
                      saved: Mapping[str, DescriptionTests]) -> tuple[str, ...]:
     """The descriptions that answers in ``record`` were chosen from and that may say something else now.
 
     Such answers only show that the function was compared with what the old text allows. Recorded answers came from
-    the real function, so they are as good under any text.
+    the real function, so they are as good under any text. Several descriptions can be about one function, and an
+    answer had to fit each that covers the call. So one that was added or removed counts as changed too.
     """
-    replaced = record.tested.replaced if record.tested else ()
-    out = []
-    for name in sorted({row.assumption_id for row in replaced if row.chosen and row.assumption_id}):
-        old, row = saved.get(tests_id(name, record)), rows.get(name)
-        if (old is None or old.basis is None or row is None
-                or old.basis.description_sha256 != description_sha256(row.assumption)):
-            out.append(name)
-    return tuple(out)
+    used = {name for row in (record.tested.replaced if record.tested else ()) if row.chosen
+            for name in (row.assumption_id, *row.assumption_ids) if name}
+    about = {without_type(name) for name in used}
+    now = {name: description_sha256(rows[name].assumption)
+           for name in needed(state.manifest, record.function_id, rows) if without_type(name) in about}
+    then = {}
+    for old in saved.values():
+        name = old.assumption.id
+        if without_type(name) in about and old.tests_id == tests_id(name, record):
+            then[name] = old.basis and old.basis.description_sha256
+    return tuple(sorted(name for name in used | now.keys() | then.keys()
+                        if now.get(name) is None or now[name] != then.get(name)))
 
 
 def still_stands(state: DecisionState, row: Described, record: FunctionCorrespondence,

@@ -1373,6 +1373,13 @@ for each finding.
   another version of a library that this file itself uses, so it could reuse a decision that no longer holds. Models
   made before `73d10e02a` or `239b949b4` are generated again. The evaluator checks this before the run is named. If
   an image differs, the run continues no earlier round.
+- **Lists of functions that a pointer can hold are checked by hand.** Before any run is named, the evaluator looks in
+  the source for functions of the same type that such a condition leaves out. If the pointer can hold one of them,
+  the run isn't named until the contract is corrected. For `ddnet-udp-console-20.2.1`, the source was checked:
+  `CServer::NewClientNoAuthCallback` and `CServer::DelClientCallback` have the same types as the two listed
+  functions, `CEcon::NewClientCallback` and `CEcon::DelClientCallback`. But only `CEcon` sets the callbacks of the
+  console, and it passes the two that are listed. If a later version no longer has a listed function, the model job
+  refuses the contract, and the findings that need it stay undecided.
 - **Any other run is reported beside it**, marked as made after results were known. It never replaces it.
 - **Trial runs of the jobs don't use a registered list.** If one did, the report says so.
 
@@ -1517,8 +1524,10 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
   mistake in a contract may be harder to see than a planted one.
 - In a run that continues an earlier round, a renamed function, or a static one that moved to another file, counts as
   newly described. Its description is tested again, but an earlier contradiction is not carried over.
-- If a condition lists the functions that a pointer can hold and leaves some out, the pipeline reports a gap, but the
-  checking agent isn't told which ones are missing. No published contract has such a condition so far.
+- If a condition lists the functions that a pointer can hold, and the program uses the address of another function of
+  the same type, the pipeline reports a gap, but the checking agent isn't told that function's name. The contract
+  `ddnet-udp-console-20.2.1` is the first with such a condition. The evaluator checks these lists by hand, see [Which
+  pipeline run counts](#which-pipeline-run-counts).
 - Nothing tests the descriptions of third-party code. The checking agent only says whether what it sees contradicts
   them. A wrong one shows up only if it leads to a wrong refutation of a labelled issue.
 - Labels, statements and checks all come from agents. See
@@ -1625,3 +1634,4 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | At the coordinator's request: one more commit is required for every run, about saved records that can't be read. A run may continue an earlier round only if every project was built in the same image. Two known limits are added: renamed functions in later rounds, and conditions that list the functions a pointer can hold. Labels, lists, outcomes and thresholds are unchanged | Each of these could let a wrong refutation stand unnoticed. No pipeline or tool result on any finding existed |
 | 2026-12-23 | The harnesses and tests for DDNet are written: all 37 findings have an answer, 23 of them from `gemini-4-neon` after `claude-opus-5.6` refused. No finding of either list is "not tested". The registry now has a hash of all these files for each list. Labels, lists, outcomes and thresholds are unchanged | The files must not change unnoticed once results are known. No pipeline or tool result on any finding existed |
 | 2026-12-23 | At the coordinator's request: four more commits are required for every run, about recorded differences between models and compiled code, direct callers, changed library files and functions that always throw. The two entries they belong to stay open until the tests have been repeated. Two fixes are added that DDNet still needs: for generated C++ files, and for files that are compiled twice. In a run that continues an earlier round, models made before two of these commits are generated again. Labels, lists, outcomes and thresholds are unchanged | A caller in a generated file is not seen today, so a finding could be refuted wrongly. No pipeline or tool result on any finding existed |
+| 2026-12-23 | The first contract with a condition that lists the functions a pointer can hold is about to be published, for the console of DDNet. The evaluator now checks such lists by hand before any run is named, and the limit says so. Labels, lists, outcomes and thresholds are unchanged | The checking agent isn't told about other functions of the same type, so it could accept a list that isn't complete. No pipeline or tool result on any finding existed |

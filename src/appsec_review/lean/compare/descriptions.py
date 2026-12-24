@@ -10,7 +10,14 @@ from collections import Counter
 from collections.abc import Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 
-from appsec_review.lean.determination.expressions import lean, lean_condition, value_types, variables_of
+from appsec_review.lean.determination.expressions import (
+    ExpressionError,
+    lean,
+    lean_condition,
+    show,
+    value_types,
+    variables_of,
+)
 from appsec_review.lean.determination.helper_module import NAMESPACE, shared_modules
 from appsec_review.lean.determination.outside import Outside as Description
 
@@ -85,22 +92,46 @@ def applying(descriptions: Sequence[Description], externals: Mapping[str, Sequen
     for name, texts in externals.items():
         for text in texts:
             try:
-                found.add((name, letters(text)[0]))
+                found.add((name, *letters(text)))
             except NotRecorded:
                 continue
-    return [n for n, d in enumerate(descriptions) if (d.symbol, argument_letters(d)) in found]
+    return [n for n, d in enumerate(descriptions) if (d.symbol, argument_letters(d), result_letters(d)) in found]
 
 
 def without_place(d: Description, known: Container[str]) -> str:
     """Why the calls of a function can't be checked against ``d``, if its model only has the variables ``known``.
 
     A clause about any other variable would look broken in every call."""
+    if d.scan is not None:
+        return "what the call stores depends on its result, which this check cannot use"
     strange = sorted({name for term in d.terms for name in variables_of(term) if name not in known})
     return f"it names {', '.join(strange)}, which the model of the function does not use" if strange else ""
 
 
 def argument_letters(d: Description) -> str:
-    return "".join(LETTER[kind] for _, kind in d.signature.parameters)
+    """The letters of ``outside_calls.letters``. A type that no recorded call has gets one of its own."""
+    return "".join(LETTER.get(kind, "?") for _, kind in d.signature.parameters)
+
+
+def result_letters(d: Description) -> str:
+    """The same for the result. The files of a program can declare one function with different results."""
+    try:
+        return "".join(LETTER.get(kind, "?") for kind in value_types(d.signature.result))
+    except ExpressionError:
+        return "?"
+
+
+def untried(d: Description) -> tuple[str, ...]:
+    """The clauses that chosen answers may never have used, although the outside function can do these things.
+
+    ``CxxModel.Choose`` changes only places that it can name from the call: where an argument points, where a
+    pointer stored there points, and the buffers of the input. It never ends a call by an exception."""
+    rows = []
+    for start, size, _ in d.changes:
+        terms = [*start.walk()]
+        if sum(t.op == "fact" and t.name == "ptr" for t in terms) > 1 or any(t.op == "variable" for t in terms):
+            rows.append(f"changes {show(start)}, {show(size)}")
+    return (*rows, "throws") if d.throws else tuple(rows)
 
 
 def _pattern(kind: str, name: str) -> str:
@@ -130,10 +161,9 @@ def _rule(d: Description, taken: str, given: str) -> str:
               f"(if decide ({lean_condition(when)}) then [(({lean(start)}), (({lean(size)} : Int)))] else [])"
               for start, size, when in d.changes]
     numbers = sorted({term.value for term in d.ensures.walk() if term.op == "number"}) if d.ensures else []
-    results = "".join(LETTER[kind] for kind in value_types(d.signature.result))
     return f"""def rule : CxxModel.Choose.Rule where
   description := description
-  results := "{results}"
+  results := "{result_letters(d)}"
   changes := fun
     | {taken}, {BEFORE} => {given}{' ++ '.join(ranges) or '[]'}
     | _, _ => []
