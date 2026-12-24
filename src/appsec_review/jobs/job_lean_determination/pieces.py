@@ -143,11 +143,13 @@ class Shelf:
 
     ``turn`` gives each function a lock, so that two searches never prove the same lemmas side by side.
     Whoever holds one only waits for functions that this one calls, and models have no cycles.
-    ``closed`` says why no further lemmas about a function are tried in this run.
+    ``closed`` says why no further lemmas about a function are tried in this run. ``refused`` says why the
+    lemmas that code wrote about a function were not kept. The proof writer may still prove some.
     """
 
     def __init__(self) -> None:
         self.closed: dict[str, str] = {}
+        self.refused: dict[str, str] = {}
         self._pieces: tuple[Piece, ...] = ()
         self._numbers: Counter[str] = Counter()
         self._turns: dict[str, threading.Lock] = {}

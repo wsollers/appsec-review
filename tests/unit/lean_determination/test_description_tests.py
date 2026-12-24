@@ -11,7 +11,7 @@ from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.acceptance import check_determination, refutation_obstacles, undecided
 from appsec_review.lean.determination.bundle import RoundBundle, contradicting, load_bundle, save_bundle
 from appsec_review.lean.determination.description_tests import description_sha256, index_tests, still_counting
-from appsec_review.lean.determination.model import Contradiction, DescriptionTests
+from appsec_review.lean.determination.model import Contradiction, DescriptionTests, ReplacedCalls
 from appsec_review.lean.determination.upkeep import UpkeepAction as A
 from appsec_review.lean.determination.upkeep import plan_upkeep
 from tests.unit.lean_determination import examples
@@ -34,7 +34,7 @@ CONTRADICTED, LOST = V.UndecidedReason.DESCRIPTION_CONTRADICTED, V.UndecidedReas
 WRONG = examples.contradicting("parse")
 SCOPE = ("parse", "read_u16", "serve")
 SILENT = {"native_build": None, "generator": None, "seed": None, "transcript_sha256": None, "checked": 0,
-          "not_covered": 0, "not_run": "The function needs a terminal."}
+          "not_covered": 0, "not_run": "The function needs a terminal.", "unchecked": None}
 
 
 def reasons(target: Target) -> list[tuple[V.UndecidedReason, str]]:
@@ -93,6 +93,75 @@ def test_calls_that_were_not_checked_do_not_stand_against_a_refutation_and_are_s
     calls = {item.assumption_id: item.calls for item in result.assumptions}
     assert calls[RECV.assumption_id].not_run == ("The function needs a terminal.",)
     assert calls["caller-length"] is None
+
+
+def answered(target: Target, **rows: ReplacedCalls) -> Target:
+    """The same target, whose comparisons answered calls like this."""
+    records = target.compared.correspondences
+    return replace(target, kept=tuple(replace(records[name], tested=replace(records[name].tested, replaced=(row,)))
+                                      for name, row in rows.items()))
+
+
+def recv(target: Target) -> Any:
+    """What a refutation in ``parse`` says about its use of the description of ``recv``."""
+    row = claim(target)
+    result = closed(refuted(target, row, freeze(target, row)))
+    return next(item for item in result.assumptions if item.assumption_id == RECV.assumption_id)
+
+
+@pytest.mark.parametrize("calls, expected", [
+    ({"recorded": 9, "chosen": 0}, ()),
+    ({"recorded": 0, "chosen": 9, "untried": ("creates", "throws")}, ("creates", "throws")),
+    ({"recorded": 0, "chosen": 0}, ("any call",)),
+], ids=["real answers", "some clauses never used", "never called"])
+def test_a_decision_names_what_its_comparisons_never_showed_about_a_description(
+        calls: dict[str, Any], expected: tuple[str, ...]) -> None:
+    target = Target(**describing("parse"))
+    one = answered(target, parse=ReplacedCalls("recv", RECV.assumption_id, **calls))
+    several = answered(target, parse=ReplacedCalls("recv", None, assumption_ids=("external:other", RECV.assumption_id),
+                                                   **calls))
+    for each in (one, several) if not calls["recorded"] else (one,):
+        assert recv(each).untried == tuple(f"{text} (compared: parse)" for text in expected)
+        assert reasons(each) == []
+
+
+def test_every_function_of_the_decision_counts_for_what_was_never_shown() -> None:
+    row = ReplacedCalls("recv", RECV.assumption_id, 0, 9, untried=("throws",))
+    both = answered(Target(**describing("parse", "read_u16")), parse=row,
+                    read_u16=replace(row, chosen=0, untried=()))
+    assert recv(both).untried == ("any call (compared: read_u16)", "throws (compared: parse)")
+
+
+@pytest.mark.parametrize("lists, expected", [
+    ([("a", "b"), ("b", "c")], ("b",)),
+    ([("a",), ("b",)], ()),
+    ([(), None], ()),
+    ([("a",), None], None),
+    ([None], None),
+], ids=["one left", "each checked by one", "nothing left in one", "one says nothing", "nobody recorded it"])
+def test_a_clause_stays_unchecked_only_when_no_comparison_could_check_it(
+        lists: list[tuple[str, ...] | None], expected: tuple[str, ...] | None) -> None:
+    names = ("parse", "read_u16")[:len(lists)]
+    target = Target(**describing(*names), recorded=tuple(
+        (name, {"unchecked": row}) for name, row in zip(names, lists)))
+    assert recv(target).calls.unchecked == expected
+
+
+def test_a_kept_decision_repeats_what_is_known_now_about_its_descriptions() -> None:
+    """More checked calls don't reopen a decision, so its text has to follow them."""
+    one = Target(**describing("parse"), recorded=(("parse", {"unchecked": ("throws",)}),))
+    two = one.changed("two", recorded=(("parse", {"unchecked": (), "checked": 90}),))
+    first = decided(one)
+    kept = plan(first, two)
+    assert kept.decision.action is A.KEEP
+    before, after = (next(item.calls for item in row.assumptions if item.assumption_id == RECV.assumption_id)
+                     for row in (first.results[0], kept.result))
+    assert (before.unchecked, after.unchecked, after.checked) == (("throws",), (), 90)
+    row = claim(two)
+    state = two.checked(row, first.propositions[0])
+    assert not check_determination(kept.result, row, first.propositions[0], state)
+    stale = replace(kept.result, assumptions=first.results[0].assumptions)
+    assert check_determination(stale, row, first.propositions[0], state)
 
 
 @pytest.mark.parametrize("lost", [None, {"basis": None}], ids=["missing", "older format"])

@@ -35,6 +35,7 @@ from appsec_review.jobs.job_lean_proposition_freeze.inputs import (
     load_contracts,
     load_rounds,
 )
+from appsec_review.jobs.lean_code import lean_code_identity
 from appsec_review.jobs.lean_sources import generated_sources
 from appsec_review.lean.asking import recorded
 from appsec_review.lean.determination.claims import Claim, ClaimSet
@@ -400,4 +401,5 @@ def build_job(*, infer: Infer = default_infer, repository_root: Path = ROOT) -> 
         produces=PRODUCES, consumes=CONSUMES, target_access=TargetAccess.CHECKOUT,
         dispatch=DispatchClass.REVIEW_GRAPH, input_validators=(_validate_input,),
         output_validators=(_validate_output,), schema_identity=LEAN_STATEMENT_CHECK_ROUND_ITEMS.schema,
+        external_input_identity=lean_code_identity(JOB_ID),
     )

@@ -7,6 +7,7 @@ so each result of the second is what the first must report too. This does not wa
 
 from __future__ import annotations
 
+import random
 import re
 import shutil
 import subprocess
@@ -81,6 +82,8 @@ int *keep() { return new int(7); }
 """
 FOUR = Buffer("malloc", 16, [7, 0, 0, 0])
 HALF = Buffer("malloc", 16, [7, 0])
+#: Its line in the file of cases takes more memory than a sanitizer build may allocate at once.
+LARGE = Buffer("malloc", 16, [9, 0, 0, 0, *random.Random(1).randbytes(600_000)])
 UNSET = Buffer("malloc", 16, [None] * 4)
 #: By name: the function, its case, and what the report of the address build must have in it, or that of the
 #: memory build if only that one finds something.
@@ -94,6 +97,7 @@ WRONG: dict[str, tuple[str, Case, str]] = {
     "runs out of stack": ("deep", Case([], [("i", 1, 0)]), "stack-overflow"),
 }
 RIGHT: dict[str, tuple[str, Case, int]] = {
+    "reads a large block": ("load", Case([LARGE], [("p", 0, 0)]), 9),
     "reads": ("load", Case([FOUR], [("p", 0, 0)]), 7),
     "does not stop": ("crash", Case([], [("i", 2, 0)]), 2),
     "ends": ("spin", Case([], [("i", 0, 0)]), 0),

@@ -1,0 +1,878 @@
+-- Model.src_t_cpp.M_addr_186a2356
+import CxxModel
+/-! Generated from `_ZNK9__gnu_cxx16__aligned_membufISt4pairIKmmEE7_M_addrEv`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.M_addr_186a2356
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.M_addr_186a2356", i⟩
+
+def run (this_ : Ptr) : M Ptr := do
+  pure this_
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.M_addr_186a2356
+-- Model.src_t_cpp.M_addr_5921856b
+import CxxModel
+/-! Generated from `_ZN9__gnu_cxx16__aligned_membufISt4pairIKmmEE7_M_addrEv`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.M_addr_5921856b
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.M_addr_5921856b", i⟩
+
+def run (this_ : Ptr) : M Ptr := do
+  pure this_
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.M_addr_5921856b
+-- Model.src_t_cpp.M_begin_7c6a8068
+import CxxModel
+import Model.src_t_cpp.M_mbegin_c3d9cfc2
+/-! Generated from `_ZNSt8_Rb_treeImSt4pairIKmmESt10_Select1stIS2_ESt4lessImESaIS2_EE8_M_beginEv`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.M_begin_7c6a8068
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.M_begin_7c6a8068", i⟩
+
+def run (this_ : Ptr) : M Ptr := do
+  let call : Ptr ← Model.src_t_cpp.M_mbegin_c3d9cfc2.run this_
+  pure call
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.M_begin_7c6a8068
+-- Model.src_t_cpp.M_destroy_node_eaa8931b
+import CxxModel
+import Model.src_t_cpp.M_get_Node_allocator_bfc4ad77
+import Model.src_t_cpp.M_valptr_01c30cdf
+import Model.src_t_cpp.destroy_std_pair_const_unsigned_long_unsigned_long_b2340929
+/-! Generated from `_ZNSt8_Rb_treeImSt4pairIKmmESt10_Select1stIS2_ESt4lessImESaIS2_EE15_M_destroy_nodeEPSt13_Rb_tree_nodeIS2_E`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.M_destroy_node_eaa8931b
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.M_destroy_node_eaa8931b", i⟩
+
+def run (this_ : Ptr) (p : Ptr) : M Unit := do
+  let call : Ptr ← Model.src_t_cpp.M_get_Node_allocator_bfc4ad77.run this_
+  checkRef p (site 0)
+  let call2 : Ptr ← Model.src_t_cpp.M_valptr_01c30cdf.run p
+  checkRef call (site 1)
+  Model.src_t_cpp.destroy_std_pair_const_unsigned_long_unsigned_long_b2340929.run call call2
+  pure ()
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.M_destroy_node_eaa8931b
+-- Model.src_t_cpp.M_drop_node_4871331e
+import CxxModel
+import Model.src_t_cpp.M_destroy_node_eaa8931b
+import Model.src_t_cpp.M_put_node_d7fdc888
+/-! Generated from `_ZNSt8_Rb_treeImSt4pairIKmmESt10_Select1stIS2_ESt4lessImESaIS2_EE12_M_drop_nodeEPSt13_Rb_tree_nodeIS2_E`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.M_drop_node_4871331e
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.M_drop_node_4871331e", i⟩
+
+def run (this_ : Ptr) (p : Ptr) : M Unit := do
+  Model.src_t_cpp.M_destroy_node_eaa8931b.run this_ p
+  Model.src_t_cpp.M_put_node_d7fdc888.run this_ p
+  pure ()
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.M_drop_node_4871331e
+-- Model.src_t_cpp.M_end_4d83eb59
+import CxxModel
+/-! Generated from `_ZNSt8_Rb_treeImSt4pairIKmmESt10_Select1stIS2_ESt4lessImESaIS2_EE6_M_endEv`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.M_end_4d83eb59
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.M_end_4d83eb59", i⟩
+
+def run (this_ : Ptr) : M Ptr := do
+  let add_ptr : Ptr ← ptrAdd this_ 8 (site 0)
+  pure add_ptr
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.M_end_4d83eb59
+-- Model.src_t_cpp.M_erase_aux_742df68b
+import CxxModel
+import Model.src_t_cpp.M_drop_node_4871331e
+/-! Generated from `_ZNSt8_Rb_treeImSt4pairIKmmESt10_Select1stIS2_ESt4lessImESaIS2_EE12_M_erase_auxESt23_Rb_tree_const_iteratorIS2_E`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.M_erase_aux_742df68b
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.M_erase_aux_742df68b", i⟩
+
+def run (this_ : Ptr) (position : Ptr) : M Unit :=
+  withFrame do
+    let position_2 : Ptr ← alloca 8 8
+    storePtr position_2 position 8 (site 0)
+    let x0 : Ptr ← loadPtr position_2 8 (site 1)
+    let add_ptr : Ptr ← ptrAdd this_ 8 (site 2)
+    let call : Ptr ← StdTree.rebalanceForErase x0 add_ptr (site 3)
+    Model.src_t_cpp.M_drop_node_4871331e.run this_ call
+    let add_ptr3 : Ptr ← ptrIndex this_ 8 (site 4)
+    let M_node_count : Ptr ← ptrField add_ptr3 32 (site 5)
+    let x2 : BitVec 64 ← loadInt 8 M_node_count 8 (site 6)
+    storeInt 8 M_node_count (x2 + 0xffffffffffffffff#64) 8 (site 7)
+    pure ()
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.M_erase_aux_742df68b
+-- Model.src_t_cpp.M_get_Node_allocator_bfc4ad77
+import CxxModel
+/-! Generated from `_ZNSt8_Rb_treeImSt4pairIKmmESt10_Select1stIS2_ESt4lessImESaIS2_EE21_M_get_Node_allocatorEv`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.M_get_Node_allocator_bfc4ad77
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.M_get_Node_allocator_bfc4ad77", i⟩
+
+def run (this_ : Ptr) : M Ptr := do
+  pure this_
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.M_get_Node_allocator_bfc4ad77
+-- Model.src_t_cpp.M_lower_bound_2f9e6b32
+import CxxModel
+import Model.src_t_cpp.Rb_tree_iterator_ef14312a
+import Model.src_t_cpp.S_key_81b61c63
+import Model.src_t_cpp.S_left_7f21971a
+import Model.src_t_cpp.S_right_a5a22f19
+import Model.src_t_cpp.operator_d0b3d4de
+/-! Generated from `_ZNSt8_Rb_treeImSt4pairIKmmESt10_Select1stIS2_ESt4lessImESaIS2_EE14_M_lower_boundEPSt13_Rb_tree_nodeIS2_EPSt18_Rb_tree_node_baseRS1_`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.M_lower_bound_2f9e6b32
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.M_lower_bound_2f9e6b32", i⟩
+
+def loop_while_cond (this_ : Ptr) (k : Ptr) (retval : Ptr) (loop_while_cond_next : (Ptr × Ptr) → M Ptr) : (Ptr × Ptr) → M Ptr :=
+  fun (x_2, y_2) => do
+    if (!(Ptr.isNull x_2)) then do
+      let call : Ptr ← Model.src_t_cpp.S_key_81b61c63.run x_2
+      checkRef call (site 0)
+      let call2 : Bool ← Model.src_t_cpp.operator_d0b3d4de.run this_ call k
+      if call2 then do
+        let call4 : Ptr ← Model.src_t_cpp.S_right_a5a22f19.run x_2
+        loop_while_cond_next (call4, y_2)
+      else do
+        let call3 : Ptr ← Model.src_t_cpp.S_left_7f21971a.run x_2
+        loop_while_cond_next (call3, x_2)
+    else do
+      Model.src_t_cpp.Rb_tree_iterator_ef14312a.run retval y_2
+      let x7 : Ptr ← loadPtr retval 8 (site 1)
+      pure x7
+
+def run (fuel : Nat) (this_ : Ptr) (x : Ptr) (y : Ptr) (k : Ptr) : M Ptr :=
+  withFrame do
+    let retval : Ptr ← alloca 8 8
+    M.loop (loop_while_cond this_ k retval) fuel (x, y)
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.M_lower_bound_2f9e6b32
+-- Model.src_t_cpp.M_mbegin_c3d9cfc2
+import CxxModel
+/-! Generated from `_ZNKSt8_Rb_treeImSt4pairIKmmESt10_Select1stIS2_ESt4lessImESaIS2_EE9_M_mbeginEv`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.M_mbegin_c3d9cfc2
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.M_mbegin_c3d9cfc2", i⟩
+
+def run (this_ : Ptr) : M Ptr := do
+  let add_ptr : Ptr ← ptrIndex this_ 8 (site 0)
+  let M_parent : Ptr ← ptrField add_ptr 8 (site 1)
+  let x0 : Ptr ← loadPtr M_parent 8 (site 2)
+  pure x0
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.M_mbegin_c3d9cfc2
+-- Model.src_t_cpp.M_ptr_42747b6c
+import CxxModel
+import Model.src_t_cpp.M_addr_5921856b
+/-! Generated from `_ZN9__gnu_cxx16__aligned_membufISt4pairIKmmEE6_M_ptrEv`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.M_ptr_42747b6c
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.M_ptr_42747b6c", i⟩
+
+def run (this_ : Ptr) : M Ptr := do
+  let call : Ptr ← Model.src_t_cpp.M_addr_5921856b.run this_
+  pure call
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.M_ptr_42747b6c
+-- Model.src_t_cpp.M_ptr_5ec2a852
+import CxxModel
+import Model.src_t_cpp.M_addr_186a2356
+/-! Generated from `_ZNK9__gnu_cxx16__aligned_membufISt4pairIKmmEE6_M_ptrEv`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.M_ptr_5ec2a852
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.M_ptr_5ec2a852", i⟩
+
+def run (this_ : Ptr) : M Ptr := do
+  let call : Ptr ← Model.src_t_cpp.M_addr_186a2356.run this_
+  pure call
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.M_ptr_5ec2a852
+-- Model.src_t_cpp.M_put_node_d7fdc888
+import CxxModel
+import Model.src_t_cpp.M_get_Node_allocator_bfc4ad77
+import Model.src_t_cpp.deallocate_ad1b2d79
+/-! Generated from `_ZNSt8_Rb_treeImSt4pairIKmmESt10_Select1stIS2_ESt4lessImESaIS2_EE11_M_put_nodeEPSt13_Rb_tree_nodeIS2_E`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.M_put_node_d7fdc888
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.M_put_node_d7fdc888", i⟩
+
+def run (this_ : Ptr) (p : Ptr) : M Unit := do
+  let call : Ptr ← Model.src_t_cpp.M_get_Node_allocator_bfc4ad77.run this_
+  checkRef call (site 0)
+  M.invoke (Model.src_t_cpp.deallocate_ad1b2d79.run call p 1#64 : M Unit)
+    (fun _ => do
+      pure ())
+    (fun exn => do
+      Libc.terminate (site 1))
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.M_put_node_d7fdc888
+-- Model.src_t_cpp.M_valptr_01c30cdf
+import CxxModel
+import Model.src_t_cpp.M_ptr_42747b6c
+/-! Generated from `_ZNSt13_Rb_tree_nodeISt4pairIKmmEE9_M_valptrEv`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.M_valptr_01c30cdf
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.M_valptr_01c30cdf", i⟩
+
+def run (this_ : Ptr) : M Ptr := do
+  let M_storage : Ptr ← ptrAdd this_ 32 (site 0)
+  let call : Ptr ← Model.src_t_cpp.M_ptr_42747b6c.run M_storage
+  pure call
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.M_valptr_01c30cdf
+-- Model.src_t_cpp.M_valptr_24642a60
+import CxxModel
+import Model.src_t_cpp.M_ptr_5ec2a852
+/-! Generated from `_ZNKSt13_Rb_tree_nodeISt4pairIKmmEE9_M_valptrEv`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.M_valptr_24642a60
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.M_valptr_24642a60", i⟩
+
+def run (this_ : Ptr) : M Ptr := do
+  let M_storage : Ptr ← ptrAdd this_ 32 (site 0)
+  let call : Ptr ← Model.src_t_cpp.M_ptr_5ec2a852.run M_storage
+  pure call
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.M_valptr_24642a60
+-- Model.src_t_cpp.Rb_tree_const_iterator_8ba100b5
+import CxxModel
+/-! Generated from `_ZNSt23_Rb_tree_const_iteratorISt4pairIKmmEEC2ERKSt17_Rb_tree_iteratorIS2_E`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.Rb_tree_const_iterator_8ba100b5
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.Rb_tree_const_iterator_8ba100b5", i⟩
+
+def run (this_ : Ptr) (it : Ptr) : M Unit := do
+  let x1 : Ptr ← loadPtr it 8 (site 0)
+  storePtr this_ x1 8 (site 1)
+  pure ()
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.Rb_tree_const_iterator_8ba100b5
+-- Model.src_t_cpp.Rb_tree_iterator_ef14312a
+import CxxModel
+/-! Generated from `_ZNSt17_Rb_tree_iteratorISt4pairIKmmEEC2EPSt18_Rb_tree_node_base`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.Rb_tree_iterator_ef14312a
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.Rb_tree_iterator_ef14312a", i⟩
+
+def run (this_ : Ptr) (x : Ptr) : M Unit := do
+  storePtr this_ x 8 (site 0)
+  pure ()
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.Rb_tree_iterator_ef14312a
+-- Model.src_t_cpp.S_key_61d9022b
+import CxxModel
+import Model.src_t_cpp.S_key_81b61c63
+/-! Generated from `_ZNSt8_Rb_treeImSt4pairIKmmESt10_Select1stIS2_ESt4lessImESaIS2_EE6_S_keyEPKSt18_Rb_tree_node_base`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.S_key_61d9022b
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.S_key_61d9022b", i⟩
+
+def run (x : Ptr) : M Ptr := do
+  let call : Ptr ← Model.src_t_cpp.S_key_81b61c63.run x
+  checkRef call (site 0)
+  pure call
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.S_key_61d9022b
+-- Model.src_t_cpp.S_key_81b61c63
+import CxxModel
+import Model.src_t_cpp.M_valptr_24642a60
+import Model.src_t_cpp.operator_feba0146
+/-! Generated from `_ZNSt8_Rb_treeImSt4pairIKmmESt10_Select1stIS2_ESt4lessImESaIS2_EE6_S_keyEPKSt13_Rb_tree_nodeIS2_E`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.S_key_81b61c63
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.S_key_81b61c63", i⟩
+
+def run (x : Ptr) : M Ptr :=
+  withFrame do
+    let ref_tmp : Ptr ← alloca 1 1
+    lifetimeStart ref_tmp (site 0)
+    checkRef x (site 1)
+    let call : Ptr ← Model.src_t_cpp.M_valptr_24642a60.run x
+    checkRef call (site 2)
+    let call1 : Ptr ← Model.src_t_cpp.operator_feba0146.run ref_tmp call
+    lifetimeEnd ref_tmp (site 3)
+    checkRef call1 (site 4)
+    pure call1
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.S_key_81b61c63
+-- Model.src_t_cpp.S_left_7f21971a
+import CxxModel
+/-! Generated from `_ZNSt8_Rb_treeImSt4pairIKmmESt10_Select1stIS2_ESt4lessImESaIS2_EE7_S_leftEPSt18_Rb_tree_node_base`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.S_left_7f21971a
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.S_left_7f21971a", i⟩
+
+def run (x : Ptr) : M Ptr := do
+  let M_left : Ptr ← ptrIndex x 16 (site 0)
+  let x1 : Ptr ← loadPtr M_left 8 (site 1)
+  pure x1
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.S_left_7f21971a
+-- Model.src_t_cpp.S_right_a5a22f19
+import CxxModel
+/-! Generated from `_ZNSt8_Rb_treeImSt4pairIKmmESt10_Select1stIS2_ESt4lessImESaIS2_EE8_S_rightEPSt18_Rb_tree_node_base`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.S_right_a5a22f19
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.S_right_a5a22f19", i⟩
+
+def run (x : Ptr) : M Ptr := do
+  let M_right : Ptr ← ptrIndex x 24 (site 0)
+  let x1 : Ptr ← loadPtr M_right 8 (site 1)
+  pure x1
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.S_right_a5a22f19
+-- Model.src_t_cpp.deallocate_a19da5d3
+import CxxModel
+/-! Generated from `_ZNSt15__new_allocatorISt13_Rb_tree_nodeISt4pairIKmmEEE10deallocateEPS4_m`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.deallocate_a19da5d3
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.deallocate_a19da5d3", i⟩
+
+def run (this_ : Ptr) (p : Ptr) (n : BitVec 64) : M Unit := do
+  Libc.opDelete .new p (site 0)
+  pure ()
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.deallocate_a19da5d3
+-- Model.src_t_cpp.deallocate_ad1b2d79
+import CxxModel
+import Model.src_t_cpp.deallocate_a19da5d3
+/-! Generated from `_ZNSt16allocator_traitsISaISt13_Rb_tree_nodeISt4pairIKmmEEEE10deallocateERS5_PS4_m`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.deallocate_ad1b2d79
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.deallocate_ad1b2d79", i⟩
+
+def run (a : Ptr) (p : Ptr) (n : BitVec 64) : M Unit := do
+  Model.src_t_cpp.deallocate_a19da5d3.run a p n
+  pure ()
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.deallocate_ad1b2d79
+-- Model.src_t_cpp.destroy_std_pair_const_unsigned_long_unsigned_long_471457e9
+import CxxModel
+/-! Generated from `_ZNSt15__new_allocatorISt13_Rb_tree_nodeISt4pairIKmmEEE7destroyIS3_EEvPT_`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.destroy_std_pair_const_unsigned_long_unsigned_long_471457e9
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.destroy_std_pair_const_unsigned_long_unsigned_long_471457e9", i⟩
+
+def run (this_ : Ptr) (p : Ptr) : M Unit := do
+  pure ()
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.destroy_std_pair_const_unsigned_long_unsigned_long_471457e9
+-- Model.src_t_cpp.destroy_std_pair_const_unsigned_long_unsigned_long_b2340929
+import CxxModel
+import Model.src_t_cpp.destroy_std_pair_const_unsigned_long_unsigned_long_471457e9
+/-! Generated from `_ZNSt16allocator_traitsISaISt13_Rb_tree_nodeISt4pairIKmmEEEE7destroyIS3_EEvRS5_PT_`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.destroy_std_pair_const_unsigned_long_unsigned_long_b2340929
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.destroy_std_pair_const_unsigned_long_unsigned_long_b2340929", i⟩
+
+def run (a : Ptr) (p : Ptr) : M Unit := do
+  Model.src_t_cpp.destroy_std_pair_const_unsigned_long_unsigned_long_471457e9.run a p
+  pure ()
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.destroy_std_pair_const_unsigned_long_unsigned_long_b2340929
+-- Model.src_t_cpp.end_2c812838
+import CxxModel
+import Model.src_t_cpp.end_7a201967
+/-! Generated from `_ZNSt3mapImmSt4lessImESaISt4pairIKmmEEE3endEv`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.end_2c812838
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.end_2c812838", i⟩
+
+def run (this_ : Ptr) : M Ptr :=
+  withFrame do
+    let retval : Ptr ← alloca 8 8
+    let call : Ptr ← Model.src_t_cpp.end_7a201967.run this_
+    storePtr retval call 8 (site 0)
+    let x0 : Ptr ← loadPtr retval 8 (site 1)
+    pure x0
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.end_2c812838
+-- Model.src_t_cpp.end_7a201967
+import CxxModel
+import Model.src_t_cpp.Rb_tree_iterator_ef14312a
+/-! Generated from `_ZNSt8_Rb_treeImSt4pairIKmmESt10_Select1stIS2_ESt4lessImESaIS2_EE3endEv`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.end_7a201967
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.end_7a201967", i⟩
+
+def run (this_ : Ptr) : M Ptr :=
+  withFrame do
+    let retval : Ptr ← alloca 8 8
+    let add_ptr : Ptr ← ptrAdd this_ 8 (site 0)
+    Model.src_t_cpp.Rb_tree_iterator_ef14312a.run retval add_ptr
+    let x0 : Ptr ← loadPtr retval 8 (site 1)
+    pure x0
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.end_7a201967
+-- Model.src_t_cpp.erase_176c9331
+import CxxModel
+import Model.src_t_cpp.erase_72f5f98d
+/-! Generated from `_ZNSt3mapImmSt4lessImESaISt4pairIKmmEEE5eraseB5cxx11ESt17_Rb_tree_iteratorIS4_E`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.erase_176c9331
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.erase_176c9331", i⟩
+
+def run (this_ : Ptr) (position : Ptr) : M Ptr :=
+  withFrame do
+    let retval : Ptr ← alloca 8 8
+    let position_2 : Ptr ← alloca 8 8
+    let agg_tmp : Ptr ← alloca 8 8
+    storePtr position_2 position 8 (site 0)
+    Libc.memcpy agg_tmp position_2 8#64 none none (site 1)
+    let x0 : Ptr ← loadPtr agg_tmp 8 (site 2)
+    let call : Ptr ← Model.src_t_cpp.erase_72f5f98d.run this_ x0
+    storePtr retval call 8 (site 3)
+    let x1 : Ptr ← loadPtr retval 8 (site 4)
+    pure x1
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.erase_176c9331
+-- Model.src_t_cpp.erase_72f5f98d
+import CxxModel
+import Model.src_t_cpp.M_erase_aux_742df68b
+import Model.src_t_cpp.Rb_tree_const_iterator_8ba100b5
+import Model.src_t_cpp.operator_d73eea4e
+/-! Generated from `_ZNSt8_Rb_treeImSt4pairIKmmESt10_Select1stIS2_ESt4lessImESaIS2_EE5eraseB5cxx11ESt17_Rb_tree_iteratorIS2_E`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.erase_72f5f98d
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.erase_72f5f98d", i⟩
+
+def run (this_ : Ptr) (position : Ptr) : M Ptr :=
+  withFrame do
+    let retval : Ptr ← alloca 8 8
+    let position_2 : Ptr ← alloca 8 8
+    let agg_tmp : Ptr ← alloca 8 8
+    storePtr position_2 position 8 (site 0)
+    Libc.memcpy retval position_2 8#64 none none (site 1)
+    let call : Ptr ← Model.src_t_cpp.operator_d73eea4e.run retval
+    Model.src_t_cpp.Rb_tree_const_iterator_8ba100b5.run agg_tmp position_2
+    let x0 : Ptr ← loadPtr agg_tmp 8 (site 2)
+    Model.src_t_cpp.M_erase_aux_742df68b.run this_ x0
+    let x1 : Ptr ← loadPtr retval 8 (site 3)
+    pure x1
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.erase_72f5f98d
+-- Model.src_t_cpp.find_11073545
+import CxxModel
+import Model.src_t_cpp.M_begin_7c6a8068
+import Model.src_t_cpp.M_end_4d83eb59
+import Model.src_t_cpp.M_lower_bound_2f9e6b32
+import Model.src_t_cpp.S_key_61d9022b
+import Model.src_t_cpp.end_7a201967
+import Model.src_t_cpp.operator_0da2671e
+import Model.src_t_cpp.operator_d0b3d4de
+/-! Generated from `_ZNSt8_Rb_treeImSt4pairIKmmESt10_Select1stIS2_ESt4lessImESaIS2_EE4findERS1_`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.find_11073545
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.find_11073545", i⟩
+
+def at_cond_end (ref_tmp : Ptr) (j : Ptr) (retval : Ptr) : M Ptr := do
+  lifetimeEnd ref_tmp (site 0)
+  lifetimeEnd j (site 1)
+  let x3 : Ptr ← loadPtr retval 8 (site 2)
+  pure x3
+
+def at_cond_true (this_ : Ptr) (retval : Ptr) (ref_tmp : Ptr) (j : Ptr) : M Ptr := do
+  let call9 : Ptr ← Model.src_t_cpp.end_7a201967.run this_
+  storePtr retval call9 8 (site 3)
+  at_cond_end ref_tmp j retval
+
+def run (fuel : Nat) (this_ : Ptr) (k : Ptr) : M Ptr :=
+  withFrame do
+    let retval : Ptr ← alloca 8 8
+    let j : Ptr ← alloca 8 8
+    let ref_tmp : Ptr ← alloca 8 8
+    lifetimeStart j (site 4)
+    let call : Ptr ← Model.src_t_cpp.M_begin_7c6a8068.run this_
+    let call2 : Ptr ← Model.src_t_cpp.M_end_4d83eb59.run this_
+    let call3 : Ptr ← Model.src_t_cpp.M_lower_bound_2f9e6b32.run fuel this_ call call2 k
+    storePtr j call3 8 (site 5)
+    lifetimeStart ref_tmp (site 6)
+    let call4 : Ptr ← Model.src_t_cpp.end_7a201967.run this_
+    storePtr ref_tmp call4 8 (site 7)
+    let call6 : Bool ← Model.src_t_cpp.operator_0da2671e.run j ref_tmp
+    if call6 then do
+      at_cond_true this_ retval ref_tmp j
+    else do
+      let x2 : Ptr ← loadPtr j 8 (site 8)
+      let call7 : Ptr ← Model.src_t_cpp.S_key_61d9022b.run x2
+      checkRef call7 (site 9)
+      let call8 : Bool ← Model.src_t_cpp.operator_d0b3d4de.run this_ k call7
+      if call8 then do
+        at_cond_true this_ retval ref_tmp j
+      else do
+        Libc.memcpy retval j 8#64 none none (site 10)
+        at_cond_end ref_tmp j retval
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.find_11073545
+-- Model.src_t_cpp.find_7deba2c8
+import CxxModel
+import Model.src_t_cpp.find_11073545
+/-! Generated from `_ZNSt3mapImmSt4lessImESaISt4pairIKmmEEE4findERS3_`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.find_7deba2c8
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.find_7deba2c8", i⟩
+
+def run (fuel : Nat) (this_ : Ptr) (x : Ptr) : M Ptr :=
+  withFrame do
+    let retval : Ptr ← alloca 8 8
+    let call : Ptr ← Model.src_t_cpp.find_11073545.run fuel this_ x
+    storePtr retval call 8 (site 0)
+    let x1 : Ptr ← loadPtr retval 8 (site 1)
+    pure x1
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.find_7deba2c8
+-- Model.src_t_cpp.operator_0da2671e
+import CxxModel
+/-! Generated from `_ZSteqRKSt17_Rb_tree_iteratorISt4pairIKmmEES5_`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.operator_0da2671e
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.operator_0da2671e", i⟩
+
+def run (x : Ptr) (y : Ptr) : M Bool := do
+  let x1 : Ptr ← loadPtr x 8 (site 0)
+  let x3 : Ptr ← loadPtr y 8 (site 1)
+  let cmp : Bool ← ptrEq x1 x3 (site 2)
+  pure cmp
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.operator_0da2671e
+-- Model.src_t_cpp.operator_d0b3d4de
+import CxxModel
+/-! Generated from `_ZNKSt4lessImEclERKmS2_`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.operator_d0b3d4de
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.operator_d0b3d4de", i⟩
+
+def run (this_ : Ptr) (x : Ptr) (y : Ptr) : M Bool := do
+  let x1 : BitVec 64 ← loadInt 8 x 8 (site 0)
+  let x3 : BitVec 64 ← loadInt 8 y 8 (site 1)
+  pure (BitVec.ult x1 x3)
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.operator_d0b3d4de
+-- Model.src_t_cpp.operator_d73eea4e
+import CxxModel
+/-! Generated from `_ZNSt17_Rb_tree_iteratorISt4pairIKmmEEppEv`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.operator_d73eea4e
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.operator_d73eea4e", i⟩
+
+def run (this_ : Ptr) : M Ptr := do
+  let x0 : Ptr ← loadPtr this_ 8 (site 0)
+  let call : Ptr ← StdTree.increment x0 (site 1)
+  storePtr this_ call 8 (site 2)
+  pure this_
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.operator_d73eea4e
+-- Model.src_t_cpp.operator_edb7ed7b
+import CxxModel
+/-! Generated from `_ZStneRKSt17_Rb_tree_iteratorISt4pairIKmmEES5_`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.operator_edb7ed7b
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.operator_edb7ed7b", i⟩
+
+def run (x : Ptr) (y : Ptr) : M Bool := do
+  let x1 : Ptr ← loadPtr x 8 (site 0)
+  let x3 : Ptr ← loadPtr y 8 (site 1)
+  let cmp : Bool ← ptrEq x1 x3 (site 2)
+  pure (!cmp)
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.operator_edb7ed7b
+-- Model.src_t_cpp.operator_feba0146
+import CxxModel
+/-! Generated from `_ZNKSt10_Select1stISt4pairIKmmEEclERKS2_`. Do not edit. -/
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 4096
+
+namespace Model.src_t_cpp.operator_feba0146
+open CxxModel
+
+@[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.operator_feba0146", i⟩
+
+def run (this_ : Ptr) (x : Ptr) : M Ptr := do
+  pure x
+
+def globals : List (String × Block) := [
+]
+
+end Model.src_t_cpp.operator_feba0146

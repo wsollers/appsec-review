@@ -42,6 +42,7 @@ from appsec_review.jobs.artifacts import (
     SOURCE_FILES,
     SYMBOL_COVERAGE,
 )
+from appsec_review.jobs.lean_code import lean_code_identity
 from appsec_review.lean.coverage.builder import FINDINGS, FUNCTIONS
 from appsec_review.lean.coverage.findings import build_findings
 from appsec_review.lean.coverage.functions import FunctionPart, build_functions
@@ -176,4 +177,5 @@ def build_job() -> Job:
         produces=PRODUCES, consumes=CONSUMES, target_access=TargetAccess.ACCEPTED_EVIDENCE,
         input_validators=(_validate_input,), schema_identity=LEAN_COVERAGE_MANIFEST.schema,
         result_transform=_status,
+        external_input_identity=lean_code_identity(JOB_ID),
     )

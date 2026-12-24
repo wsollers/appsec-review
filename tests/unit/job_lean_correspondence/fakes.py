@@ -12,7 +12,7 @@ from appsec_review.lean.compare.run import Comparison, ControlResult
 from appsec_review.lean.determination.bundle import CorrespondencePart
 from appsec_review.lean.determination.dependencies import DecisionState
 from appsec_review.lean.determination.identity import OutsideSource
-from appsec_review.lean.determination.model import ModelDisagreement, ModelFunction, ModelManifest
+from appsec_review.lean.determination.model import DescriptionTests, ModelDisagreement, ModelFunction, ModelManifest
 from appsec_review.lean.extract.library import Key
 from tests.unit.lean_determination.examples import Target, sha, tool
 
@@ -88,9 +88,9 @@ def saved(target: Target, done: ComponentRound) -> CorrespondencePart:
 
 def run(target: Target, fake: Fake, previous: CorrespondencePart | None = None, *, total: int = 1000,
         size: int = 6, start: Callable[[], Fake] | None = None,
-        earlier: Sequence[ModelDisagreement] = ()) -> ComponentRound:
+        earlier: Sequence[ModelDisagreement] = (), broken: Sequence[DescriptionTests] = ()) -> ComponentRound:
     budget = Budget(total, total, size, fake.clock)
-    update = update_of(target, fake, previous, start=start, earlier=earlier)
+    update = update_of(target, fake, previous, start=start, earlier=earlier, broken=broken)
     update.compare(budget)
     return update.finish(budget)
 
@@ -98,10 +98,10 @@ def run(target: Target, fake: Fake, previous: CorrespondencePart | None = None, 
 def update_of(target: Target, fake: Fake, previous: CorrespondencePart | None = None, *,
               start: Callable[[], Fake] | None = None, shared: SharedComparisons | None = None,
               names: Names = lambda _: (), harness: Harness = HARNESS,
-              earlier: Sequence[ModelDisagreement] = ()) -> ComponentUpdate:
+              earlier: Sequence[ModelDisagreement] = (), broken: Sequence[DescriptionTests] = ()) -> ComponentUpdate:
     state = replace(state_of(target), native_environment_sha256=harness.sha256)
     view = (shared or SharedComparisons()).for_contract(
         Origin(target.contract.contract_id, target.name), state, harness, lambda: names)
     return ComponentUpdate(state, harness, start or (lambda: fake), previous, view,
                            lambda sha256, text: fake.transcripts.__setitem__(sha256, text),
-                           lambda: ids_of(target.manifest), earlier)
+                           lambda: ids_of(target.manifest), earlier, broken)

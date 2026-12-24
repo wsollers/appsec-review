@@ -31,6 +31,7 @@ from appsec_review.jobs.job_lean_finding_verification.run_claims import read_run
 from appsec_review.jobs.job_lean_model_generation.previous import load_previous
 from appsec_review.jobs.job_lean_model_generation.settings import JOB_ID as MODEL_JOB_ID
 from appsec_review.jobs.job_lean_model_generation.settings import ModelGenerationSettings
+from appsec_review.jobs.lean_code import lean_code_identity
 from appsec_review.jobs.lean_sources import generated_sources
 from appsec_review.lean.claim_intake_settings import LeanClaimIntakeSettings
 from appsec_review.lean.contracts import validate_lean_document
@@ -340,4 +341,5 @@ def build_job() -> Job:
         produces=PRODUCES, consumes=CONSUMES, target_access=TargetAccess.CHECKOUT,
         input_validators=(_validate_input,), output_validators=(_validate_output,),
         schema_identity=LEAN_CLAIM_INTAKE.schema, index_optional=True,
+        external_input_identity=lean_code_identity(JOB_ID),
     )

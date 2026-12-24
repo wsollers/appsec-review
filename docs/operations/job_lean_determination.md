@@ -111,8 +111,11 @@ a description that such a call contradicted. The claim is then undecided with `d
   in every contract that describes the same function with the same Lean text. The English words don't matter, and
   neither does the type that the function is compiled with, because calls with different arguments give one
   function several types. A description with another Lean text starts without contradictions.
-- **How long it counts:** In all later rounds that continue this one, until the Lean text changes. A corrected text
-  ends it at once, and the wrong text counts again if it comes back. `kept_description_tests` of the round keeps it.
+- **How long it counts:** In all later rounds that continue this one, until the Lean text changes. The wrong text
+  counts again if it comes back. `kept_description_tests` of the round keeps it. The comparison
+  [runs the input again](job_lean_correspondence.md#whether-a-description-fits) with a corrected text, so a call that
+  this text doesn't allow either counts against it too. Without its input, a contradiction also counts against the
+  corrected text.
   A later comparison that passes doesn't end it, because the records don't show whether the same call was checked
   again ([T-5294](../TODO.md)). If the comparison itself was at fault, start a run that continues no earlier round.
 - **The order of the claims doesn't matter.** What the search for one claim finds also stops the refutations that this
@@ -120,6 +123,10 @@ a description that such a call contradicted. The claim is then undecided with `d
 - **A missing record** can hide a contradiction. If a function was compared but has no readable record for a
   description, the claim is undecided with `description_tests_missing`, and a gap gives the number for each
   contract.
+- **What the comparisons didn't show** doesn't stop a refutation, but the result says it for each assumption.
+  `untried` lists what an outside function may do and never did when the functions of the decision were compared,
+  for example `throws (compared: parse)`. `any call` means that no agreed input called it. `calls.unchecked` lists the
+  clauses that none of the checked calls could contradict. It is left out when a comparison didn't record them.
 - **Calls that were not checked** don't stop a refutation. The result shows them.
 - **A confirmation** never depends on these records, because the native code failed as well.
 
@@ -422,8 +429,11 @@ An `undecided` result alone is not a gap. The result names its reasons.
 
 An interrupted job starts over as a whole in a new attempt, like every other job. Nothing is read from
 the old attempt, but its model calls stay in the telemetry. A finished job is reused while its inputs,
-settings and code stay the same. A repeated job does not prove the facts again, because they belong to
-`job_lean_fact_proof`.
+settings and [code](recovery-repair.md#lean-jobs-repeat-when-their-code-changes) stay the same. So after a rule
+is corrected, a resumed run drops the old decisions and decides every finding again.
+
+A repeated job does not prove the facts again, because they belong to `job_lean_fact_proof`. Most changes to the
+Lean code repeat that job too.
 
 If you change the search settings of a run, for example the number of tries, this job uses the new values
 when it is repeated. The runtime does not repeat `job_lean_fact_proof` because of that. To try the unproved

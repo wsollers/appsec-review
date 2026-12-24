@@ -174,6 +174,8 @@ class Attempt:
             return raw is not None if op == "isSet" else None if raw is None else int.from_bytes(raw, "little")
         if op == "variable":
             return pointer(self.stored.get(kind := PREFIX + t.value, kind), 0)
+        if op == "function":
+            return pointer(f"f:{t.value}", 0)
         if op in ("∧", "∨"):
             return (all if op == "∧" else any)(self.value(a) for a in t.args)
         if op == "→":

@@ -16,6 +16,7 @@ from appsec_review.jobs.artifacts import (
     LEAN_ROUND_BUNDLE,
     LEAN_RUN_RECORD,
 )
+from appsec_review.jobs.lean_code import lean_code_identity
 from appsec_review.lean.contracts import validate_lean_document
 from appsec_review.lean.determination.bundle import save_bundle
 from appsec_review.lean.determination.reuse import UNFINISHED, count_undecided
@@ -140,4 +141,5 @@ def build_job(*, repository_root: Path = ROOT) -> Job:
         produces=PRODUCES, consumes=CONSUMES, target_access=TargetAccess.ACCEPTED_EVIDENCE,
         input_validators=(_validate_input,), output_validators=(validate_output,), result_transform=_job_status,
         schema_identity=LEAN_RUN_RECORD.schema,
+        external_input_identity=lean_code_identity(JOB_ID),
     )

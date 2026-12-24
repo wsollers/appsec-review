@@ -62,7 +62,7 @@ class _Native:
         name, case = self.odd
         if name:
             _leave(self.folder / name, case)
-        return {"memory_error": self.memory_error, "blocks": [], "paths": [], "taken": {}}
+        return {"memory_error": self.memory_error, "blocks": [], "paths": [], "again": [], "tables": {}, "taken": {}, "inlined": []}
 
     def run(self, **options: bool) -> dict[str, R.Run]:
         return self.comparer.native("a.cpp", [], self.folder, (), **options)[0]

@@ -15,7 +15,7 @@ from appsec_review.lean.determination.identity import Cost
 from appsec_review.lean.determination.model import BoundaryBody, BoundaryFunction
 from appsec_review.lean.determination.vocabulary import BoundarySource, CorrespondenceLevel, Disposition
 from tests.unit.job_lean_correspondence.fakes import DISAGREED, UNNOTICED, Fake, run, saved
-from tests.unit.lean_determination.examples import Target, function
+from tests.unit.lean_determination.examples import Target, function, sha
 
 #: Three modeled functions. The contract names ``serve``, which calls the other two.
 WHOLE = Target(scope=("serve",))
@@ -190,6 +190,21 @@ def test_unchanged_functions_keep_their_record_without_starting_anything() -> No
     assert {n: r.ref.sha256 for n, r in again.records.items()} == {n: r.ref.sha256 for n, r in first.records.items()}
     assert {row.disposition for row in again.items} == {Disposition.REUSED}
     assert all(row.previous == row.current for row in again.items)
+
+
+def test_new_text_means_a_new_comparison_and_a_new_place_does_not() -> None:
+    """The code is the same in all three snapshots, for example after a new comment. The record names lines of it."""
+    first = run(WHOLE, Fake())
+    where = first.records["parse"].tested.written_at
+    assert (where.source_path, where.start_line, where.end_line) == ("src/packet.cpp", 11, 20)
+    moved = WHOLE.changed("two", function("parse", 15, "parse", ("read_u16",)))
+    assert run(moved, fake := Fake(), saved(WHOLE, first)).records["parse"].ref == first.records["parse"].ref
+    assert fake.calls == []
+
+    noted = WHOLE.changed("two", function("parse", 11, "parse", ("read_u16",), source_text_sha256=sha("with a comment")))
+    again = run(noted, fake, saved(WHOLE, first))
+    assert fake.calls == [("parse",)] and again.kept == ("read_u16", "serve")
+    assert again.records["parse"].tested.written_at.source_text_sha256 == sha("with a comment")
 
 
 def test_a_changed_function_and_its_callers_get_a_new_record() -> None:

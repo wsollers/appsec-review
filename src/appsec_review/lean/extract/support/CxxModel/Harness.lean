@@ -38,14 +38,21 @@ def hexNat (s : String) : Nat := s.toList.foldl (fun a c => 16 * a + hexDigit c)
 outside the model. No stored pointer has a byte 8. -/
 def libraryByte : Byte := .frag (.loc (.code "library") 0) 8
 
-/-- Reads two characters for each byte, in a loop because a buffer can be large. -/
-def decodeBytes (text : List Char) : List Byte := go text #[]
+def decodeByte : Char → Char → Byte
+  | '?', _ => .undef
+  | '*', _ => libraryByte
+  | a, b => .val (BitVec.ofNat 8 (16 * hexDigit a + hexDigit b))
+
+/-- Reads two characters for each byte, in a loop because a buffer can be large. `+00500.` stands for 500
+bytes 00. -/
+def decodeBytes (text : List Char) : List Byte := go text none #[]
 where
-  go : List Char → Array Byte → List Byte
-    | '?' :: '?' :: rest, done => go rest (done.push .undef)
-    | '*' :: '*' :: rest, done => go rest (done.push libraryByte)
-    | a :: b :: rest, done => go rest (done.push (.val (BitVec.ofNat 8 (16 * hexDigit a + hexDigit b))))
-    | _, done => done.toList
+  go : List Char → Option (Byte × Nat) → Array Byte → List Byte
+    | '.' :: rest, some (x, n), done => go rest none (done ++ Array.replicate n x)
+    | c :: rest, some (x, n), done => go rest (some (x, 10 * n + (c.toNat - 48))) done
+    | '+' :: a :: b :: rest, none, done => go rest (some (decodeByte a b, 0)) done
+    | a :: b :: rest, none, done => go rest none (done.push (decodeByte a b))
+    | _, _, done => done.toList
 
 /-- What a pointer points into: the number of a buffer, or `@` and the name of a constant or function. -/
 def target : P BlockId := do
@@ -142,6 +149,35 @@ def showBytes (xs : List Byte) (acc : String) : String :=
     | .frag _ i => out ++ if i < 8 then "pp" else "**"
     | .nan n i => out ++ (if i == 0 then s!"n{n}" else "nn")
 
+/-- Whether two bytes have the same text, and one that can be repeated. -/
+def sameText : Byte → Byte → Bool
+  | .undef, .undef => true
+  | .val a, .val b => a == b
+  | .frag _ i, .frag _ j => i == 8 && j == 8
+  | _, _ => false
+
+/-- The content of a block as `showBytes` writes it, but 32 or more equal bytes as `+<byte><how many>.`
+The pointers in it follow. One loop does both, because a block can be large. -/
+def showContent (data : Array Byte) (acc : String) : String := Id.run do
+  let mut out := acc
+  let mut links := ""
+  let mut last := Byte.undef
+  let mut n := 0
+  let mut at_ := 0
+  for x in data do
+    if let .frag p 0 := x then links := links ++ s!" {at_} {(showPtr p).drop 2}"
+    at_ := at_ + 1
+    if n != 0 && sameText last x then
+      n := n + 1
+      continue
+    out := flush out last n
+    last := x
+    n := 1
+  return flush out last n ++ links
+where
+  flush (out : String) (x : Byte) (n : Nat) : String :=
+    if n < 32 then n.repeat (showBytes [x]) out else (showBytes [x] (out.push '+')) ++ s!"{n}."
+
 def showVal : Val → String
   | .unit => "u"
   | .int _ v => "i " ++ String.ofList (Nat.toDigits 16 v.toNat)
@@ -152,13 +188,9 @@ def showVal : Val → String
   | .held xs => showBytes xs "h "
 
 def showBlock (name kind : String) (b : Block) : String := Id.run do
-  let mut out := s!" R {name} {kind} {b.data.size} {if b.live then 1 else 0} "
+  let out := s!" R {name} {kind} {b.data.size} {if b.live then 1 else 0} "
   if !b.live || b.data.size == 0 then return out ++ "- ]"
-  out := showBytes b.data.toList out
-  for k in [0:b.data.size] do
-    if let .frag p 0 := b.data[k]! then
-      out := out ++ s!" {k} {(showPtr p).drop 2}"
-  return out ++ " ]"
+  return showContent b.data out ++ " ]"
 
 def showMem (m : Mem) (stack : Bool := false) : String := Id.run do
   let mut out := ""
@@ -185,6 +217,7 @@ def constantsIn (b : Block) : List String :=
 /-- The constants that the results or the printed blocks point to, directly or through each other. `stack` is
 the one given to `showMem`. -/
 def showConstants (m : Mem) (vs : List Val) (stack : Bool := false) : String := Id.run do
+  if m.glob.all fun g => g.2.kind matches .global then return ""
   let mut next := vs.filterMap fun
     | .ptr p => constantOf p
     | _ => none
@@ -273,7 +306,8 @@ def main (table : Nat → List Val → M (List Val)) (globals : List (String × 
       let r := run true
       h.putStrLn s!"{c.id} {showOutcome r}"
       if r.isUB then h.putStrLn s!"{c.id}~ {showOutcome (run false)}"
-  h.flush
+    -- The next case can end the process.
+    h.flush
   pure 0
 
 end CxxModel.Harness
