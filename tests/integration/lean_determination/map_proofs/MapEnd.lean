@@ -4,7 +4,7 @@ import Model.src_t_cpp.Rb_tree_const_iterator_6ea779f3
 import Model.src_t_cpp.end_7853a6da
 import Model.src_t_cpp.end_cdb270a1
 
-/-! `end()` of a constant map, for `MapWalk` and `MapSearch`. -/
+/-! `end()` of a constant map, for `MapWalk`. -/
 namespace Shared
 open CxxModel CxxProof CxxMaps Model.src_t_cpp
 

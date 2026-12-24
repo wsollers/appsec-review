@@ -439,7 +439,7 @@ def _offered(row: _Match) -> MapLemma:
     tree = "(h : nodes m size (.loc c i) = some ns)"
     head = f"{{m : Mem}} {{E : Ends}} {{{fuel}size : Nat}} {{c : BlockId}} {{i : Int}}"
     if kind == "Find":
-        key = row.open["K"]
+        key = row.open["K"].strip("()")
         return MapLemma("find", f"""\
 {head} {{d : BlockId}} {{j : Int}} {{ns : List Nat}} {{Q : Ptr → Mem → Prop}}
     {tree} (keys : ∀ b ∈ ns, {key} m (.dyn b) 32)
@@ -478,6 +478,7 @@ def _offered(row: _Match) -> MapLemma:
     wp ({call} (.loc c i) (start b)) Q E m""", f"""\
   wp_imp ({rule} h ho ends) fun _ m' ⟨e, t, s⟩ => by subst e; exact q m' t s""", True)
 
+
 def map_functions(texts: Mapping[str, str], start: Iterable[str] | None = None) -> MapFunctions:
     """The lemmas for a model. ``texts`` are its modules by name, ``start`` the ones that a proof is about.
 
@@ -507,17 +508,14 @@ def map_functions(texts: Mapping[str, str], start: Iterable[str] | None = None) 
     covered = {other.function for row in matches.values() for other in row.all()}
     inside = {other for name in covered for other in calls[name]}
     used = {other for name in order if name not in covered for other in calls[name]} | (set(order) - inside)
-    found, unknown = [], []
+    found = tuple(_function_lemmas(model, matches[name]) for name in order if name in used and name in matches)
+    wanted = {}
     for name in order:
-        if name not in used:
-            continue
-        if name in matches:
-            found.append(_function_lemmas(model, matches[name]))
-        elif (cpp := _CPP_NAME.search(texts[name])) and _OF_MAP.match(cpp["name"]):
-            if wanted := _WANTED.get(name.rsplit(".", 1)[-1].rsplit("_", 1)[0]):
-                unknown.append(Unknown(name, cpp["name"], _reason(model, name, wanted)))
-    return MapFunctions(tuple(found), tuple(unknown))
-
+        if name in used - matches.keys() and (cpp := _CPP_NAME.search(texts[name])) and _OF_MAP.match(cpp["name"]):
+            if rule := _WANTED.get(name.rsplit(".", 1)[-1].rsplit("_", 1)[0]):
+                wanted[name] = Unknown(name, cpp["name"], _reason(model, name, rule))
+    parts = {other for name in wanted for other in calls[name]}
+    return MapFunctions(found, tuple(row for name, row in wanted.items() if name not in parts))
 
 def _reason(model: _Model, function: str, rule: str) -> str:
     try:
