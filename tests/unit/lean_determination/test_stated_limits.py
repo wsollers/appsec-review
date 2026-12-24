@@ -20,17 +20,20 @@ from tests.unit.lean_determination.test_member_bounds import LIMIT, WHOLE, about
 R = V.UndecidedReason
 ARRAY = "A long name is written past the end of the array."
 ALL_OF_IT = "A long name is written past the end of the whole array."
+BLOCK = "A long name is written past the end of the heap block."
 IN_USE = "The loop reads past the received bytes."
 BYTES = "std::vector<unsigned char, std::allocator<unsigned char> >"
 
 
 @pytest.mark.parametrize("statement", [
     ALL_OF_IT,
+    BLOCK,
     "The copy writes beyond the heap allocation.",
     "The index is larger than the size of the entire table.",
     "The loop overwrites the saved return address.",
-    "The last write goes past the last row.",
-    "It writes past the end of the array of structs.",
+    "The write goes past the end of the global variable g_aNames, because the index is not checked.",
+    "The name does not fit and the copy overflows the heap block when it is long.",
+    "The index is not checked and the write goes beyond the 64-byte heap block by four bytes",
 ])
 def test_claims_that_clearly_leave_the_whole_thing(statement: str) -> None:
     assert leaves_the_whole(about(statement=statement))
@@ -44,8 +47,35 @@ def test_claims_that_clearly_leave_the_whole_thing(statement: str) -> None:
     "It writes past the end of an entry in the heap allocation.",
     "The name overwrites the adjacent session record and the return address.",
     "The whole array is copied and the index is out of range.",
+    "The last write goes past the last row.",
+    "It writes past the end of the array of structs.",
+    # The words go on and name something in the whole thing.
+    "Writes beyond the allocated memory for the row.",
+    "Overruns the heap block of the entry.",
+    "Exceeds the allocated storage for each name.",
+    "The write goes beyond the allocated region of the current player.",
+    "Overflows the static variable's second row.",
+    "Reads past the static object names[i].",
+    "Overflows the stack object's name field.",
+    "Overflows the local object's buffer.",
+    "Writes past the end of the local variable's inner array.",
+    "Writes past the last struct member.",
+    "Writes past the global variable g_Config.m_aName.",
+    "Writes past the global variable g_aNames[i].",
+    "The write goes past the end of the whole array in the packet.",
+    # The same in front of it.
+    "The write goes beyond the current player's allocated region.",
+    "A long name exceeds its allocated storage.",
+    "The write goes beyond the player allocated region.",
+    # Nothing is left.
+    "The write runs into the padding but does not leave the heap block.",
+    "The name is cut off without ever going past the heap block.",
+    "The loop leaves the whole array uninitialized.",
+    "The copy overwrites the global variable.",
+    # In a packet this is an address to answer to.
+    "The server overwrites the return address.",
 ])
-def test_unclear_claims_and_those_about_one_element(statement: str) -> None:
+def test_unclear_claims_and_those_about_something_inside(statement: str) -> None:
     assert not leaves_the_whole(about(statement=statement))
 
 
@@ -68,23 +98,44 @@ def sources(made: Scene, row: Claim) -> set[str]:
             for text in beyond_use(made.question(NO_UB), row, made.manifest)}
 
 
-@pytest.mark.parametrize(("rule", "statement", "expected"), [
-    ("CWE-125", IN_USE, {"list", "contract", "container"}),
-    ("CWE-125", "A packet that is shorter than its header is read.", {"list", "contract", "container"}),
-    ("CWE-787", "The entry is stored past the number of entries in the table.", {"list", "contract", "container"}),
-    ("CWE-125", "The index can be larger than size().", {"list", "contract", "container"}),
-    ("CWE-130", "The message is parsed without a check.", {"list", "contract", "container"}),
-    ("CWE-787", "The length of the name is not checked.", {"list", "contract", "container"}),
-    # The end of an array that is named. A vector has none before `size()`.
-    ("CWE-787", "The length is not checked, so the name overflows the buffer.", {"container"}),
-    ("CWE-787", ARRAY, {"container"}),
-    ("CWE-787", "The index is out of range.", {"container"}),
-    ("CWE-787", ALL_OF_IT, set()),
+@pytest.mark.parametrize(("rule", "statement"), [
+    ("CWE-125", IN_USE),
+    ("CWE-125", "A packet that is shorter than its header is read."),
+    ("CWE-787", "The entry is stored past the number of entries in the table."),
+    ("CWE-130", "The message is parsed without a check."),
+    ("CWE-787", "The length of the name is not checked."),
+    # Only the array is named, or nothing at all.
+    ("CWE-787", ARRAY),
+    ("CWE-787", "The length is not checked, so the name overflows the buffer."),
+    ("CWE-787", "The index is out of range."),
+    ("CWE-125", "The code reads beyond what was received."),
+    ("CWE-125", "Trusts the length field and reads past the buffer."),
+    ("CWE-125", "The parser reads bytes that the client never sent."),
+    ("CWE-125", "The offset field is not validated, so the parser reads outside the buffer."),
+    ("CWE-125", "A crafted datagram makes the parser read past the buffer."),
+    ("CWE-125", "Out-of-bounds read when parsing a malformed packet."),
+    ("CWE-125", "Out-of-bounds read in handle_packet."),
+    ("CWE-129", "Unchecked array index from the network."),
+    # Both limits are named.
+    ("CWE-125", "It reads bytes that were never sent, and past the end of the heap block."),
+    ("CWE-125", "It reads past the received bytes and past the end of the whole array."),
 ])
-def test_which_claims_can_be_about_the_part_in_use(rule: str, statement: str, expected: set[str]) -> None:
+def test_a_claim_can_be_about_the_part_in_use_whatever_it_says(rule: str, statement: str) -> None:
+    assert sources(of_every_source(), about(rule, statement)) == {"list", "contract", "container"}
+
+
+def of_every_source() -> Scene:
     either = replace(LIMIT, access=V.LimitAccess.ADDRESS)
-    made = calling(f"{BYTES}::operator[]", "readable(p, 64)", unchecked_use=(either,))
-    assert sources(made, about(rule, statement)) == expected
+    return calling(f"{BYTES}::operator[]", "readable(p, 64)", unchecked_use=(either,))
+
+
+@pytest.mark.parametrize(("statement", "expected"), [
+    (BLOCK, set()),
+    # The array could be the vector, which ends at `size()`.
+    (ALL_OF_IT, {"container"}),
+])
+def test_only_a_claim_that_clearly_leaves_all_of_it_can_not(statement: str, expected: set[str]) -> None:
+    assert sources(of_every_source(), about("CWE-787", statement)) == expected
 
 
 def test_a_place_that_only_writes_does_not_matter_to_a_claim_about_reading() -> None:

@@ -11,7 +11,8 @@ caller, or about the whole program, only those are on it that nothing in the sou
 
 A duty that names only the direct callers has one more list, with the code that calls these. The duty does not
 record that code, and it can change later. So the agent always says as well whether a direct caller hands on
-what it was given, and a yes needs a no there.
+what it was given, and a yes needs a no there. That is why of the code that can call the function only the
+direct callers have to be shown for such a duty.
 """
 from __future__ import annotations
 

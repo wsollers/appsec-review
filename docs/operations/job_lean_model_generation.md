@@ -733,8 +733,13 @@ It is worked out once for all contracts of a build profile, and only if one of t
 belongs to the exact text of the fact. It has `obstacles` where something could not be followed, for example a file
 that did not compile, assembly, or a program that is too large. Then the answer clears no function. `object_facts`
 in `summary.json` says for each build profile how many facts there are, how many have an answer without obstacles,
-and what the obstacles are. Obstacles are no gap of this job. If the whole step fails, that is a gap, and the models
-are published as usual.
+and what the obstacles are. Obstacles are no gap of this job, except for a program that could not be followed. If the
+whole step fails, that is a gap too, and the models are published as usual.
+
+Each program is followed in a process of its own. One that is too large stops after a fixed number of steps, which is
+the same on every host. `program_seconds` and `program_memory_mb` only make sure that the job goes on if a program
+needs more than that. Whatever stops it, the other programs keep their answers, a gap names the program and the
+reason, and every fact and every function of that program counts as unknown.
 
 ## What other threads can write
 
@@ -1118,6 +1123,7 @@ over the modules that are still the same. The setting `previous_models` names th
 | `previous_run` | The record of the run those rounds are from: `path` and the SHA-256 of its `run.json`. `path` is the record's folder or that file. Not set by default. It has the claims that no contract covers. |
 | `previous_models` | What an earlier run compiled: `path` and the SHA-256 of its `compiled-models.json`. `path` is the folder or that file. Not set by default. It [only saves time](#compiled-models-of-an-earlier-run). |
 | `other_projects_tool_id` | Image for configuring and compiling the [other projects of the target](#other-projects-that-compile-the-same-files). It has to be built on `tool-native-cpp`. Empty by default, which means `tool-native-cpp` itself. |
+| `program_seconds`, `program_memory_mb` | Limits for [following the pointers of one program](#which-functions-can-change-what-a-fact-says-about-an-object): processor time, and memory in addition to what the job has already loaded. By default 1800 seconds and 4096 MB. The process may wait three times as long. |
 | `boundary_functions` | For experiments: more compiled functions to leave out of the model, without changing the contract. One entry for each contract: `contract_id` and `functions`, a list of linker names. |
 | `tool_id`, `memory`, `memory_swap`, `lean_*` | Lean container and its limits, the same as `job_lean_formalization`. |
 
@@ -1183,6 +1189,7 @@ full error.
 | `producer_reported_gap` with `of the target also compiles its code` | Another project compiles the same files, and its code is different or could not be compared. No finding there can be refuted. | Read `other_builds` in the manifest. If a package is missing, set [`other_projects_tool_id`](#other-projects-that-compile-the-same-files) to an image that has it. A real difference stays. |
 | `producer_reported_gap` with `through a pointer stay undecided` | The contract names a function that the model cannot run. | Read the reason. Add the function to the contract, or describe it with the `external:` assumption in the gap. |
 | `producer_reported_gap` with `have the same ID` | Several files in `contracts` have the same contract ID. | If the gap says that none is used, set the commit of one file to that of this run after checking its text, or give the files different IDs. |
+| `producer_reported_gap` with `nothing is known about who changes an object` | The pointers of one program could not be followed. Facts about shared objects and the question about other threads stay undecided there. | Read the reason. If a time or memory limit stopped it, raise [`program_seconds` or `program_memory_mb`](#settings). |
 | `producer_reported_gap` with `does not list uses its functions` | Code that is only in programs which the contract does not list calls one of its functions or stores its address. | Read `unlisted_programs` in `summary.json`. If an exclusion of the contract says that these programs don't use its code, correct it. If the contract should speak for such a program, add it to `programs`. |
 | `producer_failed` with `files did not compile` | A file did not compile, or its command has an option that can change the program. For a file that the build compiles several times, one failed command is enough. There is one gap for each build profile, with the number of files and the first reason. `incomplete_units` in `snapshot-inventory.json` has all of them. | Fix the build, or build that file without the option. Until then nothing that rests on code can be kept. If most files are missing, look for one cause first, such as a header that only the build container has. |
 | `input_unavailable` with `no accepted C++ project` | No C++ project that was built contains the contract's files. | Look for a gap about a project that was not built, and fix that build. |
@@ -1268,7 +1275,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L748) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L753) |
 
 ### Accepted input declarations
 
