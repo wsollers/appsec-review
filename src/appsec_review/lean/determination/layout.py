@@ -47,8 +47,10 @@ class Types:
         self.trees = any('name: "_Rb_tree<' in text for text in module.meta.values())
 
     def numbers(self, ref: int | None) -> bool:
-        """Whether a pointer to this type leads to plain numbers. ``void`` counts as bytes."""
+        """Whether a pointer to this type leads to plain numbers, or to an array of them. ``void`` counts as bytes."""
         _, d = strip(self.module, ref)
+        if d is not None and d.get("tag") == "DW_TAG_array_type":
+            return self.numbers(d.get("baseType"))
         return d is None or d["tag_"] == "DIBasicType" and d.get("encoding") not in ("DW_ATE_boolean", "DW_ATE_float")
 
     def size(self, ref: int | None) -> int:
@@ -143,7 +145,7 @@ class Layout:
     """What each byte of a case belongs to, and where a pointer to each type may lead.
 
     A buffer that is missing from ``bytes`` never changes: nothing says what is in it, or two pointers
-    disagree about it. ``trees`` has the type of each ``std::map`` and ``std::set``.
+    disagree about it.
     """
 
     bytes: dict[int, bytearray] = field(default_factory=dict)
@@ -151,7 +153,6 @@ class Layout:
     homes: dict[int | None, list[Pointer]] = field(default_factory=dict)
     arrays: list[int] = field(default_factory=list)
     library: set[int] = field(default_factory=set)
-    trees: dict[Pointer, int | None] = field(default_factory=dict)
 
     def recounted(self, b: int, at: int, count: int, room: int) -> Layout:
         """The layout after the text of a ``std::string``, stored there, got this many characters.
@@ -167,6 +168,7 @@ class Walk:
 
     def __init__(self, types: Types, case: Case, rows: Sequence[Parameter | None], variables: Mapping[str, Held]) -> None:
         self.types, self.case, self.out = types, case, Layout()
+        self.trees: dict[Pointer, int | None] = {}
         stored = places(case)
         self.unknown = {b for kind, b in stored.items() if kind not in variables}
         self.claimed: dict[int, Any] = {}
@@ -193,7 +195,6 @@ class Walk:
         unusable = self.torn | copies | set(stored.values())
         self.out.arrays = [b for b in self.out.arrays if b not in unusable]
         self.out.homes = {t: [p for p in found if p[0] not in unusable] for t, found in self.out.homes.items()}
-        self.out.trees = {p: tree for p, tree in self.out.trees.items() if p[0] not in self.torn}
 
     def claim(self, b: int, what: Any) -> bool:
         """Whether this is the first time that something says what is in a buffer."""
@@ -236,8 +237,15 @@ class Walk:
 
     def apart(self, types: Types, ref: int, b: int) -> None:
         """A variable of another file. No type of this file says where its pointers may lead, so they can
-        only become null."""
-        if not self.claim(b, (id(types), ref)):
+        only become null. If a pointer of this file leads there as to an object of the same type, its type counts."""
+        numbers = types.numbers(ref)
+        own = self.claimed.get(b)
+        if isinstance(own, int) and alike(self.types, own, types, ref):
+            return
+        if not self.claim(b, "numbers" if numbers else (id(types), ref)):
+            return
+        if numbers:
+            self.mark(b, 0, len(self.case.buffers[b].data), NUMBER)
             return
         for c in types.cells(ref):
             self.mark(b, c.at, c.size, NUMBER if c.kind in ("number", "float") else FIXED)
@@ -261,7 +269,7 @@ class Walk:
             elif c.kind == "vector":
                 self.vector(b, c)
             elif c.kind == "tree":
-                self.out.trees[b, c.at] = c.of
+                self.trees[b, c.at] = c.of
                 self.out.cells[b, c.at + 40] = replace(c, kind="entries", size=8)
                 self.node(self.link(b, c.at + 16)[0], c.type)
             elif c.kind == "node":
@@ -312,6 +320,31 @@ class Walk:
         self.place(item, b, at + NODE_LINKS, True)
         for k in (16, 24):
             self.node(self.link(b, at + k)[0], item)
+
+
+def alike(types: Types, one: int | None, others: Types, other: int | None) -> bool:
+    """Whether a type of one file is the same structure as one of another file, as far as its name can tell."""
+    (_, a), (_, b) = strip(types.module, one), strip(others.module, other)
+    return a is not None and b is not None and a.get("name") is not None and all(
+        a.get(k) == b.get(k) for k in ("tag", "name", "identifier")) and types.size(one) == others.size(other)
+
+
+#: The place of a ``std::map`` or a ``std::set``, the types of the file that says so, and its type there.
+Tree = tuple[Pointer, Types, int | None]
+
+
+def trees(types: Types, case: Case, rows: Sequence[Parameter | None], variables: Mapping[str, Held]) -> list[Tree]:
+    """Every ``std::map`` and ``std::set`` that the types of a parameter or a variable lead to.
+
+    Each parameter and variable is followed on its own. So a pointer of another type that leads to the same object
+    hides nothing, and the types of another file lead as far as those of the function's own file."""
+    walks = [Walk(types, replace(case, args=[arg]), (row,), {}) for row, arg in zip(rows, case.args, strict=False)
+             if types.trees and row is not None]
+    for kind, held in variables.items():
+        there, ref = held if isinstance(held, tuple) else (types, held)
+        if there.trees:
+            walks.append(Walk(there, case, (), {kind: ref}))
+    return list(dict.fromkeys((p, walk.types, tree) for walk in walks for p, tree in walk.trees.items()))
 
 
 def passed(types: Types, row: Parameter | None) -> Cell | None:

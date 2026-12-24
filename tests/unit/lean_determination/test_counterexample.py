@@ -597,12 +597,19 @@ TEXT = ModelVariable("text", "text", "char[8]", 8, False)
 LARGE = ModelVariable("large", "large", "char[9000]", 9000, False)
 
 
-def naming(tmp_path: Path, *needs: str, ir: str = IR, **settings: Any) -> Question:
-    """``item(row, n)`` with a statement that can name variables which its model does not use."""
-    scene = Scene.of(*needs, parameters=(("row", "row", "Ptr"), ("n", "n", "BitVec 32")), result="BitVec 8")
-    scene = replace(scene, manifest=replace(scene.manifest, named_variables=(LIMIT, LARGE, STATE, TEXT)))
+def naming(tmp_path: Path, *needs: str, ir: str = IR, confirms: str = "", away: str = AWAY, **settings: Any) -> Question:
+    """``item(row, n)`` with a statement that can name variables which its model does not use.
+
+    ``confirms`` is a condition that only a confirmation has to keep."""
+    scene = Scene.of(*needs, *filter(None, (confirms,)), parameters=(("row", "row", "Ptr"), ("n", "n", "BitVec 32")),
+                     result="BitVec 8")
+    row = scene.contract.functions[0]
+    contract = replace(scene.contract, functions=(replace(row, preconditions=tuple(
+        replace(p, confirms_only=p.lean_expr == confirms) for p in row.preconditions)), *scene.contract.functions[1:]))
+    scene = replace(scene, contract=contract, manifest=replace(
+        scene.manifest, named_variables=(LIMIT, LARGE, STATE, TEXT), contract=contract.ref))
     asked = question(tmp_path, ir=ir.replace("define", AROUND, 1) + DESCRIBED % ("limit", 17, "true"), **settings)
-    asked.comparer.library.project.add_unit("src/text.c", AWAY)
+    asked.comparer.library.project.add_unit("src/text.c", away)
     return replace(asked, proposition=replace(asked.proposition, statement=scene.statement(NO_UB)))
 
 
@@ -645,6 +652,35 @@ def test_the_types_of_another_file_say_what_its_variable_can_hold(tmp_path: Path
     # No program has such a truth value or mode. Where the pointer leads is not known here.
     never = held("never", "u8(variable(state) + 4) = 77 \\/ u32(variable(state) + 8) = 5 \\/ ptr(variable(state) + 16) = row")
     assert len(never) == 100 and not any(on == 77 or kind == 5 for _, on, kind, _ in never)
+
+
+def test_a_variable_that_only_a_confirmation_needs_is_in_every_input(tmp_path: Path) -> None:
+    asked = naming(tmp_path, "readable(row, 1)", confirms="in_variable(row, variable(text))")
+    assert set(C.beside(asked.comparer, asked.start)) == {"text"}
+
+
+#: The type of ``text``, for either file.
+CHARS = DESCRIBED.replace("!80", "!90").replace("!81", "!91") % ("text", 92, "false") + """
+!92 = !DICompositeType(tag: DW_TAG_array_type, baseType: !93, size: 64, elements: !94)
+!93 = !DIBasicType(name: "char", size: 8, encoding: DW_ATE_signed_char)
+!94 = !{!95}
+!95 = !DISubrange(count: 8)
+"""
+
+
+@pytest.mark.parametrize("own", (True, False), ids=("own file", "other file"))
+def test_what_a_pointer_into_an_array_variable_finds_there_can_change(tmp_path: Path, own: bool) -> None:
+    line = "@text = dso_local global [8 x i8] zeroinitializer, align 1"
+    typed = f"{line}, !dbg !90"
+    here = {"ir": IR.replace("define", f"{typed}\n\ndefine", 1) + CHARS, "away": AWAY.replace(line, "")}
+    there = {"away": AWAY.replace(line, typed) + CHARS}
+    asked = naming(tmp_path, "in_variable(row, variable(text)) /\\ readable(row, n.toNat)", "u8(row) = 77",
+                   **(here if own else there))
+
+    def meets(case: Input) -> bool:
+        (kind, to, at), (_, n, _) = case.args
+        return kind == "p" and case.buffers[to].kind == "g:text" and at + n <= 8 and case.buffers[to].data[at:at + 1] == [77]
+    assert sum(map(meets, C.planned(asked.comparer, asked.start, 200, 1).cases)) > 40
 
 
 @pytest.mark.parametrize("need", ("readable(row, 4)", "not_in_variable(row) \\/ in_variable(row, variable(text))",

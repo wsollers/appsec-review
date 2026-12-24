@@ -484,7 +484,7 @@ def beside(comparer: Comparer, start: Entry) -> dict[str, Storage]:
     to lead into it, or if the case would get larger than the generator allows.
     """
     said, own = stated.read(start.statement, start.space), comparer.state(comparer.library, start.key)
-    names = said.places | {node.value for node in parts(said.allowed) if node.op == "inVariable"}
+    names = said.places | {node.value for node in parts((*said.allowed, *said.limits)) if node.op == "inVariable"}
     found, size = {}, sum(s.size for s in own.values())
     for name in sorted(names - {*own, ERRNO}):
         row = storage(comparer.library.project.statics, name)
@@ -1028,8 +1028,7 @@ def planned(comparer: Comparer, start: Entry, count: int, seed: int) -> Any:
             case = fitted(case, near, typed.types.module, given, rng)
         for _ in typed.rows[len(given):]:
             case = with_object(case, rng)
-        if typed.types.trees:
-            case = Changing(typed.types, typed.rows, said, case, (), rng, typed.held).arranged().case
+        case = Changing(typed.types, typed.rows, said, case, (), rng, typed.held).arranged().case
         return repaired(case, said, typed.types, typed.rows, rng, typed.held) if n % 2 else case
 
     return replace(plan, cases=[aimed(case, n) for n, case in enumerate(plan.cases)])

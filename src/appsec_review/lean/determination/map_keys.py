@@ -16,13 +16,14 @@ as a program would have it.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from random import Random
 from typing import TYPE_CHECKING, Any
 
 from ..compare.inputs import NODE_LINKS, Buffer, Case
+from ..compare.variables import PREFIX
 from ..extract.debuginfo import strip
-from .layout import NULL, Pointer, Types, number_at, pointer
+from .layout import NULL, Pointer, Tree, Types, number_at, pointer
 from .stated import Unreadable
 
 if TYPE_CHECKING:
@@ -48,8 +49,8 @@ def ascending(input_: Attempt) -> bool | None:
     names cannot be read. A map that only the types lead to counts when its keys are out of order, because no
     program can start with such an input either.
     """
-    case, trees, types = input_.case, input_.layout.trees, input_.types
-    if any(ordered(types, case, p, tree) is False for p, tree in trees.items()):
+    case, trees = input_.case, input_.trees()
+    if any(ordered(types, case, p, tree) is False for p, types, tree in trees):
         return False
     if not input_.said.maps:
         return None
@@ -57,19 +58,21 @@ def ascending(input_: Attempt) -> bool | None:
         named = {(p, one.size) for one in input_.said.maps for p in one.places(input_.value) if p != NULL}
     except (Unreadable, ValueError, IndexError, KeyError, TypeError):
         return None
-    return True if all(ordered(types, case, p, trees.get(p), size) for p, size in named) else None
+    return True if all(any(ordered(types, case, p, tree, size) for types, tree in (
+        [(types, tree) for at, types, tree in trees if at == p] or [(input_.types, None)])) for p, size in named) else None
 
 
 def ordered(types: Types, case: Case, p: Pointer, tree: int | None, size: int | None = None) -> bool | None:
     """Whether the keys of the map at ``p`` are strictly ascending. ``tree`` is its ``_Rb_tree`` type, if known.
 
-    ``size`` is what the statement says about the bytes of an entry, and the type has to agree with it.
+    ``size`` is what the statement says about the bytes of an entry, and the type has to agree with it. A map in a
+    variable is set up before the program calls anything, so there one without correct links is wrong as well.
     """
     _, d = strip(types.module, tree)
     actual = types.size(types.held(d, 1)) if d is not None else None
     found = nodes(case, p, size or actual or 0)
     if found is None:
-        return None
+        return False if actual and p[0] >= 0 and case.buffers[p[0]].kind.startswith(PREFIX) else None
     if len(found) < 2:
         return True
     key = key_of(types, d) if d is not None and actual == (size or actual) else None
@@ -136,14 +139,13 @@ def valid(case: Case, p: Pointer, size: int) -> list[int] | None:
     return found if black(start.links.get(p[1] + 16), True) is not None else None
 
 
-def arrange(types: Types, case: Case, trees: Mapping[Pointer, int | None], rng: Random,
-            change: Callable[[int], Buffer]) -> None:
+def arrange(case: Case, trees: Iterable[Tree], rng: Random, change: Callable[[int], Buffer]) -> None:
     """Builds each map of a case again with its keys in order. ``change`` returns a buffer that may be changed.
 
     A key that is there several times stays once. Where nothing here knows how the keys compare, half of
     the maps keep only one entry, which has no order.
     """
-    for p, tree in trees.items():
+    for p, types, tree in trees:
         _, d = strip(types.module, tree)
         found = nodes(case, p, types.size(types.held(d, 1))) if d is not None else None
         if d is None or not found:
