@@ -50,6 +50,7 @@ _ALL_AROUND = "THE ONLY FUNCTIONS IN WHICH THE ORDER MATTERS"
 _IS_CALLED = "NOT SHOWN, BUT SHOWN CODE CALLS THEM"
 _CALLS_CALLER = "NOT SHOWN, BUT THEY CALL ONE OF THE CALLERS"
 _NO_SOURCE = "NO SOURCE HERE, BUT THEY CALL THE FUNCTION DIRECTLY"
+_NO_SOURCE_ABOVE = "NO SOURCE HERE, BUT THEY CAN REACH THE FUNCTION THROUGH ONE OF ITS CALLERS"
 _INCLUDE = re.compile(r'\s*#\s*(?:include|import)\s*(?:"([^"]+)"|<([^>]*/[^>]+)>)')
 _REFERENCE = re.compile(r"(.+?):([1-9]\d{0,8})(?:-([1-9]\d{0,8}))?")
 _NAMES_IN = re.compile(r"([^\s:]+\.\w+)(?::\s*|\s+)(\S.*)", re.DOTALL)
@@ -262,10 +263,18 @@ class Code:
                             self._tables.setdefault(named, []).append((path, number))
         return self._tables.get(key, [])
 
+    def headers(self, path: str) -> list[str]:
+        """The target's headers that a file includes, also through others."""
+        return list(_nearest_first((path,), self.files.included))
+
     def outside_functions(self, path: str) -> list[int]:
         """The lines of a file that belong to no function: includes, constants, types and globals."""
         written = self._written.get(path, set())
         return [number for number in range(1, len(self.files.lines(path) or ()) + 1) if number not in written]
+
+    def words_outside_functions(self, path: str) -> set[str]:
+        text = self.files.lines(path) or ()
+        return {word for number in self.outside_functions(path) for word in re.findall(r"\w+", text[number - 1])}
 
 
 def _named_as(row: FunctionFingerprint) -> frozenset[str]:
@@ -472,6 +481,15 @@ class _Shown:
         for path in dict.fromkeys((*shown, *(row for known in shown for row in self._code.files.included(known)))):
             if not self._add(path, self._code.outside_functions(path), limit):
                 self._left.setdefault((path, 0, 0), f"What {path} declares outside functions did not fit.")
+
+    def all_outside_functions(self, path: str | None) -> bool:
+        """Adds everything a file has outside functions. Says whether all of it is shown."""
+        if path is None or self._code.files.lines(path) is None:
+            return False
+        if not self._add(path, self._code.outside_functions(path), self._code.limit):
+            return False
+        self._left.pop((path, 0, 0), None)
+        return True
 
     def callers(self, keys: Iterable[str], *, all_of_them: bool) -> None:
         graph = self._code.graph
@@ -899,30 +917,75 @@ def _without_source(code: Code, called: Iterable[str]) -> list[str]:
                   key=lambda key: (called.isdisjoint(rows[key].callees), key))
 
 
+def _starts_up(row: FunctionFingerprint) -> bool:
+    return row.compiler_generated and row.linkage_name.startswith(_START_UP)
+
+
+def _start_up_shown(code: Code, shown: _Shown, row: FunctionFingerprint) -> bool:
+    """Adds the text that start-up code was made from. Says whether all of it is shown.
+
+    A global object is written outside the functions of the unit's file or of a header it includes. Of the
+    headers only those count that name something this code calls. A name that none of them has was written
+    somewhere else, and an operator is called without its name.
+    """
+    path = row.source_path or row.unit
+    if path is None or not shown.all_outside_functions(path):
+        return False
+    words = {name: code.words_outside_functions(name) for name in (path, *code.headers(path))}
+    needed = set[str]()
+    for called in (code.graph.rows[key] for key in row.callees if key in code.graph.rows):
+        if not called.in_target or _starts_up(called):
+            continue
+        name = split_name(called.qualified_name)[1].split("<", 1)[0].lstrip("~")
+        having = ({called.source_path} & words.keys() if _LAMBDA.search(called.qualified_name)
+                  else {file for file in words if name in words[file]})
+        if not having:
+            return False
+        needed |= having
+    return all([shown.all_outside_functions(file) for file in sorted(needed - {path})])
+
+
 def _unread_callers(code: Code, shown: _Shown, only_direct: set[str], every: set[str]) -> tuple[SourceList, ...]:
-    """Names the direct callers that nobody can read and what runs them. Lists those that rule out a yes.
+    """Names the callers that nobody can read and what runs them. Lists those that rule out a yes.
 
     For a duty of only the direct callers that is each of them. For one of every caller the code behind them
-    counts too, so it is only those that nothing in the source runs. A library may call these, and nobody
-    knows with what. The compiler's start-up code for global objects is no such caller.
+    counts too, at every step, so it is only those that nothing in the source runs by name. A library may call
+    these, and nobody knows with what. The compiler's start-up code for global objects is no such caller if
+    the text it was made from is shown, because what it passes on is written there.
     """
-    rows, names, unknown = code.graph.rows, list[str](), list[str]()
+    rows, unknown = code.graph.rows, list[str]()
     unread = set(_without_source(code, only_direct))
-    for number, key in enumerate(_without_source(code, only_direct | every)):
-        behind, text = _next_written(code, (key,), code.graph.callers), _place_of(rows[key])
-        starts_up = rows[key].compiler_generated and rows[key].linkage_name.startswith(_START_UP)
-        if key in unread or not behind and not starts_up:
-            unknown.append(text)
-        if starts_up and not behind:
-            text += ", which makes or destroys global objects"
+    first = _without_source(code, only_direct | every)
+    above = [key for key in _nearest_first(every & rows.keys(), lambda key: code.sure_callers(key) | code.handing_on(key))
+             if not _written_here(rows[key]) and key not in first]
+    direct, further = list[str](), list[str]()
+    for number, key in enumerate((*first, *above)):
+        behind, text = _next_written(code, (key,), code.sure_callers), _place_of(rows[key])
+        counts = key in unread
+        if _starts_up(rows[key]):
+            seen = _start_up_shown(code, shown, rows[key])
+            text += ", which makes or destroys global objects" + (
+                "" if seen else ", and not all of the text it was made from is shown")
+            counts = counts or not seen
+        elif not behind and any(_starts_up(rows[item]) for item in _nearest_first((key,), code.sure_callers)):
+            text += ", called by the code that makes global objects"
         elif not behind:
-            text += ", which nothing in the source calls, so it is not known what it passes on"
+            guess = _next_written(code, (key,), code.graph.callers)
+            text += (f", which may be called through a pointer, for example by {_place_of(guess[0])}" if guess
+                     else ", which nothing in the source calls") + ", so it is not known what it passes on"
+            counts = True
         elif number < _CALLERS_NAMED:
             more = f" and {len(behind) - _CALLERS_NAMED} more" if len(behind) > _CALLERS_NAMED else ""
             text += f", called by {', '.join(map(_place_of, behind[:_CALLERS_NAMED]))}{more}"
-        names.append(text)
-    if names:
-        shown.note(_listing(_NO_SOURCE, names))
+        if counts:
+            unknown.append(text)
+        if key in first:
+            direct.append(text)
+        elif counts:
+            further.append(text)
+    for heading, names in ((_NO_SOURCE, direct), (_NO_SOURCE_ABOVE, further)):
+        if names:
+            shown.note(_listing(heading, names))
     lists = (SourceList.of(SourceListKind.CALLER_WITHOUT_SOURCE, unknown),)
     return (*lists, _further_up(code, shown, only_direct)) if only_direct else lists
 
