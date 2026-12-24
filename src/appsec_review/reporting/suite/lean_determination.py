@@ -429,6 +429,14 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
     _R.FAILURE_CLASS_NOT_CONFIRMED: ReasonText(
         "It is not clear what the finding says goes wrong",
         "The second agent did not name the kind of failure that the author of the statement finds in its text."),
+    _R.ELEMENT_BOUNDS_NOT_CHECKED: ReasonText(
+        "The model may miss an access that runs into the next element of an array",
+        "The finding is or may be about leaving one element of an array. The model reports an access that leaves the whole "
+        "array, so it can confirm this finding but not refute it."),
+    _R.USED_PART_NOT_CHECKED: ReasonText(
+        "The model does not know which part of an array is in use",
+        "The finding is or may be about going past the received bytes, the counted entries or the size of a vector. The memory "
+        "behind that is allocated, so the model reports nothing there. It can confirm this finding but not refute it."),
     _R.MEMBER_BOUNDS_NOT_CHECKED: ReasonText(
         "The model may miss an access past a part of an object",
         "The finding is or may be about leaving an array or a member. The model does not report every access that ends "

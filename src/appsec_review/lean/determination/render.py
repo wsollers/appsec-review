@@ -123,6 +123,7 @@ from .model import ModelFunction, ModelManifest, ModelParameter, ModelVariable, 
 from .named_reads import with_names
 from .outside import EXAMPLE, EXT, PREFIX, TERMINATE, Outside, Signature, ends_program, stop_name
 from .proposition import LONGEST, FrozenProposition, LeanStatement, Property, StatementModule, used_assumptions
+from .stated_limits import beyond_use, leaves_the_whole, open_elements
 from .unmodeled import never_ends
 from .vocabulary import (
     AssumptionKind,
@@ -1188,6 +1189,7 @@ def describe(proposition: FrozenProposition, claim: Claim, contract: ComponentCo
         (*("Each of these for every version on its own.",) * several,
          f"At least one input is allowed{fitting}. In the Lean text: satisfiable.", *each(_must_occur)),
         (*_not_covered(versions), *each(lambda row: _unseen_accesses(row, leaves_array, past_end)),
+         *each(lambda row: _smaller_limits(row, claim, leaves_array, manifest, failure)),
          *(each(_unseen_unset) if unset else ()),
          *each(lambda row: _left_out(row, proposition, claim, contract, manifest, unset))),
         each(lambda row: _warnings(row, proposition, unset, leaves_array, manifest)),
@@ -1531,6 +1533,20 @@ def _unseen_accesses(question: Question, claimed: bool, past_end: bool) -> Itera
     elif question.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
         for text in unseen(question, only_past_end=False):
             yield f"Accesses that leave an array or a member but stay inside the object around it. {text}"
+
+
+def _smaller_limits(question: Question, claim: Claim, leaves_array: bool, manifest: ModelManifest,
+                    failure: str | None) -> Iterator[str]:
+    is_open = question.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR
+    if (text := open_elements(question.function)) is not None:
+        if leaves_array and not leaves_the_whole(claim, failure):
+            yield (f"ACCESSES THAT LEAVE ONE ELEMENT OF AN ARRAY BUT STAY IN THE ARRAY. {text} The finding could be about such an "
+                   "access, so the statement cannot dismiss it.")
+        elif is_open:
+            yield f"Accesses that leave one element of an array but stay in the array. {text}"
+    for text in beyond_use(question, claim, manifest, failure) if leaves_array and is_open else ():
+        yield (f"ACCESSES TO A PART OF AN ARRAY OR BLOCK THAT IS NOT IN USE. {text} The finding could be about such an access, so "
+               "the statement cannot dismiss it.")
 
 
 SAY_SET = "Its clause 'requires' can say so, for example with initialized(...)"
