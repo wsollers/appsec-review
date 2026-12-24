@@ -686,7 +686,7 @@
         {
           "kind": "direct_callers",
           "subject": "_Z20init_endpoint_recordP14EndpointRecordPKc",
-          "sha256": "d66552665c7e6ae5fa0ca44e12ea235be0ab2916844b17929653f1052c1941ef"
+          "sha256": "6fe33a4e73557fb028766e6e848f29d5fed3876ea004c8b1ed9f2c17ed70a8e3"
         }
       ]
     },
@@ -706,7 +706,7 @@
         {
           "kind": "direct_callers",
           "subject": "_Z20init_endpoint_recordP14EndpointRecordPKc",
-          "sha256": "d66552665c7e6ae5fa0ca44e12ea235be0ab2916844b17929653f1052c1941ef"
+          "sha256": "6fe33a4e73557fb028766e6e848f29d5fed3876ea004c8b1ed9f2c17ed70a8e3"
         }
       ]
     },
@@ -732,12 +732,12 @@
         {
           "kind": "transitive_callers",
           "subject": "_Z19update_endpoint_uriP14EndpointRecordPKcm",
-          "sha256": "20bdf6429bd0f03131e5b3f7e538563248499de8dc746abfe18e1519a8cc3d87"
+          "sha256": "b70ad0a914c73fe2f82a1c1897d1bd0ca50ccf47de6819d36e46bd05e59085d4"
         },
         {
           "kind": "transitive_callers",
           "subject": "_Z20free_endpoint_recordP14EndpointRecord",
-          "sha256": "71e5e946a8135f269544251d6c42d830cdb1c3e1274adc6bb90e17629e53c78f"
+          "sha256": "ede5d9e5d38199f51ae3ad26899803f44b9b6729a794deffb89da43a574ed103"
         }
       ]
     },
@@ -775,7 +775,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ],
       "keepers": {
@@ -831,7 +831,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ],
       "keepers": {
@@ -875,7 +875,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_Z19update_endpoint_uriP14EndpointRecordPKcm",
-          "sha256": "20bdf6429bd0f03131e5b3f7e538563248499de8dc746abfe18e1519a8cc3d87"
+          "sha256": "b70ad0a914c73fe2f82a1c1897d1bd0ca50ccf47de6819d36e46bd05e59085d4"
         }
       ]
     },
@@ -907,7 +907,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_Z20free_endpoint_recordP14EndpointRecord",
-          "sha256": "71e5e946a8135f269544251d6c42d830cdb1c3e1274adc6bb90e17629e53c78f"
+          "sha256": "ede5d9e5d38199f51ae3ad26899803f44b9b6729a794deffb89da43a574ed103"
         }
       ]
     },
@@ -928,7 +928,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_Z19update_endpoint_uriP14EndpointRecordPKcm",
-          "sha256": "20bdf6429bd0f03131e5b3f7e538563248499de8dc746abfe18e1519a8cc3d87"
+          "sha256": "b70ad0a914c73fe2f82a1c1897d1bd0ca50ccf47de6819d36e46bd05e59085d4"
         }
       ]
     },
@@ -949,7 +949,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_Z23serialize_metrics_batchPKcPm",
-          "sha256": "44ad3cf31afd481bb06c59873a4a3d04fbf364ada4d9d90c2f5b8bbde587f59d"
+          "sha256": "41e0f274aaba92844ff0e6927043d8dfd98673eb9fdce9321222f05fc7ed0f4a"
         }
       ]
     },
@@ -970,7 +970,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_Z23serialize_metrics_batchPKcPm",
-          "sha256": "44ad3cf31afd481bb06c59873a4a3d04fbf364ada4d9d90c2f5b8bbde587f59d"
+          "sha256": "41e0f274aaba92844ff0e6927043d8dfd98673eb9fdce9321222f05fc7ed0f4a"
         }
       ]
     },
@@ -991,7 +991,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_Z18record_ring_samplePKcm",
-          "sha256": "423f993626fec28612bf545e369f230e6cb385ed9d932b04c801305fbfc3d2a1"
+          "sha256": "bd1e8ca06a4a9a45e81a14bfa3c9323ff12632c675d513e908ad2debc03b00fe"
         }
       ]
     },
@@ -1034,7 +1034,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_116write_ring_entryEPNS_8RingSlotEPKcmj@src/store.cpp",
-          "sha256": "c4b7a1577017bd3293422bdd70fa2d447dd4c25407edeb611b2dbb17e8d90dfb"
+          "sha256": "c3abbbb7337e9ebb65ad7bc25aba48a630d4c4b127a0fd7becaa5225f8119c98"
         }
       ]
     },
@@ -1055,7 +1055,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN9BlobCacheC2Ev",
-          "sha256": "9e764956e7ec951522e9db2ca456665b5005860b6d82d28f036ca0d97382bb99"
+          "sha256": "daa1d5ecaa476bc3ba30073e7bccad74c7e977ab3df1e4be3da792c5f4c6df4d"
         }
       ]
     },
@@ -1083,32 +1083,32 @@
         {
           "kind": "function_closure",
           "subject": "_Z27lookup_with_background_trimP9BlobCachePKcPcm",
-          "sha256": "1148198efbe5c83a1881122b3fdb810f676784dfe4493d416597ce861f83ec5e"
+          "sha256": "bb90ad952d63730cd6ab26e3cad2a1bd09778db9da4b19e54af08d89a484ce8e"
         },
         {
           "kind": "transitive_callers",
           "subject": "_Z27lookup_with_background_trimP9BlobCachePKcPcm",
-          "sha256": "1cf5d6903a980f2e98b6e7d81982811418edaa3b124c3e997ff6f5f21f3305dc"
+          "sha256": "8047a78c9d6059f119ebcf37377573ed4db1b3b451a78055c66f1a4535987d92"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN9BlobCache10find_sliceERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "ac56f7c6f7da593fc41a657d17f5f687b97131892083d5f9cf3c6a99deb3c7a5"
+          "sha256": "819eec3a752e5a85e046dd8dd229f23d8e10f8d3dab0eb1e35bfc5af98b28938"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN9BlobCache13update_policyEPKcj",
-          "sha256": "02ec107b444cbb944f5c623578dd70ce1713db38f84c3921022292ea8c4d6ab7"
+          "sha256": "d037b3778fdf5570e1fdb5c54dcab426ebc235e56b92cccc42549e77d38c7492"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN9BlobCache3putERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKcm",
-          "sha256": "8edf4da6ee49dbfa32c7ece3da25feb3ddac182d6cb92fada268de0acc16e688"
+          "sha256": "149f23f0446646a2b92a32f5cadcb29192fc3e8355028062a127b314ec02956e"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZNK9BlobCache18copy_policy_prefixEPcm",
-          "sha256": "e7b5ea874b50a6831413b699ccbbb13fd55e6caf88e681f7537b4d596cce5a01"
+          "sha256": "59d5333c07686839d78afa36d2b7e35a7b51e775e400f38a4ecd82ef120549db"
         }
       ]
     },
@@ -1132,27 +1132,27 @@
         {
           "kind": "function_closure",
           "subject": "_ZN9BlobCache10find_sliceERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "3ea509ddee1f28dc79535c1941c350cb42e282b73074abe56ca0980915e113b1"
+          "sha256": "07068a1a3c27f53374acaeb930744c0dd2215b9b4bcf236037d35cd6ceee338c"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN9BlobCache12evict_prefixERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "ac01bb7f1a63142680b285697f9efe99a44695c2a3d47a8e728a3677afed1a15"
+          "sha256": "c6e2a35943363f5e84e24bfbd2a518f242438c83f138fbeac657885f747a34ad"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN9BlobCache3putERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKcm",
-          "sha256": "e83281ab70fb5941646e98ceb12b21b54566980b6942f8a1070659c5655b1259"
+          "sha256": "cd2f75d786ca24bac8ca7285d4a3308fb86e68bcb4adf3a5a9216e245ddbe026"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN9BlobCacheC2Ev",
-          "sha256": "c90a7fd3438c3a5f370acee5030459b90e6372ff055beec92836e57fd519ca1d"
+          "sha256": "0c878baa664e69f5505082754ae492bd499332a17b71510e1c3344e3e1185334"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ],
       "keepers": {
@@ -1206,22 +1206,22 @@
         {
           "kind": "function_closure",
           "subject": "_ZN9BlobCache13update_policyEPKcj",
-          "sha256": "fbdb813a3cf20290864598c0740ad1108141b2dbcf399b89a99591c90ef875a1"
+          "sha256": "8663b3d02e68268e5520bf4e04f83c35f4a4930c5491e031cf0b8f60fa9514c1"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN9BlobCacheC2Ev",
-          "sha256": "c90a7fd3438c3a5f370acee5030459b90e6372ff055beec92836e57fd519ca1d"
+          "sha256": "0c878baa664e69f5505082754ae492bd499332a17b71510e1c3344e3e1185334"
         },
         {
           "kind": "function_closure",
           "subject": "_ZNK9BlobCache18copy_policy_prefixEPcm",
-          "sha256": "d0d0c23370dc534d7836c76439a81acf9a5407ff0bd08fde9dcd81b64893408c"
+          "sha256": "6b17526c04dd0cee5a97095c58e30730e2c1988506b569874a689d4d2b2d0f7b"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ],
       "keepers": {
@@ -1265,27 +1265,27 @@
         {
           "kind": "function_closure",
           "subject": "_ZN9BlobCache10find_sliceERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "3ea509ddee1f28dc79535c1941c350cb42e282b73074abe56ca0980915e113b1"
+          "sha256": "07068a1a3c27f53374acaeb930744c0dd2215b9b4bcf236037d35cd6ceee338c"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN9BlobCache12evict_prefixERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "ac01bb7f1a63142680b285697f9efe99a44695c2a3d47a8e728a3677afed1a15"
+          "sha256": "c6e2a35943363f5e84e24bfbd2a518f242438c83f138fbeac657885f747a34ad"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN9BlobCache3putERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKcm",
-          "sha256": "e83281ab70fb5941646e98ceb12b21b54566980b6942f8a1070659c5655b1259"
+          "sha256": "cd2f75d786ca24bac8ca7285d4a3308fb86e68bcb4adf3a5a9216e245ddbe026"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN9BlobCacheC2Ev",
-          "sha256": "c90a7fd3438c3a5f370acee5030459b90e6372ff055beec92836e57fd519ca1d"
+          "sha256": "0c878baa664e69f5505082754ae492bd499332a17b71510e1c3344e3e1185334"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ],
       "keepers": {
@@ -1340,27 +1340,27 @@
         {
           "kind": "function_closure",
           "subject": "_ZN9BlobCache10find_sliceERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "3ea509ddee1f28dc79535c1941c350cb42e282b73074abe56ca0980915e113b1"
+          "sha256": "07068a1a3c27f53374acaeb930744c0dd2215b9b4bcf236037d35cd6ceee338c"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN9BlobCache12evict_prefixERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "ac01bb7f1a63142680b285697f9efe99a44695c2a3d47a8e728a3677afed1a15"
+          "sha256": "c6e2a35943363f5e84e24bfbd2a518f242438c83f138fbeac657885f747a34ad"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN9BlobCache3putERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKcm",
-          "sha256": "e83281ab70fb5941646e98ceb12b21b54566980b6942f8a1070659c5655b1259"
+          "sha256": "cd2f75d786ca24bac8ca7285d4a3308fb86e68bcb4adf3a5a9216e245ddbe026"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN9BlobCacheC2Ev",
-          "sha256": "c90a7fd3438c3a5f370acee5030459b90e6372ff055beec92836e57fd519ca1d"
+          "sha256": "0c878baa664e69f5505082754ae492bd499332a17b71510e1c3344e3e1185334"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ],
       "keepers": {
@@ -1415,27 +1415,27 @@
         {
           "kind": "function_closure",
           "subject": "_ZN9BlobCache10find_sliceERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "3ea509ddee1f28dc79535c1941c350cb42e282b73074abe56ca0980915e113b1"
+          "sha256": "07068a1a3c27f53374acaeb930744c0dd2215b9b4bcf236037d35cd6ceee338c"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN9BlobCache12evict_prefixERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "ac01bb7f1a63142680b285697f9efe99a44695c2a3d47a8e728a3677afed1a15"
+          "sha256": "c6e2a35943363f5e84e24bfbd2a518f242438c83f138fbeac657885f747a34ad"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN9BlobCache3putERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKcm",
-          "sha256": "e83281ab70fb5941646e98ceb12b21b54566980b6942f8a1070659c5655b1259"
+          "sha256": "cd2f75d786ca24bac8ca7285d4a3308fb86e68bcb4adf3a5a9216e245ddbe026"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN9BlobCacheC2Ev",
-          "sha256": "c90a7fd3438c3a5f370acee5030459b90e6372ff055beec92836e57fd519ca1d"
+          "sha256": "0c878baa664e69f5505082754ae492bd499332a17b71510e1c3344e3e1185334"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ],
       "keepers": {
@@ -1490,27 +1490,27 @@
         {
           "kind": "function_closure",
           "subject": "_ZN9BlobCache10find_sliceERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "3ea509ddee1f28dc79535c1941c350cb42e282b73074abe56ca0980915e113b1"
+          "sha256": "07068a1a3c27f53374acaeb930744c0dd2215b9b4bcf236037d35cd6ceee338c"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN9BlobCache12evict_prefixERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "ac01bb7f1a63142680b285697f9efe99a44695c2a3d47a8e728a3677afed1a15"
+          "sha256": "c6e2a35943363f5e84e24bfbd2a518f242438c83f138fbeac657885f747a34ad"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN9BlobCache3putERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKcm",
-          "sha256": "e83281ab70fb5941646e98ceb12b21b54566980b6942f8a1070659c5655b1259"
+          "sha256": "cd2f75d786ca24bac8ca7285d4a3308fb86e68bcb4adf3a5a9216e245ddbe026"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN9BlobCacheC2Ev",
-          "sha256": "c90a7fd3438c3a5f370acee5030459b90e6372ff055beec92836e57fd519ca1d"
+          "sha256": "0c878baa664e69f5505082754ae492bd499332a17b71510e1c3344e3e1185334"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ],
       "keepers": {
@@ -1564,22 +1564,22 @@
         {
           "kind": "function_closure",
           "subject": "_ZN9BlobCache13update_policyEPKcj",
-          "sha256": "fbdb813a3cf20290864598c0740ad1108141b2dbcf399b89a99591c90ef875a1"
+          "sha256": "8663b3d02e68268e5520bf4e04f83c35f4a4930c5491e031cf0b8f60fa9514c1"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN9BlobCacheC2Ev",
-          "sha256": "c90a7fd3438c3a5f370acee5030459b90e6372ff055beec92836e57fd519ca1d"
+          "sha256": "0c878baa664e69f5505082754ae492bd499332a17b71510e1c3344e3e1185334"
         },
         {
           "kind": "function_closure",
           "subject": "_ZNK9BlobCache18copy_policy_prefixEPcm",
-          "sha256": "d0d0c23370dc534d7836c76439a81acf9a5407ff0bd08fde9dcd81b64893408c"
+          "sha256": "6b17526c04dd0cee5a97095c58e30730e2c1988506b569874a689d4d2b2d0f7b"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ],
       "keepers": {
@@ -1623,37 +1623,37 @@
         {
           "kind": "function_closure",
           "subject": "_ZN9BlobCache10find_sliceERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "3ea509ddee1f28dc79535c1941c350cb42e282b73074abe56ca0980915e113b1"
+          "sha256": "07068a1a3c27f53374acaeb930744c0dd2215b9b4bcf236037d35cd6ceee338c"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN9BlobCache12evict_prefixERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "ac01bb7f1a63142680b285697f9efe99a44695c2a3d47a8e728a3677afed1a15"
+          "sha256": "c6e2a35943363f5e84e24bfbd2a518f242438c83f138fbeac657885f747a34ad"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN9BlobCache13update_policyEPKcj",
-          "sha256": "fbdb813a3cf20290864598c0740ad1108141b2dbcf399b89a99591c90ef875a1"
+          "sha256": "8663b3d02e68268e5520bf4e04f83c35f4a4930c5491e031cf0b8f60fa9514c1"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN9BlobCache3putERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKcm",
-          "sha256": "e83281ab70fb5941646e98ceb12b21b54566980b6942f8a1070659c5655b1259"
+          "sha256": "cd2f75d786ca24bac8ca7285d4a3308fb86e68bcb4adf3a5a9216e245ddbe026"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN9BlobCacheC2Ev",
-          "sha256": "c90a7fd3438c3a5f370acee5030459b90e6372ff055beec92836e57fd519ca1d"
+          "sha256": "0c878baa664e69f5505082754ae492bd499332a17b71510e1c3344e3e1185334"
         },
         {
           "kind": "function_closure",
           "subject": "_ZNK9BlobCache18copy_policy_prefixEPcm",
-          "sha256": "d0d0c23370dc534d7836c76439a81acf9a5407ff0bd08fde9dcd81b64893408c"
+          "sha256": "6b17526c04dd0cee5a97095c58e30730e2c1988506b569874a689d4d2b2d0f7b"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ],
       "keepers": {
@@ -1693,7 +1693,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ]
     },
@@ -1713,12 +1713,12 @@
         {
           "kind": "function_closure",
           "subject": "_Z27lookup_with_background_trimP9BlobCachePKcPcm",
-          "sha256": "1148198efbe5c83a1881122b3fdb810f676784dfe4493d416597ce861f83ec5e"
+          "sha256": "bb90ad952d63730cd6ab26e3cad2a1bd09778db9da4b19e54af08d89a484ce8e"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ]
     },
@@ -1738,7 +1738,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN9BlobCache3putERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKcm",
-          "sha256": "8edf4da6ee49dbfa32c7ece3da25feb3ddac182d6cb92fada268de0acc16e688"
+          "sha256": "149f23f0446646a2b92a32f5cadcb29192fc3e8355028062a127b314ec02956e"
         }
       ]
     },
@@ -1759,7 +1759,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN9BlobCache10find_sliceERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "ac56f7c6f7da593fc41a657d17f5f687b97131892083d5f9cf3c6a99deb3c7a5"
+          "sha256": "819eec3a752e5a85e046dd8dd229f23d8e10f8d3dab0eb1e35bfc5af98b28938"
         }
       ]
     },
@@ -1800,7 +1800,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN9BlobCache3putERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKcm",
-          "sha256": "8edf4da6ee49dbfa32c7ece3da25feb3ddac182d6cb92fada268de0acc16e688"
+          "sha256": "149f23f0446646a2b92a32f5cadcb29192fc3e8355028062a127b314ec02956e"
         }
       ]
     },
@@ -1820,7 +1820,7 @@
         {
           "kind": "direct_callers",
           "subject": "_Z27lookup_with_background_trimP9BlobCachePKcPcm",
-          "sha256": "291a65b1f6a3d0296f891df008dc3136fbb27ed63e16eac8b2ec8ce906f071fb"
+          "sha256": "3d9ee59c0f9dacd463cfb46b01f87846a0affacdd0b238e595a5ba822b51101b"
         }
       ]
     },
@@ -1840,7 +1840,7 @@
         {
           "kind": "direct_callers",
           "subject": "_Z27lookup_with_background_trimP9BlobCachePKcPcm",
-          "sha256": "291a65b1f6a3d0296f891df008dc3136fbb27ed63e16eac8b2ec8ce906f071fb"
+          "sha256": "3d9ee59c0f9dacd463cfb46b01f87846a0affacdd0b238e595a5ba822b51101b"
         }
       ]
     },
@@ -1860,7 +1860,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK9BlobCache18copy_policy_prefixEPcm",
-          "sha256": "364ba2771e35a38a38c09e21be6b22f39cacba5a0d4b48cbf685872d8d9f07e0"
+          "sha256": "2d40d780652d0bd23aa85c11d2640f76cfcb5ae8c67ce8ede782526c9535764a"
         }
       ]
     },
@@ -1881,7 +1881,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN9BlobCache13update_policyEPKcj",
-          "sha256": "02ec107b444cbb944f5c623578dd70ce1713db38f84c3921022292ea8c4d6ab7"
+          "sha256": "d037b3778fdf5570e1fdb5c54dcab426ebc235e56b92cccc42549e77d38c7492"
         }
       ]
     },
@@ -1901,7 +1901,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN9BlobCache13update_policyEPKcj",
-          "sha256": "ffd8001ad5181b872e1175b2d3b7ed8a6c5d46161246b259f0c22380b2e6b13f"
+          "sha256": "fa5c1a933c625c5318dcef8e0522a08dc6e30764fb254552b02c40dfa060cef0"
         }
       ]
     }

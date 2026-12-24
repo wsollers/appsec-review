@@ -28,7 +28,8 @@ from appsec_review.jobs.cpp_index_scopes import (
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.describing import expand, load_libraries
-from appsec_review.lean.determination.identity import OutsideSource, SnapshotRef
+from appsec_review.lean.determination.identity import OutsideSource, SnapshotRef, source_of_unit, version_unit
+from appsec_review.lean.determination.inventory import FileVersion
 from appsec_review.lean.determination.model import LinkedLibrary
 from appsec_review.lean.determination.searching import WantedNames
 from appsec_review.lean.extract.build_difference import BuildCommand, Invocation, front_end
@@ -47,6 +48,7 @@ from appsec_review.lean.extract.inventory import Origins, Program, code_argument
 from appsec_review.lean.extract.linked import Ask, library_imports, linked_libraries
 from appsec_review.lean.extract.names_used import BuiltFile, LibraryImports
 from appsec_review.lean.extract.regions import SourceRegions, source_regions
+from appsec_review.lean.extract.versions import same_code
 from appsec_review.lean.left_files import read_left_file
 from appsec_review.lean.saved_capture import folder_sha256
 from appsec_review.observability.findings.target_identity import ResolvedTargetIdentity
@@ -216,16 +218,28 @@ def without_optimization(argv: Sequence[str]) -> tuple[str, ...]:
     return tuple(argv) if optimization(argv) == "-O0" else (*argv, "-O0")
 
 
+def command_key(unit: CompileUnit, recorded: Mapping[str, str]) -> tuple[str, tuple[str, ...]]:
+    """The part of a command that its code can depend on, which is not the name of its object file."""
+    try:
+        return unit.directory, base_arguments(unit, recorded)
+    except CaptureError:
+        return unit.directory, (*unit.argv, *unit.removed)
+
+
 def distinct_commands(units: Collection[CompileUnit], recorded: Mapping[str, str]) -> tuple[CompileUnit, ...]:
-    """The commands of one file that may give different code, in an order that does not depend on the build's."""
+    """The commands of one file that may give different code, in an order that does not depend on the build's.
+
+    Each has the object files of all commands that are the same. The one whose object file comes first by name is the
+    first, so adding a program normally leaves the others as they are.
+    """
     found: dict[tuple[str, tuple[str, ...]], CompileUnit] = {}
+    outputs: dict[tuple[str, tuple[str, ...]], set[str]] = defaultdict(set)
     for unit in sorted(units, key=lambda unit: (unit.directory, unit.argv, unit.removed)):
-        try:
-            argv = base_arguments(unit, recorded)
-        except CaptureError:
-            argv = (*unit.argv, *unit.removed)
-        found.setdefault((unit.directory, argv), unit)
-    return tuple(found.values())
+        key = command_key(unit, recorded)
+        found.setdefault(key, unit)
+        outputs[key].update(unit.outputs)
+    merged = [replace(unit, outputs=tuple(sorted(outputs[key]))) for key, unit in found.items()]
+    return tuple(sorted(merged, key=lambda unit: (unit.outputs, unit.directory, unit.argv, unit.removed)))
 
 
 def copy_writable(source: Path, destination: Path) -> None:
@@ -278,7 +292,8 @@ def open_project(scope: IndexScope, folder: Path) -> Project:
                            (*command.get("dropped_options", ()),
                             *(option for option in command.get("left_out_options", ()) if PRECOMPILED in option)))
         level = optimization(row["arguments"])
-        commands[path].append(unit)
+        made = command.get("output_path")
+        commands[path].append(replace(unit, outputs=(str(made),)) if made else unit)
         built[path].add(BuildCommand(unit, (*command.get("left_out_options", ()), *[level] * (level != "-O0")),
                                      command.get("build_compiler")))
     units = {path: distinct_commands(found, recorded) for path, found in sorted(commands.items())}
@@ -384,15 +399,19 @@ class ContainerTools:
         return ContainerTools(*self.roots, tool_id)
 
 
-def compared(first: CapturedUnit, other: CapturedUnit) -> CapturedUnit:
-    """``first``, or a failed unit when the other command for the same file gives other code."""
-    def code(unit: CapturedUnit) -> tuple[object, ...]:
-        return unit.ir_sha256, unit.argv[0], code_arguments(unit.argv, unit.path)
+def same_version(first: CapturedUnit, other: CapturedUnit) -> bool:
+    """Whether two commands for one file give the same code. Debug information can number the same things differently."""
+    def options(unit: CapturedUnit) -> tuple[object, ...]:
+        return unit.argv[0], code_arguments(unit.argv, source_of_unit(unit.path))
 
+    return options(first) == options(other) and (
+        first.ir_sha256 == other.ir_sha256 or same_code(first.text(), other.text()))
+
+
+def without_code(first: CapturedUnit, other: CapturedUnit) -> CapturedUnit:
+    """A failed unit for a file whose ``other`` command fails or gives other code."""
     if other.error:
         reason = f"compiled more than once, and one of the commands fails: {other.error}"
-    elif code(first) == code(other):
-        return first
     else:
         options = sorted({*first.argv} ^ {*other.argv})
         shown = [*options[:SHOWN_OPTIONS], *["..."] * (len(options) > SHOWN_OPTIONS),
@@ -402,24 +421,87 @@ def compared(first: CapturedUnit, other: CapturedUnit) -> CapturedUnit:
     return replace(first, ir_sha256=None, ir_path=None, error=reason)
 
 
-def compile_project(tools: NativeTools, project: Project, work: Path) -> Capture:
-    """Compile every unit. The result names each one that failed and why.
+@dataclass(frozen=True)
+class Compiled:
+    """The compiled project. ``commands`` has the build's commands of each unit, and ``objects`` the object files that
+    they made. A source file has more than one unit if the build makes different code of it."""
 
-    A file that the build compiles more than once is one unit if every command gives the same code.
-    Otherwise its functions have several versions and no source line tells which one is meant.
+    captured: Capture
+    commands: Mapping[str, tuple[BuildCommand, ...]]
+    objects: Mapping[str, tuple[str, ...]]
+
+    def programs(self, outputs: Outputs) -> dict[str, tuple[str, ...]]:
+        """The programs that each unit can be part of."""
+        return {unit: tuple(sorted({name for row in made for name in outputs.containing.get(row, ())}))
+                for unit, made in self.objects.items()}
+
+    def versions(self, outputs: Outputs) -> tuple[FileVersion, ...]:
+        """The units of each source file that has several."""
+        several = {source_of_unit(unit) for unit in self.objects if unit != source_of_unit(unit)}
+        programs = self.programs(outputs)
+        return tuple(FileVersion(unit, source_of_unit(unit), self.objects[unit], programs[unit])
+                     for unit in sorted(self.objects) if source_of_unit(unit) in several)
+
+
+def _identity(command: CompileUnit, others: Collection[CompileUnit]) -> str:
+    """What tells the version made by ``command`` apart. Its object files keep their names when an option changes."""
+    known = command.outputs and all(set(command.outputs).isdisjoint(other.outputs) for other in others if other != command)
+    rest = () if known else (command.directory, *command.argv, "", *command.removed)
+    return hashlib.sha256("\0".join((*command.outputs, "", *rest)).encode()).hexdigest()
+
+
+def compile_versions(tools: NativeTools, project: Project, work: Path, keep: bool = True) -> Compiled:
+    """Compile every distinct command of the build. The result names each file that failed and why.
+
+    A file that the build compiles more than once is one unit if every command gives the same code. Otherwise each
+    version is a unit of its own, see ``version_unit``. With ``keep`` false such a file counts as not compiled.
     """
     work.mkdir(parents=True, exist_ok=True)
     captured = (tools.capture(project, work) if project.units
                 else Capture(project.source_root, {}, {}, {str(host): target for host, target in project.mounts.items()}))
+    units = captured.units
+    commands = {unit.path: (unit, *project.repeats.get(unit.path, ())) for unit in project.units}
+    versions = {path: {path: [rows[0]]} for path, rows in commands.items()}
     for number in range(max(map(len, project.repeats.values()), default=0)):
-        layer = tuple(found[number] for found in project.repeats.values() if len(found) > number)
+        layer = {path: found[number] for path, found in project.repeats.items() if len(found) > number}
         folder = work / f"again-{number}"
-        for path, other in tools.capture(replace(project, units=layer), folder).units.items():
-            if not captured.units[path].error:
-                captured.units[path] = compared(captured.units[path], other)
+        for path, other in tools.capture(replace(project, units=tuple(layer.values())), folder).units.items():
+            if units[path].error:
+                continue
+            command, known = layer[path], versions[path]
+            if not other.error:
+                if same := next((unit for unit in known if same_version(units[unit], other)), None):
+                    known[same].append(command)
+                    continue
+                if keep:
+                    unit = version_unit(path, _identity(command, commands[path]))
+                    if unit in units or other.ir_path is None:
+                        raise ValueError(f"the versions of {path} cannot be told apart")
+                    moved = other.ir_path.rename(work / f"version-{number}-{other.ir_path.name}")
+                    units[unit], known[unit] = replace(other, path=unit, ir_path=moved), [command]
+                    continue
+            failed = without_code(units[path], other)
+            left = [units[path], *(units.pop(unit) for unit in known if unit != path)]
+            units[path] = failed
+            for unit in left:
+                if unit.ir_path is not None:
+                    unit.ir_path.unlink()
         shutil.rmtree(folder)
-    captured.units.update({unit.path: unit for unit in project.failed})
-    return captured
+    versions.update({path: {path: list(rows)} for path, rows in commands.items() if units[path].error})
+    units.update({unit.path: unit for unit in project.failed})
+    made = {unit: rows for found in versions.values() for unit, rows in found.items()}
+    unit_of = {(source_of_unit(unit), command_key(row, project.recorded)): unit for unit, rows in made.items() for row in rows}
+    built: dict[str, list[BuildCommand]] = defaultdict(list)
+    for path, rows in project.commands.items():
+        for row in rows:
+            built[unit_of.get((path, command_key(row.unit, project.recorded)), path)].append(row)
+    return Compiled(captured, {unit: tuple(rows) for unit, rows in built.items()},
+                    {unit: tuple(sorted({name for row in rows for name in row.outputs})) for unit, rows in made.items()})
+
+
+def compile_project(tools: NativeTools, project: Project, work: Path) -> Capture:
+    """Compile every unit, for a use in which a source line has to have one meaning."""
+    return compile_versions(tools, project, work, keep=False).captured
 
 
 def library_image(project: Project, executor: ContainerExecutor) -> Ask:
