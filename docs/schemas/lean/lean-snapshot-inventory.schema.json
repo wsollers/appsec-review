@@ -65,7 +65,7 @@
         "integer",
         "null"
       ],
-      "description": "How many files the build compiles, with the incomplete ones. Absent in older inventories.",
+      "description": "How many files the build compiles, with the incomplete ones. Each entry of `file_versions` counts as one. Absent in older inventories.",
       "minimum": 0,
       "maximum": 9223372036854775807
     },
@@ -87,6 +87,15 @@
         "type": "string",
         "minLength": 1,
         "maxLength": 5000
+      }
+    },
+    "file_versions": {
+      "type": "array",
+      "description": "The versions of each file from which the build makes different code for different programs. Each version is a unit of its own. Absent when there are none, and in older inventories.",
+      "minItems": 1,
+      "maxItems": 100000,
+      "items": {
+        "$ref": "#/$defs/file_version"
       }
     }
   },
@@ -393,6 +402,55 @@
         "sha256": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "file_version": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "unit",
+        "source_path",
+        "objects",
+        "programs"
+      ],
+      "properties": {
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$",
+          "description": "The source path, with `+` and eight hexadecimal digits for every version but the first."
+        },
+        "source_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+        },
+        "objects": {
+          "type": "array",
+          "maxItems": 10000,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+          },
+          "description": "The object files with this version, as paths in the build's folder."
+        },
+        "programs": {
+          "type": "array",
+          "maxItems": 10000,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+          },
+          "description": "The programs that these object files can be part of. Empty if the build did not record what it linked."
         }
       }
     }

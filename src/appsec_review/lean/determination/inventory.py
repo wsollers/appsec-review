@@ -19,6 +19,7 @@ from .identity import (
     read_code_place,
     read_snapshot,
     read_tool,
+    source_of_unit,
     symbol_key,
 )
 from .vocabulary import DependencyKind, RepresentationKind
@@ -165,6 +166,30 @@ class IncompleteUnit:
 
 
 @dataclass(frozen=True, slots=True)
+class FileVersion:
+    """One of several versions of a source file, which the build compiled with other options for another program.
+
+    ``objects`` are the object files with this version, and ``programs`` the programs that they can be part of. Both
+    are paths in the build's folder. No program is named if the build did not record what it linked.
+    """
+
+    unit: str
+    source_path: str
+    objects: tuple[str, ...]
+    programs: tuple[str, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> FileVersion:
+        read = Fields(raw, where)
+        result = cls(read.path("unit"), read.path("source_path"), read.scalars("objects", "path"),
+                     read.scalars("programs", "path"))
+        read.done()
+        if source_of_unit(result.unit) != result.source_path:
+            raise ValueError(f"{where}.unit is not a version of {result.source_path}")
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class SnapshotInventory(Document):
     """Every compiled function of a build, including those outside any component contract.
 
@@ -175,6 +200,10 @@ class SnapshotInventory(Document):
 
     ``unit_count`` is how many files the build compiles, with those in ``incomplete_units``. It is
     null in inventories from before it was recorded.
+
+    ``file_versions`` lists the versions of each file from which the build makes different code for different
+    programs. Each is a unit of its own and counts in ``unit_count``. ``unit`` of a function says which one it is
+    from, unless its code is the same in all of them.
 
     ``generated_sources`` are the files that the build wrote and compiled or included. The target's
     checkout does not have them, so their text is published next to the inventory.
@@ -197,6 +226,7 @@ class SnapshotInventory(Document):
     unit_count: int | None = optional_field(None)
     generated_sources: tuple[FileRef, ...] = optional_field(())
     before_main: tuple[str, ...] | None = optional_field(None)
+    file_versions: tuple[FileVersion, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> SnapshotInventory:
@@ -211,9 +241,11 @@ class SnapshotInventory(Document):
             read.optional("unit_count", read.integer),
             read.optional("generated_sources", lambda name: read.items(name, FileRef.from_mapping, limit=100_000)) or (),
             read.optional("before_main", lambda name: read.items(name, _function_key, limit=1_000_000)),
+            read.optional("file_versions", lambda name: read.items(name, FileVersion.from_mapping, limit=100_000)) or (),
         )
         read.done()
         unique_by(result.generated_sources, lambda row: row.path, "inventory.generated_sources")
+        unique_by(result.file_versions, lambda row: row.unit, "inventory.file_versions")
         if result.unit_count is not None and result.unit_count < len(result.incomplete_units):
             raise ValueError("inventory.unit_count is smaller than the number of incomplete units")
         known = unique_by(result.functions, lambda row: row.key, "inventory.functions")
