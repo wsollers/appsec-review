@@ -1295,16 +1295,21 @@ class DescriptionBasis:
 class RepeatedInput:
     """An input that broke an earlier text of a description, and that the function had to run again.
 
-    ``problem`` says why its calls don't show whether the text now allows them. If it is None, they were checked."""
+    ``problem`` says why its calls don't show whether the text now allows them. If it is None, they were checked.
+    ``no_call`` says that the input ran to the end and led to no such call."""
 
     input_sha256: str
     problem: str | None = None
+    no_call: bool = optional_field(False)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> RepeatedInput:
         read = Fields(raw, where)
-        result = cls(read.sha256("input_sha256"), read.optional("problem", read.text))
+        result = cls(read.sha256("input_sha256"), read.optional("problem", read.text),
+                     read.optional("no_call", read.boolean) or False)
         read.done()
+        if result.no_call and result.problem is None:
+            raise ValueError(f"{where} needs a problem, because a call that was not made was not checked")
         return result
 
 

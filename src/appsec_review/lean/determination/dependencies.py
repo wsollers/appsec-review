@@ -555,7 +555,7 @@ def contradicted_models(ground: Grounds,
 
 def _tested_dependencies(ground: Grounds, state: DecisionState) -> list[Dependency]:
     """Whether something real contradicts each description and each model. More of the same doesn't make a decision stale."""
-    return [*(Dependency(K.DESCRIPTION_TESTS, name, None if row is None or row.missing and not row.contradictions
+    return [*(Dependency(K.DESCRIPTION_TESTS, name, None if row is None or (row.missing or row.open) and not row.contradictions
                          else canonical_json_sha256(["contradicted", bool(row.contradictions)]))
               for name, row in recorded_calls(ground, state)),
             *(Dependency(K.MODEL_DISAGREEMENT, name, None if found is None else canonical_json_sha256(

@@ -22,7 +22,7 @@ from appsec_review.reporting.suite.lean_determination import Ground, LeanDecisio
 from appsec_review.reporting.suite.lean_determination_pages import TITLE, Places, decision_page
 from tests.unit.job_lean_round_record.bench import Upstream, record
 
-from .examples import Target, buffered, claim, confirmed, describing, freeze, looked, refuted, searching, sha
+from .examples import Target, buffered, claim, confirmed, contradicting, describing, freeze, looked, refuted, searching, sha
 from .published import full_run, run_before, small_run
 from .runs import Decided, Run, make_run, no_contract
 from .test_unchanging_members import SIZE
@@ -139,6 +139,22 @@ def test_a_refutation_shows_what_real_calls_said_about_a_description(changes: di
     run = make_run(target, (row,), (Decided(target, (refuted(target, row, frozen),), (frozen,)),), ())
     line, = (line for line in page(decisions(run)).splitlines() if "real call" in line)
     assert f"`external:recv`: recv returns. {expected} |" in line
+
+
+@pytest.mark.parametrize("case, expected", [
+    ("n = 1", "Not settled: calls of parse broke an earlier text of external:recv"),
+    (None, "It broke an earlier text, and its input was too long to be kept"),
+], ids=["not judged again", "input not kept"])
+def test_a_decision_shows_a_call_that_broke_an_earlier_text(case: str | None, expected: str) -> None:
+    name, wrong = contradicting("parse")
+    wrong["contradictions"] = (replace(wrong["contradictions"][0], case=case),)
+    usual = describing("parse")
+    before = Target(name="one", recorded=((name, wrong),), **usual)
+    target = before.changed("two", recorded=(), facts=(replace(usual["facts"][0], lean_expr="returns; changes arg1"),))
+    row = claim(target)
+    frozen = freeze(target, row)
+    run = make_run(target, (row,), (Decided(target, (refuted(target, row, frozen),), (frozen,)),), ())
+    assert expected in page(decisions(run))
 
 
 def test_a_refutation_shows_what_its_comparisons_never_saw() -> None:

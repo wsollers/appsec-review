@@ -31,7 +31,7 @@ from appsec_review.lean.compare.run import Comparison
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.bundle import CorrespondencePart
 from appsec_review.lean.determination.dependencies import DecisionState
-from appsec_review.lean.determination.description_tests import needed, tests_id
+from appsec_review.lean.determination.description_tests import input_sha256, needed, tests_id
 from appsec_review.lean.determination.disagreements import to_run_again
 from appsec_review.lean.determination.identity import Cost
 from appsec_review.lean.determination.model import (
@@ -46,7 +46,7 @@ from appsec_review.lean.determination.vocabulary import CorrespondenceLevel, Dis
 from appsec_review.lean.extract.inventory import printable
 from appsec_review.lean.extract.library import Key
 
-from .broken import Inputs, Replay, broken_inputs, input_sha256, replays
+from .broken import Inputs, Replay, answers, broken_inputs, replays
 from .described import LATER, Described, descriptions, from_comparison, not_run, outdated_answers, still_stands
 from .shared import ContractComparisons, Origin
 
@@ -178,7 +178,7 @@ class _Results:
         if broken and ran is None:
             ran = replays(result.transcript)
         found = [from_comparison(self.state, self.harness, self.rows[item], record, result, cost,
-                                 _answers(item, broken.get(item, {}), ran or {}))
+                                 answers(item, broken.get(item, {}), ran or {}))
                  for item, cost in self._missing(name, record, spent, described)]
         differ = {row.disagreement_id: row for row in differences(self.state, name, result, self.harness, names)}
         _read_back({name: record}, {row.tests_id: row for row in found}, differ)
@@ -214,15 +214,6 @@ class _Results:
         found = [item for item in needed(self.state.manifest, name, self.rows) if tests_id(item, record) not in described]
         share = round(spent_ms / max(1, len(found)))
         return [(item, Cost(wall_ms=share, container_ms=share)) for item in found]
-
-
-def _answers(assumption_id: str, inputs: Inputs, ran: Mapping[str, Replay]) -> dict[str, str | None]:
-    """What is wrong with the answer to each input that broke an earlier text of the description, by its digest."""
-    answers = {}
-    for case, calls in inputs.items():
-        answer = ran.get(digest := input_sha256(case))
-        answers[digest] = answer.problem(assumption_id, calls) if answer else "the comparison did not report on the input"
-    return answers
 
 
 def _read_back(records: Mapping[str, FunctionCorrespondence], described: Mapping[str, DescriptionTests],

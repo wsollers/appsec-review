@@ -16,7 +16,7 @@ from .blind_spots import STACK_ASSUMPTION, about_a_stop, hint_of, out_of_stack, 
 from .claims import Claim, ClaimSet
 from .component import ExternalAssumption
 from .container_ends import why_absent
-from .description_tests import DescriptionRecord, FoundContradiction
+from .description_tests import ENDS_WITHOUT_INPUT, DescriptionRecord, FoundContradiction, told
 from .dependencies import (
     DecisionState,
     Grounds,
@@ -292,12 +292,17 @@ def _recorded(row: DescriptionRecord | None) -> RecordedCalls | None:
     if row is None:
         return None
     return RecordedCalls(row.checked, row.undecided, tuple(dict.fromkeys(map(_contradiction, row.contradictions)))[:20],
-                         tuple(row.not_run), len(row.missing), row.unchecked)
+                         tuple(row.not_run), len(row.missing), row.unchecked,
+                         tuple(text for _, text in told(row.open)[:20]))
 
 
 def _contradiction(row: FoundContradiction) -> str:
     found = row.found
     text = f"call {found.call} of {found.function_id} in contract {row.contract_id}: {found.seen} ({found.clause})"
+    if row.outdated:
+        # The end of a long text is cut off, and this has to stay.
+        text = (f"{text[:1700]}. It broke an earlier text, and its input was too long to be kept, so it counts "
+                "against this one as well")
     return text if len(text) <= 2000 else text[:1997] + "..."
 
 
@@ -623,14 +628,27 @@ def _against_described(ground: Grounds, state: DecisionState, prefix: str) -> It
         elif row.contradictions:
             more = f", and {len(row.contradictions) - 1} more" if len(row.contradictions) > 1 else ""
             yield Obstacle(UndecidedReason.DESCRIPTION_CONTRADICTED, name,
-                           f"{prefix}a real call contradicts {name}: {_contradiction(row.contradictions[0])}{more}. "
-                           "This ends when the contract describes the function differently")
+                           f"{prefix}a real call contradicts {name}: {_contradiction(row.contradictions[0])}{more}. " + _ends(row))
+        elif row.open:
+            texts = told(row.open)
+            more = f". There are {len(texts) - 1} more such reasons" if len(texts) > 1 else ""
+            yield Obstacle(UndecidedReason.DESCRIPTION_TESTS_MISSING, name, f"{prefix}{texts[0][1]}{more}")
         elif row.missing:
             contract_id, function_id = row.missing[0]
             more = f" and {len(row.missing) - 1} more" if len(row.missing) > 1 else ""
             yield Obstacle(UndecidedReason.DESCRIPTION_TESTS_MISSING, name,
                            f"{prefix}the recorded calls that {name} was checked against are missing for "
                            f"{function_id} in contract {contract_id}{more}, so a contradiction may be lost")
+
+
+def _ends(row: DescriptionRecord) -> str:
+    """What has to change before the contradictions of a description stop counting."""
+    lost = sum(item.found.case is None for item in row.contradictions)
+    if not lost:
+        return "This ends when the contract describes the function differently"
+    if lost == len(row.contradictions):
+        return ENDS_WITHOUT_INPUT
+    return f"For {lost} of them the input was too long to be kept. {ENDS_WITHOUT_INPUT}"
 
 
 def _against_models(ground: Grounds, state: DecisionState, kind: DisagreementKind) -> Iterable[Obstacle]:

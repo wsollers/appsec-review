@@ -500,9 +500,9 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
         "The proof rests on what a function outside the model is said to do. A recorded call of the real function did "
         "something else, or its compiled code can return although it is said never to."),
     _R.DESCRIPTION_TESTS_MISSING: ReasonText(
-        "The records of real calls are missing",
-        "Real calls were checked against a description that the proof rests on, but the result is lost or can't be "
-        "read. It may have contradicted the description."),
+        "Real calls were not checked against a description",
+        "The proof rests on what a function outside the model is said to do. Either the result of checking real calls "
+        "against it is lost, or a real call broke an earlier text and nothing shows that the corrected one allows it."),
     _R.OTHER_BUILD_NOT_COVERED: ReasonText(
         "Another project may compile other code from this file",
         "The proof is about one project of the target. Another one also compiles the file, with other code or in a way "

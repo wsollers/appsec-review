@@ -755,6 +755,18 @@
             "pattern": "\\S"
           },
           "description": "Clauses that none of the checked calls could contradict. Left out without checked calls, and when a comparison did not record them."
+        },
+        "unsettled": {
+          "type": "array",
+          "maxItems": 20,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          },
+          "description": "Calls that broke an earlier text while nothing shows that this one allows them. At most 20. With any, no refutation may rest on it. Left out if there are none."
         }
       }
     },

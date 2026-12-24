@@ -115,8 +115,8 @@ a description that such a call contradicted. The claim is then undecided with `d
 - **How long it counts:** In all later rounds that continue this one, until the Lean text changes. The wrong text
   counts again if it comes back. `kept_description_tests` of the round keeps it. The comparison
   [runs the input again](job_lean_correspondence.md#whether-a-description-fits) with a corrected text, so a call that
-  this text doesn't allow either counts against it too. Without its input, a contradiction also counts against the
-  corrected text.
+  this text doesn't allow either counts against it too. If the input was too long to be kept, the contradiction
+  counts against every corrected text, until the function's code changes. The decision and the report say so.
   A later comparison that passes doesn't end it, because the records don't show whether the same call was checked
   again ([T-5294](../TODO.md)). If the comparison itself was at fault, start a run that continues no earlier round.
 - **The order of the claims doesn't matter.** What the search for one claim finds also stops the refutations that this
@@ -124,6 +124,10 @@ a description that such a call contradicted. The claim is then undecided with `d
 - **A missing record** can hide a contradiction. If a function was compared but has no readable record for a
   description, the claim is undecided with `description_tests_missing`, and a gap gives the number for each
   contract.
+- **A corrected text that was not tried** with the input that broke the old one can be just as wrong. If the
+  comparison couldn't judge that call, the claim is undecided with `description_tests_missing` too, and
+  `calls.unsettled` gives the reason. The gap of the comparison has the same text. It ends when a later comparison
+  judges the call. [What counts as an answer](job_lean_correspondence.md#whether-a-description-fits)
 - **What the comparisons didn't show** doesn't stop a refutation, but the result says it for each assumption.
   `untried` lists what an outside function may do and never did when the functions of the decision were compared,
   for example `throws (compared: parse)`. `any call` means that no agreed input called it. `calls.unchecked` lists the

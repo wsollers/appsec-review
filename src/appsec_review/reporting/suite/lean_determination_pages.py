@@ -510,6 +510,8 @@ def _calls_line(calls: RecordedCalls) -> str:
     """What real calls said about a description of an outside function."""
     if calls.contradictions:
         return f"A real call contradicts it: {calls.contradictions[0]}."
+    if calls.unsettled:
+        return f"Not settled: {'; '.join(calls.unsettled)}."
     if calls.missing:
         return f"The records of real calls are missing for {many(calls.missing, 'compared function')}."
     if calls.checked:

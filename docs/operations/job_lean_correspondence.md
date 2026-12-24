@@ -165,7 +165,7 @@ the return value, the memory it may change, the objects it creates or releases, 
 | `undecided` | Calls that reach bytes whose value the model does not know. They count neither for nor against it. |
 | `contradictions` | Up to 20 calls that broke a clause, with the function, the input, the clause and what was seen. |
 | `not_run` | Why no call was checked, for example `no compared input called it`, or because the description names a program variable that the function's model does not use. |
-| `repeated` | Inputs that broke an earlier text of the description and had to run again, each with the reason if its calls could not be checked. |
+| `repeated` | Inputs that broke an earlier text of the description and had to run again, each with the reason if its calls could not be checked. `no_call` says that the input ran to the end and led to no such call. |
 
 One contradiction means that the assumption is wrong. This job only publishes it. The deciding jobs
 [refuse every refutation](job_lean_determination.md#descriptions-that-a-real-call-contradicted) that rests on
@@ -174,11 +174,19 @@ every description that a function's code can use, even if nothing was run. Calls
 tests and not a proof. A record with `not_run`, or with undecided calls only, says nothing.
 
 When the Lean text of a description changes, the inputs that broke the old text run again, and their calls are checked
-against the new one. A call that breaks both counts against the new text as well. Some inputs give no answer, for
-example because the function has other parameters now or no longer makes the call. A gap then names the description,
-the function and the input, in every later round, and blocks nothing. An input over 4 MB is never kept. Its
-contradiction counts against every later text of the same description, because nothing can show that the text allows
-the call.
+against the new one. A call that breaks both counts against the new text as well. Some inputs give no answer. A gap
+then names the description, the function and the input, in every later round.
+
+| Why there is no answer | Effect |
+| --- | --- |
+| The call could not be judged, the comparison did not run, stopped or did not report on the input, or the input does not fit the function any more. | No finding is refuted with the new text (`description_tests_missing`), until a later comparison judges the input. |
+| The input ran to the end and led to no such call, although the function's code is the same. | The same. |
+| The input ran to the end and led to no such call, and the function's code has changed. | None, only the gap. |
+| The function no longer calls it, or no compared model has the function. | None, only the gap. |
+
+An input over 4 MB is never kept. Its contradiction counts against every later text of the same description, because
+nothing can show that the text allows the call. That ends when the function's code changes, or with a new contract if
+the description is not from a library. If the function is gone, nobody can tell, and it keeps counting.
 
 `basis` names the description, the contract, the function, its code and the comparison that the record is about.
 A record without it, or with another one, is made again.
@@ -441,7 +449,7 @@ flowchart TD
 | `TRUNCATED` | Functions were not reached in time. Each function that the contract names goes first, together with everything it calls. Claims about the others cannot be dismissed. | Raise `total_seconds`, or name the saved round of this run in `previous_rounds` of the next one, which then continues with the functions that are left. |
 | `PRODUCER_BLOCKED` | No comparison could start for a component, or its functions could not be compared because an image is missing, is not the pinned one, or has another Lean version than the models were made with. | Restore the image, or rerun `job_lean_model_generation` when the new image is wanted. Then resume the run. |
 | `PROVENANCE_UNAVAILABLE` | The model that would be tested is not the one the manifest names. | Rerun `job_lean_model_generation`. |
-| `PRODUCER_REPORTED_GAP` | The library cannot compare some functions, a part of the evidence is missing, such as the memory sanitizer build, or an assumption could not be checked against any call. Also inputs that broke an earlier text of an assumption and don't show whether the text in its place is right. | Each record says why. |
+| `PRODUCER_REPORTED_GAP` | The library cannot compare some functions, a part of the evidence is missing, such as the memory sanitizer build, or an assumption could not be checked against any call. Also inputs that broke an earlier text of an assumption and don't show whether the text in its place is right. The reason says if nothing is refuted because of them. | Each record says why. |
 | `INPUT_UNAVAILABLE` | The inputs or the earlier round of one component could not be read, or the inputs of any contract's round on which a model and its code differed or that broke a description. | Fix the named input. The other components are not affected. Without those inputs the functions stay undecided. |
 
 A disagreement or a contradicted assumption is a result and not a gap. A disagreement can be a fault of the model or of the

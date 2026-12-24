@@ -360,7 +360,8 @@ class RecordedCalls:
     judged. ``contradictions`` and ``not_run`` keep at most 20 texts each. ``missing`` counts the
     compared functions whose tests of it are gone. All of it empty means that no compared function calls it.
     ``unchecked`` has the clauses that none of the checked calls could contradict. It is null without such calls,
-    and when a comparison didn't record it.
+    and when a comparison didn't record it. ``unsettled`` says which calls broke an earlier text while nothing shows
+    that this one allows them, at most 20 texts.
     """
 
     checked: int
@@ -369,13 +370,15 @@ class RecordedCalls:
     not_run: tuple[str, ...]
     missing: int
     unchecked: tuple[str, ...] | None = optional_field(None)
+    unsettled: tuple[str, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> RecordedCalls:
         read = Fields(raw, where)
         result = cls(read.integer("checked"), read.integer("undecided"), read.scalars("contradictions", "text", limit=20),
                      read.scalars("not_run", "text", limit=20), read.integer("missing"),
-                     read.optional("unchecked", lambda name: read.scalars(name, "text")))
+                     read.optional("unchecked", lambda name: read.scalars(name, "text")),
+                     read.optional("unsettled", lambda name: read.scalars(name, "text", limit=20)) or ())
         read.done()
         return result
 
