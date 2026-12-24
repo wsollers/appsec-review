@@ -100,6 +100,13 @@ others and records one gap per failed unit: a missing header is named
 the exit code and the first compiler error line. A missing header is never read as an empty or
 clean unit.
 
+A build that forces shared headers into every file makes the AST replay print hundreds of megabytes
+per file. The replay reads that dump as text, decodes only the selected declarations and runs up to
+four files at a time. Its time limit grows with the number of files it runs: 20 seconds per file, at
+least 30 minutes and at most 2 hours. Each file also has its own limit of 180 seconds, and a file that
+exceeds it costs only that file. If the replay reaches its own limit, the finished files are kept and
+a gap gives how many of how many were completed.
+
 Ordinary build or analysis-tool failures have branch/project gap fallbacks; an active
 execution-safety stop can prevent those fallbacks from publishing. Corrupt source mappings,
 escaped paths, changed artifact hashes, duplicate shards and invalid manifests stop publication.

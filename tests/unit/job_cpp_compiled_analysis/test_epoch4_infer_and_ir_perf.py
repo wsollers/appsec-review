@@ -341,7 +341,7 @@ def test_streaming_ast_filter_matches_batch_filter_and_oom_partial_reason(tmp_pa
 
     # Admission timeout wrapper adds headroom when default >= 3600 while honoring small test overrides.
     cat_default = _NativeCppCatalog(SimpleNamespace(admission_timeout_seconds=3600), SimpleNamespace())
-    assert cat_default.admission_timeout_seconds >= cpp_job.INFER_TIMEOUT_SECONDS + cpp_job.NATIVE_CPP_TIMEOUT_SECONDS
+    assert cat_default.admission_timeout_seconds >= cpp_job.INFER_TIMEOUT_MAX_SECONDS + cpp_job.NATIVE_CPP_AST_TIMEOUT_MAX_SECONDS
     cat_small = _NativeCppCatalog(SimpleNamespace(admission_timeout_seconds=30), SimpleNamespace())
     assert cat_small.admission_timeout_seconds == 30
 
