@@ -70,7 +70,7 @@ from .expressions import ERRNO, ERRNO_STORAGE, Term, required
 from .facts import FactStatement
 from .failures import confirmed_by_result
 from .helper_module import shared_modules
-from .identity import NamedValue, SourceLocation, lines_sha256
+from .identity import NamedValue, SourceLocation, lines_sha256, source_of_unit
 from .layout import Held, Types
 from .library_module import about_contents
 from .map_keys import ascending
@@ -1849,7 +1849,7 @@ def edited(question: Question, edit: Edit, folder: Path) -> Comparer:
     file.write_text(edit.apply(original), "utf-8", "surrogateescape")
     reached = {k[0] for one in question.versions for k in (one.key, *library.closure(one.key))}
     name = Path(edit.path).name
-    changed = [old.units[u] for u in sorted(reached) if u == edit.path or name in old.units[u].text()]
+    changed = [old.units[u] for u in sorted(reached) if source_of_unit(u) == edit.path or name in old.units[u].text()]
     # The edited file is mounted over the original, so paths, names and lines stay the same.
     mounts = {**{Path(h): t for h, t in old.mounts.items()}, file: TARGET + edit.path}
     try:

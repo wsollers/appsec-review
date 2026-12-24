@@ -19,6 +19,7 @@ from pathlib import Path
 
 from appsec_review.container_runtime.executor import ContainerExecutor, ImageUnavailableError, Mount
 from appsec_review.jobs.compiler_options import OPTIMIZATION
+from appsec_review.lean.determination.identity import source_of_unit
 from appsec_review.lean.left_files import UnusableFile, read_left_file
 
 from .capture import COMPILERS, SHOWN_OPTIONS, CaptureError, CompileUnit, base_arguments, native_units, remap
@@ -90,7 +91,8 @@ class FileDifference:
 
     ``reason`` says why it could not be compared, and then holds for every function of the file.
     Otherwise ``functions`` has the linker names with other code, including those that only one of the two
-    defines. ``compared`` has all names that were looked at, or None if both commands are the same.
+    defines. ``compared`` has all names that were looked at, or None if both commands are the same. ``path`` is the
+    compiled unit, so a file with several versions has one of these for each.
     """
 
     path: str
@@ -109,7 +111,7 @@ class FileDifference:
         if reason is None and self.compared is not None and name not in self.compared:
             reason = f"{name} is missing in the code made for the comparison"
         if reason:
-            return f"{self.path} could not be compared with the code that the build makes of it: {reason}."
+            return f"{source_of_unit(self.path)} could not be compared with the code that the build makes of it: {reason}."
         return self._other_code("this function") if name in self.functions else None
 
     def about_user(self, name: str) -> str:
@@ -118,7 +120,7 @@ class FileDifference:
 
     def _other_code(self, what: str) -> str:
         options = shown(self.options)
-        return f"The build compiles {self.path} with {options}, which gives {what} other code than a model would have."
+        return f"The build compiles {source_of_unit(self.path)} with {options}, which gives {what} other code than a model would have."
 
 
 def differing(built: str, modeled: str) -> tuple[frozenset[str], frozenset[str]]:
@@ -210,7 +212,7 @@ class BuildComparison:
                 argv = base_arguments(command.unit, self.recorded)
             except CaptureError:
                 argv = command.unit.argv
-            words = tuple(word for word in argv if not f"/{word}".endswith(f"/{path}"))
+            words = tuple(word for word in argv if not f"/{word}".endswith(f"/{source_of_unit(path)}"))
             rows.add((words, command.left_out, command.compiler))
         return frozenset(rows)
 

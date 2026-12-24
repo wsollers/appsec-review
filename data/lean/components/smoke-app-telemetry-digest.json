@@ -610,6 +610,30 @@
           "assumption_ids": [
             "frames-body-apart"
           ]
+        },
+        {
+          "precondition_id": "frames-result-not-global",
+          "statement": "The result is not stored in a global or static variable.",
+          "lean_expr": "not_in_variable(agg_result)",
+          "assumption_ids": [
+            "frames-result-not-global"
+          ]
+        },
+        {
+          "precondition_id": "frames-body-not-global",
+          "statement": "body is never a global or static object.",
+          "lean_expr": "not_in_variable(body)",
+          "assumption_ids": [
+            "frames-body-not-global"
+          ]
+        },
+        {
+          "precondition_id": "frames-members-not-global",
+          "statement": "The members of body are in a valid std::map. Neither they nor the lists in them are part of a global or static variable.",
+          "lean_expr": "map(body + 88, 168) ∧ each(i, u64(body + 128), not_in_variable(entry(body + 88, 168, i)) ∧ not_in_variable(ptr(entry(body + 88, 168, i) + 96)))",
+          "assumption_ids": [
+            "frames-members-not-global"
+          ]
         }
       ]
     },
@@ -761,6 +785,38 @@
           "lean_expr": "separate(agg_result, 136, ops, 136)",
           "assumption_ids": [
             "ops-result"
+          ]
+        },
+        {
+          "precondition_id": "captures-result-not-global",
+          "statement": "The result is not stored in a global or static variable.",
+          "lean_expr": "not_in_variable(agg_result)",
+          "assumption_ids": [
+            "captures-result-not-global"
+          ]
+        },
+        {
+          "precondition_id": "captures-not-global",
+          "statement": "ops is never part of a global or static variable.",
+          "lean_expr": "not_in_variable(ops)",
+          "assumption_ids": [
+            "captures-not-global"
+          ]
+        },
+        {
+          "precondition_id": "captures-entries-not-global",
+          "statement": "The entries of ops are never part of a global or static variable.",
+          "lean_expr": "not_in_variable(ptr(ops + 64))",
+          "assumption_ids": [
+            "captures-entries-not-global"
+          ]
+        },
+        {
+          "precondition_id": "captures-members-not-global",
+          "statement": "The members of every entry are in a valid std::map. Neither they nor their texts are part of a global or static variable.",
+          "lean_expr": "every(i, 256, 136 * i < distance(ptr(ops + 64), ptr(ops + 72)) → map(ptr(ops + 64) + 136 * i + 88, 168) ∧ each(j, u64(ptr(ops + 64) + 136 * i + 128), not_in_variable(entry(ptr(ops + 64) + 136 * i + 88, 168, j)) ∧ not_in_variable(ptr(entry(ptr(ops + 64) + 136 * i + 88, 168, j))) ∧ not_in_variable(ptr(entry(ptr(ops + 64) + 136 * i + 88, 168, j) + 64))))",
+          "assumption_ids": [
+            "captures-members-not-global"
           ]
         }
       ]
@@ -1051,42 +1107,42 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111place_marksERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
-          "sha256": "44dc09c0d97bd76681d1463ca106de7af8b6d2209d639f0b25d869b77674e858"
+          "sha256": "023179bb8d94433e57e0397fb439fd6f13ded2064720d337ffb6ab02635bcc63"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
-          "sha256": "7c83abb92f7e5e2d9d894392672c0ab2bf61d15665d100cabf002287d7142c1b"
+          "sha256": "bfe71e1b0cda55dc29b6e03095b2c14dac2b6cf90cf686990fa448cb7adcc20f"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera16digest_telemetryERKN8nlohmann4jsonE",
-          "sha256": "144642e19114aef56cc65d953a2f548f7f466bb6c8465542501d240a5d798c95"
+          "sha256": "5c401e40aeaea765778d8f44abe9eb48dbcd7b549d7a811b5513accd5caa5720"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_110CaptureLog7summaryEv@app/src/telemetry_digest.cpp",
-          "sha256": "eab064cccb21f4d562134dc8aef8a7146836a5c794c8ba629376b9594d20915e"
+          "sha256": "463114d00dc4918d1be30ba7dca894bbc5dd758fb9e7e2d2298b168b2d33c122"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_111place_marksERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
-          "sha256": "871c9e6aff0bdd1b73bdbdc0fb33eeeb659d21e3795321ff5acbbaef3ab95e36"
+          "sha256": "61232daadd670395b61d6de476defef8512a0b2310600d86d5476bb08c5d5c18"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
-          "sha256": "b47349cfbb7e93d158a66b4759e3709bcb521a01699dd929f52397454c1a6935"
+          "sha256": "47bc8d658c9d4d31019ce27e0dc6a5041b0e2c6f1e4f55c9dbf9d2eef52ecf4c"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN6camera16digest_telemetryERKN8nlohmann4jsonE",
-          "sha256": "e814e147ba324f3e7ce4947e61b2537b5c579dad9be1a9d13a81512f37d141f9"
+          "sha256": "69ce3d03ffd1a1a5c2d84d26021911c22b576ba4d60920a30396ea771353f68f"
         },
         {
           "kind": "function_closure",
           "subject": "_ZNK12_GLOBAL__N_110CaptureLog7summaryEv@app/src/telemetry_digest.cpp",
-          "sha256": "0cbab11027ab5cbad6490f7ce7697a2de334e52179a59c5d275a775cd7bcca7f"
+          "sha256": "a44143eb38aba74fc5d15d7c7f94d2515fc540d3c0ad20daff3bb0d12a553aab"
         }
       ]
     },
@@ -1106,12 +1162,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111read_framesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
-          "sha256": "d95e44e30230c509355d0bb46f591225538769f30805b8ff65571d8a05491610"
+          "sha256": "969e65b7f222299dce85af551381033eb851ad43d7ea567d41d3de73b97c37a0"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19sparklineERKSt6vectorIiSaIiEEm@app/src/telemetry_digest.cpp",
-          "sha256": "b958cad45765f85a3a4927843f93c41c01f7b3b0cc1e95b7a74b18397e1a5dff"
+          "sha256": "f2f0ae81d17949cc54e45bef7132252997286e33d12d1f5e9f561cf3d45cec8d"
         },
         {
           "kind": "function_closure",
@@ -1141,7 +1197,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112count_framesERKSt6vectorIiSaIiEE@app/src/telemetry_digest.cpp",
-          "sha256": "e7be9a5125d326d08ff0290abd7482035d92d2343487811f2fc86ddda883b56d"
+          "sha256": "aca29bd4b8aaa9eb06d3b304e52a017438dc29038d400e3501d912065192078a"
         },
         {
           "kind": "function_closure",
@@ -1168,7 +1224,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera16digest_telemetryERKN8nlohmann4jsonE",
-          "sha256": "144642e19114aef56cc65d953a2f548f7f466bb6c8465542501d240a5d798c95"
+          "sha256": "5c401e40aeaea765778d8f44abe9eb48dbcd7b549d7a811b5513accd5caa5720"
         }
       ]
     },
@@ -1190,12 +1246,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111read_framesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
-          "sha256": "d95e44e30230c509355d0bb46f591225538769f30805b8ff65571d8a05491610"
+          "sha256": "969e65b7f222299dce85af551381033eb851ad43d7ea567d41d3de73b97c37a0"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera16digest_telemetryERKN8nlohmann4jsonE",
-          "sha256": "144642e19114aef56cc65d953a2f548f7f466bb6c8465542501d240a5d798c95"
+          "sha256": "5c401e40aeaea765778d8f44abe9eb48dbcd7b549d7a811b5513accd5caa5720"
         },
         {
           "kind": "function_closure",
@@ -1220,7 +1276,97 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111read_framesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
-          "sha256": "d95e44e30230c509355d0bb46f591225538769f30805b8ff65571d8a05491610"
+          "sha256": "969e65b7f222299dce85af551381033eb851ad43d7ea567d41d3de73b97c37a0"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111read_framesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "a7cc580c4d3d9cf3a50ceb54c7d3b608e008204ca3dd3343b3a28b4ef4221a3e"
+        }
+      ]
+    },
+    {
+      "assumption_id": "frames-result-not-global",
+      "kind": "caller_obligation",
+      "statement": "The returned list is built in a local variable of the caller, never in a global or static one.",
+      "guarantor": "caller",
+      "guarantor_detail": "digest_telemetry is the only caller and returns the list into its local variable frames.",
+      "formal_role": "hypothesis",
+      "lean_expr": "not_in_variable(agg_result)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: digest_telemetry"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111read_framesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "969e65b7f222299dce85af551381033eb851ad43d7ea567d41d3de73b97c37a0"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111read_framesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "a7cc580c4d3d9cf3a50ceb54c7d3b608e008204ca3dd3343b3a28b4ef4221a3e"
+        }
+      ]
+    },
+    {
+      "assumption_id": "frames-body-not-global",
+      "kind": "caller_obligation",
+      "statement": "body is never a global or static object.",
+      "guarantor": "caller",
+      "guarantor_detail": "digest_telemetry is the only caller and passes on its own body. The handler of POST /api/telemetry/digest and the program camera_tools_test call it, and both pass a temporary object that json::parse built.",
+      "formal_role": "hypothesis",
+      "lean_expr": "not_in_variable(body)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: digest_telemetry",
+        "app/src/studio_routes.cpp: parse_json_object, register_studio_routes",
+        "app/src/camera_tools_test.cpp: telemetry_digests"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111read_framesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "969e65b7f222299dce85af551381033eb851ad43d7ea567d41d3de73b97c37a0"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera16digest_telemetryERKN8nlohmann4jsonE",
+          "sha256": "5c401e40aeaea765778d8f44abe9eb48dbcd7b549d7a811b5513accd5caa5720"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111read_framesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "a7cc580c4d3d9cf3a50ceb54c7d3b608e008204ca3dd3343b3a28b4ef4221a3e"
+        }
+      ]
+    },
+    {
+      "assumption_id": "frames-members-not-global",
+      "kind": "caller_obligation",
+      "statement": "body keeps its members in a valid std::map. No member is part of a global or static variable, and neither is the memory of a list in it. In the analysed build a member has 168 bytes, 32 for its name and 136 for its value.",
+      "guarantor": "caller",
+      "guarantor_detail": "digest_telemetry is the only caller and passes on its own body unchanged. The handler of POST /api/telemetry/digest and the program camera_tools_test call it, and both pass a temporary object that json::parse built. In a value that json::parse built, all members, lists and texts are in memory from operator new. A short text is stored in the value itself.",
+      "formal_role": "hypothesis",
+      "lean_expr": "map(body + 88, 168) ∧ each(i, u64(body + 128), not_in_variable(entry(body + 88, 168, i)) ∧ not_in_variable(ptr(entry(body + 88, 168, i) + 96)))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: digest_telemetry",
+        "app/src/studio_routes.cpp: parse_json_object, register_studio_routes",
+        "app/src/camera_tools_test.cpp: telemetry_digests",
+        "third_party/studio_compat/nlohmann/json.hpp: json::parse, json::at"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111read_framesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "969e65b7f222299dce85af551381033eb851ad43d7ea567d41d3de73b97c37a0"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera16digest_telemetryERKN8nlohmann4jsonE",
+          "sha256": "5c401e40aeaea765778d8f44abe9eb48dbcd7b549d7a811b5513accd5caa5720"
         },
         {
           "kind": "function_closure",
@@ -1252,7 +1398,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112count_framesERKSt6vectorIiSaIiEE@app/src/telemetry_digest.cpp",
-          "sha256": "e7be9a5125d326d08ff0290abd7482035d92d2343487811f2fc86ddda883b56d"
+          "sha256": "aca29bd4b8aaa9eb06d3b304e52a017438dc29038d400e3501d912065192078a"
         },
         {
           "kind": "function_closure",
@@ -1278,7 +1424,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112count_framesERKSt6vectorIiSaIiEE@app/src/telemetry_digest.cpp",
-          "sha256": "e7be9a5125d326d08ff0290abd7482035d92d2343487811f2fc86ddda883b56d"
+          "sha256": "aca29bd4b8aaa9eb06d3b304e52a017438dc29038d400e3501d912065192078a"
         },
         {
           "kind": "function_closure",
@@ -1304,7 +1450,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19sparklineERKSt6vectorIiSaIiEEm@app/src/telemetry_digest.cpp",
-          "sha256": "b958cad45765f85a3a4927843f93c41c01f7b3b0cc1e95b7a74b18397e1a5dff"
+          "sha256": "f2f0ae81d17949cc54e45bef7132252997286e33d12d1f5e9f561cf3d45cec8d"
         },
         {
           "kind": "function_closure",
@@ -1329,7 +1475,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112count_framesERKSt6vectorIiSaIiEE@app/src/telemetry_digest.cpp",
-          "sha256": "e7be9a5125d326d08ff0290abd7482035d92d2343487811f2fc86ddda883b56d"
+          "sha256": "aca29bd4b8aaa9eb06d3b304e52a017438dc29038d400e3501d912065192078a"
         },
         {
           "kind": "function_closure",
@@ -1354,7 +1500,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19sparklineERKSt6vectorIiSaIiEEm@app/src/telemetry_digest.cpp",
-          "sha256": "b958cad45765f85a3a4927843f93c41c01f7b3b0cc1e95b7a74b18397e1a5dff"
+          "sha256": "f2f0ae81d17949cc54e45bef7132252997286e33d12d1f5e9f561cf3d45cec8d"
         },
         {
           "kind": "function_closure",
@@ -1380,7 +1526,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19sparklineERKSt6vectorIiSaIiEEm@app/src/telemetry_digest.cpp",
-          "sha256": "b958cad45765f85a3a4927843f93c41c01f7b3b0cc1e95b7a74b18397e1a5dff"
+          "sha256": "f2f0ae81d17949cc54e45bef7132252997286e33d12d1f5e9f561cf3d45cec8d"
         },
         {
           "kind": "function_closure",
@@ -1410,7 +1556,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19sparklineERKSt6vectorIiSaIiEEm@app/src/telemetry_digest.cpp",
-          "sha256": "b958cad45765f85a3a4927843f93c41c01f7b3b0cc1e95b7a74b18397e1a5dff"
+          "sha256": "f2f0ae81d17949cc54e45bef7132252997286e33d12d1f5e9f561cf3d45cec8d"
         },
         {
           "kind": "function_closure",
@@ -1440,7 +1586,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_116frame_percentileERKNS_14FrameHistogramEm@app/src/telemetry_digest.cpp",
-          "sha256": "fe7dc6669f5808216c218aa6304f4306bc1cbdec9964b56ade83794d1f0334ba"
+          "sha256": "dc7d4eaaa5fc15c6ae4bceab0de2f6c433f56e55821a3d84d06f5a9d345a8131"
         },
         {
           "kind": "function_closure",
@@ -1466,7 +1612,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_116frame_percentileERKNS_14FrameHistogramEm@app/src/telemetry_digest.cpp",
-          "sha256": "fe7dc6669f5808216c218aa6304f4306bc1cbdec9964b56ade83794d1f0334ba"
+          "sha256": "dc7d4eaaa5fc15c6ae4bceab0de2f6c433f56e55821a3d84d06f5a9d345a8131"
         },
         {
           "kind": "function_closure",
@@ -1496,7 +1642,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_116frame_percentileERKNS_14FrameHistogramEm@app/src/telemetry_digest.cpp",
-          "sha256": "fe7dc6669f5808216c218aa6304f4306bc1cbdec9964b56ade83794d1f0334ba"
+          "sha256": "dc7d4eaaa5fc15c6ae4bceab0de2f6c433f56e55821a3d84d06f5a9d345a8131"
         },
         {
           "kind": "function_closure",
@@ -1547,12 +1693,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110mark_ticksEii@app/src/telemetry_digest.cpp",
-          "sha256": "40fe490f108349ea31effdc9d9fb8279956e5454f61cb82d90b41b6864911c16"
+          "sha256": "e7e3b220ca74c9c872b88084942eb566829ef5c0872d470a7afa1f9c64cb0866"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111place_marksERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
-          "sha256": "44dc09c0d97bd76681d1463ca106de7af8b6d2209d639f0b25d869b77674e858"
+          "sha256": "023179bb8d94433e57e0397fb439fd6f13ded2064720d337ffb6ab02635bcc63"
         },
         {
           "kind": "direct_callers",
@@ -1562,7 +1708,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_111place_marksERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
-          "sha256": "871c9e6aff0bdd1b73bdbdc0fb33eeeb659d21e3795321ff5acbbaef3ab95e36"
+          "sha256": "61232daadd670395b61d6de476defef8512a0b2310600d86d5476bb08c5d5c18"
         }
       ]
     },
@@ -1583,12 +1729,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110mark_ticksEii@app/src/telemetry_digest.cpp",
-          "sha256": "40fe490f108349ea31effdc9d9fb8279956e5454f61cb82d90b41b6864911c16"
+          "sha256": "e7e3b220ca74c9c872b88084942eb566829ef5c0872d470a7afa1f9c64cb0866"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_111place_marksERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
-          "sha256": "871c9e6aff0bdd1b73bdbdc0fb33eeeb659d21e3795321ff5acbbaef3ab95e36"
+          "sha256": "61232daadd670395b61d6de476defef8512a0b2310600d86d5476bb08c5d5c18"
         }
       ]
     },
@@ -1611,12 +1757,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111place_marksERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
-          "sha256": "44dc09c0d97bd76681d1463ca106de7af8b6d2209d639f0b25d869b77674e858"
+          "sha256": "023179bb8d94433e57e0397fb439fd6f13ded2064720d337ffb6ab02635bcc63"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_111place_marksERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
-          "sha256": "871c9e6aff0bdd1b73bdbdc0fb33eeeb659d21e3795321ff5acbbaef3ab95e36"
+          "sha256": "61232daadd670395b61d6de476defef8512a0b2310600d86d5476bb08c5d5c18"
         }
       ]
     },
@@ -1636,12 +1782,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111place_marksERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
-          "sha256": "44dc09c0d97bd76681d1463ca106de7af8b6d2209d639f0b25d869b77674e858"
+          "sha256": "023179bb8d94433e57e0397fb439fd6f13ded2064720d337ffb6ab02635bcc63"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_111place_marksERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
-          "sha256": "871c9e6aff0bdd1b73bdbdc0fb33eeeb659d21e3795321ff5acbbaef3ab95e36"
+          "sha256": "61232daadd670395b61d6de476defef8512a0b2310600d86d5476bb08c5d5c18"
         }
       ]
     },
@@ -1662,12 +1808,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZZN12_GLOBAL__N_111place_marksERKN8nlohmann4jsonEENK3$_0clISt4pairIiNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEESD_EEDaRKT_RKT0_@app/src/telemetry_digest.cpp",
-          "sha256": "a8beb8cca7430491385850bb11e00270fcea51af167d986959fba5043b763e33"
+          "sha256": "e0e3987e8ae7869c944ffca05f2657f3f72e648cb40628a25a1aa19d18ada4f0"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_111place_marksERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
-          "sha256": "871c9e6aff0bdd1b73bdbdc0fb33eeeb659d21e3795321ff5acbbaef3ab95e36"
+          "sha256": "61232daadd670395b61d6de476defef8512a0b2310600d86d5476bb08c5d5c18"
         },
         {
           "kind": "function_closure",
@@ -1695,12 +1841,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
-          "sha256": "7c83abb92f7e5e2d9d894392672c0ab2bf61d15665d100cabf002287d7142c1b"
+          "sha256": "bfe71e1b0cda55dc29b6e03095b2c14dac2b6cf90cf686990fa448cb7adcc20f"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
-          "sha256": "b47349cfbb7e93d158a66b4759e3709bcb521a01699dd929f52397454c1a6935"
+          "sha256": "47bc8d658c9d4d31019ce27e0dc6a5041b0e2c6f1e4f55c9dbf9d2eef52ecf4c"
         }
       ]
     },
@@ -1720,12 +1866,136 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
-          "sha256": "7c83abb92f7e5e2d9d894392672c0ab2bf61d15665d100cabf002287d7142c1b"
+          "sha256": "bfe71e1b0cda55dc29b6e03095b2c14dac2b6cf90cf686990fa448cb7adcc20f"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
-          "sha256": "b47349cfbb7e93d158a66b4759e3709bcb521a01699dd929f52397454c1a6935"
+          "sha256": "47bc8d658c9d4d31019ce27e0dc6a5041b0e2c6f1e4f55c9dbf9d2eef52ecf4c"
+        }
+      ]
+    },
+    {
+      "assumption_id": "captures-result-not-global",
+      "kind": "caller_obligation",
+      "statement": "The result is built in a temporary object of the caller, never in a global or static variable.",
+      "guarantor": "caller",
+      "guarantor_detail": "digest_telemetry is the only caller and assigns the returned temporary object to a member of its local variable out.",
+      "formal_role": "hypothesis",
+      "lean_expr": "not_in_variable(agg_result)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: digest_telemetry"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "bfe71e1b0cda55dc29b6e03095b2c14dac2b6cf90cf686990fa448cb7adcc20f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "47bc8d658c9d4d31019ce27e0dc6a5041b0e2c6f1e4f55c9dbf9d2eef52ecf4c"
+        }
+      ]
+    },
+    {
+      "assumption_id": "captures-not-global",
+      "kind": "caller_obligation",
+      "statement": "ops is never part of a global or static variable.",
+      "guarantor": "caller",
+      "guarantor_detail": "digest_telemetry is the only caller and passes the member captures of its body. The handler of POST /api/telemetry/digest and the program camera_tools_test call it, and both pass a temporary object that json::parse built. In a value that json::parse built, all members, lists and texts are in memory from operator new. A short text is stored in the value itself.",
+      "formal_role": "hypothesis",
+      "lean_expr": "not_in_variable(ops)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: digest_telemetry",
+        "app/src/studio_routes.cpp: parse_json_object, register_studio_routes",
+        "app/src/camera_tools_test.cpp: telemetry_digests",
+        "third_party/studio_compat/nlohmann/json.hpp: json::parse, json::at"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "bfe71e1b0cda55dc29b6e03095b2c14dac2b6cf90cf686990fa448cb7adcc20f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera16digest_telemetryERKN8nlohmann4jsonE",
+          "sha256": "5c401e40aeaea765778d8f44abe9eb48dbcd7b549d7a811b5513accd5caa5720"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "47bc8d658c9d4d31019ce27e0dc6a5041b0e2c6f1e4f55c9dbf9d2eef52ecf4c"
+        }
+      ]
+    },
+    {
+      "assumption_id": "captures-entries-not-global",
+      "kind": "caller_obligation",
+      "statement": "The entries of ops are never part of a global or static variable.",
+      "guarantor": "caller",
+      "guarantor_detail": "digest_telemetry is the only caller and passes the member captures of its body. The handler of POST /api/telemetry/digest and the program camera_tools_test call it, and both pass a temporary object that json::parse built. In a value that json::parse built, all members, lists and texts are in memory from operator new. A short text is stored in the value itself.",
+      "formal_role": "hypothesis",
+      "lean_expr": "not_in_variable(ptr(ops + 64))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: digest_telemetry",
+        "app/src/studio_routes.cpp: parse_json_object, register_studio_routes",
+        "app/src/camera_tools_test.cpp: telemetry_digests",
+        "third_party/studio_compat/nlohmann/json.hpp: json::parse, json::at"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "bfe71e1b0cda55dc29b6e03095b2c14dac2b6cf90cf686990fa448cb7adcc20f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera16digest_telemetryERKN8nlohmann4jsonE",
+          "sha256": "5c401e40aeaea765778d8f44abe9eb48dbcd7b549d7a811b5513accd5caa5720"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "47bc8d658c9d4d31019ce27e0dc6a5041b0e2c6f1e4f55c9dbf9d2eef52ecf4c"
+        }
+      ]
+    },
+    {
+      "assumption_id": "captures-members-not-global",
+      "kind": "caller_obligation",
+      "statement": "Every entry of ops keeps its members in a valid std::map, which is empty if the entry is no object. No member is part of a global or static variable, and neither is the text of its name or of its value. In the analysed build a member has 168 bytes, 32 for its name and 136 for its value.",
+      "guarantor": "caller",
+      "guarantor_detail": "digest_telemetry is the only caller and passes the member captures of its body unchanged. The handler of POST /api/telemetry/digest and the program camera_tools_test call it, and both pass a temporary object that json::parse built. In a value that json::parse built, all members, lists and texts are in memory from operator new. A short text is stored in the value itself.",
+      "formal_role": "hypothesis",
+      "lean_expr": "every(i, 256, 136 * i < distance(ptr(ops + 64), ptr(ops + 72)) → map(ptr(ops + 64) + 136 * i + 88, 168) ∧ each(j, u64(ptr(ops + 64) + 136 * i + 128), not_in_variable(entry(ptr(ops + 64) + 136 * i + 88, 168, j)) ∧ not_in_variable(ptr(entry(ptr(ops + 64) + 136 * i + 88, 168, j))) ∧ not_in_variable(ptr(entry(ptr(ops + 64) + 136 * i + 88, 168, j) + 64))))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: digest_telemetry",
+        "app/src/studio_routes.cpp: parse_json_object, register_studio_routes",
+        "app/src/camera_tools_test.cpp: telemetry_digests",
+        "third_party/studio_compat/nlohmann/json.hpp: json::parse, json::at"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "bfe71e1b0cda55dc29b6e03095b2c14dac2b6cf90cf686990fa448cb7adcc20f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera16digest_telemetryERKN8nlohmann4jsonE",
+          "sha256": "5c401e40aeaea765778d8f44abe9eb48dbcd7b549d7a811b5513accd5caa5720"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "47bc8d658c9d4d31019ce27e0dc6a5041b0e2c6f1e4f55c9dbf9d2eef52ecf4c"
         }
       ]
     },
@@ -1745,47 +2015,47 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog3addEi@app/src/telemetry_digest.cpp",
-          "sha256": "075f88d6dfbb68f2d5e950b77f5144d6597b6ca3c50e6dfa78d3a3574cec29b6"
+          "sha256": "ea102cb4d58fd94e840e99b399d1e353f64573f2c04ead7ac026909a910105ba"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog5beginERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
-          "sha256": "a2f31221fa5c57535aaab359768471ee24af5aaa5d410bd655917c6f06f4cb6d"
+          "sha256": "2e192cb55b7fedceae78fec1c24255c6e3767df23c8855950943caaafb96c585"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog5purgeEm@app/src/telemetry_digest.cpp",
-          "sha256": "548c314bd22eff7d0f39adb7af6ac476686b7ab4c114cbad37bede3f816e9b37"
+          "sha256": "808f7447a65ee0e3dae1687bc4818ba7ec499df891b6a815b8987375b9d0702d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog6finishEv@app/src/telemetry_digest.cpp",
-          "sha256": "2d39e4180ede650ae71dbac2f6a34b3234db4844c45f74544e52c26a0f83de33"
+          "sha256": "10b0d09b5ca128d90c4de76aa81e426a309648686c942305ceefecb15b408fd8"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog8annotateERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
-          "sha256": "df8e4bdfbbbeaae4bc8059cab897e88947a8bfa87f0072eeb6f05fca0b37d36b"
+          "sha256": "cb299785a1f950e2cf94f62b4b738afaf80ea9fd2db39b8f920fb852a7b30f45"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLogC2Ev@app/src/telemetry_digest.cpp",
-          "sha256": "233542b8659af6ab76c97bb0274af2d0224cb8d646e625892ccc379bf738a2e5"
+          "sha256": "2e794cb71df78c14072982ee54c93cc1659f1162e7e6f3ec39166a9c4236658a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLogD2Ev@app/src/telemetry_digest.cpp",
-          "sha256": "d02c21a13877c9f067429aa660aa1e73c8d64ac607c746feb92cac277828194b"
+          "sha256": "76b229731b5a4adf64b9e1c601d619cbb476efab1c48aa69ca14047ba5d38750"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_110CaptureLog7summaryEv@app/src/telemetry_digest.cpp",
-          "sha256": "eab064cccb21f4d562134dc8aef8a7146836a5c794c8ba629376b9594d20915e"
+          "sha256": "463114d00dc4918d1be30ba7dca894bbc5dd758fb9e7e2d2298b168b2d33c122"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110CaptureLogC2Ev@app/src/telemetry_digest.cpp",
-          "sha256": "4885db3fbc28247f6ca004e5adbce4772868bd69abba2e61a2e590391624ad11"
+          "sha256": "51c6c3e34fad7eaeab1656009a46cdd2ab45cbf1b590a74a0fc4e566c561d0de"
         }
       ]
     },
@@ -1805,42 +2075,42 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog3addEi@app/src/telemetry_digest.cpp",
-          "sha256": "075f88d6dfbb68f2d5e950b77f5144d6597b6ca3c50e6dfa78d3a3574cec29b6"
+          "sha256": "ea102cb4d58fd94e840e99b399d1e353f64573f2c04ead7ac026909a910105ba"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog5beginERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
-          "sha256": "a2f31221fa5c57535aaab359768471ee24af5aaa5d410bd655917c6f06f4cb6d"
+          "sha256": "2e192cb55b7fedceae78fec1c24255c6e3767df23c8855950943caaafb96c585"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog5purgeEm@app/src/telemetry_digest.cpp",
-          "sha256": "548c314bd22eff7d0f39adb7af6ac476686b7ab4c114cbad37bede3f816e9b37"
+          "sha256": "808f7447a65ee0e3dae1687bc4818ba7ec499df891b6a815b8987375b9d0702d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog6finishEv@app/src/telemetry_digest.cpp",
-          "sha256": "2d39e4180ede650ae71dbac2f6a34b3234db4844c45f74544e52c26a0f83de33"
+          "sha256": "10b0d09b5ca128d90c4de76aa81e426a309648686c942305ceefecb15b408fd8"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog8annotateERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
-          "sha256": "df8e4bdfbbbeaae4bc8059cab897e88947a8bfa87f0072eeb6f05fca0b37d36b"
+          "sha256": "cb299785a1f950e2cf94f62b4b738afaf80ea9fd2db39b8f920fb852a7b30f45"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLogC2Ev@app/src/telemetry_digest.cpp",
-          "sha256": "233542b8659af6ab76c97bb0274af2d0224cb8d646e625892ccc379bf738a2e5"
+          "sha256": "2e794cb71df78c14072982ee54c93cc1659f1162e7e6f3ec39166a9c4236658a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLogD2Ev@app/src/telemetry_digest.cpp",
-          "sha256": "d02c21a13877c9f067429aa660aa1e73c8d64ac607c746feb92cac277828194b"
+          "sha256": "76b229731b5a4adf64b9e1c601d619cbb476efab1c48aa69ca14047ba5d38750"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_110CaptureLog7summaryEv@app/src/telemetry_digest.cpp",
-          "sha256": "eab064cccb21f4d562134dc8aef8a7146836a5c794c8ba629376b9594d20915e"
+          "sha256": "463114d00dc4918d1be30ba7dca894bbc5dd758fb9e7e2d2298b168b2d33c122"
         },
         {
           "kind": "function_closure",
@@ -1850,12 +2120,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog5beginERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
-          "sha256": "2d70eb8a72836573c90ffc55056bff0f413df3946474aaa3b4dafa7b0350c6ac"
+          "sha256": "652c00179aadf029e4408bf8d34d057fbb80e0d715134afe3d0d6f0069fe79bc"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog5purgeEm@app/src/telemetry_digest.cpp",
-          "sha256": "5ceca42da38e367c8a3f00ac23699a47e4e87a12481092116f15c9ddcc6faafb"
+          "sha256": "afdc82b0ae21966d8e074be58bdbbb93a524e7ea2f59244ff968422a00968d7a"
         },
         {
           "kind": "function_closure",
@@ -1870,22 +2140,22 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110CaptureLogC2Ev@app/src/telemetry_digest.cpp",
-          "sha256": "4885db3fbc28247f6ca004e5adbce4772868bd69abba2e61a2e590391624ad11"
+          "sha256": "51c6c3e34fad7eaeab1656009a46cdd2ab45cbf1b590a74a0fc4e566c561d0de"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110CaptureLogD2Ev@app/src/telemetry_digest.cpp",
-          "sha256": "4d81fa9ef8d5e07e996f720c4e80bbbf5cadf9901586f24ca892aef902d5f9c6"
+          "sha256": "92c7f37c69379331fd2025214b151f9bd58d1ab8ad5ced3799a4ad8aaec24093"
         },
         {
           "kind": "function_closure",
           "subject": "_ZNK12_GLOBAL__N_110CaptureLog7summaryEv@app/src/telemetry_digest.cpp",
-          "sha256": "0cbab11027ab5cbad6490f7ce7697a2de334e52179a59c5d275a775cd7bcca7f"
+          "sha256": "a44143eb38aba74fc5d15d7c7f94d2515fc540d3c0ad20daff3bb0d12a553aab"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "57bd4ae3fae811d1c335337e4b76b1259ef1f6a1eee3677599225c83d146d03b"
         }
       ],
       "keepers": {
@@ -1927,42 +2197,42 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog3addEi@app/src/telemetry_digest.cpp",
-          "sha256": "075f88d6dfbb68f2d5e950b77f5144d6597b6ca3c50e6dfa78d3a3574cec29b6"
+          "sha256": "ea102cb4d58fd94e840e99b399d1e353f64573f2c04ead7ac026909a910105ba"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog5beginERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
-          "sha256": "a2f31221fa5c57535aaab359768471ee24af5aaa5d410bd655917c6f06f4cb6d"
+          "sha256": "2e192cb55b7fedceae78fec1c24255c6e3767df23c8855950943caaafb96c585"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog5purgeEm@app/src/telemetry_digest.cpp",
-          "sha256": "548c314bd22eff7d0f39adb7af6ac476686b7ab4c114cbad37bede3f816e9b37"
+          "sha256": "808f7447a65ee0e3dae1687bc4818ba7ec499df891b6a815b8987375b9d0702d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog6finishEv@app/src/telemetry_digest.cpp",
-          "sha256": "2d39e4180ede650ae71dbac2f6a34b3234db4844c45f74544e52c26a0f83de33"
+          "sha256": "10b0d09b5ca128d90c4de76aa81e426a309648686c942305ceefecb15b408fd8"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog8annotateERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
-          "sha256": "df8e4bdfbbbeaae4bc8059cab897e88947a8bfa87f0072eeb6f05fca0b37d36b"
+          "sha256": "cb299785a1f950e2cf94f62b4b738afaf80ea9fd2db39b8f920fb852a7b30f45"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLogC2Ev@app/src/telemetry_digest.cpp",
-          "sha256": "233542b8659af6ab76c97bb0274af2d0224cb8d646e625892ccc379bf738a2e5"
+          "sha256": "2e794cb71df78c14072982ee54c93cc1659f1162e7e6f3ec39166a9c4236658a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLogD2Ev@app/src/telemetry_digest.cpp",
-          "sha256": "d02c21a13877c9f067429aa660aa1e73c8d64ac607c746feb92cac277828194b"
+          "sha256": "76b229731b5a4adf64b9e1c601d619cbb476efab1c48aa69ca14047ba5d38750"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_110CaptureLog7summaryEv@app/src/telemetry_digest.cpp",
-          "sha256": "eab064cccb21f4d562134dc8aef8a7146836a5c794c8ba629376b9594d20915e"
+          "sha256": "463114d00dc4918d1be30ba7dca894bbc5dd758fb9e7e2d2298b168b2d33c122"
         },
         {
           "kind": "function_closure",
@@ -1972,12 +2242,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog5beginERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
-          "sha256": "2d70eb8a72836573c90ffc55056bff0f413df3946474aaa3b4dafa7b0350c6ac"
+          "sha256": "652c00179aadf029e4408bf8d34d057fbb80e0d715134afe3d0d6f0069fe79bc"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog5purgeEm@app/src/telemetry_digest.cpp",
-          "sha256": "5ceca42da38e367c8a3f00ac23699a47e4e87a12481092116f15c9ddcc6faafb"
+          "sha256": "afdc82b0ae21966d8e074be58bdbbb93a524e7ea2f59244ff968422a00968d7a"
         },
         {
           "kind": "function_closure",
@@ -1992,22 +2262,22 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110CaptureLogC2Ev@app/src/telemetry_digest.cpp",
-          "sha256": "4885db3fbc28247f6ca004e5adbce4772868bd69abba2e61a2e590391624ad11"
+          "sha256": "51c6c3e34fad7eaeab1656009a46cdd2ab45cbf1b590a74a0fc4e566c561d0de"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110CaptureLogD2Ev@app/src/telemetry_digest.cpp",
-          "sha256": "4d81fa9ef8d5e07e996f720c4e80bbbf5cadf9901586f24ca892aef902d5f9c6"
+          "sha256": "92c7f37c69379331fd2025214b151f9bd58d1ab8ad5ced3799a4ad8aaec24093"
         },
         {
           "kind": "function_closure",
           "subject": "_ZNK12_GLOBAL__N_110CaptureLog7summaryEv@app/src/telemetry_digest.cpp",
-          "sha256": "0cbab11027ab5cbad6490f7ce7697a2de334e52179a59c5d275a775cd7bcca7f"
+          "sha256": "a44143eb38aba74fc5d15d7c7f94d2515fc540d3c0ad20daff3bb0d12a553aab"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "57bd4ae3fae811d1c335337e4b76b1259ef1f6a1eee3677599225c83d146d03b"
         }
       ],
       "keepers": {
@@ -2049,42 +2319,42 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog3addEi@app/src/telemetry_digest.cpp",
-          "sha256": "075f88d6dfbb68f2d5e950b77f5144d6597b6ca3c50e6dfa78d3a3574cec29b6"
+          "sha256": "ea102cb4d58fd94e840e99b399d1e353f64573f2c04ead7ac026909a910105ba"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog5beginERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
-          "sha256": "a2f31221fa5c57535aaab359768471ee24af5aaa5d410bd655917c6f06f4cb6d"
+          "sha256": "2e192cb55b7fedceae78fec1c24255c6e3767df23c8855950943caaafb96c585"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog5purgeEm@app/src/telemetry_digest.cpp",
-          "sha256": "548c314bd22eff7d0f39adb7af6ac476686b7ab4c114cbad37bede3f816e9b37"
+          "sha256": "808f7447a65ee0e3dae1687bc4818ba7ec499df891b6a815b8987375b9d0702d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog6finishEv@app/src/telemetry_digest.cpp",
-          "sha256": "2d39e4180ede650ae71dbac2f6a34b3234db4844c45f74544e52c26a0f83de33"
+          "sha256": "10b0d09b5ca128d90c4de76aa81e426a309648686c942305ceefecb15b408fd8"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog8annotateERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
-          "sha256": "df8e4bdfbbbeaae4bc8059cab897e88947a8bfa87f0072eeb6f05fca0b37d36b"
+          "sha256": "cb299785a1f950e2cf94f62b4b738afaf80ea9fd2db39b8f920fb852a7b30f45"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLogC2Ev@app/src/telemetry_digest.cpp",
-          "sha256": "233542b8659af6ab76c97bb0274af2d0224cb8d646e625892ccc379bf738a2e5"
+          "sha256": "2e794cb71df78c14072982ee54c93cc1659f1162e7e6f3ec39166a9c4236658a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLogD2Ev@app/src/telemetry_digest.cpp",
-          "sha256": "d02c21a13877c9f067429aa660aa1e73c8d64ac607c746feb92cac277828194b"
+          "sha256": "76b229731b5a4adf64b9e1c601d619cbb476efab1c48aa69ca14047ba5d38750"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_110CaptureLog7summaryEv@app/src/telemetry_digest.cpp",
-          "sha256": "eab064cccb21f4d562134dc8aef8a7146836a5c794c8ba629376b9594d20915e"
+          "sha256": "463114d00dc4918d1be30ba7dca894bbc5dd758fb9e7e2d2298b168b2d33c122"
         },
         {
           "kind": "function_closure",
@@ -2094,12 +2364,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog5beginERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
-          "sha256": "2d70eb8a72836573c90ffc55056bff0f413df3946474aaa3b4dafa7b0350c6ac"
+          "sha256": "652c00179aadf029e4408bf8d34d057fbb80e0d715134afe3d0d6f0069fe79bc"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog5purgeEm@app/src/telemetry_digest.cpp",
-          "sha256": "5ceca42da38e367c8a3f00ac23699a47e4e87a12481092116f15c9ddcc6faafb"
+          "sha256": "afdc82b0ae21966d8e074be58bdbbb93a524e7ea2f59244ff968422a00968d7a"
         },
         {
           "kind": "function_closure",
@@ -2114,22 +2384,22 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110CaptureLogC2Ev@app/src/telemetry_digest.cpp",
-          "sha256": "4885db3fbc28247f6ca004e5adbce4772868bd69abba2e61a2e590391624ad11"
+          "sha256": "51c6c3e34fad7eaeab1656009a46cdd2ab45cbf1b590a74a0fc4e566c561d0de"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110CaptureLogD2Ev@app/src/telemetry_digest.cpp",
-          "sha256": "4d81fa9ef8d5e07e996f720c4e80bbbf5cadf9901586f24ca892aef902d5f9c6"
+          "sha256": "92c7f37c69379331fd2025214b151f9bd58d1ab8ad5ced3799a4ad8aaec24093"
         },
         {
           "kind": "function_closure",
           "subject": "_ZNK12_GLOBAL__N_110CaptureLog7summaryEv@app/src/telemetry_digest.cpp",
-          "sha256": "0cbab11027ab5cbad6490f7ce7697a2de334e52179a59c5d275a775cd7bcca7f"
+          "sha256": "a44143eb38aba74fc5d15d7c7f94d2515fc540d3c0ad20daff3bb0d12a553aab"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "57bd4ae3fae811d1c335337e4b76b1259ef1f6a1eee3677599225c83d146d03b"
         }
       ],
       "keepers": {
@@ -2171,42 +2441,42 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog3addEi@app/src/telemetry_digest.cpp",
-          "sha256": "075f88d6dfbb68f2d5e950b77f5144d6597b6ca3c50e6dfa78d3a3574cec29b6"
+          "sha256": "ea102cb4d58fd94e840e99b399d1e353f64573f2c04ead7ac026909a910105ba"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog5beginERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
-          "sha256": "a2f31221fa5c57535aaab359768471ee24af5aaa5d410bd655917c6f06f4cb6d"
+          "sha256": "2e192cb55b7fedceae78fec1c24255c6e3767df23c8855950943caaafb96c585"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog5purgeEm@app/src/telemetry_digest.cpp",
-          "sha256": "548c314bd22eff7d0f39adb7af6ac476686b7ab4c114cbad37bede3f816e9b37"
+          "sha256": "808f7447a65ee0e3dae1687bc4818ba7ec499df891b6a815b8987375b9d0702d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog6finishEv@app/src/telemetry_digest.cpp",
-          "sha256": "2d39e4180ede650ae71dbac2f6a34b3234db4844c45f74544e52c26a0f83de33"
+          "sha256": "10b0d09b5ca128d90c4de76aa81e426a309648686c942305ceefecb15b408fd8"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog8annotateERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
-          "sha256": "df8e4bdfbbbeaae4bc8059cab897e88947a8bfa87f0072eeb6f05fca0b37d36b"
+          "sha256": "cb299785a1f950e2cf94f62b4b738afaf80ea9fd2db39b8f920fb852a7b30f45"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLogC2Ev@app/src/telemetry_digest.cpp",
-          "sha256": "233542b8659af6ab76c97bb0274af2d0224cb8d646e625892ccc379bf738a2e5"
+          "sha256": "2e794cb71df78c14072982ee54c93cc1659f1162e7e6f3ec39166a9c4236658a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLogD2Ev@app/src/telemetry_digest.cpp",
-          "sha256": "d02c21a13877c9f067429aa660aa1e73c8d64ac607c746feb92cac277828194b"
+          "sha256": "76b229731b5a4adf64b9e1c601d619cbb476efab1c48aa69ca14047ba5d38750"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_110CaptureLog7summaryEv@app/src/telemetry_digest.cpp",
-          "sha256": "eab064cccb21f4d562134dc8aef8a7146836a5c794c8ba629376b9594d20915e"
+          "sha256": "463114d00dc4918d1be30ba7dca894bbc5dd758fb9e7e2d2298b168b2d33c122"
         },
         {
           "kind": "function_closure",
@@ -2216,12 +2486,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog5beginERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
-          "sha256": "2d70eb8a72836573c90ffc55056bff0f413df3946474aaa3b4dafa7b0350c6ac"
+          "sha256": "652c00179aadf029e4408bf8d34d057fbb80e0d715134afe3d0d6f0069fe79bc"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog5purgeEm@app/src/telemetry_digest.cpp",
-          "sha256": "5ceca42da38e367c8a3f00ac23699a47e4e87a12481092116f15c9ddcc6faafb"
+          "sha256": "afdc82b0ae21966d8e074be58bdbbb93a524e7ea2f59244ff968422a00968d7a"
         },
         {
           "kind": "function_closure",
@@ -2236,22 +2506,22 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110CaptureLogC2Ev@app/src/telemetry_digest.cpp",
-          "sha256": "4885db3fbc28247f6ca004e5adbce4772868bd69abba2e61a2e590391624ad11"
+          "sha256": "51c6c3e34fad7eaeab1656009a46cdd2ab45cbf1b590a74a0fc4e566c561d0de"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110CaptureLogD2Ev@app/src/telemetry_digest.cpp",
-          "sha256": "4d81fa9ef8d5e07e996f720c4e80bbbf5cadf9901586f24ca892aef902d5f9c6"
+          "sha256": "92c7f37c69379331fd2025214b151f9bd58d1ab8ad5ced3799a4ad8aaec24093"
         },
         {
           "kind": "function_closure",
           "subject": "_ZNK12_GLOBAL__N_110CaptureLog7summaryEv@app/src/telemetry_digest.cpp",
-          "sha256": "0cbab11027ab5cbad6490f7ce7697a2de334e52179a59c5d275a775cd7bcca7f"
+          "sha256": "a44143eb38aba74fc5d15d7c7f94d2515fc540d3c0ad20daff3bb0d12a553aab"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "57bd4ae3fae811d1c335337e4b76b1259ef1f6a1eee3677599225c83d146d03b"
         }
       ],
       "keepers": {
@@ -2293,42 +2563,42 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog3addEi@app/src/telemetry_digest.cpp",
-          "sha256": "075f88d6dfbb68f2d5e950b77f5144d6597b6ca3c50e6dfa78d3a3574cec29b6"
+          "sha256": "ea102cb4d58fd94e840e99b399d1e353f64573f2c04ead7ac026909a910105ba"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog5beginERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
-          "sha256": "a2f31221fa5c57535aaab359768471ee24af5aaa5d410bd655917c6f06f4cb6d"
+          "sha256": "2e192cb55b7fedceae78fec1c24255c6e3767df23c8855950943caaafb96c585"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog5purgeEm@app/src/telemetry_digest.cpp",
-          "sha256": "548c314bd22eff7d0f39adb7af6ac476686b7ab4c114cbad37bede3f816e9b37"
+          "sha256": "808f7447a65ee0e3dae1687bc4818ba7ec499df891b6a815b8987375b9d0702d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog6finishEv@app/src/telemetry_digest.cpp",
-          "sha256": "2d39e4180ede650ae71dbac2f6a34b3234db4844c45f74544e52c26a0f83de33"
+          "sha256": "10b0d09b5ca128d90c4de76aa81e426a309648686c942305ceefecb15b408fd8"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog8annotateERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
-          "sha256": "df8e4bdfbbbeaae4bc8059cab897e88947a8bfa87f0072eeb6f05fca0b37d36b"
+          "sha256": "cb299785a1f950e2cf94f62b4b738afaf80ea9fd2db39b8f920fb852a7b30f45"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLogC2Ev@app/src/telemetry_digest.cpp",
-          "sha256": "233542b8659af6ab76c97bb0274af2d0224cb8d646e625892ccc379bf738a2e5"
+          "sha256": "2e794cb71df78c14072982ee54c93cc1659f1162e7e6f3ec39166a9c4236658a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLogD2Ev@app/src/telemetry_digest.cpp",
-          "sha256": "d02c21a13877c9f067429aa660aa1e73c8d64ac607c746feb92cac277828194b"
+          "sha256": "76b229731b5a4adf64b9e1c601d619cbb476efab1c48aa69ca14047ba5d38750"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_110CaptureLog7summaryEv@app/src/telemetry_digest.cpp",
-          "sha256": "eab064cccb21f4d562134dc8aef8a7146836a5c794c8ba629376b9594d20915e"
+          "sha256": "463114d00dc4918d1be30ba7dca894bbc5dd758fb9e7e2d2298b168b2d33c122"
         },
         {
           "kind": "function_closure",
@@ -2338,12 +2608,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog5beginERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
-          "sha256": "2d70eb8a72836573c90ffc55056bff0f413df3946474aaa3b4dafa7b0350c6ac"
+          "sha256": "652c00179aadf029e4408bf8d34d057fbb80e0d715134afe3d0d6f0069fe79bc"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog5purgeEm@app/src/telemetry_digest.cpp",
-          "sha256": "5ceca42da38e367c8a3f00ac23699a47e4e87a12481092116f15c9ddcc6faafb"
+          "sha256": "afdc82b0ae21966d8e074be58bdbbb93a524e7ea2f59244ff968422a00968d7a"
         },
         {
           "kind": "function_closure",
@@ -2358,22 +2628,22 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110CaptureLogC2Ev@app/src/telemetry_digest.cpp",
-          "sha256": "4885db3fbc28247f6ca004e5adbce4772868bd69abba2e61a2e590391624ad11"
+          "sha256": "51c6c3e34fad7eaeab1656009a46cdd2ab45cbf1b590a74a0fc4e566c561d0de"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110CaptureLogD2Ev@app/src/telemetry_digest.cpp",
-          "sha256": "4d81fa9ef8d5e07e996f720c4e80bbbf5cadf9901586f24ca892aef902d5f9c6"
+          "sha256": "92c7f37c69379331fd2025214b151f9bd58d1ab8ad5ced3799a4ad8aaec24093"
         },
         {
           "kind": "function_closure",
           "subject": "_ZNK12_GLOBAL__N_110CaptureLog7summaryEv@app/src/telemetry_digest.cpp",
-          "sha256": "0cbab11027ab5cbad6490f7ce7697a2de334e52179a59c5d275a775cd7bcca7f"
+          "sha256": "a44143eb38aba74fc5d15d7c7f94d2515fc540d3c0ad20daff3bb0d12a553aab"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "57bd4ae3fae811d1c335337e4b76b1259ef1f6a1eee3677599225c83d146d03b"
         }
       ],
       "keepers": {
@@ -2416,37 +2686,37 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog3addEi@app/src/telemetry_digest.cpp",
-          "sha256": "075f88d6dfbb68f2d5e950b77f5144d6597b6ca3c50e6dfa78d3a3574cec29b6"
+          "sha256": "ea102cb4d58fd94e840e99b399d1e353f64573f2c04ead7ac026909a910105ba"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog5beginERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
-          "sha256": "a2f31221fa5c57535aaab359768471ee24af5aaa5d410bd655917c6f06f4cb6d"
+          "sha256": "2e192cb55b7fedceae78fec1c24255c6e3767df23c8855950943caaafb96c585"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog5purgeEm@app/src/telemetry_digest.cpp",
-          "sha256": "548c314bd22eff7d0f39adb7af6ac476686b7ab4c114cbad37bede3f816e9b37"
+          "sha256": "808f7447a65ee0e3dae1687bc4818ba7ec499df891b6a815b8987375b9d0702d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog6finishEv@app/src/telemetry_digest.cpp",
-          "sha256": "2d39e4180ede650ae71dbac2f6a34b3234db4844c45f74544e52c26a0f83de33"
+          "sha256": "10b0d09b5ca128d90c4de76aa81e426a309648686c942305ceefecb15b408fd8"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog8annotateERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
-          "sha256": "df8e4bdfbbbeaae4bc8059cab897e88947a8bfa87f0072eeb6f05fca0b37d36b"
+          "sha256": "cb299785a1f950e2cf94f62b4b738afaf80ea9fd2db39b8f920fb852a7b30f45"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
-          "sha256": "7c83abb92f7e5e2d9d894392672c0ab2bf61d15665d100cabf002287d7142c1b"
+          "sha256": "bfe71e1b0cda55dc29b6e03095b2c14dac2b6cf90cf686990fa448cb7adcc20f"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
-          "sha256": "b47349cfbb7e93d158a66b4759e3709bcb521a01699dd929f52397454c1a6935"
+          "sha256": "47bc8d658c9d4d31019ce27e0dc6a5041b0e2c6f1e4f55c9dbf9d2eef52ecf4c"
         }
       ]
     },
@@ -2467,22 +2737,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLogD2Ev@app/src/telemetry_digest.cpp",
-          "sha256": "d02c21a13877c9f067429aa660aa1e73c8d64ac607c746feb92cac277828194b"
+          "sha256": "76b229731b5a4adf64b9e1c601d619cbb476efab1c48aa69ca14047ba5d38750"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
-          "sha256": "7c83abb92f7e5e2d9d894392672c0ab2bf61d15665d100cabf002287d7142c1b"
+          "sha256": "bfe71e1b0cda55dc29b6e03095b2c14dac2b6cf90cf686990fa448cb7adcc20f"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_110CaptureLog7summaryEv@app/src/telemetry_digest.cpp",
-          "sha256": "eab064cccb21f4d562134dc8aef8a7146836a5c794c8ba629376b9594d20915e"
+          "sha256": "463114d00dc4918d1be30ba7dca894bbc5dd758fb9e7e2d2298b168b2d33c122"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
-          "sha256": "b47349cfbb7e93d158a66b4759e3709bcb521a01699dd929f52397454c1a6935"
+          "sha256": "47bc8d658c9d4d31019ce27e0dc6a5041b0e2c6f1e4f55c9dbf9d2eef52ecf4c"
         }
       ]
     },
@@ -2504,12 +2774,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog3addEi@app/src/telemetry_digest.cpp",
-          "sha256": "075f88d6dfbb68f2d5e950b77f5144d6597b6ca3c50e6dfa78d3a3574cec29b6"
+          "sha256": "ea102cb4d58fd94e840e99b399d1e353f64573f2c04ead7ac026909a910105ba"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
-          "sha256": "b47349cfbb7e93d158a66b4759e3709bcb521a01699dd929f52397454c1a6935"
+          "sha256": "47bc8d658c9d4d31019ce27e0dc6a5041b0e2c6f1e4f55c9dbf9d2eef52ecf4c"
         }
       ]
     },
@@ -2530,12 +2800,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog5purgeEm@app/src/telemetry_digest.cpp",
-          "sha256": "548c314bd22eff7d0f39adb7af6ac476686b7ab4c114cbad37bede3f816e9b37"
+          "sha256": "808f7447a65ee0e3dae1687bc4818ba7ec499df891b6a815b8987375b9d0702d"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
-          "sha256": "b47349cfbb7e93d158a66b4759e3709bcb521a01699dd929f52397454c1a6935"
+          "sha256": "47bc8d658c9d4d31019ce27e0dc6a5041b0e2c6f1e4f55c9dbf9d2eef52ecf4c"
         }
       ]
     },
@@ -2559,12 +2829,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog5beginERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
-          "sha256": "a2f31221fa5c57535aaab359768471ee24af5aaa5d410bd655917c6f06f4cb6d"
+          "sha256": "2e192cb55b7fedceae78fec1c24255c6e3767df23c8855950943caaafb96c585"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "57bd4ae3fae811d1c335337e4b76b1259ef1f6a1eee3677599225c83d146d03b"
         }
       ]
     },
@@ -2588,12 +2858,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog8annotateERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
-          "sha256": "df8e4bdfbbbeaae4bc8059cab897e88947a8bfa87f0072eeb6f05fca0b37d36b"
+          "sha256": "cb299785a1f950e2cf94f62b4b738afaf80ea9fd2db39b8f920fb852a7b30f45"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "57bd4ae3fae811d1c335337e4b76b1259ef1f6a1eee3677599225c83d146d03b"
         }
       ]
     },
@@ -2613,12 +2883,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_110CaptureLog7summaryEv@app/src/telemetry_digest.cpp",
-          "sha256": "eab064cccb21f4d562134dc8aef8a7146836a5c794c8ba629376b9594d20915e"
+          "sha256": "463114d00dc4918d1be30ba7dca894bbc5dd758fb9e7e2d2298b168b2d33c122"
         },
         {
           "kind": "function_closure",
           "subject": "_ZNK12_GLOBAL__N_110CaptureLog7summaryEv@app/src/telemetry_digest.cpp",
-          "sha256": "0cbab11027ab5cbad6490f7ce7697a2de334e52179a59c5d275a775cd7bcca7f"
+          "sha256": "a44143eb38aba74fc5d15d7c7f94d2515fc540d3c0ad20daff3bb0d12a553aab"
         }
       ]
     },
@@ -2638,7 +2908,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_17CaptureC2Ev@app/src/telemetry_digest.cpp",
-          "sha256": "a542c42f3acb8101c35c04b8a29d8f1ecea906b55f3870bf8635211b7586e099"
+          "sha256": "5f2583e85fc6e45ecdacff4d44e41c0ec1a75630328725bd48bdcf44ba9cbcbc"
         },
         {
           "kind": "function_closure",
@@ -2663,7 +2933,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_17CaptureD2Ev@app/src/telemetry_digest.cpp",
-          "sha256": "d41b4deca3cf8a7c71e1aef712e43e770078bc8cbc6bcf50a9b3ffe9e525798c"
+          "sha256": "464313efe90b3ac601083dba2e1d4dc9398b5c10b4308eace86de060d89ed6c8"
         },
         {
           "kind": "function_closure",
@@ -2689,12 +2959,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_17CaptureD2Ev@app/src/telemetry_digest.cpp",
-          "sha256": "d41b4deca3cf8a7c71e1aef712e43e770078bc8cbc6bcf50a9b3ffe9e525798c"
+          "sha256": "464313efe90b3ac601083dba2e1d4dc9398b5c10b4308eace86de060d89ed6c8"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog5beginERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
-          "sha256": "2d70eb8a72836573c90ffc55056bff0f413df3946474aaa3b4dafa7b0350c6ac"
+          "sha256": "652c00179aadf029e4408bf8d34d057fbb80e0d715134afe3d0d6f0069fe79bc"
         },
         {
           "kind": "function_closure",
@@ -2729,27 +2999,27 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog5beginERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
-          "sha256": "a2f31221fa5c57535aaab359768471ee24af5aaa5d410bd655917c6f06f4cb6d"
+          "sha256": "2e192cb55b7fedceae78fec1c24255c6e3767df23c8855950943caaafb96c585"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog8annotateERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
-          "sha256": "df8e4bdfbbbeaae4bc8059cab897e88947a8bfa87f0072eeb6f05fca0b37d36b"
+          "sha256": "cb299785a1f950e2cf94f62b4b738afaf80ea9fd2db39b8f920fb852a7b30f45"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
-          "sha256": "7c83abb92f7e5e2d9d894392672c0ab2bf61d15665d100cabf002287d7142c1b"
+          "sha256": "bfe71e1b0cda55dc29b6e03095b2c14dac2b6cf90cf686990fa448cb7adcc20f"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19sparklineERKSt6vectorIiSaIiEEm@app/src/telemetry_digest.cpp",
-          "sha256": "b958cad45765f85a3a4927843f93c41c01f7b3b0cc1e95b7a74b18397e1a5dff"
+          "sha256": "f2f0ae81d17949cc54e45bef7132252997286e33d12d1f5e9f561cf3d45cec8d"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110CaptureLog5beginERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
-          "sha256": "2d70eb8a72836573c90ffc55056bff0f413df3946474aaa3b4dafa7b0350c6ac"
+          "sha256": "652c00179aadf029e4408bf8d34d057fbb80e0d715134afe3d0d6f0069fe79bc"
         },
         {
           "kind": "function_closure",
@@ -2764,7 +3034,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "57bd4ae3fae811d1c335337e4b76b1259ef1f6a1eee3677599225c83d146d03b"
         }
       ]
     },

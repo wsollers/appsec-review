@@ -19,7 +19,9 @@ from itertools import groupby
 from pathlib import Path
 from typing import Any
 
-from appsec_review.lean.determination.identity import OutsideSource, SnapshotRef, Tool, lines_sha256, symbol_key
+from appsec_review.lean.determination.identity import (
+    OutsideSource, SnapshotRef, Tool, lines_sha256, source_of_unit, symbol_key,
+)
 from appsec_review.lean.determination.inventory import CodeLines, FunctionFingerprint, IncompleteUnit, SnapshotInventory
 from appsec_review.lean.determination.vocabulary import RepresentationKind
 
@@ -498,7 +500,7 @@ class Program:
             compiler = self.capture.compilers.get(captured.argv[0], captured.argv[0])
             build = digest(
                 compiler, m.header.get("triple", ""), m.header.get("datalayout", ""),
-                *CAPTURE_FLAGS, "", *code_arguments(captured.argv, path),
+                *CAPTURE_FLAGS, "", *code_arguments(captured.argv, source_of_unit(path)),
             )  # fmt: skip
             for name, lines in m.defines.items():
                 internal = re.match(r"define (?:dso_local )?(?:internal|private) ", lines[0]) is not None
@@ -659,7 +661,7 @@ def tool(name: str, version: str, files: Iterable[Path]) -> Tool:
 
 def extractor_tool() -> Tool:
     here = Path(__file__).resolve().parent
-    names = ("inventory.py", "interface.py", "llir.py", "capture.py")
+    names = ("inventory.py", "interface.py", "llir.py", "capture.py", "versions.py")
     return tool("lean-extract-inventory", "1", [here / name for name in names])
 
 
