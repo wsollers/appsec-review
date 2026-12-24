@@ -23,7 +23,7 @@ from .facts import (
     relied_functions,
 )
 from .finding_words import FindingWords
-from .identity import Dependency, Tool
+from .identity import Dependency, Tool, source_of_unit
 from .inventory import CallGraph
 from .model import FunctionCorrespondence, ModelDisagreement, ModelManifest, UncaughtException, assumption_index
 from .other_builds import OtherBuild, other_builds_at
@@ -348,7 +348,8 @@ def program_unseen(program: Program, graph: CallGraph) -> str | None:
     """Why the analysed build is not known to have this program with all its files, whether they compiled or not."""
     if not program.callers_checked:
         return "its callers were not checked"
-    if not any(row.linkage_name == "main" and row.in_target and row.source_path == program.main_path
+    if not any(row.linkage_name == "main" and row.in_target
+               and (source_of_unit(row.unit) if row.unit else row.source_path) == program.main_path
                for row in graph.inventory.functions):
         return f"the analysed build has no main function in {program.main_path}"
     return None

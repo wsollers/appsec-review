@@ -546,12 +546,15 @@ class Program:
             body.targets, body.external = sorted(targets), tuple(sorted(external))
 
     def _merge(self) -> None:
-        """Split same-named bodies until all copies in a group call the same groups."""
+        """Split same-named bodies until all copies in a group call the same groups.
+
+        A ``main`` has no copies: each starts a program of its own. Its key names its unit if its text is in a header.
+        """
         numbers: dict[object, int] = {}
         group: dict[Key, int] = {}
         for key, b in self.bodies.items():
             d = b.definition
-            unit = key[0] if d.own_state else ""
+            unit = key[0] if d.own_state else source_of_unit(key[0]) if b.symbol == "main" else ""
             own = (b.symbol, d.representation, d.types, b.build, b.external, d.indirect, b.internal, b.start, unit)
             b.own = group[key] = numbers.setdefault(own, len(numbers))
         count = len(set(group.values()))
@@ -580,7 +583,7 @@ class Program:
                           and not body.definition.own_state)
                 name = symbol_key(first[1], file if shared else first[0])
             else:
-                shared = variants[first[1]] == 1
+                shared = variants[first[1]] == 1 and not (first[1] == "main" and file and file != source_of_unit(first[0]))
                 name = symbol_key(first[1], None if shared else first[0])
             if shared:
                 self.written_in[first] = file or GENERATED
@@ -603,6 +606,13 @@ class Program:
 
     def canonical(self, key: Key) -> Key:
         return self.stands_for.get(key, key)
+
+    def mains(self, main_path: str) -> tuple[Key, ...]:
+        """The ``main`` of each version of this file. Its text can be in a header.
+
+        Versions with the same ``main`` are all listed, because the rest of the file can differ between them.
+        """
+        return tuple(key for key in self.bodies if key[1] == "main" and source_of_unit(key[0]) == main_path)
 
     def callees(self, key: Key) -> tuple[str, ...]:
         return tuple(sorted({self.keys[t] for t in self.bodies[key].targets}))

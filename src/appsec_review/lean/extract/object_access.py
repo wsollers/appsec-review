@@ -81,7 +81,7 @@ def object_access(program: Program, graph: CallGraph, contracts: Sequence[Compon
             continue
         objects, reason = None, ""
         try:
-            objects = follow(program, graph.inventory, main_path, {row.key for fact in here for row in fact.rows}, target,
+            objects = follow(program, main_path, {row.key for fact in here for row in fact.rows}, target,
                              reads=more is not None)
         except Unfollowed as error:
             reason = str(error)
@@ -136,15 +136,13 @@ class Unfollowed(ValueError):
     """Why the pointers of a program could not be followed."""
 
 
-def follow(program: Program, inventory: SnapshotInventory, main_path: str | None, asked: Collection[str], target: str,
+def follow(program: Program, main_path: str | None, asked: Collection[str], target: str,
            *, reads: bool = False) -> Objects:
     """Follow every pointer in one program, or in the whole build if ``main_path`` is None."""
     where = "the build" if main_path is None else f"the program of {main_path}"
     mains: list[Key] | None = None
     if main_path is not None:
-        mains = [program.by_key[row.key] for row in inventory.functions
-                 if row.linkage_name == "main" and row.in_target and row.source_path == main_path]
-        if not mains:
+        if not (mains := list(program.mains(main_path))):
             raise Unfollowed(f"the build has no main in {main_path}")
     try:
         objects = Objects(program, asked, target, mains=mains, reads=reads)

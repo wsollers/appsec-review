@@ -594,6 +594,10 @@ that nobody calls `std::set_new_handler`, because the function set there would r
 manifest then has the assumption `limit:model/no-new-handler`, and the search decides it in the same way. A
 contract that describes such a function in its own words doesn't get this limit from it.
 
+A program is identified by the source file whose compilation gives its `main`, which is the contract's `main_path`.
+The text of `main` can be in a header that this file includes, as with `src/tools/config_store.cpp` in DDNet. Two
+programs that include the same header are still two programs, each with its own `main` in the inventory.
+
 The job searches every program of the contract. The manifest has the result under `searches`, one row for each
 program, with every use found and everything that could not be read. The result for `not_defined` is in
 `definitions` of the same row. If a limit is not met, the job also reports a gap that names the program, what was
