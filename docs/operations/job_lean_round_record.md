@@ -31,7 +31,8 @@ publishes `NOT_APPLICABLE` when no component contract is about the target and no
    from the earlier run what a later run still needs, such as old inventories and the history of claims.
 6. Record every claim that is saved in another place than before.
 7. Check that every claim is there exactly once and that no claim of the earlier run is missing. Then
-   write the files, and read them back with the checks a later run makes.
+   write the files, and read them back with the checks a later run makes. Every round has its own copy of
+   the inventory. Each copy is compared with its digest, but equal copies are parsed only once.
 
 ## Dataflow
 

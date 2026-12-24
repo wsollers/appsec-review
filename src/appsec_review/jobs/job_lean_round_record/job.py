@@ -18,7 +18,7 @@ from appsec_review.jobs.artifacts import (
 )
 from appsec_review.jobs.lean_code import lean_code_identity
 from appsec_review.lean.contracts import validate_lean_document
-from appsec_review.lean.determination.bundle import save_bundle
+from appsec_review.lean.determination.bundle import Opened, save_bundle
 from appsec_review.lean.determination.reuse import UNFINISHED, count_undecided
 from appsec_review.lean.determination.run_record import SavedRun, save_run
 from appsec_review.lean.extract.inventory import printable
@@ -91,11 +91,12 @@ def record_round(unit: UnitContext) -> dict[str, Any]:
         return _nothing_saved(_gap(GapCode.INPUT_UNAVAILABLE, f"{row.contract.id}{NO_MODEL}{row.explanation}",
                                    row.contract.id) for row in lost)
     made = assemble(context.run_id, load_published(context, summary))
+    opened: Opened = {}
     for row in made.rounds:
         folder = round_folder(row.contract_id)
-        save_bundle(context.output_dir(LEAN_ROUND_BUNDLE) / folder, row)
+        save_bundle(context.output_dir(LEAN_ROUND_BUNDLE) / folder, row, opened)
         context.write_json(LEAN_MAINTENANCE_ROUND, f"{folder}.json", row.record.to_dict())
-    saved = save_run(context.output_dir(LEAN_RUN_RECORD), made.run, made.rounds, made.previous)
+    saved = save_run(context.output_dir(LEAN_RUN_RECORD), made.run, made.rounds, made.previous, opened)
     record, models = made.run.record, compiled_models(context)
     context.write_text(LEAN_NEXT_RUN_SETTINGS, SETTINGS_NAME, next_run_settings(
         record, saved.sha256, _located(context, context.output_dir(LEAN_RUN_RECORD)),
