@@ -85,7 +85,8 @@ def _argument(kind: str, value: int | str | tuple[str, int] | None, letter: str,
     if not 0 <= at < region.size:
         return said
     links = {k - at: _address(*to) for k, to in region.links.items() if k >= at}
-    return f"{said}. From there on it holds {_bytes([region.data[2 * k:2 * k + 2] for k in range(at, region.size)], links)}"
+    data = region.bytes()
+    return f"{said}. From there on it holds {_bytes([data[2 * k:2 * k + 2] for k in range(at, region.size)], links)}"
 
 
 class _Words:

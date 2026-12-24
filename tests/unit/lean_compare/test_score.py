@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import tomllib
+from fnmatch import fnmatch
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,7 +14,19 @@ from appsec_review.lean.compare import record
 from appsec_review.lean.compare.descriptions import CallChecks
 from appsec_review.lean.compare.judge import Run, parse
 from appsec_review.lean.compare.outside_calls import Outside
-from appsec_review.lean.compare.run import AGREED, DIFFERS, OPEN, Comparer, Comparison, Coverage, _Plan
+from appsec_review.lean.compare.run import (
+    AGREED,
+    DIFFERENCES,
+    DIFFERS,
+    OPEN,
+    RUNTIME,
+    Comparer,
+    Comparison,
+    Coverage,
+    Tried,
+    _Plan,
+    _telling,
+)
 from appsec_review.lean.determination.outside import Outside as Description
 from appsec_review.lean.determination.outside import Signature
 
@@ -23,7 +37,7 @@ UNDECIDED = "0 ub uninitRead M 0"
 OVERFLOW = "0 ub signedOverflow M 0"
 
 FILL = Description.read("external:fill", Signature.of("fill", "void (i32)"), (), "returns")
-BLOCKS = [("f", "a.c", 10), ("f", "a.c", 11), ("g", "a.c", 90)]
+BLOCKS = [("f", "a.c", 10, 0), ("f", "a.c", 11, 1), ("g", "a.c", 90, 0)]
 PATHS = [[0], [1], [2]]
 
 
@@ -39,17 +53,19 @@ def run_of(text: str) -> Run:
 def score(native: list[str], model: list[str], *wrong: list[str], ran: list[int] | None = None,
           outside: tuple[str, ...] = (), unrecorded: frozenset[str] = frozenset(),
           described: dict[str, CallChecks] | None = None, checks: tuple[str, ...] = (),
-          saved: dict[int, str] | None = None, before: dict[int, str] | None = None) -> Comparison:
+          saved: dict[int, str] | None = None, before: dict[int, str] | None = None,
+          members: tuple[tuple[int, int], ...] = (), tables: dict[str, list[dict]] | None = None) -> Comparison:
     """Judge the cases of one function. ``wrong`` are runs of deliberately wrong models. ``checks`` is what Lean says
     about the first call of each case and the description of ``fill``. ``saved`` and ``before`` are the inputs that
-    run again and their old answers. Each case answers with ``now`` and is as long as its number says."""
+    run again and their old answers. Each case answers with ``now`` and is as long as its number says. ``members`` has
+    the place and size of each member of a returned structure. ``tables`` has the lines of each block."""
     cases = [SimpleNamespace(buffers=[], answers="now", line=lambda key, n, i=i: f"case {key}" + "." * i * (key == "case"))
              for i in range(len(native))]
     module = SimpleNamespace(name="M")
     result = Comparison(("a.c", "f"), described=described or {})
-    project = SimpleNamespace(registers=lambda unit, symbol: SimpleNamespace(result=None), units={})
+    project = SimpleNamespace(registers=lambda unit, symbol: SimpleNamespace(result=SimpleNamespace(ranges=members)), units={})
     library = SimpleNamespace(
-        replaced=lambda key: frozenset(), contracts=lambda key: set(), project=project, canonical=lambda key: key,
+        module=lambda key: module, replaced=lambda key: frozenset(), contracts=lambda key: set(), project=project, canonical=lambda key: key,
         closure=lambda key: [key, ("a.c", "g")], translated=lambda key: SimpleNamespace(through=()), callees=lambda key: [],
     )
     plan = _Plan(result, SimpleNamespace(unit="a.c", symbol="f"), module, cases, [(f"wrong {k}", module) for k in range(len(wrong))], library,
@@ -60,7 +76,7 @@ def score(native: list[str], model: list[str], *wrong: list[str], ran: list[int]
     for run in here.values() if checks else ():
         run.calls[0].checks = list(checks)
     taken = {f"0.{i}": p for i, p in enumerate(ran or [0] * len(native))}
-    comparer.score(0, plan, there, here, lambda site: None, (set(), set()), {}, Coverage(BLOCKS, PATHS, taken))
+    comparer.score(0, plan, there, here, lambda site: None, (set(), set()), {}, Coverage(BLOCKS, PATHS, taken, again=[[]] * 3, tables=tables or {}))
     return result
 
 
@@ -69,6 +85,30 @@ def test_agreement_and_a_caught_wrong_model_are_evidence() -> None:
     assert result.tested
     assert record.tested_evidence(result).passed
     assert (result.covered, result.regions, result.lines_missed) == (1, 2, [11])
+
+
+def test_the_evidence_names_the_lines_that_agreed_inputs_reached() -> None:
+    def block(*lines: tuple[str, int]) -> dict:
+        return {"kind": "code", "lines": [list(x) for x in lines], "call": None}
+
+    table = [block(("/target/src/a.c", 10), ("/usr/include/x.h", 3)), block(("/target/src/a.c", 11), ("/target/b.h", 2))]
+    result = score([RETURNS_1, RETURNS_1, UNDECIDED], [RETURNS_1, RETURNS_2, UNDECIDED], ran=[0, 1, 1], tables={"f": table})
+    evidence = record.tested_evidence(result)
+    assert [(row.source_path, row.reached, row.not_reached) for row in evidence.places or ()] == [
+        ("b.h", (), (2,)), ("src/a.c", (10,), (11,))]
+    assert (evidence.agreed, evidence.returned) == (1, 1)
+
+
+@pytest.mark.parametrize(("places", "known"), [
+    (None, None), ([("/usr/include/x.h", (1,), ())], ()), ([("/target/a.c", tuple(range(1, 40_000)), ())], None),
+], ids=["nobody looked", "library code", "too many lines"])
+def test_an_incomplete_list_of_lines_is_no_list(places: list | None, known: tuple | None) -> None:
+    assert record.tested_evidence(Comparison(("a.c", "f"), places=places)).places == known
+
+
+def test_only_the_members_of_a_returned_structure_are_compared() -> None:
+    result = score(["0 ok h 07aa01bb"] * 2, ["0 ok h 07??01??", "0 ok h 07??02??"], members=((0, 1), (2, 1)))
+    assert (result.values, [why for _, why in result.mismatches]) == (1, ["result byte 2 is 02 in the model, 01 in native"])
 
 
 def test_the_evidence_names_the_functions_whose_answers_were_recorded() -> None:
@@ -140,17 +180,32 @@ def test_a_saved_input_says_how_it_came_out(native: str, model: str, before: str
 
 
 def test_the_smallest_input_that_differs_is_kept_with_the_functions_that_ran() -> None:
-    result = score([RETURNS_1] * 4, [RETURNS_1, RETURNS_2, RETURNS_2, RETURNS_2], ran=[0, 2, 1, 0])
-    assert result.difference is not None
-    assert (result.difference.case, result.difference.result) == ("case case.", DIFFERS)
-    assert result.difference.sure == {("a.c", "f"), ("a.c", "g")}
-    assert score([RETURNS_1], [RETURNS_1]).difference is None
+    result = score([RETURNS_1] * 4, [RETURNS_1, RETURNS_2, RETURNS_2, RETURNS_2], ran=[0, 2, 2, 2])
+    kept, = result.differences
+    assert (kept.case, kept.result) == ("case case.", DIFFERS)
+    assert kept.sure == {("a.c", "f"), ("a.c", "g")}
+    assert score([RETURNS_1], [RETURNS_1]).differences == []
+
+
+def test_each_way_through_the_code_keeps_its_own_smallest_difference() -> None:
+    """A second fault of the same function would otherwise be forgotten with the first one."""
+    result = score([RETURNS_1] * 5, [RETURNS_1, RETURNS_2, RETURNS_2, RETURNS_2, RETURNS_2], ran=[0, 2, 1, 2, 0])
+    assert [(x.case, x.sure) for x in result.differences] == [
+        ("case case.", {("a.c", "f"), ("a.c", "g")}), ("case case..", {("a.c", "f")}), ("case case....", {("a.c", "f")})]
+
+
+def test_only_a_few_differences_are_kept_but_one_of_each_kind() -> None:
+    found = [Tried("x" * n, DIFFERS, f"result: {n} and {n + 1}") for n in range(DIFFERENCES + 3, 0, -1)]
+    other = Tried("y" * 99, DIFFERS, "memory differs")
+    kept = _telling([*found, other])
+    assert len(kept) == DIFFERENCES
+    assert [len(x.case) for x in kept] == [1, 99, 2, 3, 4]
 
 
 def test_a_saved_input_that_differs_again_is_no_second_difference() -> None:
-    assert score([RETURNS_1], [RETURNS_2], saved={0: "case case"}).difference is None
+    assert score([RETURNS_1], [RETURNS_2], saved={0: "case case"}).differences == []
     # With other answers from outside the model, it is another input than the saved one.
-    assert score([RETURNS_1], [RETURNS_2], saved={0: "old"}).difference is not None
+    assert score([RETURNS_1], [RETURNS_2], saved={0: "old"}).differences
 
 
 def test_agreement_without_a_wrong_model_is_no_evidence() -> None:
@@ -230,3 +285,10 @@ def test_the_transcript_names_every_case() -> None:
     result = score([RETURNS_1, RETURNS_1], [RETURNS_1, UNDECIDED], [RETURNS_2, RETURNS_2])
     rows = [json.loads(line) for line in result.transcript.splitlines()]
     assert [row["result"] for row in rows if "result" in row] == ["value", "inconclusive"]
+
+
+def test_an_installed_package_has_every_native_file() -> None:
+    root = Path(__file__).parents[3]
+    known = tomllib.loads((root / "pyproject.toml").read_text())["tool"]["setuptools"]["package-data"]
+    patterns = known["appsec_review.lean.compare"]
+    assert [f for f in RUNTIME if not any(fnmatch(f, p) for p in patterns)] == []

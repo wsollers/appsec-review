@@ -258,16 +258,41 @@ def _support(assumption: ExternalAssumption, ground: Grounds,
 
 def _assumption_uses(ground: Grounds, state: DecisionState) -> tuple[AssumptionUse, ...]:
     known, calls = assumption_index(state.contract, state.manifest), dict(recorded_calls(ground, state))
+    left = _untried(ground, state)
     return tuple(AssumptionUse(item, known[item].content_sha256, *_support(known[item], ground, state),
-                               _recorded(calls.get(item)))
+                               _recorded(calls.get(item)), left.get(item, ()))
                  for item in ground.assumption_ids if item in known)
+
+
+_ANY_CALL = "any call"
+
+
+def _untried(ground: Grounds, state: DecisionState) -> dict[str, tuple[str, ...]]:
+    """By assumption, what the comparisons that the decision uses don't show about the calls it describes."""
+    rows: dict[str, dict[str, list[str]]] = {}
+    for name in ground.functions:
+        record = state.correspondences.get(name)
+        if record is None or record.tested is None or correspondence_use(name, state).level is CorrespondenceLevel.NONE:
+            continue
+        for calls in record.tested.replaced:
+            for item in (calls.assumption_id,) if calls.assumption_id else calls.assumption_ids:
+                for clause in calls.untried if calls.recorded or calls.chosen else (_ANY_CALL,):
+                    rows.setdefault(item, {}).setdefault(clause, []).append(name)
+    return {item: tuple(dict.fromkeys(_unseen(clause, names) for clause, names in sorted(clauses.items())))
+            for item, clauses in rows.items()}
+
+
+def _unseen(clause: str, names: list[str]) -> str:
+    more = f" and {len(names) - 3} more" * (len(names) > 3)
+    text = f"{clause} (compared: {', '.join(names[:3])}{more})"
+    return text if len(text) <= 2000 else text[:1997] + "..."
 
 
 def _recorded(row: DescriptionRecord | None) -> RecordedCalls | None:
     if row is None:
         return None
     return RecordedCalls(row.checked, row.undecided, tuple(dict.fromkeys(map(_contradiction, row.contradictions)))[:20],
-                         tuple(row.not_run), len(row.missing))
+                         tuple(row.not_run), len(row.missing), row.unchecked)
 
 
 def _contradiction(row: FoundContradiction) -> str:

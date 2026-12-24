@@ -90,11 +90,13 @@ def test_an_input_that_still_differs_is_a_new_difference_with_the_functions_that
 
 def test_a_difference_of_this_comparison_is_kept_with_its_input() -> None:
     first = tried(DIFFERS, "case 9 1", "1 and 2", ran=("parse",))
-    done = run(WHOLE, Fake({"parse": {"difference": first, **DISAGREED},
-                            "serve": {"difference": replace(first, possible=None), **DISAGREED}}))
+    second = tried(DIFFERS, "case 9 22", "memory", ran=("parse",))
+    done = run(WHOLE, Fake({"parse": {"differences": [first, second], **DISAGREED},
+                            "serve": {"differences": [replace(first, possible=None)], **DISAGREED}}))
 
-    mine, callers = sorted(done.disagreements.values(), key=lambda row: row.function_id)
+    mine, other, callers = sorted(done.disagreements.values(), key=lambda row: (row.function_id, row.case))
     assert (mine.case, mine.seen, [row.function_id for row in mine.functions]) == ("case 9 1", "1 and 2", ["parse"])
+    assert (other.case, other.seen, other.function_id) == ("case 9 22", "memory", "parse")
     assert not callers.traced and {row.function_id for row in callers.functions} == set(ALL)
 
 
@@ -163,18 +165,19 @@ def test_only_a_comparison_that_ran_the_inputs_is_taken_over() -> None:
 
 def test_differences_are_published_and_a_missing_one_is_noticed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     target = Target()
-    install(monkeypatch, Fake({"parse": {"difference": tried(DIFFERS, why="1 and 2"), **DISAGREED}}))
+    found = [tried(DIFFERS, why="1 and 2"), tried(DIFFERS, "case 3 00", "3 and 4")]
+    install(monkeypatch, Fake({"parse": {"differences": found, **DISAGREED}}))
     job = context(tmp_path / "run", published(target, "p"), target.graph.inventory)
 
     result = execute(job)
 
-    file, = (job.output_dir(LEAN_COMPARISON_DISAGREEMENT) / "p").iterdir()
-    item = ModelDisagreement.from_mapping(json.loads(file.read_bytes()))
-    assert file.name == Path(record_name("p", item.disagreement_id)).name
-    assert (item.function_id, item.case) == ("parse", "case 3 0")
+    files = {ModelDisagreement.from_mapping(json.loads(file.read_bytes())): file
+             for file in (job.output_dir(LEAN_COMPARISON_DISAGREEMENT) / "p").iterdir()}
+    assert all(file.name == Path(record_name("p", item.disagreement_id)).name for item, file in files.items())
+    assert {(item.function_id, item.case) for item in files} == {("parse", "case 3 0"), ("parse", "case 3 00")}
     items = json.loads((job.output_dir(LEAN_CORRESPONDENCE_ROUND_ITEMS) / "p" / ROUND_ITEMS_NAME).read_bytes())
-    assert [row["sha256"] for row in items["disagreements"]] == [item.ref.sha256]
-    file.unlink()
+    assert {row["sha256"] for row in items["disagreements"]} == {item.ref.sha256 for item in files}
+    next(iter(files.values())).unlink()
     with pytest.raises(ValueError, match="not the ones this job made"):
         correspondence_job._validate_output(job, {"outputs": {UNIT_ID: result}})
 
