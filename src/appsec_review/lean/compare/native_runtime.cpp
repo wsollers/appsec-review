@@ -363,7 +363,7 @@ extern "C" RAW void __sanitizer_cov_trace_pc_guard(uint32_t *guard) {
 
 // ---- where functions are
 
-// The functions whose calls of outside code are recorded. In the memory build, the outside functions.
+// The functions that the models cover. Only calls that these make of outside code are recorded.
 struct Code {
   uintptr_t at, end;
   const char *symbol;
@@ -387,23 +387,9 @@ static bool read_code(const char *path) {
 
 // ---- indeterminate values
 
+static bool g_inside;  // whether a recorded call is running
+
 #if LX_MEMORY
-static const uintptr_t *g_bottom;
-
-/// Whether a function that the models leave outside is running. Every frame of the target has a frame
-/// pointer. Library code may use that register for something else, which ends the walk.
-RAW static bool outside() {
-  auto frame = static_cast<const uintptr_t *>(__builtin_frame_address(0));
-  while (frame < g_bottom) {
-    for (int i = 0; i < g_ncode; i++)
-      if (frame[1] > g_code[i].at && frame[1] <= g_code[i].end) return true;
-    auto next = reinterpret_cast<const uintptr_t *>(frame[0]);
-    if (next <= frame || frame[0] % 8) return false;
-    frame = next;
-  }
-  return false;
-}
-
 // MemorySanitizer waits until a value decides a branch. The model stops at the load, so check there. The
 // load of a structure can include bytes that belong to no member. The driver lists the addresses that the
 // checks of such loads return to, each with a bit for every byte that the model checks. That is none if the
@@ -428,7 +414,7 @@ RAW static bool allowed(const void *p, size_t n, const void *from) {
 
 // Code outside the model may load what nobody set, such as the unused bytes of a structure.
 RAW static void loaded(const void *p, size_t n, const void *from) {
-  if (!g_active || __msan_test_shadow(p, n) < 0 || allowed(p, n, from) || outside()) return;
+  if (!g_active || g_inside || __msan_test_shadow(p, n) < 0 || allowed(p, n, from)) return;
   g_active = false;
   static const char text[] = "==1==ERROR: MemorySanitizer: load of an indeterminate value\n";
   if (write(2, text, sizeof text - 1) < 0) _exit(76);
@@ -520,8 +506,7 @@ struct Region {
 };
 static Region g_region[MAX_REGIONS];
 static int g_nregion;
-static bool g_stack;   // whether stack variables count as regions
-static bool g_inside;  // whether a recorded call is running
+static bool g_stack;  // whether stack variables count as regions
 
 static char *g_cur;
 static char *word() {
@@ -573,7 +558,8 @@ static void *reference(const char *to, int64_t off) {
 
 /// Index of the region that holds `v`, or -1 when it is not the address of an object.
 RAW static int region_of(uintptr_t v, int64_t *off) {
-  if (v < 65536) return -1;
+  // No object is up there, and to ask the sanitizer about every word of filler takes most of the time.
+  if (v < 65536 || v >> 47) return -1;
   int found = -1;
   for (int i = 0; i < g_nbuf; i++) {
     uintptr_t b = reinterpret_cast<uintptr_t>(g_buf[i].base);
@@ -847,9 +833,6 @@ static void run_case() {
     if (!LX_MEMORY) stopped();
     _exit(ENDED);
   });
-#if LX_MEMORY
-  g_bottom = static_cast<const uintptr_t *>(__builtin_frame_address(0));
-#endif
   g_active = true;
   errno = error;
   try {
