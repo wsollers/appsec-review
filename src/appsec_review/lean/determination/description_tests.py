@@ -15,7 +15,8 @@ from dataclasses import dataclass, field
 
 from appsec_review.storage.atomic import canonical_json_sha256
 
-from .component import ComponentContract, ExternalAssumption
+from ._fields import plain
+from .component import ComponentContract, ExternalAssumption, elsewhere_of
 from .libraries import without_type
 from .model import (
     Contradiction,
@@ -32,15 +33,17 @@ from .vocabulary import DependencyKind
 _REASONS = 20
 
 
-def description_sha256(assumption: ExternalAssumption) -> str:
+def description_sha256(assumption: ExternalAssumption, contract: ComponentContract) -> str:
     """The digest of what a real call can contradict: which function, and what the Lean text says about it.
 
+    For a call that changes memory elsewhere, that includes what the contract says about this memory.
     The ending of the ID stays out. It tells two compiled types of one function apart, and which of them has none
     depends on the order of the code. A contradiction so counts for every type that has the same text.
     """
     text = assumption.lean_expr
+    table = elsewhere_of(assumption, {row.assumption_id: row for row in contract.assumptions})
     return canonical_json_sha256([without_type(assumption.assumption_id), text and " ".join(text.split()),
-                                  assumption.ends_by_exception])
+                                  assumption.ends_by_exception, *([plain(table.elsewhere)] if table is not None else [])])
 
 
 def checkable_descriptions(contract: ComponentContract, manifest: ModelManifest) -> dict[str, ExternalAssumption]:
@@ -63,10 +66,11 @@ def tests_id(assumption_id: str, record: FunctionCorrespondence) -> str:
     return "tests:" + canonical_json_sha256([assumption_id, record.correspondence_id])
 
 
-def basis_of(assumption: ExternalAssumption, contract_id: str, record: FunctionCorrespondence) -> DescriptionBasis:
+def basis_of(assumption: ExternalAssumption, contract: ComponentContract,
+             record: FunctionCorrespondence) -> DescriptionBasis:
     """What a later round needs to tell whether these tests still count."""
     digests = {row.kind: row.sha256 for row in record.depends_on}
-    return DescriptionBasis(description_sha256(assumption), contract_id, record.function_id,
+    return DescriptionBasis(description_sha256(assumption, contract), contract.contract_id, record.function_id,
                             digests.get(DependencyKind.FUNCTION_CLOSURE), digests.get(DependencyKind.ENVIRONMENT))
 
 
@@ -151,7 +155,7 @@ def index_tests(parts: Iterable[ComparedPart],
         for function_id, compared in sorted(part.records.items()):
             for name in needed(part.manifest, function_id, described):
                 fact, tests = described[name], known.get(tests_id(name, compared))
-                basis = basis_of(fact, part.contract.contract_id, compared)
+                basis = basis_of(fact, part.contract, compared)
                 if tests is None or tests.basis != basis or tests.assumption.sha256 != fact.content_sha256:
                     of(basis, name).missing.append((part.contract.contract_id, function_id))
     return found

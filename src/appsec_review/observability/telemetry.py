@@ -5,7 +5,7 @@ from datetime import datetime
 import hashlib
 import math
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from appsec_review.interchange import (
     CoverageDisposition, ExecutionStatus, GapCode, INTERCHANGE_METRICS_SCHEMA,
@@ -1792,6 +1792,28 @@ def aggregate_run_metrics(run_root: Path) -> Mapping[str, Any]:
         return _aggregate_run_metrics(run_root)
 
 
+def refusal_fallback_metrics(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Per job: requests a model refused, and which fallback model answered them, if any."""
+    jobs: dict[str, dict[str, Any]] = {}
+    for record in records:
+        if record["event_type"] != "MODEL_REFUSAL_FALLBACK":
+            continue
+        details = record.get("details", {})
+        row = jobs.setdefault(str(record["job_id"]), {
+            "refused_requests": 0, "unanswered_requests": 0, "answered_by": Counter(), "refused_by": Counter()})
+        row["refused_requests"] += 1
+        row["refused_by"].update(str(model) for model in details.get("refused_this_request") or ())
+        if details.get("answered_model"):
+            row["answered_by"][str(details["answered_model"])] += 1
+        else:
+            row["unanswered_requests"] += 1
+    return {"refused_requests": sum(row["refused_requests"] for row in jobs.values()),
+            "unanswered_requests": sum(row["unanswered_requests"] for row in jobs.values()),
+            "by_job": {job: {**row, "answered_by": dict(sorted(row["answered_by"].items())),
+                             "refused_by": dict(sorted(row["refused_by"].items()))}
+                       for job, row in sorted(jobs.items())}}
+
+
 def _aggregate_run_metrics(run_root: Path) -> Mapping[str, Any]:
     from appsec_review.jobs.job_openvex_export.metrics import aggregate_openvex_metrics
     from appsec_review.observability.costs import account_calls
@@ -2070,6 +2092,7 @@ def _aggregate_run_metrics(run_root: Path) -> Mapping[str, Any]:
             "resource_totals": None,
             "resource_totals_unavailable_reason": "inclusive_process_spans_must_not_be_summed",
             "model_invocations": model_usage,
+            "refusal_fallback": refusal_fallback_metrics(records),
             "cost_provenance": account_calls(accounting_records),
             "avoided_platform_work": None,
             "avoided_platform_work_unavailable_reason": "excluded_trees_are_not_enumerated",

@@ -21,7 +21,7 @@ from appsec_review.lean.determination.identity import Cost, DocumentRef
 from appsec_review.lean.determination.libraries import BundledLibrary, bundled_library
 from appsec_review.lean.determination.model import Package, assumption_index
 from appsec_review.lean.determination.proposition import FrozenProposition
-from appsec_review.lean.determination.result import AssumptionUse, CheckUse, DeterminationResult, FactUse
+from appsec_review.lean.determination.result import AssumptionUse, CheckUse, DeterminationResult, FactUse, UnchangingMember
 from appsec_review.lean.determination.rounds import RefutationCount, RoundItem, total_cost
 from appsec_review.lean.determination.run_record import RunRecord, SavedRun
 from appsec_review.lean.determination.statement_check import StatementCheck
@@ -136,6 +136,12 @@ class FindingDecision:
         """What had to be proved about objects, with the other contract it was proved in, if any."""
         return tuple((None, row) for row in self.result.facts) + tuple(
             (part.contract.id, row) for part in self.result.shared for row in part.facts)
+
+    @property
+    def unchanging(self) -> tuple[tuple[str | None, UnchangingMember], ...]:
+        """The functions that these facts need no proof for, in the same form."""
+        return tuple((None, row) for row in self.result.unchanging) + tuple(
+            (part.contract.id, row) for part in self.result.shared for row in part.unchanging)
 
     @property
     def limits(self) -> tuple[str, ...]:
@@ -503,9 +509,9 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
         "The failure was seen only below an entry",
         "It happened when an inner function was called directly. Nothing shows that the program gets there."),
     _R.MAP_ORDER_NOT_CHECKED: ReasonText(
-        "The order of a map was not checked",
-        "The failing input contains a std::map. Nothing shows that its keys are in order, as they are in every map that "
-        "a program builds."),
+        "The failing input has a map that may not exist",
+        "In every std::map that a program builds, the keys are in order. In this input they are not, or their order "
+        "could not be checked."),
     _R.EXCEPTION_MAY_BE_CAUGHT: ReasonText(
         "The exception may be handled",
         "The function throws on an allowed input. Nothing shows that this ends one of the programs."),

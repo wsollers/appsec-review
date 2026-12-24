@@ -10,6 +10,7 @@ import pytest
 
 from appsec_review.config import load_config
 from appsec_review.jobs import artifacts as A
+from appsec_review.jobs.job_lean_model_generation.settings import ModelGenerationSettings, PreviousModels
 from appsec_review.jobs.job_lean_round_record.job import build_job
 from appsec_review.jobs.job_lean_round_record.records import round_folder
 from appsec_review.jobs.job_lean_statement_check.records import QuestionResult, QuestionRow
@@ -23,6 +24,7 @@ from appsec_review.lean.determination.inventory import IncompleteUnit
 from appsec_review.lean.determination.result import DeterminationResult
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.tracing import follow_claim
+from appsec_review.lean.extract.compiled_modules import INDEX_NAME
 from appsec_review.runtime.resume import ResumePlanner
 from tests.unit.lean_determination.examples import (
     PATH,
@@ -128,6 +130,13 @@ def test_the_written_settings_start_the_next_run(tmp_path: Path) -> None:
     packet = now.parts["packet"]
     assert [row.decision.result.id for row in packet.history if row.decision] == [before.result("V-1").result_id]
     assert packet.moves == ()
+
+
+def test_the_next_run_is_given_what_this_one_compiled(tmp_path: Path) -> None:
+    index = (A.LEAN_MODEL_GENERATION_TOOL_IO, INDEX_NAME, b"{}")
+    models = saved(tmp_path, first_run(extra=(index,))).settings["previous_models"]
+    assert (tmp_path / models["path"] / INDEX_NAME).read_bytes() == b"{}" and models["sha256"] == sha("{}")
+    assert ModelGenerationSettings.from_mapping({"previous_models": models}).previous_models == PreviousModels(**models)
 
 
 def test_what_was_found_about_a_description_reaches_the_next_comparison(tmp_path: Path) -> None:

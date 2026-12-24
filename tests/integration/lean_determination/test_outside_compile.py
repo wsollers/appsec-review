@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
+from tests.integration.lean_determination.test_frame_compile import POSSIBLE
 from tests.integration.lean_determination.test_statements_compile import STOPS, THROWS, compiled
 from tests.unit.lean_determination.scenes import NO_UB, Scene, ensures
 from tests.unit.lean_determination.test_outside import RECV, RECV_TYPE
@@ -103,6 +104,26 @@ def Model.t.undo.run (ext : Ext) (p : Ptr) : M Unit :=
       if own == 1#8 then Libc.free p (site 3)
       M.throwPtr exn)
 """, "[]"),
+    # Releases a list. Then it reads the first entry again, or releases the rest of the list again.
+    "shed": ("""
+def Model.t.shed.run (ext : Ext) (p : Ptr) (mode : BitVec 32) : M Unit := do
+  if mode == 2#32 then
+    let next ← loadPtr p 1 (site 0)
+    ext.unit "drop_all" [.ptr p] (site 1)
+    ext.unit "drop_all" [.ptr next] (site 2)
+  else
+    ext.unit "drop_all" [.ptr p] (site 1)
+    if mode == 1#32 then discard <| loadInt 1 p 1 (site 3)
+""", "[]"),
+    # Asks for a list of addresses and gives it back.
+    "resolve": ("""
+def Model.t.resolve.run (ext : Ext) (name port hints out : Ptr) : M (BitVec 32) := do
+  let failed ← ext.int 32 "getaddrinfo" [.ptr name, .ptr port, .ptr hints, .ptr out] (site 0)
+  if failed == 0#32 then
+    let first ← loadPtr out 1 (site 1)
+    ext.unit "freeaddrinfo" [.ptr first] (site 2)
+  pure failed
+""", "[]"),
 }
 BUFFER = (("out", "uint8_t *", "Ptr"), ("cap", "size_t", "BitVec 64"))
 CLOCK = "i64 ()"
@@ -139,13 +160,32 @@ def undoing(text: str) -> Scene:
                     model="Model.t.undo", outside={"_Z4failPh": ("void (ptr)", text)})
 
 
+def shedding(*needs: str) -> Scene:
+    return Scene.of("linked(x, p, ptr(x), from_heap(x))", *needs, parameters=(("p", "node *", "Ptr"), ("mode", "int", "BitVec 32")),
+                    result="Unit", model="Model.t.shed", outside={
+                        "drop_all": ("void (ptr)", "returns; releases linked(x, arg1, ptr(x))")})
+
+
 def reading(text: str) -> Scene:
     return Scene.of(parameters=(), result="BitVec 32", model="Model.t.whole", outside={"strtod": ("double ()", text)})
 
 
 LAUNCHING = Scene.of(parameters=(("p", "char *", "Ptr"),), result="BitVec 32", model="Model.t.launch", outside={
     "execv": ("i32 (ptr)", "returns or ends; ensures result.toInt = -1")})
+RESOLVING = Scene.of(
+    "writable(out, 8)", parameters=tuple((name, "void *", "Ptr") for name in ("name", "port", "hints", "out")),
+    result="BitVec 32", model="Model.t.resolve", outside={
+        "getaddrinfo": ("i32 (ptr, ptr, ptr, ptr)", """returns; requires writable(arg4, 8); changes arg4, 8; creates;
+            ensures result.toInt = 0 → ptr(arg4) ≠ null ∧ linked(x, ptr(arg4), ptr(x + 40), created(x) ∧ from_heap(x) ∧
+                plain(x, 20) ∧ ptr(x + 24) = x + 48 ∧ ptr(x + 32) = null ∧
+                ((u32(x + 4) = 2 ∧ u32(x + 16) = 16) ∨ (u32(x + 4) = 10 ∧ u32(x + 16) = 28)) ∧
+                initialized(x + 48, u32(x + 16)))"""),
+        "freeaddrinfo": ("void (ptr)", """returns; requires arg1 ≠ null ∧
+            linked(x, arg1, ptr(x + 40), from_heap(x) ∧ ptr(x + 32) = null); releases linked(x, arg1, ptr(x + 40))""")})
 STATEMENTS = {
+    "SHED": shedding().statement(NO_UB),
+    "ONCE": shedding("mode.toInt = 0").statement(NO_UB),
+    "RESOLVED": RESOLVING.statement(NO_UB),
     "TAKEN": taking("writable(out, cap.toNat)").statement(NO_UB),
     "WILD": taking().statement(NO_UB),
     "BLANK": taking("writable(out, cap.toNat)", text="returns; changes arg2, arg3.toNat").statement(NO_UB),
@@ -226,11 +266,123 @@ theorem first_byte {m : Mem} {p : Ptr} {n : Int} (s : Site) (h : plain' m p n = 
       · simp [hb, hl] at h
 """
 
+FILLED = """\
+-- Bytes that a function may change can be written, so an answer that changes only them exists.
+def filled (m : Mem) (p : Ptr) (n : Int) (x : Byte) : Mem :=
+  match p with
+  | .null => m
+  | .loc b i => m.write b i.toNat (List.replicate n.toNat x)
+
+theorem size_writeAt (xs : List Byte) : ∀ (d : Array Byte) (i : Nat), (Mem.writeAt d i xs).size = d.size := by
+  induction xs with
+  | nil => intros; rfl
+  | cons x xs ih => intro d i; simp [Mem.writeAt, ih]
+
+theorem writeAt_before (xs : List Byte) : ∀ (d : Array Byte) (i j : Nat), j < i → (Mem.writeAt d i xs)[j]? = d[j]? := by
+  induction xs with
+  | nil => intros; rfl
+  | cons x xs ih =>
+    intro d i j h
+    rw [Mem.writeAt, ih _ _ _ (by omega), Array.getElem?_setIfInBounds_ne (by omega)]
+
+theorem writeAt_within (xs : List Byte) : ∀ (d : Array Byte) (i k : Nat), i + xs.length ≤ d.size → k < xs.length →
+    (Mem.writeAt d i xs)[i + k]? = xs[k]? := by
+  induction xs with
+  | nil => intro _ _ _ _ h; exact absurd h (by simp)
+  | cons x xs ih =>
+    intro d i k h hk
+    simp only [List.length_cons] at h hk
+    rw [Mem.writeAt]
+    cases k with
+    | zero => rw [writeAt_before _ _ _ _ (by omega)]; simp [show i < d.size by omega]
+    | succ k =>
+      rw [show i + (k + 1) = i + 1 + k by omega, ih _ _ _ (by simp; omega) (by omega)]; simp
+
+theorem block_write (m : Mem) (b : BlockId) (i : Nat) (xs : List Byte) :
+    (m.write b i xs).block? b = (m.block? b).map fun o => { o with data := Mem.writeAt o.data i xs } := by
+  cases b with
+  | dyn n => simp [Mem.write, Mem.modifyBlock, Mem.block?, Array.getElem?_modify]
+  | code f => rfl
+  | glob g =>
+    simp only [Mem.write, Mem.modifyBlock, Mem.block?]
+    induction m.glob with
+    | nil => rfl
+    | cons row rest ih =>
+      obtain ⟨k, o⟩ := row
+      by_cases h : k = g
+      · subst h; simp [List.lookup]
+      · simp only [List.map_cons, show (k == g) = false by simp [h], Bool.false_eq_true, ite_false, List.lookup,
+        show (g == k) = false by simp [Ne.symm h]]
+        exact ih
+
+theorem taken_filled {m : Mem} {p : Ptr} {n : Int} (x : Byte) (h : writable' m p n = true) :
+    taken' m (filled m p n x) p n = filled m p n x := by
+  cases p with
+  | null => rfl
+  | loc b i =>
+    simp only [writable', readable', object', Bool.and_eq_true] at h
+    simp only [taken', filled, bytes', object', block_write]
+    cases hb : m.block? b with
+    | none => simp [hb] at h
+    | some o =>
+      by_cases hl : o.live = true
+      · simp only [hb, hl, ite_true, Bool.and_eq_true, decide_eq_true_eq] at h
+        simp only [Option.map_some, hl, ite_true]
+        congr 1
+        apply List.ext_getElem (by simp)
+        intro k h1 h2
+        have hk : k < n.toNat := by simpa using h1
+        have := writeAt_within (List.replicate n.toNat x) o.data i.toNat k (by rw [List.length_replicate]; omega) (by simpa using hk)
+        simp [Array.getD_eq_getD_getElem?, this, hk]
+      · simp [hb, hl] at h
+"""
+
 VERDICTS = """
+set_option linter.unusedSimpArgs false
 open CxxModel Determination
 def block (k : Kind) (l : List Byte) : Block := { kind := k, data := l.toArray }
 def room : Mem := { dyn := #[block .malloc [.undef, .undef]] }
 def P : Ptr := .loc (.dyn 0) 0
+
+-- Code that gets a pointer can change variables if that is the address of a function. This is a call that does not.
+POSSIBLE
+abbrev idle (m : Mem) (p : Ptr) : Mem := calledBack' m m [p] []
+theorem idling (m : Mem) (p : Ptr) : idle m p = { calledBack' m (idle m p) [p] [] with calls := (idle m p).calls } :=
+  back_possible m [p] []
+def lead : List Val → Ptr
+  | .ptr p :: _ => p
+  | _ => .null
+theorem writable_back {m : Mem} {p : Ptr} {n : Int} (a : Mem) (ps : List Ptr) (kept : List String)
+    (h : writable' m p n = true) : writable' (calledBack' m a ps kept) p n = true := by
+  unfold calledBack'
+  split
+  · cases p with
+    | null => exact h
+    | loc b i =>
+      cases b with
+      | dyn k => exact h
+      | code f => exact h
+      | glob g =>
+        simp only [writable', readable', object', Mem.block?, lookup_but] at h ⊢
+        cases hb : m.glob.lookup g with
+        | none => rw [hb] at h; exact h
+        | some o =>
+          have hs : (left a kept g o).data.size = o.data.size ∧ (left a kept g o).kind = o.kind ∧
+              (left a kept g o).live = o.live := by
+            unfold left
+            split
+            · exact ⟨rfl, rfl, rfl⟩
+            · split
+              · split
+                · next h => exact ⟨h, rfl, rfl⟩
+                · exact ⟨rfl, rfl, rfl⟩
+              · exact ⟨rfl, rfl, rfl⟩
+          cases hl : o.live with
+          | false => simp [hb, hl] at h
+          | true =>
+            simp only [hb, hl, Option.map_some, hs, ite_true] at h ⊢
+            exact h
+  · exact h
 
 -- A stop in outside code would meet the statement, so an assumption that the call returns has to rule it out.
 def halt : Ext := fun _ _ => M.aborted "assert_failed"
@@ -252,9 +404,9 @@ example : SCANNED.statement := by
 example : SCANNED.Covered0 room P .null 10#32 := by decide
 example : SCANNED.Covered0 { dyn := #[block .malloc (List.replicate 8 .undef)] } .null P 10#32 := by decide
 example : ¬ SCANNED.Covered0 room .null P 10#32 := by decide
-example (m a : Mem) (p : Ptr) (b : BitVec 32) (v : Val) (h : SCANNED.Answer0 m p .null b (.ok v a)) :
+example (m a : Mem) (b : BitVec 32) (v : Val) (h : SCANNED.Answer0 m P .null b (.ok v a)) :
     a = { m with calls := a.calls } := h.1
-example (m a : Mem) (p : Ptr) (b : BitVec 32) (v : Val) (h : SCANNED.Answer0 m p P b (.ok v a)) :
+example (m a : Mem) (b : BitVec 32) (v : Val) (h : SCANNED.Answer0 m P P b (.ok v a)) :
     a = { taken' m a P 8 with calls := a.calls } := h.1
 
 -- What `printf` prints has to fit its format.
@@ -290,26 +442,26 @@ example : NOTED.statement := by
 -- This one prints whatever is covered and fails on anything else, as the real function would.
 def prints (covered : Mem → Ptr → BitVec 32 → Ptr → Prop) [∀ m p n q, Decidable (covered m p n q)] : Ext := fun f args m =>
   match args with
-  | [.ptr p, .int 32 n, .ptr q] => if covered m p n q then .ok .unit m else .ub .libPrecondition ⟨f, 0⟩
+  | [.ptr p, .int 32 n, .ptr q] => if covered m p n q then .ok .unit (idle m q) else .ub .libPrecondition ⟨f, 0⟩
   | _ => .outOfFuel
 theorem printing {covered : Mem → Ptr → BitVec 32 → Ptr → Prop} [∀ m p n q, Decidable (covered m p n q)] (f : String)
     {m : Mem} {p : Ptr} {n : BitVec 32} {q : Ptr} (h : covered m p n q) :
-    prints covered f [.ptr p, .int 32 n, .ptr q] m = .ok .unit m := ite_eq_left h
+    prints covered f [.ptr p, .int 32 n, .ptr q] m = .ok .unit (idle m q) := ite_eq_left h
 example : NOTED.Holds (prints NOTED.Covered0) 0 (texts [[65, 0]]) 0#32 .null P := by decide
 -- A text from outside with `%n` in it, two conversions the wrong way round, and a name without an end.
 theorem refuted : ¬ GIVEN.Holds (prints GIVEN.Covered0) 0 (texts [[65, 0], [37, 110, 0]]) 1#32 second P := by decide
 theorem crossed : ¬ CROSSED.Holds (prints CROSSED.Covered0) 0 (texts [[65, 0]]) 2#32 .null P := by decide
 theorem unended : ¬ OPEN.Holds (prints OPEN.Covered0) 0 (texts [[65, 66]]) 0#32 .null P := by decide
 example : ¬ GIVEN.statement := fun h =>
-  have ⟨_, h⟩ := h (prints GIVEN.Covered0) (fun m p n q hc => by rw [printing _ hc]; exact ⟨rfl, trivial⟩)
+  have ⟨_, h⟩ := h (prints GIVEN.Covered0) (fun m p n q hc => by rw [printing _ hc]; exact ⟨idling m q, trivial⟩)
     (texts [[65, 0], [37, 110, 0]]) 1#32 second P (by decide)
   refuted h
 example : ¬ CROSSED.statement := fun h =>
-  have ⟨_, h⟩ := h (prints CROSSED.Covered0) (fun m p n q hc => by rw [printing _ hc]; exact ⟨rfl, trivial⟩)
+  have ⟨_, h⟩ := h (prints CROSSED.Covered0) (fun m p n q hc => by rw [printing _ hc]; exact ⟨idling m q, trivial⟩)
     (texts [[65, 0]]) 2#32 .null P (by decide)
   crossed h
 example : ¬ OPEN.statement := fun h =>
-  have ⟨_, h⟩ := h (prints OPEN.Covered0) (fun m p n q hc => by rw [printing _ hc]; exact ⟨rfl, trivial⟩)
+  have ⟨_, h⟩ := h (prints OPEN.Covered0) (fun m p n q hc => by rw [printing _ hc]; exact ⟨idling m q, trivial⟩)
     (texts [[65, 66]]) 0#32 .null P (by decide)
   unended h
 
@@ -335,7 +487,8 @@ example : TWICE.statement := by
   simp only [M.pure_apply]
   revert h
   cases e "log" [.ptr p, .int 32 n] { a with calls := m.calls + 1 } <;> intro h <;> first | exact h.elim | trivial
-example : TWICE.Outside fun _ _ m => .ok .unit m := ⟨fun _ _ _ => ⟨rfl, trivial⟩, fun _ _ _ _ => ⟨rfl, trivial⟩⟩
+example : TWICE.Outside fun _ args m => .ok .unit (idle m (lead args)) :=
+  ⟨fun m p _ => ⟨idling m p, trivial⟩, fun m p _ _ => ⟨idling m p, trivial⟩⟩
 def picky : Ext := fun f args m => if args.length = 1 then .ok .unit m else .ub .libPrecondition ⟨f, 0⟩
 example : ¬ TWICE.Holds picky 0 {} .null 1#32 := by decide
 example : ¬ TWICE.Outside picky := fun h => h.2 {} .null 1#32 trivial
@@ -417,74 +570,7 @@ example : ¬ ABSURD.statement := by
       exact absurd h.1 (by have := h.2; omega)) {} (by decide)
   exact h
 
--- Bytes that a function may change can be written, so an answer that changes only them exists.
-def filled (m : Mem) (p : Ptr) (n : Int) (x : Byte) : Mem :=
-  match p with
-  | .null => m
-  | .loc b i => m.write b i.toNat (List.replicate n.toNat x)
-
-theorem size_writeAt (xs : List Byte) : ∀ (d : Array Byte) (i : Nat), (Mem.writeAt d i xs).size = d.size := by
-  induction xs with
-  | nil => intros; rfl
-  | cons x xs ih => intro d i; simp [Mem.writeAt, ih]
-
-theorem writeAt_before (xs : List Byte) : ∀ (d : Array Byte) (i j : Nat), j < i → (Mem.writeAt d i xs)[j]? = d[j]? := by
-  induction xs with
-  | nil => intros; rfl
-  | cons x xs ih =>
-    intro d i j h
-    rw [Mem.writeAt, ih _ _ _ (by omega), Array.getElem?_setIfInBounds_ne (by omega)]
-
-theorem writeAt_within (xs : List Byte) : ∀ (d : Array Byte) (i k : Nat), i + xs.length ≤ d.size → k < xs.length →
-    (Mem.writeAt d i xs)[i + k]? = xs[k]? := by
-  induction xs with
-  | nil => intro _ _ _ _ h; exact absurd h (by simp)
-  | cons x xs ih =>
-    intro d i k h hk
-    simp only [List.length_cons] at h hk
-    rw [Mem.writeAt]
-    cases k with
-    | zero => rw [writeAt_before _ _ _ _ (by omega)]; simp [show i < d.size by omega]
-    | succ k =>
-      rw [show i + (k + 1) = i + 1 + k by omega, ih _ _ _ (by simp; omega) (by omega)]; simp
-
-theorem block_write (m : Mem) (b : BlockId) (i : Nat) (xs : List Byte) :
-    (m.write b i xs).block? b = (m.block? b).map fun o => { o with data := Mem.writeAt o.data i xs } := by
-  cases b with
-  | dyn n => simp [Mem.write, Mem.modifyBlock, Mem.block?, Array.getElem?_modify]
-  | code f => rfl
-  | glob g =>
-    simp only [Mem.write, Mem.modifyBlock, Mem.block?]
-    induction m.glob with
-    | nil => rfl
-    | cons row rest ih =>
-      obtain ⟨k, o⟩ := row
-      by_cases h : k = g
-      · subst h; simp [List.lookup]
-      · simp only [List.map_cons, show (k == g) = false by simp [h], Bool.false_eq_true, ite_false, List.lookup,
-        show (g == k) = false by simp [Ne.symm h]]
-        exact ih
-
-theorem taken_filled {m : Mem} {p : Ptr} {n : Int} (x : Byte) (h : writable' m p n = true) :
-    taken' m (filled m p n x) p n = filled m p n x := by
-  cases p with
-  | null => rfl
-  | loc b i =>
-    simp only [writable', readable', object', Bool.and_eq_true] at h
-    simp only [taken', filled, bytes', object', block_write]
-    cases hb : m.block? b with
-    | none => simp [hb] at h
-    | some o =>
-      by_cases hl : o.live = true
-      · simp only [hb, hl, ite_true, Bool.and_eq_true, decide_eq_true_eq] at h
-        simp only [Option.map_some, hl, ite_true]
-        congr 1
-        apply List.ext_getElem (by simp)
-        intro k h1 h2
-        have hk : k < n.toNat := by simpa using h1
-        have := writeAt_within (List.replicate n.toNat x) o.data i.toNat k (by rw [List.length_replicate]; omega) (by simpa using hk)
-        simp [Array.getD_eq_getD_getElem?, this, hk]
-      · simp [hb, hl] at h
+FILLED
 
 theorem answered (m : Mem) (a b : BitVec 32) (p : Ptr) (n : BitVec 64) (h : TAKEN.Covered0 m a p n b) :
     ∃ v t, TAKEN.Answer0 m a p n b (.ok v t) := by
@@ -590,7 +676,8 @@ example : MIXED.statement := by
       try first | exact h.elim | trivial
     rename_i c
     obtain ⟨hc, _⟩ := h
-    have hp : writable' { c with calls := m.calls + 1 + 1 } (.loc b i) 4 = true := by rw [hc]; exact hp
+    have hp : writable' { c with calls := m.calls + 1 + 1 } (.loc b i) 4 = true := by
+      rw [hc]; exact writable_back (m := { a with calls := m.calls + 1 }) c [.loc b i] [] hp
     obtain ⟨d, hd⟩ := stored 1#8 (Model.t.mixed.site 2) hp (by decide)
     simp only [M.pure_apply, hd]
     have h := ask d trivial
@@ -599,10 +686,12 @@ example : MIXED.statement := by
     obtain ⟨_, r, rfl, _⟩ := h
     trivial
 
-def silent : Ext := fun f _ m =>
-  if f = "make" then .ok (.ptr .null) m else if f = "note" then .ok .unit m else .ok (.int 1 (b2i 1 true)) m
+def silent : Ext := fun f args m =>
+  if f = "make" then .ok (.ptr .null) m else if f = "note" then .ok .unit (idle m (lead args))
+  else .ok (.int 1 (b2i 1 true)) m
 theorem silent_outside : MIXED.Outside silent :=
-  ⟨fun _ _ => ⟨rfl, true, rfl, trivial⟩, fun m _ _ _ => ⟨by simp [grown'], _, rfl, .inl rfl⟩, fun _ _ _ _ => ⟨rfl, trivial⟩⟩
+  ⟨fun _ _ => ⟨rfl, true, rfl, trivial⟩, fun m _ _ _ => ⟨by simp [grown'], _, rfl, .inl rfl⟩,
+    fun m p _ _ => ⟨idling m p, trivial⟩⟩
 example : MIXED.exercised := by
   intro which hw
   exact ⟨silent, 0, room, true, silent_outside, by decide, Nat.lt_one_iff.mp hw, trivial⟩
@@ -658,16 +747,88 @@ example : ¬ SHUT.Outside (opening (fun m _ => m) .malloc) := by
   have h := (h.1 (Mem.push {} (block .malloc [.undef])).2 P (by decide)).1
   exact absurd (congrArg (fun m => (m.dyn[0]?).map (·.live)) h) (by decide)
 
+-- Every entry of a list is released, so that none of them can be used or released again.
+def node (next : Ptr) (live : Bool := true) : Block := { block .malloc (ptrBytes next) with live := live }
+def two : Mem := { dyn := #[node second, node .null] }
+def every (m : Mem) (p : Ptr) : Mem := releasedList' (fun x => (pointer' m x).getD .null) m.dyn.size p m
+def dropping (drop : Mem → Ptr → Mem) : Ext := fun f args m => match args with
+  | [.ptr p] => if SHED.Covered0 m p then .ok .unit (drop m p) else .ub .libPrecondition ⟨f, 0⟩
+  | _ => .outOfFuel
+theorem dropped (drop : Mem → Ptr → Mem) {m : Mem} {p : Ptr} (h : SHED.Covered0 m p) :
+    dropping drop "drop_all" [.ptr p] m = .ok .unit (drop m p) := ite_eq_left h
+theorem dropping_outside : SHED.Outside (dropping every) := by
+  intro m p h
+  rw [dropped every h]
+  exact ⟨rfl, trivial⟩
+theorem used : ¬ SHED.Holds (dropping every) 0 two P 1#32 := by decide
+theorem repeated : ¬ SHED.Holds (dropping every) 0 two P 2#32 := by decide
+example : (every two P).dyn.toList.map (·.live) = [false, false] := by decide
+example : SHED.Holds (dropping every) 0 two P 0#32 := by decide
+example : ¬ SHED.statement := fun h => have ⟨_, h⟩ := h _ dropping_outside two P 1#32 (by decide); used h
+example : ¬ SHED.statement := fun h => have ⟨_, h⟩ := h _ dropping_outside two P 2#32 (by decide); repeated h
+example : ONCE.statement := by
+  intro e he m p mode ha
+  refine ⟨0, ?_⟩
+  obtain rfl : mode = 0#32 := BitVec.eq_of_toInt_eq ha.2.2.2
+  have h := he m p ha.2.2.1
+  simp only [ONCE.Holds, ONCE.outcome, Model.t.shed.run, Ext.unit, M.bind_apply, Ext.call,
+    show (0#32 == 1#32) = false from rfl, show (0#32 == 2#32) = false from rfl, Bool.false_eq_true, ite_false]
+  revert h
+  cases e "drop_all" [.ptr p] m <;> intro h <;> first | exact False.elim h | exact True.intro
+-- An interpretation that releases only the first entry does not meet the assumption.
+example : ¬ SHED.Outside (dropping released') := by
+  intro h
+  have h := h two P (by decide)
+  rw [dropped released' (by decide)] at h
+  exact absurd (congrArg (fun m => (m.dyn[1]?).map (·.live)) h.1) (by decide)
+-- No list, one that never ends, and entries that are no start of an object, released, or never set.
+example : SHED.Covered0 two .null := by decide
+example : ¬ SHED.Covered0 { dyn := #[node second, node P] } P := by decide
+example : ¬ SHED.Covered0 { dyn := #[node second, node second] } P := by decide
+example : ¬ SHED.Covered0 { dyn := #[node (.loc (.dyn 1) 8), block .malloc (ptrBytes .null ++ ptrBytes .null)] } P := by decide
+example : ¬ SHED.Covered0 { dyn := #[node second, node .null false] } P := by decide
+example : ¬ SHED.Covered0 { dyn := #[node second, block .malloc (List.replicate 8 .undef)] } P := by decide
+
+-- A list that a call made has all that the call which releases it asks for.
+def four (n : Nat) : List Byte := [n, 0, 0, 0].map fun b => .val (BitVec.ofNat 8 b)
+def address (family size own : Nat) (next : Ptr) : Block := block .malloc (four 0 ++ four family ++ four 1 ++ four 6 ++ four size ++
+  List.replicate 4 .undef ++ ptrBytes (.loc (.dyn own) 48) ++ ptrBytes .null ++ ptrBytes next ++ List.replicate size (.val 0#8))
+def asked : Mem := { dyn := #[block .malloc (List.replicate 8 .undef)] }
+def found (last : Ptr := .null) (size : Nat := 16) : Mem :=
+  { dyn := #[block .malloc (ptrBytes second), address 10 28 1 (.loc (.dyn 2) 0), address 2 size 2 last] }
+example : RESOLVED.Answer1 asked .null .null .null P (.ok (.int 32 0#32) found) := ⟨rfl, 0#32, rfl, by decide⟩
+example : RESOLVED.Returned1 asked .null .null .null P 1#32 asked := by decide
+example : ¬ RESOLVED.Returned1 asked .null .null .null P 0#32 asked := by decide
+example : ¬ RESOLVED.Returned1 asked .null .null .null P 0#32 (found second) := by decide
+example : ¬ RESOLVED.Returned1 asked .null .null .null P 0#32 (found .null 15) := by decide
+example : ¬ RESOLVED.Returned1 found .null .null .null P 0#32 found := by decide
+theorem both {next : Ptr → Ptr} {there c d : Ptr → Bool} {o : Bool} (w : ∀ x, there x = true → c x = true → d x = true) :
+    ∀ n p, follow' next there true n p = true → follow' next c false n p = true → follow' next d o n p = true
+  | 0, .null, _, _ => rfl
+  | 0, .loc _ _, _, h => absurd h Bool.false_ne_true
+  | _ + 1, .null, _, _ => rfl
+  | n + 1, .loc b i, h, g => by
+    simp only [follow', Bool.and_eq_true] at h g ⊢
+    exact ⟨w _ h.1 g.1, both w n _ h.2 g.2⟩
+theorem enough {m after : Mem} {a b c d : Ptr} (calls : Nat) (h : RESOLVED.Returned1 m a b c d 0#32 after) :
+    RESOLVED.Covered0 { after with calls := calls } ((pointer' after d).getD .null) := by
+  have ⟨start, list⟩ := h.2 (by decide)
+  have there := ((h.1 (by decide)).2 start).2
+  refine ⟨fun _ => both (fun x h g => ?_) _ _ there list, start, both (fun x h g => ?_) _ _ there list⟩ <;>
+    simp only [decide_eq_true_eq] at h g ⊢
+  · exact ⟨h.1, fun _ => ((h.2 g.1.1.1.1.1.1 g.1.1.1.1.1.2 g.1.1.1.1.2).2 g.1.1.1.2).1⟩
+  · exact ⟨g.1.1.1.1.1.2, g.1.1.2⟩
+
 -- A call that comes back only if it failed. Its other end is a stop, which the statement has to accept.
-def ending (place : String) (a : Mem → Mem) : Ext := fun _ _ m => .aborted place (a m)
-def failing : Ext := fun _ _ m => .ok (.int 32 (-1#32)) m
+def ending (place : String) (a : Mem → Ptr → Mem) : Ext := fun _ args m => .aborted place (a m (lead args))
+def failing : Ext := fun _ args m => .ok (.int 32 (-1#32)) (idle m (lead args))
 theorem minus_one : BitVec.toInt (-1#32) = -1 := by decide
-theorem ending_outside : ENDED.Outside (ending "execv" id) := fun _ _ _ _ => ⟨rfl, rfl⟩
-theorem failing_outside : ENDED.Outside failing := fun _ _ _ _ => ⟨rfl, _, rfl, minus_one⟩
+theorem ending_outside : ENDED.Outside (ending "execv" idle) := fun m p _ _ => ⟨rfl, idling m p⟩
+theorem failing_outside : ENDED.Outside failing := fun m p _ _ => ⟨idling m p, _, rfl, minus_one⟩
 example : ENDED.statement := by
   intro e he m p _
   refine ⟨0, ?_⟩
-  have h := he m p trivial ⟨.int 32 (-1#32), m, rfl, _, rfl, minus_one⟩
+  have h := he m p trivial ⟨.int 32 (-1#32), idle m p, idling m p, _, rfl, minus_one⟩
   simp only [ENDED.Holds, ENDED.outcome, Model.t.launch.run, Ext.int, M.bind_apply, Ext.call]
   revert h
   cases e "execv" [.ptr p] m <;> intro h <;> try exact h.elim
@@ -677,7 +838,7 @@ example : ENDED.statement := by
 example : LANDED.statement := by
   intro e he m p _
   refine ⟨0, ?_⟩
-  have h := he m p trivial ⟨.int 32 (-1#32), m, rfl, _, rfl, minus_one⟩
+  have h := he m p trivial ⟨.int 32 (-1#32), idle m p, idling m p, _, rfl, minus_one⟩
   simp only [LANDED.Holds, LANDED.outcome, Model.t.launch.run, Ext.int, M.bind_apply, Ext.call]
   revert h
   cases e "execv" [.ptr p] m <;> intro h <;> try exact h.elim
@@ -691,12 +852,12 @@ example : LANDED.exercised := by
   exact ⟨failing, 0, {}, .null, failing_outside, by decide, Nat.lt_one_iff.mp hw, by decide⟩
 example : ¬ STRICT.statement := by
   intro h
-  obtain ⟨f, h⟩ := h (ending "execv" id) ending_outside {} .null (by decide)
+  obtain ⟨f, h⟩ := h (ending "execv" idle) ending_outside {} .null (by decide)
   exact h
 -- A stop under another name, or one that changes memory first, is not what the assumption describes.
-example : ¬ ENDED.Outside (ending "abort" id) := fun h =>
+example : ¬ ENDED.Outside (ending "abort" idle) := fun h =>
   absurd (h {} .null trivial ⟨.int 32 (-1#32), {}, rfl, _, rfl, minus_one⟩).1 (by decide)
-example : ¬ ENDED.Outside (ending "execv" fun _ => {}) := fun h =>
+example : ¬ ENDED.Outside (ending "execv" fun _ _ => {}) := fun h =>
   absurd (congrArg (·.dyn.size) (h room .null trivial ⟨.int 32 (-1#32), room, rfl, _, rfl, minus_one⟩).2) (by decide)
 
 -- A pointer that was released before, or that points inside an object, is not covered.
@@ -716,8 +877,8 @@ example : ¬ PASSED.Covered0 room (.loc (.dyn 0) 1) := by decide
 def tidy : Ext := fun _ _ m => .ok .unit (released' m P)
 theorem closing : CLOSED.Covered0 room P := by decide
 example : CLOSED.Answer0 room P (tidy "drop" [.ptr P] room) := ⟨rfl, True.intro⟩
-example : CLOSED.Answer0 room P (ending "drop" id "drop" [.ptr P] room) := ⟨rfl, rfl⟩
-example : ¬ CLOSED.Answer0 room P (ending "drop" (released' · P) "drop" [.ptr P] room) := fun h =>
+example : CLOSED.Answer0 room P (ending "drop" (fun m _ => m) "drop" [.ptr P] room) := ⟨rfl, rfl⟩
+example : ¬ CLOSED.Answer0 room P (ending "drop" released' "drop" [.ptr P] room) := fun h =>
   absurd (congrArg (fun m => m.dyn[0]!.live) h.2) (by decide)
 example : ¬ CLOSED.Outside fun _ _ m => .ok .unit m := fun h =>
   absurd (congrArg (fun m => m.dyn[0]!.live) (h room P closing).1) (by decide)
@@ -752,8 +913,8 @@ example : ¬ DOUBTED.statement := by
 
 -- The exception leaves the object as the assumption says, and the destructor on the way out can break on that.
 def owned : Mem := { dyn := #[block .malloc [.val 1#8]] }
-example : UNDONE.Outside (leaves fun m _ => m) := fun _ _ _ => rfl
-example : UNDONE.Holds (leaves fun m _ => m) 0 owned P := by decide
+example : UNDONE.Outside (leaves idle) := fun m p _ => idling m p
+example : UNDONE.Holds (leaves idle) 0 owned P := by decide
 example : ¬ MARRED.statement := by
   intro h
   obtain ⟨f, h⟩ := h (leaves fun m p => filled m p 1 .undef)
@@ -770,7 +931,7 @@ example : ¬ DROPPED.statement := by
   revert h
   simp only [DROPPED.Holds, DROPPED.outcome]
   decide
-""".replace("FIRST_BYTE", FIRST_BYTE.strip()).replace("FORMATS", "\n".join(
+""".replace("FIRST_BYTE", FIRST_BYTE.strip()).replace("FILLED", FILLED.strip()).replace("POSSIBLE", POSSIBLE.strip()).replace("FORMATS", "\n".join(
     f"example : printed {list(text.encode())} {given} = {str(fits).lower()} := by decide" for text, given, fits in FORMATS))
 
 

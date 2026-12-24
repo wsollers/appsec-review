@@ -31,7 +31,7 @@ from .identity import Agent, Cost, Dependency, DocumentRef, SourceLocation, read
 from .inventory import CallGraph
 from .model import ModelManifest, assumption_index
 from .proposition import LONGEST, FrozenProposition
-from .render import ALLOCATIONS_SUCCEED, describe, describe_outside
+from .render import ALLOCATIONS_SUCCEED, describe, describe_elsewhere, describe_outside
 from .result import NativeReproduction, ScriptedAnswer
 from .source_lists import SourceList, asks_about_callers, read_source_lists, rules_out_yes, shortfall, yes_counts
 from .vocabulary import (
@@ -67,6 +67,14 @@ _OUTSIDE = ("Is this condition really about something outside the source shown, 
             "the source shown contradict it?")
 _THROUGH_WRAPPER = ("Does the source shown, together with the documented behaviour of what it calls outside "
                     "that source, make this condition true in every case it covers?")
+_ELSEWHERE = ("Take one of the functions named in the reading, and a call to the outside code that is made while it runs. Is "
+              "the listed memory all that this call changes besides what its arguments lead to? Answer no if it can change or "
+              "release anything else that the function can still use, or if something that it starts can change such memory "
+              "after it has returned, for example a queue, another thread or a stored callback.")
+_ELSEWHERE_KEPT = (f"{_ELSEWHERE} Answer no as well if it changes the listed memory in any other way than through the functions "
+                   "that keep the facts, if it can call one of them in a way that their own conditions do not allow, if it can "
+                   "use another object of this kind while that object is only half changed, or if the code through which it "
+                   "gets there is not part of what the condition is about.")
 _NOTHING_LEFT_OUT = ("Do the listed conditions rule out every call that the program, as the source shown builds and "
                      "runs it, can never make? That covers the values of the arguments, the state of the object and "
                      "of global data, the configuration, and the calls that always come before it.")
@@ -556,12 +564,24 @@ def assumption_sha256(assumption: ExternalAssumption, contract: ComponentContrac
                       others: Mapping[str, Modeled] = {}, manifest: ModelManifest | None = None) -> str:
     """What an answer about an assumption is for: its content, and whatever else the question quotes.
 
-    That is more only for a fact about an object that names callers' duties or other contracts, and for a
-    description outside the shared ones that takes something for granted.
+    That is more only for a fact about an object that names callers' duties or other contracts, for a
+    description outside the shared ones that takes something for granted, and for the memory that calls change elsewhere.
     """
     def texts(rows: Mapping[str, ExternalAssumption]) -> dict[str, str]:
         return {name: row.text_sha256 for name, row in rows.items()}
 
+    if assumption.elsewhere:
+        if manifest is None:
+            raise ValueError(f"asking about {assumption.assumption_id} requires the models of the functions it names")
+        # Which bytes ``this_ + 640`` are, and what else such a call could reach, depends on these functions.
+        functions = {name: manifest.function(name) for row in assumption.elsewhere for name in (*row.function_ids, *row.runs)}
+        kept = {name: contract.assumption(name) for row in assumption.elsewhere for name in row.keeps}
+        return canonical_json_sha256({
+            "subject": CheckSubject.ASSUMPTION.value, "assumption": assumption.content_sha256,
+            "facts": texts({name: row for name, row in kept.items() if row is not None}),
+            "functions": {name: row and [row.qualified_name, plain(row.parameters), plain(tuple(
+                part for part in row.depends_on if part.kind is DependencyKind.FUNCTION_CLOSURE))]
+                          for name, row in functions.items()}})
     if assumption.limits and assumption.library is None:
         return canonical_json_sha256({
             "subject": CheckSubject.ASSUMPTION.value, "assumption": assumption.content_sha256,
@@ -577,6 +597,8 @@ def assumption_sha256(assumption: ExternalAssumption, contract: ComponentContrac
 
 
 def _question(assumption: ExternalAssumption) -> str:
+    if assumption.elsewhere:
+        return _ELSEWHERE_KEPT if any(row.keeps for row in assumption.elsewhere) else _ELSEWHERE
     if assumption.keepers is not None:
         return _KEPT_BY_THESE if assumption.keepers.starts_by is None else _KEPT_FROM_A_START
     if assumption.kind in _IN_SOURCE:
@@ -607,13 +629,14 @@ def assumption_task(assumption: ExternalAssumption, excerpts: Iterable[Excerpt],
     if not assumption.pinned:
         raise ValueError(f"assumption {assumption.assumption_id} does not name the code it is about")
     keepers = assumption.keepers
-    if contract is None and (assumption.limits or keepers is not None and (
+    if contract is None and (assumption.limits or assumption.elsewhere or keepers is not None and (
             keepers.contracts or keepers.starts_by or any(row.apart_by for row in keepers.wordings))):
         raise ValueError(f"asking about {assumption.assumption_id} requires its contract, which states what it names")
     _require_contracts(assumption, others)
     granted = [_granted(row) for row in (_limits(assumption, contract, manifest) if contract is not None else {}).values()]
     said = (*_keepers(assumption, manifest, contract, others),
-            *(describe_outside(assumption, manifest, contract) if manifest is not None else ()))
+            *(describe_outside(assumption, manifest, contract) if manifest is not None else ()),
+            *(describe_elsewhere(assumption, contract, manifest) if contract is not None and manifest is not None else ()))
     if any(map(_claims_granted, said)):
         raise ValueError(f"a text about {assumption.assumption_id} contains {_GRANTED!r}, which only code may write there")
     lists = tuple(lists)
@@ -689,10 +712,11 @@ def kinds_to_check(assumption_ids: Iterable[str], contract: ComponentContract) -
 
     Not one that is already treated as a fact about an object, not one that restates what a function
     outside the target does, because its formal text can say nothing else, and not one that a search
-    of the programs answers.
+    of the programs answers. Nor one that says which memory a call changes elsewhere: it only allows more, and
+    what it says about the contents are facts that are proved.
     """
     rows = (contract.assumption(item) for item in sorted(set(assumption_ids)))
-    return tuple(row for row in rows if row is not None and not row.internal and not row.searched
+    return tuple(row for row in rows if row is not None and not row.internal and not row.searched and not row.elsewhere
                  and not row.assumption_id.startswith("external:"))
 
 
@@ -926,15 +950,27 @@ _ON_A_MAP = re.compile(r"\b(?:map|entry)\s*\(")
 def map_problem(native: NativeReproduction, contract: ComponentContract) -> str | None:
     """Why a native run may have started with a ``std::map`` that no program can build, if it may.
 
-    ``map(p, SIZE)`` leaves the order of the keys open, because no access to memory depends on it. Code that looks
-    up or inserts then takes a path that it never takes in a real program. A run of the whole program builds its
-    maps itself. For any other run, what counts are the conditions of the function that it started in.
+    A run of the whole program builds its maps itself.
     """
-    scoped = None if native.level is ReproductionLevel.PROGRAM else contract.function(native.started_at)
+    return None if native.level is ReproductionLevel.PROGRAM else keys_problem(
+        native.map_keys_ascending, native.started_at, contract)
+
+
+def keys_problem(ascending: bool | None, started_at: str, contract: ComponentContract) -> str | None:
+    """Why no program may be able to build the maps that a call starts with, if that is so.
+
+    ``map(p, SIZE)`` leaves the order of the keys open, because no access to memory depends on it. Code that looks
+    up or inserts then takes a path that it never takes in a real program. ``ascending`` is what the search found
+    out about that order. Where it does not know, the conditions of the function say whether there is a map.
+    """
+    if ascending is not None:
+        return None if ascending else (
+            "the run started with a std::map whose keys are not in order, and no program can build one")
+    scoped = contract.function(started_at)
     named = [row.precondition_id for row in (scoped.preconditions if scoped else ())
              if row.lean_expr is not None and _ON_A_MAP.search(row.lean_expr)]
     return None if not named else (
-        f"the run started with a std::map ({', '.join(named)} of {native.started_at}), and nothing checked that its keys "
+        f"the run started with a std::map ({', '.join(named)} of {started_at}), and nothing checked that its keys "
         "are in order")
 
 

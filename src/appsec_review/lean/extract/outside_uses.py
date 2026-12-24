@@ -82,7 +82,7 @@ def read_uses(statement: str, text: str) -> Uses | None:
     except ExpressionError:
         return None
     stores = any(row.op == "fact" and (row.name == "ptr" or row.meaning is not None) for row in after)
-    stores |= any(" ".join(clause.split()) == "changes variables" for clause in text.split(";"))
+    stores |= said.elsewhere or any(" ".join(clause.split()) == "changes variables" for clause in text.split(";"))
     # What is in changed memory is open, so it may be a pointer unless the description says that it is not.
     plain = {(show(row.args[0]), show(row.args[1])) for row in after if row.op == "fact" and row.name == "plain"}
     stores |= any(not _less_than_a_pointer(size) and (show(start), show(size)) not in plain for start, size, _ in said.changes)

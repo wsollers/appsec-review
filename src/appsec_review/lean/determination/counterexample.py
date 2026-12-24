@@ -26,16 +26,29 @@ from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
+from functools import cached_property
 from hashlib import sha256
-from itertools import islice
+from itertools import islice, takewhile
 from pathlib import Path
 from typing import Any
 
+from appsec_review.lean.compare.descriptions import check_calls, lean_module, module_name, without_place
 from appsec_review.lean.compare.inputs import Buffer, parameters
 from appsec_review.lean.compare.inputs import Case as Input
-from appsec_review.lean.compare.judge import Case, Run, Verdict, ended_itself, judge, parse
-from appsec_review.lean.compare.run import ALLOCATION_LIMIT_MB, Comparer, Comparison, step_limit
-from appsec_review.lean.compare.variables import places, variables
+from appsec_review.lean.compare.judge import (
+    Case,
+    NotLinked,
+    Run,
+    Unclear,
+    Verdict,
+    call_difference,
+    ended_itself,
+    forbids_null,
+    judge,
+    parse,
+)
+from appsec_review.lean.compare.run import ALLOCATION_LIMIT_MB, Comparer, Comparison, recorded, step_limit
+from appsec_review.lean.compare.variables import PREFIX, places, variables
 from appsec_review.lean.extract.capture import Capture, CaptureError, CompileUnit, capture
 from appsec_review.lean.extract.debuginfo import pointee, sizeof, strip
 from appsec_review.lean.extract.held import Registers
@@ -50,15 +63,23 @@ from .acceptance import counterexample_matches
 from .claims import Claim
 from .code_edits import Edit, candidate_edits
 from .component import ComponentContract
-from .expressions import ERRNO, ERRNO_STORAGE
+from .expressions import ERRNO, ERRNO_STORAGE, Term, required
 from .facts import FactStatement
 from .failures import confirmed_by_result
+from .helper_module import shared_modules
 from .identity import NamedValue, SourceLocation, lines_sha256
+from .layout import Types
 from .library_module import about_contents
+from .map_keys import ascending
 from .model import ModelFunction
+from .outside import Outside
 from .proposition import FrozenProposition, LeanStatement
-from .repair import Types, repaired
+from .render import LEAVES_ERRNO
+from .repair import Attempt as Changing
+from .repair import repaired
 from .result import Counterexample, NativeReproduction, SatisfiabilityCheck, SensitivityCheck, VersionEvidence
+from .scripted import scripted_answers
+from .statement_check import keys_problem, map_problem
 from .vocabulary import (
     AssumptionKind,
     DisagreementKind,
@@ -94,6 +115,12 @@ KEPT_DIFFERENCES = 5
 
 K = ModelErrorKind
 ACCESS = frozenset({K.OUT_OF_BOUNDS_READ, K.OUT_OF_BOUNDS_WRITE})
+#: Findings about a format that does not fit its arguments. Another broken condition of the call is another finding.
+WRONG_FORMAT = frozenset({"CWE-134", "CWE-685", "CWE-686", "CWE-688"})
+MISFIT = "Its format does not fit its arguments."
+OTHER_CONDITION = "The call broke another condition than its format, so this is not the claimed failure."
+#: What a call can do natively when its format does not fit its arguments.
+MEMORY_ERRORS = ACCESS | {K.NULL_DEREFERENCE, K.DANGLING_POINTER, K.UNINITIALIZED_READ}
 
 
 # -- kinds of failure
@@ -359,6 +386,28 @@ def examine(run: Run, relaxed: Run | None, native: Run, case: Case, claimed: Col
                    f"Not reproduced: {verdict.why or verdict.result}; {said(native)}.")
 
 
+def stopped_in(n: int, native: Run, answer: Answer, case: Case) -> Run | None:
+    """The native run that found an error in call number ``n`` of the model's run, or null.
+
+    That is the memory build's own run if only that build found one.
+    """
+    calls = answer.calls
+    try:
+        if n > len(native.calls) or n < len(native.calls) and call_difference(n, native, answer.longest, case):
+            return None
+    except (NotLinked, Unclear):
+        return None
+    if native.status == "report" and (
+            native.calls[n].answer is None if n < len(native.calls) else forbids_null(native.report, calls[n])):
+        return native
+    name, memory = calls[n].detail.split()[0], native.memory
+    same = {k for k, call in enumerate(calls) if call.detail.split()[0] == name}
+    if memory is not None and memory.status == "report" and same <= set(answer.uncovered) and any(
+            row[0] == name for row in memory.report.get("frames", ())):
+        return memory
+    return None
+
+
 # -- running a statement
 
 @dataclass(frozen=True)
@@ -369,6 +418,10 @@ class Answer:
     It is empty for a function without any. ``unset`` says that the statement is false only because it
     reads bytes that the input leaves unset: it holds, or does not apply, once they have a value.
     ``refused`` says that a heap request in the run failed because of the limit that the test sets.
+
+    ``uncovered`` are the numbers of the calls to functions outside the model that no description of the
+    function covers. Such a call may do anything, so the statement is false whatever the real function
+    did. ``misformatted`` are those of them with a readable format that does not fit the arguments.
     """
 
     allowed: bool
@@ -379,11 +432,32 @@ class Answer:
     within: bool | None = None
     unset: bool = False
     refused: bool = False
+    uncovered: tuple[int, ...] = ()
+    misformatted: tuple[int, ...] = ()
+
+    @property
+    def longest(self) -> Run:
+        """The run that goes on past what no sanitizer checks, as the native build does."""
+        return self.relaxed or self.run
+
+    @property
+    def calls(self) -> list[Run]:
+        """All calls to functions outside the model. The run with the model's own checks may stop before some."""
+        return self.longest.calls
+
+    @property
+    def answered(self) -> bool:
+        """Whether the model says if the statement is true on this input."""
+        return self.run.status in ANSWERED or bool(self.uncovered)
+
+    @property
+    def fails(self) -> bool:
+        """The statement itself decides this, for exceptions too. A run without an answer breaks nothing."""
+        return not self.holds and self.run.status in ANSWERED
 
     @property
     def false(self) -> bool:
-        """The statement itself decides this, for exceptions too. A run without an answer breaks nothing."""
-        return not self.holds and self.run.status in ANSWERED
+        return self.fails or bool(self.uncovered)
 
     @property
     def broken(self) -> bool:
@@ -400,13 +474,15 @@ def unreceived(statement: LeanStatement, space: str, translated: Translated) -> 
 
 
 def driver(statement: LeanStatement, space: str, translated: Translated, imports: Mapping[str, str], fuel: int,
-           limited: bool = False, registers: Registers = Registers(), outside: bool = False) -> str:  # noqa: B008
+           limited: bool = False, registers: Registers = Registers(), outside: bool = False,  # noqa: B008
+           described: Sequence[int] = ()) -> str:
     """A Lean program that evaluates the definitions in a statement's namespace on the cases of a file.
 
     ``imports`` are the model's modules by name. A variable they use holds what the case says, and
     zeros if the case does not have it. ``errno`` starts as zero.
     ``limited`` says that the statement's file also defines ``Limits``. ``outside`` says that the model
-    takes the behaviour of functions outside it. It gets none, so a run that calls one has no answer.
+    takes the behaviour of functions outside it, which is what the answers in a case say. A run that
+    needs one more has no result. ``described`` are the numbers of the descriptions to check the calls with.
     """
     names, args = [], []
     for i, (_, ty) in enumerate(translated.program.params):
@@ -431,31 +507,43 @@ def driver(statement: LeanStatement, space: str, translated: Translated, imports
     zeroed = [f"{m}.state.map Storage.zeroed" for m in modules if "\ndef state : " in imports[m]]
     if f'"{ERRNO}"' in statement.source:
         zeroed.append(f"({ERRNO_STORAGE} : List Storage).map Storage.zeroed")
-    on, ran = " ".join(["mem", *args]), f"{'Ext.none ' if outside else ''}{fuel}"
+    on, ext, ran = " ".join(["mem", *args]), "ext" if outside else "_", f"{'ext ' if outside else ''}{fuel}"
+    checks = [module_name(n) for n in described]
     return "\n".join([
-        "import Counterexample", *(f"import {m}" for m in sorted({*modules, statement.module})), "",
+        "import Counterexample", *(f"import {m}" for m in sorted({*modules, *checks, statement.module})), "",
         "open CxxModel", "",
         "def ask (mem : Mem) : List Val → Option Counterexample.Answer",
         f"  | [{', '.join(names)}] => some {{",
         f"      allowed := decide ({space}.Allowed {on})",
         *([f"      within := some (decide ({space}.Limits {on}))"] if limited else []),
-        f"      holds := decide ({space}.Holds {ran} {on})",
-        f"      occurs := (List.range {space}.situations).map fun k => decide ({space}.Occurs k {ran} {on})",
-        f"      outcome := Counterexample.showResult (fun {'r' if parts else '_'} => [{', '.join(shown)}])",
+        f"      holds := fun {ext} => decide ({space}.Holds {ran} {on})",
+        f"      occurs := fun {ext} => (List.range {space}.situations).map fun k => decide ({space}.Occurs k {ran} {on})",
+        f"      outcome := fun {ext} => Counterexample.showResult (fun {'r' if parts else '_'} => [{', '.join(shown)}])",
         f"        ({space}.outcome {ran} {on}) }}",
         "  | _ => none", "",
         "def constants : List (String × Block) :=",
         "  " + (" ++ ".join([*(f"{m}.globals" for m in modules), *zeroed]) or "[]"), "",
+        "def described : List Answers.Description :=",
+        f"  [{', '.join(f'{name}.description' for name in checks)}]", "",
         "def main (args : List String) : IO UInt32 :=",
-        f"  Counterexample.main ask constants {ALLOCATION_LIMIT_MB << 20} args", "",
+        f"  Counterexample.main ask constants {ALLOCATION_LIMIT_MB << 20} {str(outside).lower()} described args", "",
     ])
 
 
 def read_answers(lines: Iterable[str]) -> dict[str, Answer]:
     out: dict[str, Answer] = {}
     again: dict[str, Run] = {}
+    calls: dict[str, list[Run]] = {}
     unset = set()
     for line in lines:
+        name, _, text = line.partition(" ")
+        of, call, _ = name.partition("@")
+        if call and name.endswith("!"):
+            calls[of][-1].checks.append(text)
+            continue
+        if call:
+            calls.setdefault(of, []).append(parse(line)[1])
+            continue
         cid, allowed, holds, occurs, outcome = line.split(" ", 4)
         run = parse(f"{cid} {outcome}")[1]
         if cid.endswith("~"):
@@ -466,7 +554,45 @@ def read_answers(lines: Iterable[str]) -> dict[str, Answer]:
         else:
             out[cid] = Answer(allowed[0] == "1", holds == "1", tuple(c == "1" for c in occurs[:-1]), run,
                               within=allowed[1] == "1" if len(allowed) > 1 else None, refused=occurs[-1] == "!")
+    for cid, found in calls.items():
+        for run in (out[cid].run, again.get(cid)) if cid in out else ():
+            if run is not None:
+                run.calls = found[:run.made]
     return {cid: replace(a, relaxed=again.get(cid), unset=cid in unset) for cid, a in out.items()}
+
+
+def call_checks(comparer: Comparer, key: Key) -> dict[int, Outside]:
+    """The descriptions to check the calls of a function with, by number.
+
+    One with a format is there twice more, with only one condition each: that the format fits, and that
+    it is a text at all. So a wrong format can be told from a bad pointer.
+    """
+    library = comparer.library
+    if not library.entry(key).needs_ext:
+        return {}
+    known, count = comparer.state(library, key), len(comparer.descriptions)
+    found = {n: comparer.descriptions[n] for n in comparer.applying(key)
+             if not without_place(comparer.descriptions[n], known)}
+    for n, d in list(found.items()):
+        for term in required(d.covered) if d.covered is not None else ():
+            if term.op == "fact" and term.name == "format":
+                found[count + 2 * n] = replace(d, covered=term)
+                found[count + 2 * n + 1] = replace(d, covered=Term("fact", term.sort, term.args[:1], name="terminated"))
+    return found
+
+
+def with_calls(answer: Answer, count: int) -> Answer:
+    """The answer with what the descriptions say about the calls. ``count`` is how many the contract has."""
+    uncovered, misformatted = [], []
+    for n, call in enumerate(answer.calls):
+        said = {int(number): result for number, result, *_ in (text.split(" ", 2) for text in call.checks)}
+        if {result for number, result in said.items() if number < count} != {"uncovered"}:
+            continue
+        uncovered.append(n)
+        if any(said.get(k) == "uncovered" and said.get(k + 1, "uncovered") not in ("uncovered", "undecided")
+               for k in range(count, 3 * count, 2)):
+            misformatted.append(n)
+    return replace(answer, uncovered=tuple(uncovered), misformatted=tuple(misformatted))
 
 
 def input_of(cid: str) -> str:
@@ -498,22 +624,28 @@ def evaluate(comparer: Comparer, start: Entry, cases: Mapping[str, Input],
     """Run a statement on cases. ``others`` are modules it imports that the function itself does not use.
 
     ``rounds`` is how often the model may go round a loop, if not as often as the comparison allows.
+    Functions outside the model answer as the cases say.
     """
     library, build, statement = comparer.library, comparer.build, start.statement
     if about_contents(statement):
         raise NotRun("not runnable", "the statement is about all possible contents of a library's objects")
     closure = models(library, [start.key])
-    build.add({**(others or {}), **closure, "Counterexample": SUPPORT.read_text(), **statement.sources})
-    rejected = build.compile([*sorted(closure), "Counterexample", statement.module])
-    if rejected:
-        name, why = min(rejected.items(), key=lambda row: (row[1].startswith("imports "), row[0]))
+    checks = {module_name(n): lean_module(n, d) for n, d in call_checks(comparer, start.key).items()}
+    # A description that Lean rejects checks nothing, and the statement can be evaluated without it.
+    extra = {**checks, **(dict(shared_modules(*checks.values())) if checks else {})}
+    build.add({**extra, **(others or {}), **closure, "Counterexample": SUPPORT.read_text(), **statement.sources})
+    rejected = build.compile([*sorted(closure), "Counterexample", statement.module, *checks])
+    needed = {name: why for name, why in rejected.items() if name not in extra or name in statement.sources}
+    if needed:
+        name, why = min(needed.items(), key=lambda row: (row[1].startswith("imports "), row[0]))
         raise NotRun("rejected by Lean", f"{name}: {why[:1500]}")
     translated = library.translated(start.key)
     assert isinstance(translated, Translated)
     fuel = rounds or step_limit(library, start.key)
     (build.folder / "CounterexampleDriver.lean").write_text(
         driver(statement, start.space, translated, closure, fuel, limited, library.project.registers(*start.key),
-               library.entry(start.key).needs_ext))
+               library.entry(start.key).needs_ext,
+               [n for n in call_checks(comparer, start.key) if module_name(n) not in rejected]))
     rows = [case.line(cid, 0) for cid, case in cases.items()]
     half = (len(rows) + 1) // 2
     commands, files = [], []
@@ -525,10 +657,12 @@ def evaluate(comparer: Comparer, start: Entry, cases: Mapping[str, Input],
             commands.append(f"/opt/lean/bin/lean $LEAN_FLAGS --run CounterexampleDriver.lean "
                             f"statement{part}.in statement{part}.out")
     done = build.run(["/bin/bash", "-c", f"{' & '.join(commands)} ; wait"])
-    lines = [line for file in files if file.is_file() for line in file.read_text().splitlines()]
+    # Lean may have been stopped while it wrote a line, or between the calls of a run and its result.
+    lines = [line for file in files if file.is_file() for line in file.read_text().rpartition("\n")[0].splitlines()]
     answers = read_answers(lines)
     if not answers:
         raise NotRun("no answer from Lean", (done.stdout + done.stderr)[-1500:])
+    answers = {cid: with_calls(a, len(comparer.descriptions)) for cid, a in answers.items()}
     if stated.read(statement, start.space).about_unset_bytes:
         return {cid: replace(a, unset=False) for cid, a in answers.items()}
     return answers
@@ -822,25 +956,49 @@ def with_object(case: Input, rng: random.Random) -> Input:
         *((kind, moved(x), y) if kind == "p" else (kind, x, y) for kind, x, y in case.args), ("p", at, 0)])
 
 
+@dataclass(frozen=True)
+class Typed:
+    """The types of what a function receives, for reading and changing its cases.
+
+    ``rows`` are the parameters, with ``None`` for each object that the function does not receive. ``held`` has
+    the type of each variable whose contents a type describes.
+    """
+
+    types: Types
+    rows: tuple[Any, ...]
+    held: Mapping[str, int]
+
+    @classmethod
+    def of(cls, comparer: Comparer, start: Entry, translated: Translated) -> Typed:
+        unit = comparer.library.project.units[translated.unit]
+        types = Types(unit.module)
+        held = {v.kind: v.type for v in variables(comparer.library.project.statics, comparer.library.state(start.key))
+                if v.type is not None and v.module is unit.module and types.size(v.type) == v.storage.size}
+        return cls(types, (*parameters(unit.module, unit.layout, translated.function),
+                           *(None for _ in unreceived(start.statement, start.space, translated))), held)
+
+
 def planned(comparer: Comparer, start: Entry, count: int, seed: int) -> Any:
-    """Generated cases for a function. Every other one is changed to meet the conditions of its statement."""
-    plan = comparer.plan(start.key, count, seed, CONTROLS)
+    """Generated cases for a function. Every other one is changed to meet the conditions of its statement.
+
+    In all of them a map has its keys in order. No program can start with another one.
+    """
+    plan = comparer.plan(start.key, count, seed, CONTROLS, answers=True)
     if isinstance(plan, Comparison):
         return plan
     near, said = numbers(start), stated.read(start.statement, start.space)
-    objects = unreceived(start.statement, start.space, plan.translated)
-    unit = comparer.library.project.units[plan.translated.unit]
-    rows, types = parameters(unit.module, unit.layout, plan.translated.function), Types(unit.module)
-    held = {v.kind: v.type for v in variables(comparer.library.project.statics, comparer.library.state(start.key))
-            if v.type is not None and v.module is unit.module and types.size(v.type) == v.storage.size}
+    typed = Typed.of(comparer, start, plan.translated)
+    given = [row for row in typed.rows if row is not None]
 
     def aimed(case: Input, n: int) -> Input:
         rng = random.Random(f"{seed}:{n}")
         if n % 2:
-            case = fitted(case, near, unit.module, rows, rng)
-        for _ in objects:
+            case = fitted(case, near, typed.types.module, given, rng)
+        for _ in typed.rows[len(given):]:
             case = with_object(case, rng)
-        return repaired(case, said, types, [*rows, *(None for _ in objects)], rng, held) if n % 2 else case
+        if typed.types.trees:
+            case = Changing(typed.types, typed.rows, said, case, (), rng, typed.held).arranged().case
+        return repaired(case, said, typed.types, typed.rows, rng, typed.held) if n % 2 else case
 
     return replace(plan, cases=[aimed(case, n) for n, case in enumerate(plan.cases)])
 
@@ -941,6 +1099,11 @@ class _Asked:
         if pick := cid.partition("?")[2]:
             each = "the number of earlier picks" if pick == "n" else pick
             out.append(NamedValue(f"{prefix}open results", f"Mem.pick returns {each}, and 0 gives another run"))
+        if case.answers and cid in self.answers:
+            names = dict.fromkeys(call.detail.split()[0] for call in self.answers[cid].calls)
+            how = "which gave the answers in the case, chosen from those that the contract allows" if (
+                self.plan.chosen) else "which did what they do natively"
+            out.append(NamedValue(f"{prefix}calls outside the model", f"{', '.join(names)[:3900]}, {how}"))
         line = case.line("case", 0)
         return (*out, NamedValue(f"{prefix}case", line)) if len(line) <= 65536 else tuple(out)
 
@@ -967,53 +1130,108 @@ class _Runs(_Asked):
 
     question: Question = field(kw_only=True)
     root: Path = field(kw_only=True)
+    #: Where the native build goes. With calls outside the model, each round has a folder in it.
+    work: Path = field(kw_only=True)
     rounds: int | None = None
     native: dict[str, Run] = field(default_factory=dict)
-    #: The number of each replayed case in the native build's own output.
+    #: The number of each input in the native build's own output, and the folder with that output.
     numbers: dict[str, str] = field(default_factory=dict)
-    folder: Path | None = None
+    folders: dict[str, Path] = field(default_factory=dict)
+    #: Why Lean chose no answer for the last call of an input that brings its answers along.
+    unanswered: dict[str, str] = field(default_factory=dict)
+    #: Whether the maps of each input that was asked about have their keys in order.
+    ordered: dict[str, bool | None] = field(default_factory=dict)
+
+    @property
+    def calls_outside(self) -> bool:
+        return self.comparer.library.entry(self.start.key).needs_ext
 
     def ask(self, cases: Mapping[str, Input], others: Mapping[str, str] | None = None) -> None:
+        """Evaluate the statement on cases.
+
+        If the function calls code outside the model, the native build runs first. The model then gets
+        the answers that the real functions gave. A second native run could get others, for example from
+        ``time``, so the results of this one are kept for every run of the model. If no run may call
+        them, both sides get answers that Lean chose from those that the contract allows.
+        """
+        cases = {cid: replace(case, answers="") for cid, case in cases.items()}
+        native = {}
+        if self.calls_outside:
+            if self.plan.chosen:
+                cases = self.choose(cases)
+            native = self.run(cases, self.work / str(len(set(self.folders.values()))))
+            if not self.plan.chosen:
+                cases = {cid: replace(case, answers=recorded(native[cid])) for cid, case in cases.items()}
         self.cases |= cases
         covered = models(self.comparer.library, (one.key for one in self.question.versions))
-        self.answers |= evaluate(self.comparer, self.start, cases, {**(others or {}), **covered},
-                                 self.question.limited(self.start), self.rounds)
+        answers = evaluate(self.comparer, self.start, cases, {**(others or {}), **covered},
+                           self.question.limited(self.start), self.rounds)
+        self.answers |= answers
+        self.native |= {cid: native[input_of(cid)] for cid in answers if native}
 
     def row(self, cid: str) -> dict[str, object]:
-        native = self.native.get(cid)
-        return {**super().row(cid), "native_case": self.numbers.get(cid), "native": native and _plain(native),
-                "native_memory": native and native.memory and _plain(native.memory)}
+        native, answer, given = self.native.get(cid), self.answers[cid], input_of(cid)
+        calls = {"uncovered_calls": list(answer.uncovered), "misformatted_calls": list(answer.misformatted),
+                 "calls": [[call.detail, *call.checks] for call in answer.calls],
+                 "native_folder": self.folders[given].name if native else None} if self.calls_outside else {}
+        return {**super().row(cid), "native_case": self.numbers.get(given) if native else None,
+                "native": native and _plain(native), "native_memory": native and native.memory and _plain(native.memory), **calls}
 
-    def replay(self, ids: Iterable[str], folder: Path, most: int | None = None) -> None:
-        """Run the inputs of some runs natively, only the first ``most`` if given.
+    def choose(self, cases: Mapping[str, Input]) -> dict[str, Input]:
+        """The cases with answers for their calls to functions that no run may call."""
+        plan = replace(self.plan, cases=list(cases.values()), unanswered={})
+        try:
+            self.comparer.choose([plan])
+        except LeanBuildError:
+            raise
+        except RuntimeError as e:
+            raise NotRun("no chosen answers from Lean", str(e)[:1500]) from e
+        ids = list(cases)
+        self.unanswered |= {ids[n]: why for n, why in plan.unanswered.items()}
+        return dict(zip(ids, plan.cases, strict=True))
 
-        The build has to answer every case of the plan it is given. It settles open results as its
-        library does, so all runs of an input are compared with the same native run.
-        """
-        ids = list(ids)
-        numbers = {cid: f"0.{i}" for i, cid in enumerate(inputs_of(ids)[:most])}
-        self.numbers = {cid: numbers[input_of(cid)] for cid in ids if input_of(cid) in numbers}
-        if not numbers:
-            return
+    def run(self, cases: Mapping[str, Input], folder: Path) -> dict[str, Run]:
+        """Run cases natively. The build has to answer every case of the plan it is given."""
+        numbers = {cid: f"0.{i}" for i, cid in enumerate(cases)}
         shutil.rmtree(folder, ignore_errors=True)
         folder.mkdir(parents=True)
-        self.folder = folder
-        plan = replace(self.plan, cases=[self.cases[cid] for cid in numbers])
-        lines = [self.cases[cid].line(number, 0) for cid, number in numbers.items()]
+        plan = replace(self.plan, cases=list(cases.values()))
+        lines = [case.line(numbers[cid], 0) for cid, case in cases.items()]
         try:
             runs = self.comparer.native(self.start.key[0], [plan], folder, lines)[0]
         except RuntimeError as e:
             raise NotRun("no answer from the native build", str(e)[:1500]) from e
-        self.native = {cid: runs[number] for cid, number in self.numbers.items()}
+        self.numbers |= numbers
+        self.folders |= dict.fromkeys(cases, folder)
+        return {cid: runs[number] for cid, number in numbers.items()}
+
+    def replay(self, ids: Iterable[str], most: int | None = None) -> None:
+        """Have the native results of some runs and of no others, only for the first ``most`` inputs if given.
+
+        The build settles open results as its library does, so all runs of an input are compared with the
+        same native run.
+        """
+        ids = list(ids)
+        if self.calls_outside:
+            self.native = {cid: self.native[cid] for cid in ids}
+            return
+        inputs = inputs_of(ids)[:most]
+        if inputs:
+            native = self.run({cid: self.cases[cid] for cid in inputs}, self.work)
+            self.native = {cid: native[input_of(cid)] for cid in ids if input_of(cid) in native}
 
     def context(self, cid: str) -> Case:
         case = self.case(cid)
         private = frozenset(n for n, b in enumerate(case.buffers) if b.private)
         variables, plans, library = places(case), [self.plan], self.comparer.library
+        if not library.contracts(self.start.key) <= LEAVES_ERRNO:
+            # No rule for a library function changes errno, but the real function may.
+            private |= {n for name, n in variables.items() if name == PREFIX + ERRNO}
         result = library.project.registers(*self.start.key).result
         used = frozenset(k for at, size in (result.ranges if result else ()) for k in range(at, at + size))
         return Case(len(case.buffers) - len(variables), private, library.replaced(self.start.key), self.locate,
-                    variables, self.comparer.unwatched(plans), self.comparer.prints(plans), used)
+                    variables, self.comparer.unwatched(plans), self.comparer.prints(plans), used,
+                    frozenset(call.symbol for call in self.plan.outside), self.unanswered.get(input_of(cid), ""))
 
     def use(self, site: tuple[str, int]) -> frozenset[ModelErrorKind]:
         """How the code uses an element address that the model blames."""
@@ -1026,6 +1244,17 @@ class _Runs(_Asked):
 
     def failure(self, cid: str) -> Failure:
         answer, native = self.answers[cid], self.native.get(cid, Run("harness", "no result line"))
+        if answer.uncovered and (failed := self.in_call(cid)) is not None:
+            return failed
+        failed = self.examined(cid, answer, native)
+        if not failed.reproduced and K.CALLEE_PRECONDITION in self.question.claimed and (
+                misfit := self.misfit(cid, answer.run, native)) is not None:
+            return misfit
+        if failed.reproduced and failed.kind is K.CALLEE_PRECONDITION and self.question.claim.cwe in WRONG_FORMAT:
+            return replace(failed, reproduced=False, observation=f"{failed.observation} {OTHER_CONDITION}")
+        return failed
+
+    def examined(self, cid: str, answer: Answer, native: Run) -> Failure:
         if answer.run.status == "fuel":
             went_on = f"The model was still running after {self.rounds} rounds of a loop"
             if native.status == "report" and native.report.get("code") == TIME_USED:
@@ -1036,6 +1265,63 @@ class _Runs(_Asked):
         return examine(answer.run, answer.relaxed, native, self.context(cid), self.question.claimed, self.use,
                        endings=self.question.endings, refused=answer.refused, noreturn=self.noreturn)
 
+    def misfit(self, cid: str, run: Run, native: Run) -> Failure | None:
+        """The failure of a call of the model's own ``printf`` family whose format does not fit its arguments.
+
+        No sanitizer says that, so a memory error inside the same call has to show it. The model reads
+        the format at a site of its own, where the only library rule is that the arguments fit.
+        """
+        case = self.context(cid)
+        if run.kind != "libPrecondition" or run.site is None or not case.prints(run.site):
+            return None
+        here, memory = case.locate(run.site), native.status != "report"
+        blamed = native.memory if memory else native
+        if blamed is None or blamed.status != "report" or not here:
+            return None
+        inside = takewhile(lambda row: in_target(row[1], row[2]) is None, blamed.report.get("frames", ()))
+        kinds, place = native_kinds(blamed.report, ()), target_place(blamed.report)
+        if not kinds or not kinds <= MEMORY_ERRORS or place is None or place != in_target(*here) or not any(
+                "printf" in name for name, *_ in inside):
+            return None
+        return Failure(K.CALLEE_PRECONDITION, place, True, f"Native: {said(blamed)}. {MISFIT}", memory)
+
+    def in_call(self, cid: str) -> Failure | None:
+        """How a call that its description does not cover ended natively.
+
+        None if the real function came back and the run went on to break the statement in another way.
+        The kind is the native one, with one exception: no sanitizer says that a format does not fit its
+        arguments, so a memory error in such a call is recorded as a broken precondition.
+        """
+        answer, native, case, claimed = self.answers[cid], self.native[cid], self.context(cid), self.question.claimed
+        names = [call.detail.split()[0] for call in answer.calls]
+        for n in answer.uncovered:
+            blamed = stopped_in(n, native, answer, case)
+            if blamed is None:
+                continue
+            kinds, place = native_kinds(blamed.report, ()), target_place(blamed.report)
+            if K.NULL_DEREFERENCE in claimed and K.CALLEE_PRECONDITION in kinds and used_null(native, place):
+                kinds = frozenset({K.NULL_DEREFERENCE})
+            if K.CALLEE_PRECONDITION in claimed and n in answer.misformatted and kinds and kinds <= MEMORY_ERRORS:
+                kinds = frozenset({K.CALLEE_PRECONDITION})
+            kind, memory = one_kind(kinds, claimed), blamed is not native
+            if (kind is K.CALLEE_PRECONDITION and self.question.claim.cwe in WRONG_FORMAT
+                    and n not in answer.misformatted):
+                return Failure(kind, place, False, f"Native, in {names[n]}: {said(blamed)}. {OTHER_CONDITION}", memory)
+            if kind is not None and place is not None:
+                how = MISFIT if n in answer.misformatted else (
+                    "The call is outside what its description covers.")
+                return Failure(kind, place, True, f"Native, in {names[n]}: {said(blamed)}. {how}", memory)
+            why = "it is not in target code" if place is None else "it does not say which kind of failure it is"
+            return Failure(kind or min(kinds or {K.CALLEE_PRECONDITION}), place, False,
+                           f"The native report in {names[n]} cannot be matched because {why}: {said(blamed)}.", memory)
+        if answer.fails or answer.run.status == "fuel":
+            return None
+        name = names[answer.uncovered[0]]
+        why = f"no run may call the real {name}" if self.plan.chosen else (
+            f"no native error was found in it; {said(native)}")
+        return Failure(K.CALLEE_PRECONDITION, None, False, f"Not reproduced: a call of {name} is outside what its "
+                       f"description covers, and {why}.")
+
     def noreturn(self, name: str) -> bool:
         """Whether every file that knows a function says that it never returns."""
         known = [m for m in (unit.module for unit in self.comparer.library.project.units.values())
@@ -1045,7 +1331,8 @@ class _Runs(_Asked):
     def differences(self) -> _Compared:
         """The inputs on which the native run differs from the only run of the model, or from each of several.
 
-        If one run of an input has no answer, another one may be what the native build did.
+        If one run of an input has no answer, another one may be what the native build did. An input on which a real
+        function did not keep an assumption about it counts as well.
         """
         found = _Compared()
         runs: dict[str, list[str]] = {}
@@ -1067,6 +1354,8 @@ class _Runs(_Asked):
                 found.compared += 1
                 each = "; ".join(f"{cid}: {v.why}" for cid, v in whys.items())
                 found.unmatched[given] = f"case {given}: native matches none of {len(tried)} tried runs ({each})"
+        for given, why in self.contradictions():
+            found.disagreements[given] = "; ".join(filter(None, (found.disagreements.get(given), why)))
         return found
 
     def smallest(self, found: _Compared, log_sha256: str) -> tuple[Difference, ...]:
@@ -1076,12 +1365,34 @@ class _Runs(_Asked):
                                         (DisagreementKind.NO_MATCHING_RUN, found.unmatched))
                      for given in sorted(rows, key=self.size)[:KEPT_DIFFERENCES])
 
-    def looks_claimed(self, answer: Answer) -> bool:
-        """The model alone suggests the claimed failure. This picks inputs and decides nothing."""
+    def contradictions(self) -> list[tuple[str, str]]:
+        """What the real functions did that the assumptions about them rule out, once for each clause, with the input."""
+        found: dict[tuple[str, str], tuple[str, str]] = {}
+        for cid, native in self.native.items():
+            for number, n, result, clause, why in check_calls(native, self.answers[cid].longest, self.context(cid)):
+                if result != "contradicted" or number >= len(self.comparer.descriptions):
+                    continue
+                d = self.comparer.descriptions[number]
+                if why.startswith("throws ") and d.assumption_id in self.comparer.leaving_out_throws:
+                    continue  # The assumption says nothing about such a call.
+                text = f"case {cid}: call {n} of {d.symbol} contradicts {d.assumption_id} ({clause}): {why}"[:1000]
+                found.setdefault((d.assumption_id, clause), (input_of(cid), text))
+        return list(found.values())
+
+    def looks_claimed(self, cid: str) -> bool:
+        """The model suggests the claimed failure. This picks inputs and decides nothing.
+
+        Only the native run tells what a call did that its description does not cover.
+        """
+        answer = self.answers[cid]
         if self.question.endless:
             return answer.run.status == "fuel" and not answer.unset
         if not answer.broken:
             return False
+        lines = {(p.path, n) for p in self.question.claim.locations if p.start_line
+                 for n in range(p.start_line, (p.end_line or p.start_line) + 1)}
+        if answer.uncovered and (failed := self.in_call(cid)) is not None:
+            return failed.reproduced and failed.kind in self.question.claimed and (not lines or failed.place in lines)
         endings, status = self.question.endings, answer.run.status
         if RunEnding.ABORTS in endings and (status == "aborted" or answer.run.kind == "trap"):
             return not answer.refused
@@ -1092,8 +1403,6 @@ class _Runs(_Asked):
             counts = {"ok": plain, "threw": RunEnding.THROWS in endings}.get(status, False)
             return counts and not answer.refused and self.start == self.question.start
         runs = [r for r in (answer.run, answer.relaxed) if r is not None and r.status == "ub"]
-        lines = {(p.path, n) for p in self.question.claim.locations if p.start_line
-                 for n in range(p.start_line, (p.end_line or p.start_line) + 1)}
         for r in runs:
             here = r.site and self.locate(r.site)
             place = here and in_target(*here)
@@ -1124,20 +1433,44 @@ class _Runs(_Asked):
         return SourceLocation(path, line, line, function=name if name and len(name) <= 1000 else None,
                               line_sha256=digest)
 
-    def reproduction(self, failure: Failure) -> NativeReproduction:
-        assert self.folder is not None
+    @cached_property
+    def typed(self) -> Typed:
+        return Typed.of(self.comparer, self.start, self.plan.translated)
+
+    @cached_property
+    def said(self) -> stated.Stated:
+        return stated.read(self.start.statement, self.start.space)
+
+    def keys_ascending(self, cid: str) -> bool | None:
+        """Whether each ``std::map`` of an input has its keys in order. The native run starts from the same bytes."""
+        given, typed = input_of(cid), self.typed
+        if given not in self.ordered:
+            self.ordered[given] = ascending(Changing(typed.types, typed.rows, self.said, self.cases[given], (),
+                                                     random.Random(0), typed.held))
+        return self.ordered[given]
+
+    def ruled_out(self, cid: str) -> bool:
+        """Whether no failure of a run can confirm: its input breaks the contract's limits, or has a map that no
+        program is known to build."""
+        return self.answers[cid].within is False or keys_problem(
+            self.keys_ascending(cid), self.start.function_id, self.question.contract) is not None
+
+    def reproduction(self, cid: str, failure: Failure) -> NativeReproduction:
+        folder = self.folders[input_of(cid)]
         name = "memory" if failure.memory_build else "address"
         level = self.question.level(self.start)
         direct = " The function was called directly, not from an entry function of the component."
         how = direct if level is ReproductionLevel.FUNCTION_HARNESS else ""
+        scripted = scripted_answers(self.answers[cid].calls, self.case(cid)) if self.plan.chosen else ()
         return NativeReproduction(level, self.start.function_id, self.question.setup(self.start),
                                   failure.reproduced, failure.observation[:1900] + how,
-                                  _digest(self.folder / name), _digest(self.folder / f"{name}.out"))
+                                  _digest(folder / name), _digest(folder / f"{name}.out"), scripted,
+                                  self.keys_ascending(cid))
 
     @property
     def files(self) -> tuple[Path, ...]:
         """The native binaries and what they printed."""
-        return native_files(self.folder) if self.folder else ()
+        return tuple(f for folder in dict.fromkeys(self.folders.values()) for f in native_files(folder))
 
 
 @dataclass
@@ -1177,10 +1510,11 @@ def search(question: Question, budget: Budget = Budget()) -> SearchResult:  # no
     for n, one in enumerate(versions):
         found = _search(one, budget, question.folder / f"version{n}")
         tried[one.start.function_id] = found
-        if found.as_claimed and not any(_shortfall(found)):
+        if found.as_claimed and not any(_shortfall(found, question.contract)):
             break
     own = tried[question.proposition.function_id]
-    best = min((r for r in tried.values() if r.counterexample is not None), key=_shortfall, default=own)
+    best = min((r for r in tried.values() if r.counterexample is not None),
+               key=lambda found: _shortfall(found, question.contract), default=own)
     compared = [r.compared for r in tried.values() if r.compared is not None]
     return SearchResult(
         best.counterexample, best.as_claimed, own.satisfiability, own.exercised,
@@ -1243,34 +1577,38 @@ def _breaks(asked: _Asked, cid: str) -> str:
     where = f" at {place[0].removeprefix(TARGET)}:{place[1]}" if place else ""
     ended = {"ub": f"has undefined behaviour ({run.kind}){where}", "threw": f"throws ({run.detail})",
              "aborted": f"stops the program ({run.detail})"}.get(run.status, "returns")
+    if (calls := asked.answers[cid].uncovered) and calls[0] < len(run.calls):
+        ended = f"calls {run.calls[calls[0]].detail.split()[0]} in a way that its description does not cover"
     given = "; ".join(f"{v.name} = {v.value}" for v in asked.values(cid) if v.name != "case")
     why = " only because it reads bytes that the input leaves unset" if asked.answers[cid].unset else ""
     return (f"The model {ended} on an allowed input, and the statement is false there{why}. "
             f"Input: {given or 'no arguments'}.")[:4000]
 
 
-def _shortfall(result: SearchResult) -> tuple[bool, ...]:
+def _shortfall(result: SearchResult, contract: ComponentContract) -> tuple[bool, ...]:
     """What keeps a version's counterexample from confirming the finding, most important first."""
     example = result.counterexample
     assert example is not None
     native = example.native
-    return (not result.as_claimed, example.satisfies_limits is False, native is None or not native.reproduced,
+    return (not result.as_claimed,
+            example.satisfies_limits is False or native is not None and map_problem(native, contract) is not None,
+            native is None or not native.reproduced,
             native is None or native.level is ReproductionLevel.FUNCTION_HARNESS, not example.satisfies_preconditions)
 
 
 def _search(question: Question, budget: Budget, work: Path) -> SearchResult:
     """The search for one function."""
     comparer, frozen = question.comparer, question.proposition.ref.sha256
-    runs = _Runs(comparer, question.start, question=question, root=comparer.capture.source_root)
+    runs = _Runs(comparer, question.start, question=question, root=comparer.capture.source_root, work=work / "native")
     try:
         for n in range(budget.rounds):
             runs.ask(runs.generate(str(n), budget.cases, budget.seed + n))
             allowed, seen = runs.allowed, runs.seen()
             if None not in seen.values() and any(
-                    a.within is not False and runs.looks_claimed(a) for a in allowed.values()):
+                    runs.looks_claimed(cid) and not runs.ruled_out(cid) for cid in allowed):
                 break
-        answered = [cid for cid, a in allowed.items() if a.run.status in ANSWERED]
-        runs.replay(answered, work / "native")
+        answered = [cid for cid, a in allowed.items() if a.answered]
+        runs.replay(answered)
     except NotRun as e:
         return SearchResult(reason=str(e))
     log = work / "search.jsonl"
@@ -1301,8 +1639,8 @@ def _search(question: Question, budget: Budget, work: Path) -> SearchResult:
         example, as_claimed, SatisfiabilityCheck(frozen, bool(allowed), assumptions is Assumptions.SATISFIED, witnesses, log_sha256),
         {name: runs.values(cid) for name, cid in seen.items() if cid}, assumptions,
         len(inputs_of(runs.answers)), len(inputs_of(allowed)), len(inputs_of(failures)),
-        dict(Counter(status for _, status in {(input_of(cid), a.run.status) for cid, a in allowed.items()}
-                     if status not in ANSWERED)),
+        dict(Counter(status for _, status in {(input_of(cid), a.run.status) for cid, a in allowed.items()
+                                              if not a.answered})),
         tuple(differences.disagreements.values()), tuple(differences.unmatched.values()),
         _breaks(runs, unset) if unset else "", notes, "", (log, *runs.files, *more), {},
         differences.compared, dict(differences.not_compared), runs.smallest(differences, log_sha256))
@@ -1311,17 +1649,19 @@ def _search(question: Question, budget: Budget, work: Path) -> SearchResult:
 def _best(runs: _Runs, failures: Mapping[str, Failure], log_sha256: str) -> tuple[Counterexample | None, bool]:
     """The most useful failing input: the claimed failure, then another native failure, then the rest.
 
-    Among equals, an input within the contract's limits comes first, because only that one can confirm.
+    Among equals, an input that can confirm comes first: one within the contract's limits, with maps that a
+    program can build. Then comes the one with the fewest answers that the independent check has to judge.
     """
     question = runs.question
     rows = []
     for cid, failure in failures.items():
         example = Counterexample(question.proposition.ref.sha256, runs.values(cid), True, failure.kind,
-                                 runs.site(failure), log_sha256, runs.reproduction(failure), version=question.version,
+                                 runs.site(failure), log_sha256, runs.reproduction(cid, failure), version=question.version,
                                  satisfies_limits=runs.answers[cid].within, ending=failure.ending)
         matches = counterexample_matches(question.claim, question.proposition, example, question.shared)
         rows.append(((not (failure.reproduced and matches), not failure.reproduced, not matches,
-                      runs.answers[cid].within is False, runs.size(cid), cid), example))
+                      runs.ruled_out(cid), len(example.native.scripted) if example.native else 0, runs.size(cid), cid),
+                     example))
     if not rows:
         return None, False
     rank, example = min(rows, key=lambda row: row[0])
@@ -1333,15 +1673,16 @@ def _from_entry(question: Question, budget: Budget, example: Counterexample,
     """Make the failure of an internal function happen again from an entry function.
 
     Returns the example with the native run that starts at the entry and the files of that run, or
-    the unchanged example with the reasons. A run that breaks the limits of its entry is used only when
-    no other was found, and the reasons then say so.
+    the unchanged example with the reasons. A run that breaks the limits of its entry, or has a map that no
+    program is known to build, is used only when no other was found, and the reasons then say so.
     """
     if example.ending is RunEnding.THROWS:
         return example, ("a native run does not say where an exception was thrown, so none was followed from an entry",), ()
     library, notes = question.comparer.library, []
     beyond: tuple[Counterexample, tuple[Path, ...]] | None = None
     for n, entry in enumerate(question.entries):
-        runs = _Runs(question.comparer, entry, question=question, root=question.comparer.capture.source_root)
+        runs = _Runs(question.comparer, entry, question=question, root=question.comparer.capture.source_root,
+                     work=work / str(n))
         if question.level(entry) is not ReproductionLevel.COMPONENT_ENTRY:
             notes.append(f"{entry.function_id} is not an entry function in the contract")
             continue
@@ -1352,32 +1693,33 @@ def _from_entry(question: Question, budget: Budget, example: Counterexample,
         try:
             for k in range(budget.rounds):
                 runs.ask(runs.generate(str(k), budget.cases, budget.seed + k))
-                likely = [cid for cid, a in runs.answers.items() if a.allowed and runs.looks_claimed(a)]
-                if any(runs.answers[cid].within is not False for cid in likely):
+                likely = [cid for cid, a in runs.answers.items() if a.allowed and runs.looks_claimed(cid)]
+                if not all(runs.ruled_out(cid) for cid in likely):
                     break
-            likely.sort(key=lambda cid: (runs.answers[cid].within is False, runs.size(cid), cid))
-            runs.replay(likely, work / str(n), VARIANT_RUNS)
+            likely.sort(key=lambda cid: (runs.ruled_out(cid), runs.size(cid), cid))
+            runs.replay(likely, VARIANT_RUNS)
         except NotRun as e:
             notes.append(f"{entry.function_id}: {e}"[:2000])
             continue
         log = work / f"{n}.jsonl"
         runs.write(log, question.proposition.ref.sha256, seed=budget.seed, entry=entry.function_id, search_log_sha256=example.log_sha256)
-        broke_limits = False
+        ruled_out = False
         for cid in runs.native:
-            failure, within = runs.failure(cid), runs.answers[cid].within
+            failure = runs.failure(cid)
             if failure.reproduced and (failure.kind, failure.ending, runs.site(failure)) == (
                     example.model_error, example.ending, example.site):
-                native = runs.reproduction(failure)
+                native = runs.reproduction(cid, failure)
                 inputs = ", ".join(f"{v.name} = {v.value}" for v in runs.values(cid) if v.name != "case")
                 said = f"{native.observation} Called from {entry.function_id} with {inputs}; case {cid} in the log."
                 native = replace(native, observation=said[:2000])
-                found = replace(example, native=native, log_sha256=_digest(log), satisfies_limits=within)
-                if within is not False:
+                found = replace(example, native=native, log_sha256=_digest(log),
+                                satisfies_limits=runs.answers[cid].within)
+                if not runs.ruled_out(cid):
                     return found, (), (log, *runs.files)
-                beyond, broke_limits = beyond or (found, (log, *runs.files)), True
+                beyond, ruled_out = beyond or (found, (log, *runs.files)), True
         tried = len(inputs_of(runs.allowed))
-        notes.append(f"{entry.function_id}: only inputs that break the contract's limits led to the same failure"
-                     if broke_limits else
+        notes.append(f"{entry.function_id}: only inputs that break the contract's limits, or whose maps are not known "
+                     "to be in order, led to the same failure" if ruled_out else
                      f"{entry.function_id}: none of {tried} allowed inputs led to the same failure")
     if beyond is not None:
         return beyond[0], tuple(notes), beyond[1]
@@ -1388,7 +1730,7 @@ def _outside(runs: _Runs, log_sha256: str) -> Counterexample | None:
     """An input the contract rules out that fails as claimed. It shows what the assumptions carry."""
     question = runs.question
     for cid, a in sorted(runs.answers.items(), key=lambda row: (runs.size(row[0]), row[0])):
-        if a.allowed or not a.broken or a.run.site is None:
+        if a.allowed or not a.broken or a.run.status != "ub" or a.run.site is None:
             continue
         kinds, here = MODEL_KINDS[a.run.kind], runs.locate(a.run.site)
         kind = one_kind(kinds & runs.use(a.run.site) if kinds == ACCESS else kinds, question.claimed)
@@ -1460,7 +1802,7 @@ def edited(question: Question, edit: Edit, folder: Path) -> Comparer:
     build = LeanBuild(comparer.build.runner, comparer.build.folder.with_name(comparer.build.folder.name + "-variants"))
     return Comparer(Library(project, library.canonical, given=library.given),
                     Capture(old.source_root, new.compilers, {**old.units, **new.units}, new.mounts),
-                    comparer.executor, build, folder)
+                    comparer.executor, build, folder, comparer.descriptions, comparer.leaving_out_throws)
 
 
 def _ending(question: Question, runs: _Runs, ids: Sequence[str]) -> list[str]:
@@ -1490,12 +1832,12 @@ def attempt(question: Question, edit: Edit, comparer: Comparer, original: Iterab
         digest = model_digest(comparer.library, key, support_digest())
         if digest == model_digest(library, key, support_digest()):
             return Attempt(edit, "same model", version=version), None
-        runs = _Runs(comparer, question.start, question=question, root=comparer.work / "edited",
+        runs = _Runs(comparer, question.start, question=question, root=comparer.work / "edited", work=folder / "native",
                      rounds=ENDLESS_ROUNDS if question.endless else None)
         cases = runs.generate("variant", budget.cases, budget.seed)
         before = models(library, (one.key for one in question.versions))
         runs.ask(cases | {f"original.{i}": case for i, case in enumerate(original)}, before)
-        likely = sorted((cid for cid, a in runs.allowed.items() if runs.looks_claimed(a)),
+        likely = sorted((cid for cid in runs.allowed if runs.looks_claimed(cid)),
                         key=lambda cid: (runs.size(cid), cid))
         if question.endless and likely:
             likely = _ending(question, runs, likely)
@@ -1505,12 +1847,12 @@ def attempt(question: Question, edit: Edit, comparer: Comparer, original: Iterab
         return Attempt(edit, e.stage, e.detail, version), None
     if not likely:
         broken = [cid for cid, a in runs.allowed.items() if a.broken]
-        kinds = Counter(runs.answers[cid].run.kind or "property" for cid in broken)
-        ended = any(a.allowed and a.run.status in ANSWERED for a in runs.answers.values())
+        kinds = Counter(runs.answers[cid].run.kind or ("call" if runs.answers[cid].uncovered else "property") for cid in broken)
+        ended = any(a.answered for a in runs.allowed.values())
         result = "fails elsewhere" if broken else "statement holds" if ended else "no answer from Lean"
         return Attempt(edit, result, ", ".join(sorted(kinds)), version), None
     try:
-        runs.replay(likely, folder / "native", ENDLESS_RUNS if question.endless else VARIANT_RUNS)
+        runs.replay(likely, ENDLESS_RUNS if question.endless else VARIANT_RUNS)
     except NotRun as e:
         return Attempt(edit, e.stage, e.detail, version), None
     log = folder / "variant.jsonl"

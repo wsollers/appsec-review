@@ -739,7 +739,7 @@ def test_timeout_stepdown_ladder_content_filter_fallback_and_distinct_model_toke
         if len(seen_cf) == 1:
             raise ProviderError("blocked by cyber filter", retryable=False, code="content_filter")
         if len(seen_cf) == 2:
-            raise ModelTimeout("hydrogen high timed out")
+            raise ModelTimeout("the first fallback model timed out")
         return ModelResult({"schema": TURN_SCHEMA, "action": "final", "result": {"ok": True}}, 120, 25)
 
     cf_out = run_cell(
@@ -756,12 +756,13 @@ def test_timeout_stepdown_ladder_content_filter_fallback_and_distinct_model_toke
         sleep=lambda _s: None,
     )
     assert cf_out.record.status is CellStatus.SUCCEEDED
+    # A refused request goes through the fallback models within the same attempt; a timeout there means the next one.
     assert seen_cf == [
         ("gemini-4-neon", "high"),
+        ("gemini-helium", "high"),
         ("gemini-4-hydrogen", "high"),
-        ("gemini-4-hydrogen", "medium"),
     ]
-    att1 = json.loads(cf_out.receipt_paths[0].read_text(encoding="utf-8"))
-    att3 = json.loads(cf_out.receipt_paths[2].read_text(encoding="utf-8"))
-    assert att1["failure_code"] == "content_filter" and att1["reason"] == "content_filter"
-    assert att3["effective_model"] == "gemini-4-hydrogen" and att3["reasoning"] == "medium"
+    receipt, = (json.loads(path.read_text(encoding="utf-8")) for path in cf_out.receipt_paths)
+    assert receipt["effective_model"] == "gemini-4-hydrogen"
+    assert cf_out.refusal_fallback["refused_models"] == ["gemini-4-neon"]
+    assert cf_out.refusal_fallback["failed_models"] == [{"model": "gemini-helium", "reason": "timeout"}]

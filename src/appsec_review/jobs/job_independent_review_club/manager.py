@@ -36,7 +36,8 @@ from appsec_review.debug_symbols.inlining import (
 )
 from appsec_review.guidance.compose import compose_bundle, load_registry, pin_bundle, render_prompt
 from appsec_review.inference import ModelOutputError, ModelResult, ReviewModelRequest
-from appsec_review.inference.cyber_filter import is_cyber_policy_rejection
+from appsec_review.inference.cyber_filter import is_cyber_policy_rejection, is_cyber_refusal_exception
+from appsec_review.inference.refusal_fallback import FALLBACK_PROVIDER, unanswered_refusal
 from appsec_review.inference.errors import CopilotRoutingError, ExecutionLimit, ProviderError
 from appsec_review.inference.execution import CallContext
 from appsec_review.inference.response_remediation import resolve_response_remediation_attempts
@@ -225,6 +226,10 @@ def _is_reconcile_cyber_refusal(payload: Mapping[str, Any] | None) -> bool:
     lowered = summary.lower()
     normalized = lowered.replace("’", "'")
     return any(marker in lowered or marker in normalized for marker in _RECONCILE_REFUSAL_MARKERS)
+
+
+def _is_refused_reconcile_turn(turn: Any) -> bool:
+    return isinstance(turn, Mapping) and _is_reconcile_cyber_refusal(turn.get("result"))
 
 _REVIEWER_PERSONA_PAIRS: tuple[tuple[str, str], ...] = (
     ("network_api_surface", "memory_safety_native"),
@@ -4968,6 +4973,8 @@ class _AssignmentOutcome:
     returned_before_cutoff: bool = False
     retryable_failure: bool = False
     failure_gap: dict[str, Any] | None = None
+    # A model of the refusal fallback's provider refused and no other model answered.
+    refused: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -6282,7 +6289,7 @@ class ClubManager:
                 usage = Usage.from_result(None)
                 dispatched = False
                 call_status = "failed"
-                self._budget.enter_inflight(model_cfg.model)
+                self._budget.enter_inflight(request.model)
                 try:
                     dispatched = True
                     res = self._infer(request, timeout_seconds=clipped)
@@ -6303,7 +6310,7 @@ class ClubManager:
                     last_exc.append(exc)
                     raise
                 finally:
-                    self._budget.exit_inflight(model_cfg.model)
+                    self._budget.exit_inflight(request.model)
                     dur_ms = max(0, (self._clock_ns() - t0) // 1_000_000)
                     self._budget.settle_call(reservation_id, usage=usage, dispatched=dispatched)
                     if dispatched:
@@ -6340,6 +6347,7 @@ class ClubManager:
                     launch_allowed=lambda: (
                         not self._store.is_expired() and self._store.effective_worker_timeout() > 0
                     ),
+                    refused_reply=_is_refused_reconcile_turn if task == TASK_RECONCILE else None,
                     execution_context=CallContext(
                         self._run_root,
                         self._run_id,
@@ -6403,7 +6411,7 @@ class ClubManager:
                 actor = ActorRecord(
                     actor_id=make_id("actor", 1, {"cell_id": cid, "participant_id": token.participant_id}),
                     provider=model_cfg.provider,
-                    model=model_cfg.model,
+                    model=outcome.answered_model or model_cfg.model,
                     conversation_id=f"{cid}:{lease.attempt_id}",
                 )
                 if self._store.is_expired():
@@ -6465,7 +6473,10 @@ class ClubManager:
                 )
 
             root_exc = caught_exc if caught_exc is not None else (last_exc[-1] if last_exc else None)
-            fail_lifecycle, fail_layer, err_detail = _classify_failure(root_exc, outcome)
+            nobody_answered = caught_exc is None and unanswered_refusal(outcome)
+            # After a refusal the last error can be a fallback model's; the outcome names all of them.
+            fail_lifecycle, fail_layer, err_detail = _classify_failure(
+                None if nobody_answered else root_exc, outcome)
             self._store.finalize_assignment(
                 token,
                 lease.assignment_id,
@@ -6487,7 +6498,7 @@ class ClubManager:
                 receipt_sha256=receipt_sha,
                 metadata={"lifecycle": fail_lifecycle.value, "failure_layer": fail_layer.value},
             )
-            is_retryable = _is_retryable_assignment_failure(root_exc, fail_layer)
+            is_retryable = not nobody_answered and _is_retryable_assignment_failure(root_exc, fail_layer)
             fail_gap = producer_gap(
                 GapCode.PRODUCER_FAILED,
                 f"club worker {role.value} failed in {phase_name} on {area.area_id} ({fail_layer.value}): {err_detail}",
@@ -6507,6 +6518,9 @@ class ClubManager:
                 seen_identities=frozenset(),
                 retryable_failure=is_retryable,
                 failure_gap=fail_gap,
+                refused=nobody_answered or (
+                    model_cfg.provider == FALLBACK_PROVIDER and root_exc is not None
+                    and is_cyber_refusal_exception(root_exc)),
             )
 
     def _select_and_claim_area(
@@ -7642,7 +7656,13 @@ class ClubManager:
             if primary_outcome.failure_gap is not None:
                 self._add_gap(primary_outcome.failure_gap)
             return primary_outcome
-        rescue_target = self._resolve_reconcile_rescue_target(primary_cfg)
+        # A refused Copilot request has already been to every model of the refusal fallback, or the
+        # fallback is switched off. The rescue is for timeouts and other errors.
+        rescue_target = (
+            None
+            if primary_outcome.refused or (primary_refused and primary_cfg.provider == FALLBACK_PROVIDER)
+            else self._resolve_reconcile_rescue_target(primary_cfg)
+        )
         if rescue_target is None:
             if primary_outcome.failure_gap is not None:
                 self._add_gap(primary_outcome.failure_gap)
@@ -9680,6 +9700,13 @@ class ClubManager:
                         or _is_reconcile_cyber_refusal(primary_ans_outcome.payload)
                     )
                     and preferred_profile == "astra"
+                    and not (
+                        answer_model_cfg.provider == FALLBACK_PROVIDER
+                        and (
+                            primary_ans_outcome.refused
+                            or _is_reconcile_cyber_refusal(primary_ans_outcome.payload)
+                        )
+                    )
                     and "default" in self._settings.models
                     and (
                         self._settings.models["default"].provider,

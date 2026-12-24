@@ -19,6 +19,7 @@ from appsec_review.lean.compare.descriptions import (
 )
 from appsec_review.lean.compare.judge import Case, Run, parse
 from appsec_review.lean.compare.run import Comparer, Comparison, read_runs
+from appsec_review.lean.determination.frame import Code
 from appsec_review.lean.determination.model import ModelVariable
 from appsec_review.lean.determination.outside import Outside, Signature
 from appsec_review.lean.extract.library import Library
@@ -198,11 +199,41 @@ def test_a_description_that_cannot_be_checked_leaves_the_other_functions_alone(s
         ("returns; changes ptr(ptr(arg1)), 4; changes arg1, 8", ("changes ptr(ptr(arg1)), 4",)),
         ("returns or throws", ("throws",)),
         ("returns or ends", ()),
+        ("returns; changes arg1, 8; creates; ensures result.toInt = 0 \u2192 created(ptr(arg1))", ("creates",)),
+        ("returns; requires arg1 \u2260 null; releases linked(x, arg1, ptr(x + 8))",
+         ("releases linked(x, arg1, ptr(x + 8), from_heap(x))",)),
     ],
 )
 def test_what_no_chosen_answer_does_is_listed(text: str, left: tuple[str, ...]) -> None:
-    """The choice looks one pointer deep, and it never throws."""
+    """The choice looks one pointer deep, never throws, returns every new object and releases one entry of a list."""
     assert untried(described("i32 (ptr)", text)) == left
+
+
+@pytest.mark.parametrize(
+    ("text", "left"),
+    [
+        ("returns; creates; ensures created(result)", ()),
+        ("returns; creates", ()),
+        ("returns; changes arg1, 8; creates; ensures created(result) \u2227 created(ptr(arg1))", ("creates",)),
+    ],
+)
+def test_a_new_object_can_only_be_the_result(text: str, left: tuple[str, ...]) -> None:
+    assert untried(described("ptr (ptr)", text)) == left
+
+
+def test_a_pointer_in_a_variable_that_the_call_may_change_is_listed() -> None:
+    kind = Signature.read("fill, compiled as void (), is not modeled.")
+    rows = [ModelVariable(name, name, "int *", 8, False) for name in ("head", "tail")]
+
+    def left(text: str, code: Code, *pointers: str) -> tuple[str, ...]:
+        return untried(Outside.read("external:fill", kind, (), text, rows, code), pointers)
+
+    both = ("changes variables (the pointers in head, tail)",)
+    assert left("returns; changes variables", Code(), "tail", "head") == both
+    assert left("returns; changes variables", Code()) == ()
+    assert left("returns", Code(written=("head",)), "head", "tail") == ("changes variables (the pointers in head)",)
+    assert left("returns", Code(library=True), "head", "tail") == ()
+    assert left("returns", Code(library=True, outer=("tail",)), "head", "tail") == ("changes variables (the pointers in tail)",)
 
 
 def test_a_description_whose_memory_depends_on_the_result_has_its_own_reason() -> None:

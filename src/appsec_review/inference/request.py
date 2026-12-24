@@ -108,6 +108,8 @@ class ModelResult:
     peak_input_tokens: int | None = None
     model_limits: Mapping[str, Any] | None = None
     model_answer: Mapping[str, Any] | None = None
+    # Set when another model refused this request or an earlier one of its conversation.
+    refusal_fallback: Mapping[str, Any] | None = None
 
 
 class Infer(Protocol):

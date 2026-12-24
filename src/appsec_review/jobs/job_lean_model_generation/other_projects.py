@@ -92,7 +92,8 @@ class Files:
     """The files of the target, with a search for what a file may include.
 
     The search compares only the last part of an included path. So it finds too much and never too little, except
-    for an ``#include`` of a macro, which can be any header.
+    for an ``#include`` of a macro, which can be any header, and for a file that is not here, such as one that
+    the build writes. That one may include any header too.
     """
 
     paths: Mapping[str, Path]
@@ -113,9 +114,10 @@ class Files:
             return stream.read(READ_BYTES).decode("utf-8", "replace")
 
     def includes(self, path: str) -> tuple[frozenset[str], bool]:
-        """The files of the target that ``path`` may include itself, and whether one of its lines names a macro."""
+        """The files of the target that ``path`` may include itself, and whether it may include any other header."""
         if path not in self._found:
-            names, macro = set(), False
+            file = self.paths.get(path)
+            names, macro = set(), file is None or not file.is_file()
             for words in INCLUDE.findall(re.sub(r"\\\r?\n", "", self.text(path))):
                 named = re.match(r'"([^"]+)"|<([^>]+)>', words)
                 macro |= named is None

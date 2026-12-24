@@ -157,6 +157,10 @@ class NativeReproduction:
     limits. ``reproduced`` also means that the inputs met the preconditions of the function the run
     started at. ``scripted`` lists what stand-ins for outside functions answered in this run. A run of
     the whole program has none.
+
+    ``map_keys_ascending`` says whether every ``std::map`` that the run started with had its keys in order, as in
+    any program. It is false when one did not, and null when that is not known for a map in the conditions of
+    ``started_at``, or when they name none.
     """
 
     level: ReproductionLevel
@@ -167,6 +171,7 @@ class NativeReproduction:
     binary_sha256: str
     log_sha256: str
     scripted: tuple[ScriptedAnswer, ...] = ()
+    map_keys_ascending: bool | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> NativeReproduction:
@@ -174,11 +179,14 @@ class NativeReproduction:
         result = cls(read.enum("level", ReproductionLevel), read.identifier("started_at"),
                      read.scalars("setup", "identifier"), read.boolean("reproduced"), read.text("observation"),
                      read.sha256("binary_sha256"), read.sha256("log_sha256"),
-                     read.items("scripted", ScriptedAnswer.from_mapping))
+                     read.items("scripted", ScriptedAnswer.from_mapping),
+                     read.optional("map_keys_ascending", read.boolean))
         read.done()
         unique_by(result.scripted, lambda row: row.content_sha256, f"{where}.scripted")
         if result.scripted and result.level is ReproductionLevel.PROGRAM:
             raise ValueError(f"{where} is a run of the whole program, so nothing in it can be a stand-in")
+        if result.map_keys_ascending is not None and result.level is ReproductionLevel.PROGRAM:
+            raise ValueError(f"{where} is a run of the whole program, which builds its maps itself")
         return result
 
 
@@ -421,6 +429,28 @@ class FactUse:
 
 
 @dataclass(frozen=True, slots=True)
+class UnchangingMember:
+    """A member of an object's class that a fact needs no proof for, because it cannot change the object.
+
+    ``key`` is its inventory key. The compiled code of every program of the contract was followed: the
+    function never runs there, or it writes no byte the fact speaks of and releases none. Functions of the
+    target that it calls were followed too and count for themselves. What a function outside the build
+    changes comes from a written rule, which nobody proved.
+    """
+
+    fact: str
+    key: str
+    name: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> UnchangingMember:
+        read = Fields(raw, where)
+        result = cls(read.identifier("fact"), read.text("key", 5000), read.text("name", 5000))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class BuildUse:
     """The build a decision is about, and how the deployed program differs from it.
 
@@ -603,7 +633,8 @@ class SharedPart:
     """What a decision rests on in another contract, because functions there keep the same facts.
 
     ``facts`` is what had to be proved for those functions, and the rest is what the proofs rely on.
-    ``rests_on`` names the differences to the deployed program that touch any of it.
+    ``rests_on`` names the differences to the deployed program that touch any of it. ``unchanging`` are
+    the members for which the facts need no proof there.
     """
 
     contract: DocumentRef
@@ -613,6 +644,7 @@ class SharedPart:
     correspondence: tuple[CorrespondenceUse, ...]
     checks: tuple[CheckUse, ...]
     rests_on: tuple[str, ...]
+    unchanging: tuple[UnchangingMember, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> SharedPart:
@@ -623,10 +655,14 @@ class SharedPart:
             read.items("assumptions", AssumptionUse.from_mapping, limit=MODEL_LIST_LIMIT),
             read.items("correspondence", CorrespondenceUse.from_mapping, limit=100_000),
             read.items("checks", CheckUse.from_mapping, limit=MODEL_LIST_LIMIT),
-            read.scalars("rests_on", "identifier"))
+            read.scalars("rests_on", "identifier"), _unchanging(read))
         read.done()
         _check_uses(result, where)
         return result
+
+
+def _unchanging(read: Fields) -> tuple[UnchangingMember, ...]:
+    return read.optional("unchanging", lambda name: read.items(name, UnchangingMember.from_mapping, limit=100_000)) or ()
 
 
 def _check_uses(row: SharedPart | DeterminationResult, where: str) -> None:
@@ -634,6 +670,7 @@ def _check_uses(row: SharedPart | DeterminationResult, where: str) -> None:
     unique_by(row.assumptions, lambda item: item.assumption_id, f"{where}.assumptions")
     unique_by(row.correspondence, lambda item: item.function_id, f"{where}.correspondence")
     unique_by(row.checks, lambda item: f"{item.subject.value}:{item.subject_id}", f"{where}.checks")
+    unique_by(row.unchanging, lambda item: f"{item.fact}:{item.key}", f"{where}.unchanging")
 
 
 def _check_ruled_out(row: DeterminationResult, inputs: tuple[RuledOutInput, ...]) -> None:
@@ -679,6 +716,8 @@ class DeterminationResult(Document):
     input. Every refutation says so, and none needed is an empty list. Other outcomes have ``None``.
     ``standing_assumptions`` is what a refutation takes for granted because it relies on ``facts`` or
     on those under ``shared``. Nobody checks it. A confirmed result relies on no fact.
+    ``unchanging`` are the members of the objects' classes for which ``facts`` needs no proof, although the
+    contract does not mention them.
     """
 
     SCHEMA: ClassVar[str] = DETERMINATION_RESULT_SCHEMA
@@ -715,6 +754,7 @@ class DeterminationResult(Document):
     shared: tuple[SharedPart, ...] = ()
     ruled_out_inputs: tuple[RuledOutInput, ...] | None = optional_field(None)
     standing_assumptions: tuple[StandingAssumption, ...] = optional_field(())
+    unchanging: tuple[UnchangingMember, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> DeterminationResult:
@@ -747,6 +787,7 @@ class DeterminationResult(Document):
             read.optional("ruled_out_inputs", lambda name: read.items(
                 name, RuledOutInput.from_mapping, limit=64)),
             read.optional("standing_assumptions", lambda name: read.enums(name, StandingAssumption)) or (),
+            _unchanging(read),
         )
         read.done()
         _check_uses(result, "result")

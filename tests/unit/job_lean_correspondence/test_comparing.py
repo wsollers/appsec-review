@@ -76,7 +76,7 @@ def test_an_image_that_cannot_be_used_is_told_from_other_failures(
                                      SimpleNamespace(compare=compare), images)
 
     with pytest.raises(expected, match=reason):
-        comparisons.compare("src/packet.cpp", ["parse"])
+        comparisons.compare("src/packet.cpp", ["parse"], {})
 
 
 def test_an_image_failure_that_was_overcome_is_not_blamed_for_a_later_one() -> None:
@@ -90,4 +90,4 @@ def test_an_image_failure_that_was_overcome_is_not_blamed_for_a_later_one() -> N
     images.fault = str(ImageMismatchError("local image digest mismatch"))
 
     with pytest.raises(LeanBuildError, match="another failure"):
-        comparisons.compare("src/packet.cpp", ["parse"])
+        comparisons.compare("src/packet.cpp", ["parse"], {})

@@ -1830,6 +1830,7 @@ def build_job(
                     )
                     from appsec_review.runtime import execution_safety as safety
                     from appsec_review.inference.execution import CallContext, Execution, RetryPolicy
+                    from appsec_review.inference.refusal_fallback import refusal_fallback_of, with_refusals
                     import subprocess
                     base_model_request = ModelRequest(
                         schema=INFERENCE_PROPOSAL_SCHEMA, persona="build_supply_chain",
@@ -1950,12 +1951,18 @@ def build_job(
                                     role=base_model_request.role,
                                     cell_id=_display(case_id),
                                     provider=base_model_request.provider,
-                                    model=base_model_request.model,
+                                    model=(engine.last_request or base_model_request).model,
                                     context=call_ctx,
                                     run_root=unit.job.run_root,
                                     job_id="job_post_build_security_assessment",
                                 )
                             accepted = True
+                            answered = refusal_fallback_of(proposal)
+                            if answered is not None:
+                                assert engine.last_request is not None
+                                model_identity.update(
+                                    model=engine.last_request.model, reasoning=engine.last_request.reasoning,
+                                    refusal_fallback=answered)
                             break
                         except (ModelOutputError, CopilotRoutingError, ProviderError, TimeoutError, subprocess.TimeoutExpired, ExecutionLimit) as exc:
                             if isinstance(exc, CopilotRoutingError) and (safety.active() or exc.__cause__ is not None):
@@ -1990,7 +1997,7 @@ def build_job(
                                         role=base_model_request.role,
                                         cell_id=_display(case_id),
                                         provider=base_model_request.provider,
-                                        model=base_model_request.model,
+                                        model=(engine.last_request or base_model_request).model,
                                         context=call_ctx,
                                         run_root=unit.job.run_root,
                                         job_id="job_post_build_security_assessment",
@@ -2014,7 +2021,7 @@ def build_job(
                                         role=base_model_request.role,
                                         cell_id=_display(case_id),
                                         provider=base_model_request.provider,
-                                        model=base_model_request.model,
+                                        model=(engine.last_request or base_model_request).model,
                                         context=call_ctx,
                                         run_root=unit.job.run_root,
                                         job_id="job_post_build_security_assessment",
@@ -2033,7 +2040,7 @@ def build_job(
                                         role=base_model_request.role,
                                         cell_id=_display(case_id),
                                         provider=base_model_request.provider,
-                                        model=base_model_request.model,
+                                        model=(engine.last_request or base_model_request).model,
                                         context=call_ctx,
                                         run_root=unit.job.run_root,
                                         job_id="job_post_build_security_assessment",
@@ -2046,7 +2053,9 @@ def build_job(
                         finally:
                             calls = engine.calls
                     if not accepted:
-                        gaps.append(f"build-security inference failed after bounded retries ({type(last_error).__name__})")
+                        gaps.append(with_refusals(
+                            f"build-security inference failed after bounded retries ({type(last_error).__name__})",
+                            last_error))
                         result = {"observations": [], "rejections": [], "confirmed_count": 0,
                                   "refuted_count": 0, "unvalidated_count": 0}
             if result.get("rejections"):

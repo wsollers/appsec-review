@@ -88,6 +88,11 @@ one after the other: the first call wrote 68,011 of its 69,371 input tokens to t
 68,416 and wrote 951. Calls that start at the same time weren't measured. Each may write the text itself, so
 let one call finish before starting several in parallel.
 
+A `ModelAgent` (`lean/asking.py`) with a `fixed_text_name` sends such requests. It leaves out of the message each
+section of its guidance bundle that the fixed text has word for word, but never the task. The bundle in the run still
+pins all of them. Leaving out other parts of the question that the fixed text has, and asking the first one alone, is
+up to the job. The [proof writer](../operations/job_lean_determination.md#model-usage) does both.
+
 ## Failure and usage contracts
 
 `inference.errors` defines the closed categories `timeout`, `cancelled`, `provider`, `schema`,
