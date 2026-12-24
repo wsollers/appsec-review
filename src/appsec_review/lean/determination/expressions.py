@@ -2068,18 +2068,19 @@ def _all(*parts: str | None) -> str | None:
     return None if not rows else rows[0] if len(rows) == 1 else f"({' ∧ '.join(rows)})"
 
 
-def defined(term: Term, known: frozenset[str] = frozenset()) -> str | None:
+def defined(term: Term, known: frozenset[str] = frozenset(), every: bool = False) -> str | None:
     """That everything the term reads is there, or None when it reads nothing that could be missing.
 
-    ``known`` has conditions on facts from ``Scope.words`` that hold wherever this is asked. They are not repeated.
+    ``known`` has conditions that hold wherever this is asked. They are not repeated. Those about facts from
+    ``Scope.words`` are added on the way, and with ``every`` also what any other read asks for.
     """
     if term.op in ("∧", "→", "∨"):
         *earlier, last = term.args if term.op == "→" else _parts(term, term.op)
         rows = []
         for row in earlier:
-            rows.append((row, defined(row, known)))
-            known |= _told(row, term.op != "∨")
-        needed = defined(last, known)
+            rows.append((row, defined(row, known, every)))
+            known |= _told(row, term.op != "∨", every)
+        needed = defined(last, known, every)
         for row, own in reversed(rows):
             if needed is not None:
                 needed = f"({lean(negated(row) if term.op == '∨' else row)} → {needed})"
@@ -2087,8 +2088,8 @@ def defined(term: Term, known: frozenset[str] = frozenset()) -> str | None:
         return needed
     if term.op in ("each", "family"):
         count, body, *when = term.args
-        inside = defined(implies(*when, body) if when else body, known)
-        return _all(defined(count, known), None if inside is None else _repeated(term, inside))
+        inside = defined(implies(*when, body) if when else body, known, every)
+        return _all(defined(count, known, every), None if inside is None else _repeated(term, inside))
     if term.op == "chained":
         end, *rest = term.args
         inside = _all(*(defined(row, known) for row in rest))
@@ -2100,34 +2101,63 @@ def defined(term: Term, known: frozenset[str] = frozenset()) -> str | None:
                     f"(linkThere' {_list(term)} ({_function(term, term.args[1:], f'decide {inside}')}) = true)")
     if term.op in _REPEATED:
         # A number that does not count need not be there: the same as for a condition with a case before it.
-        inside = defined(term.args[0] if len(term.args) == 1 else implies(term.args[1], term.args[0]), known)
+        inside = defined(term.args[0] if len(term.args) == 1 else implies(term.args[1], term.args[0]), known, every)
         return None if inside is None else _repeated(term, inside)
     if term.op == "range":
         return None
+    if _is_sized_piece(term):
+        # At null there is nothing, so then its size need not have a value: an empty vector has no start and no end.
+        start, size = term.args
+        needed = defined(size, known | _told(start, False, every), every)
+        return _all(defined(start, known, every), None if needed is None else
+                    f"({lean(Term('≠', C, (start, Term('null', P))))} → {needed})")
     parts = []
     for row in term.args:
-        parts.append(defined(row, known))
-        known |= _told(row, False)
+        parts.append(defined(row, known, every))
+        known |= _told(row, False, every)
     own = _own(term, _fact(term).defined) if term.op == "fact" and _fact(term).defined else None
     return _all(*parts, None if own in known else own)
 
 
 def _always_read(term: Term) -> Iterator[Term]:
-    """The parts of a term without those that are repeated: what is there for one index need not be there for others."""
+    """The parts of a term whose reads ``defined`` asks for whatever else holds.
+
+    Those are not in a part that is repeated, since what is there for one index need not be there for others. They are
+    not in a later part of ``∧``, ``∨`` or ``→`` either, which counts only on a condition, and not in a range. The size
+    of a piece of memory counts only if the piece is not at null.
+    """
     yield term
-    for row in () if term.op in (*_OPEN, *_REPEATED) else term.args:
-        yield from _always_read(row)
+    if term.op in ("∧", "→", "∨") or _is_sized_piece(term):
+        yield from _always_read(term.args[0])
+    elif term.op not in ("range", *_OPEN, *_REPEATED):
+        for row in term.args:
+            yield from _always_read(row)
+
+
+def _is_sized_piece(term: Term) -> bool:
+    """Whether this is a start and a size in ``disjoint``: a range, or several objects in a row."""
+    return term.op == "fact" and term.sort is Sort.MEMORY and len(term.args) == 2
 
 
 def _own(term: Term, text: str) -> str:
     return text.format(*map(lean, term.args), m=BEFORE if term.before else AFTER, before=BEFORE)
 
 
-def _told(term: Term, holds: bool) -> frozenset[str]:
-    """What is known about objects of a library once ``defined`` holds for this term, and the term itself if ``holds``."""
-    if term.op in ("∧", "→", "∨", *_OPEN, *_REPEATED):
+def _told(term: Term, holds: bool, every: bool = False) -> frozenset[str]:
+    """What is known once ``defined`` holds for this term, and the term itself if ``holds``.
+
+    That is about objects of a library, and with ``every`` about all that the term reads.
+    """
+    if term.op in (*_OPEN, *_REPEATED):
         return frozenset()
-    rows = {_own(row, row.meaning.defined) for row in _always_read(term) if row.meaning is not None and row.meaning.defined}
+    if term.op in ("∧", "→", "∨"):
+        if not every:
+            return frozenset()
+        if term.op == "∧" and holds:
+            return frozenset().union(*(_told(row, True, True) for row in _parts(term, "∧")))
+        return _told(term.args[0], False, True)
+    rows = {_own(row, _fact(row).defined) for row in _always_read(term)
+            if row.op == "fact" and _fact(row).defined and (every or row.meaning is not None)}
     if holds and term.meaning is not None:
         rows |= {lean(term), *(_own(term, text) for text in term.meaning.implies)}
     return frozenset(rows)
@@ -2136,6 +2166,53 @@ def _told(term: Term, holds: bool) -> frozenset[str]:
 def lean_condition(term: Term) -> str:
     """The condition in Lean, false also when something it reads is not there."""
     text = _all(defined(term), lean(term))
+    assert text is not None
+    return text
+
+
+def joined_condition(term: Term) -> str:
+    """The same condition, shorter: each part says right before it that what it reads is there, and only once.
+
+    ``lean_condition`` says all of it first, which repeats what comes before each part. With D(x) for "what x reads is
+    there", these are equivalent, and so is each of them if a D that was already said is left out:
+
+    ``D(A ∧ B) ∧ (A ∧ B)``        ``(D(A) ∧ A) ∧ (D(B) ∧ B)``
+    ``D(A → B) ∧ (A → B)``        ``D(A) ∧ (A → D(B) ∧ B)``, and ``(A ∧ B) → C`` is ``A → B → C``
+    ``D(A ∨ B) ∧ (A ∨ B)``        ``D(A) ∧ (A ∨ D(B) ∧ B)``
+    ``D(∀ i, A) ∧ (∀ i, A)``      ``∀ i, D(A) ∧ A``
+
+    Every other term stays together, for example a ``¬``: that something is not there does not make it true.
+    """
+    return _joined(term, frozenset())
+
+
+def _joined(term: Term, known: frozenset[str]) -> str:
+    rows: list[str | None]
+    if term.op == "∧":
+        rows = []
+        for row in _parts(term, "∧"):
+            rows.append(_joined(row, known))
+            known |= _told(row, True, True)
+    elif term.op == "→":
+        left, right = term.args
+        if left.op == "∧":
+            for row in reversed(_parts(left, "∧")):
+                right = implies(row, right)
+            return _joined(right, known)
+        rows = [defined(left, known, True), f"({lean(left)} → {_joined(right, known | _told(left, True, True))})"]
+    elif term.op == "∨":
+        first, *others = _parts(term, "∨")
+        last = others.pop()
+        for row in reversed(others):
+            last = Term("∨", C, (row, last))
+        rows = [defined(first, known, True), f"({lean(first)} ∨ {_joined(last, known | _told(first, False, True))})"]
+    elif term.op == "each":
+        rows = [defined(term.args[0], known, True), _repeated(term, _joined(term.args[1], known))]
+    elif term.op == "every":
+        rows = [_repeated(term, _joined(term.args[0], known))]
+    else:
+        rows = [defined(term, known, True), lean(term)]
+    text = _all(*rows)
     assert text is not None
     return text
 

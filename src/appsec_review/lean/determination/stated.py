@@ -46,6 +46,10 @@ _DEFINITION = re.compile(r"^def (Allowed|Limits)(\d*) .*?\(mem' : \S+\)(.*) : Pr
 _BINDER = re.compile(r"\((\S+) : ([^()]*)\)")
 _PLACE = re.compile(r'Ptr\.loc \(\.glob "([^"]+)"\) ')
 _AFTERWARDS = re.compile(r"^def (?:Claimed|Thrown|Stopped) .* : Prop :=\n((?:  .*(?:\n|\Z))+)", re.M)
+# A definition of an earlier version that a later one uses, and any name.
+_EARLIER = re.compile(r"(?<![\w'.])(Version\d+)\.([\w']+)")
+_DEFINED = re.compile(r"^def ([\w']+)", re.M)
+_WORD = re.compile(r"(?<![\w'.])[A-Za-z_][\w']*")
 _INFIX = (("→",), ("∨",), ("∧",), COMPARISONS, ("+", "-"), ("*",))
 
 
@@ -63,8 +67,8 @@ class Node:
 
     ``some`` asks whether an optional value is there, and ``get`` is that value. ``stored`` is a number in
     memory. ``signed`` reads the lowest ``value`` bits as a signed number. ``choice`` is a number that
-    counts only on a condition. ``variable`` is the address of the program's variable ``value``. ``member`` is
-    the number in a structure that arrives in a register, and ``isSet`` says that all its bytes have a value.
+    counts only on a condition. ``variable`` and ``function`` are the address of the program's variable or function
+    ``value``. ``member`` is the number in a structure that arrives in a register, and ``isSet`` says that all its bytes have a value.
     ``value`` has the parameter, the offset and the size of both. A chain has its end, the smallest size, and
     the size and condition of the first entry. ``value`` has those of the others. ``each`` has a count and the
     condition for index 0, and ``value`` has it for the others. ``map``, ``entry`` and ``hasEntry`` are about a
@@ -137,12 +141,27 @@ class Stated:
 def text_of(statement: LeanStatement, space: str) -> str:
     """The part of a statement's file that defines a namespace of one compiled version, or else all of it.
 
+    After a version's own definitions come those of earlier versions that it uses, directly or through another one.
     Reads that a long statement gives a name are written out again.
     """
     _, inside, version = space.removeprefix(statement.constant.rpartition(".")[0]).rpartition(".")
     if not inside:
         return written_out(statement.source)
-    return written_out(statement.source.partition(f"\nnamespace {version}\n")[2].partition(f"\nend {version}\n")[0])
+    parts = [_part(statement.source, version)]
+    done, pending = set(), set(_EARLIER.findall(parts[0]))
+    while pending:
+        there, name = at = min(pending)
+        done.add(at)
+        definitions = {found[1]: block for block in _part(statement.source, there).split("\n\n")
+                       if (found := _DEFINED.search(block))}
+        parts.append(definitions[name])
+        pending |= {*_EARLIER.findall(parts[-1]), *((there, word) for word in _WORD.findall(parts[-1]) if word in definitions)}
+        pending -= done
+    return written_out("\n\n".join(parts))
+
+
+def _part(source: str, version: str) -> str:
+    return source.partition(f"\nnamespace {version}\n")[2].partition(f"\nend {version}\n")[0]
 
 
 @lru_cache(maxsize=64)
@@ -344,6 +363,8 @@ class _Reader:
             return Node("-", (Node("number", value=0), self.read(rest, known)))
         if head == f"{POINTER}.loc" and rest[1:] == ["0"] and rest[0][0] == ".glob" and rest[0][1] != f'"{ERRNO}"':
             return Node("variable", value=rest[0][1].strip('"'))
+        if head == f"{POINTER}.loc" and rest[1:] == ["0"] and rest[0][0] == ".code":
+            return Node("function", value=rest[0][1].strip('"'))
         if isinstance(head, str) and len(rest) == 2:  # at.int 4 2
             name, _, what = head.rpartition(".")
             if what in MEMBERS and name in self.parameters:

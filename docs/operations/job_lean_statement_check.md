@@ -142,14 +142,17 @@ Some missing functions are listed by name, because the answer can depend on them
 | List | What is in it | Effect |
 | --- | --- | --- |
 | `NOT SHOWN, BUT THEY MAY CHANGE IT` | For a fact about an object: functions that can get the object, or for which the source doesn't clearly show that they can't | `yes` is ruled out |
-| `NOT SHOWN, BUT THEY CAN CALL THE FUNCTION` | Callers | `yes` is ruled out |
+| `NOT SHOWN, BUT THEY CAN CALL THE FUNCTION` | Callers at every step up. For a condition about the direct callers only: just these, and functions that hand the function on | `yes` is ruled out |
 | `NO SOURCE HERE, BUT THEY CALL THE FUNCTION DIRECTLY` | Direct callers that the compiler made or that belong to a library, with the target's functions that lead to them | For a condition about the direct callers only: `yes` is ruled out. For one about every caller or the whole program: only if nothing in the target's source leads to one of them |
 | `NOT SHOWN, BUT SHOWN CODE CALLS THEM` | Functions that shown code calls | `yes` is ruled out if one of them makes or changes the value in question |
 | `NOT SHOWN, BUT THEY CALL ONE OF THE CALLERS` | For a condition about the direct callers only: who calls these. They are named and never shown | `yes` is ruled out unless the model says that no direct caller hands on something the condition depends on |
 
 A condition of callers that is recorded for the whole program gets the same lists, for the functions that rely on it.
 The compiler's start-up code for global objects (`__cxx_global_var_init`, `__cxx_global_array_dtor`, `_GLOBAL__?`)
-is the one kind of caller that nothing has to lead to.
+is the one kind of caller that nothing has to lead to. It still rules out a `yes` if the text it was made from isn't
+shown: everything outside functions in the unit's own file, in the file where the object is written, and in each
+header that names something it calls. A function without source that a pointer can reach as well as start-up code or a
+named caller rules out a `yes` too, because nobody knows what such a call passes on.
 
 A library can also call a function that the program gave it, such as the comparison for `qsort` or the start function
 of a thread. No list of callers has these calls. If the compiled code takes a function's address, the job therefore
@@ -176,7 +179,16 @@ own caller gave it, or that code not shown sets, and that the condition depends 
 condition holds? Its answer is saved as `passes_on`. Only a `no` there lets a `yes` count. With `yes`, `cannot_tell` or
 no answer, the `yes` is saved as `cannot_tell` in the same way. The question is asked even if nothing calls the direct
 callers yet: the decision isn't reopened when such a function is added later, so each direct caller has to make the
-condition true by itself.
+condition true by itself. The same goes for the limit in a check: a check against a member, a global or a computed
+constant doesn't make a condition true if another value there could make it false, because nothing records the code
+that sets it.
+
+A condition can also record who calls one of the direct callers, as `direct_callers:<that function>`. Then the decision
+is reopened when those functions change. The request names such a direct caller under `READ EACH OF THESE AS PART OF
+EVERY FUNCTION THAT CALLS IT`, and the model asks the second question about it together with each of its callers. What
+that caller sets itself for the call is then decided. A global or a member that neither of the two sets isn't, because
+nothing records the code that sets it. The recorded callers have to be shown like any direct caller. A direct caller
+that nothing calls, or that recorded calls lead back to, is asked about by itself.
 
 For the other lists, and for writes by other threads that aren't shown, the model's answer counts. Each saved answer
 has `lists`: every list its question had, how many entries were missing and up to 50 of their names. The decision
@@ -281,9 +293,12 @@ Apply the [four walk checks](../processes/walk-charter.md#5-accepting-a-job-the-
 
 ## Resume and invalidation
 
-Resuming the run reuses the finished job and doesn't ask failed questions again. The exception is a job
-that got no answer at all because every call failed or timed out, for example without access to the
-model. Its gaps are retryable, so a resume runs it again once the model can be reached.
+Resuming the run reuses the finished job and doesn't ask failed questions again, with two exceptions:
+
+- The [code](recovery-repair.md#lean-jobs-repeat-when-their-code-changes) of the job, its inputs or its settings have
+  changed. It then asks all questions again that no earlier round answers.
+- It got no answer at all because every call failed or timed out, for example without access to the model. Its gaps
+  are retryable, so a resume runs it again once the model can be reached.
 
 An interrupted job starts over and asks its questions again.
 
@@ -352,7 +367,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `check` | `check.statement_questions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_statement_check/job.py#L272) |
+| `check` | `check.statement_questions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_statement_check/job.py#L273) |
 
 ### Accepted input declarations
 

@@ -38,7 +38,7 @@ TEXT_TYPE = r"std::(?:\w+::)*(?:basic_)?string"
 
 _K, _T = ModelErrorKind, PropertyTemplate
 _KINDS = frozenset({_K.OUT_OF_BOUNDS_READ, _K.OUT_OF_BOUNDS_WRITE, _K.INVALID_POINTER_ARITHMETIC})
-_ONLY_NUMBERS = frozenset({_K.SIGNED_OVERFLOW, _K.DIVISION_BY_ZERO, _K.INVALID_SHIFT, _K.INVALID_CONVERSION})
+ONLY_NUMBERS = frozenset({_K.SIGNED_OVERFLOW, _K.DIVISION_BY_ZERO, _K.INVALID_SHIFT, _K.INVALID_CONVERSION})
 _RULES = frozenset(f"CWE-{number}" for number in (
     *range(118, 128), 129, 130, 131, 135, 170, 193, *range(466, 470), 680, *range(785, 789), 805, 806, 823, 839,
     1284, 1285))
@@ -97,6 +97,11 @@ _STRING = re.compile(
 _STRING_SIZE, _INLINE_AT, _LENGTH_AT = 32, 16, 8
 _FROM_HEAP = ("from_heap", "from_new", "from_new_array", "from_malloc")
 
+# What says that two things share no memory, and what says that one is a part of the other. The last four are words
+# of a library, such as ``apart(packet(p), string(q))``.
+_APART = frozenset({"separate", "different_objects", "apart", "distinct", "disjoint"})
+_WITHIN = frozenset({"in_variable", "inside"})
+
 # Library functions that return a pointer into the array they were given, or store one. It is the same array.
 _SAME_ARRAY = re.compile(
     r"(?:__)?(?:isoc\d+_)?(?:w?mem(?:p?cpy|move|set|r?chr|mem|ccpy)|rawmemchr|stp?n?cpy|str(?:n?cpy|n?cat|lcpy|lcat|r?chr|chrnul"
@@ -134,7 +139,7 @@ def _is_open(claim: Claim) -> bool:
     """Whether the rule leaves open which failure a wrong size or index leads to."""
     failure = failure_of(claim)
     return rule_of(claim) is None or rule_of(claim) in NAMES_NO_FAILURE or failure is None or (
-        {*failure.templates} <= {_T.NO_UNDEFINED_BEHAVIOR, _T.POSTCONDITION} and {*failure.error_kinds} <= _ONLY_NUMBERS)
+        {*failure.templates} <= {_T.NO_UNDEFINED_BEHAVIOR, _T.POSTCONDITION} and {*failure.error_kinds} <= ONLY_NUMBERS)
 
 
 def only_past_the_end(claim: Claim, derived_failure: str | None = None) -> bool:
@@ -314,9 +319,9 @@ def _links(rows: Iterable[tuple[Term, bool]], texts: Collection[str],
         if plain(leaf) in harmless:
             continue
         links.extend(_Link(leaf, holds, *item.args) for item in leaf.walk() if item.name == "distance")
-        if leaf.name in ("separate", "different_objects") and not holds:
+        if leaf.name in _APART and not holds:
             problems.append(f"that {show(leaf)} is false")
-        if leaf.name == "in_variable" and holds:
+        if leaf.name in _WITHIN and holds:
             problems.append(show(leaf))
         if leaf.op == "linked":
             # What it says about each entry is not compared with what is said about other pointers.

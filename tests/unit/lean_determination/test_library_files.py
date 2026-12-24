@@ -13,6 +13,9 @@ from appsec_review.lean.determination.libraries import LibraryUse, TypeSize
 from appsec_review.lean.determination.library_calls import LibraryCall, read_outside
 from appsec_review.lean.determination.library_module import library_module, stand_in_statement
 from appsec_review.lean.determination.outside import PREFIX, Signature
+from appsec_review.lean.determination.render import NotRendered
+from appsec_review.lean.determination.vocabulary import UndecidedReason
+from tests.unit.lean_determination.scenes import NO_UB, Scene
 
 ROOT = Path(__file__).resolve().parents[3]
 LIBRARIES, PROBLEMS = load_libraries(ROOT / LIBRARIES_DIR)
@@ -65,3 +68,14 @@ def test_no_contract_describes_a_function_of_the_standard_library_itself() -> No
     shared = {f"{PREFIX}{row.symbol}" for library in files for entry in library.functions for row in entry.symbols}
     own = {name: sorted(shared & {row.assumption_id for row in contract.assumptions}) for name, contract in CONTRACTS.items()}
     assert {name: rows for name, rows in own.items() if rows} == {}
+
+
+def test_same_claim_has_a_statement_only_with_the_library_that_describes_the_call() -> None:
+    glibc = LIBRARIES["glibc-2.39"]
+    scene = Scene.of(outside={"__errno_location": ("ptr ()", None)})
+    with pytest.raises(NotRendered) as refused:
+        scene.statement(NO_UB)
+    assert (refused.value.reason, refused.value.subject) == (
+        UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, f"{PREFIX}__errno_location")
+    named = scene.using((glibc, LibraryUse(glibc.library_id, glibc.identity_sha256, (), glibc.terms.pinned)))
+    assert "Outside ext'" in named.statement(NO_UB).source

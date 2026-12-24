@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Mapping, Set
+from collections.abc import Callable, Iterator, Mapping, Set
 from dataclasses import dataclass, field, replace
 from posixpath import normpath
 from types import MappingProxyType
@@ -16,6 +16,7 @@ from types import MappingProxyType
 from appsec_review.lean.extract.exceptions import thrown_type
 
 from . import floats
+from .repeats import whole
 
 #: Reports of an access outside every live block. A far-off address can hit anything.
 WILD = (
@@ -91,6 +92,8 @@ ANOTHER_ERROR = "the address check stopped at another error, which may come befo
 
 NO_PLACE = "neither side says where in the source the error is"
 
+NULL_BASE = "computes an address from a null pointer, which no check reports before native uses the address"
+
 #: Source files of the comparison itself. No report blames them.
 HARNESS = ("native_runtime.cpp", "native_outside.h", "native_tree.h", "native_calls.cpp")
 
@@ -107,11 +110,15 @@ NEVER_SET = int.from_bytes(bytes.fromhex(FILL * 8), "little")
 class Region:
     size: int
     live: bool
+    #: In the short form of ``repeats.py``. ``bytes`` has all of them.
     data: str
     #: Storage of a constant, as the model prints it.
     constant: bool = False
     links: dict[int, tuple[str, int]] = field(default_factory=dict)
     stack: bool = False
+
+    def bytes(self) -> str:
+        return whole(self.data)
 
 
 @dataclass
@@ -308,10 +315,19 @@ def same_register(native: str, memory: str | None, model: str, used: Set[int]) -
     return None
 
 
-def _whole_pointer(region: Region, at: int) -> bool:
+def _whole_pointer(region: Region, data: str, at: int) -> bool:
     """Whether all bytes of the pointer that starts at ``at`` are there. A copy of a buffer can end within one,
     and the rest says nothing that a native run could confirm."""
-    return region.data[2 * at : 2 * at + 16] == "pp" * 8 and not any(k in region.links for k in range(at + 1, at + 8))
+    return data[2 * at : 2 * at + 16] == "pp" * 8 and not any(k in region.links for k in range(at + 1, at + 8))
+
+
+def _unlike(model: str, native: str) -> Iterator[int]:
+    """The bytes of a block, without long parts in which both sides have the same plain values or nothing was
+    ever set."""
+    part = 128
+    for at in range(0, len(model), part):
+        if model[at : at + part].replace("??", FILL) != native[at : at + part]:
+            yield from range(at // 2, min(at + part, len(model)) // 2)
 
 
 def same_memory(
@@ -404,17 +420,18 @@ def same_memory(
             continue
         if m.size != n.size:
             return f"block {name} has {m.size} bytes in the model, {n.size} in native"
+        model_bytes, native_bytes = m.bytes(), n.bytes()
         skip = 0
-        for k in range(m.size):
-            b = m.data[2 * k : 2 * k + 2]
-            if k in m.links and _whole_pointer(m, k):
-                held = int.from_bytes(bytes.fromhex(n.data[2 * k : 2 * k + 16]), "little")
+        for k in _unlike(model_bytes, native_bytes):
+            b = model_bytes[2 * k : 2 * k + 2]
+            if k in m.links and _whole_pointer(m, model_bytes, k):
+                held = int.from_bytes(bytes.fromhex(native_bytes[2 * k : 2 * k + 16]), "little")
                 why = match(m.links[k], n.links.get(k), held, f"block {name} byte {k}")
                 if why:
                     return why
                 skip = k + 8
-            if n_nan := floats.nan_bytes(m.data, k):
-                raw = bytes.fromhex(n.data[2 * k : 2 * (k + n_nan)])
+            if n_nan := floats.nan_bytes(model_bytes, k):
+                raw = bytes.fromhex(native_bytes[2 * k : 2 * (k + n_nan)])
                 if not floats.is_nan(int.from_bytes(raw, "little"), 8 * n_nan):
                     return f"block {name} byte {k} starts a NaN in the model, but not in native"
                 skip = k + n_nan
@@ -422,7 +439,7 @@ def same_memory(
                 continue
             if b == "**":
                 continue  # Belongs to a library. A model that uses it is stuck.
-            held_byte = n.data[2 * k : 2 * k + 2]
+            held_byte = native_bytes[2 * k : 2 * k + 2]
             if b == "??" and m.constant:
                 continue  # Padding, which the compiler fills as it likes.
             if b == "??" and n.stack and held_byte == "00":
@@ -476,6 +493,10 @@ _ADDRESS = re.compile(r"0x[0-9a-f]+")
 _STOPPED = re.compile(r"(?:ABRT|ILL|TRAP) ")
 #: A jump to address 0. The comparison build links only the units it needs, and a missing one is 0.
 _UNLINKED = re.compile(r"^SEGV .*\(pc 0x0+ ")
+#: The address of a crash.
+_CRASHED_AT = re.compile(r"^SEGV on unknown address (0x[0-9a-f]+)")
+#: No object lies below this address.
+LOWEST = 1 << 16
 _NOT_NULL = re.compile(r"null pointer passed as argument (\d+), which is declared to never be null")
 NOT_BUILT = "native called a function that is not part of the comparison build"
 _KIND_END = re.compile(r" on (?:unknown )?address\b|: | \(")
@@ -510,6 +531,12 @@ def native_kind(run: Run) -> str:
     return f"{kind} ({report['access']})" if "access" in report else kind
 
 
+def near_null(report: dict) -> bool:
+    """Whether the program crashed at an address that is a null pointer plus a small offset."""
+    at = _CRASHED_AT.match(report.get("message", ""))
+    return at is not None and int(at[1], 16) < LOWEST
+
+
 def report_location(report: dict, contracts: Set[str]) -> tuple[str, int] | None:
     """The source line a report blames. Frames of code that a contract stands in for are skipped.
 
@@ -527,6 +554,11 @@ def report_location(report: dict, contracts: Set[str]) -> tuple[str, int] | None
     return None
 
 
+def out_of_time(native: Run) -> bool:
+    """Whether the native run was stopped at its limit, so that nobody knows how it would have ended."""
+    return native.status == "report" and native.report.get("code") in LIMITS
+
+
 def judge(native: Run, model: Run, relaxed: Run | None, case: Case) -> Verdict:
     """Compare one case. ``relaxed`` is the model run without the checks sanitizers cannot make."""
     try:
@@ -542,7 +574,12 @@ def _judge(native: Run, model: Run, relaxed: Run | None, case: Case) -> Verdict:
         return Verdict("failed", native.detail or model.detail)
     if native.status == "report" and native.report.get("tool") == "broken":
         return Verdict("inconclusive", "the sanitizer failed one of its own checks")
-    timed_out = native.status == "report" and native.report.get("code") in LIMITS
+    timed_out = out_of_time(native)
+    if timed_out and model.status != "fuel" and native.calls and native.calls[-1].answer is None:
+        # The program waits in a function outside the model. That is no difference if the model calls it too.
+        found = judge_calls(native, model, case)
+        if found:
+            return found
     if model.status == "fuel" or timed_out:
         if model.status == "fuel" and timed_out:
             return Verdict("inconclusive", "neither side finished within its limit")
@@ -815,6 +852,15 @@ def judge_error(native: Run, model: Run, relaxed: Run | None, case: Case) -> Ver
         # another range is too short.
         if there == here and here and not more:
             return Verdict("error", f"{kind}, reported as out of bounds")
+    if native.status == "report" and kind == "nullArith" and near_null(native.report):
+        # No sanitizer checks a null pointer that is converted to a base class further into the object,
+        # as in ``map.find(key)->second``. The program goes on until it uses the address.
+        if _UNLINKED.search(native.report["message"]):
+            return Verdict("failed", NOT_BUILT)
+        if there == here and here and not more:
+            return Verdict("error", f"{kind}, reported at its use")
+        # Nothing says that the crash came after the model's stop, so this is no agreement either.
+        return Verdict("inconclusive", NULL_BASE)
     if kind == "overlap" and case.prints(model.site):
         return Verdict("inconclusive", PRINTED)
     said = _said(native.report) if native.status == "report" else "no error"

@@ -173,6 +173,17 @@ def model_digest(library: Library, key: Key, support_sha256: str) -> str:
     return digest(support_sha256, *(x for item in sorted(library.texts(key).items()) for x in item), *([layout] if layout else []))
 
 
+def own_text_digest(library: Library, key: Key, support_sha256: str) -> str:
+    """The same without the text of what the function calls, so it stays when only that changes.
+
+    A call cycle is printed into the module of one of its functions, so each of them has the text of all.
+    """
+    rows = [library.entry(key), *map(library.module, library.cycle(key) or (key,))]
+    modules = {row.name: row.text for row in rows}
+    layout = str(library.project.registers(*key))
+    return digest(support_sha256, *(x for item in sorted(modules.items()) for x in item), layout)
+
+
 def contract_function(row: FunctionFingerprint, role: FunctionRole) -> ContractFunction:
     """The contract entry for a compiled target function, under the ID a manifest gives it."""
     if row.outside is not None or row.source_path is None or row.start_line is None or row.end_line is None:
@@ -909,6 +920,7 @@ class _Builder:
             self.registers(t), self.facts.uses_stored_pointers(definition),
             tuple(OwnObject(t.program.params[n][0], size) for n, size in sorted(found.own.items())),
             tuple(row for row in elements if row not in set(unchecked)),
+            model_text_sha256=own_text_digest(self.library, definition, self.facts.support.sha256),
         )  # fmt: skip
 
     def unchecked(self, key: Key, places: Iterable[Place]) -> tuple[UncheckedLimit, ...]:

@@ -6,8 +6,9 @@ changes back, the document of the version in between must not speak for the reco
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 
 from appsec_review.lean.compare.record import GENERATOR, Harness
 from appsec_review.lean.compare.run import Comparison
@@ -29,6 +30,8 @@ from appsec_review.lean.determination.model import (
     DescriptionTests,
     FunctionCorrespondence,
     NativeBuild,
+    RepeatedInput,
+    kept_case,
 )
 from appsec_review.lean.determination.outside import Outside, Signature
 from appsec_review.lean.determination.render import code_behind
@@ -38,8 +41,6 @@ from appsec_review.lean.extract.inventory import printable
 LATER = "not checked in this round: "
 #: The reason when the comparison ran and could have checked the calls.
 NEVER_CALLED = "no compared input called it"
-#: The longest input a contradiction holds. The transcript has every input.
-LONGEST_CASE = 10_000
 
 
 @dataclass(frozen=True)
@@ -92,33 +93,35 @@ def readable(rows: Iterable[Described]) -> tuple[list[Outside], frozenset[str]]:
 
 
 def not_run(state: DecisionState, row: Described, record: FunctionCorrespondence, why: str,
-            cost: Cost = Cost()) -> DescriptionTests:
+            cost: Cost = Cost(), repeated: tuple[RepeatedInput, ...] = ()) -> DescriptionTests:
     return DescriptionTests(
         tests_id(row.assumption.assumption_id, record), state.manifest.snapshot, row.ref, None, None, None, 0, 0, (),
-        printable(why), None, cost, basis=basis_of(row.assumption, state.contract, record))
+        printable(why), None, cost, basis=basis_of(row.assumption, state.contract, record), repeated=repeated)
 
 
 def from_comparison(state: DecisionState, harness: Harness, row: Described, record: FunctionCorrespondence,
-                    result: Comparison, cost: Cost = Cost()) -> DescriptionTests:
-    """What the calls recorded in one comparison say about one description."""
+                    result: Comparison, cost: Cost = Cost(),
+                    repeated: Mapping[str, str | None] = MappingProxyType({})) -> DescriptionTests:
+    """What the calls recorded in one comparison say about one description.
+
+    ``repeated`` has the inputs that broke an earlier text, by digest, with what is wrong with each answer."""
     checks = result.described.get(row.assumption.assumption_id)
     why = row.why or result.reason or (checks.not_run if checks else "the comparison did not report on it")
     if checks and not (why or checks.checked or checks.not_covered or checks.undecided):
         why = NEVER_CALLED
     if checks is None or why:
-        return not_run(state, row, record, why, cost)
+        return not_run(state, row, record, why, cost, tuple(
+            RepeatedInput(digest, printable(problem if problem and why == NEVER_CALLED else why))
+            for digest, problem in sorted(repeated.items())))
     return DescriptionTests(
         tests_id(row.assumption.assumption_id, record), state.manifest.snapshot, row.ref,
         NativeBuild(harness.compiler, result.arguments, harness.image.name, result.binaries["address"]),
         GENERATOR, result.seed, checks.checked, checks.not_covered,
-        tuple(Contradiction(record.function_id, _case(found.case), found.call, found.clause, printable(found.seen))
+        tuple(Contradiction(record.function_id, kept_case(found.case), found.call, found.clause, printable(found.seen))
               for found in checks.contradictions),
         None, result.transcript_sha256, cost, sum(checks.undecided.values()),
-        basis_of(row.assumption, state.contract, record))
-
-
-def _case(text: str) -> str:
-    return printable(text, LONGEST_CASE) if len(text) <= LONGEST_CASE else f"case {text.split()[0]} of the transcript"
+        basis_of(row.assumption, state.contract, record), checks.unchecked,
+        tuple(RepeatedInput(digest, problem and printable(problem)) for digest, problem in sorted(repeated.items())))
 
 
 def outdated_answers(state: DecisionState, record: FunctionCorrespondence, rows: Mapping[str, Described],
@@ -144,18 +147,20 @@ def outdated_answers(state: DecisionState, record: FunctionCorrespondence, rows:
 
 
 def still_stands(state: DecisionState, row: Described, record: FunctionCorrespondence,
-                 saved: Mapping[str, DescriptionTests]) -> DescriptionTests | None:
+                 saved: Mapping[str, DescriptionTests], repeated: Collection[str] = ()) -> DescriptionTests | None:
     """The document for a kept record, or None if the function has to be compared again to get one.
 
     A missing document doesn't mean that the calls fit: a saved round has only the documents of its own records,
     while a record can come from an earlier one. And a function that could not be compared may only have lacked this
     very description. A document has to say what it is about, because a later round needs that to tell which
-    description a contradiction counts against.
+    description a contradiction counts against. ``repeated`` are the digests of the inputs that broke an earlier text.
+    A document that doesn't know them all says nothing about those calls.
     """
     if row.why:
         return not_run(state, row, record, row.why)
     old = saved.get(tests_id(row.assumption.assumption_id, record))
     if (old is not None and old.assumption == row.ref and not (old.not_run or "").startswith(LATER)
-            and old.basis == basis_of(row.assumption, state.contract, record)):
+            and old.basis == basis_of(row.assumption, state.contract, record)
+            and {*repeated} <= {again.input_sha256 for again in old.repeated}):
         return old
     return None

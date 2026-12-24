@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import re
 
 import pytest
 
@@ -9,6 +10,7 @@ from appsec_review.lean.determination import expressions, helper_module
 from appsec_review.lean.determination.helper_module import used_definitions, with_definitions
 from appsec_review.lean.determination.proposition import StatementModule
 from tests.unit.lean_determination.scenes import NO_UB, Scene, ensures
+from tests.unit.lean_determination.test_library_statements import BOX
 
 
 @pytest.fixture
@@ -55,8 +57,37 @@ def test_reader_gets_what_a_definition_uses_and_nothing_else() -> None:
     statement = Scene.of("terminated(p)").statement(NO_UB)
     assert names(used_definitions(statement)) == {"length'", "untilZero'", "object'", "returned'"}
     text = with_definitions(statement)
-    assert text.startswith(statement.source.rstrip("\n"))
-    assert all(part in text for part in used_definitions(statement)) and "def writable'" not in text
+    assert names((text,)) == names((statement.source, *used_definitions(statement)))
+
+
+def test_reader_gets_every_condition_but_not_how_lean_decides_it() -> None:
+    statement = Scene.of("terminated(p)").statement(NO_UB)
+    source, text = statement.source, with_definitions(statement)
+    note, *rest = text.partition("\n\n/-! The definitions it uses")[0].split("\n\n")
+    assert note.startswith("/- Left out, because it does not change what the statement means: the instances with which Lean")
+    assert "\ninstance " in source and "\ninstance" not in text and "infer_instance" not in text
+    assert rest == [
+        found for block in source.rstrip("\n").split("\n\n")
+        if (found := re.split(r"^instance ", block, flags=re.MULTILINE)[0].rstrip("\n"))]
+
+
+@pytest.mark.parametrize(("needs", "left_out"), [
+    (("string(b)",), "row"), (("apart(string(b), q, n.toNat)",), "row"),
+    (("entry(b, 16, 0) = q",), "string"),
+    (("map(b, 64) ∧ each(i, u64(b + 40), string(entry(b, 64, i)))", "distinct(string(b, 4))"), "cText")], ids=["string", "apart", "entry", "map"])
+def test_reader_gets_every_word_that_is_used_and_the_names_of_the_rest(needs: tuple[str, ...], left_out: str) -> None:
+    statement = Scene.of(*needs, parameters=BOX).statement(NO_UB)
+    text = with_definitions(statement)
+    note, _, rest = text.partition(" -/")
+    kept, gone = set(helper_module._DECLARED.findall(rest)), set(re.findall(r"[\w.']+", note))
+    for name in (helper_module.OBJECTS, helper_module.MAPS):
+        source = next((row.source for row in statement.modules if row.name == name), "")
+        there = set(helper_module._DECLARED.findall(source))
+        assert there == (there & kept) | (there & gone) and not there & kept & gone
+        # A name of the module that the reader sees anywhere is explained.
+        used = {word for word in re.findall(r"[\w.']+", re.sub(r"/-.*?-/", "", rest, flags=re.DOTALL))}
+        assert not {row for row in there & gone if used & {row, f"{name}.{row}"}}
+    assert left_out in gone
 
 
 def test_reader_gets_what_only_another_module_of_the_statement_uses() -> None:

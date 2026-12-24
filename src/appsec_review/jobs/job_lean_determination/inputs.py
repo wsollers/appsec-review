@@ -37,7 +37,7 @@ from appsec_review.jobs.job_lean_proposition_freeze.inputs import (
     load_rounds,
     resolved_configuration,
 )
-from appsec_review.lean.determination.bundle import contradicting, disagreeing
+from appsec_review.lean.determination.bundle import contradicting, disagreeing, recorded_clearances
 from appsec_review.lean.determination.claims import Claim, ClaimSet
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.dependencies import DecisionState
@@ -264,7 +264,7 @@ def load_inputs(context: JobContext, claims: ClaimSet, *, proof_checker: Callabl
             failures=failures))
     recorded = index_tests(parts, (row for earlier in rounds for row in contradicting(earlier.bundle)))
     known = KnownDisagreements.of((*(row for earlier in rounds for row in disagreeing(earlier.bundle)), *differing),
-                                  modeled_parts(grounds))
+                                  modeled_parts(grounds), recorded_clearances(earlier.bundle for earlier in rounds))
     grounds = {name: replace(row, state=replace(row.state, description_tests=recorded, disagreements=known))
                for name, row in grounds.items()}
     inputs = Inputs(

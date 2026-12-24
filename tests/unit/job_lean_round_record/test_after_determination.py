@@ -5,6 +5,7 @@ The determination job runs with scripted tools. The other jobs' documents are ma
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 import shutil
 from types import SimpleNamespace
@@ -29,6 +30,7 @@ from appsec_review.lean.determination.vocabulary import (
 from appsec_review.runtime import Artifact
 from tests.unit.job_lean_determination import run as D5
 from tests.unit.job_lean_determination.test_broken_descriptions import broke
+from tests.unit.job_lean_determination.test_outside_answers import ATOI, NOT_SUPPORTED, agents, relies_on
 from tests.unit.job_lean_determination.test_rounds import WITHOUT_PARSE, gone, pinned, without_parse
 from tests.unit.job_lean_determination.test_shared_facts import given as shared_given
 from tests.unit.job_lean_determination.test_shared_facts import place as shared_place
@@ -165,6 +167,31 @@ def test_a_difference_that_the_comparison_found_counts_in_the_next_run(tmp_path:
     ran, saved = one_run(tmp_path, D5.Given.of(place, D5.finding(place)), saved)
     assert ran.decided == {"V-1": ("undecided", "model_contradicted")}
     assert saved.rounds[0].kept_disagreements == (item,)
+
+
+def test_a_no_about_an_outside_function_outlasts_a_run_that_does_not_need_it(tmp_path: Path) -> None:
+    """Every contract keeps it, since a finding of any of them can meet the same answer."""
+    second = replace(D5.target(), component="server", scope=("unrelated",), called=("unrelated",))
+    place = replace(D5.target(), beside=(second,))
+    ran, saved = one_run(tmp_path, D5.Given.of(place, D5.finding(place)), writer=agents(lambda _: "no"), searched=relies_on(ATOI))
+    said, = ran.outside_answers
+    assert ran.decided == {"V-1": NOT_SUPPORTED} and len(saved.rounds) == 2
+    assert all(said in part.statement_checks for part in saved.rounds)
+    place = D5.edited(place, "parse")
+    ran, saved = one_run(tmp_path, D5.Given.of(place, D5.finding(place)), saved)
+    assert ran.decided == {"V-1": REFUTED} and not ran.outside_answers and saved.run.record.complete
+    assert all(said in part.statement_checks for part in saved.rounds)
+
+
+@pytest.mark.parametrize("needed", [True, False], ids=["needed", "not needed"])
+def test_a_no_about_an_outside_function_outlasts_its_contract(tmp_path: Path, needed: bool) -> None:
+    place = D5.target()
+    ran, saved = one_run(tmp_path, D5.Given.of(place, D5.finding(place)), writer=agents(lambda _: "no"), searched=relies_on(ATOI))
+    said, = ran.outside_answers
+    place = D5.edited(place, "unrelated", component="other")
+    ran, saved = one_run(tmp_path, D5.Given.of(place, D5.finding(place)), saved, **({"searched": relies_on(ATOI)} if needed else {}))
+    assert ran.decided == {"V-1": NOT_SUPPORTED if needed else REFUTED} and not ran.outside_answers
+    assert saved.where == {"V-1": "other"} and all(said in part.statement_checks for part in saved.rounds)
 
 
 def test_a_tool_failure_is_saved_and_tried_again(tmp_path: Path) -> None:

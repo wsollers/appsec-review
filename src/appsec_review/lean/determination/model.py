@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from itertools import pairwise
 import re
 from typing import Any, ClassVar
 
@@ -26,6 +27,7 @@ from .identity import (
     symbol_key,
 )
 from .expressions import function_names
+from .libraries import Package
 from .object_access import FactAccess
 from .other_builds import OtherBuild
 from .outside import ends_program
@@ -52,8 +54,13 @@ DESCRIPTION_TESTS_SCHEMA = "appsec-review/lean-description-tests/1"
 MODEL_DISAGREEMENT_SCHEMA = "appsec-review/lean-model-disagreement/1"
 NOT_EXAMINED = "nothing has looked at that code"
 _HELD_RE = re.compile(r"Held [0-9]+")
-#: The longest input that a disagreement keeps. A connection object of DDNet alone needs about 70 KB.
+#: The longest input that a record keeps. A connection object of DDNet alone needs about 70 KB.
 CASE_LIMIT = 4 * 1024 * 1024
+
+
+def kept_case(line: str) -> str | None:
+    """An input as a record keeps it: unchanged, or not at all."""
+    return line if len(line) <= CASE_LIMIT and line.isprintable() else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -275,6 +282,9 @@ class ModelFunction:
     behind a pointer that the code reads. Null means for all three lists that nobody looked.
     ``registers`` has one entry for each parameter or result of the Lean type ``Held n``.
 
+    ``model_text_sha256`` covers only the generated text of the function itself and the support library, not the
+    text of what it calls. It is null when nobody recorded it.
+
     ``uses_stored_pointers`` also covers everything it calls. It is false only when every access goes
     through a parameter, a variable, or memory that the code creates itself. It is true when the code uses
     memory, or may do so, through a pointer that it reads from memory, makes from a number, or gets from
@@ -308,6 +318,7 @@ class ModelFunction:
     own_objects: tuple[OwnObject, ...] = optional_field(())
     unchecked_elements: tuple[UncheckedLimit, ...] | None = optional_field(None)
     unchecked_use: tuple[UncheckedLimit, ...] | None = optional_field(None)
+    model_text_sha256: str | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> ModelFunction:
@@ -329,6 +340,7 @@ class ModelFunction:
             read.optional("own_objects", lambda name: read.items(name, OwnObject.from_mapping, minimum=1)) or (),
             read.optional("unchecked_elements", lambda name: read.items(name, UncheckedLimit.from_mapping, limit=10_000)),
             read.optional("unchecked_use", lambda name: read.items(name, UncheckedLimit.from_mapping, limit=10_000)),
+            read.optional("model_text_sha256", read.sha256),
         )
         read.done()
         types = {**{item.name: item.lean_type for item in result.parameters}, None: result.result_type}
@@ -348,6 +360,8 @@ class ModelFunction:
             raise read.fail("unchecked_elements", "must not repeat unchecked_limits")
         if result.uses_stored_pointers is not None and not result.modeled:
             raise read.fail("uses_stored_pointers", "requires a model")
+        if result.model_text_sha256 is not None and not result.modeled:
+            raise read.fail("model_text_sha256", "requires a model")
         unique_by(result.own_objects, lambda row: row.parameter, f"{where}.own_objects")
         if result.own_objects and result.unchecked_limits is None:
             raise read.fail("own_objects", "requires unchecked_limits")
@@ -553,20 +567,6 @@ class BoundaryFunction:
                 for (reason, _), place in zip(found, places, strict=True)]
         more = [f"And {len(text) - 5} more reasons."] * (len(text) > 5)
         return " ".join([start, *text[:5], *more])
-
-
-@dataclass(frozen=True, slots=True)
-class Package:
-    name: str
-    version: str
-    purl: str
-
-    @classmethod
-    def from_mapping(cls, raw: object, where: str) -> Package:
-        read = Fields(raw, where)
-        result = cls(read.text("name", 200), read.text("version", 200), read.text("purl", 1000))
-        read.done()
-        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -1093,6 +1093,56 @@ class Rechecked:
 
 
 @dataclass(frozen=True, slots=True)
+class ComparedPlaces:
+    """Lines of one source file in the code of the compared function, code that the compiler put into it included.
+
+    ``reached`` has the lines that at least one agreed input ran. After an agreed error only the lines up to and
+    including that of the error count. ``not_reached`` has the lines with a part that no agreed input ran, so a line
+    can be in both. A part that only runs while an exception passes through is never in ``not_reached``.
+    """
+
+    source_path: str
+    reached: tuple[int, ...]
+    not_reached: tuple[int, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> ComparedPlaces:
+        read = Fields(raw, where)
+        result = cls(read.path("source_path"), *(
+            read.items(name, lambda item, at: Fields({"line": item}, at).integer("line", 1), limit=MODEL_LIST_LIMIT)
+            for name in ("reached", "not_reached")))
+        read.done()
+        for name in ("reached", "not_reached"):
+            lines = getattr(result, name)
+            if any(a >= b for a, b in pairwise(lines)):
+                raise read.fail(name, "must be sorted, each line once")
+        if not result.reached and not result.not_reached:
+            raise ValueError(f"{where} has no line of {result.source_path}")
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class WrittenAt:
+    """Where the compared function was in the source, and what its lines said. The fields mean what they do in
+    ``FunctionFingerprint``."""
+
+    source_path: str
+    start_line: int
+    end_line: int
+    source_text_sha256: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> WrittenAt:
+        read = Fields(raw, where)
+        result = cls(read.path("source_path"), read.integer("start_line", 1), read.integer("end_line", 1),
+                     read.sha256("source_text_sha256"))
+        read.done()
+        if result.end_line < result.start_line:
+            raise read.fail("end_line", "must not precede start_line")
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class TestedEvidence:
     """Native code and executable model run on the same generated inputs.
 
@@ -1111,6 +1161,14 @@ class TestedEvidence:
 
     ``rechecked`` says for each ``ModelDisagreement`` whose input had to run again what came of it. Only
     that shows that a new model has removed it. A new difference is a record of its own and not here.
+
+    ``places`` has the lines of the target that agreed inputs reached or didn't reach, and is None if nobody
+    recorded them. ``returned`` counts the agreed inputs on which the function returned: without an error, an
+    exception or the end of the program.
+
+    ``written_at`` says which lines the function had then. A record can be kept while the source around the function
+    changes, and line numbers in ``coverage`` and ``places`` are those of that time. Lines of the function with the
+    same text have only moved. All others are certain only in the snapshot of the record.
     """
 
     generator: str
@@ -1130,6 +1188,9 @@ class TestedEvidence:
     replaced: tuple[ReplacedCalls, ...] = optional_field(())
     rechecked: tuple[Rechecked, ...] = optional_field(())
     unjudged_controls: tuple[str, ...] = optional_field(())
+    places: tuple[ComparedPlaces, ...] | None = optional_field(None)
+    returned: int | None = optional_field(None)
+    written_at: WrittenAt | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> TestedEvidence:
@@ -1146,14 +1207,19 @@ class TestedEvidence:
             read.optional("replaced", lambda name: read.items(name, ReplacedCalls.from_mapping, limit=MODEL_LIST_LIMIT)) or (),
             read.optional("rechecked", lambda name: read.items(name, Rechecked.from_mapping, limit=MODEL_LIST_LIMIT)) or (),
             read.optional("unjudged_controls", lambda name: read.scalars(name, "text")) or (),
+            read.optional("places", lambda name: read.items(name, ComparedPlaces.from_mapping, limit=MODEL_LIST_LIMIT)),
+            read.optional("returned", read.integer),
+            read.optional("written_at", lambda name: WrittenAt.from_mapping(read.take(name), f"{where}.{name}")),
         )
         read.done()
         unique_by(result.replaced, lambda row: row.symbol, f"{where}.replaced")
         unique_by(result.rechecked, lambda row: row.disagreement, f"{where}.rechecked")
+        unique_by(result.places or (), lambda row: row.source_path, f"{where}.places")
         unique_by(result.agreed_errors, lambda row: row.error_kind.value, f"{where}.agreed_errors")
         unique_by(result.inconclusive, lambda row: f"{row.error_kind or 'none'}: {row.reason}",
                   f"{where}.inconclusive")
-        if (result.agreed + result.disagreed != result.compared or result.error_agreements > result.agreed
+        if (result.agreed + result.disagreed != result.compared
+                or result.error_agreements + (result.returned or 0) > result.agreed
                 or result.negative_controls_detected + len(result.undetected_controls) != result.negative_controls):
             raise ValueError(f"{where} has counts that do not add up")
         return result
@@ -1171,10 +1237,14 @@ class TestedEvidence:
 
 @dataclass(frozen=True, slots=True)
 class Contradiction:
-    """A call of the real function that its description allows, with an answer that it rules out."""
+    """A call of the real function that its description allows, with an answer that it rules out.
+
+    ``case`` is the input of ``function_id`` as the native test program reads it, so that a corrected description can
+    be tested with it again. It is None if the input was not kept.
+    """
 
     function_id: str
-    case: str
+    case: str | None
     call: int
     clause: str
     seen: str
@@ -1182,7 +1252,8 @@ class Contradiction:
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> Contradiction:
         read = Fields(raw, where)
-        result = cls(read.identifier("function_id"), read.text("case", 10_000), read.integer("call"),
+        result = cls(read.identifier("function_id"), read.optional("case", lambda name: read.text(name, CASE_LIMIT)),
+                     read.integer("call"),
                      read.text("clause"), read.text("seen"))
         read.done()
         return result
@@ -1213,6 +1284,23 @@ class DescriptionBasis:
 
 
 @dataclass(frozen=True, slots=True)
+class RepeatedInput:
+    """An input that broke an earlier text of a description, and that the function had to run again.
+
+    ``problem`` says why its calls don't show whether the text now allows them. If it is None, they were checked."""
+
+    input_sha256: str
+    problem: str | None = None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> RepeatedInput:
+        read = Fields(raw, where)
+        result = cls(read.sha256("input_sha256"), read.optional("problem", read.text))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class DescriptionTests(Document):
     """How the description of a function outside the model held up when the real function was called.
 
@@ -1222,8 +1310,10 @@ class DescriptionTests(Document):
     evidence from tests, never a proof. ``not_covered`` counts calls that it says nothing about.
     ``undecided`` counts calls that neither passed nor contradicted it, because they can reach bytes
     whose value the model does not know, such as a library's own.
-    ``case`` of a contradiction is its input, or where the transcript has it. ``not_run`` says why the
-    real function could not be called, and that never counts as passed.
+    ``case`` of a contradiction is its input, or null if that was not kept. ``not_run`` says why the
+    real function could not be called, and that never counts as passed. ``unchecked`` has the clauses that
+    no call here could contradict, so the calls that passed say nothing about them. None if nobody recorded them.
+    ``repeated`` has the inputs that broke an earlier text of the description and had to run again here.
     """
 
     SCHEMA: ClassVar[str] = DESCRIPTION_TESTS_SCHEMA
@@ -1242,6 +1332,8 @@ class DescriptionTests(Document):
     cost: Cost
     undecided: int = optional_field(0)
     basis: DescriptionBasis | None = optional_field(None)
+    unchecked: tuple[str, ...] | None = optional_field(None)
+    repeated: tuple[RepeatedInput, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> DescriptionTests:
@@ -1254,13 +1346,19 @@ class DescriptionTests(Document):
             read.integer("not_covered"), read.items("contradictions", Contradiction.from_mapping),
             read.optional("not_run", read.text), read.optional("transcript_sha256", read.sha256), read_cost(read),
             read.optional("undecided", read.integer) or 0,
-            read.optional("basis", lambda name: DescriptionBasis.from_mapping(read.take(name), f"tests.{name}")))
+            read.optional("basis", lambda name: DescriptionBasis.from_mapping(read.take(name), f"tests.{name}")),
+            read.optional("unchecked", lambda name: read.scalars(name, "text")),
+            read.optional("repeated", lambda name: read.items(
+                name, RepeatedInput.from_mapping, limit=MODEL_LIST_LIMIT)) or ())
         read.done()
+        unique_by(result.repeated, lambda row: row.input_sha256, "tests.repeated")
         run = (result.native_build, result.generator, result.seed, result.transcript_sha256)
         if any((item is None) != (result.not_run is not None) for item in run):
             raise ValueError("tests require native_build, generator, seed and transcript_sha256 exactly when "
                              "not_run is null")
-        if result.not_run is not None and (result.checked or result.not_covered or result.undecided):
+        if result.not_run is not None and (result.checked or result.not_covered or result.undecided
+                                           or result.unchecked is not None
+                                           or any(row.problem is None for row in result.repeated)):
             raise ValueError("tests that did not run have no calls")
         if len(result.contradictions) > result.checked:
             raise ValueError("tests have more contradictions than checked calls")

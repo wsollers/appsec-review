@@ -415,7 +415,7 @@ class Job:
     worker_lookup: Callable[[str, str], int] | None = None
     input_identity: Callable[[Path | None], str] | None = None
     run_input_identity: Callable[[Path | None, Path], str] | None = None
-    external_input_identity: Callable[[Path | None, Path, Path], str] | None = None
+    external_input_identity: Callable[[Path | None, Path, Path], str | None] | None = None
 
     def __post_init__(self) -> None:
         validate_job_artifacts(self)

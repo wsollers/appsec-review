@@ -15,6 +15,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from .expressions import BLOCK, HELPERS, MEM
+from .said_once import BY_PARTS
 
 if TYPE_CHECKING:
     from .proposition import LeanStatement
@@ -23,6 +24,8 @@ if TYPE_CHECKING:
 ROOT = "Helpers"
 # A statement's own namespace is inside this one and finds the definitions without opening anything.
 NAMESPACE = "Determination"
+# The modules about objects of a library that are the same for every statement.
+OBJECTS, MAPS = "CxxObjects", "CxxMaps"
 # Definitions that were added after the first module was in use. Each group is a module of its own, and only the
 # statements that need it import it. So an added definition leaves every other statement as it is.
 _LATER = (("differentObjects'",), ("dangling'",), ("usedGone'",), ("walk'", "chained'", "chainThere'"), ("varied'",),
@@ -44,6 +47,10 @@ def usedGone' {{α : Type}} (o : {_OUTCOME} α) : Bool :=
   | _ => false"""})
 _NAME = re.compile(r"[A-Za-z_]\w*'*")
 _DEFINED = re.compile(r"^def (\S+)", re.MULTILINE)
+_DECLARED = re.compile(r"^(?:def|abbrev|structure|inductive|theorem) (\S+)", re.MULTILINE)
+_FIELD = re.compile(r"^  (?:\| )?([A-Za-z_]\w*'*) :", re.MULTILINE)
+_DECIDES = re.compile(r"^instance[^\n]*(?:\n[ \t]+[^\n]*)*? : Decidable [^\n]*(?:\n[ \t]+[^\n]*)*", re.MULTILINE)
+_TACTIC = f'local macro "{BY_PARTS}"'
 
 
 def ending(throws: bool, stops: bool) -> str:
@@ -132,15 +139,48 @@ def used_definitions(statement: LeanStatement) -> tuple[str, ...]:
 
 
 def with_definitions(statement: LeanStatement) -> str:
-    """The statement's text and then what it uses: the shared definitions it needs and all its other modules.
+    """The statement's text and then what it uses: the shared definitions it needs and its other modules.
 
-    Only the models and their support library are missing. This is what a reader gets, not what Lean compiles.
+    This is what a reader gets, not what Lean compiles. The models and their support library are missing, and so is
+    what changes no meaning: how Lean decides a condition, and what nothing here uses of ``OBJECTS`` and ``MAPS``. The
+    first lines say so.
     """
-    parts = [statement.source.rstrip("\n")]
+    parts = [_meaning(statement.source)]
     if used := used_definitions(statement):
         names = ", ".join(f"`{row.name}`" for row in statement.modules if _is_shared(row.name))
-        parts += [f"/-! The definitions it uses from {names}. -/", f"namespace {NAMESPACE}", *used, f"end {NAMESPACE}"]
-    for row in statement.modules:
-        if not _is_shared(row.name):
-            parts += [f"/-! The module `{row.name}` that it imports. -/", row.source.strip("\n")]
-    return "\n\n".join(parts) + "\n"
+        parts += [f"/-! The definitions it uses from {names}. -/", f"namespace {NAMESPACE}", *map(_meaning, used),
+                  f"end {NAMESPACE}"]
+    left_out = ["the instances with which Lean decides these conditions"]
+    modules: list[str] = []
+    for row in reversed([row for row in statement.modules if not _is_shared(row.name)]):  # each after those that use it
+        text = _meaning(row.source)
+        if row.name in (OBJECTS, MAPS):
+            text, unused = _used_part(text, (*parts, *modules))
+            if unused:
+                left_out.append(f"what nothing here uses of `{row.name}` ({', '.join(unused)})")
+        modules[:0] = [f"/-! The module `{row.name}` that it imports. -/", text]
+    return "\n\n".join((f"/- Left out, because it does not change what the statement means: {'; '.join(left_out)}. -/",
+                        *parts, *modules)) + "\n"
+
+
+def _meaning(text: str) -> str:
+    """The same text without the instances that say how a condition is decided, and without the tactic that is for them."""
+    blocks = [_DECIDES.sub("", block).rstrip("\n") for block in text.strip("\n").split("\n\n") if _TACTIC not in block]
+    return "\n\n".join(filter(None, blocks))
+
+
+def _used_part(module: str, texts: Iterable[str]) -> tuple[str, tuple[str, ...]]:
+    """What the texts use of a module that every statement gets alike, directly or through another part of it.
+
+    Also the names of the rest. A part is used if its name occurs without the namespace, or that of one of its fields.
+    What does not define anything stays, and so does every block that has more than one definition.
+    """
+    blocks = module.split("\n\n")
+    named = {n: found[0] for n, block in enumerate(blocks) if len(found := _DECLARED.findall(block)) == 1}
+    kept = {n for n in range(len(blocks)) if n not in named}
+    words = {word for text in (*texts, *(blocks[n] for n in kept)) for word in _NAME.findall(text)}
+    while found := {n for n, name in named.items() if n not in kept and not words.isdisjoint(
+            (name.rpartition(".")[2], *_FIELD.findall(blocks[n])))}:
+        kept |= found
+        words.update(word for n in found for word in _NAME.findall(blocks[n]))
+    return ("\n\n".join(blocks[n] for n in sorted(kept)), tuple(name for n, name in named.items() if n not in kept))

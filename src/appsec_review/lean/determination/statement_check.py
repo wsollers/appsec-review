@@ -62,7 +62,10 @@ _ESTABLISHED = "Does the source shown make this condition true in every case it 
 _HANDS_ON = ("Look at each direct caller by itself, as if nothing were known about the code that calls it, even where that "
              "code is shown. Does one of them hand on something that its own caller gave it, or that code outside it and "
              "outside what it calls sets, and that this condition depends on, without first making sure that the condition "
-             "holds?")
+             "holds? A check against a member, a global or a computed constant that the caller did not set itself only makes "
+             "sure of it if the condition then holds whatever value that has. If `omitted` names callers to read as part of "
+             "every function that calls them, do not ask this about such a caller alone. Ask it about each function that "
+             "calls it, with the caller's code in place of the call.")
 _OUTSIDE = ("Is this condition really about something outside the source shown, and does nothing in "
             "the source shown contradict it?")
 _THROUGH_WRAPPER = ("Does the source shown, together with the documented behaviour of what it calls outside "
@@ -798,14 +801,28 @@ def reported_input_task(claim: Claim, proposition: FrozenProposition, assumption
             (ConditionText.of(assumption),), tuple(excerpts), tuple(omitted), tuple(lists)))
 
 
+def outside_answer_sha256(answer: ScriptedAnswer, graph: CallGraph | None) -> str:
+    """The digest that a check of this answer is for.
+
+    If the target defines the function, what it can answer depends on its code, so the digest covers that code
+    with everything it calls. A library function is known by its name.
+    """
+    own = sorted(graph.digest(DependencyKind.FUNCTION_CLOSURE, row.key) for row in graph.inventory.functions
+                 if row.linkage_name == answer.symbol and row.in_target) if graph else ()
+    return canonical_json_sha256([answer.content_sha256, *own]) if own else answer.content_sha256
+
+
 def outside_answer_task(answer: ScriptedAnswer, author: Agent, excerpts: Iterable[Excerpt] = (),
-                        omitted: Iterable[str] = (), lists: Iterable[SourceList] = ()) -> CheckTask:
+                        omitted: Iterable[str] = (), lists: Iterable[SourceList] = (), *,
+                        graph: CallGraph | None = None) -> CheckTask:
     """Ask whether an outside function can really give the answer that a stand-in gave in a native run.
 
-    The contract's assumption is not shown, because the answer is known to agree with it.
+    The contract's assumption is not shown, because the answer is known to agree with it. ``graph`` is
+    needed for a function that the target may define.
     """
     return CheckTask(
-        CheckSubject.OUTSIDE_ANSWER, answer.answer_id, answer.content_sha256, None, author, StatementCheckRequest(
+        CheckSubject.OUTSIDE_ANSWER, answer.answer_id, outside_answer_sha256(answer, graph), None, author,
+        StatementCheckRequest(
             CheckSubject.OUTSIDE_ANSWER, _REAL_ANSWER, None, None, (),
             (f"The function: {answer.symbol}",
              *(f"Argument {index}: {text}" for index, text in enumerate(answer.arguments, 1)),

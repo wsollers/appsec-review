@@ -7,29 +7,19 @@ starts a program.
 from __future__ import annotations
 
 import json
-import shutil
-import subprocess
 from dataclasses import replace
-from pathlib import Path
 
 import pytest
 
-from appsec_review.container_runtime.catalog import load_catalog
-from appsec_review.container_runtime.executor import ContainerExecutor
 from appsec_review.lean.compare import run
 from appsec_review.lean.compare.answers import ENDS, KEPT, Answer, At, Int, New, Null, Write, words
 from appsec_review.lean.compare.controls import CONTROLS, printer_for
 from appsec_review.lean.compare.inputs import Buffer, Case
 from appsec_review.lean.compare.judge import Run
 from appsec_review.lean.compare.run import Comparer, Comparison
-from appsec_review.lean.contracts import LEAN_IMAGE_TAG_DEFAULT
 from appsec_review.lean.determination.outside import Outside, Signature
-from appsec_review.lean.extract.capture import CompileUnit, capture
-from appsec_review.lean.extract.library import LeanBuild, Library
-from appsec_review.lean.extract.translate import Project
-from appsec_review.lean.runner import LeanContainerRunner
+from tests.integration.lean_compare.containers import ROOT, comparer_for
 
-ROOT = Path(__file__).resolve().parents[3]
 UNIT = "a.cpp"
 SOURCE = """#include <cerrno>
 #include <cstdio>
@@ -117,29 +107,7 @@ def descriptions() -> list[Outside]:
 
 @pytest.fixture(scope="module")
 def comparer(tmp_path_factory: pytest.TempPathFactory) -> Comparer:
-    docker = shutil.which("docker")
-    if docker is None:
-        pytest.skip("docker is not on this machine")
-    for image in (LEAN_IMAGE_TAG_DEFAULT, "appsec-review/tool-native-cpp"):
-        if not subprocess.run([docker, "image", "ls", "-q", image], capture_output=True, check=False).stdout:
-            pytest.skip(f"the image {image} is not on this machine")
-    if not (ROOT / "deploy/dagster/host-pins.toml").is_file():
-        pytest.skip("this checkout has no deploy/dagster/host-pins.toml, which pins the images")
-    folder = tmp_path_factory.mktemp("chosen")
-    source = folder / "target"
-    source.mkdir()
-    (source / UNIT).write_text(SOURCE)
-    executor = ContainerExecutor(load_catalog(ROOT), folder)
-    captured = capture(
-        executor,
-        source,
-        [CompileUnit(UNIT, str(source), ("clang-18", "-c", str(source / UNIT)))],
-        folder / "ir",
-    )
-    project = Project(("pay", "note"))
-    project.add_unit(UNIT, captured.units[UNIT].text())
-    build = LeanBuild(LeanContainerRunner(repository_root=ROOT, run_root=folder), folder / "lean")
-    return Comparer(Library(project), captured, executor, build, folder / "work", descriptions())
+    return comparer_for(tmp_path_factory.mktemp("chosen"), {UNIT: SOURCE}, outside=descriptions())
 
 
 PATH = Buffer("malloc", 16, [*b"name", 0])

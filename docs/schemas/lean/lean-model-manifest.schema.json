@@ -1430,6 +1430,14 @@
           "items": {
             "$ref": "#/$defs/own_object"
           }
+        },
+        "model_text_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "Digest of the function's own model text and of the support library, without the text of the functions it calls. Null for a function that is not modeled. Without the key nobody recorded it."
         }
       }
     },
@@ -2023,6 +2031,14 @@
               "type": "null"
             }
           ]
+        },
+        "package": {
+          "$ref": "#/$defs/package",
+          "description": "The package of the build image that owns the library. Left out for one that no package owns."
+        },
+        "outside_handlers": {
+          "type": "boolean",
+          "description": "For a jump such as longjmp in the target's code: no signal handler of the program can reach it. Left out when that is not so or not known."
         }
       }
     },

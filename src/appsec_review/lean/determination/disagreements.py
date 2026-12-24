@@ -14,25 +14,32 @@ of the model matched also ends with the model, which may then settle it in anoth
 A function can come back under another name: a static one is named after a file that contains it, and a
 lambda or a class in a function after its position. So one with the same symbol or the same code counts as
 the same while the recorded one is not there unchanged.
+
+An agreement on the code as recorded is remembered, because later code may lead the input elsewhere. It showed
+that the models which ran were right for the input. So each of them stays cleared while its own text is the
+same and the present comparison of the input runs it and agrees.
 """
 from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 
 from appsec_review.storage.atomic import canonical_json_sha256
 
-from .identity import DocumentRef
+from ._fields import Fields
+from .identity import DocumentRef, read_ref
 from .inventory import CallGraph
 from .model import (
-    CASE_LIMIT,
+    MODEL_LIST_LIMIT,
     FunctionCorrespondence,
     ModelDisagreement,
     ModelFunction,
     ModelManifest,
     RanFunction,
+    Rechecked,
+    kept_case,
 )
 from .vocabulary import DependencyKind, DisagreementKind
 
@@ -73,8 +80,7 @@ def model_disagreement(kind: DisagreementKind, function_id: str, manifest: Model
                                   claim.sha256 if claim is not None else None, seen if case is None else case])
     return ModelDisagreement(f"disagreement:{name}", manifest.snapshot, kind, manifest.contract.id, code, test_sha256,
                              functions, ran is not None, claim,
-                             case if case is not None and len(case) <= CASE_LIMIT else None, seen[:_SEEN_LIMIT],
-                             log_sha256)
+                             None if case is None else kept_case(case), seen[:_SEEN_LIMIT], log_sha256)
 
 
 def _body(graph: CallGraph, key: str) -> str | None:
@@ -160,6 +166,109 @@ def _is_new(item: ModelDisagreement, row: ModelFunction, part: ModeledPart) -> b
 
 
 @dataclass(frozen=True, slots=True)
+class OwnModel:
+    """A modeled function with the digest of its own text, without that of what it calls."""
+
+    key: str
+    model_text_sha256: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> OwnModel:
+        read = Fields(raw, where)
+        result = cls(read.text("key", 5000), read.sha256("model_text_sha256"))
+        read.done()
+        return result
+
+    @classmethod
+    def of(cls, row: ModelFunction) -> OwnModel | None:
+        return cls(row.key, row.model_text_sha256) if row.model_text_sha256 is not None else None
+
+
+@dataclass(frozen=True, slots=True)
+class Clearance:
+    """An agreement that ended a disagreement on the code as recorded, kept for rounds with other code.
+
+    ``record`` is the comparison in round ``round_id`` that ran the input again, with the test program
+    ``test_sha256``. ``functions`` are those that it lists as having run for the input.
+    """
+
+    disagreement: str
+    round_id: str
+    record: DocumentRef
+    test_sha256: str
+    functions: tuple[OwnModel, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> Clearance:
+        read = Fields(raw, where)
+        result = cls(read.sha256("disagreement"), read.identifier("round_id"), read_ref(read, "record"),
+                     read.sha256("test_sha256"),
+                     read.items("functions", OwnModel.from_mapping, limit=MODEL_LIST_LIMIT, minimum=1))
+        read.done()
+        return result
+
+    @property
+    def says(self) -> tuple[str, str, frozenset[OwnModel]]:
+        """What later rounds use of it. The rest only tells where it comes from."""
+        return self.disagreement, self.test_sha256, frozenset(self.functions)
+
+    def covers(self, row: ModelFunction, first_test: str, present_test: str | None) -> bool:
+        """Whether it speaks for the present model of a function.
+
+        If another test program than the ``first_test`` made the input agree, nobody has seen what a third
+        one does on that code.
+        """
+        return OwnModel.of(row) in self.functions and self.test_sha256 in (first_test, present_test)
+
+
+@dataclass(frozen=True, slots=True)
+class _Answer:
+    """What a present comparison says about the input of an earlier disagreement."""
+
+    item: ModelDisagreement
+    part: ModeledPart
+    row: ModelFunction
+    record: FunctionCorrespondence
+    again: Rechecked
+
+    @property
+    def same_code(self) -> bool:
+        return self.item.code_sha256 == self.part.graph.digest(DependencyKind.FUNCTION_CLOSURE, self.row.key)
+
+
+def _answers(known: Mapping[str, ModelDisagreement], parts: Iterable[ModeledPart]) -> Iterator[_Answer]:
+    """Only those that count: from a comparison of the present model, and of another one than the recorded."""
+    for part in parts:
+        for record in part.correspondences:
+            row = part.manifest.function(record.function_id)
+            if row is None or record.tested is None or None in (row.model_sha256, record.model_sha256) or (
+                    row.model_sha256 != record.model_sha256):
+                continue
+            for again in record.tested.rechecked:
+                item = known.get(again.disagreement)
+                if item is not None and _is_first(item, row, part.graph) and (
+                        item.model_sha256, item.test_sha256) != (record.model_sha256, _test_program(record)):
+                    yield _Answer(item, part, row, record, again)
+
+
+def clearances(items: Iterable[ModelDisagreement], part: ModeledPart, round_id: str) -> tuple[Clearance, ...]:
+    """What the comparisons of one contract leave for later rounds with other code. ``items`` are the earlier ones."""
+    found = []
+    for answer in _answers({row.ref.sha256: row for row in items}, (part,)):
+        item, record, test = answer.item, answer.record, _test_program(answer.record)
+        compared = {row.sha256 for row in record.depends_on
+                    if row.kind is DependencyKind.FUNCTION_CLOSURE and row.subject == answer.row.key}
+        # Without the list nobody knows which of the models were right, only that together they were.
+        if (answer.again.problem is None and answer.again.functions and test is not None and answer.same_code
+                and compared == {item.code_sha256}):
+            rows = [part.manifest.function(name) for name in sorted(set(answer.again.functions))]
+            if own := tuple(sorted({text for row in rows if row is not None and (text := OwnModel.of(row))},
+                                   key=lambda text: text.key)):
+                found.append(Clearance(item.ref.sha256, round_id, record.ref, test, own))
+    return tuple(sorted(found, key=lambda row: (row.disagreement, row.record.sha256)))
+
+
+@dataclass(frozen=True, slots=True)
 class Unfound:
     """A disagreement about functions that no build has any more. ``instead`` may be the same ones, renamed."""
 
@@ -172,15 +281,18 @@ class Unfound:
 class KnownDisagreements:
     """All recorded disagreements, with what the present comparisons say about them.
 
-    ``agreed`` has pairs of a disagreement and a model that is no longer held back by it. ``unfit`` says
+    ``agreed`` has pairs of a disagreement and a model that is no longer held back by it, with the comparison
+    that ended it, which is one of an earlier round if a ``Clearance`` was needed. ``unfit`` says
     why an input could not be run again, by disagreement. ``answered`` are those whose input agreed for some
-    function. Use ``of`` unless there are no earlier ones.
+    function. ``once_ended`` has the pairs of a disagreement and a function key that an earlier round had
+    ended. Use ``of`` unless there are no earlier ones.
     """
 
     items: tuple[ModelDisagreement, ...] = ()
-    agreed: frozenset[tuple[str, str]] = frozenset()
+    agreed: Mapping[tuple[str, str], DocumentRef] = field(default_factory=dict)
     unfit: Mapping[str, str] = field(default_factory=dict)
     answered: frozenset[str] = frozenset()
+    once_ended: frozenset[tuple[str, str]] = frozenset()
     _by_name: dict[str, list[tuple[ModelDisagreement, RanFunction]]] = field(init=False, repr=False, compare=False)
     _by_body: dict[str, list[tuple[ModelDisagreement, RanFunction]]] = field(init=False, repr=False, compare=False)
 
@@ -194,39 +306,41 @@ class KnownDisagreements:
         object.__setattr__(self, "_by_body", dict(bodies))
 
     @classmethod
-    def of(cls, items: Iterable[ModelDisagreement], parts: Iterable[ModeledPart]) -> KnownDisagreements:
-        """``parts`` are all contracts of the run, because equal models can be in several."""
+    def of(cls, items: Iterable[ModelDisagreement], parts: Iterable[ModeledPart],
+           remembered: Iterable[Clearance] = ()) -> KnownDisagreements:
+        """``parts`` are all contracts of the run, because equal models can be in several.
+
+        ``remembered`` are the clearances of the earlier rounds, not those of this one.
+        """
         known, everyone = {row.ref.sha256: row for row in items}, tuple(parts)
-        cleared: list[tuple[str, ModelFunction, ModeledPart]] = []
+        earlier: dict[str, list[Clearance]] = defaultdict(list)
+        for clearance in remembered:
+            earlier[clearance.disagreement].append(clearance)
+        cleared: list[tuple[str, ModelFunction, ModeledPart, DocumentRef, bool]] = []
         unfit: dict[str, str] = {}
         answered: set[str] = set()
-        for part in everyone:
-            for record in part.correspondences:
-                row = part.manifest.function(record.function_id)
-                if row is None or record.tested is None or None in (row.model_sha256, record.model_sha256) or (
-                        row.model_sha256 != record.model_sha256):
+        for answer in _answers(known, everyone):
+            item, part, row, again = answer.item, answer.part, answer.row, answer.again
+            if again.problem is not None:
+                unfit[again.disagreement] = again.problem
+                continue
+            answered.add(again.disagreement)
+            ran, same_code = {row.function_id, *(again.functions or ())}, answer.same_code
+            if not _is(item.functions[0], row, part.graph):
+                ran = {row.function_id}  # Only a copy, whose model may never have been wrong.
+            elif same_code and (again.functions is None or item.test_sha256 == _test_program(answer.record)):
+                # The same code runs the same functions for the same input, so all that ran then ran again.
+                # Another test program can read the input differently, so a list of what ran goes first.
+                ran |= {other.function_id for other in part.manifest.closure(row.function_id)}
+            for other in part.manifest.functions:
+                if other.function_id not in ran or other.model_sha256 is None:
                     continue
-                for again in record.tested.rechecked:
-                    item = known.get(again.disagreement)
-                    if item is None or not _is_first(item, row, part.graph) or (
-                            item.model_sha256, item.test_sha256) == (record.model_sha256, _test_program(record)):
-                        continue
-                    if again.problem is not None:
-                        unfit[again.disagreement] = again.problem
-                        continue
-                    answered.add(again.disagreement)
-                    ran = {row.function_id, *(again.functions or ())}
-                    same_code = item.code_sha256 == part.graph.digest(DependencyKind.FUNCTION_CLOSURE, row.key)
-                    if not _is(item.functions[0], row, part.graph):
-                        ran = {row.function_id}  # Only a copy, whose model may never have been wrong.
-                    elif same_code and (again.functions is None or item.test_sha256 == _test_program(record)):
-                        # The same code runs the same functions for the same input, so all that ran then ran again.
-                        # Another test program can read the input differently, so a list of what ran goes first.
-                        ran |= {other.function_id for other in part.manifest.closure(row.function_id)}
-                    cleared += [(again.disagreement, other, part) for other in part.manifest.functions
-                                if other.function_id in ran and other.model_sha256 is not None
-                                and (same_code or _is_new(item, other, part))]
-        agreed = {(digest, str(row.model_sha256)) for digest, row, _ in cleared}
+                if same_code or _is_new(item, other, part):
+                    cleared.append((again.disagreement, other, part, answer.record.ref, True))
+                else:
+                    cleared += [(again.disagreement, other, part, row.record, False)
+                                for row in earlier[again.disagreement]
+                                if row.covers(other, item.test_sha256, _test_program(answer.record))]
         # The input can't be run for a copy of a function that was only called, so both end together.
         copies: dict[str | None, list[tuple[ModelFunction, ModeledPart]]] = defaultdict(list)
         for part in everyone if cleared else ():
@@ -241,11 +355,17 @@ class KnownDisagreements:
                 meanings[place] = _meaning(row, part)
             return meanings[place]
 
-        for digest, ended, part in cleared:
-            agreed |= {(digest, str(row.model_sha256)) for row, there in copies[_body(part.graph, ended.key)]
-                       if row.model_sha256 != ended.model_sha256 and not _is_first(known[digest], row, there.graph)
-                       and meaning(ended, part) is not None and meaning(row, there) == meaning(ended, part)}
-        return cls(tuple(known.values()), frozenset(agreed), unfit, frozenset(answered))
+        # A comparison of this round is named before an earlier one, and otherwise the choice only has to be fixed.
+        agreed: dict[tuple[str, str], DocumentRef] = {}
+        for digest, ended, part, ref, _ in sorted(cleared, key=lambda row: (not row[4], row[3].sha256)):
+            agreed.setdefault((digest, str(ended.model_sha256)), ref)
+        for digest, ended, part, ref, _ in sorted(cleared, key=lambda row: (not row[4], row[3].sha256)):
+            for row, there in copies[_body(part.graph, ended.key)]:
+                if (row.model_sha256 != ended.model_sha256 and not _is_first(known[digest], row, there.graph)
+                        and meaning(ended, part) is not None and meaning(row, there) == meaning(ended, part)):
+                    agreed.setdefault((digest, str(row.model_sha256)), ref)
+        return cls(tuple(known.values()), agreed, unfit, frozenset(answered), frozenset(
+            (digest, own.key) for digest, rows in earlier.items() for row in rows for own in row.functions))
 
     def and_new(self, items: Iterable[ModelDisagreement]) -> KnownDisagreements:
         """With those that this run has found since. No comparison knows them yet."""
@@ -253,13 +373,22 @@ class KnownDisagreements:
 
     def against(self, row: ModelFunction | None, graph: CallGraph) -> tuple[ModelDisagreement, ...]:
         """Those that stand against the present model of a function. ``graph`` has the code of its contract."""
+        return tuple(item for item in self._about(row, graph)
+                     if row is not None and (item.ref.sha256, str(row.model_sha256)) not in self.agreed)
+
+    def ended(self, row: ModelFunction | None, graph: CallGraph) -> tuple[tuple[str, DocumentRef], ...]:
+        """Those that no longer do, each with the comparison that ended it."""
+        found = ((item.ref.sha256, self.agreed.get((item.ref.sha256, str(row.model_sha256))))
+                 for item in self._about(row, graph) if row is not None)
+        return tuple(sorted((digest, ref) for digest, ref in found if ref is not None))
+
+    def _about(self, row: ModelFunction | None, graph: CallGraph) -> tuple[ModelDisagreement, ...]:
         if row is None or row.model_sha256 is None:
             return ()
         body, found = _body(graph, row.key), {}
         for item, recorded in (*self._by_name.get(_stem(row.linkage_name), ()), *self._by_body.get(body or "", ())):
-            if (_is_or_copies(recorded, row, graph)
-                    and (item.kind is DisagreementKind.DIFFERS or recorded.model_sha256 == row.model_sha256)
-                    and (item.ref.sha256, row.model_sha256) not in self.agreed):
+            if _is_or_copies(recorded, row, graph) and (
+                    item.kind is DisagreementKind.DIFFERS or recorded.model_sha256 == row.model_sha256):
                 found[item.ref] = item
         return tuple(found.values())
 
@@ -296,6 +425,9 @@ class KnownDisagreements:
         else:
             end = (f"The input agrees now, but nothing shows that {name} still runs for it, or some code has changed "
                    f"and the code or the model of {name} is as recorded")
+        if digest in self.answered and (digest, row.key) in self.once_ended:
+            end += (f". An earlier round had ended this for {name}, but since then its model text, the support "
+                    "library or the test program has changed")
         if item.case is not None and digest not in self.unfit:
             both = "both agree" if first else f"{copied or name} runs for this input and both agree"
             fixed = "" if first and not _is(item.functions[0], row, graph) else (

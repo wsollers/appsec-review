@@ -102,6 +102,8 @@ key here is refused.
 | `lean_fact_round_items` | One file for the run: every fact with its steps, time and model use |
 | `lean_fact_tool_io` | Model requests and answers, every compiled group of lemmas, checker output, container receipts. Protected |
 
+The models are not compiled again, see [Compiled models](job_lean_determination.md#compiled-models).
+
 The steps and costs in `lean-fact-round-items.json` have the same form as those of the determination job, see
 [Reading time and cost](job_lean_determination.md#reading-time-and-cost). A fact belongs to no single
 component, so its row says which contract it was worked on for.
@@ -134,7 +136,8 @@ A fact that has a counterexample, or for which the writer found no proof, is not
 
 An interrupted job starts over as a whole in a new attempt, like every other job. All components share one
 attempt, because the runtime gives a job one attempt for all its parts. A finished job is reused while its
-inputs, settings and code stay the same, also when the determination job is repeated.
+inputs, settings and [code](recovery-repair.md#lean-jobs-repeat-when-their-code-changes) stay the same, also when
+only the determination job is repeated.
 
 The search settings belong to `job_lean_determination`, so changing them does not make the runtime repeat
 this job. Restart from this job to try the unproved facts with the new settings.
@@ -156,7 +159,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `publish` | `publish.facts` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/stage.py#L158) |
+| `publish` | `publish.facts` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/stage.py#L167) |
 
 ### Accepted input declarations
 

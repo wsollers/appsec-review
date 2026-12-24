@@ -10,6 +10,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import Any
 
+from appsec_review.config import JobConfig
 from appsec_review.interchange import GapCode, ProducerStatus, producer_gap
 from appsec_review.jobs.artifacts import LEAN_CLAIM_INTAKE, LEAN_ROUND_BUNDLE, LEAN_RUN_RECORD
 from appsec_review.jobs.job_lean_claim_intake.job import RUN_SOURCE_ID
@@ -25,7 +26,14 @@ from appsec_review.lean.determination.libraries import BundledLibrary, outside_i
 from appsec_review.lean.determination.model import LinkedLibrary, ModelManifest, Package
 from appsec_review.lean.determination.run_record import GapCount, JobState, SavedRound, save_run
 from appsec_review.lean.determination.tracing import follow_claim
+from appsec_review.observability import EventLog
+from appsec_review.runtime import Job, JobContext
 from appsec_review.runtime.artifacts import write_instance_status
+from appsec_review.runtime.oom_guard import (
+    FaultRecord,
+    build_retry_fault_gap,
+    synthesize_degraded_job_artifacts,
+)
 from appsec_review.storage import atomic_json
 
 from .examples import (
@@ -195,6 +203,17 @@ def publish_without_decisions(run_root: Path, run: Run, status: ProducerStatus |
             GapCode.INPUT_UNAVAILABLE, reason, unit_id="made.up", scope_id=scope)) + "\n"
             for scope, reason in gaps), encoding="utf-8")
     _publish_intake(run_root, intake(run, {}))
+
+
+def publish_failed_twice(run_root: Path, job: Job, message: str) -> None:
+    """What the runtime leaves of a job that failed twice under Dagster: its message and placeholders."""
+    attempt = _attempt(run_root, job.job_id, ProducerStatus.COMPLETED_WITH_GAPS).parent
+    fault = FaultRecord("worker_crash", 1, None, message, 0, None, None)
+    gap = build_retry_fault_gap(job_id=job.job_id, unit_id=job.units[0].unit_id, first_fault=fault, second_fault=fault)
+    (attempt / "gaps.jsonl").write_text(json.dumps(gap) + "\n", encoding="utf-8")
+    synthesize_degraded_job_artifacts(job, JobContext(
+        run_root.name, attempt.name, "unit", run_root, run_root, attempt, run_root / "metadata", {},
+        JobConfig(job.job_id, job.name, 1, None, {}, {}), EventLog(attempt / "events.jsonl")), [gap])
 
 
 def _publish_intake(run_root: Path, record: Mapping[str, Any]) -> None:

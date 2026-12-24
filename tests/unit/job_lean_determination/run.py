@@ -290,6 +290,9 @@ class Workbench:
     def tools(self, ground: Any) -> Workbench:
         return self
 
+    def compiled_models(self) -> dict[str, Any]:
+        return {"compiled": 0, "reused": 0, "previous_unusable": None}
+
     def close(self) -> None:
         self.closed = True
 
@@ -551,6 +554,10 @@ class Ran:
         return self._records(A.LEAN_BROKEN_DESCRIPTION, DescriptionTests)
 
     @property
+    def outside_answers(self) -> list[StatementCheck]:
+        return self._records(A.LEAN_OUTSIDE_ANSWER_CHECK, StatementCheck)
+
+    @property
     def facts(self) -> tuple[FactRow, ...]:
         return tuple(row for record in self._records(A.LEAN_FACT_ROUND_ITEMS, FactRoundItems) for row in record.facts)
 
@@ -613,7 +620,8 @@ class Ran:
         others = (row for name, rows in found.items() if name != place.component for row in rows)
         return complete_bundle(RoundBundle(
             record, state.contract, inventory, state.manifest, claims, tuple(state.correspondences.values()),
-            tuple(row for row in self.given.statements if row.contract.id == place.component), results, statement_checks=self.given.checks,
+            tuple(row for row in self.given.statements if row.contract.id == place.component), results,
+            statement_checks=(*self.given.checks, *self.outside_answers),
             fact_statements=tuple(row for row in self._records(A.LEAN_FACT_STATEMENT, FactStatement) if row.ref in named),
             fact_proofs=tuple(proofs), sources={name: data for name, data in self.sources.items() if name in used},
             description_tests=found[place.component],

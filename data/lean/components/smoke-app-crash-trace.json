@@ -19,7 +19,7 @@
       "unit": "app/src/crash_trace.cpp",
       "source_path": "app/src/crash_trace.cpp",
       "start_line": 57,
-      "end_line": 60,
+      "end_line": 57,
       "preconditions": [
         {
           "precondition_id": "new-frame",
@@ -277,7 +277,7 @@
       "unit": "app/src/crash_trace.cpp",
       "source_path": "app/src/crash_trace.cpp",
       "start_line": 24,
-      "end_line": 54,
+      "end_line": 24,
       "preconditions": [
         {
           "precondition_id": "writer-storage",
@@ -356,7 +356,7 @@
         {
           "precondition_id": "tracker-lists",
           "statement": "The tracker holds a sound list and map.",
-          "lean_expr": "initialized(this_, 24) ∧ initialized(this_ + 40, 40) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 80, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))))) ∧ ((ptr(this_ + 40) = null ∧ ptr(this_ + 48) = this_ + 32 ∧ ptr(this_ + 56) = this_ + 32 ∧ u64(this_ + 64) = 0) ∨ (from_new(ptr(this_ + 40)) ∧ 1 ≤ u64(this_ + 64)))",
+          "lean_expr": "initialized(this_, 24) ∧ initialized(this_ + 40, 40) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 80, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))))) ∧ different_objects(this_, ptr(this_)) ∧ different_objects(this_, ptr(this_ + 40)) ∧ different_objects(ptr(this_), ptr(this_ + 40)) ∧ ((ptr(this_ + 40) = null ∧ ptr(this_ + 48) = this_ + 32 ∧ ptr(this_ + 56) = this_ + 32 ∧ u64(this_ + 64) = 0) ∨ (from_new(ptr(this_ + 40)) ∧ 1 ≤ u64(this_ + 64)))",
           "assumption_ids": [
             "tracker-lists"
           ]
@@ -364,7 +364,7 @@
         {
           "precondition_id": "current-frame",
           "statement": "current_ is null or an open frame.",
-          "lean_expr": "initialized(this_ + 72, 8) ∧ (ptr(this_ + 72) = null ∨ (from_new(ptr(this_ + 72)) ∧ readable(ptr(this_ + 72), 48) ∧ separate(this_, 80, ptr(this_ + 72), 48) ∧ aligned(ptr(this_ + 72), 8) ∧ u64(ptr(this_ + 72) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 72)), u64(ptr(this_ + 72) + 8) + 1) ∧ initialized(ptr(this_ + 72) + 32, 9) ∧ (ptr(ptr(this_ + 72) + 32) = null ∨ from_new(ptr(ptr(this_ + 72) + 32))) ∧ u8(ptr(this_ + 72) + 40) = 0 ∧ ptr(this_) ≠ null ∧ ptr(this_ + 40) ≠ null))",
+          "lean_expr": "initialized(this_ + 72, 8) ∧ (ptr(this_ + 72) = null ∨ (from_new(ptr(this_ + 72)) ∧ readable(ptr(this_ + 72), 48) ∧ separate(this_, 80, ptr(this_ + 72), 48) ∧ different_objects(this_, ptr(this_ + 72)) ∧ different_objects(this_, ptr(ptr(this_ + 72))) ∧ different_objects(ptr(this_), ptr(this_ + 72)) ∧ different_objects(ptr(this_), ptr(ptr(this_ + 72))) ∧ aligned(ptr(this_ + 72), 8) ∧ u64(ptr(this_ + 72) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 72)), u64(ptr(this_ + 72) + 8) + 1) ∧ initialized(ptr(this_ + 72) + 32, 9) ∧ (ptr(ptr(this_ + 72) + 32) = null ∨ from_new(ptr(ptr(this_ + 72) + 32))) ∧ u8(ptr(this_ + 72) + 40) = 0 ∧ ptr(this_) ≠ null ∧ ptr(this_ + 40) ≠ null))",
           "assumption_ids": [
             "current-frame"
           ]
@@ -418,7 +418,7 @@
         {
           "precondition_id": "tracker-lists",
           "statement": "The tracker holds a sound list and map.",
-          "lean_expr": "initialized(this_, 24) ∧ initialized(this_ + 40, 40) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 80, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))))) ∧ ((ptr(this_ + 40) = null ∧ ptr(this_ + 48) = this_ + 32 ∧ ptr(this_ + 56) = this_ + 32 ∧ u64(this_ + 64) = 0) ∨ (from_new(ptr(this_ + 40)) ∧ 1 ≤ u64(this_ + 64)))",
+          "lean_expr": "initialized(this_, 24) ∧ initialized(this_ + 40, 40) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 80, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))))) ∧ different_objects(this_, ptr(this_)) ∧ different_objects(this_, ptr(this_ + 40)) ∧ different_objects(ptr(this_), ptr(this_ + 40)) ∧ ((ptr(this_ + 40) = null ∧ ptr(this_ + 48) = this_ + 32 ∧ ptr(this_ + 56) = this_ + 32 ∧ u64(this_ + 64) = 0) ∨ (from_new(ptr(this_ + 40)) ∧ 1 ≤ u64(this_ + 64)))",
           "assumption_ids": [
             "tracker-lists"
           ]
@@ -426,7 +426,7 @@
         {
           "precondition_id": "current-frame",
           "statement": "current_ is null or an open frame.",
-          "lean_expr": "initialized(this_ + 72, 8) ∧ (ptr(this_ + 72) = null ∨ (from_new(ptr(this_ + 72)) ∧ readable(ptr(this_ + 72), 48) ∧ separate(this_, 80, ptr(this_ + 72), 48) ∧ aligned(ptr(this_ + 72), 8) ∧ u64(ptr(this_ + 72) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 72)), u64(ptr(this_ + 72) + 8) + 1) ∧ initialized(ptr(this_ + 72) + 32, 9) ∧ (ptr(ptr(this_ + 72) + 32) = null ∨ from_new(ptr(ptr(this_ + 72) + 32))) ∧ u8(ptr(this_ + 72) + 40) = 0 ∧ ptr(this_) ≠ null ∧ ptr(this_ + 40) ≠ null))",
+          "lean_expr": "initialized(this_ + 72, 8) ∧ (ptr(this_ + 72) = null ∨ (from_new(ptr(this_ + 72)) ∧ readable(ptr(this_ + 72), 48) ∧ separate(this_, 80, ptr(this_ + 72), 48) ∧ different_objects(this_, ptr(this_ + 72)) ∧ different_objects(this_, ptr(ptr(this_ + 72))) ∧ different_objects(ptr(this_), ptr(this_ + 72)) ∧ different_objects(ptr(this_), ptr(ptr(this_ + 72))) ∧ aligned(ptr(this_ + 72), 8) ∧ u64(ptr(this_ + 72) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 72)), u64(ptr(this_ + 72) + 8) + 1) ∧ initialized(ptr(this_ + 72) + 32, 9) ∧ (ptr(ptr(this_ + 72) + 32) = null ∨ from_new(ptr(ptr(this_ + 72) + 32))) ∧ u8(ptr(this_ + 72) + 40) = 0 ∧ ptr(this_) ≠ null ∧ ptr(this_ + 40) ≠ null))",
           "assumption_ids": [
             "current-frame"
           ]
@@ -479,7 +479,7 @@
         {
           "precondition_id": "tracker-lists",
           "statement": "The tracker holds a sound list and map.",
-          "lean_expr": "initialized(this_, 24) ∧ initialized(this_ + 40, 40) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 80, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))))) ∧ ((ptr(this_ + 40) = null ∧ ptr(this_ + 48) = this_ + 32 ∧ ptr(this_ + 56) = this_ + 32 ∧ u64(this_ + 64) = 0) ∨ (from_new(ptr(this_ + 40)) ∧ 1 ≤ u64(this_ + 64)))",
+          "lean_expr": "initialized(this_, 24) ∧ initialized(this_ + 40, 40) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 80, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))))) ∧ different_objects(this_, ptr(this_)) ∧ different_objects(this_, ptr(this_ + 40)) ∧ different_objects(ptr(this_), ptr(this_ + 40)) ∧ ((ptr(this_ + 40) = null ∧ ptr(this_ + 48) = this_ + 32 ∧ ptr(this_ + 56) = this_ + 32 ∧ u64(this_ + 64) = 0) ∨ (from_new(ptr(this_ + 40)) ∧ 1 ≤ u64(this_ + 64)))",
           "assumption_ids": [
             "tracker-lists"
           ]
@@ -487,7 +487,7 @@
         {
           "precondition_id": "current-frame",
           "statement": "current_ is null or an open frame.",
-          "lean_expr": "initialized(this_ + 72, 8) ∧ (ptr(this_ + 72) = null ∨ (from_new(ptr(this_ + 72)) ∧ readable(ptr(this_ + 72), 48) ∧ separate(this_, 80, ptr(this_ + 72), 48) ∧ aligned(ptr(this_ + 72), 8) ∧ u64(ptr(this_ + 72) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 72)), u64(ptr(this_ + 72) + 8) + 1) ∧ initialized(ptr(this_ + 72) + 32, 9) ∧ (ptr(ptr(this_ + 72) + 32) = null ∨ from_new(ptr(ptr(this_ + 72) + 32))) ∧ u8(ptr(this_ + 72) + 40) = 0 ∧ ptr(this_) ≠ null ∧ ptr(this_ + 40) ≠ null))",
+          "lean_expr": "initialized(this_ + 72, 8) ∧ (ptr(this_ + 72) = null ∨ (from_new(ptr(this_ + 72)) ∧ readable(ptr(this_ + 72), 48) ∧ separate(this_, 80, ptr(this_ + 72), 48) ∧ different_objects(this_, ptr(this_ + 72)) ∧ different_objects(this_, ptr(ptr(this_ + 72))) ∧ different_objects(ptr(this_), ptr(this_ + 72)) ∧ different_objects(ptr(this_), ptr(ptr(this_ + 72))) ∧ aligned(ptr(this_ + 72), 8) ∧ u64(ptr(this_ + 72) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 72)), u64(ptr(this_ + 72) + 8) + 1) ∧ initialized(ptr(this_ + 72) + 32, 9) ∧ (ptr(ptr(this_ + 72) + 32) = null ∨ from_new(ptr(ptr(this_ + 72) + 32))) ∧ u8(ptr(this_ + 72) + 40) = 0 ∧ ptr(this_) ≠ null ∧ ptr(this_ + 40) ≠ null))",
           "assumption_ids": [
             "current-frame"
           ]
@@ -540,7 +540,7 @@
         {
           "precondition_id": "tracker-lists",
           "statement": "The tracker holds a sound list and map.",
-          "lean_expr": "initialized(this_, 24) ∧ initialized(this_ + 40, 40) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 80, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))))) ∧ ((ptr(this_ + 40) = null ∧ ptr(this_ + 48) = this_ + 32 ∧ ptr(this_ + 56) = this_ + 32 ∧ u64(this_ + 64) = 0) ∨ (from_new(ptr(this_ + 40)) ∧ 1 ≤ u64(this_ + 64)))",
+          "lean_expr": "initialized(this_, 24) ∧ initialized(this_ + 40, 40) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 80, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))))) ∧ different_objects(this_, ptr(this_)) ∧ different_objects(this_, ptr(this_ + 40)) ∧ different_objects(ptr(this_), ptr(this_ + 40)) ∧ ((ptr(this_ + 40) = null ∧ ptr(this_ + 48) = this_ + 32 ∧ ptr(this_ + 56) = this_ + 32 ∧ u64(this_ + 64) = 0) ∨ (from_new(ptr(this_ + 40)) ∧ 1 ≤ u64(this_ + 64)))",
           "assumption_ids": [
             "tracker-lists"
           ]
@@ -548,7 +548,7 @@
         {
           "precondition_id": "current-frame",
           "statement": "current_ is null or an open frame.",
-          "lean_expr": "initialized(this_ + 72, 8) ∧ (ptr(this_ + 72) = null ∨ (from_new(ptr(this_ + 72)) ∧ readable(ptr(this_ + 72), 48) ∧ separate(this_, 80, ptr(this_ + 72), 48) ∧ aligned(ptr(this_ + 72), 8) ∧ u64(ptr(this_ + 72) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 72)), u64(ptr(this_ + 72) + 8) + 1) ∧ initialized(ptr(this_ + 72) + 32, 9) ∧ (ptr(ptr(this_ + 72) + 32) = null ∨ from_new(ptr(ptr(this_ + 72) + 32))) ∧ u8(ptr(this_ + 72) + 40) = 0 ∧ ptr(this_) ≠ null ∧ ptr(this_ + 40) ≠ null))",
+          "lean_expr": "initialized(this_ + 72, 8) ∧ (ptr(this_ + 72) = null ∨ (from_new(ptr(this_ + 72)) ∧ readable(ptr(this_ + 72), 48) ∧ separate(this_, 80, ptr(this_ + 72), 48) ∧ different_objects(this_, ptr(this_ + 72)) ∧ different_objects(this_, ptr(ptr(this_ + 72))) ∧ different_objects(ptr(this_), ptr(this_ + 72)) ∧ different_objects(ptr(this_), ptr(ptr(this_ + 72))) ∧ aligned(ptr(this_ + 72), 8) ∧ u64(ptr(this_ + 72) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 72)), u64(ptr(this_ + 72) + 8) + 1) ∧ initialized(ptr(this_ + 72) + 32, 9) ∧ (ptr(ptr(this_ + 72) + 32) = null ∨ from_new(ptr(ptr(this_ + 72) + 32))) ∧ u8(ptr(this_ + 72) + 40) = 0 ∧ ptr(this_) ≠ null ∧ ptr(this_ + 40) ≠ null))",
           "assumption_ids": [
             "current-frame"
           ]
@@ -593,7 +593,7 @@
         {
           "precondition_id": "tracker-lists",
           "statement": "The tracker holds a sound list and map.",
-          "lean_expr": "initialized(this_, 24) ∧ initialized(this_ + 40, 40) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 80, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))))) ∧ ((ptr(this_ + 40) = null ∧ ptr(this_ + 48) = this_ + 32 ∧ ptr(this_ + 56) = this_ + 32 ∧ u64(this_ + 64) = 0) ∨ (from_new(ptr(this_ + 40)) ∧ 1 ≤ u64(this_ + 64)))",
+          "lean_expr": "initialized(this_, 24) ∧ initialized(this_ + 40, 40) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 80, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))))) ∧ different_objects(this_, ptr(this_)) ∧ different_objects(this_, ptr(this_ + 40)) ∧ different_objects(ptr(this_), ptr(this_ + 40)) ∧ ((ptr(this_ + 40) = null ∧ ptr(this_ + 48) = this_ + 32 ∧ ptr(this_ + 56) = this_ + 32 ∧ u64(this_ + 64) = 0) ∨ (from_new(ptr(this_ + 40)) ∧ 1 ≤ u64(this_ + 64)))",
           "assumption_ids": [
             "tracker-lists"
           ]
@@ -601,7 +601,7 @@
         {
           "precondition_id": "current-frame",
           "statement": "current_ is null or an open frame.",
-          "lean_expr": "initialized(this_ + 72, 8) ∧ (ptr(this_ + 72) = null ∨ (from_new(ptr(this_ + 72)) ∧ readable(ptr(this_ + 72), 48) ∧ separate(this_, 80, ptr(this_ + 72), 48) ∧ aligned(ptr(this_ + 72), 8) ∧ u64(ptr(this_ + 72) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 72)), u64(ptr(this_ + 72) + 8) + 1) ∧ initialized(ptr(this_ + 72) + 32, 9) ∧ (ptr(ptr(this_ + 72) + 32) = null ∨ from_new(ptr(ptr(this_ + 72) + 32))) ∧ u8(ptr(this_ + 72) + 40) = 0 ∧ ptr(this_) ≠ null ∧ ptr(this_ + 40) ≠ null))",
+          "lean_expr": "initialized(this_ + 72, 8) ∧ (ptr(this_ + 72) = null ∨ (from_new(ptr(this_ + 72)) ∧ readable(ptr(this_ + 72), 48) ∧ separate(this_, 80, ptr(this_ + 72), 48) ∧ different_objects(this_, ptr(this_ + 72)) ∧ different_objects(this_, ptr(ptr(this_ + 72))) ∧ different_objects(ptr(this_), ptr(this_ + 72)) ∧ different_objects(ptr(this_), ptr(ptr(this_ + 72))) ∧ aligned(ptr(this_ + 72), 8) ∧ u64(ptr(this_ + 72) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 72)), u64(ptr(this_ + 72) + 8) + 1) ∧ initialized(ptr(this_ + 72) + 32, 9) ∧ (ptr(ptr(this_ + 72) + 32) = null ∨ from_new(ptr(ptr(this_ + 72) + 32))) ∧ u8(ptr(this_ + 72) + 40) = 0 ∧ ptr(this_) ≠ null ∧ ptr(this_ + 40) ≠ null))",
           "assumption_ids": [
             "current-frame"
           ]
@@ -654,7 +654,7 @@
         {
           "precondition_id": "tracker-lists",
           "statement": "The tracker holds a sound list and map.",
-          "lean_expr": "initialized(this_, 24) ∧ initialized(this_ + 40, 40) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 80, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))))) ∧ ((ptr(this_ + 40) = null ∧ ptr(this_ + 48) = this_ + 32 ∧ ptr(this_ + 56) = this_ + 32 ∧ u64(this_ + 64) = 0) ∨ (from_new(ptr(this_ + 40)) ∧ 1 ≤ u64(this_ + 64)))",
+          "lean_expr": "initialized(this_, 24) ∧ initialized(this_ + 40, 40) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 80, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))))) ∧ different_objects(this_, ptr(this_)) ∧ different_objects(this_, ptr(this_ + 40)) ∧ different_objects(ptr(this_), ptr(this_ + 40)) ∧ ((ptr(this_ + 40) = null ∧ ptr(this_ + 48) = this_ + 32 ∧ ptr(this_ + 56) = this_ + 32 ∧ u64(this_ + 64) = 0) ∨ (from_new(ptr(this_ + 40)) ∧ 1 ≤ u64(this_ + 64)))",
           "assumption_ids": [
             "tracker-lists"
           ]
@@ -662,7 +662,7 @@
         {
           "precondition_id": "current-frame",
           "statement": "current_ is null or an open frame.",
-          "lean_expr": "initialized(this_ + 72, 8) ∧ (ptr(this_ + 72) = null ∨ (from_new(ptr(this_ + 72)) ∧ readable(ptr(this_ + 72), 48) ∧ separate(this_, 80, ptr(this_ + 72), 48) ∧ aligned(ptr(this_ + 72), 8) ∧ u64(ptr(this_ + 72) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 72)), u64(ptr(this_ + 72) + 8) + 1) ∧ initialized(ptr(this_ + 72) + 32, 9) ∧ (ptr(ptr(this_ + 72) + 32) = null ∨ from_new(ptr(ptr(this_ + 72) + 32))) ∧ u8(ptr(this_ + 72) + 40) = 0 ∧ ptr(this_) ≠ null ∧ ptr(this_ + 40) ≠ null))",
+          "lean_expr": "initialized(this_ + 72, 8) ∧ (ptr(this_ + 72) = null ∨ (from_new(ptr(this_ + 72)) ∧ readable(ptr(this_ + 72), 48) ∧ separate(this_, 80, ptr(this_ + 72), 48) ∧ different_objects(this_, ptr(this_ + 72)) ∧ different_objects(this_, ptr(ptr(this_ + 72))) ∧ different_objects(ptr(this_), ptr(this_ + 72)) ∧ different_objects(ptr(this_), ptr(ptr(this_ + 72))) ∧ aligned(ptr(this_ + 72), 8) ∧ u64(ptr(this_ + 72) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 72)), u64(ptr(this_ + 72) + 8) + 1) ∧ initialized(ptr(this_ + 72) + 32, 9) ∧ (ptr(ptr(this_ + 72) + 32) = null ∨ from_new(ptr(ptr(this_ + 72) + 32))) ∧ u8(ptr(this_ + 72) + 40) = 0 ∧ ptr(this_) ≠ null ∧ ptr(this_ + 40) ≠ null))",
           "assumption_ids": [
             "current-frame"
           ]
@@ -711,7 +711,7 @@
       "unit": "app/src/crash_trace.cpp",
       "source_path": "app/src/crash_trace.cpp",
       "start_line": 63,
-      "end_line": 123,
+      "end_line": 63,
       "preconditions": [
         {
           "precondition_id": "tracker-storage",
@@ -744,7 +744,7 @@
         {
           "precondition_id": "tracker-lists",
           "statement": "The tracker holds a sound list and map.",
-          "lean_expr": "initialized(this_, 24) ∧ initialized(this_ + 40, 40) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 80, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))))) ∧ ((ptr(this_ + 40) = null ∧ ptr(this_ + 48) = this_ + 32 ∧ ptr(this_ + 56) = this_ + 32 ∧ u64(this_ + 64) = 0) ∨ (from_new(ptr(this_ + 40)) ∧ 1 ≤ u64(this_ + 64)))",
+          "lean_expr": "initialized(this_, 24) ∧ initialized(this_ + 40, 40) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 80, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))))) ∧ different_objects(this_, ptr(this_)) ∧ different_objects(this_, ptr(this_ + 40)) ∧ different_objects(ptr(this_), ptr(this_ + 40)) ∧ ((ptr(this_ + 40) = null ∧ ptr(this_ + 48) = this_ + 32 ∧ ptr(this_ + 56) = this_ + 32 ∧ u64(this_ + 64) = 0) ∨ (from_new(ptr(this_ + 40)) ∧ 1 ≤ u64(this_ + 64)))",
           "assumption_ids": [
             "tracker-lists"
           ]
@@ -752,7 +752,7 @@
         {
           "precondition_id": "current-frame",
           "statement": "current_ is null or an open frame.",
-          "lean_expr": "initialized(this_ + 72, 8) ∧ (ptr(this_ + 72) = null ∨ (from_new(ptr(this_ + 72)) ∧ readable(ptr(this_ + 72), 48) ∧ separate(this_, 80, ptr(this_ + 72), 48) ∧ aligned(ptr(this_ + 72), 8) ∧ u64(ptr(this_ + 72) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 72)), u64(ptr(this_ + 72) + 8) + 1) ∧ initialized(ptr(this_ + 72) + 32, 9) ∧ (ptr(ptr(this_ + 72) + 32) = null ∨ from_new(ptr(ptr(this_ + 72) + 32))) ∧ u8(ptr(this_ + 72) + 40) = 0 ∧ ptr(this_) ≠ null ∧ ptr(this_ + 40) ≠ null))",
+          "lean_expr": "initialized(this_ + 72, 8) ∧ (ptr(this_ + 72) = null ∨ (from_new(ptr(this_ + 72)) ∧ readable(ptr(this_ + 72), 48) ∧ separate(this_, 80, ptr(this_ + 72), 48) ∧ different_objects(this_, ptr(this_ + 72)) ∧ different_objects(this_, ptr(ptr(this_ + 72))) ∧ different_objects(ptr(this_), ptr(this_ + 72)) ∧ different_objects(ptr(this_), ptr(ptr(this_ + 72))) ∧ aligned(ptr(this_ + 72), 8) ∧ u64(ptr(this_ + 72) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 72)), u64(ptr(this_ + 72) + 8) + 1) ∧ initialized(ptr(this_ + 72) + 32, 9) ∧ (ptr(ptr(this_ + 72) + 32) = null ∨ from_new(ptr(ptr(this_ + 72) + 32))) ∧ u8(ptr(this_ + 72) + 40) = 0 ∧ ptr(this_) ≠ null ∧ ptr(this_ + 40) ≠ null))",
           "assumption_ids": [
             "current-frame"
           ]
@@ -763,6 +763,14 @@
           "lean_expr": "ptr(this_) = null ∨ every(i, 256, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → from_new(ptr(ptr(this_) + 8 * i)) ∧ writable(ptr(ptr(this_) + 8 * i), 48) ∧ aligned(ptr(ptr(this_) + 8 * i), 8) ∧ u64(ptr(ptr(this_) + 8 * i) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i)) = ptr(ptr(this_) + 8 * i) + 16 ∨ from_new(ptr(ptr(ptr(this_) + 8 * i)))) ∧ initialized(ptr(ptr(this_) + 8 * i) + 32, 9) ∧ u8(ptr(ptr(this_) + 8 * i) + 40) ≤ 1 ∧ separate(this_, 80, ptr(ptr(this_) + 8 * i), 48) ∧ separate(this_, 80, ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1))",
           "assumption_ids": [
             "frames-live"
+          ]
+        },
+        {
+          "precondition_id": "frames-apart",
+          "statement": "The tracker, its list and every frame are in objects of their own.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 256, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → different_objects(this_, ptr(ptr(this_) + 8 * i)) ∧ different_objects(this_, ptr(ptr(ptr(this_) + 8 * i))) ∧ different_objects(ptr(this_), ptr(ptr(this_) + 8 * i)) ∧ different_objects(ptr(this_), ptr(ptr(ptr(this_) + 8 * i))))",
+          "assumption_ids": [
+            "frames-apart"
           ]
         },
         {
@@ -966,7 +974,7 @@
         {
           "precondition_id": "tracker-lists",
           "statement": "The tracker holds a sound list and map.",
-          "lean_expr": "initialized(this_, 24) ∧ initialized(this_ + 40, 40) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 80, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))))) ∧ ((ptr(this_ + 40) = null ∧ ptr(this_ + 48) = this_ + 32 ∧ ptr(this_ + 56) = this_ + 32 ∧ u64(this_ + 64) = 0) ∨ (from_new(ptr(this_ + 40)) ∧ 1 ≤ u64(this_ + 64)))",
+          "lean_expr": "initialized(this_, 24) ∧ initialized(this_ + 40, 40) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 80, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))))) ∧ different_objects(this_, ptr(this_)) ∧ different_objects(this_, ptr(this_ + 40)) ∧ different_objects(ptr(this_), ptr(this_ + 40)) ∧ ((ptr(this_ + 40) = null ∧ ptr(this_ + 48) = this_ + 32 ∧ ptr(this_ + 56) = this_ + 32 ∧ u64(this_ + 64) = 0) ∨ (from_new(ptr(this_ + 40)) ∧ 1 ≤ u64(this_ + 64)))",
           "assumption_ids": [
             "tracker-lists"
           ]
@@ -974,7 +982,7 @@
         {
           "precondition_id": "current-frame",
           "statement": "current_ is null or an open frame.",
-          "lean_expr": "initialized(this_ + 72, 8) ∧ (ptr(this_ + 72) = null ∨ (from_new(ptr(this_ + 72)) ∧ readable(ptr(this_ + 72), 48) ∧ separate(this_, 80, ptr(this_ + 72), 48) ∧ aligned(ptr(this_ + 72), 8) ∧ u64(ptr(this_ + 72) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 72)), u64(ptr(this_ + 72) + 8) + 1) ∧ initialized(ptr(this_ + 72) + 32, 9) ∧ (ptr(ptr(this_ + 72) + 32) = null ∨ from_new(ptr(ptr(this_ + 72) + 32))) ∧ u8(ptr(this_ + 72) + 40) = 0 ∧ ptr(this_) ≠ null ∧ ptr(this_ + 40) ≠ null))",
+          "lean_expr": "initialized(this_ + 72, 8) ∧ (ptr(this_ + 72) = null ∨ (from_new(ptr(this_ + 72)) ∧ readable(ptr(this_ + 72), 48) ∧ separate(this_, 80, ptr(this_ + 72), 48) ∧ different_objects(this_, ptr(this_ + 72)) ∧ different_objects(this_, ptr(ptr(this_ + 72))) ∧ different_objects(ptr(this_), ptr(this_ + 72)) ∧ different_objects(ptr(this_), ptr(ptr(this_ + 72))) ∧ aligned(ptr(this_ + 72), 8) ∧ u64(ptr(this_ + 72) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 72)), u64(ptr(this_ + 72) + 8) + 1) ∧ initialized(ptr(this_ + 72) + 32, 9) ∧ (ptr(ptr(this_ + 72) + 32) = null ∨ from_new(ptr(ptr(this_ + 72) + 32))) ∧ u8(ptr(this_ + 72) + 40) = 0 ∧ ptr(this_) ≠ null ∧ ptr(this_ + 40) ≠ null))",
           "assumption_ids": [
             "current-frame"
           ]
@@ -1027,7 +1035,7 @@
         {
           "precondition_id": "tracker-lists",
           "statement": "The tracker holds a sound list and map.",
-          "lean_expr": "initialized(this_, 24) ∧ initialized(this_ + 40, 40) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 80, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))))) ∧ ((ptr(this_ + 40) = null ∧ ptr(this_ + 48) = this_ + 32 ∧ ptr(this_ + 56) = this_ + 32 ∧ u64(this_ + 64) = 0) ∨ (from_new(ptr(this_ + 40)) ∧ 1 ≤ u64(this_ + 64)))",
+          "lean_expr": "initialized(this_, 24) ∧ initialized(this_ + 40, 40) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 80, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))))) ∧ different_objects(this_, ptr(this_)) ∧ different_objects(this_, ptr(this_ + 40)) ∧ different_objects(ptr(this_), ptr(this_ + 40)) ∧ ((ptr(this_ + 40) = null ∧ ptr(this_ + 48) = this_ + 32 ∧ ptr(this_ + 56) = this_ + 32 ∧ u64(this_ + 64) = 0) ∨ (from_new(ptr(this_ + 40)) ∧ 1 ≤ u64(this_ + 64)))",
           "assumption_ids": [
             "tracker-lists"
           ]
@@ -1035,7 +1043,7 @@
         {
           "precondition_id": "current-frame",
           "statement": "current_ is null or an open frame.",
-          "lean_expr": "initialized(this_ + 72, 8) ∧ (ptr(this_ + 72) = null ∨ (from_new(ptr(this_ + 72)) ∧ readable(ptr(this_ + 72), 48) ∧ separate(this_, 80, ptr(this_ + 72), 48) ∧ aligned(ptr(this_ + 72), 8) ∧ u64(ptr(this_ + 72) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 72)), u64(ptr(this_ + 72) + 8) + 1) ∧ initialized(ptr(this_ + 72) + 32, 9) ∧ (ptr(ptr(this_ + 72) + 32) = null ∨ from_new(ptr(ptr(this_ + 72) + 32))) ∧ u8(ptr(this_ + 72) + 40) = 0 ∧ ptr(this_) ≠ null ∧ ptr(this_ + 40) ≠ null))",
+          "lean_expr": "initialized(this_ + 72, 8) ∧ (ptr(this_ + 72) = null ∨ (from_new(ptr(this_ + 72)) ∧ readable(ptr(this_ + 72), 48) ∧ separate(this_, 80, ptr(this_ + 72), 48) ∧ different_objects(this_, ptr(this_ + 72)) ∧ different_objects(this_, ptr(ptr(this_ + 72))) ∧ different_objects(ptr(this_), ptr(this_ + 72)) ∧ different_objects(ptr(this_), ptr(ptr(this_ + 72))) ∧ aligned(ptr(this_ + 72), 8) ∧ u64(ptr(this_ + 72) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 72)), u64(ptr(this_ + 72) + 8) + 1) ∧ initialized(ptr(this_ + 72) + 32, 9) ∧ (ptr(ptr(this_ + 72) + 32) = null ∨ from_new(ptr(ptr(this_ + 72) + 32))) ∧ u8(ptr(this_ + 72) + 40) = 0 ∧ ptr(this_) ≠ null ∧ ptr(this_ + 40) ≠ null))",
           "assumption_ids": [
             "current-frame"
           ]
@@ -1046,6 +1054,14 @@
           "lean_expr": "ptr(this_) = null ∨ every(i, 256, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → from_new(ptr(ptr(this_) + 8 * i)) ∧ writable(ptr(ptr(this_) + 8 * i), 48) ∧ aligned(ptr(ptr(this_) + 8 * i), 8) ∧ u64(ptr(ptr(this_) + 8 * i) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i)) = ptr(ptr(this_) + 8 * i) + 16 ∨ from_new(ptr(ptr(ptr(this_) + 8 * i)))) ∧ initialized(ptr(ptr(this_) + 8 * i) + 32, 9) ∧ u8(ptr(ptr(this_) + 8 * i) + 40) ≤ 1 ∧ separate(this_, 80, ptr(ptr(this_) + 8 * i), 48) ∧ separate(this_, 80, ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1))",
           "assumption_ids": [
             "frames-live"
+          ]
+        },
+        {
+          "precondition_id": "frames-apart",
+          "statement": "The tracker, its list and every frame are in objects of their own.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 256, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → different_objects(this_, ptr(ptr(this_) + 8 * i)) ∧ different_objects(this_, ptr(ptr(ptr(this_) + 8 * i))) ∧ different_objects(ptr(this_), ptr(ptr(this_) + 8 * i)) ∧ different_objects(ptr(this_), ptr(ptr(ptr(this_) + 8 * i))))",
+          "assumption_ids": [
+            "frames-apart"
           ]
         },
         {
@@ -1092,7 +1108,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+          "sha256": "441c631ad55cc914ff4e18302a72bf63ec76ee0add3c6c2d6460f67f2377e37a"
         },
         {
           "kind": "direct_callers",
@@ -1102,12 +1118,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera17build_crash_traceERKN8nlohmann4jsonE",
-          "sha256": "2af257adea1ff184029a43094f3853daa3b5afa176959148e7380b80a03c3b41"
+          "sha256": "eef34d405832ae70010f9665b3799e7fc473646783c90d2915670a2dd82c11f4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
-          "sha256": "fbcd9581de932785a96aa2441fdc820cfb3ff1dfbb55cbe9635cc24c809cfca9"
+          "sha256": "21270b936ee17880518db9cf9293b96179babc3cdaa2c595f94fd748b7c2555b"
         },
         {
           "kind": "function_closure",
@@ -1117,17 +1133,17 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_113replay_scopesERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "f3794782b6f30ba698b284e2dc324b3db5de718e6c080aae17fded5fcdbc2466"
+          "sha256": "a3a956748d4819c7724cc73e11d7bc3ce981e6d07ee9bf9b48e1107d330487b1"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN6camera17build_crash_traceERKN8nlohmann4jsonE",
-          "sha256": "35323eac6d7ea16b6c6dbcddc332b2db5cadb829c163194a58ca6f8037dfd846"
+          "sha256": "7353c1f2b7fd7e6f373b0877da5452aa83162f2291ca39c0f6a2217af89ef80d"
         },
         {
           "kind": "function_closure",
           "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
-          "sha256": "6ecbff08ef186f2e0ac2fcf8590709a27888af5ec86cb8648102ea432c5f20ce"
+          "sha256": "1a01f74f43f29de78e6a06fd1c68098cdc9cb2fcee09384deddab6f8028a2918"
         }
       ]
     },
@@ -1174,14 +1190,14 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera17build_crash_traceERKN8nlohmann4jsonE",
-          "sha256": "2af257adea1ff184029a43094f3853daa3b5afa176959148e7380b80a03c3b41"
+          "sha256": "eef34d405832ae70010f9665b3799e7fc473646783c90d2915670a2dd82c11f4"
         }
       ]
     },
     {
       "assumption_id": "crumb-list",
       "kind": "caller_obligation",
-      "statement": "crumbs is a live JSON array of 1 to 1572864 entries. The analysed build keeps a JSON value in 136 bytes, starting with its type, where 1 is an object and 2 an array. It is the member crumbs of the body or the member children of an entry, and each caller has checked that it is an array with at least one entry. The HTTP server refuses a body above 3 MiB, and an entry takes at least two of its characters. The client chooses the type and the value of every entry. The value is valid inside as well, which no expression can say.",
+      "statement": "crumbs is a live JSON array of 1 to 1572864 entries. The analysed build keeps a JSON value in 136 bytes, starting with its type, where 1 is an object and 2 an array. It is the member crumbs of the body or the member children of an entry, and each caller has checked that it is an array with at least one entry. So the two pointers to the entries are not null. The HTTP server refuses a body above 3 MiB, and an entry takes at least two of its characters. The client chooses the type and the value of every entry. The value is valid inside as well, which no expression can say.",
       "guarantor": "caller",
       "guarantor_detail": "build_crash_trace, within_depth and CrumbWriter",
       "formal_role": "hypothesis",
@@ -1204,12 +1220,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+          "sha256": "441c631ad55cc914ff4e18302a72bf63ec76ee0add3c6c2d6460f67f2377e37a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112within_depthERKN8nlohmann4jsonEi@app/src/crash_trace.cpp",
-          "sha256": "62e029fb5b5419771d6fbb5b7a3623826b076c25e7b46ff98de7676a0846476b"
+          "sha256": "78237b3afda85f723684cac1a165b98e1eeea614b3f4044e909bba139ea6b703"
         },
         {
           "kind": "function_closure",
@@ -1245,7 +1261,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112within_depthERKN8nlohmann4jsonEi@app/src/crash_trace.cpp",
-          "sha256": "62e029fb5b5419771d6fbb5b7a3623826b076c25e7b46ff98de7676a0846476b"
+          "sha256": "78237b3afda85f723684cac1a165b98e1eeea614b3f4044e909bba139ea6b703"
         },
         {
           "kind": "function_closure",
@@ -1281,17 +1297,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+          "sha256": "441c631ad55cc914ff4e18302a72bf63ec76ee0add3c6c2d6460f67f2377e37a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriterC2Ev@app/src/crash_trace.cpp",
-          "sha256": "d34da4bbc4fa1acc016eef5788734f28e8bd872cf4ee52c75b01b0fa456fbc0c"
+          "sha256": "4e841167f8ec182e82a8e24b44aa1a91bcf81f4fc3237b9090f0d4ef9c6a0e47"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriterD2Ev@app/src/crash_trace.cpp",
-          "sha256": "e91422a9b549bb29747a9d03721a664ce13d24269c9a0f3fe9d6e61d1bf57a93"
+          "sha256": "0333891561fef815b1312283caa7e10c242a3082ae9b9d649e2b143dbcc0467f"
         },
         {
           "kind": "direct_callers",
@@ -1332,17 +1348,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+          "sha256": "441c631ad55cc914ff4e18302a72bf63ec76ee0add3c6c2d6460f67f2377e37a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriterC2Ev@app/src/crash_trace.cpp",
-          "sha256": "d34da4bbc4fa1acc016eef5788734f28e8bd872cf4ee52c75b01b0fa456fbc0c"
+          "sha256": "4e841167f8ec182e82a8e24b44aa1a91bcf81f4fc3237b9090f0d4ef9c6a0e47"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriterD2Ev@app/src/crash_trace.cpp",
-          "sha256": "e91422a9b549bb29747a9d03721a664ce13d24269c9a0f3fe9d6e61d1bf57a93"
+          "sha256": "0333891561fef815b1312283caa7e10c242a3082ae9b9d649e2b143dbcc0467f"
         },
         {
           "kind": "direct_callers",
@@ -1382,7 +1398,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "57bd4ae3fae811d1c335337e4b76b1259ef1f6a1eee3677599225c83d146d03b"
         }
       ],
       "keepers": {
@@ -1429,12 +1445,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+          "sha256": "441c631ad55cc914ff4e18302a72bf63ec76ee0add3c6c2d6460f67f2377e37a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriterD2Ev@app/src/crash_trace.cpp",
-          "sha256": "e91422a9b549bb29747a9d03721a664ce13d24269c9a0f3fe9d6e61d1bf57a93"
+          "sha256": "0333891561fef815b1312283caa7e10c242a3082ae9b9d649e2b143dbcc0467f"
         },
         {
           "kind": "function_closure",
@@ -1471,7 +1487,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+          "sha256": "441c631ad55cc914ff4e18302a72bf63ec76ee0add3c6c2d6460f67f2377e37a"
         },
         {
           "kind": "direct_callers",
@@ -1512,12 +1528,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+          "sha256": "441c631ad55cc914ff4e18302a72bf63ec76ee0add3c6c2d6460f67f2377e37a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriterD2Ev@app/src/crash_trace.cpp",
-          "sha256": "e91422a9b549bb29747a9d03721a664ce13d24269c9a0f3fe9d6e61d1bf57a93"
+          "sha256": "0333891561fef815b1312283caa7e10c242a3082ae9b9d649e2b143dbcc0467f"
         },
         {
           "kind": "direct_callers",
@@ -1547,7 +1563,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+          "sha256": "441c631ad55cc914ff4e18302a72bf63ec76ee0add3c6c2d6460f67f2377e37a"
         },
         {
           "kind": "function_closure",
@@ -1583,7 +1599,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+          "sha256": "441c631ad55cc914ff4e18302a72bf63ec76ee0add3c6c2d6460f67f2377e37a"
         },
         {
           "kind": "direct_callers",
@@ -1598,7 +1614,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZN6camera17build_crash_traceERKN8nlohmann4jsonE",
-          "sha256": "35323eac6d7ea16b6c6dbcddc332b2db5cadb829c163194a58ca6f8037dfd846"
+          "sha256": "7353c1f2b7fd7e6f373b0877da5452aa83162f2291ca39c0f6a2217af89ef80d"
         }
       ]
     },
@@ -1649,7 +1665,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+          "sha256": "441c631ad55cc914ff4e18302a72bf63ec76ee0add3c6c2d6460f67f2377e37a"
         },
         {
           "kind": "function_closure",
@@ -1674,7 +1690,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+          "sha256": "441c631ad55cc914ff4e18302a72bf63ec76ee0add3c6c2d6460f67f2377e37a"
         },
         {
           "kind": "function_closure",
@@ -1699,7 +1715,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+          "sha256": "441c631ad55cc914ff4e18302a72bf63ec76ee0add3c6c2d6460f67f2377e37a"
         },
         {
           "kind": "function_closure",
@@ -1736,7 +1752,7 @@
     {
       "assumption_id": "scope-events",
       "kind": "caller_obligation",
-      "statement": "events is a live JSON array of 1 to 256 entries. The analysed build keeps a JSON value in 136 bytes, starting with its type, where 1 is an object and 2 an array. build_crash_trace passes the member scopes of the body after it has checked that it is an array and how long it is. Every entry is a live JSON value. The client chooses the type and the value of every entry. The value is valid inside as well, which no expression can say.",
+      "statement": "events is a live JSON array of 1 to 256 entries. The analysed build keeps a JSON value in 136 bytes, starting with its type, where 1 is an object and 2 an array. build_crash_trace passes the member scopes of the body after it has checked that it is an array and how long it is. It calls replay_scopes only if there is an entry, so the two pointers to the entries are not null. Every entry is a live JSON value. The client chooses the type and the value of every entry. The value is valid inside as well, which no expression can say.",
       "guarantor": "caller",
       "guarantor_detail": "build_crash_trace",
       "formal_role": "hypothesis",
@@ -1757,7 +1773,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_113replay_scopesERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "f3794782b6f30ba698b284e2dc324b3db5de718e6c080aae17fded5fcdbc2466"
+          "sha256": "a3a956748d4819c7724cc73e11d7bc3ce981e6d07ee9bf9b48e1107d330487b1"
         }
       ]
     },
@@ -1782,7 +1798,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_113replay_scopesERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "f3794782b6f30ba698b284e2dc324b3db5de718e6c080aae17fded5fcdbc2466"
+          "sha256": "a3a956748d4819c7724cc73e11d7bc3ce981e6d07ee9bf9b48e1107d330487b1"
         }
       ]
     },
@@ -1807,22 +1823,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "5cb5fb53f07927385edaed9c530fe185e3a7ae0b365118fdaafdf08ce58cb817"
+          "sha256": "3c751fe4070ceb54a05b8cafe6ffcd89d5a2274ef3f229cd5560820ef470064b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "ab2f233819c4396081d5fa72cdbb6439139df6b966f8285b1154e7ba94208966"
+          "sha256": "a2044a54965fd514712988d05bd2fbe85ab2baad21603c55cb13d201e1df84e2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5resetEv@app/src/crash_trace.cpp",
-          "sha256": "9845fe6500bed949defcfd23419a4fe70aa4bb7ba31b7cbea912351b479cb375"
+          "sha256": "252124328c305b921bbe95126dcb3ee74999d8510a79a84661030f86624f25f4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker7retitleERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "3fd2e420437cc5c4e0278127e720ed599687c5fc33b75ea17876a53d6b47abbc"
+          "sha256": "a142b280f74053e651d0961b4c0e40b7ff6984c9fd15c9b28fa238d135d51147"
         },
         {
           "kind": "direct_callers",
@@ -1832,12 +1848,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerC2Ev@app/src/crash_trace.cpp",
-          "sha256": "dcddaa17a08c5a9b2e88d750c0fe928ad04030ea8cf9f28b05666500081baa4c"
+          "sha256": "face3eaf8c4338bcf619452afb39f6bc5660595b334721bd60f56654b8449409"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerD2Ev@app/src/crash_trace.cpp",
-          "sha256": "d674ce010cfa0c1aee0ef023f398f9f33221d13113e748330f8644797b33e887"
+          "sha256": "262d60d0038668e19e6ddf5757cc692b53c71649903d2bd858ad9dfcba97a18e"
         },
         {
           "kind": "direct_callers",
@@ -1852,23 +1868,23 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
-          "sha256": "fbcd9581de932785a96aa2441fdc820cfb3ff1dfbb55cbe9635cc24c809cfca9"
+          "sha256": "21270b936ee17880518db9cf9293b96179babc3cdaa2c595f94fd748b7c2555b"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerC2Ev@app/src/crash_trace.cpp",
-          "sha256": "87f3ce3f3806aaca96374c17bcf68e10d8bf35032a50d15de1edf44200c91778"
+          "sha256": "7d19e4c0e08e0e2dc3762a3c43feed64d1eae45cc40402bc72ad4b61587660a6"
         }
       ]
     },
     {
       "assumption_id": "tracker-lists",
       "kind": "data_invariant",
-      "statement": "Every ScopeTracker holds a list of frames that has either no memory or a block of its own from new, and a map that is either empty or has a first node from new. The nodes of the map are sound too, and the counts in the map are the numbers of open frames with each name, which no expression can say.",
+      "statement": "Every ScopeTracker holds a list of frames that has either no memory or a block of its own from new, and a map that is either empty or has a first node from new. The tracker, the list and the first node are three separate objects. The nodes of the map are sound too, and the counts in the map are the numbers of open frames with each name, which no expression can say.",
       "guarantor": "component_owner",
       "guarantor_detail": "The member functions of ScopeTracker. Its data is private",
       "formal_role": "hypothesis",
-      "lean_expr": "initialized(this_, 24) ∧ initialized(this_ + 40, 40) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 80, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))))) ∧ ((ptr(this_ + 40) = null ∧ ptr(this_ + 48) = this_ + 32 ∧ ptr(this_ + 56) = this_ + 32 ∧ u64(this_ + 64) = 0) ∨ (from_new(ptr(this_ + 40)) ∧ 1 ≤ u64(this_ + 64)))",
+      "lean_expr": "initialized(this_, 24) ∧ initialized(this_ + 40, 40) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 80, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))))) ∧ different_objects(this_, ptr(this_)) ∧ different_objects(this_, ptr(this_ + 40)) ∧ different_objects(ptr(this_), ptr(this_ + 40)) ∧ ((ptr(this_ + 40) = null ∧ ptr(this_ + 48) = this_ + 32 ∧ ptr(this_ + 56) = this_ + 32 ∧ u64(this_ + 64) = 0) ∨ (from_new(ptr(this_ + 40)) ∧ 1 ≤ u64(this_ + 64)))",
       "origin": "model",
       "source_refs": [
         "app/src/crash_trace.cpp: ScopeTracker, ScopeFrame",
@@ -1883,22 +1899,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "5cb5fb53f07927385edaed9c530fe185e3a7ae0b365118fdaafdf08ce58cb817"
+          "sha256": "3c751fe4070ceb54a05b8cafe6ffcd89d5a2274ef3f229cd5560820ef470064b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "ab2f233819c4396081d5fa72cdbb6439139df6b966f8285b1154e7ba94208966"
+          "sha256": "a2044a54965fd514712988d05bd2fbe85ab2baad21603c55cb13d201e1df84e2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5resetEv@app/src/crash_trace.cpp",
-          "sha256": "9845fe6500bed949defcfd23419a4fe70aa4bb7ba31b7cbea912351b479cb375"
+          "sha256": "252124328c305b921bbe95126dcb3ee74999d8510a79a84661030f86624f25f4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker7retitleERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "3fd2e420437cc5c4e0278127e720ed599687c5fc33b75ea17876a53d6b47abbc"
+          "sha256": "a142b280f74053e651d0961b4c0e40b7ff6984c9fd15c9b28fa238d135d51147"
         },
         {
           "kind": "direct_callers",
@@ -1908,12 +1924,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerC2Ev@app/src/crash_trace.cpp",
-          "sha256": "dcddaa17a08c5a9b2e88d750c0fe928ad04030ea8cf9f28b05666500081baa4c"
+          "sha256": "face3eaf8c4338bcf619452afb39f6bc5660595b334721bd60f56654b8449409"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerD2Ev@app/src/crash_trace.cpp",
-          "sha256": "d674ce010cfa0c1aee0ef023f398f9f33221d13113e748330f8644797b33e887"
+          "sha256": "262d60d0038668e19e6ddf5757cc692b53c71649903d2bd858ad9dfcba97a18e"
         },
         {
           "kind": "direct_callers",
@@ -1923,7 +1939,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
-          "sha256": "fbcd9581de932785a96aa2441fdc820cfb3ff1dfbb55cbe9635cc24c809cfca9"
+          "sha256": "21270b936ee17880518db9cf9293b96179babc3cdaa2c595f94fd748b7c2555b"
         },
         {
           "kind": "function_closure",
@@ -1933,7 +1949,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "4d80fa5751154f07907826a3a88fac22f4300646dd20254dfb83aa9e12324035"
+          "sha256": "9726847abaad2ddefc65234708564238ac10ad852e6bd7151d9a4300ef0d8bfa"
         },
         {
           "kind": "function_closure",
@@ -1958,12 +1974,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerC2Ev@app/src/crash_trace.cpp",
-          "sha256": "87f3ce3f3806aaca96374c17bcf68e10d8bf35032a50d15de1edf44200c91778"
+          "sha256": "7d19e4c0e08e0e2dc3762a3c43feed64d1eae45cc40402bc72ad4b61587660a6"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerD2Ev@app/src/crash_trace.cpp",
-          "sha256": "5b28e7229f690643a588251ca1aad6077722a922701e6a952544dc01e49a90c4"
+          "sha256": "2495333d07d9b7ad3de137d61f1db23570403851dd8e3fdc5c3b24e9dd4eeefa"
         },
         {
           "kind": "function_closure",
@@ -1973,12 +1989,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
-          "sha256": "6ecbff08ef186f2e0ac2fcf8590709a27888af5ec86cb8648102ea432c5f20ce"
+          "sha256": "1a01f74f43f29de78e6a06fd1c68098cdc9cb2fcee09384deddab6f8028a2918"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "57bd4ae3fae811d1c335337e4b76b1259ef1f6a1eee3677599225c83d146d03b"
         }
       ],
       "keepers": {
@@ -2009,11 +2025,11 @@
     {
       "assumption_id": "current-frame",
       "kind": "data_invariant",
-      "statement": "current_ of every ScopeTracker is null, or it is a frame from new that is still open and has a live name. Then neither the list of frames nor the map is empty.",
+      "statement": "current_ of every ScopeTracker is null, or it is a frame from new that is still open and has a live name. Neither the frame nor its name shares an object with the tracker or the list. Then neither the list of frames nor the map is empty.",
       "guarantor": "component_owner",
       "guarantor_detail": "The member functions of ScopeTracker. Its data is private",
       "formal_role": "hypothesis",
-      "lean_expr": "initialized(this_ + 72, 8) ∧ (ptr(this_ + 72) = null ∨ (from_new(ptr(this_ + 72)) ∧ readable(ptr(this_ + 72), 48) ∧ separate(this_, 80, ptr(this_ + 72), 48) ∧ aligned(ptr(this_ + 72), 8) ∧ u64(ptr(this_ + 72) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 72)), u64(ptr(this_ + 72) + 8) + 1) ∧ initialized(ptr(this_ + 72) + 32, 9) ∧ (ptr(ptr(this_ + 72) + 32) = null ∨ from_new(ptr(ptr(this_ + 72) + 32))) ∧ u8(ptr(this_ + 72) + 40) = 0 ∧ ptr(this_) ≠ null ∧ ptr(this_ + 40) ≠ null))",
+      "lean_expr": "initialized(this_ + 72, 8) ∧ (ptr(this_ + 72) = null ∨ (from_new(ptr(this_ + 72)) ∧ readable(ptr(this_ + 72), 48) ∧ separate(this_, 80, ptr(this_ + 72), 48) ∧ different_objects(this_, ptr(this_ + 72)) ∧ different_objects(this_, ptr(ptr(this_ + 72))) ∧ different_objects(ptr(this_), ptr(this_ + 72)) ∧ different_objects(ptr(this_), ptr(ptr(this_ + 72))) ∧ aligned(ptr(this_ + 72), 8) ∧ u64(ptr(this_ + 72) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 72)), u64(ptr(this_ + 72) + 8) + 1) ∧ initialized(ptr(this_ + 72) + 32, 9) ∧ (ptr(ptr(this_ + 72) + 32) = null ∨ from_new(ptr(ptr(this_ + 72) + 32))) ∧ u8(ptr(this_ + 72) + 40) = 0 ∧ ptr(this_) ≠ null ∧ ptr(this_ + 40) ≠ null))",
       "origin": "model",
       "source_refs": [
         "app/src/crash_trace.cpp: ScopeTracker, ScopeFrame"
@@ -2027,22 +2043,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "5cb5fb53f07927385edaed9c530fe185e3a7ae0b365118fdaafdf08ce58cb817"
+          "sha256": "3c751fe4070ceb54a05b8cafe6ffcd89d5a2274ef3f229cd5560820ef470064b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "ab2f233819c4396081d5fa72cdbb6439139df6b966f8285b1154e7ba94208966"
+          "sha256": "a2044a54965fd514712988d05bd2fbe85ab2baad21603c55cb13d201e1df84e2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5resetEv@app/src/crash_trace.cpp",
-          "sha256": "9845fe6500bed949defcfd23419a4fe70aa4bb7ba31b7cbea912351b479cb375"
+          "sha256": "252124328c305b921bbe95126dcb3ee74999d8510a79a84661030f86624f25f4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker7retitleERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "3fd2e420437cc5c4e0278127e720ed599687c5fc33b75ea17876a53d6b47abbc"
+          "sha256": "a142b280f74053e651d0961b4c0e40b7ff6984c9fd15c9b28fa238d135d51147"
         },
         {
           "kind": "direct_callers",
@@ -2052,12 +2068,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerC2Ev@app/src/crash_trace.cpp",
-          "sha256": "dcddaa17a08c5a9b2e88d750c0fe928ad04030ea8cf9f28b05666500081baa4c"
+          "sha256": "face3eaf8c4338bcf619452afb39f6bc5660595b334721bd60f56654b8449409"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerD2Ev@app/src/crash_trace.cpp",
-          "sha256": "d674ce010cfa0c1aee0ef023f398f9f33221d13113e748330f8644797b33e887"
+          "sha256": "262d60d0038668e19e6ddf5757cc692b53c71649903d2bd858ad9dfcba97a18e"
         },
         {
           "kind": "direct_callers",
@@ -2067,7 +2083,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
-          "sha256": "fbcd9581de932785a96aa2441fdc820cfb3ff1dfbb55cbe9635cc24c809cfca9"
+          "sha256": "21270b936ee17880518db9cf9293b96179babc3cdaa2c595f94fd748b7c2555b"
         },
         {
           "kind": "function_closure",
@@ -2077,7 +2093,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "4d80fa5751154f07907826a3a88fac22f4300646dd20254dfb83aa9e12324035"
+          "sha256": "9726847abaad2ddefc65234708564238ac10ad852e6bd7151d9a4300ef0d8bfa"
         },
         {
           "kind": "function_closure",
@@ -2102,12 +2118,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerC2Ev@app/src/crash_trace.cpp",
-          "sha256": "87f3ce3f3806aaca96374c17bcf68e10d8bf35032a50d15de1edf44200c91778"
+          "sha256": "7d19e4c0e08e0e2dc3762a3c43feed64d1eae45cc40402bc72ad4b61587660a6"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerD2Ev@app/src/crash_trace.cpp",
-          "sha256": "5b28e7229f690643a588251ca1aad6077722a922701e6a952544dc01e49a90c4"
+          "sha256": "2495333d07d9b7ad3de137d61f1db23570403851dd8e3fdc5c3b24e9dd4eeefa"
         },
         {
           "kind": "function_closure",
@@ -2117,12 +2133,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
-          "sha256": "6ecbff08ef186f2e0ac2fcf8590709a27888af5ec86cb8648102ea432c5f20ce"
+          "sha256": "1a01f74f43f29de78e6a06fd1c68098cdc9cb2fcee09384deddab6f8028a2918"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "57bd4ae3fae811d1c335337e4b76b1259ef1f6a1eee3677599225c83d146d03b"
         }
       ],
       "keepers": {
@@ -2172,22 +2188,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "5cb5fb53f07927385edaed9c530fe185e3a7ae0b365118fdaafdf08ce58cb817"
+          "sha256": "3c751fe4070ceb54a05b8cafe6ffcd89d5a2274ef3f229cd5560820ef470064b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "ab2f233819c4396081d5fa72cdbb6439139df6b966f8285b1154e7ba94208966"
+          "sha256": "a2044a54965fd514712988d05bd2fbe85ab2baad21603c55cb13d201e1df84e2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5resetEv@app/src/crash_trace.cpp",
-          "sha256": "9845fe6500bed949defcfd23419a4fe70aa4bb7ba31b7cbea912351b479cb375"
+          "sha256": "252124328c305b921bbe95126dcb3ee74999d8510a79a84661030f86624f25f4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker7retitleERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "3fd2e420437cc5c4e0278127e720ed599687c5fc33b75ea17876a53d6b47abbc"
+          "sha256": "a142b280f74053e651d0961b4c0e40b7ff6984c9fd15c9b28fa238d135d51147"
         },
         {
           "kind": "direct_callers",
@@ -2197,12 +2213,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerC2Ev@app/src/crash_trace.cpp",
-          "sha256": "dcddaa17a08c5a9b2e88d750c0fe928ad04030ea8cf9f28b05666500081baa4c"
+          "sha256": "face3eaf8c4338bcf619452afb39f6bc5660595b334721bd60f56654b8449409"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerD2Ev@app/src/crash_trace.cpp",
-          "sha256": "d674ce010cfa0c1aee0ef023f398f9f33221d13113e748330f8644797b33e887"
+          "sha256": "262d60d0038668e19e6ddf5757cc692b53c71649903d2bd858ad9dfcba97a18e"
         },
         {
           "kind": "direct_callers",
@@ -2212,7 +2228,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
-          "sha256": "fbcd9581de932785a96aa2441fdc820cfb3ff1dfbb55cbe9635cc24c809cfca9"
+          "sha256": "21270b936ee17880518db9cf9293b96179babc3cdaa2c595f94fd748b7c2555b"
         },
         {
           "kind": "function_closure",
@@ -2222,7 +2238,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "4d80fa5751154f07907826a3a88fac22f4300646dd20254dfb83aa9e12324035"
+          "sha256": "9726847abaad2ddefc65234708564238ac10ad852e6bd7151d9a4300ef0d8bfa"
         },
         {
           "kind": "function_closure",
@@ -2247,12 +2263,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerC2Ev@app/src/crash_trace.cpp",
-          "sha256": "87f3ce3f3806aaca96374c17bcf68e10d8bf35032a50d15de1edf44200c91778"
+          "sha256": "7d19e4c0e08e0e2dc3762a3c43feed64d1eae45cc40402bc72ad4b61587660a6"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerD2Ev@app/src/crash_trace.cpp",
-          "sha256": "5b28e7229f690643a588251ca1aad6077722a922701e6a952544dc01e49a90c4"
+          "sha256": "2495333d07d9b7ad3de137d61f1db23570403851dd8e3fdc5c3b24e9dd4eeefa"
         },
         {
           "kind": "function_closure",
@@ -2262,12 +2278,157 @@
         {
           "kind": "function_closure",
           "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
-          "sha256": "6ecbff08ef186f2e0ac2fcf8590709a27888af5ec86cb8648102ea432c5f20ce"
+          "sha256": "1a01f74f43f29de78e6a06fd1c68098cdc9cb2fcee09384deddab6f8028a2918"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "57bd4ae3fae811d1c335337e4b76b1259ef1f6a1eee3677599225c83d146d03b"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::ScopeTracker"
+        ],
+        "established_by": [
+          "anonymous-namespace-.ScopeTracker.ScopeTracker:2cc6b93917"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.ScopeTracker.enter:f476c21913",
+          "anonymous-namespace-.ScopeTracker.leave:4f2372bfde",
+          "anonymous-namespace-.ScopeTracker.retitle:c8a38f386e",
+          "anonymous-namespace-.ScopeTracker.reset:ca51ee6310",
+          "anonymous-namespace-.ScopeTracker.open_count:f96633004f",
+          "anonymous-namespace-.ScopeTracker.unwind_to:7d38f98fef",
+          "anonymous-namespace-.ScopeTracker.close_current:034410ac82",
+          "anonymous-namespace-.ScopeTracker.frames:e0c9a4a0d1"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.ScopeTracker.-ScopeTracker:362637b01c"
+        ],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "frames-apart",
+      "kind": "data_invariant",
+      "statement": "A ScopeTracker and its list of frames are in objects of their own. No frame in the list and no text of a frame's name is in one of them. So releasing the list leaves the frames alone, and releasing a frame leaves the tracker and the list alone. The condition covers the first 256 frames, and build_crash_trace accepts no more events than that.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of ScopeTracker. Its data is private",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(this_) = null ∨ every(i, 256, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → different_objects(this_, ptr(ptr(this_) + 8 * i)) ∧ different_objects(this_, ptr(ptr(ptr(this_) + 8 * i))) ∧ different_objects(ptr(this_), ptr(ptr(this_) + 8 * i)) ∧ different_objects(ptr(this_), ptr(ptr(ptr(this_) + 8 * i))))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/crash_trace.cpp: ScopeTracker, ScopeFrame",
+        "app/src/crash_trace.hpp: kMaxScopeEvents"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker13close_currentEv@app/src/crash_trace.cpp",
+          "sha256": "013310a9534c70cd12635978553d3e1b1cebd15a3d26a90a1ed909ad1994b673"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "3c751fe4070ceb54a05b8cafe6ffcd89d5a2274ef3f229cd5560820ef470064b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "a2044a54965fd514712988d05bd2fbe85ab2baad21603c55cb13d201e1df84e2"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5resetEv@app/src/crash_trace.cpp",
+          "sha256": "252124328c305b921bbe95126dcb3ee74999d8510a79a84661030f86624f25f4"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker7retitleERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "a142b280f74053e651d0961b4c0e40b7ff6984c9fd15c9b28fa238d135d51147"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker9unwind_toERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "824f69083c60d9461c0c5142ad51f8c0da17541c0f32be5e7d8a00f7baf2be6b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTrackerC2Ev@app/src/crash_trace.cpp",
+          "sha256": "face3eaf8c4338bcf619452afb39f6bc5660595b334721bd60f56654b8449409"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTrackerD2Ev@app/src/crash_trace.cpp",
+          "sha256": "262d60d0038668e19e6ddf5757cc692b53c71649903d2bd858ad9dfcba97a18e"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_112ScopeTracker10open_countERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "b2e21abfd1e062c2142ccf4b4c71099d9cf3bdc161afc2696d68d8794c031593"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
+          "sha256": "21270b936ee17880518db9cf9293b96179babc3cdaa2c595f94fd748b7c2555b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker13close_currentEv@app/src/crash_trace.cpp",
+          "sha256": "89eb158c1d5903365faea45232cb10ef54c07aa6493d760936ccf0fc2c3f6dd8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "9726847abaad2ddefc65234708564238ac10ad852e6bd7151d9a4300ef0d8bfa"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "db34d2877e77e45a068826e99e56493851d2198c39f9201448bd996afd41e56c"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5resetEv@app/src/crash_trace.cpp",
+          "sha256": "3a3bd8034b8f3bd99fa8600fec7488b677873314ba2e697e362cbd3b6e1a78c9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker7retitleERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "2cf9d820efa4d393a120f10512a2dcf9cac3cdbce1311356ae8659e6cd5a53b8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker9unwind_toERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "25a519899da7894d52a139cd57c05fb068449cbd0b07c39086b47359f3d118c5"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTrackerC2Ev@app/src/crash_trace.cpp",
+          "sha256": "7d19e4c0e08e0e2dc3762a3c43feed64d1eae45cc40402bc72ad4b61587660a6"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTrackerD2Ev@app/src/crash_trace.cpp",
+          "sha256": "2495333d07d9b7ad3de137d61f1db23570403851dd8e3fdc5c3b24e9dd4eeefa"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_112ScopeTracker10open_countERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "9613ebbe0ffbfa534e02844e64c3b4ec06c2fd0e947c2ee6b742b80a42fdb507"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
+          "sha256": "1a01f74f43f29de78e6a06fd1c68098cdc9cb2fcee09384deddab6f8028a2918"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "57bd4ae3fae811d1c335337e4b76b1259ef1f6a1eee3677599225c83d146d03b"
         }
       ],
       "keepers": {
@@ -2317,22 +2478,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "5cb5fb53f07927385edaed9c530fe185e3a7ae0b365118fdaafdf08ce58cb817"
+          "sha256": "3c751fe4070ceb54a05b8cafe6ffcd89d5a2274ef3f229cd5560820ef470064b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "ab2f233819c4396081d5fa72cdbb6439139df6b966f8285b1154e7ba94208966"
+          "sha256": "a2044a54965fd514712988d05bd2fbe85ab2baad21603c55cb13d201e1df84e2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5resetEv@app/src/crash_trace.cpp",
-          "sha256": "9845fe6500bed949defcfd23419a4fe70aa4bb7ba31b7cbea912351b479cb375"
+          "sha256": "252124328c305b921bbe95126dcb3ee74999d8510a79a84661030f86624f25f4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker7retitleERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "3fd2e420437cc5c4e0278127e720ed599687c5fc33b75ea17876a53d6b47abbc"
+          "sha256": "a142b280f74053e651d0961b4c0e40b7ff6984c9fd15c9b28fa238d135d51147"
         },
         {
           "kind": "direct_callers",
@@ -2352,7 +2513,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_113replay_scopesERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "f3794782b6f30ba698b284e2dc324b3db5de718e6c080aae17fded5fcdbc2466"
+          "sha256": "a3a956748d4819c7724cc73e11d7bc3ce981e6d07ee9bf9b48e1107d330487b1"
         }
       ]
     },
@@ -2373,7 +2534,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerD2Ev@app/src/crash_trace.cpp",
-          "sha256": "d674ce010cfa0c1aee0ef023f398f9f33221d13113e748330f8644797b33e887"
+          "sha256": "262d60d0038668e19e6ddf5757cc692b53c71649903d2bd858ad9dfcba97a18e"
         },
         {
           "kind": "direct_callers",
@@ -2383,12 +2544,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
-          "sha256": "fbcd9581de932785a96aa2441fdc820cfb3ff1dfbb55cbe9635cc24c809cfca9"
+          "sha256": "21270b936ee17880518db9cf9293b96179babc3cdaa2c595f94fd748b7c2555b"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_113replay_scopesERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "f3794782b6f30ba698b284e2dc324b3db5de718e6c080aae17fded5fcdbc2466"
+          "sha256": "a3a956748d4819c7724cc73e11d7bc3ce981e6d07ee9bf9b48e1107d330487b1"
         }
       ]
     },
@@ -2447,17 +2608,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "5cb5fb53f07927385edaed9c530fe185e3a7ae0b365118fdaafdf08ce58cb817"
+          "sha256": "3c751fe4070ceb54a05b8cafe6ffcd89d5a2274ef3f229cd5560820ef470064b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "ab2f233819c4396081d5fa72cdbb6439139df6b966f8285b1154e7ba94208966"
+          "sha256": "a2044a54965fd514712988d05bd2fbe85ab2baad21603c55cb13d201e1df84e2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker7retitleERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "3fd2e420437cc5c4e0278127e720ed599687c5fc33b75ea17876a53d6b47abbc"
+          "sha256": "a142b280f74053e651d0961b4c0e40b7ff6984c9fd15c9b28fa238d135d51147"
         },
         {
           "kind": "direct_callers",
@@ -2477,7 +2638,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "57bd4ae3fae811d1c335337e4b76b1259ef1f6a1eee3677599225c83d146d03b"
         }
       ]
     },
@@ -2497,12 +2658,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
-          "sha256": "fbcd9581de932785a96aa2441fdc820cfb3ff1dfbb55cbe9635cc24c809cfca9"
+          "sha256": "21270b936ee17880518db9cf9293b96179babc3cdaa2c595f94fd748b7c2555b"
         },
         {
           "kind": "function_closure",
           "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
-          "sha256": "6ecbff08ef186f2e0ac2fcf8590709a27888af5ec86cb8648102ea432c5f20ce"
+          "sha256": "1a01f74f43f29de78e6a06fd1c68098cdc9cb2fcee09384deddab6f8028a2918"
         }
       ]
     },
@@ -2522,7 +2683,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110ScopeFrameC2Ev@app/src/crash_trace.cpp",
-          "sha256": "9e65ad42bb17233de5222d3125b5e50ae5604086d630ef4a186fb0b464331344"
+          "sha256": "9790c383d5c11aaaf9680ba09881578de7a9a273e29ddfb6fbe37aee994026c5"
         },
         {
           "kind": "function_closure",
@@ -2547,7 +2708,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110ScopeFrameD2Ev@app/src/crash_trace.cpp",
-          "sha256": "8ff663a63c1fa52c31d4855ccf6933f8425574cd20bb52e7745a90c77a886bb8"
+          "sha256": "52fbd4299dbc1d6f5c6d18098030b9309192cb34296122f79f6334ecbc91bb7a"
         },
         {
           "kind": "function_closure",
@@ -2572,7 +2733,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110ScopeFrameD2Ev@app/src/crash_trace.cpp",
-          "sha256": "8ff663a63c1fa52c31d4855ccf6933f8425574cd20bb52e7745a90c77a886bb8"
+          "sha256": "52fbd4299dbc1d6f5c6d18098030b9309192cb34296122f79f6334ecbc91bb7a"
         },
         {
           "kind": "function_closure",
@@ -2587,7 +2748,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "4d80fa5751154f07907826a3a88fac22f4300646dd20254dfb83aa9e12324035"
+          "sha256": "9726847abaad2ddefc65234708564238ac10ad852e6bd7151d9a4300ef0d8bfa"
         },
         {
           "kind": "function_closure",
@@ -2622,7 +2783,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+          "sha256": "441c631ad55cc914ff4e18302a72bf63ec76ee0add3c6c2d6460f67f2377e37a"
         },
         {
           "kind": "direct_callers",
@@ -2632,22 +2793,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "5cb5fb53f07927385edaed9c530fe185e3a7ae0b365118fdaafdf08ce58cb817"
+          "sha256": "3c751fe4070ceb54a05b8cafe6ffcd89d5a2274ef3f229cd5560820ef470064b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "ab2f233819c4396081d5fa72cdbb6439139df6b966f8285b1154e7ba94208966"
+          "sha256": "a2044a54965fd514712988d05bd2fbe85ab2baad21603c55cb13d201e1df84e2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5resetEv@app/src/crash_trace.cpp",
-          "sha256": "9845fe6500bed949defcfd23419a4fe70aa4bb7ba31b7cbea912351b479cb375"
+          "sha256": "252124328c305b921bbe95126dcb3ee74999d8510a79a84661030f86624f25f4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker7retitleERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "3fd2e420437cc5c4e0278127e720ed599687c5fc33b75ea17876a53d6b47abbc"
+          "sha256": "a142b280f74053e651d0961b4c0e40b7ff6984c9fd15c9b28fa238d135d51147"
         },
         {
           "kind": "direct_callers",
@@ -2672,7 +2833,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "4d80fa5751154f07907826a3a88fac22f4300646dd20254dfb83aa9e12324035"
+          "sha256": "9726847abaad2ddefc65234708564238ac10ad852e6bd7151d9a4300ef0d8bfa"
         },
         {
           "kind": "function_closure",
@@ -2702,7 +2863,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "57bd4ae3fae811d1c335337e4b76b1259ef1f6a1eee3677599225c83d146d03b"
         }
       ]
     }
@@ -2785,6 +2946,5 @@
       "callers_checked": true,
       "function_ids": null
     }
-  ],
-  "libraries": []
+  ]
 }

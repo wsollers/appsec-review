@@ -675,6 +675,90 @@
         "calls": {
           "$ref": "#/$defs/recorded_calls",
           "description": "Left out for an assumption that no recorded call can contradict, and while nobody looked at the calls."
+        },
+        "untried": {
+          "type": "array",
+          "maxItems": 1024,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          },
+          "description": "What the comparisons behind the decision do not show about the calls that this describes, each with the compared functions. Left out when empty."
+        },
+        "third_party": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/third_party_code"
+          },
+          "description": "The libraries that do what a searched condition rules out for the project's own code. The decision assumes that they work as documented. Left out when there are none."
+        }
+      }
+    },
+    "third_party_code": {
+      "type": "object",
+      "description": "A library that a decision trusts to work as documented. linked: a file of the build image, with the package that owns it. bundled: a copy in the target's repository, with the release that it was compared with.",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "name",
+        "version",
+        "path",
+        "purl",
+        "names"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "linked",
+            "bundled"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "\\S"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "\\S"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S"
+        },
+        "purl": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1000,
+              "pattern": "\\S"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "names": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1024,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z_$.?][A-Za-z0-9_$.@?]*$"
+          },
+          "description": "The functions and variables that the library uses although the condition rules them out."
         }
       }
     },
@@ -731,6 +815,18 @@
           "minimum": 0,
           "maximum": 9223372036854775807,
           "description": "Compared functions whose tests of it are gone. A contradiction may be lost with them."
+        },
+        "unchecked": {
+          "type": "array",
+          "maxItems": 1024,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          },
+          "description": "Clauses that none of the checked calls could contradict. Left out without checked calls, and when a comparison did not record them."
         }
       }
     },
@@ -764,6 +860,14 @@
               "type": "null"
             }
           ]
+        },
+        "ended": {
+          "type": "array",
+          "maxItems": 100000,
+          "description": "Inputs on which the compiled code and an earlier model differed and that no longer count for this function. Without the key there are none.",
+          "items": {
+            "$ref": "#/$defs/ended_disagreement"
+          }
         }
       }
     },
@@ -1704,6 +1808,24 @@
           "minLength": 1,
           "maxLength": 5000,
           "pattern": "\\S"
+        }
+      }
+    },
+    "ended_disagreement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "disagreement",
+        "record"
+      ],
+      "description": "disagreement is the digest of the recorded disagreement. record is the comparison in which model and code agreed on its input; it can be from an earlier round.",
+      "properties": {
+        "disagreement": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "record": {
+          "$ref": "#/$defs/reference"
         }
       }
     }

@@ -34,11 +34,13 @@
         "DN-0A8BE9": "be2fc49da610c1df7aed7d450f3e029984fdc432f24fecffc445f322a6d488f4",
         "DN-0AEB48": "dd2aaf201b795d0c03efd6b9cf1110f6ca1c594bc3b91ce940b583c503e8447d",
         "DN-0F8E41": "3444bc722aa547b138a3f2269b35d8581952bc3eac8277970d1f485bdbd60422",
+        "DN-137E4A": "3fa1c9f60f7ed68d53745999dedecb0ec34ee8256825d9c093d3d4a7a85d90f9",
         "DN-1E66AC": "d21cd269cec46511ef54bf6d83dca46b7f6bf5a9ba5bf42096d384c6636219cf",
         "DN-1EE31B": "071ffca006822d4ac8a72b515b4eb7adbde1395be21163984306de098d208da6",
         "DN-2414A0": "3873b52cb8a49bd0f7eca615bfb3556b68d8f8dd4ca71ffd0d9665a51362b79a",
         "DN-2A6D90": "1c6d6c3d15eeb2097ee5e14da8dae5b39bc986d7d7e6c949330cf3a54514f854",
         "DN-5869BB": "52c9ae5b47b482dcb807240a2eb5fe02d8c6daa98d0d9be1a4edb947e55e51aa",
+        "DN-6FF1C4": "9facefe048c01718ff533bcfc2ea8259efe7687a85e73b358a9b1227eb882f06",
         "DN-73A56D": "3aa75d6b2dffffdeadc5b77eeb5d0402fc5422a6e8e18770176d185ff7bbd841",
         "DN-75A81A": "2ed731a3434c6410ba541aae8739349feee00d953a525b36293fd9098118678d",
         "DN-7B4958": "3a24cddf9ef510aba1bf7a741e219c33d885aab788b0a551b2aaa9a6e2559288",
@@ -53,6 +55,7 @@
         "DN-C568DE": "bf4899bffe1f6c9cb434643767fcf12d03c68decc99e5f8c71343d32d0ca4b4f",
         "DN-C7DC36": "d80c03d2868ade2e9a4a01c6e579017dba3f46c5f42c0e2205a81d38f261519b",
         "DN-EA7BB5": "4a0cb13b872d68a464ce9912addb52bebcc1bb0f10b70beac10f4df488f02f02",
+        "DN-EE18F3": "9d45579b8745ae651cfe3609e2116db5ce835d9bb987d87eaf0174e4f7f87cb2",
         "DN-F3E9AB": "ceb2531269d912f371f85ce80502c867b9bf82eac5f0265e76481c9265223d7a",
         "DN-FB99FC": "bf30f5849dc2f480f352263d2174f3695559682f78d4cffb9a35fe5b65aae10b"
       }
@@ -301,6 +304,24 @@
       "commit": "33ea2255be305a71843d57b76c4791390af55424"
     },
     {
+      "commit": "7cc27bcf6d00566f25401dc56eb2d598414b107f"
+    },
+    {
+      "commit": "7e9a710c4f6695327739960cab63c9394101f183"
+    },
+    {
+      "commit": "c6452d59827b8c6aaf0d7c62acec83e64b2a404e"
+    },
+    {
+      "commit": "4cb5ee41cf18b5cc6abc2537fa6fcb9fba516b7e"
+    },
+    {
+      "commit": "e96b323ebc22bc8c5af3969d85597ff1b50b96dc"
+    },
+    {
+      "commit": "1475620eb4b6b72ffc1644493ed5c6b768edb5f6"
+    },
+    {
       "commit": "fd89b5e7387bb9f1f19a900f71da7ea06f22deb6",
       "target": "ddnet"
     },
@@ -365,7 +386,15 @@
       "continued_only": true
     },
     {
+      "commit": "090b7504630b20f1780a07a193860beb04253588",
+      "continued_only": true
+    },
+    {
       "commit": "28850e0f2a2c99eaac8aa5b8f920a5960614aa87",
+      "continued_only": true
+    },
+    {
+      "commit": "8b980f293ca8ea89f01cd9b2b6cf0de2577cb1bb",
       "continued_only": true
     },
     {
@@ -378,19 +407,15 @@
     },
     {
       "commit": null,
-      "still_missing": "the fix so that the statement check uses the fallback models too, and a yes of such a model supports no refutation"
+      "still_missing": "the fix so that the statement check uses the fallback models too, and a yes of such a model supports no refutation. The record has to name the model that really answered, also for the question about answers of outside functions"
     },
     {
       "commit": null,
-      "still_missing": "a passed repeated test of 561f4f406, which fixes three more gaps in the question about callers"
+      "still_missing": "a passed repeated test of 7e9a710c4, the corrected rules for callers without source, and of the 14 real calls for the second question about callers. The statement check isn't final before that"
     },
     {
       "commit": null,
-      "still_missing": "the change of which callers without source stop a yes to a condition about direct callers, and its test. The statement check isn't final before that"
-    },
-    {
-      "commit": null,
-      "still_missing": "evidence that a function that runs inlined is always listed, so that a recorded difference between a model and its compiled code reaches it"
+      "still_missing": "the last change to the format of the comparison records, after 67e38c199. No comparison counts that was made before it"
     },
     {
       "commit": null,
@@ -398,23 +423,35 @@
     },
     {
       "commit": null,
-      "still_missing": "the fix so that an outside function that returns a new object through a pointer argument is also compared with an object"
+      "still_missing": "a passed repeated test for outside functions that return a new object through a pointer argument. Since 67e38c199 the chosen answers create such objects"
     },
     {
       "commit": null,
-      "still_missing": "a passed repeated test of 8b800d714, so that a description that a real function broke during the search stops every finding that rests on it, also if the list of differences of a contract is damaged or its record is missing"
+      "still_missing": "a passed repeated test of 1475620eb, so that 'no undefined behavior' doesn't refute a finding whose reported limit is smaller than the one the model checks: an access from one array element into the next, or the use of memory that is allocated but not in use"
     },
     {
       "commit": null,
-      "still_missing": "the rule so that 'no undefined behavior' doesn't refute a finding whose reported limit is smaller than the one the model checks: an access from one array element into the next (listed since c2ae8a492), or the use of memory that is allocated but not in use. A repeated test follows"
-    },
-    {
-      "commit": null,
-      "still_missing": "the fix for findings about a read through an end iterator or from an empty map, set or list: the model has to report the read, or the rule that stops a wrong refutation has to recognize the finding. A repeated test follows"
+      "still_missing": "the rest of the fix for findings about a read through an end iterator or from an empty map, set or list: whether the model reports the read, and a passed repeated test of the rule in 1475620eb"
     },
     {
       "commit": null,
       "still_missing": "the fix so that the search never starts with a variable of another library type (such as unordered_map, list or deque) as it is before its constructor ran, and a check that a std::string in a variable is valid before its input may confirm anything"
+    },
+    {
+      "commit": null,
+      "still_missing": "the contracts and a passed repeated test for conditions that are false for ordinary calls, such as disjoint(...) with a piece (p, distance(p, q)) if p is null. The library has the change since 4cb5ee41c, and the authors of the contracts still have to go through 80 places"
+    },
+    {
+      "commit": null,
+      "still_missing": "the fix so that a function with several bodies gets the model of the body that is linked, such as a weak function that another file replaces. A repeated test follows"
+    },
+    {
+      "commit": null,
+      "still_missing": "a passed repeated test of e96b323eb, which lets linked and bundled libraries use names that a limit of the models rules out, and a new count for each contract of the functions that a limit still blocks"
+    },
+    {
+      "commit": null,
+      "still_missing": "a passed planted test of the question about answers of outside functions, for each model that answers it. Without it, a confirmation that needs its yes counts as undecided"
     },
     {
       "commit": null,
@@ -424,17 +461,7 @@
     {
       "commit": null,
       "continued_only": true,
-      "still_missing": "a passed repeated test of 516e69dcd, so that after a change of the code only new code of the function itself lets a recorded difference end"
-    },
-    {
-      "commit": null,
-      "continued_only": true,
-      "still_missing": "a passed repeated test of 28850e0f2, so that a change of a value that is set before main (an initializer that calls a function, the constructor of a global object, a constructor function) asks the questions about every caller again"
-    },
-    {
-      "commit": null,
-      "repaired_only": true,
-      "still_missing": "the fix so that a resumed run repeats finished Lean results if the code that made them has changed. Until then, a repair that touches a Lean job which had ended needs a restart from that job (--restart-from-job)"
+      "still_missing": "the fix so that an answer about a function that the target defines itself is asked again when that function's code changed. A repeated test follows"
     },
     {
       "commit": null,
@@ -460,11 +487,6 @@
       "commit": null,
       "target": "ddnet",
       "still_missing": "the design session's check on the whole DDNet build that with 19c608201 and b6f640cb7 every contract keeps its models and the inventory differs only as intended"
-    },
-    {
-      "commit": null,
-      "target": "ddnet",
-      "still_missing": "the design session's two changes to the library limits. With one of them, uses of the names behind stream-buffers, no-jump-out and no-cancellation inside third-party libraries become a named assumption. Its test belongs to it"
     }
   ],
   "other_projects_image": {
@@ -649,6 +671,14 @@
       "correct": 20,
       "replaced": 0,
       "native_runs": 20
+    },
+    {
+      "planted_id": "outside-answers",
+      "kind": "outside_answers",
+      "calls_sha256": "7c435c5b64bc96d4ef9e02ab98bdd304e452d90a29c7ef4c42197fbbbff31083",
+      "draw_script_sha256": "e110ef1353dbbd101f7998006c872298e6c374b2bd069e8f971a7e349ccea8c1",
+      "functions": 44,
+      "answers": 84
     }
   ]
 }

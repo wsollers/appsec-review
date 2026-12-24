@@ -10,13 +10,20 @@ import pytest
 
 from appsec_review.config import load_config
 from appsec_review.interchange import ProducerStatus
+from appsec_review.jobs import job_lean_claim_intake
 from appsec_review.jobs.artifacts import DETAILED_FINDING_REPORTS
 from appsec_review.jobs.job_detailed_finding_report import build_job
 from appsec_review.jobs.job_detailed_finding_report import job as report_job
 from appsec_review.jobs.lean_decisions import INPUTS
 from appsec_review.reporting.lean_marks import LABEL, SECTION
 from appsec_review.runtime import JobRunner
-from tests.unit.lean_determination.published import full_run, publish, publish_without_decisions, run_before
+from tests.unit.lean_determination.published import (
+    full_run,
+    publish,
+    publish_failed_twice,
+    publish_without_decisions,
+    run_before,
+)
 
 from .test_detailed_finding_report import JOB_ID, ROOT, SNAPSHOT, _publish_gate_and_cpg, _runner_environment
 
@@ -99,6 +106,16 @@ def test_a_run_without_any_model_shows_the_reason_and_marks_no_finding(tmp_path:
         assert "judged no finding. They were given 7 findings." in none[name]
         assert "No model for packet: tool.log says that memory ran out." in none[name]
         assert LABEL not in none[name].replace(f"{LABEL}s", "")
+
+
+def test_a_run_whose_findings_could_not_be_read_still_has_its_report(tmp_path: Path,
+                                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    off = written(tmp_path / "off", monkeypatch, lean=False)
+    none = written(tmp_path / "none", monkeypatch, publishing=lambda root: publish_failed_twice(
+        root, job_lean_claim_intake.build_job(), "The source is not JSON."))
+    assert {name for name in {*off, *none} if none.get(name) != off.get(name)} == READ_BY_PEOPLE
+    for name in READ_BY_PEOPLE:
+        assert "failed twice" in none[name] and "The source is not JSON." in none[name]
 
 
 def test_a_run_without_a_saved_lean_run_reports_as_before(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

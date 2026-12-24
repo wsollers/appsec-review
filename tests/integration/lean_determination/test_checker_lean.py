@@ -26,17 +26,21 @@ from appsec_review.lean.determination.checker import (
     ProofModule,
     Question,
     Refusal,
+    SharedModels,
     UnusableQuestion,
 )
 from appsec_review.lean.determination.dependencies import proposition_dependencies
 from appsec_review.lean.determination.identity import Cost, Tool
 from appsec_review.lean.determination.model import LeanModule
 from appsec_review.lean.determination.proposition import LeanStatement, StatementModule
+from appsec_review.lean.determination.render import Form
 from appsec_review.lean.determination.result import ProofPart, SatisfiabilityCheck
-from appsec_review.lean.extract.library import support_digest
+from appsec_review.lean.determination.said_once import BY_PARTS
+from appsec_review.lean.extract.compiled_modules import INDEX_NAME
+from appsec_review.lean.extract.library import support_digest, support_modules
 from appsec_review.lean.proof_library import proof_library_digest
 from tests.unit.lean_determination.examples import FACT, ROOT, Target, buffered, claim, freeze, function, sha
-from tests.unit.lean_determination.scenes import Scene
+from tests.unit.lean_determination.scenes import Scene, only
 
 
 def _lean_ready() -> bool:
@@ -251,6 +255,8 @@ def listed(folder: Path, model: Mapping[str, str]) -> tuple[LeanModule, ...]:
 @dataclass(frozen=True)
 class Asked:
     checker: ProofChecker
+    package: Path
+    shared: SharedModels
     model: CompiledModel
     true: Question
     false: Question
@@ -279,8 +285,9 @@ def asked(tmp_path_factory: pytest.TempPathFactory) -> Asked:
     checker = ProofChecker(ROOT, root / "run")
     manifest = replace(TARGET.manifest, modules=listed(root, {"Model.Packet": MODEL}), functions=tuple(
         replace(row, model_symbol=SYMBOLS.get(row.function_id, row.model_symbol)) for row in TARGET.manifest.functions))
-    model = checker.compile_model(manifest, root)
-    return Asked(checker, model, ask(checker, model, TRUE), ask(checker, model, FALSE))
+    shared = SharedModels()
+    model = checker.compile_model(manifest, root, shared)
+    return Asked(checker, root, shared, model, ask(checker, model, TRUE), ask(checker, model, FALSE))
 
 
 @pytest.mark.parametrize("case", sorted(CASES))
@@ -326,6 +333,23 @@ def test_accepts_an_honest_proof_and_only_of_the_frozen_constant(asked: Asked) -
     same = FROZEN + f"abbrev Same : Prop := {STATEMENT}\ntheorem {THEOREM} : Same := by\n  show {STATEMENT}\n" + HONEST
     assert asked.check(same, asked.true).refusal is Refusal.DIFFERENT_STATEMENT
     assert asked.check(source).refusal is Refusal.DOES_NOT_COMPILE
+
+
+def test_a_model_that_another_run_compiled_counts_like_one_compiled_here(asked: Asked, tmp_path: Path) -> None:
+    checker, folder, manifest = ProofChecker(ROOT, tmp_path / "run"), asked.model.folder, asked.model.manifest
+    assert manifest is not None and asked.model.taken_over == {} and asked.checker.tool == checker.tool
+    asked.shared.modules.save(folder, asked.checker._lean)
+    index = hashlib.sha256((folder / INDEX_NAME).read_bytes()).hexdigest()
+    shared = checker.shared_models(folder, index)
+    model = checker.compile_model(manifest, asked.package, shared)
+    assert model.taken_over.keys() == {"Model.Packet", *support_modules()} and len(shared.modules.reused) == len(model.taken_over)
+
+    question = ask(checker, model, TRUE)
+    done = checker.check(question, THEOREM, FROZEN + f"theorem {THEOREM} : {STATEMENT} := by\n" + HONEST)
+    assert done.evidence is not None, done.detail
+    assert json.loads(done.log_path.read_text())["taken_over"]["index_sha256"] == index
+    other = checker.check(question, THEOREM, FROZEN + f"theorem {THEOREM} : True := trivial\n")
+    assert (other.evidence, other.refusal) == (None, Refusal.DIFFERENT_STATEMENT), other.detail
 
 
 def test_links_left_for_the_host_lead_nowhere(asked: Asked, tmp_path: Path) -> None:
@@ -444,10 +468,12 @@ def test_a_statement_about_several_compiled_versions_needs_a_proof_of_all(asked:
         assert (done.evidence, done.refusal) == (None, refusal), done.detail
 
 
-def test_a_rendered_statement_about_two_compiled_versions_needs_both(tmp_path: Path) -> None:
+@pytest.mark.parametrize("form", [Form.PLAIN, Form.JOINED], ids=["plain", "shortest"])
+def test_a_rendered_statement_about_two_compiled_versions_needs_both(form: Form, tmp_path: Path) -> None:
     names = ("Model.t.pick", "Model.t.pick_b")
     checker = ProofChecker(ROOT, tmp_path / "run")
-    scene = Scene.of(parameters=(("i", "uint32_t", "BitVec 32"),), model=names[0]).compiled_twice(
+    scene = Scene.of(*(" ∧ ".join(f"i.toNat ≠ {number}" for number in range(first, first + 30)) for first in (100, 200)),
+                     parameters=(("i", "uint32_t", "BitVec 32"),), model=names[0]).compiled_twice(
         model_symbol=f"{names[1]}.run")
     scene = replace(scene, manifest=replace(
         scene.manifest, support_library=Tool("CxxModel", "1", support_digest()), modules=listed(tmp_path, {name: f"""\
@@ -459,8 +485,10 @@ def {name}.run (i : BitVec 32) : M (BitVec 32) := do
     checkIndex i.toNat {size} false ⟨"t", 0⟩
   pure i
 """ for name, size in zip(names, (4, 8))})))
-    frozen = scene.frozen(claim(Target(), cwe="CWE-125", hint=None))
+    with only(form):
+        frozen = scene.frozen(claim(Target(), cwe="CWE-125", hint=None))
     assert frozen.stated_functions == ("parse", "parse_b")
+    assert ("Version0.Allowed0 mem' i" in frozen.statement.source) == (BY_PARTS in frozen.statement.source) == (form is Form.JOINED)
     question = checker.prepare(checker.compile_model(scene.manifest, tmp_path), frozen)
     statement = frozen.statement
     base = statement.constant.rpartition(".")[0]

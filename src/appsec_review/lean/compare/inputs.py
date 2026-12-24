@@ -8,16 +8,19 @@ from __future__ import annotations
 
 import random
 import re
-from collections.abc import Callable, Sequence
+from collections import Counter
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
 from appsec_review.lean.extract.debuginfo import NoTypeInfo, Parameter, parameters, pointee, sizeof, strip
 from appsec_review.lean.extract.held import Held, Registers
 from appsec_review.lean.extract.llir import Function, Layout, Module
+from appsec_review.lean.extract.statics import Storage
 
 from . import floats, variables
 from .pointees import Handler, Pointees, is_polymorphic, template_types
+from .repeats import LONG, Packed, shortened, whole
 
 SIZES = (0, 1, 2, 3, 4, 5, 7, 8, 9, 12, 15, 16, 17, 20, 24, 31, 32, 33, 40, 48, 63, 64, 65, 80, 100)
 COUNT_WORDS = {"len", "length", "size", "n", "num", "count", "cnt", "cap", "capacity", "bytes", "max", "limit", "sz"}
@@ -27,6 +30,8 @@ PLACE_WORDS = {"current", "cur", "cursor", "it", "iter", "iterator"}
 #: Words in the name of a pointer that ends what the pointer before it starts, such as ``_M_finish``.
 END_WORDS = {"finish", "last", "end"}
 MAX_BUFFERS = 48
+#: Of objects above this size most arrays have one, and none more than two. Inputs of megabytes take too long.
+LARGE = 1 << 16
 #: Bytes in front of the value of a std::map or std::set node: color, parent and two children.
 NODE_LINKS = 32
 UNSUPPORTED = ("function<", "unordered_map<", "unordered_set<", "deque<", "list<", "thread", "basic_ostream", "basic_istream",
@@ -47,7 +52,7 @@ class TooManyBuffers(NoGenerator):
 class Buffer:
     kind: str
     align: int
-    data: list[int | None]
+    data: list[int | None] | Packed
     links: dict[int, tuple[Target, int]] = field(default_factory=dict)
     #: Storage the callee owns by convention, so its final contents mean nothing to the caller.
     private: bool = False
@@ -69,7 +74,7 @@ class Case:
     def line(self, cid: str, fn: int) -> str:
         out = [cid, str(fn), str(len(self.buffers))]
         for b in self.buffers:
-            text = "".join("??" if x is None else f"{x:02x}" for x in b.data) or "-"
+            text = shortened(b.data) or "-"
             out += [b.kind, str(b.align), str(len(b.data)), text, str(len(b.links))]
             for at, (to, off) in sorted(b.links.items()):
                 out += [str(at), shown(to), str(off)]
@@ -107,6 +112,7 @@ def read_case(text: str) -> Case:
             next(left)
         for _ in range(int(next(left))):
             kind, align, size, data = next(left), int(next(left)), int(next(left)), next(left).removeprefix("-")
+            data = whole(data)
             raw = [None if data[i : i + 2] == "??" else int(data[i : i + 2], 16) for i in range(0, len(data), 2)]
             links = {int(next(left)): (target(), int(next(left))) for _ in range(int(next(left)))}
             if len(raw) != size or any(not 0 <= at <= size - 8 for at in links):
@@ -233,11 +239,15 @@ class Generator:
             self.rng = random.Random(f"{self.seed}:{self.fn.name}:{i}")
             self.friendly = i % 3 != 2
             out.append(self.one())
+            for b in out[-1].buffers:
+                if len(b.data) > LONG:
+                    b.data = Packed(b.data)
         return out
 
-    def saved(self, text: str) -> Case:
+    def saved(self, text: str, beside: Collection[Storage] = ()) -> Case:
         """The input that ``Case.line`` wrote, if the function can still take it. ``Unfit`` says why not.
 
+        ``beside`` are variables that the function's model does not use. The input may set them as well.
         A structure whose members moved but whose size is the same goes unnoticed."""
         case, wanted = read_case(text), len(self.params)
         # A search for a counterexample adds pointers to objects that no parameter receives.
@@ -264,8 +274,9 @@ class Generator:
                 raise Unfit(f"argument {i + 1} points to {left} bytes, and its type has {needed} now")
             if p.role == "object" and p.private:
                 case.buffers[to].private = True
-        here = [(b.kind, b.align, len(b.data)) for b in case.buffers if b.kind.startswith(variables.PREFIX)]
-        if sorted(here) != sorted((v.kind, v.storage.align, v.storage.size) for v in self.variables):
+        here = Counter((b.kind, b.align, len(b.data)) for b in case.buffers if b.kind.startswith(variables.PREFIX))
+        own = Counter((v.kind, v.storage.align, v.storage.size) for v in self.variables)
+        if own - here or here - own - Counter((variables.PREFIX + s.name, s.align, s.size) for s in beside):
             raise Unfit("the function uses other variables now")
         return case
 
@@ -460,7 +471,8 @@ class Generator:
             scope.sizes.append((words(name), 1))
             scope.pointers[base] = (b, 0, len(self.case.buffers[b].data))
             return b, 0
-        size, n = sizeof(self.m, base), rng.choice((0, 1, 2, 3, 4, 8))
+        size = sizeof(self.m, base)
+        n = rng.choice((0, 1, 2, 3, 4, 8) if size <= LARGE else (0, 1, 1, 1, 1, 2))
         if t["tag_"] == "DIBasicType" and rng.random() < 0.3:
             n = rng.choice(SIZES)
         b = self.buffer(self.heap, [None] * (size * n))

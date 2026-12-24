@@ -27,6 +27,7 @@ from .description_tests import (
     index_tests,
     still_counting,
 )
+from .disagreements import Clearance, ModeledPart, clearances
 from .facts import FactProof, FactStatement
 from .identity import DocumentRef, read_ref
 from .inventory import CallGraph, SnapshotInventory
@@ -37,7 +38,7 @@ from .reuse import check_basis, check_reversal
 from .rounds import ClaimMove, MaintenanceRound, check_round
 from .statement_check import StatementCheck
 from .tracing import functions_at
-from .vocabulary import ClaimGap, Outcome
+from .vocabulary import CheckSubject, ClaimGap, Outcome
 
 ROUND_BUNDLE_SCHEMA = "appsec-review/lean-round-bundle/1"
 INDEX_NAME = "bundle.json"
@@ -156,6 +157,8 @@ class BundleIndex(Document):
     kept_description_tests: tuple[DocumentRef, ...] = optional_field(())
     disagreements: tuple[DocumentRef, ...] = optional_field(())
     kept_disagreements: tuple[DocumentRef, ...] = optional_field(())
+    clearances: tuple[Clearance, ...] = optional_field(())
+    kept_clearances: tuple[Clearance, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> BundleIndex:
@@ -164,6 +167,9 @@ class BundleIndex(Document):
 
         def refs(name: str) -> tuple[DocumentRef, ...]:
             return read.items(name, DocumentRef.from_mapping, limit=_LIMIT)
+
+        def cleared(name: str) -> tuple[Clearance, ...]:
+            return read.items(name, Clearance.from_mapping, limit=_LIMIT)
 
         result = cls(
             read.identifier("round_id"), *(read_ref(read, name) for name in (
@@ -175,6 +181,7 @@ class BundleIndex(Document):
             read.optional("description_tests", refs) or (),
             read.optional("kept_description_tests", refs) or (),
             read.optional("disagreements", refs) or (), read.optional("kept_disagreements", refs) or (),
+            read.optional("clearances", cleared) or (), read.optional("kept_clearances", cleared) or (),
         )
         read.done()
         unique_by(result.history, lambda row: row.claim_id, "bundle.history")
@@ -202,6 +209,8 @@ class RoundBundle:
     ``disagreements`` are what this round saw of wrong models of this contract, and ``kept_disagreements``
     all older ones of any contract. Whether one still counts depends on the comparisons of the round that
     asks, because an input that agrees with one model says nothing about the next.
+    ``clearances`` are the agreements of this round's comparisons that later rounds may still need, because
+    the code was as recorded, and ``kept_clearances`` those of earlier rounds and of any contract.
     """
 
     record: MaintenanceRound
@@ -224,6 +233,8 @@ class RoundBundle:
     kept_description_tests: tuple[DescriptionTests, ...] = ()
     disagreements: tuple[ModelDisagreement, ...] = ()
     kept_disagreements: tuple[ModelDisagreement, ...] = ()
+    clearances: tuple[Clearance, ...] = ()
+    kept_clearances: tuple[Clearance, ...] = ()
 
     @property
     def round_id(self) -> str:
@@ -250,7 +261,7 @@ class RoundBundle:
             refs_of(self.kept_inventories),
             refs_of(self.kept_correspondences), refs_of(self.kept_results), tuple(sorted(self.sources)),
             refs_of(self.description_tests), refs_of(self.kept_description_tests), refs_of(self.disagreements),
-            refs_of(self.kept_disagreements))
+            refs_of(self.kept_disagreements), self.clearances, self.kept_clearances)
 
     @property
     def ref(self) -> DocumentRef:
@@ -305,6 +316,11 @@ def _link_problems(bundle: RoundBundle) -> Iterable[str]:
     known = refs_of((*bundle.disagreements, *bundle.kept_disagreements))
     if len(set(known)) != len(known):
         yield "a disagreement about a model is there twice"
+    if bundle.clearances and not set(bundle.clearances) <= set(_clearances(bundle)):
+        yield "the comparisons of this round do not show that an earlier disagreement ended"
+    if any(row.round_id == bundle.round_id or row.disagreement not in {ref.sha256 for ref in known}
+           for row in bundle.kept_clearances):
+        yield "an earlier end of a disagreement was kept without it"
     contract, model = bundle.contract.ref, bundle.manifest.ref
     for row in bundle.results:
         if row.contract not in (None, contract) or row.model not in (None, model):
@@ -454,8 +470,10 @@ def _round_problems(current: RoundBundle, previous: RoundBundle | None,
 
 
 def _kept_checks(part: SavedPart, moved: set[str], named: set[DocumentRef]) -> list[StatementCheck]:
-    """The checks a moved claim takes along. Those about no single claim stay unless its decision needs them."""
-    return [row for row in part.statement_checks if row.ref in named or row.claim is not None and row.claim.id in moved]
+    """The checks that a part takes over from another contract: those of the claims that moved here, those that
+    a kept decision names, and every answer about an outside function, because it holds in every contract."""
+    return [row for row in part.statement_checks if row.ref in named or row.subject is CheckSubject.OUTSIDE_ANSWER
+            or row.claim is not None and row.claim.id in moved]
 
 
 def _contradicted(current: RoundBundle, parts: Iterable[SavedPart],
@@ -491,6 +509,28 @@ def disagreeing(part: SavedPart) -> tuple[ModelDisagreement, ...]:
 def recorded_disagreements(bundles: Iterable[SavedPart]) -> tuple[ModelDisagreement, ...]:
     """Every one that the decisions of a run have to consider. ``bundles`` has all contracts of the run."""
     return tuple({row.ref: row for part in bundles for row in disagreeing(part)}.values())
+
+
+def recorded_clearances(bundles: Iterable[SavedPart]) -> tuple[Clearance, ...]:
+    """What the rounds up to these know of ended disagreements. ``bundles`` has all contracts of the run."""
+    return tuple(dict.fromkeys(row for part in bundles for name in ("kept_clearances", "clearances")
+                               for row in getattr(part, name, ())))
+
+
+def _clearances(bundle: RoundBundle) -> tuple[Clearance, ...]:
+    rows = [row for row in bundle.correspondences if row.tested is not None and row.tested.rechecked]
+    if not rows or not bundle.kept_disagreements:
+        return ()
+    return clearances(bundle.kept_disagreements,
+                      ModeledPart(bundle.manifest, CallGraph(bundle.inventory), rows), bundle.round_id)
+
+
+def _with_clearances(bundle: RoundBundle, parts: Iterable[SavedPart]) -> RoundBundle:
+    """With those of this round, unless an earlier one says the same."""
+    kept = recorded_clearances(parts)
+    said = {row.says for row in kept}
+    return replace(bundle, kept_clearances=kept,
+                   clearances=tuple(row for row in _clearances(bundle) if row.says not in said))
 
 
 def keep_earlier(current: P, previous: SavedPart | None, elsewhere: Iterable[SavedPart] = ()) -> P:
@@ -583,13 +623,14 @@ def complete_bundle(current: RoundBundle, previous: RoundBundle | None,
     require(_round_problems(current, previous, others), "the round cannot follow the previous one")
     if previous is None and not others:
         done = replace(current, history=(), kept_inventories=(), kept_correspondences=(), kept_results=(),
-                       kept_description_tests=(), kept_disagreements=())
+                       kept_description_tests=(), kept_disagreements=(), clearances=(), kept_clearances=())
     else:
         parts = (*((previous,) if previous is not None else ()), *others)
         new = refs_of(current.disagreements)
-        done = replace(keep_earlier(current, previous, others),
-                       kept_description_tests=_contradicted(current, parts, compared),
-                       kept_disagreements=tuple(row for row in recorded_disagreements(parts) if row.ref not in new))
+        done = _with_clearances(replace(
+            keep_earlier(current, previous, others),
+            kept_description_tests=_contradicted(current, parts, compared),
+            kept_disagreements=tuple(row for row in recorded_disagreements(parts) if row.ref not in new)), parts)
     require(check_bundle(done), "the round is not complete")
     return done
 
@@ -720,7 +761,7 @@ def load_bundle(directory: Path, expected_sha256: str) -> RoundBundle:
         many(FunctionCorrespondence, index.kept_correspondences), many(DeterminationResult, index.kept_results),
         saved.sources, many(DescriptionTests, index.description_tests),
         many(DescriptionTests, index.kept_description_tests), many(ModelDisagreement, index.disagreements),
-        many(ModelDisagreement, index.kept_disagreements))
+        many(ModelDisagreement, index.kept_disagreements), index.clearances, index.kept_clearances)
     if bundle.ref != DocumentRef(index.round_id, expected_sha256):
         raise ValueError("bundle list is not in the form it was saved in")
     require(check_bundle(bundle), "the bundle is not consistent")
