@@ -57,7 +57,7 @@ assumed about it depends on the input. ``Outside`` then takes ``mem'`` and the a
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from enum import IntEnum
 import hashlib
@@ -66,6 +66,7 @@ import re
 from .blind_spots import why_unset
 from .claims import Claim
 from .component import ComponentContract, ExternalAssumption, Precondition, elsewhere_of
+from .container_ends import reads_nodes, why_absent
 from .elsewhere import TAKEN, Elsewhere
 from .expressions import (
     AFTER,
@@ -129,6 +130,7 @@ from .named_reads import with_names
 from .outside import EXAMPLE, EXT, PREFIX, TERMINATE, Outside, Signature, ends_program, stop_name
 from .proposition import LONGEST, FrozenProposition, LeanStatement, Property, StatementModule, used_assumptions
 from .said_once import once_for_all_versions, one_proof, spaces
+from .stated_limits import beyond_use, leaves_the_whole, open_elements
 from .unmodeled import never_ends
 from .vocabulary import (
     AssumptionKind,
@@ -1217,6 +1219,8 @@ def describe(proposition: FrozenProposition, claim: Claim, contract: ComponentCo
         (*("Each of these for every version on its own.",) * several,
          f"At least one input is allowed{fitting}. In the Lean text: satisfiable.", *each(_must_occur)),
         (*_not_covered(versions), *each(lambda row: _unseen_accesses(row, leaves_array, past_end)),
+         *each(lambda row: _smaller_limits(row, claim, leaves_array, manifest, failure)),
+         *each(lambda row: _absent_elements(row, claim, proposition.claimed_error_kinds, manifest, failure)),
          *(each(_unseen_unset) if unset else ()),
          *each(lambda row: _left_out(row, proposition, claim, contract, manifest, unset))),
         each(lambda row: _warnings(row, proposition, unset, leaves_array, manifest)),
@@ -1560,6 +1564,30 @@ def _unseen_accesses(question: Question, claimed: bool, past_end: bool) -> Itera
     elif question.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
         for text in unseen(question, only_past_end=False):
             yield f"Accesses that leave an array or a member but stay inside the object around it. {text}"
+
+
+def _smaller_limits(question: Question, claim: Claim, leaves_array: bool, manifest: ModelManifest,
+                    failure: str | None) -> Iterator[str]:
+    is_open = question.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR
+    if (text := open_elements(question.function)) is not None:
+        if leaves_array and not leaves_the_whole(claim, failure):
+            yield (f"ACCESSES THAT LEAVE ONE ELEMENT OF AN ARRAY BUT STAY IN THE ARRAY. {text} The finding could be about such an "
+                   "access, so the statement cannot dismiss it.")
+        elif is_open:
+            yield f"Accesses that leave one element of an array but stay in the array. {text}"
+    for text in beyond_use(question, claim, manifest, failure) if leaves_array and is_open else ():
+        yield (f"ACCESSES TO A PART OF AN ARRAY OR BLOCK THAT IS NOT IN USE. {text} The finding could be about such an access, so "
+               "the statement cannot dismiss it.")
+
+
+def _absent_elements(question: Question, claim: Claim, kinds: Collection[ModelErrorKind], manifest: ModelManifest,
+                     failure: str | None) -> Iterator[str]:
+    if question.template is not PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
+        return
+    if (why := why_absent(claim, kinds, question.function, manifest, failure)) is not None:
+        yield f"READS OF AN ELEMENT THAT A CONTAINER DOES NOT HAVE. {why[0].upper()}{why[1:]} The statement cannot dismiss that."
+    elif (text := reads_nodes(question.function, manifest)) is not None:
+        yield f"Reads of an element that a container does not have. {text}"
 
 
 SAY_SET = "Its clause 'requires' can say so, for example with initialized(...)"

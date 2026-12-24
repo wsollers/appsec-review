@@ -17,7 +17,7 @@ Code of a library that calls a function of the target by its name is only known 
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from itertools import islice
@@ -88,11 +88,11 @@ class _Stack:
 
     general: tuple[UncaughtReason, ...] = ()
 
-    def __init__(self, code: Exceptions, mains: Iterable[Key]) -> None:
+    def __init__(self, code: Exceptions, mains: Collection[Key]) -> None:
         program = code.program
-        starts, self.sites = list(mains), dict[Key, tuple[_Site, ...]]()
+        here = {unit for unit, _ in mains}
+        starts, self.sites = [program.canonical(key) for key in mains], dict[Key, tuple[_Site, ...]]()
         self.callers, self.uses = dict[Key, list[_Site]](), dict[Key, _Use]()
-        here = {unit for unit, _ in starts}
         for unit, digests in program.digests.items():
             if unit in here or "main" not in digests.m.defines:
                 starts += code.held(unit, "llvm.global_ctors")
@@ -263,9 +263,7 @@ class Exceptions:
 
     def _stack(self, main_path: str) -> _Stack:
         if main_path not in self._stacks:
-            mains = [self.program.by_key[row.key] for row in self.graph.inventory.functions
-                     if row.linkage_name == "main" and row.in_target and row.source_path == main_path]
-            stack = self._stacks[main_path] = _Stack(self, mains)
+            stack = self._stacks[main_path] = _Stack(self, self.program.mains(main_path))
             stack.general = tuple(self._of_program(stack))
         return self._stacks[main_path]
 

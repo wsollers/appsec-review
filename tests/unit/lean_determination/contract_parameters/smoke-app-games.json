@@ -75,6 +75,15 @@
     "camera.register_game_routes.-unnamed-.operator:173b8f3479": "this_:Ptr req:Ptr res:Ptr"
   },
   "outside": {
+    "getenv": "ptr (ptr)",
+    "__errno_location": "ptr ()",
+    "__isoc23_strtol": "i64 (ptr, ptr, i32)",
+    "__isoc23_strtoll": "i64 (ptr, ptr, i32)",
+    "__isoc23_strtoull": "i64 (ptr, ptr, i32)",
+    "close": "i32 (i32)",
+    "recv": "i64 (i32, ptr, i64, i32)",
+    "send": "i64 (i32, ptr, i64, i32)",
+    "strtod": "double (ptr, ptr)",
     "_ZNKSt7__cxx1119basic_ostringstreamIcSt11char_traitsIcESaIcEE3strEv": "void (ptr, ptr)",
     "_ZNKSt9basic_iosIcSt11char_traitsIcEEcvbEv": "i1 (ptr)",
     "_ZNKSt9basic_iosIcSt11char_traitsIcEEntEv": "i1 (ptr)",
@@ -97,7 +106,6 @@
     "connect": "i32 (i32, ptr, i32)",
     "freeaddrinfo": "void (ptr)",
     "getaddrinfo": "i32 (ptr, ptr, ptr, ptr)",
-    "getenv": "ptr (ptr)",
     "socket": "i32 (i32, i32, i32)"
   }
 }

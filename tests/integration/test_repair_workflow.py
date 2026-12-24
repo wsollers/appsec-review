@@ -133,6 +133,8 @@ def test_real_dagster_failure_then_admitted_local_repair(tmp_path: Path, monkeyp
     from appsec_review.reporting import telemetry_finalize
 
     monkeypatch.setattr(telemetry_finalize, "render_telemetry_report", lambda *args, **kwargs: None)
+    # Otherwise a step that fails twice ends as a gap, and there is no failed job to repair.
+    monkeypatch.setenv("APPSEC_REVIEW_OOM_GUARD", "0")
     config, (job,) = _fixture(tmp_path)
     with config.source_path.open("a", encoding="utf-8") as stream:
         stream.write("\n[jobs.job_fixture.steps.work.tasks.failure]\nworkers = 1\n")
@@ -158,7 +160,8 @@ def test_real_dagster_failure_then_admitted_local_repair(tmp_path: Path, monkeyp
     assert repaired["result"]["outputs"]["work.only"] == {"value": 7}
     assert (root / "jobs/job_fixture/default/current").resolve().name == "attempt_0002"
     assert (root / "jobs/job_fixture/default/attempt_0001").is_dir()
-    assert not (root / "jobs/job_fixture/default/attempt_0001/status.json").is_file()
+    failed = json.loads((root / "jobs/job_fixture/default/attempt_0001/status.json").read_text(encoding="utf-8"))
+    assert failed["terminal_status"] == "FAILED"
 
 
 def test_repaired_shared_dependency_invalidates_both_drivers(tmp_path: Path, monkeypatch) -> None:
