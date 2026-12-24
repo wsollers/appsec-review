@@ -79,8 +79,9 @@ Two kernels must accept each proof. A proof that adds axioms or uses `sorry`,
 ### Descriptions that a real call contradicted
 
 The [model comparison](job_lean_correspondence.md#whether-a-description-fits) checks real calls of outside
-functions against what the contracts say about them. No refutation may rest on a description that such a call
-contradicted. The claim is then undecided with `description_contradicted`.
+functions against what the contracts say about them. The search for a failing input does the same with every call
+that the compiled function makes, and publishes what it finds as `lean_broken_description`. No refutation may rest on
+a description that such a call contradicted. The claim is then undecided with `description_contradicted`.
 
 - **What counts as resting on it:** The claimed function uses the description itself, through a function it calls,
   or through a fact about an object, also one from another contract.
@@ -88,10 +89,12 @@ contradicted. The claim is then undecided with `description_contradicted`.
   in every contract that describes the same function with the same Lean text. The English words don't matter, and
   neither does the type that the function is compiled with, because calls with different arguments give one
   function several types. A description with another Lean text starts without contradictions.
-- **How long it counts:** In all later rounds that continue this one, until the Lean text changes.
-  `kept_description_tests` of the round keeps it. A later comparison that passes doesn't end it, because the
-  records don't show whether the same call was checked again ([T-5294](../TODO.md)). If the comparison itself was
-  at fault, start a run that continues no earlier round.
+- **How long it counts:** In all later rounds that continue this one, until the Lean text changes. A corrected text
+  ends it at once, and the wrong text counts again if it comes back. `kept_description_tests` of the round keeps it.
+  A later comparison that passes doesn't end it, because the records don't show whether the same call was checked
+  again ([T-5294](../TODO.md)). If the comparison itself was at fault, start a run that continues no earlier round.
+- **The order of the claims doesn't matter.** What the search for one claim finds also stops the refutations that this
+  run decided before or kept from an earlier round. A withdrawn one keeps its proof in the result.
 - **A missing record** can hide a contradiction. If a function was compared but has no readable record for a
   description, the claim is undecided with `description_tests_missing`, and a gap gives the number for each
   contract.
@@ -105,7 +108,9 @@ reopens an earlier refutation even if none of its own code changed.
 
 The search for a failing input runs the compiled function on the same inputs as its model. If they differ, the model
 is wrong, and a proof about it shows nothing about the program. The search publishes this as
-`lean_model_disagreement`, and no refutation may rest on that model.
+`lean_model_disagreement`, and no refutation may rest on that model. A call that only
+[contradicts a description](#descriptions-that-a-real-call-contradicted) doesn't make the model wrong. If an input
+shows both, both are recorded, and each has to be corrected.
 
 | What the search found | The claim it searched for | Every other claim that rests on the model |
 | --- | --- | --- |
@@ -113,7 +118,9 @@ is wrong, and a proof about it shows nothing about the program. The search publi
 | The language leaves the result open, and the compiled function matched none of the runs that were tried | `native_result_not_modeled` | `native_result_not_modeled` |
 
 The [model comparison](job_lean_correspondence.md) of the same run records such inputs as well, as
-`lean_comparison_disagreement`. They count here for every claim, as `model_contradicted`.
+`lean_comparison_disagreement`. They count here for every claim, as `model_contradicted`. If one of these records or
+their list can't be read, nobody knows which models are wrong. No function of any contract then counts as compared, so
+no claim is refuted (`correspondence_missing`), and a gap names what was lost.
 
 - **What counts as resting on it:** The claimed function itself, a function it calls, or a function that a proved
   fact is about.
@@ -128,12 +135,16 @@ The [model comparison](job_lean_correspondence.md) of the same run records such 
   doesn't end it, because random inputs may not hit the same place twice. `kept_disagreements` of each round keeps the
   record. An agreement counts only for the model that was compared.
 - **After a change of the code:** The same input can then lead to other values in the functions that ran, so an
-  agreement no longer shows that a function whose own code is unchanged is modeled correctly. It counts for such a
-  function only if the translator or the support library is another one than in the record. It also counts once the
-  code of all functions is as recorded again.
-- **What to do about a difference:** Correct the translator, the support library or the function itself, and let the
-  next round's comparison run the same input again. If the test program was wrong, correct it before the code changes.
-  Starting over with a run that continues no earlier round also works. The reason of each undecided claim says this.
+  agreement no longer shows that a function whose own code is unchanged is modeled correctly. It ends the difference
+  only for functions whose own code and model are both new. A new translator or support library alone isn't enough,
+  because the edit may have nothing to do with the mistake. Once the code of all functions is as recorded again, an
+  agreement counts for each of them that ran.
+- **What to do about a difference:** If the translator, the support library or the test program was wrong, correct it
+  before the code changes, and let the next round's comparison run the same input again. The job doesn't remember
+  that this ended the difference. When only some of the functions change later, it counts again for the others.
+  After a change of the code, only new code of the function itself helps. The same goes for another function with the
+  same code as the one that was run. Starting over with a run that continues no earlier round always works. The
+  reason of each undecided claim says this.
 - **How long an unmatched result counts:** The same, but a new model of a function also ends it for that function.
   The compiled code may have been right all along, with a value that wasn't tried.
 - **New names:** A static function is named after a file that contains it. A lambda or a class inside a function is
@@ -417,6 +428,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Dataset | Step | Schema | Stage | Indexes | MCP route |
 | --- | --- | --- | --- | --- | --- |
+| `lean_broken_description` | `publish` | `appsec-review/lean-description-tests/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_determination_result` | `publish` | `appsec-review/lean-determination-result/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_determination_round_items` | `publish` | `appsec-review/lean-determination-round-items/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_determination_tool_io` | `state` | `appsec-review/container-execution/1` | protected | Not indexed | `coverage`, `query_dataset_inventory` |
@@ -557,26 +569,30 @@ flowchart LR
   input_schema15["appsec-review/lean-fact-lemmas/1"]
   producer15 --> input15 --> job
   input15 -. schema .-> input_schema15
-  output0["lean_determination_result"]
-  output_schema0["appsec-review/lean-determination-result/1"]
+  output0["lean_broken_description"]
+  output_schema0["appsec-review/lean-description-tests/1"]
   job --> output0
   output0 -. schema .-> output_schema0
-  output1["lean_determination_round_items"]
-  output_schema1["appsec-review/lean-determination-round-items/1"]
+  output1["lean_determination_result"]
+  output_schema1["appsec-review/lean-determination-result/1"]
   job --> output1
   output1 -. schema .-> output_schema1
-  output2["lean_determination_tool_io"]
-  output_schema2["appsec-review/container-execution/1"]
+  output2["lean_determination_round_items"]
+  output_schema2["appsec-review/lean-determination-round-items/1"]
   job --> output2
   output2 -. schema .-> output_schema2
-  output3["lean_model_disagreement"]
-  output_schema3["appsec-review/lean-model-disagreement/1"]
+  output3["lean_determination_tool_io"]
+  output_schema3["appsec-review/container-execution/1"]
   job --> output3
   output3 -. schema .-> output_schema3
-  output4["lean_proof_source"]
-  output_schema4["appsec-review/lean-proof-source/1"]
+  output4["lean_model_disagreement"]
+  output_schema4["appsec-review/lean-model-disagreement/1"]
   job --> output4
   output4 -. schema .-> output_schema4
+  output5["lean_proof_source"]
+  output_schema5["appsec-review/lean-proof-source/1"]
+  job --> output5
+  output5 -. schema .-> output_schema5
 ```
 
 <!-- generated:end -->

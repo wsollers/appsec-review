@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import importlib.util
+import json
 from pathlib import Path
 import sys
 from types import ModuleType
@@ -229,6 +230,8 @@ def test_verify_completed_upstreams_checks_immutable_current_instances(tmp_path:
 GATE_JOB = "job_final_publication_gate"
 REPORT_JOB = "job_final_report_publication"
 POC_JOB = "job_poc_generation"
+CODE_GRAPH_JOB = "job_code_graph_index"
+SVF_JOB = "job_svf_alias_analysis"
 RUN_ID = "2026-01-01-0001"
 
 
@@ -312,3 +315,31 @@ def test_the_stepwise_local_command_starts_the_job(upstream_run, tmp_path: Path,
 
     config, dispatch = upstream_run
     assert dispatch(command[3:], _enabled_producers(config, REPORT_JOB)) == [(REPORT_JOB, RUN_ID)]
+
+
+@pytest.fixture
+def small_target(tmp_path: Path) -> str:
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "main.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
+    return str(target)
+
+
+def test_plan_resume_leaves_out_a_disabled_producer(upstream_run, small_target, capsys) -> None:
+    config, dispatch = upstream_run
+    config = _with_job_setting(config, SVF_JOB, False)
+    assert SVF_JOB in builtin_registry().build(CODE_GRAPH_JOB).all_dependencies
+    dispatch(["plan-resume", "--run-id", RUN_ID, "--target", small_target], set(), config)
+    planned = {item["job_id"] for item in json.loads(capsys.readouterr().out)}
+    assert CODE_GRAPH_JOB in planned
+    assert SVF_JOB not in planned
+
+
+def test_plan_repair_repeats_every_job_that_reads_the_restarted_one(upstream_run, small_target, capsys) -> None:
+    config, dispatch = upstream_run
+    config = _with_job_setting(config, SVF_JOB, False)
+    dispatch(["plan-repair", "--run-id", RUN_ID, "--target", small_target, "--restart-from-job", GATE_JOB],
+             {CODE_GRAPH_JOB, GATE_JOB, REPORT_JOB}, config)
+    plan = json.loads(capsys.readouterr().out)
+    assert {GATE_JOB, REPORT_JOB} <= set(plan["invalidated_jobs"])
+    assert plan["preserved_upstreams"] == {CODE_GRAPH_JOB: ["default"]}

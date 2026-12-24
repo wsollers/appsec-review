@@ -24,6 +24,7 @@ from appsec_review.lean.determination.checker import (
 )
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.counterexample import (
+    BrokenDescription,
     Budget,
     Entry,
     FactInputs,
@@ -32,9 +33,11 @@ from appsec_review.lean.determination.counterexample import (
 )
 from appsec_review.lean.determination.facts import FactProof, FactStatement
 from appsec_review.lean.determination.identity import Cost, Tool
+from appsec_review.lean.determination.model import NativeBuild
 from appsec_review.lean.determination.proposition import FrozenProposition, LeanStatement
 from appsec_review.lean.determination.result import SatisfiabilityCheck
 from appsec_review.lean.images import LeanVersions
+from appsec_review.lean.saved_capture import SavedCapture
 from appsec_review.runtime import UnitContext
 
 from .inputs import Ground
@@ -81,9 +84,10 @@ class ComponentTools:
     ``compile_module`` and ``check`` may, because the checker keeps their files apart.
     """
 
-    def __init__(self, ground: Ground, start: Callable[[], LibraryComparisons], checker: ProofChecker,
-                 package: Path, budget: Budget) -> None:
+    def __init__(self, ground: Ground, start: Callable[[], LibraryComparisons], native: Callable[[], SavedCapture],
+                 checker: ProofChecker, package: Path, budget: Budget) -> None:
         self.ground, self.checker, self.package, self.budget = ground, checker, package, budget
+        self._native = native
         self._comparisons = _Opened(start)
         self._model = _Opened(self._compile)
 
@@ -119,6 +123,11 @@ class ComponentTools:
 
     def sensitivity(self, claim: Claim, proposition: FrozenProposition) -> SensitivityResult:
         return counterexample.sensitivity(self._question(claim, proposition), self.budget)
+
+    def native_build(self, seen: BrokenDescription) -> NativeBuild:
+        """The program in which the call was seen."""
+        saved = self._native()
+        return NativeBuild(saved.compiler, seen.arguments, saved.image.name, seen.binary_sha256)
 
     def allowed_input(self, statement: FactStatement) -> FactInputs:
         comparisons, row = self._comparisons.get(), self.ground.component.manifest.function(statement.function_id)
@@ -164,7 +173,8 @@ class Workshop:
         return self.checker.tool
 
     def tools(self, ground: Ground) -> ComponentTools:
-        return ComponentTools(ground, lambda: self._start(ground), self.checker,
+        return ComponentTools(ground, lambda: self._start(ground),
+                              lambda: self.saved.capture(ground.component.manifest.inventory), self.checker,
                               self.work / ground.folder / "package", self.budget)
 
     def _start(self, ground: Ground) -> LibraryComparisons:

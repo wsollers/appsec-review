@@ -178,8 +178,7 @@ def test_repaired_shared_dependency_invalidates_both_drivers(tmp_path: Path, mon
     assert reused["jobs"]["job_downstream"].get("reused") is True
     assert reused["jobs"]["job_downstream"]["attempt_id"] == "attempt_0001"
 
-    specs = tuple(type("Spec", (), {"job_id": j.job_id, "upstream_job_ids": j.all_dependencies})() for j in (upstream, downstream))
-    plan = plan_repair(config, root, specs, "none", restart_from_job=upstream.job_id)
+    plan = plan_repair(config, root, (upstream, downstream), "none", restart_from_job=upstream.job_id)
     assert plan["invalidated_jobs"] == [upstream.job_id, downstream.job_id]
     assert plan["reexecute_jobs"] == [upstream.job_id, downstream.job_id]
 
