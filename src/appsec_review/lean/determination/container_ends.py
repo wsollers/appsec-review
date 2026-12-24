@@ -7,7 +7,8 @@ a vector or in an empty ``std::optional``.
 
 A finding about that can sound like almost anything: a null pointer is used, a session was removed, the code assumes
 that a player exists, or an iterator is released twice. So where the code reads such an element without a check,
-every claim counts, except one that is only about a calculation.
+every claim counts, except one that is only about a calculation. ``v[0]`` is such a read as much as ``front()`` is,
+and after ``clear()`` or ``pop_back()`` it still finds the removed element.
 
 This is needed only as long as the generated models do not check these reads themselves.
 """
@@ -32,6 +33,8 @@ _READS_NODES = re.compile(
 _READS_ELEMENTS = re.compile(
     r"__gnu_cxx::__normal_iterator::operator(?:\*|->|\[\])|std::_(?:Deque|Bit)(?:_const)?_iterator::operator(?:\*|->|\[\])"
     r"|std::(?:vector|deque|span|basic_string_view|queue|stack|priority_queue|(?:__cxx11::)?basic_string)::(?:front|back|top|pop\w*)"
+    r"|std::(?:vector|deque|span|basic_string_view|valarray)::(?:operator\[\]|data)|std::basic_string_view::c?begin"
+    r"|std::(?:data|c?begin)|std::ranges::\w+::_C?(?:Data|Begin)::operator\(\)"
     r"|std::(?:optional|expected)::(?:operator(?:\*|->)|error)")
 _NODES = re.compile(r"std::(?:__cxx11::)?(?:_Rb_tree|_List_|_Fwd_list_|list::|forward_list::)")
 _NODE_HEADERS = frozenset({"stl_tree.h", "stl_list.h", "list.tcc", "forward_list.h", "forward_list.tcc"})

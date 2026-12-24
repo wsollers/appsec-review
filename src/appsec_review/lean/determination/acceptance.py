@@ -52,7 +52,7 @@ from .member_bounds import MEMBER_ASSUMPTION, only_past_the_end, unseen, why_out
 from .model import FunctionCorrespondence, assumption_index
 from .proposition import FrozenProposition, check_coverage, check_proposition
 from .render import SAY_SET, describe, not_as_frozen, stated_questions, unset_can_leave
-from .stated_limits import beyond_use, leaves_the_whole, open_elements
+from .stated_limits import beyond_use, open_elements
 from .result import (
     AssumptionUse,
     BuildUse,
@@ -562,11 +562,10 @@ def _blind_spots(claim: Claim, proposition: FrozenProposition, state: DecisionSt
         texts = [text for row in questions for text in unseen(row, only_past_end=only_past_the_end(claim, failure))]
         for text in dict.fromkeys(texts):
             yield Obstacle(UndecidedReason.MEMBER_BOUNDS_NOT_CHECKED, MEMBER_ASSUMPTION, f"{why}. {text}")
-        if not leaves_the_whole(claim, failure):
-            for text in dict.fromkeys(open_elements(row.function) for row in questions):
-                if text is not None:
-                    yield Obstacle(UndecidedReason.ELEMENT_BOUNDS_NOT_CHECKED, MEMBER_ASSUMPTION, (
-                        f"{why}. {text} The claim does not clearly say that the whole array or block is left."))
+        for text in dict.fromkeys(open_elements(row.function) for row in questions):
+            if text is not None:
+                yield Obstacle(UndecidedReason.ELEMENT_BOUNDS_NOT_CHECKED, MEMBER_ASSUMPTION, (
+                    f"{why}. {text} The claim could be about such an access."))
         if proposition.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
             for text in dict.fromkeys(item for row in questions for item in beyond_use(row, claim, state.manifest, failure, kinds)):
                 yield Obstacle(UndecidedReason.USED_PART_NOT_CHECKED, None, (
