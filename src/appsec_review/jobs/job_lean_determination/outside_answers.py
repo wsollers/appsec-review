@@ -43,7 +43,7 @@ class AnswerChecker:
 
     def __call__(self, answer: ScriptedAnswer, graph: CallGraph, folder: str) -> Reply:
         """Ask once and keep the question and the answer in ``folder``."""
-        task = outside_answer_task(answer, AUTHOR, *self._source(answer.symbol, graph))
+        task = outside_answer_task(answer, AUTHOR, *self._source(answer.symbol, graph), graph=graph)
         self.store.document(f"{folder}/asked.json", task.request.to_dict())
         reply = ask(self.checker, task, infer=self.infer, run_root=self.run_root)
         if reply.response is not None:

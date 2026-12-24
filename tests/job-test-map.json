@@ -336,6 +336,7 @@
         "tests/unit/job_detailed_finding_report/test_detailed_finding_report.py",
         "tests/unit/job_detailed_finding_report/test_lean_decisions.py",
         "tests/unit/lean_determination/test_decision_report.py",
+        "tests/unit/lean_determination/test_determination_times.py",
         "tests/unit/lean_determination/test_library_advisories.py",
         "tests/unit/lean_determination/test_nothing_judged.py"
       ],
@@ -424,6 +425,7 @@
         "tests/unit/job_final_report_publication/test_report_custody.py",
         "tests/unit/job_final_report_publication/test_lean_decisions.py",
         "tests/unit/lean_determination/test_decision_report.py",
+        "tests/unit/lean_determination/test_determination_times.py",
         "tests/unit/lean_determination/test_library_advisories.py",
         "tests/unit/lean_determination/test_nothing_judged.py"
       ],

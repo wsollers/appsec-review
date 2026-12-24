@@ -55,7 +55,12 @@ from appsec_review.lean.determination.render import NotRendered, read_question, 
 from appsec_review.lean.determination.result import DeterminationResult, ScriptedAnswer
 from appsec_review.lean.determination.reuse import carry_forward, follow_on, repeated_claims
 from appsec_review.lean.determination.source_search import SourceSearch, find_definitions, source_name
-from appsec_review.lean.determination.statement_check import StatementCheck, has_known_caller, input_limits_sha256
+from appsec_review.lean.determination.statement_check import (
+    StatementCheck,
+    has_known_caller,
+    input_limits_sha256,
+    outside_answer_sha256,
+)
 from appsec_review.lean.determination.tracing import removal_evidence
 from appsec_review.lean.determination.upkeep import UpkeepAction
 from appsec_review.lean.determination.vocabulary import (
@@ -382,32 +387,34 @@ class Decider:
         late = self._ask(case, scripted, folder)
         case.ground, case.result = self._current(case.ground), None
         confirm(case)
-        answered = case.ground.state.checks
-        open_ones = [row for row in scripted if row.content_sha256 not in answered]
+        checks = case.ground.state.checks
+        questions = {outside_answer_sha256(row, case.ground.state.graph): row.symbol for row in scripted}
+        open_ones = [digest for digest in questions if digest not in checks]
         if not (open_ones and _waits_for_an_answer(case)) or any(
-                answered[row.content_sha256].answer is not CheckAnswer.YES for row in scripted if row not in open_ones):
+                checks[digest].answer is not CheckAnswer.YES for digest in questions if digest in checks):
             return
+        symbol = questions[open_ones[0]]
         start = "A failing input was found, but it depends on what an outside function answered, and "
         if late:
             leave_undecided(case, UndecidedReason.NOT_REACHED,
                             f"{start}the time for this job ended before the checking agent was asked whether "
-                            f"{open_ones[0].symbol} can answer that.")
+                            f"{symbol} can answer that.")
         else:
             leave_undecided(case, UndecidedReason.TOOL_FAILURE,
-                            f"{start}the checking agent did not say whether {open_ones[0].symbol} can answer that: "
-                            f"{self._unanswered[open_ones[0].content_sha256]}")
+                            f"{start}the checking agent did not say whether {symbol} can answer that: "
+                            f"{self._unanswered[open_ones[0]]}")
 
     def _ask(self, case: Case, scripted: Sequence[ScriptedAnswer], folder: str) -> bool:
         """Ask about each answer that nobody was asked about yet. Returns whether the time ended first."""
-        known = case.ground.state.checks
+        state = case.ground.state
         for number, row in enumerate(scripted, 1):
-            key = row.content_sha256
-            if key in known or key in self._unanswered:
+            key = outside_answer_sha256(row, state.graph)
+            if key in state.checks or key in self._unanswered:
                 continue
             if time.monotonic() > self.deadline:
                 return True
             place = f"{folder}/{number:02d}"
-            reply = self.ask_about(row, case.ground.state.graph, place)
+            reply = self.ask_about(row, state.graph, place)
             if reply.check is None:
                 self._unanswered[key] = reply.problem or "no reason was given"
                 result, text = StepResult.FAILED, self._unanswered[key]

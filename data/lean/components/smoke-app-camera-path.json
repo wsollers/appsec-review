@@ -2634,7 +2634,7 @@
     {
       "assumption_id": "seed-bytes",
       "kind": "caller_obligation",
-      "statement": "seed is a live std::vector, 24 bytes, apart from code. preview_camera_path passes the result of seed_from_hex for a text that is not empty. That gives one byte for every two characters. The text comes from a body of at most 3 MiB, so there are 1 to 1572864 bytes. The client chooses them.",
+      "statement": "seed is a live std::vector, 24 bytes, apart from code. preview_camera_path passes the result of seed_from_hex for a text that is not empty. That refuses an odd number of characters and gives one byte for every two. The text comes from a body of at most 3 MiB, so there are 1 to 1572864 bytes, and the two pointers to them are not null. The client chooses them.",
       "guarantor": "caller",
       "guarantor_detail": "preview_camera_path, within the server's limits",
       "formal_role": "hypothesis",
@@ -2745,7 +2745,7 @@
     {
       "assumption_id": "edit-list",
       "kind": "caller_obligation",
-      "statement": "edits is a live JSON array of 1 to 256 entries that does not overlap the result. The analysed build keeps a JSON value in 136 bytes, starting with its type, where 1 is an object and 2 an array. preview_camera_path passes the member edits of the body after it has checked that it is an array and how long it is. The client chooses the type and the value of every entry. The value is valid inside as well, which no expression can say.",
+      "statement": "edits is a live JSON array of 1 to 256 entries that does not overlap the result. The analysed build keeps a JSON value in 136 bytes, starting with its type, where 1 is an object and 2 an array. preview_camera_path passes the member edits of the body after it has checked that it is an array and how long it is. It calls edit_keys only if there is an entry, so the two pointers to the entries are not null. The client chooses the type and the value of every entry. The value is valid inside as well, which no expression can say.",
       "guarantor": "caller",
       "guarantor_detail": "preview_camera_path",
       "formal_role": "hypothesis",
@@ -2773,7 +2773,7 @@
     {
       "assumption_id": "step-list",
       "kind": "caller_obligation",
-      "statement": "steps is a live JSON array of 1 to 2048 entries that does not overlap the result. The analysed build keeps a JSON value in 136 bytes, starting with its type, where 1 is an object and 2 an array. preview_camera_path passes the member dolly of the body after it has checked that it is an array and how long it is. The client chooses the type and the value of every entry. The value is valid inside as well, which no expression can say.",
+      "statement": "steps is a live JSON array of 1 to 2048 entries that does not overlap the result. The analysed build keeps a JSON value in 136 bytes, starting with its type, where 1 is an object and 2 an array. preview_camera_path passes the member dolly of the body after it has checked that it is an array and how long it is. It calls run_dolly only if there is an entry, so the two pointers to the entries are not null. The client chooses the type and the value of every entry. The value is valid inside as well, which no expression can say.",
       "guarantor": "caller",
       "guarantor_detail": "preview_camera_path",
       "formal_role": "hypothesis",

@@ -1150,6 +1150,10 @@ over the modules that are still the same. The setting `previous_models` names th
   rejected. `previous_unusable` has the reason if nothing could be reused.
 - **The files are copies.** The earlier run can be deleted afterwards.
 
+The jobs that prove facts and claims take over this job's modules
+[in the same way](job_lean_determination.md#compiled-models). They get the SHA-256 of the list from
+`compiled_models.index_sha256` in `summary.json`.
+
 ## Settings
 
 | Setting | Meaning |
@@ -1313,7 +1317,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L753) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L759) |
 
 ### Accepted input declarations
 

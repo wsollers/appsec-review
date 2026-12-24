@@ -47,6 +47,7 @@ from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.jobs.lean_decisions import (
     PAGE_INPUTS,
     check_page,
+    decisions_shown_identity,
     read_decisions,
     with_decisions,
     write_page,
@@ -1288,4 +1289,5 @@ def build_job(*, repository_root: Path | None = None,
         dispatch=DispatchClass.REVIEW_GRAPH,
         target_access=TargetAccess.ACCEPTED_EVIDENCE,
         propagate_handoff=True,
+        external_input_identity=decisions_shown_identity,
     )
