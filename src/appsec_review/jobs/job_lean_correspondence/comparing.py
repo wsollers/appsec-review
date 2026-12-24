@@ -15,7 +15,7 @@ from appsec_review.jobs.job_lean_model_generation.settings import ModelGeneratio
 from appsec_review.lean.compare.record import Harness
 from appsec_review.lean.compare.run import Comparer, Comparison
 from appsec_review.lean.determination.dependencies import DecisionState
-from appsec_review.lean.determination.model import ModelFunction
+from appsec_review.lean.determination.model import ModelFunction, ModelManifest
 from appsec_review.lean.extract import callbacks
 from appsec_review.lean.extract.inventory import Program
 from appsec_review.lean.extract.library import Key, LeanBuild, LeanBuildError
@@ -101,14 +101,20 @@ class LibraryComparisons:
             raise ModelMismatch("the comparison would test another model than the manifest names")
         return key
 
-    def compare(self, unit: str, symbols: Sequence[str]) -> list[Comparison]:
+    def compare(self, unit: str, symbols: Sequence[str], again: Mapping[str, Sequence[str]]) -> list[Comparison]:
         harness = self.harness
         with self.images.watched():
-            return self.comparer.compare(unit, symbols, harness.cases, harness.seed, harness.controls)
+            return self.comparer.compare(unit, symbols, harness.cases, harness.seed, harness.controls, again)
 
     @property
     def notes(self) -> Sequence[str]:
         return self.comparer.notes
+
+
+def function_ids(manifest: ModelManifest, program: Program) -> dict[Key, str]:
+    """The modeled functions by the compiled unit and linker name under which a comparison sees them run."""
+    return {program.by_key[row.key]: row.function_id for row in manifest.functions
+            if row.modeled and row.key in program.by_key}
 
 
 def names_for_callbacks(state: DecisionState, program: Program) -> Names:

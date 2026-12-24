@@ -63,6 +63,28 @@ refs = ["src/engine/server/server.cpp:1756-1772", "src/engine/client/client.cpp:
 pins = ["direct_callers"]
 
 [[assumption]]
+id = "MESSAGE-NOT-IN-VARIABLE"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "Neither the unpacker given to UnpackMessageId nor its data is part of a global or static variable."
+why = """Each caller has the unpacker in a local variable (server.cpp:1759, client.cpp:1640 and 2796, demo_extract_chat.cpp:149). The
+data lies in a CNetServer, a CNetClient or a CDemoPlayer. The server and the client have these as members (server.h:232,
+client.h:80-81) and are made with `new` (server.cpp:4841, client.cpp:4729-4732). demo_extract_chat has its CDemoPlayer in a
+local variable (demo_extract_chat.cpp:212)."""
+refs = [
+  "src/engine/server/server.cpp:1756-1772", "src/engine/client/client.cpp:1638-1656", "src/engine/client/client.cpp:2794-2808",
+  "src/tools/demo_extract_chat.cpp:147-160", "src/tools/demo_extract_chat.cpp:205-215", "src/engine/server/server.h:232",
+  "src/engine/client/client.h:80-81", "src/engine/server/server.cpp:4841", "src/engine/client/client.cpp:4729-4732",
+  "src/engine/shared/demo.cpp:745-760",
+]
+pins = [
+  "direct_callers", "function_closure:_ZN10CNetServer4RecvEP9CNetChunkPi", "function_closure:_ZN10CNetClient4RecvEP9CNetChunkPib",
+  "function_closure:_ZN11CDemoPlayer6DoTickEv", "direct_callers:_ZN10CNetServerC2Ev", "direct_callers:_ZN7CServerC2Ev",
+  "direct_callers:_ZN10CNetClientC2Ev", "direct_callers:_ZN7CClientC2Ev",
+  "direct_callers:_ZN11CDemoPlayerC2EP14CSnapshotDeltaS1_b", "direct_callers:_ZN11CDemoPlayerC2EP14CSnapshotDeltaS1_bOSt8functionIFvvEE",
+]
+
+[[assumption]]
 id = "UUID-UNPACKER"
 kind = "caller_obligation"
 guarantor = "caller"
@@ -346,6 +368,13 @@ lean = """writable(pUnpacker, {CUnpacker}) ∧ aligned(pUnpacker, 8) ∧ u8(pUnp
 ∧ separate(pUuid, {CUuid}, {unread_start:pUnpacker}, {unread:pUnpacker})
 ∧ separate(pPacker, {CMsgPacker}, {unread_start:pUnpacker}, {unread:pUnpacker})"""
 assumption = ["MESSAGE-UNPACKER", "NO-ANTIBOT-MODULE"]
+
+[[require]]
+id = "not-in-variable"
+of = "UnpackMessageId"
+text = "Neither the unpacker nor its data is part of a global or static variable."
+lean = "not_in_variable(pUnpacker) ∧ not_in_variable({unread_start:pUnpacker})"
+assumption = "MESSAGE-NOT-IN-VARIABLE"
 
 [[require]]
 id = "packer"

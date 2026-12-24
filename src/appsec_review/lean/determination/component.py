@@ -20,6 +20,7 @@ from .libraries import (
     LibraryUse,
     UnusedName,
     bundled_library,
+    changes_elsewhere,
     limit_assumption_id,
     may_end,
     read_undefined,
@@ -126,6 +127,37 @@ class FactWording:
 
 
 @dataclass(frozen=True, slots=True)
+class ElsewhereRow:
+    """What a call to outside code changes although no argument leads there, for some functions of the contract.
+
+    ``lean_expr`` names the memory with the parameters of the functions in ``function_ids``, as it is when they
+    start: ``changes this_ + 40, 4; changes every(i, 128, this_ + 352 * i, 80)``, or ``changes nothing``. It holds
+    for every such call below them, not only for those in their own bodies.
+
+    ``runs`` are the functions of the contract through which the outside code gets at that memory, and ``keeps``
+    the facts that those functions keep true. If every one of these facts holds just before the call, every one
+    holds after it. If one doesn't, nothing at all is known about the call.
+    """
+
+    function_ids: tuple[str, ...]
+    lean_expr: str
+    keeps: tuple[str, ...] = ()
+    runs: tuple[str, ...] = ()
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> ElsewhereRow:
+        read = Fields(raw, where)
+        result = cls(
+            read.scalars("function_ids", "identifier", minimum=1), read.expression("lean_expr"),
+            read.optional("keeps", lambda name: read.scalars(name, "identifier", limit=256)) or (),
+            read.optional("runs", lambda name: read.scalars(name, "identifier", limit=64)) or ())
+        read.done()
+        if bool(result.keeps) != bool(result.runs):
+            raise ValueError(f"{where} requires keeps and runs together")
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class FactKeepers:
     """The functions that decide whether a fact about an object holds between calls.
 
@@ -204,6 +236,9 @@ class ExternalAssumption:
     ``program_code`` assumption says that no program of the contract uses the names in ``not_used`` or
     has its own definition of those in ``not_defined``. Code searches the programs for them, so no agent is
     asked, and it pins no code itself.
+
+    ``elsewhere`` is for calls that change memory to which none of their arguments leads. Descriptions that say
+    ``changes elsewhere`` name such an assumption in their ``limits``.
     """
 
     assumption_id: str
@@ -222,6 +257,7 @@ class ExternalAssumption:
     limits: tuple[str, ...] = optional_field(())
     not_used: tuple[UnusedName, ...] = optional_field(())
     not_defined: tuple[str, ...] = optional_field(())
+    elsewhere: tuple[ElsewhereRow, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: object, where: str = "assumption") -> ExternalAssumption:
@@ -238,6 +274,7 @@ class ExternalAssumption:
             read.optional("limits", lambda name: read.scalars(name, "identifier", limit=64)) or (),
             read.optional("not_used", lambda name: read_unused(read, name)) or (),
             read.optional("not_defined", lambda name: read_undefined(read, name)) or (),
+            read.optional("elsewhere", lambda name: read.items(name, ElsewhereRow.from_mapping, minimum=1)) or (),
         )
         read.done()
         if result.guarantor not in _GUARANTORS[result.kind]:
@@ -247,8 +284,10 @@ class ExternalAssumption:
             raise ValueError(f"{where} {result.assumption_id} requires keepers exactly when it is a data_invariant")
         if result.internal and result.formal_role is not FormalRole.HYPOTHESIS:
             raise ValueError(f"{where} {result.assumption_id} is a data_invariant, so it needs a formal expression")
-        if (result.formal_role is FormalRole.HYPOTHESIS) != (result.lean_expr is not None):
-            raise ValueError(f"{where} requires lean_expr exactly when formal_role is hypothesis")
+        if (result.formal_role is FormalRole.HYPOTHESIS) != (result.lean_expr is not None or bool(result.elsewhere)):
+            raise ValueError(f"{where} requires lean_expr or elsewhere exactly when formal_role is hypothesis")
+        if result.elsewhere:
+            result._check_elsewhere(where)
         if (result.library is not None or result.ends_by_exception) and (
                 result.kind is not AssumptionKind.LIBRARY_BEHAVIOR or result.lean_expr is None):
             raise ValueError(f"{where} {result.assumption_id} has library or ends_by_exception, so it must be a "
@@ -265,6 +304,23 @@ class ExternalAssumption:
             raise ValueError(f"{where} {result.assumption_id} has ends_by_exception, so its expression must start with "
                              "returns or ends")
         return result
+
+    def _check_elsewhere(self, where: str) -> None:
+        if (self.kind is not AssumptionKind.LIBRARY_BEHAVIOR or self.lean_expr is not None or self.limits
+                or self.library is not None):
+            raise ValueError(f"{where} {self.assumption_id} has elsewhere, so it must be a library_behavior of its "
+                             "own, without lean_expr, limits and library")
+        if self.assumption_id.split(":", 1)[0] in _GENERATED:
+            raise ValueError(f"{where} {self.assumption_id} has elsewhere, so it can't have the ID of a generated "
+                             "assumption")
+        twice = sorted(name for name, count in Counter(
+            item for row in self.elsewhere for item in row.function_ids).items() if count > 1)
+        if twice:
+            raise ValueError(f"{where} {self.assumption_id} has more than one row for {twice}")
+
+    def elsewhere_for(self, function_id: str) -> ElsewhereRow | None:
+        """What such a call changes below this function, if the assumption says so."""
+        return next((row for row in self.elsewhere if function_id in row.function_ids), None)
 
     @property
     def internal(self) -> bool:
@@ -317,6 +373,8 @@ class ExternalAssumption:
             text["not_used"] = plain(self.not_used)
         if self.not_defined:
             text["not_defined"] = plain(self.not_defined)
+        if self.elsewhere:
+            text["elsewhere"] = plain(self.elsewhere)
         return canonical_json_sha256(text)
 
     @property
@@ -527,9 +585,55 @@ def limit_problems(known: Mapping[str, ExternalAssumption]) -> tuple[str, ...]:
     problems = [
         f"assumption {name} names the limit {item}, which must be an ambient program_code or environment assumption"
         for name, row in known.items() for item in row.limits
-        if item not in known or known[item].kind not in _LIMITS or known[item].formal_role is not FormalRole.AMBIENT]
+        if item not in known or not known[item].elsewhere and (
+            known[item].kind not in _LIMITS or known[item].formal_role is not FormalRole.AMBIENT)]
+    problems.extend(_elsewhere_problems(known))
     unnamed = {item for item in known if item.startswith(LIMIT_PREFIX)}.difference(*(row.limits for row in known.values()))
     return (*problems, *(f"assumption {item} is a limit, and no description names it" for item in sorted(unnamed)))
+
+
+def elsewhere_of(row: ExternalAssumption, known: Mapping[str, ExternalAssumption]) -> ExternalAssumption | None:
+    """The assumption that says what a call with this description changes elsewhere, if it changes anything there."""
+    return next((known[item] for item in row.limits if item in known and known[item].elsewhere), None)
+
+
+def _elsewhere_problems(known: Mapping[str, ExternalAssumption]) -> tuple[str, ...]:
+    """A description that changes memory elsewhere has to name the one assumption that says where that is."""
+    problems: list[str] = []
+    for name, row in known.items():
+        named = [item for item in row.limits if item in known and known[item].elsewhere]
+        if not changes_elsewhere(row.lean_expr):
+            problems.extend(f"assumption {name} names {item}, so its expression must say 'changes elsewhere'"
+                            for item in named)
+        elif row.library is not None:
+            problems.append(f"assumption {name} is copied from a library's file, which can't know the functions of a "
+                            "contract, so it can't say 'changes elsewhere'")
+        elif len(named) != 1:
+            problems.append(f"assumption {name} says 'changes elsewhere', so its limits must name exactly one "
+                            "assumption that has elsewhere")
+    unnamed = {name for name, row in known.items() if row.elsewhere}.difference(*(row.limits for row in known.values()))
+    return (*problems, *(f"assumption {name} has elsewhere, and no description names it" for name in sorted(unnamed)))
+
+
+def _check_elsewhere(functions: Mapping[str, ContractFunction],
+                     assumptions: Mapping[str, ExternalAssumption]) -> None:
+    """Memory is named with the parameters of functions in scope, and what is said about its contents gets proved."""
+    for name, table in assumptions.items():
+        for row in table.elsewhere:
+            if unknown := sorted({*row.function_ids, *row.runs} - functions.keys()):
+                raise ValueError(f"contract assumption {name} names {unknown} in elsewhere, which are not functions of "
+                                 "this contract")
+            if wrong := sorted(item for item in row.keeps if item not in assumptions or not assumptions[item].internal):
+                raise ValueError(f"contract assumption {name} names {wrong} in keeps, which must each be a "
+                                 "data_invariant of this contract")
+            if unlisted := [(item, run) for item in row.keeps for run in row.runs
+                            if (keepers := assumptions[item].keepers) is None
+                            or run not in (*keepers.established_by, *keepers.kept_by)]:
+                raise ValueError(f"contract assumption {name} says that a call keeps {unlisted[0][0]} because it only runs "
+                                 f"{unlisted[0][1]}, which has to be among the functions that keep or establish it")
+        if table.elsewhere and any(name in row.assumption_ids for function in functions.values()
+                                   for row in function.preconditions):
+            raise ValueError(f"contract assumption {name} has elsewhere, so no precondition can name it")
 
 
 def with_limits(names: Collection[str], known: Mapping[str, ExternalAssumption]) -> frozenset[str]:
@@ -644,6 +748,7 @@ class ComponentContract(Document):
             if unknown:
                 raise ValueError(f"contract program {name} contains unknown functions {unknown}")
         _check_facts(result.contract_id, functions, assumptions)
+        _check_elsewhere(functions, assumptions)
         if wrong := limit_problems(assumptions):
             raise ValueError(f"contract {wrong[0]}")
         result._check_uses(assumptions)

@@ -157,6 +157,27 @@ def test_a_line_of_a_header_counts_for_every_function_it_is_compiled_into(jobs: 
         "low": (CodeLines("srv/x.h", 2, 2),), "extra": (CodeLines("srv/x.h", 3, 3),)}
 
 
+@pytest.mark.parametrize(("compiled", "rows"), [
+    (["lib/b.c"], {("low", "different", ("low",))}),
+    (["srv/a.c", "lib/b.c"], {("low", "same", ("low",)), ("low", "different", ()), ("next", "same", ("next",))})],
+    ids=["only the other version", "both versions"])
+def test_a_version_of_our_own_build_that_is_not_modeled_blocks_its_place(
+        jobs: Bench, compiled: list[str], rows: set[tuple[str, str, tuple[str, ...]]]) -> None:
+    code = {"srv/a.c": "header low and 1\nnext call low\n", "lib/b.c": "header low and 7\nother call low\n"}
+
+    def load(run_root: Path) -> Any:
+        scope = fakes.project_in(run_root / "data/case", {**code, "inc/shared.h": "\n"})
+        return None, [replace(scope, compile_commands=tuple(row for row in scope.compile_commands if row["target_path"] in code))], {}
+
+    native = FakeNative(files=LIBC, configured={"srv": cmake("srv", {"server": {
+        path: ["-include", "inc/shared.h"] for path in compiled}})})
+    got = run(jobs, contract=jobs.contract(code, ("next",)), native=native, scopes=load)
+
+    found = manifest_of(got).other_builds or ()
+    assert {(row.qualified_name, row.result.value, tuple(item.split(":")[0] for item in row.function_ids)) for row in found} == rows
+    assert {row.reason for row in found} - {None} == {"it is a version of the function that is not modeled"}
+
+
 def test_a_file_that_does_not_compile_there_counts_as_a_whole(jobs: Bench) -> None:
     got = run(jobs, ["-Dlow=error"])
 
@@ -313,6 +334,11 @@ def test_the_include_search_follows_the_last_part_of_a_path(tmp_path: Path) -> N
 def test_an_include_of_a_macro_can_be_any_header(tmp_path: Path) -> None:
     found = files_in(tmp_path, {"srv/a.c": '#include "b.h"\n', "b.h": "#include CONFIG\n", "c.h": "", "d.c": ""})
     assert found.reached(["srv/a.c"], ["b.h", "c.h", "d.c"]) == {"b.h", "c.h"}
+
+
+def test_a_file_that_only_the_build_writes_can_include_any_header(tmp_path: Path) -> None:
+    found = files_in(tmp_path, {"srv/a.c": "", "b.h": "", "c.c": ""})
+    assert found.reached(["build/made.c", "srv/a.c"], ["b.h", "c.c"]) == {"b.h"}
 
 
 @pytest.mark.parametrize(("texts", "result"), [

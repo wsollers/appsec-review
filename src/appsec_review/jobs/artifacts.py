@@ -3652,6 +3652,22 @@ LEAN_DESCRIPTION_TESTS = Artifact(
     query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
     description='How recorded calls of functions outside the model fit what is assumed about them: one record for each description and calling function, one folder for each component.',
 )
+LEAN_COMPARISON_DISAGREEMENT = Artifact(
+    job='job_lean_correspondence',
+    name='lean_comparison_disagreement',
+    pattern='*/*.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/lean-model-disagreement/1',
+    step='publish',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Inputs on which the comparison saw a model and its native code differ, so that later rounds run them again. One file for each input, one folder for each component.',
+)
 LEAN_CORRESPONDENCE_ROUND_ITEMS = Artifact(
     job='job_lean_correspondence',
     name='lean_correspondence_round_items',
@@ -4092,7 +4108,7 @@ LEAN_NEXT_RUN_SETTINGS = Artifact(
     sensitivity='internal',
     store='retrieval',
     query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
-    description='The previous_run and previous_rounds settings with which a later run continues from this one.',
+    description='The previous_run, previous_rounds and previous_models settings with which a later run continues from this one.',
 )
 
 # 44. job_poc_generation
@@ -4767,6 +4783,7 @@ ARTIFACTS_BY_JOB: Mapping[str, tuple[Artifact, ...]] = MappingProxyType({
     "job_lean_correspondence": (
         LEAN_FUNCTION_CORRESPONDENCE,
         LEAN_DESCRIPTION_TESTS,
+        LEAN_COMPARISON_DISAGREEMENT,
         LEAN_CORRESPONDENCE_ROUND_ITEMS,
         LEAN_CORRESPONDENCE_TOOL_IO,
     ),

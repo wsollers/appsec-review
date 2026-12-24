@@ -254,4 +254,5 @@ def test_a_contradiction_counts_after_new_code_changed_the_order_of_the_types() 
     ({"assumption_id": "external:recvfrom"}, False), ({"ends_by_exception": False}, False),
 ], ids=["type", "words", "spacing", "text", "function", "exception"])
 def test_what_makes_two_descriptions_the_same(change: dict[str, Any], same: bool) -> None:
-    assert (description_sha256(replace(RECV, **change)) == description_sha256(RECV)) is same
+    contract = Target().contract
+    assert (description_sha256(replace(RECV, **change), contract) == description_sha256(RECV, contract)) is same

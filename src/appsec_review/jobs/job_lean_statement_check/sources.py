@@ -721,6 +721,9 @@ def for_assumption(code: Code, assumption: ExternalAssumption, others: Mapping[s
     keepers = assumption.keepers
     listed = _listed(code, assumption, others)
     shown.functions(listed, "which the contract lists for this")
+    for part, why in (("runs", "through which the call changes this memory"), ("function_ids", "during which the call is made")):
+        shown.functions(dict.fromkeys(key for row in assumption.elsewhere for item in getattr(row, part)
+                                      if (key := code.key(item)) is not None), why)
     _symbols(code, shown, _names_in(code, assumption, others), others.values())
     if not named:
         shown.functions(relying, "which relies on this")

@@ -38,6 +38,7 @@ from appsec_review.lean.determination.facts import FactStatement
 from appsec_review.lean.determination.layout import Types
 from appsec_review.lean.determination.map_keys import ascending
 from appsec_review.lean.determination.model import ModelVariable, RegisterLayout, RegisterMember
+from appsec_review.lean.determination.outside import Outside, Signature
 from appsec_review.lean.determination.proposition import Property
 from appsec_review.lean.determination.repair import Attempt
 from appsec_review.lean.determination.statement_check import map_problem
@@ -112,17 +113,18 @@ def items(tmp_path: Path) -> Question:
 
 def about(asked: Question, need: str, limit: str = "", said: Property = NO_UB, *,
           parameters: tuple[tuple[str, str, str], ...] = ROW, result: str = "BitVec 8",
-          registers: tuple[RegisterLayout, ...] = ()) -> Question:
+          registers: tuple[RegisterLayout, ...] = (), outside: dict[str, tuple[str, str]] | None = None) -> Question:
     """The question with a rendered statement: ``said`` is true when ``need`` holds.
 
-    ``limit`` is what else the contract says about an input that confirms a finding.
+    ``limit`` is what else the contract says about an input that confirms a finding, and ``outside`` has the
+    compiled type and the description of each function outside the model.
     """
     library = asked.comparer.library
     model = library.entry(asked.key)
     held = tuple(ModelVariable(row.name, row.symbol, "unsigned int", row.size, row.constant)
                  for row in library.state(asked.key).values())
     scene = Scene.of(need, *([limit] if limit else []), parameters=(*((FUEL,) if model.needs_fuel else ()), *parameters),
-                     result=result, model=model.name, variables=held, registers=registers)
+                     result=result, model=model.name, variables=held, registers=registers, outside=outside)
     parse = scene.contract.function("parse")
     assert parse is not None
     needs = tuple(replace(row, confirms_only=row.lean_expr == limit) for row in parse.preconditions)
@@ -134,6 +136,34 @@ def about(asked: Question, need: str, limit: str = "", said: Property = NO_UB, *
     contract = given(scene.contract, "parse")
     statement = replace(scene, contract=contract, manifest=replace(scene.manifest, contract=contract.ref)).statement(said)
     return replace(asked, proposition=replace(asked.proposition, statement=statement), contract=given(asked.contract, "item"))
+
+
+CALLS = {
+    "recorded": ("atol(row) ? 0 : n + 1", "long atol(const char *);", "i64 (ptr)", "terminated(row) /\\ plain(row, n.toNat + 1)"),
+    "chosen": ("system(row) == 1 ? 0 : n + 1", "int system(const char *);", "i32 (ptr)",
+               "terminated(row) /\\ plain(row, n.toNat + 1)"),
+    "not covered": ('strcspn(row, "x") == 99', "unsigned long strcspn(const char *, const char *);", "i64 (ptr, ptr)",
+                    "plain(row, n.toNat + 1)"),
+}
+
+
+def with_call(tmp_path: Path, index: str, declared: str, compiled: str, need: str, *, more: str = "",
+              kind: ModelErrorKind = ModelErrorKind.OUT_OF_BOUNDS_READ, cwe: str | None = None) -> Question:
+    """``item`` reads ``row[index]`` after a call of the declared function, which gets a text first.
+
+    ``more`` is added to what the contract says about that function. If ``compiled`` is empty, it has a model.
+    """
+    symbol = declared.partition("(")[0].split()[-1]
+    text = SOURCE.replace("char item", f"{declared} char item").replace("return row[n]", f"char out[64]; return row[{index}]")
+    assert text.count(declared) == text.count(index) == 1
+    asked = question(tmp_path / "records", kind=kind)
+    comparer = compile_and_model(tmp_path, {UNIT: text}, (UNIT, ()))
+    asked = replace(asked, comparer=comparer, claim=replace(asked.claim, cwe=cwe))
+    if not compiled:
+        return about(asked, need)
+    said = f"returns; requires terminated(arg1){more}"
+    comparer.descriptions = (Outside.read(f"external:{symbol}", Signature.of(symbol, compiled), (), said).with_errno(),)
+    return about(asked, need, outside={symbol: (compiled, said)})
 
 
 def about_both(asked: Question, need: str) -> Question:
@@ -353,6 +383,44 @@ def test_lean_and_the_search_read_a_map_with_string_keys_alike(tmp_path: Path) -
     assert set(rows.values()) == set(range(len(OF_TEXTS)))
     changed, others = ([answers[cid].allowed for cid in rows if int(cid) % 2 == odd] for odd in (1, 0))
     assert sum(changed) > 0.6 * len(changed) and sum(others) < 0.6 * len(others)
+
+
+@pytest.mark.parametrize("call", sorted(CALLS))
+def test_a_failure_in_code_that_calls_outside_is_confirmed(call: str, tmp_path: Path) -> None:
+    result = search(with_call(tmp_path, *CALLS[call]), FEW)
+    example = result.counterexample
+    assert not result.reason and not result.disagreements and result.as_claimed, result
+    assert example is not None and example.native is not None
+    assert (example.model_error, example.native.reproduced) == (ModelErrorKind.OUT_OF_BOUNDS_READ, True)
+    assert [row.symbol for row in example.native.scripted] == ["system"] * (call == "chosen")
+    assert ("The call is outside what its description covers." in example.native.observation) == (call == "not covered")
+
+
+PRINTERS = {
+    "described": ("printf(", "int printf(const char *, ...);", "i32 (ptr, i32)"),
+    "modelled": ("snprintf(out, sizeof out, ", "int snprintf(char *, unsigned long, const char *, ...);", ""),
+}
+
+
+@pytest.mark.parametrize("printer", sorted(PRINTERS))
+@pytest.mark.parametrize("wrong", (True, False), ids=("wrong", "right"))
+def test_a_format_that_does_not_fit_its_arguments(wrong: bool, printer: str, tmp_path: Path) -> None:
+    """No sanitizer names this failure. The right format has to fail on a variant."""
+    call, *function = PRINTERS[printer]
+    index = f"""{call}{'n > 5 ? "%s" : ' if wrong else ''}"%u", n) < 0"""
+    asked = with_call(tmp_path, index, *function, "plain(row, 2)", more="; format arg1", cwe="CWE-134",
+                      kind=ModelErrorKind.CALLEE_PRECONDITION)
+    result = search(asked, FEW)
+    assert not result.reason and not result.disagreements and result.as_claimed == wrong, result
+    if wrong:
+        example = result.counterexample
+        assert example is not None and example.native is not None and example.native.scripted == ()
+        assert example.native.reproduced and "Its format does not fit its arguments." in example.native.observation
+        return
+    assert not result.failing and result.assumptions is Assumptions.SATISFIED
+    seeded = sensitivity(asked, FEW)
+    assert seeded.check is not None, [(a.edit.what, a.result, a.detail) for a in seeded.attempts]
+    assert seeded.check.model_error is ModelErrorKind.CALLEE_PRECONDITION and "wrong" in seeded.check.description
 
 
 def test_a_failure_that_needs_a_variable_is_confirmed(tmp_path: Path) -> None:
