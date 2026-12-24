@@ -383,6 +383,17 @@ Code that was removed ends as `code_not_traceable` here. A later job may replace
 source search confirms the removal. A claim of an earlier round also ends that way if this run has no function
 inventory of the round's build profile. The explanation then names the profile.
 
+A claim is about every compiled function that has code on its lines, and the proof has to cover all of
+them. Examples are two short functions on one line, a lambda and the function around it, or all versions
+of a template. A name in the claim doesn't narrow that. The claim ends as `code_not_traceable` if a function
+might be missing from that list:
+
+- The lines are not inside one function of several lines, and the claim names a function that isn't there.
+  Template arguments, parameters, `(anonymous namespace)` and outer scopes may be left out of the name.
+- A function that the compiler generated may hold code on those lines, but the debug information doesn't
+  say so. An example is a lambda on a line of its own in the initial value of a global variable. The full name
+  from the inventory settles it.
+
 ## Acceptance
 
 1. **A. Inputs:** Check that the claim set and the contracts named in `lean-freeze-round-items.json`

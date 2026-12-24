@@ -1,9 +1,8 @@
 title = "DDNet 20.2.1 UDP stack: packets, chunks, Huffman coding and the token cache"
-code = '/(network\.cpp|huffman\.|protocolglue\.)|/network\.h (CNetBase|CNetChunkHeader|CPacketChunkUnpacker|CNetPacketConstruct|CNetChunk|CNetTokenCache)\b'
+code = '/(huffman\.|protocolglue\.)|/network\.cpp (?!CPacketChunkUnpacker\b)|/network\.h (CNetBase|CNetChunkHeader|CNetPacketConstruct|CNetChunk|CNetTokenCache)\b'
 every_program = true
 entry = [
-  "CNetBase::UnpackPacketFlags", "CNetBase::UnpackPacket", "CPacketChunkUnpacker::FeedPacket",
-  "CPacketChunkUnpacker::UnpackNextChunk", "CNetChunkHeader::Unpack", "CNetBase::Decompress",
+  "CNetBase::UnpackPacketFlags", "CNetBase::UnpackPacket", "CNetChunkHeader::Unpack", "CNetBase::Decompress",
   "CNetChunk::AssertSizeSanity", "CNetChunkHeader::Pack", "CNetBase::SendPacketConnless",
   "CNetBase::SendPacketConnlessWithToken7", "CNetBase::SendPacket", "CNetBase::SendControlMsg", "CNetBase::Compress",
   "CNetTokenCache::AddToken", "CNetTokenCache::SendPacketConnless", "PickupType_SevenToSix", "PlayerFlags_SevenToSix",
@@ -27,9 +26,6 @@ token_list_filled = """
 ∧ (distance(ptr($1 + 8), ptr($1 + 16)) = 0 ∨ $2 ≤ distance(ptr($1 + 8), ptr($1 + 16)))
 ∧ aligned(ptr($1), 8) ∧ aligned(ptr($1 + 8), 8) ∧ writable(ptr($1), distance(ptr($1), ptr($1 + 16))))"""
 
-# The connection that FeedPacket stored in the unpacker, and whether it stored one. A new object has no value there.
-connection = "ptr(this_ + {CPacketChunkUnpacker.m_pConnection})"
-fed_connection = "(initialized(this_ + {CPacketChunkUnpacker.m_pConnection}, 8) ∧ {connection:} ≠ null)"
 
 [[interface]]
 id = "datagrams"
@@ -85,180 +81,6 @@ are different local variables or arguments of Recv and local variables of its ca
 network_client.cpp:77-112, server.cpp:3042-3056, client.cpp:2734-2738, twping.cpp:68-69)."""
 refs = ["src/engine/shared/network_server.cpp:645-712", "src/engine/shared/network_client.cpp:77-113", "src/engine/server/server.cpp:3039-3060", "src/engine/client/client.cpp:2733-2740", "src/tools/twping.cpp:66-70", "src/base/net.cpp:1163-1240"]
 pins = ["direct_callers", "direct_callers:_ZN10CNetServer4RecvEP9CNetChunkPi", "direct_callers:_ZN10CNetClient4RecvEP9CNetChunkPib"]
-
-[[assumption]]
-id = "FEED-ORDER"
-kind = "caller_obligation"
-guarantor = "caller"
-ambient = true
-statement = """FeedPacket is called only after UnpackNextChunk returned false or after Reset, and no other packet is fed in between."""
-why = """Both Recv functions start each round with UnpackNextChunk. If it returns true, they return, or they call Reset
-(network_server.cpp:621-640, network_client.cpp:79-95). FeedPacket follows at most once in the same round
-(network_server.cpp:762, network_client.cpp:150). Nothing else calls it."""
-refs = ["src/engine/shared/network_server.cpp:619-768", "src/engine/shared/network_client.cpp:77-157"]
-pins = ["direct_callers"]
-
-[[assumption]]
-id = "UNPACKER-EMPTY"
-kind = "data_invariant"
-guarantor = "component_owner"
-statement = """The class keeps this fact: the unpacker holds no packet. It holds after construction, after Reset, and when
-UnpackNextChunk returned false. FeedPacket ends it."""
-why = """The flag starts as false (network.h:415), and Reset clears it (network.cpp:129-132). UnpackNextChunk returns false only if
-the flag was clear or after it cleared it (59-92). FeedPacket sets it (46). It is private (network.h:414-415)."""
-refs = ["src/engine/shared/network.h:400-424", "src/engine/shared/network.cpp:43-132"]
-state = ["CPacketChunkUnpacker.m_Valid"]
-established = ["CPacketChunkUnpacker::CPacketChunkUnpacker", "CPacketChunkUnpacker::Reset", "CPacketChunkUnpacker::UnpackNextChunk"]
-ended = ["CPacketChunkUnpacker::FeedPacket"]
-wordings = [["CPacketChunkUnpacker::UnpackNextChunk", """
-initialized(this_ + {CPacketChunkUnpacker.m_Valid}, 1) ∧ (result ∨ u8(this_ + {CPacketChunkUnpacker.m_Valid}) = 0)"""]]
-pins = ["program"]
-
-[[assumption]]
-id = "FEED-PACKET"
-kind = "caller_obligation"
-guarantor = "caller"
-statement = """FeedPacket gets a packet that UnpackPacket filled in. It belongs to a connection, is not a control packet and has at
-least one chunk and one byte of data. It is not part of the unpacker. The values of the data are not limited in any way."""
-why = """Recv unpacks into m_RecvBuffer and feeds it only if it is no control packet and both numbers are positive
-(network_server.cpp:708, 758-762, network_client.cpp:112, 134-151). In between, CNetConnection::Feed may take four bytes off
-the end (network_conn.cpp:365-377)."""
-refs = ["src/engine/shared/network_server.cpp:705-768", "src/engine/shared/network_client.cpp:111-151", "src/engine/shared/network_conn.cpp:356-380", "src/engine/shared/network.cpp:282-413"]
-pins = ["direct_callers"]
-
-[[assumption]]
-id = "FEED-CONNECTION"
-kind = "caller_obligation"
-guarantor = "caller"
-statement = "FeedPacket gets a live, aligned connection that is not part of the unpacker."
-why = """CNetServer::Recv passes the connection of a slot, CNetClient::Recv its only connection (network_server.cpp:762,
-network_client.cpp:150). The connections and the unpacker are different members of the same object (network.h:612-617)."""
-refs = ["src/engine/shared/network_server.cpp:755-768", "src/engine/shared/network_client.cpp:142-152", "src/engine/shared/network.h:440-476", "src/engine/shared/network.h:612-620"]
-pins = ["direct_callers"]
-
-[[assumption]]
-id = "FEED-ADDRESS"
-kind = "caller_obligation"
-guarantor = "caller"
-statement = "The type, the IP address and the port of the address given to FeedPacket are set. The address is not part of the unpacker."
-why = """Both Recv functions pass a local variable that net_udp_recv filled in (network_server.cpp:645-649, 762,
-network_client.cpp:98-100, 116, 150)."""
-refs = ["src/engine/shared/network_server.cpp:645-655", "src/engine/shared/network_server.cpp:755-768", "src/engine/shared/network_client.cpp:97-117", "src/engine/shared/network_client.cpp:142-152"]
-pins = ["direct_callers"]
-
-[[assumption]]
-id = "FEED-CLIENT"
-kind = "caller_obligation"
-guarantor = "caller"
-statement = "The client ID given to FeedPacket is from 0 to 127."
-why = """CNetServer::Recv passes the slot that GetClientSlot found and leaves out -1 (network_server.cpp:758-762). GetClientSlot
-returns -1 or the index of a slot (583-595), and there are 128 slots. CNetClient::Recv passes 0 (network_client.cpp:150)."""
-refs = ["src/engine/shared/network_server.cpp:755-768", "src/engine/shared/network_server.cpp:583-595", "src/engine/shared/network_client.cpp:142-152"]
-pins = ["direct_callers", "function_closure:_ZN10CNetServer13GetClientSlotERK7NETADDR"]
-
-[[assumption]]
-id = "UNPACKER-PACKET"
-kind = "data_invariant"
-guarantor = "component_owner"
-statement = """The class keeps this fact: the unpacker holds no packet, or it holds a complete one. Then the stored packet has chunks
-and no control flag, its data is initialized, the number of chunks taken is between 0 and the number in the packet, and the
-offset is between 0 and the size of the data. Address and client ID are set. It holds after construction and after Reset. If
-it holds before a call of FeedPacket or UnpackNextChunk, it holds after that call, if the caller met the other conditions."""
-why = """The constructor and Reset only clear the flag (network.h:407-423, network.cpp:129-132). FeedPacket copies everything and
-starts at 0 (43-55). UnpackNextChunk moves the offset only after it checked that the chunk ends inside the data (75-92), and
-takes at most as many chunks as there are (68). All members are private."""
-refs = ["src/engine/shared/network.h:400-424", "src/engine/shared/network.cpp:43-132"]
-established = ["CPacketChunkUnpacker::CPacketChunkUnpacker", "CPacketChunkUnpacker::Reset"]
-state = [
-  "CPacketChunkUnpacker.m_Valid", "CPacketChunkUnpacker.m_CurrentChunk", "CPacketChunkUnpacker.m_CurrentOffset",
-  "CPacketChunkUnpacker.m_ClientId", "CPacketChunkUnpacker.m_Data", "CPacketChunkUnpacker.m_Addr",
-]
-pins = ["program"]
-
-[[assumption]]
-id = "UNPACKER-CONNECTION"
-kind = "data_invariant"
-guarantor = "component_owner"
-statement = """The class keeps this fact: while the unpacker holds a packet, its connection pointer leads to a live, writable, aligned
-connection that is not part of the unpacker. It holds after construction and after Reset. If it holds before a call of
-FeedPacket or UnpackNextChunk, it holds after that call, if the caller met the other conditions."""
-why = """The constructor and Reset only clear the flag (network.h:415, network.cpp:129-132). FeedPacket stores the pointer that it
-gets (48). UnpackNextChunk changes what the pointer leads to, but not the pointer. Both members are private."""
-refs = ["src/engine/shared/network.h:400-424", "src/engine/shared/network.cpp:43-132"]
-state = ["CPacketChunkUnpacker.m_pConnection", "CPacketChunkUnpacker.m_Valid"]
-established = ["CPacketChunkUnpacker::CPacketChunkUnpacker", "CPacketChunkUnpacker::Reset"]
-pins = ["program"]
-
-[[assumption]]
-id = "CONNECTION-USE"
-kind = "caller_obligation"
-guarantor = "caller"
-ambient = true
-statement = "The connection given to FeedPacket stays alive as long as the unpacker is used."
-why = """The unpacker and its connections are members of the same CNetServer or the same CNetClient (network.h:440-476, 612-617), and
-only the Recv functions of these two classes use the unpacker (network_server.cpp:619-768, network_client.cpp:77-157)."""
-refs = ["src/engine/shared/network.h:440-476", "src/engine/shared/network.h:612-620", "src/engine/shared/network_server.cpp:619-768", "src/engine/shared/network_client.cpp:77-157"]
-pins = ["direct_callers"]
-
-# What a connection keeps between calls. The unpacker reads some of it and writes some of it. Its functions reach the
-# connection through the pointer that FeedPacket stored, or through FeedPacket's own argument.
-
-[[assumption]]
-id = "CONNECTION-VALUES"
-established = []  # CNetConnection::Init does, and it is not a function of this component.
-kept = ["CPacketChunkUnpacker::CPacketChunkUnpacker"]
-wordings = [
-  ["CPacketChunkUnpacker::FeedPacket", "{connection_values:pConnection}"],
-  ["CPacketChunkUnpacker::(CPacketChunkUnpacker|Reset)", "{fed_connection:} → {connection_values:{connection:}}"],
-]
-
-[[assumption]]
-id = "CONNECTION-IN-USE"
-established = []
-kept = ["CPacketChunkUnpacker::CPacketChunkUnpacker"]
-wordings = [
-  ["CPacketChunkUnpacker::FeedPacket", "{connection_in_use:pConnection}"],
-  ["CPacketChunkUnpacker::(CPacketChunkUnpacker|Reset)", "{fed_connection:} → {connection_in_use:{connection:}}"],
-]
-
-[[assumption]]
-id = "CONNECTION-NUMBERS"
-established = []
-kept = ["CPacketChunkUnpacker::CPacketChunkUnpacker"]
-wordings = [
-  ["CPacketChunkUnpacker::FeedPacket", "{sequence_numbers:pConnection}"],
-  ["CPacketChunkUnpacker::(CPacketChunkUnpacker|Reset)", "{fed_connection:} → {sequence_numbers:{connection:}}"],
-]
-
-[[assumption]]
-id = "CHUNK-RESULT"
-kind = "caller_obligation"
-guarantor = "caller"
-statement = "UnpackNextChunk gets a writable, aligned chunk object that is not part of the unpacker or of the connection."
-why = """Both Recv functions pass on the pointer they get. It leads to a local variable of the caller (network_server.cpp:624,
-server.cpp:3041-3056, network_client.cpp:82, client.cpp:2734-2738, twping.cpp:51-69)."""
-refs = ["src/engine/shared/network_server.cpp:619-640", "src/engine/shared/network_client.cpp:77-95", "src/engine/server/server.cpp:3039-3060", "src/engine/client/client.cpp:2733-2740", "src/tools/twping.cpp:51-70"]
-pins = ["direct_callers", "direct_callers:_ZN10CNetServer4RecvEP9CNetChunkPi", "direct_callers:_ZN10CNetClient4RecvEP9CNetChunkPib"]
-
-[[assumption]]
-id = "UNPACKER-NOT-IN-VARIABLE"
-kind = "caller_obligation"
-guarantor = "caller"
-statement = "No unpacker, and no connection that an unpacker was given, is part of a global or static variable."
-why = """Both are members of CNetServer and CNetClient (network.h:426-476, 612-617). These are members of CServer and CClient, which
-are made with `new` (server.cpp:4841, client.cpp:4729-4732). twping has a CNetClient of its own, a local variable of main
-(twping.cpp:27), and CNetClient::Open uses a temporary one (network_client.cpp:22)."""
-refs = [
-  "src/engine/shared/network.h:426-476", "src/engine/shared/network.h:612-620", "src/engine/server/server.h:232",
-  "src/engine/client/client.h:80", "src/engine/server/server.cpp:4841", "src/engine/client/client.cpp:4729-4732",
-  "src/tools/twping.cpp:18-30", "src/engine/shared/network_client.cpp:10-30",
-]
-pins = [
-  "direct_callers:_ZN20CPacketChunkUnpackerC2Ev", "direct_callers:_ZN14CNetConnectionC2Ev",
-  "direct_callers:_ZN20CPacketChunkUnpacker10FeedPacketERK7NETADDRRK19CNetPacketConstructP14CNetConnectioni",
-  "direct_callers:_ZN10CNetServerC2Ev", "direct_callers:_ZN7CServerC2Ev",
-  "direct_callers:_ZN10CNetClientC2Ev", "direct_callers:_ZN7CClientC2Ev",
-]
 
 [[assumption]]
 id = "HEADER-BYTES"
@@ -589,11 +411,14 @@ pins = ["direct_callers"]
 id = "SORTED-NODES"
 kind = "caller_obligation"
 guarantor = "caller"
-statement = "CompareNodesByFrequencyDesc gets two live, aligned nodes whose frequencies are set."
-why = """ConstructTree sorts pointers to the first nodes of a local array, and it set the frequency of each of them before
-(huffman.cpp:52-80)."""
+statement = """ConstructTree is the only function that uses CompareNodesByFrequencyDesc. It hands it to std::stable_sort
+together with an array of pointers to live, aligned nodes whose frequencies are set, so each call gets two of these nodes."""
+why = """The comparison is static, and its file uses it once (huffman.cpp:33-36, 76). ConstructTree makes the nodes itself:
+they are a local array, and it sets the frequency of each one before the first sort (huffman.cpp:54-69). Between two sorts
+it only replaces frequencies by other set ones and leaves out the last pointer (huffman.cpp:78-85). The sort compares
+elements of the array only."""
 refs = ["src/engine/shared/huffman.cpp:26-36", "src/engine/shared/huffman.cpp:52-93"]
-pins = ["program", "function_closure:_ZN8CHuffman13ConstructTreeEPKj"]
+pins = ["function_closure:_ZN8CHuffman13ConstructTreeEPKj", "direct_callers:_ZN8CHuffman13ConstructTreeEPKj"]
 
 # ----------------------------------------------------------------------------------- other
 
@@ -601,10 +426,111 @@ pins = ["program", "function_closure:_ZN8CHuffman13ConstructTreeEPKj"]
 id = "LOG-FILES"
 kind = "caller_obligation"
 guarantor = "caller"
-statement = "Each of the two files given to OpenLog is null or was opened and not closed yet."
-why = "Con_DbgLognetwork opens both right before. The storage returns null if a file cannot be opened (engine.cpp:33-53)."
-refs = ["src/engine/shared/engine.cpp:33-53", "src/engine/shared/network.cpp:494-532"]
+statement = """Each of the two files given to OpenLog is null, or a file that fopen opened and that was not closed yet.
+Neither is one of the two files that are stored at that moment, and the two are different files if both are set."""
+why = """Con_DbgLognetwork opens both right before the call (engine.cpp:33-53). The storage returns what fopen returns: a
+new FILE for each file, or null (storage.cpp:515-560, io.cpp:22-79). In this version of glibc a FILE takes 216 bytes, and
+while it is open the upper half of its first 4 bytes holds the number 0xFBAD."""
+refs = ["src/engine/shared/engine.cpp:33-53", "src/engine/shared/network.cpp:494-532", "src/engine/shared/storage.cpp:515-560", "src/base/io.cpp:22-79"]
 pins = ["direct_callers"]
+
+[[assumption]]
+id = "OPENED-LOG-APART"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """Neither file given to OpenLog is part of an object of the UDP code: a connection, a server or a token cache.
+`owner` stands for each such object that exists."""
+why = """Con_DbgLognetwork opens both files right before the call (engine.cpp:33-53). fopen allocates a new FILE for each,
+so no object that already exists is part of it."""
+refs = ["src/engine/shared/engine.cpp:33-53", "src/engine/shared/network.cpp:494-532", "src/base/io.cpp:22-79"]
+lean = "different_objects(owner, DataLogSent) ∧ different_objects(owner, DataLogRecv)"
+pins = ["direct_callers:_ZN8CNetBase7OpenLogEPvS0_"]
+
+[[assumption]]
+id = "SENT-LOG-FILE"
+kept = ["CNetBase::SendPacket", "CNetBase::SendControlMsg", "CNetBase::SendControlMsgWithToken7", "CNetBase::OpenLog", "CNetBase::CloseLog", "CNetTokenCache::FetchToken", "CNetTokenCache::SendPacketConnless"]
+starts_by = "LOG-FILES-START"
+
+[[assumption]]
+id = "RECEIVED-LOG-FILE"
+kept = ["CNetBase::UnpackPacket", "CNetBase::OpenLog", "CNetBase::CloseLog"]
+starts_by = "LOG-FILES-START"
+
+[[assumption]]
+id = "LOG-FILES-DIFFERENT"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The two files of the network log are different files, or at least one of them is null. This holds when the
+program starts (LOG-FILES-START), and OpenLog and CloseLog keep it."""
+why = """Only OpenLog and CloseLog store them (network.cpp:494-532). OpenLog stores files that were just opened, and
+CloseLog stores null."""
+refs = ["src/engine/shared/network.cpp:490-532", "src/engine/shared/network.h:655-670", "src/engine/shared/engine.cpp:33-53"]
+state = ["CNetBase::ms_DataLogSent", "CNetBase::ms_DataLogRecv"]
+classes = []
+kept = ["CNetBase::OpenLog", "CNetBase::CloseLog"]
+starts_by = "LOG-FILES-START"
+pins = ["program"]
+
+[[assumption]]
+id = "SENT-LOG-FILE-APART"
+established = ["CNetBase::CloseLog"]
+kept = ["CNetBase::OpenLog", "CNetTokenCache::FetchToken", "CNetTokenCache::SendPacketConnless"]
+wordings = [
+  ["CNetBase::CloseLog", "{sent_log:} = null"],
+  ["CNetBase::OpenLog", "different_objects(owner, {sent_log:})", "owner", "OPENED-LOG-APART"],
+]
+starts_by = "NEW-OBJECT-APART"
+
+[[assumption]]
+id = "RECEIVED-LOG-FILE-APART"
+established = ["CNetBase::CloseLog"]
+kept = ["CNetBase::OpenLog"]
+wordings = [
+  ["CNetBase::CloseLog", "{received_log:} = null"],
+  ["CNetBase::OpenLog", "different_objects(owner, {received_log:})", "owner", "OPENED-LOG-APART"],
+]
+starts_by = "NEW-OBJECT-APART"
+
+[[assumption]]
+id = "LOG-FILES-START"
+
+[[assumption]]
+id = "NEW-OBJECT-APART"
+
+[[assumption]]
+id = "SEND-APART-FROM-LOG"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """The address and the socket object given to SendPacket, SendControlMsg and SendControlMsgWithToken7 are no
+part of the file for the network log of sent packets."""
+why = """fopen allocates the file. The address is a variable of the caller, a member of a connection, or part of a chunk
+(network_server.cpp:645-655, network_conn.cpp:121-141, 233-311, network_client.cpp:77-141, serverbrowser.cpp:1031-1060). The
+socket is a block of its own from malloc (net.cpp:929)."""
+refs = ["src/base/io.cpp:22-79", "src/base/net.cpp:927-934", "src/engine/shared/network.cpp:415-441", "src/engine/shared/network.cpp:554-614", "src/engine/shared/network_server.cpp:101-339", "src/engine/shared/network_server.cpp:645-668", "src/engine/shared/network_conn.cpp:121-335", "src/engine/shared/network_client.cpp:77-141", "src/engine/client/serverbrowser.cpp:1031-1060"]
+pins = ["direct_callers", "direct_callers:_ZN14CNetTokenCache10FetchTokenEP7NETADDR"]
+
+[[assumption]]
+id = "SENT-PACKET-APART"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "The packet given to SendPacket is no part of the file for the network log of sent packets."
+why = """SendControlMsg and CNetServer::SendMsgs pass a variable of their own (network.cpp:415-427,
+network_server.cpp:316-339), and CNetConnection::Flush passes m_Construct (network_conn.cpp:121-141). fopen allocates the
+file."""
+refs = ["src/base/io.cpp:22-79", "src/engine/shared/network.cpp:415-427", "src/engine/shared/network_server.cpp:316-339", "src/engine/shared/network_conn.cpp:121-141"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "UNPACK-APART-FROM-LOG"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """The datagram, the packet object and the four small results of UnpackPacket are no part of the file for the
+network log of received packets."""
+why = """fopen allocates the file. The datagram is in the socket's receive buffer, the packet object is a member of the
+server or the client, and the results are local variables or arguments of Recv and local variables of its callers
+(network_server.cpp:645-712, network_client.cpp:77-112, server.cpp:3042-3056, client.cpp:2734-2738, twping.cpp:68-69)."""
+refs = ["src/base/io.cpp:22-79", "src/engine/shared/network_server.cpp:645-712", "src/engine/shared/network_client.cpp:77-113", "src/engine/server/server.cpp:3039-3060", "src/engine/client/client.cpp:2733-2740", "src/tools/twping.cpp:66-70", "src/base/net.cpp:1163-1240"]
+pins = ["direct_callers", "direct_callers:_ZN10CNetServer4RecvEP9CNetChunkPi", "direct_callers:_ZN10CNetClient4RecvEP9CNetChunkPib"]
 
 [[assumption]]
 id = "PICKUP-TYPES"
@@ -621,12 +547,13 @@ pins = ["direct_callers", "direct_callers:_ZNK12CGameContext10SnapPickupERK12CSn
 id = "TOKEN-CACHE-SOCKET"
 kind = "data_invariant"
 guarantor = "component_owner"
-statement = """The class keeps this fact: the stored socket is the open one that Init got. It is a block of its own from malloc and not
-part of the cache. This holds when Init returns. If it holds before a call of any other method, it holds after that call. An
-assignment ends it."""
+statement = """The class keeps this fact: the stored socket is the open one that Init got. It is a block of its own from
+malloc and not part of the cache. Its first field holds the kinds of address that it has a socket for, at most 15. This
+holds when Init returns. If it holds before a call of any other method, it holds after that call. An assignment ends it."""
 why = """Only Init stores the socket (network.cpp:549-552). The member is private and has no value before that
-(network.h:606). An assignment copies the member of the other cache."""
-refs = ["src/engine/shared/network.cpp:549-659", "src/engine/shared/network.h:577-609"]
+(network.h:606). An assignment copies the member of the other cache. net_udp_create adds
+only 1, 2, 4 and 8 to the first field (net.cpp:927-1036)."""
+refs = ["src/engine/shared/network.cpp:549-659", "src/engine/shared/network.h:577-609", "src/base/net.cpp:927-1036"]
 pins = ["program"]
 state = ["CNetTokenCache.m_Socket"]
 established = ["CNetTokenCache::Init"]
@@ -636,11 +563,12 @@ ended = ["CNetTokenCache::operator="]
 id = "TOKEN-CACHE-OPEN"
 kind = "caller_obligation"
 guarantor = "caller"
-statement = """CNetTokenCache::Init gets a socket that net_udp_create opened and that was not closed yet. It is not part of the
-cache."""
+statement = """CNetTokenCache::Init gets a socket that net_udp_create opened and that was not closed yet. It is not part of
+the cache, and its first field is at most 15."""
 why = """CNetClient::Open calls Init with a socket that it just opened, and returns before that if there is none
-(network_client.cpp:13-31). net_udp_create gets the memory from malloc (net.cpp:927-934)."""
-refs = ["src/engine/shared/network_client.cpp:13-31", "src/base/net.cpp:927-934"]
+(network_client.cpp:13-31). net_udp_create gets the memory from malloc and adds only 1, 2, 4 and 8 to the
+first field (net.cpp:927-1036)."""
+refs = ["src/engine/shared/network_client.cpp:13-31", "src/base/net.cpp:927-1036"]
 pins = ["direct_callers"]
 
 [[assumption]]
@@ -668,6 +596,17 @@ refs = ["src/engine/shared/network_client.cpp:159-190", "src/engine/client/serve
 pins = ["direct_callers", "direct_callers:_ZN10CNetClient4SendEP9CNetChunk"]
 
 [[assumption]]
+id = "TOKEN-CACHE-CHUNK-APART"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """Neither the chunk given to CNetTokenCache::SendPacketConnless nor its data is part of the file for the
+network log of sent packets."""
+why = """CNetClient::Send passes on the chunks of the client's server browser (network_client.cpp:159-170). They are local
+variables, and so is their data (serverbrowser.cpp:1031-1060, 1125-1151). fopen allocates the file."""
+refs = ["src/base/io.cpp:22-79", "src/engine/shared/network_client.cpp:159-190", "src/engine/client/serverbrowser.cpp:1031-1060", "src/engine/client/serverbrowser.cpp:1125-1151"]
+pins = ["direct_callers"]
+
+[[assumption]]
 id = "TOKEN-CACHE-ADDRESS"
 kind = "caller_obligation"
 guarantor = "caller"
@@ -684,6 +623,16 @@ pins = [
   "direct_callers", "direct_callers:_ZN14CNetTokenCache18SendPacketConnlessEP9CNetChunk",
   "direct_callers:_ZN10CNetClient4SendEP9CNetChunk",
 ]
+
+[[assumption]]
+id = "TOKEN-CACHE-ADDRESS-APART"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "The address given to CNetTokenCache::FetchToken is no part of the file for the network log of sent packets."
+why = """SendPacketConnless passes the address in its chunk (network.cpp:564), and CNetClient::Recv a local variable
+(network_client.cpp:77-141). fopen allocates the file."""
+refs = ["src/base/io.cpp:22-79", "src/engine/shared/network.cpp:554-586", "src/engine/shared/network_client.cpp:77-141"]
+pins = ["direct_callers"]
 
 [[assumption]]
 id = "ADDED-ADDRESS"
@@ -778,21 +727,23 @@ pins = ["direct_callers"]
 id = "TOKEN-EXPIRY"
 kind = "caller_obligation"
 guarantor = "caller"
-statement = "The function that compares a token's time with the current time runs only inside Update, and both times are set."
+statement = """Update makes the function that compares a token's time with the current time, and hands it only to
+std::remove_if, together with the entries of the list. So it runs only inside Update, and both times are set."""
 why = """Update sets the current time, makes this function and gives it to std::remove_if for the entries of the list
 (network.cpp:644-650). AddToken sets the time of every entry (593-622)."""
 refs = ["src/engine/shared/network.cpp:593-659"]
-pins = ["program", "function_closure:_ZN14CNetTokenCache6UpdateEv"]
+pins = ["function_closure:_ZN14CNetTokenCache6UpdateEv", "direct_callers:_ZN14CNetTokenCache6UpdateEv"]
 
 [[assumption]]
 id = "PACKET-EXPIRY"
 kind = "caller_obligation"
 guarantor = "caller"
-statement = "The function that compares a saved packet's time with the current time runs only inside Update, and both times are set."
+statement = """Update makes the function that compares a saved packet's time with the current time, and hands it only to
+std::remove_if, together with the entries of the list. So it runs only inside Update, and both times are set."""
 why = """Update sets the current time, makes this function and gives it to std::remove_if for the entries of the list
 (network.cpp:644-659). SendPacketConnless sets the time of every entry (566-585)."""
 refs = ["src/engine/shared/network.cpp:554-586", "src/engine/shared/network.cpp:644-659"]
-pins = ["program", "function_closure:_ZN14CNetTokenCache6UpdateEv"]
+pins = ["function_closure:_ZN14CNetTokenCache6UpdateEv", "direct_callers:_ZN14CNetTokenCache6UpdateEv"]
 
 # ------------------------------------------------------------------------------ conditions
 
@@ -834,122 +785,6 @@ separate(pPacket, {CNetPacketConstruct}, pBuffer, Size.toInt) ∧ separate(Sixup
 ∧ separate(pSecurityToken, 4, pResponseToken, 4) ∧ separate(pSecurityToken, 4, pDecompressed, 1)
 ∧ separate(pResponseToken, 4, pDecompressed, 1)"""
 assumption = "UNPACK-APART"
-
-[[require]]
-id = "empty"
-of = 'CPacketChunkUnpacker::FeedPacket'
-text = "The unpacker holds no packet."
-lean = "initialized(this_ + {CPacketChunkUnpacker.m_Valid}, 1) ∧ u8(this_ + {CPacketChunkUnpacker.m_Valid}) = 0"
-assumption = ["UNPACKER-EMPTY", "FEED-ORDER"]
-
-[[require]]
-id = "packet"
-of = 'CPacketChunkUnpacker::FeedPacket'
-text = """`Packet` belongs to a connection, is not a control packet and has at least one chunk. It has 1 to 1397 initialized bytes of
-data with any values and is not part of the unpacker."""
-lean = """
-{connected_packet:Packet} ∧ {packet_flags:Packet} ≠ 4 ∧ {packet_flags:Packet} ≠ 20
-∧ 0 < {packet_chunks:Packet} ∧ 0 < {packet_size:Packet}
-∧ separate(this_, {CPacketChunkUnpacker}, Packet, {CNetPacketConstruct})"""
-assumption = "FEED-PACKET"
-
-[[require]]
-id = "connection"
-of = 'CPacketChunkUnpacker::FeedPacket'
-text = "`pConnection` points to a live, writable, aligned connection that is not part of the unpacker."
-lean = """
-writable(pConnection, {CNetConnection}) ∧ aligned(pConnection, 8)
-∧ separate(this_, {CPacketChunkUnpacker}, pConnection, {CNetConnection})"""
-assumption = "FEED-CONNECTION"
-
-[[require]]
-id = "address"
-of = 'CPacketChunkUnpacker::FeedPacket'
-text = "The type, the IP address and the port of `Addr` are initialized. `Addr` is not part of the unpacker."
-lean = "plain(Addr, {NETADDR.port} + 2) ∧ separate(this_, {CPacketChunkUnpacker}, Addr, {NETADDR})"
-assumption = "FEED-ADDRESS"
-
-[[require]]
-id = "client"
-of = 'CPacketChunkUnpacker::FeedPacket'
-text = "`ClientId` is from 0 to 127."
-lean = "0 ≤ ClientId.toInt ∧ ClientId.toInt ≤ 127"
-assumption = "FEED-CLIENT"
-
-[[require]]
-id = "stored"
-of = 'CPacketChunkUnpacker::UnpackNextChunk'
-text = """The unpacker holds no packet, or it holds one that belongs to a connection, is not a control packet and has 1 to 255
-chunks and 1 to 1397 initialized bytes with any values. The number of chunks taken is between 0 and the number in the packet, the offset is between
-0 and the size of the data, the address is set, and the client ID is from 0 to 127."""
-lean = """
-initialized(this_ + {CPacketChunkUnpacker.m_Valid}, 1) ∧ u8(this_ + {CPacketChunkUnpacker.m_Valid}) ≤ 1
-∧ (u8(this_ + {CPacketChunkUnpacker.m_Valid}) = 1
-→ {packet_data:this_ + {CPacketChunkUnpacker.m_Data}}
-∧ 0 < {packet_size:this_ + {CPacketChunkUnpacker.m_Data}} ∧ {packet_size:this_ + {CPacketChunkUnpacker.m_Data}} ≤ 1397
-∧ 0 < {packet_chunks:this_ + {CPacketChunkUnpacker.m_Data}} ∧ {packet_chunks:this_ + {CPacketChunkUnpacker.m_Data}} ≤ 255
-∧ ({packet_flags:this_ + {CPacketChunkUnpacker.m_Data}} = 0 ∨ {packet_flags:this_ + {CPacketChunkUnpacker.m_Data}} = 16
-  ∨ {packet_flags:this_ + {CPacketChunkUnpacker.m_Data}} = 32 ∨ {packet_flags:this_ + {CPacketChunkUnpacker.m_Data}} = 48)
-∧ 0 ≤ i32(this_ + {CPacketChunkUnpacker.m_CurrentChunk})
-∧ i32(this_ + {CPacketChunkUnpacker.m_CurrentChunk}) ≤ {packet_chunks:this_ + {CPacketChunkUnpacker.m_Data}}
-∧ 0 ≤ i32(this_ + {CPacketChunkUnpacker.m_CurrentOffset})
-∧ i32(this_ + {CPacketChunkUnpacker.m_CurrentOffset}) ≤ {packet_size:this_ + {CPacketChunkUnpacker.m_Data}}
-∧ plain(this_ + {CPacketChunkUnpacker.m_Addr}, {NETADDR.port} + 2)
-∧ 0 ≤ i32(this_ + {CPacketChunkUnpacker.m_ClientId}) ∧ i32(this_ + {CPacketChunkUnpacker.m_ClientId}) ≤ 127)"""
-assumption = "UNPACKER-PACKET"
-
-[[require]]
-id = "connection"
-of = 'CPacketChunkUnpacker::UnpackNextChunk'
-text = "If the unpacker holds a packet, its connection is alive, writable, aligned and not part of the unpacker."
-lean = """
-u8(this_ + {CPacketChunkUnpacker.m_Valid}) = 1
-→ writable(ptr(this_ + {CPacketChunkUnpacker.m_pConnection}), {CNetConnection})
-∧ aligned(ptr(this_ + {CPacketChunkUnpacker.m_pConnection}), 8)
-∧ separate(this_, {CPacketChunkUnpacker}, ptr(this_ + {CPacketChunkUnpacker.m_pConnection}), {CNetConnection})"""
-assumption = ["UNPACKER-CONNECTION", "CONNECTION-USE"]
-
-[[require]]
-id = "values"
-of = 'CPacketChunkUnpacker::UnpackNextChunk'
-text = """If the unpacker was given a connection, every number and address that the connection's methods read has a value, and every
-flag is 0 or 1."""
-lean = "{fed_connection:} → {connection_values:{connection:}}"
-assumption = "CONNECTION-VALUES"
-wording = true
-
-[[require]]
-id = "in-use"
-of = 'CPacketChunkUnpacker::UnpackNextChunk'
-text = "If the unpacker was given a connection that is in use, the values that the end of a connection reads are set."
-lean = "{fed_connection:} → {connection_in_use:{connection:}}"
-assumption = "CONNECTION-IN-USE"
-wording = true
-
-[[require]]
-id = "numbers"
-of = 'CPacketChunkUnpacker::UnpackNextChunk'
-text = "If the unpacker was given a connection, the three sequence numbers of that connection are at most 1023."
-lean = "{fed_connection:} → {sequence_numbers:{connection:}}"
-assumption = "CONNECTION-NUMBERS"
-wording = true
-
-[[require]]
-id = "not-in-variable"
-of = 'CPacketChunkUnpacker::UnpackNextChunk'
-text = "Neither the unpacker nor the connection that it was given is part of a global or static variable."
-lean = "not_in_variable(this_) ∧ ({fed_connection:} → not_in_variable({connection:}))"
-assumption = "UNPACKER-NOT-IN-VARIABLE"
-
-[[require]]
-id = "result"
-of = 'CPacketChunkUnpacker::UnpackNextChunk'
-text = "`pChunk` points to a writable, aligned chunk object that is not part of the unpacker or of its connection."
-lean = """
-writable(pChunk, {CNetChunk}) ∧ aligned(pChunk, 8) ∧ separate(this_, {CPacketChunkUnpacker}, pChunk, {CNetChunk})
-∧ (u8(this_ + {CPacketChunkUnpacker.m_Valid}) = 1
-→ separate(ptr(this_ + {CPacketChunkUnpacker.m_pConnection}), {CNetConnection}, pChunk, {CNetChunk}))"""
-assumption = "CHUNK-RESULT"
 
 [[require]]
 id = "input"
@@ -1143,9 +978,66 @@ assumption = "SORTED-NODES"
 [[require]]
 id = "files"
 of = 'CNetBase::OpenLog'
-text = "`DataLogSent` and `DataLogRecv` are each null or point to a live file object."
-lean = "(DataLogSent = null ∨ writable(DataLogSent, 1)) ∧ (DataLogRecv = null ∨ writable(DataLogRecv, 1))"
+text = """`DataLogSent` and `DataLogRecv` are each null or an open file. Neither is a file that is stored now, and they are
+not the same file."""
+lean = """
+(DataLogSent = null ∨ ({open_file:DataLogSent})) ∧ (DataLogRecv = null ∨ ({open_file:DataLogRecv}))
+∧ different_objects(DataLogSent, {sent_log:}) ∧ different_objects(DataLogSent, {received_log:})
+∧ different_objects(DataLogRecv, {sent_log:}) ∧ different_objects(DataLogRecv, {received_log:})
+∧ different_objects(DataLogSent, DataLogRecv)"""
 assumption = "LOG-FILES"
+
+[[require]]
+id = "sent-log"
+of = ['CNetBase::(SendPacket|SendControlMsg|SendControlMsgWithToken7|OpenLog|CloseLog)', 'CNetTokenCache::(FetchToken|SendPacketConnless)']
+text = "The log of sent packets has no file or an open one."
+lean = "{sent_log:} = null ∨ ({open_file:{sent_log:}})"
+assumption = "SENT-LOG-FILE"
+
+[[require]]
+id = "received-log"
+of = 'CNetBase::(UnpackPacket|CloseLog)'
+text = "The log of received packets has no file or an open one."
+lean = "{received_log:} = null ∨ ({open_file:{received_log:}})"
+assumption = "RECEIVED-LOG-FILE"
+
+[[require]]
+id = "log-files-different"
+of = 'CNetBase::CloseLog'
+text = "The two logs do not use the same file."
+lean = "different_objects({sent_log:}, {received_log:})"
+assumption = "LOG-FILES-DIFFERENT"
+
+[[require]]
+id = "sent-log-apart"
+of = 'CNetTokenCache::(FetchToken|SendPacketConnless)'
+text = "The cache is no part of the file for the log of sent packets."
+lean = "different_objects(this_, {sent_log:})"
+assumption = "SENT-LOG-FILE-APART"
+
+[[require]]
+id = "arguments-apart-from-log"
+of = 'CNetBase::(SendPacket|SendControlMsg|SendControlMsgWithToken7)'
+text = "The address and the socket object are no part of the file for the log of sent packets."
+lean = "different_objects(pAddr, {sent_log:}) ∧ different_objects(Socket, {sent_log:})"
+assumption = "SEND-APART-FROM-LOG"
+
+[[require]]
+id = "packet-apart-from-log"
+of = 'CNetBase::SendPacket'
+text = "The packet is no part of the file for the log of sent packets."
+lean = "different_objects(pPacket, {sent_log:})"
+assumption = "SENT-PACKET-APART"
+
+[[require]]
+id = "unpack-apart-from-log"
+of = 'CNetBase::UnpackPacket'
+text = "The datagram, the packet object and the results are no part of the file for the log of received packets."
+lean = """
+different_objects(pBuffer, {received_log:}) ∧ different_objects(pPacket, {received_log:})
+∧ different_objects(Sixup, {received_log:}) ∧ different_objects(pSecurityToken, {received_log:})
+∧ different_objects(pResponseToken, {received_log:}) ∧ different_objects(pDecompressed, {received_log:})"""
+assumption = "UNPACK-APART-FROM-LOG"
 
 [[require]]
 id = "type"
@@ -1157,9 +1049,10 @@ assumption = "PICKUP-TYPES"
 [[require]]
 id = "socket"
 of = 'CNetTokenCache::(SendPacketConnless|FetchToken|AddToken)'
-text = "The cache holds a pointer to a live socket object from malloc that is not part of the cache."
+text = "The cache holds a pointer to a live socket object from malloc that is not part of the cache. Its first field is at most 15."
 lean = """
 initialized(this_ + {CNetTokenCache.m_Socket}, 8) ∧ from_malloc(ptr(this_ + {CNetTokenCache.m_Socket}))
+∧ u32(ptr(this_ + {CNetTokenCache.m_Socket})) ≤ 15
 ∧ writable(ptr(this_ + {CNetTokenCache.m_Socket}), {NETSOCKET_INTERNAL})
 ∧ separate(this_, {CNetTokenCache}, ptr(this_ + {CNetTokenCache.m_Socket}), {NETSOCKET_INTERNAL})"""
 assumption = ["TOKEN-CACHE-SOCKET", "TOKEN-CACHE-USE"]
@@ -1167,9 +1060,9 @@ assumption = ["TOKEN-CACHE-SOCKET", "TOKEN-CACHE-USE"]
 [[require]]
 id = "socket"
 of = 'CNetTokenCache::Init'
-text = "`Socket` points to a live socket object from malloc that is not part of the cache."
+text = "`Socket` points to a live socket object from malloc that is not part of the cache. Its first field is at most 15."
 lean = """
-from_malloc(Socket) ∧ writable(Socket, {NETSOCKET_INTERNAL})
+from_malloc(Socket) ∧ u32(Socket) ≤ 15 ∧ writable(Socket, {NETSOCKET_INTERNAL})
 ∧ separate(this_, {CNetTokenCache}, Socket, {NETSOCKET_INTERNAL})"""
 assumption = "TOKEN-CACHE-OPEN"
 
@@ -1189,6 +1082,20 @@ not_in_variable(pChunk) ∧ not_in_variable(ptr(pChunk + {CNetChunk.m_pData}))
 ∧ separate(ptr(pChunk + {CNetChunk.m_pData}), i32(pChunk + {CNetChunk.m_DataSize}), this_, {CNetTokenCache})
 ∧ separate(ptr(pChunk + {CNetChunk.m_pData}), i32(pChunk + {CNetChunk.m_DataSize}), ptr(this_ + {CNetTokenCache.m_Socket}), {NETSOCKET_INTERNAL})"""
 assumption = "TOKEN-CACHE-CHUNK"
+
+[[require]]
+id = "chunk-apart-from-log"
+of = 'CNetTokenCache::SendPacketConnless'
+text = "The chunk and its data are no part of the file for the log of sent packets."
+lean = "different_objects(pChunk, {sent_log:}) ∧ different_objects(ptr(pChunk + {CNetChunk.m_pData}), {sent_log:})"
+assumption = "TOKEN-CACHE-CHUNK-APART"
+
+[[require]]
+id = "address-apart-from-log"
+of = 'CNetTokenCache::FetchToken'
+text = "The address is no part of the file for the log of sent packets."
+lean = "different_objects(pAddr, {sent_log:})"
+assumption = "TOKEN-CACHE-ADDRESS-APART"
 
 [[require]]
 id = "address"
@@ -1307,15 +1214,37 @@ lean = """
 plain(ptr(this_), 8) ∧ aligned(ptr(this_), 8) ∧ initialized(Packet + {CConnlessPacketInfo.m_Expiry}, 8)"""
 assumption = "PACKET-EXPIRY"
 
-# ------------------------------------------------------------------------------- What happens after a log line
+# ------------------------------------------------------------------------------- What a log line changes
+
+[[assumption]]
+id = "LOG-LINE-CHANGES"
+kind = "library_behavior"
+guarantor = "library"
+statement = """The server can send a log line to its administrators before the logging function returns. That ends in
+SendPacket, which writes the packet to the open file for sent packets. Apart from global variables, this file is the only
+memory the call changes that OpenLog and CloseLog can reach. The call closes no file, and it releases nothing that the two use.
+Nothing changes later either, because lines are sent only during such calls on the main thread. The line reaches SendPacket
+through the connections of the administrators. OpenLog and CloseLog change no connection, so what the connections keep
+between calls holds then. The other programs send no line, so the file does not change there."""
+why = """CServerLogger::Log keeps the lines of other threads until the main thread logs (server_logger.cpp:12-41). CServer
+sends a line to each administrator with SendMsg (server.cpp:660-670, 1489-1515). It goes through CNetServer::Send, QueueChunk
+and Flush to SendPacket (network_server.cpp:770-803, network_conn.cpp:121-202, network.cpp:223-270)."""
+refs = ["src/engine/server/server_logger.cpp:12-41", "src/engine/server/server.cpp:660-670", "src/engine/server/server.cpp:1489-1515", "src/engine/shared/network_server.cpp:770-803", "src/engine/shared/network_conn.cpp:121-202", "src/engine/shared/network.cpp:223-270", "src/engine/shared/network.cpp:494-532"]
+pins = ["function_closure:_ZN13CServerLogger3LogEPK11CLogMessage", "function_closure:_ZN14CConsoleLogger3LogEPK11CLogMessage", "function_closure:_ZN16CAssertionLogger3LogEPK11CLogMessage", "library:sendto"]
+[[assumption.elsewhere]]
+of = ["CNetBase::OpenLog", "CNetBase::CloseLog"]
+runs = ["CNetBase::SendPacket"]
+keeps = ["SENT-LOG-FILE"]
+lean = "with file = {sent_log:}; changes file, 216 if file ≠ null"
 
 [[outside_use]]
 symbol = "_Z7dbg_msgPKcS0_z"
-statement = """The functions of this contract read none of that memory after a log line, with two exceptions.
-`CPacketChunkUnpacker::UnpackNextChunk` sets one bit in the flags of the packet that its connection is building. Everything
-else that it reads from the connection stays the same. `CNetBase::CloseLog` closes a file of the network log, which stays
-open until then. Neither the result of these two functions nor the memory they use depends on what a log line changes."""
-refs = ["src/engine/shared/network.cpp:98-131", "src/engine/shared/network.cpp:494-532", "src/engine/shared/network_conn.cpp:116-119"]
+statement = """Here only OpenLog and CloseLog call it. OpenLog stores a file before it logs and reads nothing of it afterwards.
+CloseLog logs while the file is still open and closes it then. LOG-LINE-CHANGES says which memory a line can change for
+them."""
+refs = ["src/engine/shared/network.cpp:494-532"]
+lean = "changes elsewhere"
+limits = ["LOG-LINE-CHANGES"]
 
 [[outside_use]]
 symbol = "_Z12net_udp_sendP18NETSOCKET_INTERNALPK7NETADDRPKvi"
@@ -1333,13 +1262,6 @@ analysed = "The option ANTIBOT is off, so the server has no antibot module."
 deployed = "An operator can build the server with a module of its own. DDNet does not publish one."
 assumptions = ["NO-ANTIBOT-PACKETS", "NO-ANTIBOT-REASONS", "NO-ANTIBOT-HEADERS", "NO-ANTIBOT-CHUNKS"]
 source_paths = []
-
-[[exclusion]]
-subject = "What a connection holds after a function has logged something"
-reason = """On a server, the logger sends each line to administrators, to a client whose command is running, and to console clients
-during the call. In a client's connection, that can change m_Construct, m_Sequence, m_LastSendTime and m_Buffer with its
-blocks, and in a console connection m_State and m_aErrorString. No condition can name those connections yet, so what they
-hold after a log line is not described here."""
 
 [[exclusion]]
 subject = "What the Huffman tree and the lookup table contain"
