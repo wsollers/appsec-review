@@ -528,6 +528,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5294 | [Let a repaired comparison end a contradiction it checked again](#t-5294-let-a-repaired-comparison-end-a-contradiction-it-checked-again) | native | open |
 | T-5295 | [Finish the fallback for refused model calls](#t-5295-finish-the-fallback-for-refused-model-calls) | review | open |
 | T-5296 | [Complete the source-only judgment after its first reviews](#t-5296-complete-the-source-only-judgment-after-its-first-reviews) | review | open |
+| T-5297 | [Refute findings about code that no input can reach](#t-5297-refute-findings-about-code-that-no-input-can-reach) | native | open |
 
 ## Active entries
 
@@ -6973,6 +6974,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Generate the dossier page and PDF with `scripts/generate-job-dossiers.py`; after the first reviews, compare verdicts, gaps, tokens and time with the review's own results, and ask the user whether the verdict may do more than stand beside them.
 - **Done when:** The job has its dossier, and the user has decided on the future role of the verdict from real runs.
 - **Refs:** `docs/operations/job_source_only_judgment.md`, `src/appsec_review/jobs/job_source_only_judgment/judge.py`, `scripts/generate-job-dossiers.py`.
+
+### T-5297 — Refute findings about code that no input can reach
+
+- **State:** open
+- **Area:** native
+- **Why:** a finding is only refuted if an input of the comparison ran its lines. Code that nothing can reach never runs, so a finding there is always undecided, although it is a false positive.
+- **Scope:** Prove that the place is never reached, on a model in which every compiled definition of the place ends with an error instead. A definition where that changes nothing leaves the finding undecided. The error must be one that the frozen statement forbids, not one it excuses. Every path to the place needs a branch that an agreed input ran and left the other way, because otherwise the model of the branch itself is untested. Any run of the compiled program that reaches the place contradicts the proof, also one of the input search and one that proves nothing else. Give such a refutation its own mark in the result.
+- **Done when:** unit tests show a refutation for an unreachable place, and that a wrong model of the branch before it, an excused error, a definition without the place and a native run that reaches it each prevent one.
+- **Refs:** `src/appsec_review/lean/determination/reached.py`, `src/appsec_review/lean/determination/acceptance.py`, `docs/operations/job_lean_determination.md`
 
 ## Legacy backlog
 
