@@ -6,8 +6,10 @@ such as a ``std::string`` or a ``std::map``, and only change together.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from typing import Any
 
 from ..compare.inputs import NODE_LINKS, Buffer, Case
@@ -21,6 +23,7 @@ NULL: Pointer = (-1, 0)
 #: What a byte of an object belongs to: nothing, a number, or something that only changes as a whole.
 PADDING, NUMBER, FIXED = 0, 1, 2
 LINKED = ("DW_TAG_pointer_type", "DW_TAG_reference_type", "DW_TAG_rvalue_reference_type")
+_CLASS = re.compile(r'identifier: "(_ZTS[^"]+)"')
 
 
 @dataclass(frozen=True)
@@ -43,8 +46,17 @@ class Types:
     def __init__(self, module: Module) -> None:
         self.module = module
         self.known: dict[int | None, tuple[Cell, ...]] = {}
-        #: Whether an object of the module can have a ``std::map`` or a ``std::set``.
-        self.trees = any('name: "_Rb_tree<' in text for text in module.meta.values())
+
+    @cached_property
+    def trees(self) -> bool:
+        """Whether an object of the module can have a ``std::map`` or a ``std::set``."""
+        return any('name: "_Rb_tree<' in text for text in self.module.meta.values())
+
+    @cached_property
+    def classes(self) -> dict[str, int]:
+        """The classes that the module defines, by the identifier that they have in every file."""
+        return {found[1]: ref for ref, text in self.module.meta.items()
+                if (found := _CLASS.search(text)) and "DIFlagFwdDecl" not in text}
 
     def numbers(self, ref: int | None) -> bool:
         """Whether a pointer to this type leads to plain numbers, or to an array of them. ``void`` counts as bytes."""

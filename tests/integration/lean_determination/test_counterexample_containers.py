@@ -41,7 +41,7 @@ from appsec_review.lean.determination.model import ModelVariable, RegisterLayout
 from appsec_review.lean.determination.outside import Outside, Signature
 from appsec_review.lean.determination.proposition import Property
 from appsec_review.lean.determination.repair import Attempt
-from appsec_review.lean.determination.statement_check import map_problem
+from appsec_review.lean.determination.statement_check import map_problem, state_problem
 from appsec_review.lean.determination.vocabulary import FactPart, ModelErrorKind, ReproductionLevel, RunEnding
 from appsec_review.lean.extract.capture import CompileUnit, capture
 from appsec_review.lean.extract.debuginfo import parameters
@@ -310,7 +310,7 @@ struct mark item(struct mark mark, unsigned int n) {{
 
 def with_map(tmp_path: Path, kind: str, when: str) -> Question:
     """``item(m, n)``, which reads ``row[n]`` out of bounds for some ``n`` if ``when`` is true of the map."""
-    text = f"""#include <map>
+    return in_cpp(tmp_path, f"""#include <map>
 #include <string>
 std::map<{kind}> whole_type() {{ return {{}}; }}
 extern "C" const char row[4] = "abc";
@@ -318,9 +318,13 @@ extern "C" char item(const std::map<{kind}> &m, unsigned n) {{
   if ({when}) return row[n];
   return 0;
 }}
-"""
+""", 6)
+
+
+def in_cpp(tmp_path: Path, text: str, line: int) -> Question:
+    """``item`` in a C++ file, with an out-of-bounds read claimed on that line."""
     unit = "src/row.cpp"
-    asked = replace(question(tmp_path / "records", line=6), comparer=compile_and_model(tmp_path, {unit: text}, (unit, ())),
+    asked = replace(question(tmp_path / "records", line=line), comparer=compile_and_model(tmp_path, {unit: text}, (unit, ())),
                     key=(unit, "item"))
     return replace(asked, functions=tuple(replace(row, unit=unit, source_path=unit) for row in asked.functions),
                    claim=replace(asked.claim, locations=tuple(replace(row, path=unit) for row in asked.claim.locations)))
@@ -360,6 +364,27 @@ def test_a_failure_confirms_only_with_a_map_that_a_program_can_build(less: str, 
     assert example is not None and example.native is not None and example.native.reproduced
     assert example.native.map_keys_ascending is ascending
     assert (map_problem(example.native, asked.contract) is None) is bool(ascending)
+
+
+@pytest.mark.parametrize("kind, known", (("std::list<int>", False), ("std::string", True)), ids=("list", "string"))
+def test_a_failure_confirms_only_with_a_library_object_that_a_program_can_have(kind: str, known: bool, tmp_path: Path) -> None:
+    """The bound is enough while ``held`` is empty. The search can build a string with text in it, but no list.
+
+    What it has for the list is the state before the constructor ran, in which the list doesn't look empty.
+    """
+    asked = about(in_cpp(tmp_path, f"""#include <list>
+#include <string>
+static {kind} held;
+extern "C" char item(const char *row, unsigned n) {{
+  return row[n + (held.begin() == held.end() ? 0 : 1)];
+}}
+""", 5), "plain(row, n.toNat + 1)")
+    result = search(asked, FEW)
+    example = result.counterexample
+    assert not result.reason and not result.disagreements and result.as_claimed, result
+    assert example is not None and example.native is not None and example.native.reproduced
+    assert example.native.unproven_state is not None and len(example.native.unproven_state) == (not known)
+    assert (state_problem(example.native) is None) is known
 
 
 def test_lean_and_the_search_read_a_map_with_string_keys_alike(tmp_path: Path) -> None:

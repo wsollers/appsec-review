@@ -73,7 +73,15 @@ from .result import (
 )
 from .searching import third_party_code, why_not_met
 from .source_lists import left_out
-from .statement_check import FINDING, has_known_caller, input_limits_sha256, map_problem, reported_inputs, start_problem
+from .statement_check import (
+    FINDING,
+    has_known_caller,
+    input_limits_sha256,
+    map_problem,
+    reported_inputs,
+    start_problem,
+    state_problem,
+)
 from .tracing import follow_claim, functions_at, removal_neighbours, why_unclear
 from .unmodeled import may_wait, never_ends, not_modeled, why_may_wait
 from .vocabulary import (
@@ -907,7 +915,8 @@ def _confirmation_problems(result: DeterminationResult, claim: Claim, propositio
     if example.native is None or not example.native.reproduced:
         yield "the counterexample was not reproduced in the native code"
     else:
-        for problem in (start_problem(example.native, state.contract), map_problem(example.native, state.contract)):
+        for problem in (start_problem(example.native, state.contract), map_problem(example.native, state.contract),
+                        state_problem(example.native)):
             if problem is not None:
                 yield problem
         yield from why_no_program_ends(example, proposition, state)
@@ -963,6 +972,10 @@ def _undecided_problems(result: DeterminationResult, claim: Claim, proposition: 
             example is None or example.native is None or not example.native.reproduced
             or map_problem(example.native, state.contract) is None):
         yield "the result keeps no failure of a run that started with an unchecked std::map"
+    if reason is UndecidedReason.LIBRARY_STATE_NOT_CHECKED and (
+            example is None or example.native is None or not example.native.reproduced
+            or state_problem(example.native) is None):
+        yield "the result keeps no failure of a run that started with an unchecked library object in a variable"
     if reason is UndecidedReason.EXCEPTION_MAY_BE_CAUGHT and (
             example is None or not why_no_program_ends(example, proposition, state)):
         yield "the result keeps no exception that is not shown to end a program"

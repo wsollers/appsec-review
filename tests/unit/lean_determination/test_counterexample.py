@@ -851,8 +851,22 @@ def test_an_input_with_a_map_that_a_program_can_build_is_preferred(
     example = result.counterexample
     assert result.as_claimed and example is not None and example.native is not None
     assert example.native.map_keys_ascending is ordered
-    assert sum("maps are not known to be in order" in note for note in result.entry_notes) == (0 if ordered else notes)
+    assert sum("no program is known to have" in note for note in result.entry_notes) == (0 if ordered else notes)
     assert not ordered or int(next(v.value for v in example.inputs if v.name == "n"), 16) >= least
+
+
+@pytest.mark.parametrize("started, notes", ((False, 0), (True, 1)), ids=("the function", "an entry"))
+@pytest.mark.parametrize("least, known", ((3, True), (10**10, False)), ids=("some", "none"))
+def test_an_input_with_library_objects_that_a_program_can_have_is_preferred(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, started: bool, notes: int, least: int, known: bool) -> None:
+    wrong = ("rows: std::list<int>",)
+    monkeypatch.setattr(C, "unproven", lambda case, *_: () if case.args[1][1] >= least else wrong)
+    result = search(question(tmp_path, entry=started), FEW)
+    example = result.counterexample
+    assert result.as_claimed and example is not None and example.native is not None
+    assert example.native.unproven_state == (() if known else wrong)
+    assert sum("no program is known to have" in note for note in result.entry_notes) == (0 if known else notes)
+    assert not known or int(next(v.value for v in example.inputs if v.name == "n"), 16) >= least
 
 
 def test_finding_nothing_gives_no_evidence(tmp_path: Path) -> None:

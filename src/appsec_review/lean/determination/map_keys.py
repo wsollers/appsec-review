@@ -34,7 +34,7 @@ MAP, HEAD = 48, 8
 #: The colors of a node, as they are stored.
 RED, BLACK = 0, 1
 #: The type that ``std::string`` is an abbreviation of. Other strings compare or are stored in another way.
-_STRING = re.compile(r"basic_string<char, std::char_traits<char>, std::allocator<char> ?>")
+STRING = re.compile(r"basic_string<char, std::char_traits<char>, std::allocator<char> ?>")
 _SIGNED = {"DW_ATE_signed": True, "DW_ATE_signed_char": True, "DW_ATE_unsigned": False, "DW_ATE_unsigned_char": False,
            "DW_ATE_UTF": False, "DW_ATE_boolean": False}
 
@@ -211,7 +211,7 @@ def key_of(types: Types, tree: dict[str, Any]) -> Key | None:
     d = m.di(key) or {}
     if d.get("tag_") == "DIBasicType" and d.get("encoding") in _SIGNED:
         return _number(types.size(key), _SIGNED[d["encoding"]], 2 if d["encoding"] == "DW_ATE_boolean" else None)
-    if _STRING.fullmatch(str(d.get("name", ""))) and types.size(key) == 32 and _in_std(types, d):
+    if STRING.fullmatch(str(d.get("name", ""))) and types.size(key) == 32 and _in_std(types, d):
         return text_at
     return None
 

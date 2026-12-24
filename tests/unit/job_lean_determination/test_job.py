@@ -169,6 +169,14 @@ def test_a_failure_on_a_map_whose_keys_nobody_checked_confirms_nothing(tmp_path:
     assert ("table of parse" in done.results["V-1"].explanation) is (decided[0] == "undecided")
 
 
+@pytest.mark.parametrize("found", [("rows: std::list<int>",), None], ids=["unknown-state", "not-checked"])
+def test_a_failure_with_a_library_object_that_no_program_may_have_confirms_nothing(
+        tmp_path: Path, found: tuple[str, ...] | None) -> None:
+    done = run(tmp_path, one(), searched=lambda _, statement: fails(statement, replace(native(), unproven_state=found)))
+    assert done.decided == {"V-1": ("undecided", "library_state_not_checked")} and not done.writer.requests
+    assert ("std::list<int>" in done.results["V-1"].explanation) is (found is not None)
+
+
 @pytest.mark.parametrize("start, decided", [("parse", ("confirmed", None)),
                                             ("read_u16", ("undecided", "counterexample_not_from_entry"))])
 def test_a_failure_in_an_internal_function_has_to_be_reached_from_an_entry_function(

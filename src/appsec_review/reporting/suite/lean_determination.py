@@ -536,6 +536,9 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
         "The failing input has a map that may not exist",
         "In every std::map that a program builds, the keys are in order. In this input they are not, or their order "
         "could not be checked."),
+    _R.LIBRARY_STATE_NOT_CHECKED: ReasonText(
+        "The failing input has a library object that may not exist",
+        "A global variable holds an object of the standard library. No program is known to have it as this input does."),
     _R.EXCEPTION_MAY_BE_CAUGHT: ReasonText(
         "The exception may be handled",
         "The function throws on an allowed input. Nothing shows that this ends one of the programs."),
