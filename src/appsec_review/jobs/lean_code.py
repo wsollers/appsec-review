@@ -6,18 +6,17 @@ result can dismiss a finding. If the rule behind it is corrected, the job has to
 
 The identity of a job covers
 
-- the Python files of its folder and all project code they import, directly or through other files. A file in
-  the folder of a job that is not a Lean job counts, but what it imports in turn does not;
+- the Python files of its folder and all project code they import, directly or through other files, also from
+  the folders of other jobs;
 - the other files in the Lean folders among these, such as headers, Lean modules and the scripts that run in a
   container;
-- the schemas and the files below ``data/lean`` that the Lean code names;
+- the files below ``data/lean`` that the Lean code names, and the Lean schemas if it names one;
 - what the job's model workers are told, and the form of their answers.
 
 ``GENERAL_CODE`` is left out: every job of the application uses it, and none repeats because of it.
 """
 from __future__ import annotations
 
-import ast
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,14 +33,18 @@ from appsec_review.storage.atomic import canonical_json_sha256, platform_file_sh
 InputIdentity = Callable[[Path | None, Path, Path], str]
 
 LEAN_CODE = ("jobs/job_lean_", "jobs/lean_", "lean/")
-JOB_FOLDERS = "jobs/job_"
 GENERAL_CODE = (
     "__init__.py", "application_paths.py", "config/", "container_runtime/", "guidance/", "inference/", "interchange.py",
     "jobs/__init__.py", "jobs/artifacts.py", "observability/", "runtime/", "signing/", "storage/",
 )
 SCHEMAS_DIR = "docs/schemas/lean"
-_SCHEMA = re.compile(r"[\w.-]+\.schema\.json")
 _DATA = re.compile(r"data/lean/[\w./-]+")
+_IMPORT = re.compile(
+    r"^[ \t]*(?:from[ \t]+(?P<dots>\.*)(?P<module>[\w.]*)[ \t]+import[ \t]+(?P<names>\((?:[^()#]|#.*\n)*\)|.*)"
+    r"|import[ \t]+(?P<modules>.*))", re.MULTILINE)
+_COMMENT = re.compile(r"#.*|[()]")
+_TEXT = re.compile(r"""["']([\w./-]+)["']""")
+_SCHEMA = re.compile(r"[\w./-]+\.schema\.json")
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,23 +56,29 @@ class _Module:
 _modules: dict[tuple[str, str], _Module] = {}
 
 
+def _names(listed: str) -> list[str]:
+    return [row.split()[0] for row in _COMMENT.sub("", listed).split(",") if row.strip()]
+
+
 def _read(package: Path, name: str) -> _Module:
-    """What the module file ``name`` imports, also inside its functions, and the texts written in it."""
+    """What the module file ``name`` imports, also inside its functions, and the single words and paths it quotes.
+
+    Searching the text takes a small part of the time that parsing it does, and a key needs hundreds of files.
+    """
     path = package / name
     key = name, platform_file_sha256(path)
     if key not in _modules:
         parents = ("appsec_review", *Path(name).parent.parts)
-        imports, strings = set(), set()
-        for node in ast.walk(ast.parse(path.read_bytes())):
-            if isinstance(node, ast.Import):
-                imports.update(row.name for row in node.names)
-            elif isinstance(node, ast.ImportFrom):
-                start = parents[:len(parents) - node.level + 1] if node.level else ()
-                module = ".".join((*start, *filter(None, (node.module,))))
-                imports.update((module, *(f"{module}.{row.name}" for row in node.names)))
-            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-                strings.add(node.value)
-        _modules[key] = _Module(frozenset(imports), frozenset(strings))
+        text = path.read_text(encoding="utf-8")
+        imports: set[str] = set()
+        for found in _IMPORT.finditer(text):
+            if found["modules"] is not None:
+                imports.update(_names(found["modules"]))
+                continue
+            start = parents[:len(parents) - len(found["dots"]) + 1] if found["dots"] else ()
+            module = ".".join((*start, *filter(None, (found["module"],))))
+            imports.update((module, *(f"{module}.{row}" for row in _names(found["names"]))))
+        _modules[key] = _Module(frozenset(imports), frozenset(_TEXT.findall(text)))
     return _modules[key]
 
 
@@ -113,9 +122,8 @@ def _workers(job_id: str, strings: frozenset[str], repository_root: Path) -> dic
         if worker.job.startswith("job_lean_") and (worker.job == job_id or name in strings)}
 
 
-def lean_code(job_id: str, repository_root: Path) -> Mapping[str, Any]:
-    """The files that decide what this job publishes, with their digests, and what its workers are told."""
-    package = _package(job_id, repository_root)
+def _used_modules(job_id: str, package: Path) -> dict[str, _Module]:
+    """The modules in the folder of this job and all that they import, without the general code."""
     existing = frozenset(path.relative_to(package).as_posix() for path in package.rglob("*.py"))
     waiting = [path.relative_to(package).as_posix() for path in (package / "jobs" / job_id).glob("*.py")]
     used: dict[str, _Module] = {}
@@ -124,15 +132,24 @@ def lean_code(job_id: str, repository_root: Path) -> Mapping[str, Any]:
         if name in used:
             continue
         used[name] = _read(package, name)
-        if name.startswith(LEAN_CODE) or not name.startswith(JOB_FOLDERS):
-            waiting += (found for found in _imported(used[name], existing) if not found.startswith(GENERAL_CODE))
+        waiting += (found for found in _imported(used[name], existing) if not found.startswith(GENERAL_CODE))
+    return used
+
+
+def lean_code(job_id: str, repository_root: Path) -> Mapping[str, Any]:
+    """The files that decide what this job publishes, with their digests, and what its workers are told."""
+    package = _package(job_id, repository_root)
+    used = _used_modules(job_id, package)
     lean = [name for name in used if name.startswith(LEAN_CODE)]
     files = {f"src/appsec_review/{name}": package / name for name in used}
     files |= {f"src/appsec_review/{path.relative_to(package).as_posix()}": path
               for folder in {Path(name).parent for name in lean} - {Path("jobs")} for path in _beside(package / folder)}
     strings = frozenset().union(*(used[name].strings for name in lean))
-    named = [repository_root / SCHEMAS_DIR / text for text in strings if _SCHEMA.fullmatch(text)]
-    for place in (repository_root / text for text in strings if _DATA.fullmatch(text)):
+    places = {text for text in strings if _DATA.fullmatch(text)}
+    if any(_SCHEMA.fullmatch(text) for text in strings):
+        places.add(SCHEMAS_DIR)
+    named: list[Path] = []
+    for place in (repository_root / text for text in places):
         named += _files_below(place) if place.is_dir() else [place]
     files |= {path.relative_to(repository_root).as_posix(): path for path in named if path.is_file()}
     return {"files": {name: platform_file_sha256(path) for name, path in files.items()},
