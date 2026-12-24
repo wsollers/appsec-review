@@ -684,20 +684,36 @@ class ProofChecker:
             return self._kept[key]
 
     def _mounts(self, work: _Work, model: CompiledModel, question: Question | None, proof: _Proof) -> list[Mount]:
-        """What ``proof`` may import. Lean takes a package from one folder only, so its modules share one."""
+        """What ``proof`` may import. Lean takes a package from the first folder that has it, so its modules share one."""
         mounts = [_model_mount(model)]
+        if _uses_library(proof.reach):
+            mounts.insert(0, Mount(self._library_for(work, model), "/library"))
         if question is not None and _uses_statement(question, proof.reach):
             mounts.append(_statement_mount(question))
-        if _uses_library(proof.reach):
-            mounts.append(Mount(self._proof_library()[0], "/library"))
         if proof.parts:
             folder = work.folder("modules")
             for row in proof.parts:
-                path = Path("out", *row.module.split(".")).with_suffix(".olean")
-                (folder / path).parent.mkdir(parents=True, exist_ok=True)
-                os.link(row.folder / path, folder / path)
+                _link(row.folder, folder, [Path("out", *row.module.split(".")).with_suffix(".olean")])
             mounts.append(Mount(folder, "/proof"))
         return mounts
+
+    def _library_for(self, work: _Work, model: CompiledModel) -> Path:
+        """The compiled lemma library. If the model's folder has more modules of a package that both have, such as
+        a statement's helpers from an earlier version, the result is a folder with those as well.
+
+        A module that both have is the library's. If its text were another one than the statement's, the
+        comparison with the statement's own environment would refuse the proof.
+        """
+        library = self._proof_library()[0]
+        ours = _compiled_files(library)
+        packages = {_package(path) for path in ours}
+        others = [path for path in _compiled_files(model.folder) - ours if _package(path) in packages]
+        if not others:
+            return library
+        folder = work.folder("library")
+        _link(library, folder, ours)
+        _link(model.folder, folder, others)
+        return folder
 
     def _proof_library(self) -> tuple[Path, str]:
         """The compiled lemma library and the digest of its text. Compiled when a proof first imports it."""
@@ -743,6 +759,20 @@ def _new_folder(parent: Path, name: str) -> Path:
     return folder
 
 
+def _compiled_files(folder: Path) -> frozenset[Path]:
+    return frozenset(path.relative_to(folder) for path in (folder / "out").rglob("*.olean"))
+
+
+def _package(compiled: Path) -> str:
+    return compiled.parts[1].removesuffix(".olean")
+
+
+def _link(source: Path, folder: Path, files: Iterable[Path]) -> None:
+    for path in files:
+        (folder / path).parent.mkdir(parents=True, exist_ok=True)
+        os.link(source / path, folder / path)
+
+
 def _support(manifest: ModelManifest | None) -> frozenset[str]:
     """The support library's modules, or none when this is not the library the model was made with."""
     same = manifest is None or manifest.support_library.sha256 == support_digest()
@@ -780,7 +810,9 @@ def _check_names(statement: LeanStatement, others: Iterable[str]) -> None:
     taken = {PROOF_MODULE, PROOF_LIBRARY_ROOT, *(name.split(".")[0] for name in others)}
     own = {row.name.split(".")[0] for row in statement.modules}
     root = statement.module.split(".")[0]
-    if clash := sorted(own & taken | {root} & (taken | own)):
+    # The library may have newer versions of the statement's own modules, but not of the statement.
+    library = {name.split(".")[0] for name in proof_library_modules()}
+    if clash := sorted(own & taken | {root} & (taken | own | library)):
         raise UnusableQuestion(f"a module of the statement is under {clash[0]}, where Lean would look for another package")
 
 
@@ -812,7 +844,7 @@ def _importable(model: CompiledModel, question: Question | None) -> frozenset[st
     support = _support(model.manifest)
     statement = question.statement if question is not None else None
     return frozenset((*(row.module for row in (model.manifest.modules if model.manifest else ())), *support,
-                      *(proof_library_modules() if support else ()),
+                      *(name for name in (proof_library_modules() if support else ()) if _uses_library((name,))),
                       *((*statement.sources, *statement.imports) if statement is not None else ())))
 
 

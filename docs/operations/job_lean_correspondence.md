@@ -78,6 +78,9 @@ At each call the arguments and the memory behind them must agree:
 - **The number of calls**, also before an error. Only errors that the compiled program cannot notice, such as an
   index past the end of an array inside a structure, may stop the model after fewer calls. The model may never
   make more calls than the program.
+- **The calls before a value that was never set is read.** The build with AddressSanitizer runs on after such a
+  read, so the build with MemorySanitizer counts here. It records its calls too. If it makes one that the model
+  leaves out, that is a disagreement, although both sides then report the same error.
 
 The deliberately wrong models of such a function always include three about the outside code: its answer is off
 by one, what it writes is lost, and it gets a changed argument.
@@ -95,13 +98,16 @@ If a function calls one of them by name, all its outside functions get **chosen 
 
 Such a record says that the model and the code agree when the outside functions behave as the assumptions say. It
 says nothing about whether they really do, so their descriptions keep `not_run`. Three things are never chosen: an
-exception, an object that a library keeps for itself, and what a call reads. An input is inconclusive if no
+exception, an object that a library keeps for itself, and what a call reads. A change behind two pointers may
+never be chosen either. `untried` in `replaced` lists the clauses of the assumption that possibly no answer used, so
+the record says nothing about how the function goes on after them. An input is inconclusive if no
 allowed answer is found or a run makes more than 64 calls. A function stays at `none`, with the reason, if one of
 its outside functions has no description that this works with. The stand-ins change only memory that the call can
 reach through its arguments, so the comparison says nothing about code that depends on other changes.
 
 Sometimes only a pointer can lead to an outside function that is never run, or whose arguments or result an answer
-cannot hold, such as a `double`. The comparison then uses the real answers for the others. The compiled program
+cannot hold, such as a `double`. (An assumption about such a function is never tested, which affects no other
+function.) The comparison then uses the real answers for the others. The compiled program
 stops at a call of such a function, and `replaced` lists it with 0 answers:
 
 - If the model makes that call too, the input says nothing.
@@ -140,6 +146,32 @@ A record without it, or with another one, is made again.
 The function keeps its level, because its model got the real answers and not those of the assumption. The one
 exception are [chosen answers](#resume-and-invalidation).
 
+### Checking a C function for every input within bounds
+
+The library `src/appsec_review/lean/extract/bounded.py` goes further than single inputs for some C functions. No job
+runs it yet. It prints the form that the Lean model is made from as C, next to the original function, and
+[CBMC](../architecture/cbmc-bounded-analysis.md) searches every input within the bounds for one where the model
+reports no error and the function breaks a rule of C, returns something else or leaves other memory.
+
+| Function of Smoke C++ (`src/util.c`, `944563f`) | Largest object | Result | Wrong rules noticed | Time |
+| --- | --- | --- | --- | --- |
+| `checked_tile_bytes` | 8 bytes | no difference | 8 of 8 | 108 s |
+| `legacy_copy` | 8 bytes | no difference | 2 of 3 | 69 s |
+
+The third wrong rule for `legacy_copy` drops the limit of an array member, and that function has none. The check also
+lists every way through a function that no input within the bounds takes. `checked_tile_bytes` has one, `total == 0`
+after its factors were checked, which can never be true.
+
+- **A copy is expensive.** With 16 bytes `legacy_copy` was not decided in 90 seconds, so 8 to 16 bytes is what this
+  can do for a copy of any length. When time or memory runs out, the result says "not decided" and never "no difference".
+- **It does not check the Lean text or the Lean library.** The C text is a second reading of the same form, so it
+  finds errors made before that form, such as a wrong operator, size or offset.
+- **It does not show that an error the model reports is real.** Those inputs are left out.
+- **Left out as well:** pointers to memory that is gone, read-only memory, alignment, C++ and every function with
+  a statement that has no C version here. The check refuses such a function and names the reason.
+- **One known difference:** the model allows `memcpy` with the same address twice, as LLVM does. The C standard
+  does not, so a finding about that alone cannot be decided with the model.
+
 ### Which build is compared
 
 The native side is an unoptimized test build and never the shipped program. Both sides come from the same
@@ -147,8 +179,8 @@ source and the same compiler arguments, those of the project's own build. If the
 after them, for the model and for the native side. The comparison then adds:
 
 - AddressSanitizer and UndefinedBehaviorSanitizer in one build, and MemorySanitizer in a second one. If the model
-  stops because a value was never set, MemorySanitizer must confirm the place. If the other build stopped at
-  another error, which may have come first, the input is inconclusive.
+  stops because a value was never set, MemorySanitizer must confirm the place and the calls before it. If the
+  other build stopped at another error, which may have come first, the input is inconclusive.
 - A fixed pattern in all memory that was never set: new heap storage, and local variables whenever their lifetime
   starts or ends. A byte that only one side has set is therefore visible.
 - `-D__always_inline__=__unused__`, which gives functions of the C++ library code of their own when the
@@ -387,7 +419,9 @@ it was in all but two cases: the model and the code disagree this time, or the f
 and now can. The second case happens when a new assumption makes chosen answers possible.
 
 A record with chosen answers is not kept if the Lean text they were chosen from has changed, or if the saved round
-does not say what the text was. The new result replaces it, even if that is `none`.
+does not say what the text was. The new result replaces it, even if that is `none`. Several assumptions can be about
+one function, because files declare it with different types. `replaced` then names all of them in `assumption_ids`,
+and the record is not kept if one of them changed, was added or was removed.
 
 `correspondence-round-items.json` lists what happened to every record and why. The transcript behind a
 kept record stays with the run that made it.

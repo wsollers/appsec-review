@@ -93,18 +93,18 @@ def outside_calls(library: Library, key: Key) -> tuple[Outside, ...]:
     return _outside_calls(library, key, partial(_outside, library.project))
 
 
-def chosen_calls(library: Library, key: Key, described: Container[tuple[str, str]]) -> tuple[Outside, ...]:
+def chosen_calls(library: Library, key: Key, described: Container[tuple[str, str, str]]) -> tuple[Outside, ...]:
     """The calls that the model of ``key`` leaves outside, when no real function runs and each case brings
     the answers along.
 
-    Only a description can say what an answer may be, so ``described`` holds the function and the argument
-    letters of each call that has one."""
+    Only a description can say what an answer may be, so ``described`` holds the function and the letters of
+    the arguments and the result of each call that has one."""
 
     def answer(_: str, name: str, text: str, variadic: bool) -> Outside:
         if "@" in name:
             raise NotRecorded(f"calls {name}, which other files cannot call")
         arguments, results = letters(text)
-        if (name, arguments) not in described:
+        if (name, arguments, results) not in described:
             raise NotRecorded(f"calls {name}, and no assumption says in Lean what it may answer")
         return Outside(name, name, arguments, results, 0, variadic, True)
 

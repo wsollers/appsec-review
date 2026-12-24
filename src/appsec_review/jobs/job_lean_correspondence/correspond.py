@@ -124,24 +124,29 @@ class _Results:
     keep: Callable[[str, str], None]
 
     def done(self, name: str, result: Comparison, extra_ms: int = 0) -> None:
-        """``extra_ms`` is the time of failed attempts, which the comparison library does not know about."""
-        out = self.out
-        if name in out.kept and self._gives_way(name, result):
-            out.kept = tuple(row for row in out.kept if row != name)
-            out.overturned = (*out.overturned, name)
+        """``extra_ms`` is the time of failed attempts, which the comparison library does not know about.
+
+        Changes nothing if the outcome can't be written, because then only this function may stay without one."""
+        out, described = self.out, self.out.described
+        overturned = name in out.kept and self._gives_way(name, result)
+        if overturned:
             # The new record has the ID of the old one. What its calls showed takes the place of reasons for not knowing.
             old = {tests_id(item, out.records[name]) for item in needed(self.state.manifest, name, self.rows)}
-            out.described = {k: row for k, row in out.described.items() if k not in old or row.not_run is None}
-        if name in out.kept:
+            described = {k: row for k, row in described.items() if k not in old or row.not_run is None}
+        if name in out.kept and not overturned:
             record, spent = out.records[name], round(result.seconds * 1000) + extra_ms
         else:
             record, spent = _timed(correspondence(self.state, name, result, self.harness), extra_ms), 0
         found = [from_comparison(self.state, self.harness, self.rows[item], record, result, cost)
-                 for item, cost in self._missing(name, record, spent)]
+                 for item, cost in self._missing(name, record, spent, described)]
+        _read_back({name: record}, {row.tests_id: row for row in found})
         if result.transcript:
             self.keep(result.transcript_sha256, result.transcript)
+        if overturned:
+            out.kept = tuple(row for row in out.kept if row != name)
+            out.overturned = (*out.overturned, name)
         out.records[name] = record
-        out.described |= {row.tests_id: row for row in found}
+        out.described = described | {row.tests_id: row for row in found}
 
     def _gives_way(self, name: str, result: Comparison) -> bool:
         tested = self.out.records[name].tested
@@ -155,16 +160,27 @@ class _Results:
         else:
             out.records[name] = unfinished(self.state, name, self.harness, why, spent_ms)
         record = out.records[name]
-        for item, cost in self._missing(name, record, spent_ms if kept else 0):
+        for item, cost in self._missing(name, record, spent_ms if kept else 0, out.described):
             row = not_run(self.state, self.rows[item], record, self.rows[item].why or LATER + why, cost)
             out.described[row.tests_id] = row
         return not kept
 
-    def _missing(self, name: str, record: FunctionCorrespondence, spent_ms: int) -> list[tuple[str, Cost]]:
-        """The descriptions still without a document, each with its share of time that no record counts."""
-        found = [item for item in needed(self.state.manifest, name, self.rows) if tests_id(item, record) not in self.out.described]
+    def _missing(self, name: str, record: FunctionCorrespondence, spent_ms: int,
+                 described: Mapping[str, DescriptionTests]) -> list[tuple[str, Cost]]:
+        """The descriptions without a document in ``described``, each with its share of time that no record counts."""
+        found = [item for item in needed(self.state.manifest, name, self.rows) if tests_id(item, record) not in described]
         share = round(spent_ms / max(1, len(found)))
         return [(item, Cost(wall_ms=share, container_ms=share)) for item in found]
+
+
+def _read_back(records: Mapping[str, FunctionCorrespondence], described: Mapping[str, DescriptionTests]) -> None:
+    """Raise if one of them breaks its format, so that it stops here and not in a later job."""
+    for name, record in records.items():
+        if FunctionCorrespondence.from_mapping(record.to_dict()) != record:
+            raise ValueError(f"the record of {name} does not survive being written")
+    for name, tests in described.items():
+        if DescriptionTests.from_mapping(tests.to_dict()) != tests:
+            raise ValueError(f"the record of {name} does not survive being written")
 
 
 @dataclass
@@ -279,7 +295,7 @@ class ComponentUpdate:
             saved = {row.tests_id: row for row in previous.description_tests}
         rows = descriptions(state)
         for name, record in list(kept.items()):
-            if outdated := outdated_answers(record, rows, saved):
+            if outdated := outdated_answers(state, record, rows, saved):
                 del kept[name]
                 self.planned[name] = replace(
                     self.planned[name], action=UpkeepAction.REDO,
@@ -426,13 +442,7 @@ class ComponentUpdate:
         out.without_image = self.without_image
         out.blocked = self.blocked if self.left.keys() - self.failed.keys() - self.mismatched.keys() else ""
         out.items = _items(out, self.planned)
-        # Read every record back, so that one that breaks the format stops here and not in a later job.
-        for name, record in out.records.items():
-            if FunctionCorrespondence.from_mapping(record.to_dict()) != record:
-                raise ValueError(f"the record of {name} does not survive being written")
-        for name, tests in out.described.items():
-            if DescriptionTests.from_mapping(tests.to_dict()) != tests:
-                raise ValueError(f"the record of {name} does not survive being written")
+        _read_back(out.records, out.described)
         for item in out.items:
             RoundItem.from_mapping(plain(item), "item")
         return out

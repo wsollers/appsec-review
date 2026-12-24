@@ -993,21 +993,33 @@ class ReplacedCalls:
     ``recorded`` counts answers that the real function had given to the same call. ``chosen`` counts
     answers that were picked because they satisfy the description. Both count agreed inputs only, so a
     function with neither was never part of the evidence.
+
+    ``assumption_id`` is the description of the function. Where several are about it, as when files declare
+    it with different types, ``assumption_ids`` has them all instead. ``untried`` has the clauses that chosen
+    answers may never have used: the evidence doesn't show what the caller does when the function does that.
     """
 
     symbol: str
     assumption_id: str | None
     recorded: int
     chosen: int
+    assumption_ids: tuple[str, ...] = optional_field(())
+    untried: tuple[str, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> ReplacedCalls:
         read = Fields(raw, where)
         result = cls(read.text("symbol", 5000), read.optional("assumption_id", read.identifier),
-                     read.integer("recorded"), read.integer("chosen"))
+                     read.integer("recorded"), read.integer("chosen"),
+                     read.optional("assumption_ids", lambda name: read.scalars(name, "identifier")) or (),
+                     read.optional("untried", lambda name: read.scalars(name, "text")) or ())
         read.done()
-        if result.chosen and result.assumption_id is None:
+        if result.assumption_ids and (result.assumption_id is not None or len(result.assumption_ids) < 2):
+            raise ValueError(f"{where} has to name one assumption about {result.symbol}, or several")
+        if result.chosen and result.assumption_id is None and not result.assumption_ids:
             raise ValueError(f"{where} has chosen answers for {result.symbol}, which no assumption describes")
+        if result.untried and not result.chosen:
+            raise ValueError(f"{where} has no chosen answers for {result.symbol}, so none left anything untried")
         return result
 
 
