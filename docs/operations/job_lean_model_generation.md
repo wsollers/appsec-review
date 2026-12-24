@@ -163,15 +163,19 @@ of the build has an option that loads code into the compiler or takes more optio
 that `job_cpp_compiled_analysis` left out of the command. A response file (`@file`) is not expanded, even
 if the build capture saved its contents, so a build that uses response files gets no models for those files.
 
-A header that CMake precompiled is included as text, with the file's own options. The precompiled file itself
-fits only the build's options: Clang refuses one made with `-O2` in a compile without optimization. The text
-is known if the command also includes the header that the precompiled file is named after, as CMake writes it
-(`cmake_pch.hxx` for `cmake_pch.hxx.pch`). A file counts as not compiled, with the reason in the gap, if
+A file that CMake built with a precompiled header is compiled with the text of the headers that this was made
+from, in the same order and with the file's own options. The precompiled file itself fits only the build's
+options: Clang refuses one made with `-O2` in a compile without optimization. `job_cpp_compiled_analysis` puts
+the headers into the command ([C++ compiled analysis](cpp-compiled-analysis.md)). A command that it published
+before it did so names CMake's wrapper, whose headers can't be found here, and the file then counts as not
+compiled. Repeating `job_cpp_compiled_analysis` corrects that. A file also counts as not compiled, with the
+reason in the gap, if its command loads a precompiled header without naming the header it was made from.
 
-- its command names a precompiled header without including that header,
-- the text of the header is missing, or
-- its command includes other headers as well. Clang loads the precompiled file before all of them, so their
-  order would not be the same.
+For every other header that a command includes with `-include`, Clang gets the text too, even if a precompiled
+file (`.pch` or `.gch`) lies next to it.
+
+The files of a project are compiled in as many container runs as they need. The image ends a run after 600
+seconds, so a run begins no other file after 240, and the next run does the files that are left.
 
 ### Whether the build has the same code
 
@@ -841,6 +845,10 @@ it calls. While the list is not empty, no out-of-bounds finding about the functi
 | Loop over an array member, such as `for (char &c : row.name)`, or the loop with which the compiler builds, copies or destroys its elements | The pointer starts and ends at constant distances from the same address, the loop stops when it equals the end, and every element in between is inside the member. |
 | The last member of a class that a parameter of the function points to, such as `name` in `rename(Row *row, unsigned i)` | The member ends exactly where the class ends. A proof also covers memory in which only this one object exists, and there the end of the member is the end of the memory. The same goes for a first member and an access before it. |
 | Call through a pointer that gets a part of an object | No function with an assumption and no library rule has the type of the call. A modeled function behind the pointer has a list of its own. Any other address ends in a call without an assumption, about which nothing can be proved. |
+| Call of a function outside the model that gets a pointer into a member, or could find one in memory | The contract describes the function, and each range that the description names after `requires`, `changes`, `releases`, `format` or `scan` stays in the member that its pointer was made for. A length counts if it is constant or bounded at the call. A call that ends the program has to get no pointer into a member. |
+
+A length also counts as constant if it comes from a modeled function that returns the same number every time, such as
+`std::array::size()`.
 
 The rule for the last member holds only while the contract says nothing about bytes outside that one object. So `own_objects`
 in the manifest names each such parameter with the size of its class. If the contract does describe other bytes there, or
@@ -856,6 +864,10 @@ These stay in the list even if they are fine:
 - anything passed on inside functions that call each other in a circle, or by a function that is only called
   through a pointer
 - a loop that stops at `p < end` instead of `p != end`, or whose end is not constant
+- a call of an outside function whose description names a text with an unknown end, such as `terminated(arg1)`, or memory
+  behind a pointer that it reads from memory, such as `ptr(arg1 + 8)`, while a pointer into a member may be there
+- an access through a pointer that an outside function returned or stored, if the function could reach a member. Memory
+  that it changes may hold such a pointer unless the description says `plain` about it or it is shorter than a pointer
 
 `uses_stored_pointers` says whether the function, or anything it calls, uses memory through a pointer that it reads
 from memory, makes from a number, or gets from outside the model. It is `false` only when every access goes through a

@@ -21,7 +21,7 @@ from appsec_review.container_runtime.executor import ContainerExecutor, ImageUna
 from appsec_review.jobs.compiler_options import OPTIMIZATION
 from appsec_review.lean.left_files import UnusableFile, read_left_file
 
-from .capture import COMPILERS, SHOWN_OPTIONS, CaptureError, CompileUnit, base_arguments, native_request, remap
+from .capture import COMPILERS, SHOWN_OPTIONS, CaptureError, CompileUnit, base_arguments, native_units, remap
 from .inventory import Key, Program, UnitDigests
 from .llir import IRSyntaxError, Module
 
@@ -152,7 +152,7 @@ def front_end(executor: ContainerExecutor, source_root: Path, invocations: Seque
         if not any(folder == root or folder.startswith(root + "/") for root in visible):
             folder = "/scratch"
         rows.append({"name": str(number), "argv": [*argv, *FLAGS], "cwd": folder, "output": f"{number:04d}.ll"})
-    result = native_request(executor, source_root.resolve(), work, {"operation": "capture", "units": rows}, extra)
+    result = native_units(executor, source_root.resolve(), work, "capture", rows, extra)
     made = {row["name"]: row for row in result["units"]}
     return [read_left_file(work / row["output"]).decode("utf-8", "surrogateescape") if made[row["name"]]["ok"]
             else CaptureError(f"it does not compile: {made[row['name']]['error']}") for row in rows]
