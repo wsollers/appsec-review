@@ -13,6 +13,7 @@ from pathlib import Path
 import time
 from typing import Any, Protocol
 
+from appsec_review.guidance.compose import pin_bundle
 from appsec_review.inference import Infer
 from appsec_review.interchange import GapCode, ProducerStatus, producer_gap
 from appsec_review.jobs.artifacts import Artifact
@@ -33,6 +34,7 @@ from appsec_review.storage.atomic import canonical_json_sha256
 
 from .inputs import Ground, Inputs, load_inputs
 from .measure import Meter, Preparation, added_up
+from .outside_answers import AnswerChecker
 from .proving import Limits, ProofSearch, ProofWriter
 from .records import RoundItems
 from .settings import JOB_ID as SEARCH_JOB_ID, DeterminationSettings
@@ -80,7 +82,10 @@ class RunStore:
 
 @dataclass(frozen=True, slots=True)
 class Stage:
-    """Everything that a job works with. ``deadline`` is a time of ``time.monotonic``."""
+    """Everything that a job works with. ``deadline`` is a time of ``time.monotonic``.
+
+    ``ask_about`` puts a question about an outside function to the checking agent.
+    """
 
     unit: UnitContext
     inputs: Inputs
@@ -92,6 +97,7 @@ class Stage:
     settings_sha256: str
     workers: int
     deadline: float
+    ask_about: AnswerChecker
 
     @property
     def job(self) -> JobContext:
@@ -131,21 +137,23 @@ Work = Callable[[Stage], tuple[Mapping[str, Any], Sequence[Any], Mapping[str, An
 
 def _prepare(unit: UnitContext, own: Limited, resolved: Mapping[str, Any], claims: ClaimSet, infer: Infer,
              toolbox: Toolbox, meter: Meter, started: float) -> Stage:
-    job, repository_root = unit.job, Path(unit.job.repository_root)
-    settings = _search_settings(resolved)
-    writer = ProofWriter(repository_root, Path(job.run_root), settings, recorded(infer, unit), job.config.job_id)
+    job, repository_root, run_root = unit.job, Path(unit.job.repository_root), Path(unit.job.run_root)
+    settings, infer = _search_settings(resolved), recorded(infer, unit)
+    writer = ProofWriter(repository_root, run_root, settings, infer, job.config.job_id)
     settings_sha256 = settings.search_sha256(writer.guidance_sha256, writer.fixed_text.sha256, writer.fallback_models)
     preparation = Preparation(meter)
     checking = StatementCheckSettings.from_mapping(resolved["jobs"][CHECK_JOB_ID]["settings"])
-    statement_checkers = checking_agents(Checker.configured(checking, repository_root).agent,
-                                         failure_reader(checking, repository_root).agent)
+    checker = Checker.configured(checking, repository_root)
+    pin_bundle(run_root, checker.bundle)
     inputs = load_inputs(job, claims, proof_checker=lambda: preparation(toolbox.proof_checker),
-                         statement_checkers=statement_checkers, settings_sha256=settings_sha256)
+                         statement_checkers=checking_agents(checker.agent, failure_reader(checking, repository_root).agent),
+                         settings_sha256=settings_sha256)
     tools = {name: toolbox.tools(ground) for name, ground in inputs.grounds.items()}
     store = RunStore(job)
     search = ProofSearch(tools, writer, store, meter, Limits(settings.tries_per_function, settings.proof_seconds))
     return Stage(unit, inputs, tools, search, store, meter, preparation, settings_sha256, own.workers,
-                 started + own.total_seconds)
+                 started + own.total_seconds,
+                 AnswerChecker(checker, job.target_root, checking.max_source_characters, infer, run_root, store))
 
 
 def _search_settings(resolved: Mapping[str, Any]) -> DeterminationSettings:

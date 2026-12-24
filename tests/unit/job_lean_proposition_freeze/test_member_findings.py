@@ -63,4 +63,5 @@ def test_the_expected_answer_gets_a_statement_that_dismisses_only_what_the_model
     frozen = outcome.frozen["V-1"]
     reasons = {item.reason for item in refutation_obstacles(about, frozen, target.checked(about, frozen))}
     why = wanted["not_dismissed_because"]
-    assert reasons & {Reason.MEMBER_BOUNDS_NOT_CHECKED, Reason.UNSET_DATA_NOT_COVERED} == ({why} if why else set())
+    assert reasons & {Reason.MEMBER_BOUNDS_NOT_CHECKED, Reason.ELEMENT_BOUNDS_NOT_CHECKED, Reason.USED_PART_NOT_CHECKED,
+                      Reason.UNSET_DATA_NOT_COVERED} == ({why} if why else set())

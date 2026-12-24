@@ -39,6 +39,7 @@ class StepKind(StrEnum):
     SOURCE_SEARCH = "source_search"
     RERUN = "rerun"
     COUNTEREXAMPLE = "counterexample"
+    OUTSIDE_ANSWER = "outside_answer"
     SENSITIVITY = "sensitivity"
     PROOF = "proof"
 
@@ -168,7 +169,10 @@ class Step:
             _read_use(read), read.optional("folder", read.text), read.items("tries", ProofTry.from_mapping))
         read.done()
         calls = sum(row.cost.model_calls for row in result.tries)
-        if result.cost.model_calls != calls:
+        if result.kind is StepKind.OUTSIDE_ANSWER:
+            if result.tries:
+                raise ValueError(f"{where} asks the checking agent and cannot list tries of a proof")
+        elif result.cost.model_calls != calls:
             raise ValueError(f"{where} counts {result.cost.model_calls} model calls but lists {calls}")
         if result.result is StepResult.NOT_RUN and (result.tries or result.cost.ran):
             raise ValueError(f"{where} did not run and must have no cost")
@@ -318,19 +322,21 @@ class FactRoundItems(RoundItems):
 
 @dataclass(frozen=True, slots=True)
 class DeterminationRoundItems(RoundItems):
-    """Every claim of this round, and every published record of a wrong model or description."""
+    """Every claim of this round, every record of a wrong model or description, and every answer of the
+    checking agent about an outside function."""
 
     SCHEMA: ClassVar[str] = "appsec-review/lean-determination-round-items/1"
 
     claims: tuple[ClaimRow, ...]
     disagreements: tuple[DocumentRef, ...] = optional_field(())
     contradictions: tuple[DocumentRef, ...] = optional_field(())
+    outside_answers: tuple[DocumentRef, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> DeterminationRoundItems:
         known = dict(raw)
         found = {name: tuple(DocumentRef.from_mapping(row, f"round_items.{name}") for row in known.pop(name, ()))
-                 for name in ("disagreements", "contradictions")}
+                 for name in ("disagreements", "contradictions", "outside_answers")}
         result = replace(cls._read(known, "claims", ClaimRow), **found)
         unique_by(result.claims, lambda row: row.claim.id, "round_items.claims")
         return result

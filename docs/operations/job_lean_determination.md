@@ -45,7 +45,8 @@ The job has one step, `publish.decisions`.
 3. **Search for a failing input:** Lean runs the model on many inputs. A failure confirms the claim
    only if the native build fails too, and the input limits of the entry function have a `yes` from the
    [statement check](job_lean_statement_check.md). An exception confirms it only if it is shown to end at
-   least one program.
+   least one program. If the failure depends on what a function outside the target answered, somebody has to
+   [say that it can answer that](#failures-that-depend-on-an-outside-function).
 4. **Proof search:** This runs only when nothing rules out a refutation in advance. A rejected
    assumption, an untested model or a caller that was not checked would rule it out. A model writes a
    Lean proof in [small pieces](#how-a-proof-is-made), and the proof checker examines it.
@@ -75,6 +76,27 @@ refutation: such an error is a finding of its own.
 
 Two kernels must accept each proof. A proof that adds axioms or uses `sorry`,
 `native_decide` or `bv_decide` is refused.
+
+### Failures that depend on an outside function
+
+When the compiled function calls something outside the target, such as `atoi`, the search may choose its answer. It only
+picks answers that the contract's description allows. A description can allow more than the real function ever does, so
+such a failure could be impossible.
+
+- **The question:** For each chosen answer, the agent of the [statement check](job_lean_statement_check.md) is asked
+  whether the real function can give it. It sees the call with its arguments, the answer and what was written to memory.
+  If the function belongs to the target, it also sees its source. It doesn't see the finding or the contract's
+  description.
+- **When it is asked:** After the search, and only if a `yes` would confirm the claim. Everything else a confirmation
+  needs must be there already.
+- **The answer:** Every chosen answer needs a `yes`. After a `no` or `cannot_tell` the claim is undecided with
+  `outside_answer_not_supported`. If the agent gave no usable answer, the reason is `tool_failure`, and `not_reached`
+  if the time of the job was over. The next run asks again only in these two cases.
+- **Asked once:** The question is the same for every claim with the same call and answer, so one answer serves them
+  all, also in later rounds. The worst answer to a question counts. `lean_outside_answer_check` holds the answers of
+  this run, and [`job_lean_round_record`](job_lean_round_record.md) saves each of them with every contract.
+
+A `yes` can only confirm a claim. It never helps to refute one.
 
 ### Descriptions that a real call contradicted
 
@@ -136,15 +158,23 @@ no claim is refuted (`correspondence_missing`), and a gap names what was lost.
   record. An agreement counts only for the model that was compared.
 - **After a change of the code:** The same input can then lead to other values in the functions that ran, so an
   agreement no longer shows that a function whose own code is unchanged is modeled correctly. It ends the difference
-  only for functions whose own code and model are both new. A new translator or support library alone isn't enough,
-  because the edit may have nothing to do with the mistake. Once the code of all functions is as recorded again, an
-  agreement counts for each of them that ran.
+  only for functions whose own code and model are both new, and for those that were cleared before the change (see the
+  next point). A new translator or support library alone isn't enough, because the edit may have nothing to do with the
+  mistake. Once the code of all functions is as recorded again, an agreement counts for each of them that ran.
 - **What to do about a difference:** If the translator, the support library or the test program was wrong, correct it
-  before the code changes, and let the next round's comparison run the same input again. The job doesn't remember
-  that this ended the difference. When only some of the functions change later, it counts again for the others.
-  After a change of the code, only new code of the function itself helps. The same goes for another function with the
-  same code as the one that was run. Starting over with a run that continues no earlier round always works. The
-  reason of each undecided claim says this.
+  **before the code changes**, and let the next round's comparison run the same input again. If both agree, that round
+  remembers it for each function that the comparison lists as having run. When the code changes later, the difference
+  stays ended for such a function if the input still runs it, both still agree and the text of its own model is the
+  same. The result names the comparison that ended a difference, under `ended`, also if it is one of an earlier round.
+- **What not to change after such a round:** The translator and the support library, and the test program if that was
+  what you corrected. Once the code has changed, each of these edits makes the difference count again: any edit of the
+  support library, an edit of the translator that changes the text of the function's model, and any other test program
+  than the corrected one. If you need such an edit, make it before the code changes and run another round first.
+- **What isn't remembered:** An agreement without a list of the functions that ran, one on code that had already
+  changed, and one of a function that has another symbol now.
+- **After a change of the code** nothing but new code of the function itself helps if no round had cleared it. The same
+  goes for another function with the same code as the one that was run. Starting over with a run that continues no
+  earlier round always works. The reason of each undecided claim says this.
 - **How long an unmatched result counts:** The same, but a new model of a function also ends it for that function.
   The compiled code may have been right all along, with a value that wasn't tried.
 - **New names:** A static function is named after a file that contains it. A lambda or a class inside a function is
@@ -216,17 +246,26 @@ flowchart LR
   checked["job_lean_statement_check<br/>answers about statements"] --> job
   facts["job_lean_fact_proof<br/>facts about objects, lemmas"] --> job
   job --> search["Search for a failing input<br/>Lean and native build"]
+  search --> outside["Checking agent<br/>can an outside function answer that?"]
+  outside --> results
   search --> proof["Proof search<br/>model writes, proof checker examines"]
   proof --> results["One result for each claim"]
 ```
 
 ## Model usage
 
-One model writes proofs. Role: `lean_proof_writer`; skill: `lean-proof-search`. Each statement gets its
+Two agents are asked, in separate sessions: one writes proofs, the other judges answers of outside functions.
+
+**The checking agent** is the one of [`job_lean_statement_check`](job_lean_statement_check.md), with the model and the
+tries from that job's settings. Role: `lean_statement_checker`; skill: `lean-statement-check`. It is asked only for
+[failures that depend on an outside function](#failures-that-depend-on-an-outside-function). These questions are asked
+one after another between the searches. Each is a step `outside_answer` of the claim that asked first, with its cost.
+
+**The writer of proofs:** Role: `lean_proof_writer`; skill: `lean-proof-search`. Each statement gets its
 own session, which is never the statement checker's. The model's word counts for nothing: only the
 proof checker accepts a proof.
 
-The model sees the Lean statement and its plain-language reading, the Lean model, the support library,
+The writer sees the Lean statement and its plain-language reading, the Lean model, the support library,
 the checker's errors, and an earlier proof of the same statement if there is one. While it works on a
 called function, it sees that function and what the caller needs, but not the statement or the claim. It is
 never shown:
@@ -269,6 +308,9 @@ rounds, the Lean image and its limits come from the settings of
 | --- | --- |
 | `lean_determination_result` | One file for each claim |
 | `lean_proof_source` | The Lean text of every proof that a result names, one file for each module |
+| `lean_model_disagreement` | One file for each function whose model a search saw to be wrong |
+| `lean_broken_description` | One file for each description that a real call contradicted during a search |
+| `lean_outside_answer_check` | One file for each question about an answer of an outside function |
 | `lean_determination_round_items` | One file for the run: every claim with its steps, time and model use |
 | `lean_determination_tool_io` | Model requests and answers, every compiled group of lemmas, checker and native output, container receipts. Protected |
 
@@ -326,7 +368,8 @@ loses that time from its `timeout_seconds`.
 The job ends with gaps that name each claim that a failure or a limit left open.
 
 - **A model call, a proof check or a container fails:** Only that claim is affected. It is undecided
-  because of `tool_failure` and the job goes on.
+  because of `tool_failure` and the job goes on. If a question about an outside function fails, that is every claim
+  with the same call and answer.
 - **A fact is not proved:** The claims that rest on it are undecided because of
   `internal_fact_not_proved`. If `job_lean_fact_proof` published nothing at all although a claim needs a
   fact, this job says so in a gap. That is also what happens after that job crashed twice and the runtime
@@ -368,7 +411,8 @@ An `undecided` result alone is not a gap. The result names its reasons.
    exactly one. For each `refuted` result, find the modules of its proof in `lean_proof_source`
    and check them again, in the listed order, with the Lean image. Find each fact it names among the proved
    facts of `job_lean_fact_proof`. For each `confirmed` result, run its
-   input in the native build again.
+   input in the native build again, and find a `yes` for each answer under `scripted`, in
+   `lean_outside_answer_check` or in the round that this run continues.
 3. **C. Gaps:** Compare the gaps with the claims that ended with `tool_failure`, `resource_limit` or
    `not_reached`.
 4. **D. Baseline:** Keep the results and `lean-determination-round-items.json` of the accepted run.
@@ -404,7 +448,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `publish` | `publish.decisions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/stage.py#L158) |
+| `publish` | `publish.decisions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/stage.py#L166) |
 
 ### Accepted input declarations
 
@@ -436,6 +480,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `lean_determination_round_items` | `publish` | `appsec-review/lean-determination-round-items/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_determination_tool_io` | `state` | `appsec-review/container-execution/1` | protected | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_model_disagreement` | `publish` | `appsec-review/lean-model-disagreement/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
+| `lean_outside_answer_check` | `publish` | `appsec-review/lean-statement-check/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_proof_source` | `publish` | `appsec-review/lean-proof-source/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 
 Protected and artifact-only routes expose sanitized metadata, not payload access.
@@ -592,10 +637,14 @@ flowchart LR
   output_schema4["appsec-review/lean-model-disagreement/1"]
   job --> output4
   output4 -. schema .-> output_schema4
-  output5["lean_proof_source"]
-  output_schema5["appsec-review/lean-proof-source/1"]
+  output5["lean_outside_answer_check"]
+  output_schema5["appsec-review/lean-statement-check/1"]
   job --> output5
   output5 -. schema .-> output_schema5
+  output6["lean_proof_source"]
+  output_schema6["appsec-review/lean-proof-source/1"]
+  job --> output6
+  output6 -. schema .-> output_schema6
 ```
 
 <!-- generated:end -->

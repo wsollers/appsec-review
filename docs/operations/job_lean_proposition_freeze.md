@@ -313,7 +313,9 @@ instructions, once each, on commit `c1e0c638e`. The other 20 were last asked on 
   of the words take for a finding about cost.
 - **Accesses outside an array:** all five got a statement that can decide them, including the two past a member
   inside the same object. The made-up model knows the end of every member. Where a real model does not, such a
-  finding can be confirmed but not refuted (`member_bounds_not_checked`).
+  finding can be confirmed but not refuted (`member_bounds_not_checked`). Since then two more rules apply to findings
+  that mean less than the whole array, `element_bounds_not_checked` and `used_part_not_checked`. They are not measured
+  here.
 - **The checking agent** is `claude-sonnet-5.5`. It was asked again about 17 of the 20. For 15 its answer was the
   same as before. One answer lost a kind, which made its statement usable. One gained a kind, which made its
   statement unusable. With its earlier answers the count is also 16. A job that had both answers of each

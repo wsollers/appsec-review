@@ -57,9 +57,12 @@ def test_a_new_translator_alone_ends_nothing_after_a_change(kind: V.Disagreement
     (True, False, ["parse"]), (False, True, ["read_u16"]), (True, True, [])],
     ids=["called-code", "own-code", "both"])
 @pytest.mark.parametrize("fixed", ["translator-new-text", "support-new-text", "test-program"])
-def test_an_agreement_before_the_code_changed_is_not_remembered(
+def test_an_agreement_before_the_code_changed_counts_only_if_a_round_saved_it(
         tmp_path: Any, fixed: str, read: bool, parse: bool, left: list[str]) -> None:
-    """First the correction, with a run of the same code that agrees, and only then a change of the code."""
+    """First the correction, with a run of the same code that agrees, and only then a change of the code.
+
+    ``test_disagreements_remembered`` has the same with rounds that saved it.
+    """
     more = HARNESS if fixed == "test-program" else TOOLS[fixed]
     one = target("one")
     item = seen(one)

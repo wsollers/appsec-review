@@ -18,17 +18,17 @@ from .test_objects import of_the_target
 COMPILED = Path(__file__).resolve().parents[2] / "fixtures/lean_extract/objects/threads.ll"
 
 
-def followed(folder: Path, text: str) -> Threads:
+def followed(folder: Path, text: str, path: str = "0.cpp") -> Threads:
     ir = folder / "0.ll"
     ir.write_text(text, "utf-8")
-    unit = CapturedUnit("0.cpp", ("clang++", "-c", "0.cpp"), "/target", None, ir)
-    program = Program(Capture(folder, {"clang++": "clang 18"}, {"0.cpp": unit}))
+    unit = CapturedUnit(path, ("clang++", "-c", path), "/target", None, ir)
+    program = Program(Capture(folder, {"clang++": "clang 18"}, {path: unit}))
     return Threads(Objects(program, (), reads=True).solve())
 
 
 @pytest.fixture(scope="module")
 def threads(tmp_path_factory: pytest.TempPathFactory) -> Threads:
-    return followed(tmp_path_factory.mktemp("ir"), COMPILED.read_text("utf-8"))
+    return followed(tmp_path_factory.mktemp("ir"), COMPILED.read_text("utf-8"), "src/threads.cpp")
 
 
 def reads(threads: Threads, case: int) -> Found:
