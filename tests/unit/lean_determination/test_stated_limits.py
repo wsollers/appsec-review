@@ -138,12 +138,50 @@ def test_only_a_claim_that_clearly_leaves_all_of_it_can_not(statement: str, expe
     assert sources(of_every_source(), about("CWE-787", statement)) == expected
 
 
-def test_a_place_that_only_writes_does_not_matter_to_a_claim_about_reading() -> None:
-    made = scene(*WHOLE, unchecked_use=(LIMIT,))
-    assert LIMIT.access is V.LimitAccess.WRITE
-    assert sources(made, about("CWE-125", IN_USE)) == set()
-    assert sources(made, about(None, "The loop goes past the received bytes.")) == {"list"}
-    assert sources(made, about("CWE-125", "It reads past the received bytes and writes them back.")) == {"list"}
+def counted(rule: str | None, statement: str, *kinds: V.ModelErrorKind) -> set[V.LimitAccess]:
+    """The accesses that count for a claim, of a read and a write that can both reach an unused part."""
+    def counts(access: V.LimitAccess) -> bool:
+        made = scene(*WHOLE, unchecked_use=(replace(LIMIT, access=access),))
+        return bool(beyond_use(made.question(NO_UB), about(rule, statement), made.manifest, None, kinds))
+
+    return {access for access in (READ, WRITE) if counts(access)}
+
+
+READ, WRITE = V.LimitAccess.READ, V.LimitAccess.WRITE
+
+
+@pytest.mark.parametrize(("rule", "statement", "expected"), [
+    ("CWE-125", IN_USE, READ),
+    ("CWE-126", "The index is not checked against the number of entries.", READ),
+    ("CWE-787", "The index is not checked, so the entry lands behind the last one.", WRITE),
+    ("CWE-122", "The name overflows the buffer.", WRITE),
+])
+def test_a_rule_can_exclude_the_other_access(rule: str, statement: str, expected: V.LimitAccess) -> None:
+    assert counted(rule, statement) == {expected}
+    # Unless someone read the other one in the claim too.
+    assert counted(rule, statement, V.ModelErrorKind.OUT_OF_BOUNDS_READ, V.ModelErrorKind.OUT_OF_BOUNDS_WRITE) == {READ, WRITE}
+
+
+@pytest.mark.parametrize("rule", [None, "CWE-119", "CWE-120", "CWE-125", "CWE-787"])
+@pytest.mark.parametrize("statement", [
+    "The memcpy copies beyond the end of the source buffer.",
+    "The response copies bytes past the end of the source array.",
+    "The stored name is printed beyond the end of the array.",
+    "The checksum loop runs past the buffer that stores the packet.",
+    "The length read from the packet lets the loop set bytes beyond the array.",
+    "The size is not checked after reading the header, so the assignment goes out of bounds.",
+    "It reads past the received bytes and writes them back.",
+], ids=["memcpy", "response", "printed", "checksum", "set", "assignment", "both"])
+def test_words_about_both_accesses_exclude_none(rule: str | None, statement: str) -> None:
+    assert counted(rule, statement) == {READ, WRITE}
+
+
+@pytest.mark.parametrize("statement", [IN_USE, "The name is written past the end of the array."])
+@pytest.mark.parametrize("rule", [None, "CWE-119", "CWE-120", "CWE-805"])
+def test_words_or_a_fault_alone_never_exclude_an_access(rule: str | None, statement: str) -> None:
+    assert counted(rule, statement) == {READ, WRITE}
+    assert counted(rule, statement, V.ModelErrorKind.OUT_OF_BOUNDS_READ) == {READ, WRITE}
+    assert counted(rule, statement, V.ModelErrorKind.OUT_OF_BOUNDS_WRITE) == {READ, WRITE}
 
 
 @pytest.mark.parametrize("needs", [

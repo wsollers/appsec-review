@@ -17,7 +17,7 @@ still answer a claim about the part in use, but the rules for a finding rarely a
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from typing import TYPE_CHECKING
 
 from .blind_spots import rule_of, words_of
@@ -27,7 +27,7 @@ from .expressions import Term, parameters_of, reads_memory, show
 from .member_bounds import OF_A_NUMBER, ORDER, RANGES, moved_from, places_of, said_by
 from .model import ModelFunction, ModelManifest, ModelParameter
 from .stored_ties import plain
-from .vocabulary import LimitAccess
+from .vocabulary import LimitAccess, ModelErrorKind
 
 if TYPE_CHECKING:
     from .render import Question
@@ -86,11 +86,23 @@ _USED = re.compile("|".join((
     r"\b(?:never|not|n't|was|were|been|actually) (?:\w+ )?(?:received|sent|supplied|provided|transmitted|filled|written|used)\b"
     r"|\bin use\b",
     r"\b(?:size|empty|back|front|clear|length|count)\(\)")), re.I)
-_READS = re.compile(r"\b(?:over-?)?read\w*|\bdisclos\w*|\bleak\w*", re.I)
-_WRITES = re.compile(r"\bwr(?:ite|ote|itten|iting)\w*|\boverwr\w*|\bover(?:flow|r[ua]n)\w*|\bcop(?:y|ies|ied|ying)\b|\bmem(?:cpy|move|set)\b"
-                     r"|\bstr\w*(?:cpy|cat)\b|\bcorrupt\w*|\bsmash\w*|\bstor(?:e|es|ed|ing)\b|\bappend\w*", re.I)
+# Words for code that can read or that can write. They only keep a rule from excluding the other access.
+_EITHER = (r"\baccess\w*|\bcop(?:y|ies|ied|ying)\w*|\bw?mem\w*(?:cpy|move|copy)\w*|\b(?:str|stp|wcs|lstr)\w*(?:cpy|cat|dup)\w*|\bconcat\w*"
+           r"|\bmov(?:e|es|ed|ing)\b|\bswap\w*|\bshift\w*|\b(?:de)?serial\w*|\b(?:en|de)cod\w*|\b(?:un)?pack(?:s|ed|ing)?\b"
+           r"|\bde?compress\w*|\b\w*printf\b")
+_READS = re.compile(_EITHER + (
+    r"|\b(?:over-?)?read\w*|\bdisclos\w*|\bleak\w*|\bexpos\w*|\bload\w*|\bfetch\w*|\bprint\w*|\bsen[dt]\w*|\btransmi\w*|\boutput\w*"
+    r"|\bdisplay\w*|\blog(?:s|ged|ging)?\b|\bsource\w*|\bcompar\w*|\bmem\w*(?:cmp|chr|mem)\b|\bstr\w*(?:cmp|chr|str|len)\b|\bcheck-?sum\w*"
+    r"|\bhash\w*|\bcrc\w*|\bsum(?:s|med|ming)?\b|\bscan\w*|\bsearch\w*|\blook\w*|\biterat\w*|\btravers\w*|\bdereferenc\w*"
+    r"|\binspect\w*|\breturn\w*|\bpars(?:e|es|ed|ing)\b"), re.I)
+_WRITES = re.compile(_EITHER + (
+    r"|\bwr(?:ite|ote|itten|iting)\w*|\bover-?wr\w*|\bover-?(?:flow|r[ua]n)\w*|\bmem\w*set\b|\bbzero\b|\bcorrupt\w*|\bsmash\w*|\bclobber\w*"
+    r"|\bstor(?:e|es|ed|ing)\b|\bsav(?:e|es|ed|ing)\b|\bappend\w*|\bset(?:s|ting)?\b|\bassign\w*|\bmodif\w*|\bupdat\w*|\bchang\w*"
+    r"|\breplac\w*|\bfill\w*|\bclear\w*|\bzero(?:s|es|ed|ing)?\b|\breset\w*|\binitiali[sz]\w*|\binsert\w*|\bput(?:s|ting)?\b|\bplac\w*"
+    r"|\badd(?:s|ed|ing)?\b|\bpush\w*|\b(?:in|de)crement\w*|\brecv\w*|\bdestination\w*|\bterminat\w*|\bpatch\w*"), re.I)
+# CWE-120 is about copies, which also read.
 _READ_RULES = frozenset({"CWE-125", "CWE-126", "CWE-127"})
-_WRITE_RULES = frozenset({"CWE-120", "CWE-121", "CWE-122", "CWE-123", "CWE-124", "CWE-787"})
+_WRITE_RULES = frozenset({"CWE-121", "CWE-122", "CWE-123", "CWE-124", "CWE-787"})
 
 # Functions that lead to an element or to the characters without a look at ``size()``. The models of
 # ``std::string`` check the index themselves.
@@ -129,9 +141,11 @@ def open_elements(function: ModelFunction) -> str | None:
             if rows else None)
 
 
-def beyond_use(question: Question, claim: Claim, manifest: ModelManifest,
-               derived_failure: str | None = None) -> tuple[str, ...]:
+def beyond_use(question: Question, claim: Claim, manifest: ModelManifest, derived_failure: str | None = None,
+               kinds: Collection[ModelErrorKind] = ()) -> tuple[str, ...]:
     """Why an access behind the part in use could be there although the model reports none, for a claim that could mean one.
+
+    ``kinds`` are the faults that someone read in the claim.
 
     Every claim about an access outside an array could, unless it clearly says that the whole array is left. If the
     code uses a vector or the like, that array could be the vector, which ends at its ``size()``. Then only a claim
@@ -140,7 +154,7 @@ def beyond_use(question: Question, claim: Claim, manifest: ModelManifest,
     text = OF_A_NUMBER.sub(" ", words_of(claim, derived_failure))
     if _USED.search(text) is None and leaves_the_whole(claim, derived_failure):
         return () if _says(_LEAVES_ALLOCATION, claim, derived_failure) else tuple(_of_containers(question.function, manifest))
-    return unused_parts(question, manifest, _side(claim, text))
+    return unused_parts(question, manifest, _side(claim, text, kinds))
 
 
 def unused_parts(question: Question, manifest: ModelManifest, other: LimitAccess | None = None) -> tuple[str, ...]:
@@ -149,12 +163,19 @@ def unused_parts(question: Question, manifest: ModelManifest, other: LimitAccess
                                 *_of_containers(question.function, manifest))))
 
 
-def _side(claim: Claim, text: str) -> LimitAccess | None:
-    """The access that no part of the claim is about, if it is clearly only about reading or only about writing."""
-    rules = {rule_of(claim), claim.cwe}
-    reads = _READS.search(text) is not None or bool(rules & _READ_RULES)
-    writes = _WRITES.search(text) is not None or bool(rules & _WRITE_RULES)
-    return None if reads is writes else LimitAccess.WRITE if reads else LimitAccess.READ
+def _side(claim: Claim, text: str, kinds: Collection[ModelErrorKind]) -> LimitAccess | None:
+    """The access that no part of the claim is about.
+
+    Only a rule can exclude one. Words and the faults that someone read in the claim can only keep it from doing so: "the
+    size is not checked after reading the header" does not say whether a read or a write goes out of bounds.
+    """
+    rules = {row for row in (rule_of(claim), claim.cwe) if row is not None}
+    for named, other, words, fault in (
+            (_READ_RULES, LimitAccess.WRITE, _WRITES, ModelErrorKind.OUT_OF_BOUNDS_WRITE),
+            (_WRITE_RULES, LimitAccess.READ, _READS, ModelErrorKind.OUT_OF_BOUNDS_READ)):
+        if rules and rules <= named:
+            return other if fault not in kinds and words.search(text) is None else None
+    return None
 
 
 def _listed(function: ModelFunction, other: LimitAccess | None) -> Iterator[str]:
