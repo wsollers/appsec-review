@@ -209,7 +209,9 @@
             "caller_coverage",
             "uncaught_exceptions",
             "other_builds",
+            "callbacks",
             "description_tests",
+            "model_disagreement",
             "shared_facts",
             "checker",
             "settings"
@@ -552,10 +554,30 @@
         },
         "replaced": {
           "type": "array",
-          "maxItems": 1024,
+          "maxItems": 32768,
           "items": {
             "$ref": "#/$defs/replaced_calls"
           }
+        },
+        "rechecked": {
+          "type": "array",
+          "maxItems": 32768,
+          "items": {
+            "$ref": "#/$defs/rechecked"
+          },
+          "description": "What came of each record of a wrong model whose input had to run again. Without the key there are none."
+        },
+        "unjudged_controls": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true,
+          "description": "Deliberately wrong models that differed, but only on inputs that could not be judged."
         }
       }
     },
@@ -703,6 +725,39 @@
           "minimum": 0,
           "maximum": 9223372036854775807,
           "description": "Answers picked because they satisfy the description."
+        }
+      }
+    },
+    "rechecked": {
+      "type": "object",
+      "description": "One input that was run again. Without problem the model did the same as the compiled code.",
+      "additionalProperties": false,
+      "required": [
+        "disagreement"
+      ],
+      "properties": {
+        "disagreement": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "Digest of the record of the wrong model."
+        },
+        "functions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32768,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "description": "The modeled functions that ran for the input. Without the key nobody recorded them."
+        },
+        "problem": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S",
+          "description": "Why there is no answer, for example because the input no longer fits the parameters."
         }
       }
     }

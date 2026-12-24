@@ -15,11 +15,18 @@ import re
 from typing import Any
 
 from appsec_review.lean.determination.acceptance import check_determination, check_uses
-from appsec_review.lean.determination.bundle import RoundBundle, SavedPart, load_bundle, recorded_tests
+from appsec_review.lean.determination.bundle import (
+    RoundBundle,
+    SavedPart,
+    load_bundle,
+    recorded_disagreements,
+    recorded_tests,
+)
 from appsec_review.lean.determination.claims import Claim, ClaimSet
 from appsec_review.lean.determination.component import ExternalAssumption
 from appsec_review.lean.determination.dependencies import DecisionState
 from appsec_review.lean.determination.description_tests import DescriptionRecord
+from appsec_review.lean.determination.disagreements import KnownDisagreements, ModeledPart
 from appsec_review.lean.determination.facts import NOT_ATTEMPTED, index_facts
 from appsec_review.lean.determination.identity import Agent, Cost, SnapshotRef, Tool
 from appsec_review.lean.determination.inventory import CallGraph, FunctionFingerprint
@@ -130,7 +137,8 @@ class Answer:
     rests on a fact about an object, which leaves aside writes from memory errors elsewhere. ``modelled`` says that the
     finding got a Lean statement, or that a tool could compile the code its harness needs. The outcome
     ``not_tested`` is for a tool whose harness nobody could write, because the writing session was blocked or never
-    started. It says nothing about the tool, unlike ``undecided``.
+    started. It says nothing about the tool, unlike ``undecided``. ``harness_by`` is the model that wrote the harness or
+    native test, or that gave a reason for leaving it out.
     """
 
     finding_id: str
@@ -153,6 +161,7 @@ class Answer:
     stops_only: tuple[str, ...] = ()
     third_party: tuple[str, ...] = ()
     object_facts: bool = False
+    harness_by: str | None = None
     cost: Cost = Cost()
 
     @classmethod
@@ -178,12 +187,14 @@ class Answer:
             judged_threads=raw.get("judged_threads", False),
             callers_rule_out_input=raw.get("callers_rule_out_input", False), described=tuple(raw.get("described", ())),
             stops_only=tuple(raw.get("stops_only", ())), third_party=tuple(raw.get("third_party", ())),
-            object_facts=raw.get("object_facts", False),
+            object_facts=raw.get("object_facts", False), harness_by=raw.get("harness_by"),
             cost=Cost.from_mapping(raw["cost"], "answer.cost") if "cost" in raw else Cost(), **asked)
         if extra := sorted(set(result.stops_only) - set(result.described)):
             raise ValueError(f"stops_only names {extra[0]}, which is not in described")
         if result.callers_rule_out_input and not result.judged_callers:
             raise ValueError("callers_rule_out_input is set without judged_callers")
+        if result.harness_by and (method not in TOOLS or result.outcome == NOT_TESTED):
+            raise ValueError("harness_by is only for a tool that tested the finding")
         if method == "sanitizers" and result.outcome == REFUTED:
             return replace(result, problems=(*result.problems, "sanitizers cannot show that a failure is impossible"))
         return result
@@ -194,7 +205,8 @@ class Answers:
     """All answers of one method for one list.
 
     ``total`` counts work shared by several findings once, and ``build`` is what the models cost before
-    any finding was judged. ``upkeep`` says what the pipeline reused or made again in a round, and ``runs``
+    any finding was judged. ``refused`` is what models used up in sessions that they refused to finish, which
+    ``total`` leaves out. ``upkeep`` says what the pipeline reused or made again in a round, and ``runs``
     whether each run it was read from finished, with the attempts of its jobs. ``second`` has the answers of a
     second attempt after a broad failure. They count only for the findings in ``stopped``.
     """
@@ -205,6 +217,7 @@ class Answers:
     upkeep: tuple[Mapping[str, Any], ...] = ()
     total: Cost | None = None
     build: Cost | None = None
+    refused: Cost | None = None
     runs: tuple[Mapping[str, Any], ...] = ()
     second: Mapping[str, Answer] = field(default_factory=dict)
     stopped: frozenset[str] = frozenset()
@@ -214,9 +227,9 @@ class Answers:
         require_schema(raw, ANSWERS_SCHEMA)
         method = one_of(raw["method"], (PIPELINE, *TOOLS, *READINGS), "method")
         rows = unique_by_finding((Answer.from_mapping(row, method) for row in raw["answers"]), "answers")
-        total, build = (Cost.from_mapping(raw[name], f"answers.{name}") if raw.get(name) is not None else None
-                        for name in ("total_cost", "build_cost"))
-        return cls(raw["list_id"], method, rows, tuple(raw.get("upkeep", ())), total, build)
+        total, build, refused = (Cost.from_mapping(raw[name], f"answers.{name}") if raw.get(name) is not None else None
+                                 for name in ("total_cost", "build_cost", "refused_cost"))
+        return cls(raw["list_id"], method, rows, tuple(raw.get("upkeep", ())), total, build, refused)
 
 
 # -- pipeline runs ---------------------------------------------------------------------------------------
@@ -281,6 +294,7 @@ class _Run:
     checks: Mapping[str, Mapping[str, StatementCheck]]
     failures: Mapping[str, Mapping[str, tuple[StatementCheck, ...]]]
     tested: Mapping[str, DescriptionRecord]
+    disagreements: KnownDisagreements
     problems: tuple[str, ...]
 
     @classmethod
@@ -296,10 +310,14 @@ class _Run:
                 raise ValueError(f"{parts[0].round_id} and its run mix the answers of {len(found)} checking agents")
         checkers = {subject: agent for subject in CheckSubject for agent in agents[
             subject is CheckSubject.FAILURE_CLASS]} or None
-        return cls(tuple(parts), bundles, {name: CallGraph(part.inventory) for name, part in bundles.items()},
+        graphs = {name: CallGraph(part.inventory) for name, part in bundles.items()}
+        return cls(tuple(parts), bundles, graphs,
                    {name: index_checks(part.statement_checks, checkers) for name, part in bundles.items()},
                    {name: index_failures(part.statement_checks, checkers) for name, part in bundles.items()},
-                   recorded_tests(bundles.values()), shared_problems(bundles.values()))
+                   recorded_tests(bundles.values()), KnownDisagreements.of(
+                       recorded_disagreements(bundles.values()), (ModeledPart(
+                           part.manifest, graphs[name], part.correspondences) for name, part in bundles.items())),
+                   shared_problems(bundles.values()))
 
     def state(self, contract_id: str, result: DeterminationResult) -> DecisionState:
         """The run's own records, with the settings and environment that the result says it used.
@@ -324,7 +342,7 @@ class _Run:
             part.contract, part.manifest, self.graphs[name], {row.function_id: row for row in part.correspondences},
             checker, digests.get(DependencyKind.SETTINGS, ""), digests.get(DependencyKind.ENVIRONMENT, ""),
             self.checks[name], index_facts(part.fact_proofs, checker, library), proof_library_sha256=library,
-            failures=self.failures[name], description_tests=self.tested)
+            failures=self.failures[name], description_tests=self.tested, disagreements=self.disagreements)
             for name, part in self.bundles.items()}
         return replace(states.pop(contract_id), others=states)
 
@@ -550,19 +568,25 @@ def answers_from_parts(list_id: str, runs: Iterable[Sequence[SavedPart]], lists:
                    add_costs((*(row.cost for row in rows.values()), *unshared)), add_costs(build))
 
 
-def who_answered(checks: Iterable[StatementCheck]) -> dict[str, Any]:
-    """Who wrote the statements and who checked them.
+def _versions(checks: Iterable[StatementCheck]) -> list[dict[str, str]]:
+    return [dict(zip(CHECKER, row, strict=True)) for row in sorted({
+        (row.checker.provider or "", row.checker.model or "", row.checker.prompt_sha256 or "")
+        for row in checks if row.subject is not CheckSubject.FAILURE_CLASS})]
+
+
+def who_answered(checks: Iterable[StatementCheck], results: Iterable[DeterminationResult] = ()) -> dict[str, Any]:
+    """Who wrote the statements, who checked them, and on whose yes the refutations among ``results`` rest.
 
     The agent that names the failures in a finding has instructions of its own, so it is not the checking agent.
     """
     rows = tuple(checks)
     readers = {row.checker for row in rows if row.subject is CheckSubject.FAILURE_CLASS}
+    relied = {use.record for result in results if result.outcome is Outcome.REFUTED
+              for part in (result, *result.shared) for use in part.checks if use.answer is CheckAnswer.YES}
     return {
         "written_by": sorted({row.author.model for row in rows
                               if row.subject is CheckSubject.LEAN_STATEMENT and row.author.model}),
-        "checked_by": [dict(zip(CHECKER, row, strict=True)) for row in sorted({
-            (row.checker.provider or "", row.checker.model or "", row.checker.prompt_sha256 or "")
-            for row in rows if row.subject is not CheckSubject.FAILURE_CLASS})],
+        "checked_by": _versions(rows), "refutations_rest_on": _versions(row for row in rows if row.ref in relied),
         "failures_read_by": sorted({row.model or "" for row in readers})}
 
 
@@ -586,7 +610,8 @@ class _Saved:
         """How the run went. It finished if every job ended, also if a job reported gaps or claims were cut off."""
         unfinished = [row.job_id for row in self.record.jobs if row.status not in ENDED]
         return {
-            **who_answered(row for part in self.parts for row in part.statement_checks),
+            **who_answered((row for part in self.parts for row in part.statement_checks),
+                           (row for part in self.parts for row in part.results)),
             "run_id": self.record.run_id, "attempt": self.attempt.name if self.attempt else None,
             "follows": self.record.previous_run.id if self.record.previous_run else None,
             "finished": not unfinished, "unfinished_jobs": unfinished,

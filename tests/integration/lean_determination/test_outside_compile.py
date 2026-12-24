@@ -71,6 +71,21 @@ def Model.t.note.run (ext : Ext) (mode : BitVec 32) (text name : Ptr) : M Unit :
     "passes": ("""
 def Model.t.passes.run (ext : Ext) (p : Ptr) : M Unit := ext.unit "drop" [.ptr p] (site 0)
 """, "[]"),
+    # Reads a number and needs that it is one.
+    "whole": ("""
+def Model.t.whole.run (ext : Ext) : M (BitVec 32) := do
+  let x ← ext.fp 64 "strtod" [] (site 0)
+  if x.isNaN then M.ub .unreachable (site 1) else pure 1#32
+""", "[]"),
+    # Reads two lines into one string, then looks at the text of the second one or at where the first one was.
+    "lines": ("""
+def Model.t.lines.run (ext : Ext) (s : Ptr) (first : Bool) : M (BitVec 8) := do
+  ext.unit "next_line" [.ptr s] (site 0)
+  let old ← loadPtr s 8 (site 1)
+  ext.unit "next_line" [.ptr s] (site 2)
+  let new ← loadPtr s 8 (site 3)
+  loadInt 1 (if first then old else new) 1 (site 4)
+""", "[]"),
     # Rejects a number with a function that never returns. The compiler puts `unreachable` after that call.
     "limit": ("""
 def Model.t.limit.run (ext : Ext) (n : BitVec 32) : M (BitVec 32) := do
@@ -124,6 +139,10 @@ def undoing(text: str) -> Scene:
                     model="Model.t.undo", outside={"_Z4failPh": ("void (ptr)", text)})
 
 
+def reading(text: str) -> Scene:
+    return Scene.of(parameters=(), result="BitVec 32", model="Model.t.whole", outside={"strtod": ("double ()", text)})
+
+
 LAUNCHING = Scene.of(parameters=(("p", "char *", "Ptr"),), result="BitVec 32", model="Model.t.launch", outside={
     "execv": ("i32 (ptr)", "returns or ends; ensures result.toInt = -1")})
 STATEMENTS = {
@@ -160,6 +179,11 @@ STATEMENTS = {
         "note": ("void (ptr, i1)", "returns or throws; requires arg2 → writable(arg1, 4)"),
         "ask": ("i1 ()", "returns"),
     }).statement(THROWS),
+    "WHOLE": reading("returns; ensures ¬ nan(result)").statement(NO_UB),
+    "UNSURE": reading("returns").statement(NO_UB),
+    "LINES": Scene.of("string(s)", parameters=(("s", "std::string *", "Ptr"), ("first", "bool", "Bool")), result="BitVec 8",
+                      model="Model.t.lines", outside={
+                          "next_line": ("void (ptr)", "returns; alters string(arg1)")}).statement(NO_UB),
     "LIMITED": limiting("throws").statement(replace(ensures("result.toNat < 4"), may_throw=True)),
     "DOUBTED": limiting("returns or throws").statement(replace(ensures("result.toNat < 4"), may_throw=True)),
     "UNDONE": undoing("throws").statement(THROWS),
@@ -315,6 +339,47 @@ example : TWICE.Outside fun _ _ m => .ok .unit m := ⟨fun _ _ _ => ⟨rfl, triv
 def picky : Ext := fun f args m => if args.length = 1 then .ok .unit m else .ub .libPrecondition ⟨f, 0⟩
 example : ¬ TWICE.Holds picky 0 {} .null 1#32 := by decide
 example : ¬ TWICE.Outside picky := fun h => h.2 {} .null 1#32 trivial
+
+-- A result that is no NaN can still be infinite. Both kinds of NaN are ruled out.
+def reads (x : Fp 64) : Ext := fun _ _ m => .ok (.fp 64 x) m
+example : WHOLE.statement := by
+  intro e he m _
+  refine ⟨0, ?_⟩
+  have h := he m trivial ⟨.fp 64 (.bits 0), m, rfl, _, rfl, show ¬ Fp.isNaN (.bits 0#64) = true by decide⟩
+  simp only [WHOLE.Holds, WHOLE.outcome, Model.t.whole.run, Ext.fp, M.bind_apply, Ext.call]
+  revert h
+  cases e "strtod" [] m <;> intro h <;> try exact h.elim
+  obtain ⟨_, r, rfl, hr⟩ := h
+  have hr : r.isNaN = false := Bool.eq_false_iff.mpr hr
+  simp [hr]
+  trivial
+example : WHOLE.Outside (reads (.bits 0x7ff0000000000000#64)) := fun _ _ _ =>
+  ⟨rfl, _, rfl, show ¬ Fp.isNaN (.bits 0x7ff0000000000000#64) = true by decide⟩
+example : ¬ WHOLE.Answer0 {} (.ok (.fp 64 .nan) {}) ∧ ¬ WHOLE.Answer0 {} (.ok (.fp 64 (.bits 0x7ff8000000000000#64)) {}) :=
+  ⟨fun ⟨_, _, h, n⟩ => by cases h; exact n rfl, fun ⟨_, _, h, n⟩ => by cases h; exact n (by decide)⟩
+example : UNSURE.Outside (reads .nan) := fun _ _ => ⟨rfl, _, rfl, trivial⟩
+example : ¬ UNSURE.Holds (reads .nan) 0 {} := by decide
+
+-- A function that alters a string may put its text into a new block and release the old one. The new text can be used.
+def S : Ptr := P
+def holder (b : Nat) : Block := block .new
+  (ptrBytes (.loc (.dyn b) 0) ++ ([1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0].map Byte.val) ++ List.replicate 8 .undef)
+def letter (live : Bool) : Block := { block .new [.val 65#8, .val 0#8] with live := live }
+def before : Mem := { dyn := #[holder 1, letter true] }
+def between : Mem := { dyn := #[holder 2, letter false, letter true], calls := 1 }
+def last : Mem := { dyn := #[holder 3, letter false, letter false, letter true], calls := 1 }
+def moves : Ext := fun _ _ m => .ok .unit (if m.dyn.size = 2 then { between with calls := 0 } else last)
+example : LINES.Allowed before S false := by decide
+example : LINES.Holds moves 0 before S false := by decide
+example : ¬ LINES.Holds moves 0 before S true := by decide
+example : LINES.Answer0 before S (moves "next_line" [.ptr S] before) := ⟨rfl, by decide⟩
+example : LINES.Answer0 between S (moves "next_line" [.ptr S] between) := ⟨rfl, by decide⟩
+-- It may not touch a block that the string never owned, nor leave the string with one.
+example : ¬ LINES.Answer0 { between with dyn := between.dyn.push (letter true) } S
+    (.ok .unit { between with dyn := between.dyn.push (letter false) }) := fun h =>
+  absurd (congrArg (fun m : Mem => m.dyn.toList.map (·.live)) h.1) (by decide)
+example : ¬ LINES.Returned0 { between with dyn := between.dyn.push (letter true) } S
+    { between with dyn := #[holder 3, letter false, letter true, letter true] } := by decide
 
 -- Two looks at the clock may differ, unless the assumption fixes the answer.
 example : ¬ STILL.statement := by

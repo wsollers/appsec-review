@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import fields, replace
 from functools import cached_property
 from pathlib import Path
@@ -12,7 +13,11 @@ import pytest
 from appsec_review.jobs.artifacts import LEAN_DESCRIPTION_TESTS
 from appsec_review.jobs.job_lean_determination import decide
 from appsec_review.lean.determination.acceptance import undecided
+from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.component import ComponentContract, Precondition
+from appsec_review.lean.determination.counterexample import SearchResult
+from appsec_review.lean.determination.model import Rechecked
+from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.vocabulary import DecisionBasis, DependencyKind, FailureClass, UndecidedReason
 from tests.unit.job_lean_determination.run import (
     Calling,
@@ -26,6 +31,7 @@ from tests.unit.job_lean_determination.run import (
     lemma,
     lemmas,
     needs,
+    passes,
     proves,
     run,
     target,
@@ -223,6 +229,67 @@ def test_a_refutation_is_reopened_when_a_function_outside_the_contract_starts_to
         (DependencyKind.UNCAUGHT_EXCEPTIONS, RECV.assumption_id)]
     assert result.previous.result == before.results["V-1"].ref
     assert not done.writer.requests and not done.used("check")
+
+
+@pytest.mark.parametrize("wrong", ["V-1", "V-2"], ids=["earlier", "now"])
+def test_a_disagreement_of_another_round_or_claim_stops_a_refutation(tmp_path: Path, wrong: str) -> None:
+    """V-2 is new in the second round. The model of ``parse`` is the same in both."""
+    def searched(row: Claim, statement: FrozenProposition) -> SearchResult:
+        found = ("n = 3: the model returned 0 and the code 7",) if row.claim_id == wrong else ()
+        return passes(statement, disagreements=found)
+
+    before = first(tmp_path, searched=searched)
+    place = before.given.target
+    done = run(tmp_path, Given.of(place, finding(place), finding(place, 2)), name="run-2",
+               previous=[before.as_round()], searched=searched)
+    assert {name: outcome for name, (outcome, _) in done.decided.items()} == {"V-1": "undecided", "V-2": "undecided"}
+
+
+WRONG = "n = 3: the model returned 0 and the code 7"
+
+
+@pytest.mark.parametrize("change", [
+    lambda place: edited(place, "parse"),
+    lambda place: edited(place, "read_u16"),
+    lambda place: place.changed("next", function("read_u16_a", 1, "read"),
+                                function("parse", 11, "parse", ("read_u16_a",)), removed=("read_u16",)),
+], ids=["own-code", "called-code", "called-name"])
+def test_a_disagreement_outlives_a_change_of_the_code(tmp_path: Path, change: Callable[[Target], Target]) -> None:
+    """The next search doesn't hit the input again, and nothing ran it with the new model."""
+    before = first(tmp_path, target(scope=("parse",)),
+                   searched=lambda _, statement: passes(statement, disagreements=(WRONG,)))
+    place = change(before.given.target)
+    done = run(tmp_path, given(place), name="run-2", previous=[before.as_round()])
+    assert done.decided == {"V-1": ("undecided", "model_contradicted")} and not done.writer.requests
+
+
+def test_a_disagreement_ends_when_the_comparison_ran_the_input_again(tmp_path: Path) -> None:
+    before = first(tmp_path, searched=lambda _, statement: passes(statement, disagreements=(WRONG,)))
+    item, = before.disagreements
+    place = edited(before.given.target, "parse")
+    record = place.compared.correspondences["parse"]
+    again = replace(record, tested=replace(record.tested, rechecked=(
+        Rechecked(item.ref.sha256, functions=("parse", "read_u16")),)))
+    done = run(tmp_path, given(replace(place, kept=(again,))), name="run-2", previous=[before.as_round()])
+    assert done.decided == REFUTED and not done.unit["gaps"]
+
+
+@pytest.mark.parametrize("changes, said", [
+    ({}, "read_u16_a has the same name or code"),
+    ({"representation_sha256": sha("another body")}, "Nothing modeled has the same name or code"),
+], ids=["same-code", "other-code"])
+def test_a_gap_names_a_function_with_a_wrong_model_that_no_build_has_any_more(
+        tmp_path: Path, changes: dict[str, str], said: str) -> None:
+    before = first(tmp_path, target(scope=("parse",)),
+                   searched=lambda _, statement: passes(statement, disagreements=(WRONG,)))
+    item, = before.disagreements
+    rows = before.given.target.graph.rows
+    place = before.given.target.changed(
+        "next", replace(rows["read_u16"], linkage_name="read_u16_a", **changes),
+        replace(rows["parse"], callees=("read_u16_a",)), removed=("read_u16",))
+    done = run(tmp_path, given(place), name="run-2", previous=[before.as_round()])
+    gap, = (row for row in done.unit["gaps"] if row["scope_id"] == item.disagreement_id)
+    assert "where read_u16 can have run" in gap["reason"] and said in gap["reason"]
 
 
 def test_a_confirmed_claim_is_not_refuted_while_its_code_is_the_same(tmp_path: Path) -> None:

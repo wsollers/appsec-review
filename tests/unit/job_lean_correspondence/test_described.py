@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from appsec_review.jobs.job_lean_correspondence.correspond import ComponentRound, _Results, round_gaps
-from appsec_review.jobs.job_lean_correspondence.described import LATER, descriptions, readable
+from appsec_review.jobs.job_lean_correspondence.described import LATER, NEVER_CALLED, descriptions, readable
 from appsec_review.lean.compare.descriptions import CallChecks, Contradiction
 from appsec_review.lean.determination.bundle import CorrespondencePart
 from appsec_review.lean.determination import vocabulary as V
@@ -68,8 +68,8 @@ def gaps(done: ComponentRound) -> list[str]:
 
 
 @pytest.mark.parametrize("written, left", [
-    (("count@src/a.cpp",), """(errnoFrom' (varied' mem' after' [("count@src/a.cpp", 4)]) after')"""),
-    ((), "(errnoFrom' mem' after')"),
+    (("count@src/a.cpp",), """(errnoFrom' (variedBut' mem' after' ["(errno)"]) after')"""),
+    ((), """(errnoFrom' (variedBut' mem' after' ["count@src/a.cpp", "(errno)"]) after')"""),
 ], ids=["can-write", "can-not-write"])
 def test_a_described_call_may_change_the_variables_that_its_code_can_write(written: tuple[str, ...], left: str) -> None:
     state = state_of(target("returns"))
@@ -124,6 +124,14 @@ def test_a_comparison_without_a_generator_and_one_that_does_not_report_are_not_p
     tests = by_function(done)
     assert tests["parse"].not_run == "no input generator for a callback"
     assert tests["serve"].not_run == "the comparison did not report on it"
+    assert "1 of 1" in gaps(done)[-1]
+
+
+def test_a_description_that_no_call_checked_is_not_tested() -> None:
+    done = run(target(), Fake({"parse": checks(), "serve": checks()}))
+
+    assert {row.not_run for row in done.described.values()} == {NEVER_CALLED}
+    assert not any(row.passed for row in done.described.values())
     assert "1 of 1" in gaps(done)[-1]
 
 
@@ -246,6 +254,34 @@ def test_a_repeat_that_shows_a_disagreement_replaces_the_record() -> None:
     assert dispositions(second)["parse"] is Disposition.REGENERATED
     assert "disagreement" in next(row.reason for row in second.items if row.subject == "parse")
     assert "parse" not in second.kept and "serve" in second.kept
+
+
+CHOSEN = {"chosen": Counter({"recv": 100}), **checks(not_run="calls recv, which no run may call")}
+
+
+@pytest.mark.parametrize("fault", [UNNOTICED, BOOM, {"reason": "no input generator for a callback"}],
+                         ids=["unnoticed", "crash", "no-generator"])
+@pytest.mark.parametrize("answers, stays", [(CHOSEN, False), (GOOD, True)], ids=["chosen", "recorded"])
+def test_a_record_gives_way_if_its_answers_were_chosen_from_an_older_text(
+        answers: Mapping[str, Any], stays: bool, fault: Any) -> None:
+    first = run(target(), Fake({"parse": answers, "serve": answers}))
+    assert first.records["parse"].level.value == "tested"
+    result = {**answers, **fault} if isinstance(fault, dict) else fault
+    second = run(target("returns"), Fake({"parse": result, "serve": answers}), saved(target(), first))
+
+    assert (second.records["parse"].ref == first.records["parse"].ref) is stays
+    assert second.records["parse"].level.value == ("tested" if stays else "none")
+    reason = next(row.reason for row in second.items if row.subject == "parse")
+    assert ("chosen from a description that may say something else now: external:recv" in reason) is not stays
+
+
+def test_a_record_with_chosen_answers_stays_while_the_description_says_the_same() -> None:
+    first = run(target(), Fake({"parse": CHOSEN, "serve": CHOSEN}))
+    fake = Fake()
+    assert run(target(), fake, saved(target(), first)).records == first.records and not fake.calls
+    reworded = target(facts=(replace(RECV, statement="The same in other words."),))
+    second = run(reworded, Fake({"parse": UNNOTICED, "serve": BOOM}), saved(target(), first))
+    assert second.records == first.records
 
 
 UNDESCRIBED = {"reason": "calls recv, and no assumption says in Lean what it may answer"}

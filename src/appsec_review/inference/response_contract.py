@@ -1083,15 +1083,18 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
         enums = _load_schema_enums("lean/statement-check-answer.schema.json")
         expected_format = {
             "required": ["schema", "reason", "answer"],
+            "optional": ["passes_on"],
             "additionalProperties": False,
             "skeleton": {
                 "schema": schema,
                 "reason": "<what was compared and what was found, with path:line references>",
+                "passes_on": "yes | no | cannot_tell",
                 "answer": "yes | no | cannot_tell",
             },
         }
         invariants = (
-            "Exact closed top-level keys `{schema, reason, answer}`, with `reason` a non-empty string of at most 20000 characters.",
+            "Exact closed top-level keys `{schema, reason, answer}`, and `passes_on` exactly when `check.caller_question` is present. `reason` is a non-empty string of at most 20000 characters.",
+            "`passes_on` answers `check.caller_question`, and `reason` names the direct caller and the line that decide it. Leave the key out when that question is absent.",
             "`answer` is about `check.question` only. When it is `\"cannot_tell\"`, `reason` names the missing material.",
         )
         return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()

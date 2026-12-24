@@ -1002,7 +1002,8 @@ class ContractWriter:
         """The code an assumption is about. A caller duty pins the callers of every function that relies on it.
 
         An outside function is mostly DDNet's own wrapper around the operating system or a library. Then both
-        its body and the functions under ``system`` count.
+        its body and the functions under ``system`` count. The pin ``library:<symbol>`` names a function that
+        this build does not compile.
         """
         graph, rows = self.d.graph, []
         if "symbol" in item:
@@ -1020,6 +1021,8 @@ class ContractWriter:
             kind, _, subject = pin.partition(":")
             if kind == "program":
                 rows.append(graph.dependency(DependencyKind.PROGRAM, "program"))
+            elif kind == "library" and subject not in graph.rows:
+                rows.append(Dependency(DependencyKind.LIBRARY, subject, self.d.origins.outside["/"].sha256))
             elif subject:
                 rows.append(graph.dependency(DependencyKind(kind), self.d.program_key(subject)))
             elif item["id"] in self.starts - self.users.keys():
@@ -1037,10 +1040,12 @@ class ContractWriter:
         for key, item in self.known.items():
             formal = self.formal_text(key, item) if key in used else item.get("lean")
             if formal or key in used or item.get("ends"):
+                statement = " ".join((*self.fill(item["statement"]).split(), *REPEATED[item.get("repeated")].split(),
+                                      *self.writers(item).split()))
+                if len(statement) > 2000:
+                    raise SystemExit(f"{self.component['id']}: the statement of {key} has {len(statement)} characters, 2000 are allowed")
                 out.append({
-                    "assumption_id": key, "kind": item["kind"],
-                    "statement": " ".join((*self.fill(item["statement"]).split(), *REPEATED[item.get("repeated")].split(),
-                                           *self.writers(item).split())),
+                    "assumption_id": key, "kind": item["kind"], "statement": statement,
                     "guarantor": item["guarantor"], "guarantor_detail": self.fill(item["why"]),
                     "formal_role": "hypothesis" if formal else "ambient", "lean_expr": formal, "origin": "model",
                     "source_refs": item.get("refs", []), "describes": self.describes(item),
@@ -1111,14 +1116,24 @@ class ContractWriter:
         A function of DDNet that ends the process is stated too, without a formal text: the contract then
         names every compiled function that gets no model. Library functions that do so are the generator's.
         A function that a library file describes gets no row. The contract names the library instead.
+
+        A log line can change memory that no argument leads to. Whether that matters depends on what the
+        caller reads next, so the text of a row with `by_contract` ends with the component's own part.
         """
         described = library_symbols(self.d.config)
         reached = {name: types for name, types in self.d.outside_types(self.functions).items() if name not in described}
         rows = {row["symbol"]: row for row in self.d.config["outside"]}
         if unknown := set().union(*(self.d.externals(f) for f in self.functions)) - {*rows, *described}:
             raise SystemExit(f"{self.component['id']} calls functions that no assumption describes: {sorted(unknown)}")
+        own = {row["symbol"]: row for row in self.component.get("outside_use", ())}
+        if wrong := own.keys() ^ {symbol for symbol in reached if rows[symbol].get("by_contract")}:
+            raise SystemExit(f"{self.component['id']}.toml needs [[outside_use]] for each row it reaches that says by_contract, "
+                             f"and for no other: {sorted(wrong)}")
         for symbol in sorted(reached):
             item = rows[symbol]
+            if part := own.get(symbol):
+                item = {**item, "statement": f"{item['statement']} {part['statement']}",
+                        "refs": list(dict.fromkeys((*item["refs"], *part["refs"])))}
             if item.get("ends") and item.get("library"):
                 continue
             key, text = outside_id("external", symbol), item.get("lean")
@@ -1189,6 +1204,7 @@ class ContractWriter:
             "differences": [*self.d.config.get("difference", ()), *self.component.get("difference", ())],
             "interfaces": self.interfaces(), "programs": self.programs(), "libraries": self.libraries()}
         contract = ComponentContract.from_mapping(document)
+        check_places(contract, self.d.capture.source_root)
         package = model_package(self.d, contract, self.component["id"])
         add_libraries(self.d, contract, package)
         document["assumptions"] += other_types(contract.assumptions, package.manifest.generated_assumptions)
@@ -1251,6 +1267,22 @@ def add_libraries(d: Description, contract: ComponentContract, package: ModelPac
         return describing.pin_descriptions(describing.expand(contract, d.config.get("libraries", {})), package.manifest)
     except ValueError as error:
         raise SystemExit(str(error)) from error
+
+
+def check_places(contract: ComponentContract, source: Path) -> None:
+    """Stop at a reference to lines that the source does not have. References to web pages are left alone."""
+    wrong, lengths = [], {}
+    for row in contract.assumptions:
+        for place in row.source_refs:
+            if match := re.fullmatch(r"([^:]+):(\d+)(?:-(\d+))?", place):
+                path, first, last = match[1], int(match[2]), int(match[3] or match[2])
+                if path not in lengths:
+                    file = source / path
+                    lengths[path] = len(file.read_bytes().splitlines()) if file.is_file() else 0
+                if not 1 <= first <= last <= lengths[path]:
+                    wrong.append(f"{row.assumption_id}: {place}")
+    if wrong:
+        raise SystemExit(f"{contract.contract_id} refers to lines that the source does not have: {', '.join(wrong)}")
 
 
 def contract_id(component: str) -> str:

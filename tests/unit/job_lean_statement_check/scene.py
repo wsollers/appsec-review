@@ -135,8 +135,10 @@ def reply(document: Mapping[str, Any]) -> ModelResult:
                           "input_tokens": 100, "output_tokens": 10})
 
 
-def says(answer: str = "yes", reason: str = "src/packet.cpp:7 shows it.") -> ModelResult:
-    return reply({"schema": ANSWER_SCHEMA, "reason": reason, "answer": answer})
+def says(answer: str = "yes", reason: str = "src/packet.cpp:7 shows it.", passes_on: str | None = "no") -> ModelResult:
+    """``passes_on`` only counts where a question also asks what the direct callers hand on."""
+    more = {} if passes_on is None else {"passes_on": passes_on}
+    return reply({"schema": ANSWER_SCHEMA, "reason": reason, "answer": answer, **more})
 
 
 def names(*classes: str, reason: str = "The text says so.") -> ModelResult:

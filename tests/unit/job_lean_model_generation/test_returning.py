@@ -8,7 +8,7 @@ import pytest
 from appsec_review.lean.determination.model import BoundaryBody, BoundaryFunction
 from appsec_review.lean.determination.vocabulary import ReturnKind
 from appsec_review.lean.extract.inventory import Origins
-from appsec_review.lean.extract.returning import Returning, doubt
+from appsec_review.lean.extract.returning import Returning
 from tests.unit.job_lean_model_generation import fakes
 
 TRAP = "call void @llvm.trap() ; ret i32 0"  # what clang writes for a trap at -O0
@@ -143,7 +143,7 @@ def test_every_compiled_version_has_to_end_the_program(tmp_path: Path) -> None:
 
     assert [body.never_returns for body in row.bodies] == [True, False]
     assert not row.never_returns and row.contradicted
-    assert doubt(row) == ("Contradiction: external:stop says that stop never returns, but its compiled code can return. "
+    assert row.doubt == ("Contradiction: external:stop says that stop never returns, but its compiled code can return. "
                           f"{ASSUMED} (b.cpp:1)")
 
 
@@ -152,6 +152,6 @@ def test_a_loop_is_doubt_and_no_contradiction(tmp_path: Path) -> None:
     row = BoundaryFunction.of("stop", "contract", ("external:stop", "external:stop/0123456789"), (body,), ("external:stop",))  # type: ignore[arg-type]
 
     assert body.reasons[0].kind is ReturnKind.ENDLESS_LOOP and not row.contradicted
-    assert doubt(row) == ("Nothing confirms that stop ends the program, as external:stop says. "
+    assert row.doubt == ("Nothing confirms that stop ends the program, as external:stop says. "
                           "It has a loop with no way out. (a.cpp:1)")
-    assert doubt(BoundaryFunction.of("stop", row.source, row.assumption_ids, (body,))) is None, "nobody says it"
+    assert BoundaryFunction.of("stop", row.source, row.assumption_ids, (body,)).doubt is None, "nobody says it"

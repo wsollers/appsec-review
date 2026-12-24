@@ -10,6 +10,7 @@ from ._fields import Fields, plain
 from .claims import Claim
 from .component import ComponentContract, ExternalAssumption, Program
 from .description_tests import DescriptionRecord, checkable_descriptions, description_sha256
+from .disagreements import NATIVE_HARNESS, KnownDisagreements
 from .facts import (
     NOT_ATTEMPTED,
     ContractNeeds,
@@ -22,7 +23,7 @@ from .facts import (
 from .finding_words import FindingWords
 from .identity import Dependency, Tool
 from .inventory import CallGraph
-from .model import FunctionCorrespondence, ModelManifest, UncaughtException, assumption_index
+from .model import FunctionCorrespondence, ModelDisagreement, ModelManifest, UncaughtException, assumption_index
 from .other_builds import OtherBuild, other_builds_at
 from .proposition import FrozenProposition, used_assumptions
 from .result import BuildDifference, FactUse, RunUse
@@ -107,6 +108,8 @@ class DecisionState:
     ``failures`` holds what ``index_failures`` found: every standing answer about the words of a finding.
     ``description_tests`` holds what ``index_tests`` found in the comparisons of all contracts. While it is
     None, nobody looked whether a real call contradicts a description, and no refutation may rest on one.
+    ``disagreements`` holds the inputs on which this or an earlier round saw the compiled code do what no run
+    of a model did. While it is None, nobody looked, and no refutation may rest on a model.
     """
 
     contract: ComponentContract
@@ -122,6 +125,7 @@ class DecisionState:
     proof_library_sha256: str | None = None
     failures: Mapping[str, tuple[StatementCheck, ...]] = field(default_factory=dict)
     description_tests: Mapping[str, DescriptionRecord] | None = None
+    disagreements: KnownDisagreements | None = None
     _needs: dict[tuple[str, str], tuple[FactNeed, ...]] = field(
         default_factory=dict, init=False, repr=False, compare=False)
 
@@ -249,14 +253,31 @@ def model_dependencies(key: str, assumption_ids: tuple[str, ...], contract: Comp
     return _sorted(rows)
 
 
+def _callbacks(function_id: str, state: DecisionState) -> Dependency:
+    """What pointers in the inputs of a comparison can lead to.
+
+    These are the functions that the contract names, with their code. Where it names none that fits, the inputs use
+    functions of the build that have a model. A record does not say whether its inputs had such a pointer, so the
+    functions without a model count for every record.
+    """
+    known = {row.name: row.keys for row in state.manifest.named_functions}
+    named = [[name, [[key, state.graph.digest(K.FUNCTION_CLOSURE, key)] for key in known.get(name, ())]]
+             for name in state.contract.callback_names(function_id)]
+    return Dependency(K.CALLBACKS, function_id, canonical_json_sha256(
+        {"named": named, "without_model": sorted(row.key for row in state.manifest.boundary_functions)}))
+
+
 def correspondence_dependencies(function_id: str, state: DecisionState) -> tuple[Dependency, ...]:
+    """For a comparison of the model with the compiled code. What the contract says about outside functions is not
+    part of it: ``DescriptionTests`` have the result for each description."""
     row = state.manifest.function(function_id)
     if row is None:
         raise ValueError(f"{function_id} is not in the manifest")
     return _sorted([
         state.graph.dependency(K.FUNCTION_CLOSURE, row.key), Dependency(K.MODEL, function_id, row.model_sha256),
         _tool(K.LEAN_TOOLCHAIN, state.manifest.lean_toolchain),
-        Dependency(K.ENVIRONMENT, "native-harness", state.native_environment_sha256),
+        Dependency(K.ENVIRONMENT, NATIVE_HARNESS, state.native_environment_sha256),
+        _callbacks(function_id, state),
     ])
 
 
@@ -509,11 +530,22 @@ def recorded_calls(ground: Grounds, state: DecisionState) -> tuple[tuple[str, De
         if name in described)
 
 
+def contradicted_models(ground: Grounds,
+                        state: DecisionState) -> tuple[tuple[str, tuple[ModelDisagreement, ...] | None], ...]:
+    """Each modeled function used here, with the inputs that show its model wrong. None if nobody looked."""
+    known = state.disagreements
+    return tuple((name, None if known is None else known.against(state.manifest.function(name), state.graph))
+                 for name in ground.functions)
+
+
 def _tested_dependencies(ground: Grounds, state: DecisionState) -> list[Dependency]:
-    """Whether a real call contradicts each description. More calls that fit don't make a decision stale."""
-    return [Dependency(K.DESCRIPTION_TESTS, name, None if row is None or row.missing and not row.contradictions
-                       else canonical_json_sha256(["contradicted", bool(row.contradictions)]))
-            for name, row in recorded_calls(ground, state)]
+    """Whether something real contradicts each description and each model. More of the same doesn't make a decision stale."""
+    return [*(Dependency(K.DESCRIPTION_TESTS, name, None if row is None or row.missing and not row.contradictions
+                         else canonical_json_sha256(["contradicted", bool(row.contradictions)]))
+              for name, row in recorded_calls(ground, state)),
+            *(Dependency(K.MODEL_DISAGREEMENT, name, None if found is None else canonical_json_sha256(
+                ["contradicted", *sorted({row.kind.value for row in found})]))
+              for name, found in contradicted_models(ground, state))]
 
 
 def leaves_out_exceptions(ground: Grounds, state: DecisionState) -> tuple[str, ...]:
@@ -554,7 +586,8 @@ def decision_dependencies(claim: Claim, proposition: FrozenProposition, state: D
                           used: RunUse = RunUse(), outcome: Outcome | None = None) -> tuple[Dependency, ...]:
     """Everything a decision rests on. A carried decision needs all of it unchanged.
 
-    A confirmation rests on a failure of the native code, so tests of descriptions can't change it.
+    A confirmation rests on a failure of the native code, so neither tests of descriptions nor anything
+    that is wrong with a model can change it.
 
     The translator is not listed. What an edit to it can change is here by itself: the models, which
     of the claimed functions have one, and the generated assumptions.

@@ -30,8 +30,13 @@ when no component contract is about the target.
 | `none` | One input disagreed, a wrong model went unnoticed, the function cannot be compared, or the comparison did not finish. `reason` says which. |
 
 This job never reports `bounded` or `proven`. A `tested` record is evidence and not a proof: it covers
-the inputs that were tried. Its lists of unnoticed and never exercised wrong models show how strong
-that evidence is.
+the inputs that were tried. Three lists of wrong models show how strong that evidence is:
+
+- `undetected_controls`: they behaved differently on an input that could be judged, and the comparison did not
+  notice. One of these is enough for `none`.
+- `unexercised_controls`: they behaved the same on every input.
+- `unjudged_controls`: they behaved differently, but only on inputs that could not be judged. Nobody knows
+  whether the comparison would notice such an error.
 
 A wrong model usually replaces one rule of the function's model, such as an addition that subtracts. Where
 no rule fits, as in a function that returns its argument, the wrong models run the right one and then
@@ -58,9 +63,24 @@ allocations, or when the function ends with an exception whose destructor is the
 ### Functions that call code outside the model
 
 A model has no code for a function outside it. The compiled program runs the real function, and the
-comparison records what each call read, wrote, created, released and returned. The model gets these answers in
-the same order. A different call, or a different number of calls, is a disagreement. `replaced` in the
-record lists the functions that answered and how often.
+comparison records what each call wrote, created, released and returned. The model gets these answers in
+the same order. `replaced` in the record lists every outside function that the model can call and how often it
+answered on the inputs that agreed. **A function with 0 answers is not part of the evidence:** no such input called
+it, or its calls cannot be answered. The record can still be `tested`, from inputs that took another way.
+
+At each call the arguments and the memory behind them must agree:
+
+- **Bytes that were never set** count too, also in local variables. If the program stored a value and the model
+  did not, that is a disagreement. A zero byte in a local variable that the model never set can be padding, which
+  the compiler may clear. Such an input is inconclusive.
+- **Pointers.** If the model does not show the block behind a pointer, for example an exception object, the
+  compiled program must not have a null pointer or another object there.
+- **The number of calls**, also before an error. Only errors that the compiled program cannot notice, such as an
+  index past the end of an array inside a structure, may stop the model after fewer calls. The model may never
+  make more calls than the program.
+
+The deliberately wrong models of such a function always include three about the outside code: its answer is off
+by one, what it writes is lost, and it gets a changed argument.
 
 Some functions are never run, because they use the network, files or time, start programs or run other code of the
 target, as `exit` does with its handlers.
@@ -77,10 +97,16 @@ Such a record says that the model and the code agree when the outside functions 
 says nothing about whether they really do, so their descriptions keep `not_run`. Three things are never chosen: an
 exception, an object that a library keeps for itself, and what a call reads. An input is inconclusive if no
 allowed answer is found or a run makes more than 64 calls. A function stays at `none`, with the reason, if one of
-its outside functions has no description that this works with.
+its outside functions has no description that this works with. The stand-ins change only memory that the call can
+reach through its arguments, so the comparison says nothing about code that depends on other changes.
 
-If only a pointer can lead to a function that is never run, the comparison uses the real answers, and an input
-that takes it there says nothing.
+Sometimes only a pointer can lead to an outside function that is never run, or whose arguments or result an answer
+cannot hold, such as a `double`. The comparison then uses the real answers for the others. The compiled program
+stops at a call of such a function, and `replaced` lists it with 0 answers:
+
+- If the model makes that call too, the input says nothing.
+- If the model goes on without the call, that is a disagreement.
+- The compiled program cannot be stopped at a `static` function of the target. Such a function is only listed.
 
 `_exit`, `_Exit` and `quick_exit` may run. A call that ends the program this way has no answer, so it counts
 neither for nor against a description.
@@ -101,7 +127,7 @@ the return value, the memory it may change, the objects it creates or releases, 
 | `not_covered` | Calls it says nothing about, because `requires` does not hold or it leaves out exceptions. |
 | `undecided` | Calls that reach bytes whose value the model does not know. They count neither for nor against it. |
 | `contradictions` | Up to 20 calls that broke a clause, with the function, the input, the clause and what was seen. |
-| `not_run` | Why no call was checked, for example because the description names a program variable that the function's model does not use. |
+| `not_run` | Why no call was checked, for example `no compared input called it`, or because the description names a program variable that the function's model does not use. |
 
 One contradiction means that the assumption is wrong. This job only publishes it. The deciding jobs
 [refuse every refutation](job_lean_determination.md#descriptions-that-a-real-call-contradicted) that rests on
@@ -111,7 +137,8 @@ tests and not a proof. A record with `not_run`, or with undecided calls only, sa
 
 `basis` names the description, the contract, the function, its code and the comparison that the record is about.
 A record without it, or with another one, is made again.
-The function keeps its level in every case, because its model got the real answers and not those of the assumption.
+The function keeps its level, because its model got the real answers and not those of the assumption. The one
+exception are [chosen answers](#resume-and-invalidation).
 
 ### Which build is compared
 
@@ -119,7 +146,11 @@ The native side is an unoptimized test build and never the shipped program. Both
 source and the same compiler arguments, those of the project's own build. If these optimize, `-O0` is added
 after them, for the model and for the native side. The comparison then adds:
 
-- AddressSanitizer and UndefinedBehaviorSanitizer in one build, and MemorySanitizer in a second one.
+- AddressSanitizer and UndefinedBehaviorSanitizer in one build, and MemorySanitizer in a second one. If the model
+  stops because a value was never set, MemorySanitizer must confirm the place. If the other build stopped at
+  another error, which may have come first, the input is inconclusive.
+- A fixed pattern in all memory that was never set: new heap storage, and local variables whenever their lifetime
+  starts or ends. A byte that only one side has set is therefore visible.
 - `-D__always_inline__=__unused__`, which gives functions of the C++ library code of their own when the
   library asks for them to be compiled into their callers only.
 - A changed setting of the C++ library that compiles `std::string` into the program. The installed library
@@ -184,8 +215,9 @@ same ones.
 
 On Smoke C++, with groups of six and 2 CPUs on a busy host, a measured run took 77 seconds for each function that ran.
 About 65% of this was waiting, mostly for the turn to run Lean. Each function writes about 80 KiB of transcripts and
-receipts. Larger groups wait less often, but how much time this saves has not been measured in a whole run. A round in
-which nothing changed took 10 seconds for two components, started no container and wrote no transcript.
+receipts. Larger groups wait less often, but how much time this saves has not been measured in a whole run. Compiling
+and running the models of a group share one turn, unless that takes longer than nine minutes. Then the job gives the
+turn back and waits for the next one. A round in which nothing changed took 10 seconds for two components, started no container and wrote no transcript.
 
 The default `total_seconds` is meant for a run on top of a saved round. It is far too short for a first run
 over all contracts. In a measured run on a busy host, 128 of 1,428 modeled functions had a result after two
@@ -336,16 +368,26 @@ Apply the [four walk checks](../processes/walk-charter.md#5-accepting-a-job-the-
 ## Resume and invalidation
 
 `previous_rounds` in the settings of `job_lean_model_generation` names the saved round of each contract.
-A record is kept unchanged, with the same hash, while its function, its model, the contract entries it
-depends on, the Lean toolchain, the compiler, the image and the three comparison settings are the same.
-Anything else is compared again, and the new record has a new identity. A later job then has to decide
+A record is kept unchanged, with the same hash, while all of these are the same:
+
+- its function and its model;
+- the functions that the contract names as possible targets of a pointer (`is_function` in the function's
+  preconditions, in the assumptions behind them, in the invariants it keeps, or in a description of an outside
+  function), and the code of these functions;
+- the list of functions without a model, because no input leads a pointer to one of them;
+- the Lean toolchain, the compiler, the image and the three comparison settings.
+
+Otherwise the function is compared again, and the new record has a new identity. A later job then has to decide
 again everything that used the old one.
 
-A new or changed assumption does not change a record. For a kept record, the job also keeps what its calls said
-about the same assumption. If that is missing from the saved round, the function is compared again, because a
-missing result does not mean that the calls fit. The record stays as it was in all but two cases: the model and
-the code disagree this time, or the function could not be compared before and now can. The second case happens
-when a new assumption makes chosen answers possible.
+Other changes to the text of an assumption do not change a record whose answers came from the real functions. For a
+kept record, the job also keeps what its calls said about the same assumption. If that is missing from the saved
+round, the function is compared again, because a missing result does not mean that the calls fit. The record stays as
+it was in all but two cases: the model and the code disagree this time, or the function could not be compared before
+and now can. The second case happens when a new assumption makes chosen answers possible.
+
+A record with chosen answers is not kept if the Lean text they were chosen from has changed, or if the saved round
+does not say what the text was. The new result replaces it, even if that is `none`.
 
 `correspondence-round-items.json` lists what happened to every record and why. The transcript behind a
 kept record stays with the run that made it.

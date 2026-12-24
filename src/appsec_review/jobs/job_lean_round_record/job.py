@@ -18,7 +18,7 @@ from appsec_review.jobs.artifacts import (
 )
 from appsec_review.lean.contracts import validate_lean_document
 from appsec_review.lean.determination.bundle import save_bundle
-from appsec_review.lean.determination.reuse import UNFINISHED
+from appsec_review.lean.determination.reuse import UNFINISHED, count_undecided
 from appsec_review.lean.determination.run_record import SavedRun, save_run
 from appsec_review.lean.extract.inventory import printable
 from appsec_review.runtime import Job, JobContext, TargetAccess, Unit, UnitContext, UnitExecutor
@@ -57,6 +57,9 @@ def _gaps(run: SavedRun, unanswered: int) -> list[dict[str, Any]]:
     record = run.record
     found = [_gap(GapCode.INPUT_UNAVAILABLE, f"{row.contract.id} has no round in this run: {row.explanation}",
                   row.contract.id) for row in record.without_round]
+    found += [_gap(GapCode.INPUT_UNAVAILABLE, f"{row.unread_files} of {row.files} files of build profile "
+                   f"{row.build_profile} did not compile, so this run says little about the claims",
+                   row.build_profile) for row in record.builds if row.mostly_unread]
     found += [_gap(GapCode.INPUT_UNAVAILABLE, f"{row.job_id} did not finish" if row.status is None else
                    f"{row.job_id} ended {row.status.value} with {sum(item.count for item in row.gaps)} gaps", row.job_id)
               for row in record.jobs if not row.finished]
@@ -104,6 +107,7 @@ def record_round(unit: UnitContext) -> dict[str, Any]:
     return {"terminal_status": (ProducerStatus.SUCCEEDED if record.complete else ProducerStatus.COMPLETED_WITH_GAPS).value,
             "run_record_sha256": saved.sha256, "rounds": len(made.rounds), "claims": len(results),
             "uncovered_claims": len(made.run.uncovered.results), "unanswered_claims": unanswered,
+            "undecided": count_undecided(results),
             "complete": record.complete, "gaps": gaps}
 
 

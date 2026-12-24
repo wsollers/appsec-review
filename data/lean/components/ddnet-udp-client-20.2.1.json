@@ -283,6 +283,15 @@
           "confirms_only": false
         },
         {
+          "precondition_id": "not-in-variable",
+          "statement": "The client is no part of a global or static variable.",
+          "lean_expr": "not_in_variable(this_)",
+          "assumption_ids": [
+            "CLIENT-NOT-IN-VARIABLE"
+          ],
+          "confirms_only": false
+        },
+        {
           "precondition_id": "socket-and-stun",
           "statement": "The client has no socket or an open one. It has no CStun, or it has a socket and a CStun of its own. The client, the socket and the CStun are separate live objects.",
           "lean_expr": "(ptr(this_ + 38112) = null ∨ from_heap(ptr(this_ + 38112)) ∧ writable(ptr(this_ + 38112), 205856) ∧ separate(ptr(this_ + 38112), 205856, this_, 38120)) ∧ (ptr(this_ + 38104) = null ∨ ptr(this_ + 38112) ≠ null ∧ from_new(ptr(this_ + 38104)) ∧ writable(ptr(this_ + 38104), 224) ∧ aligned(ptr(this_ + 38104), 8) ∧ separate(ptr(this_ + 38112), 205856, ptr(this_ + 38104), 224) ∧ separate(ptr(this_ + 38104), 224, this_, 38120))",
@@ -358,6 +367,15 @@
           "confirms_only": false
         },
         {
+          "precondition_id": "not-in-variable",
+          "statement": "The client is no part of a global or static variable.",
+          "lean_expr": "not_in_variable(this_)",
+          "assumption_ids": [
+            "CLIENT-NOT-IN-VARIABLE"
+          ],
+          "confirms_only": false
+        },
+        {
           "precondition_id": "socket-and-stun",
           "statement": "The client has no socket or an open one. It has no CStun, or it has a socket and a CStun of its own. The client, the socket and the CStun are separate live objects.",
           "lean_expr": "(ptr(this_ + 38112) = null ∨ from_heap(ptr(this_ + 38112)) ∧ writable(ptr(this_ + 38112), 205856) ∧ separate(ptr(this_ + 38112), 205856, this_, 38120)) ∧ (ptr(this_ + 38104) = null ∨ ptr(this_ + 38112) ≠ null ∧ from_new(ptr(this_ + 38104)) ∧ writable(ptr(this_ + 38104), 224) ∧ aligned(ptr(this_ + 38104), 8) ∧ separate(ptr(this_ + 38112), 205856, ptr(this_ + 38104), 224) ∧ separate(ptr(this_ + 38104), 224, this_, 38120))",
@@ -384,6 +402,15 @@
           "lean_expr": "writable(this_, 38120) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CNetClient"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "not-in-variable",
+          "statement": "The client is no part of a global or static variable.",
+          "lean_expr": "not_in_variable(this_)",
+          "assumption_ids": [
+            "CLIENT-NOT-IN-VARIABLE"
           ],
           "confirms_only": false
         },
@@ -477,6 +504,15 @@
           "lean_expr": "writable(this_, 38120) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CNetClient"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "not-in-variable",
+          "statement": "The client is no part of a global or static variable.",
+          "lean_expr": "not_in_variable(this_)",
+          "assumption_ids": [
+            "CLIENT-NOT-IN-VARIABLE"
           ],
           "confirms_only": false
         },
@@ -718,6 +754,15 @@
           "confirms_only": false
         },
         {
+          "precondition_id": "not-in-variable",
+          "statement": "The client is no part of a global or static variable.",
+          "lean_expr": "not_in_variable(this_)",
+          "assumption_ids": [
+            "CLIENT-NOT-IN-VARIABLE"
+          ],
+          "confirms_only": false
+        },
+        {
           "precondition_id": "socket-and-stun",
           "statement": "The client has no socket or an open one. It has no CStun, or it has a socket and a CStun of its own. The client, the socket and the CStun are separate live objects.",
           "lean_expr": "(ptr(this_ + 38112) = null ∨ from_heap(ptr(this_ + 38112)) ∧ writable(ptr(this_ + 38112), 205856) ∧ separate(ptr(this_ + 38112), 205856, this_, 38120)) ∧ (ptr(this_ + 38104) = null ∨ ptr(this_ + 38112) ≠ null ∧ from_new(ptr(this_ + 38104)) ∧ writable(ptr(this_ + 38104), 224) ∧ aligned(ptr(this_ + 38104), 8) ∧ separate(ptr(this_ + 38112), 205856, ptr(this_ + 38104), 224) ∧ separate(ptr(this_ + 38104), 224, this_, 38120))",
@@ -755,8 +800,8 @@
         },
         {
           "precondition_id": "addresses",
-          "statement": "`pAddr` points to `NumAddrs` addresses that are separate from the client. There are 1 to 16.",
-          "lean_expr": "1 ≤ NumAddrs.toInt ∧ NumAddrs.toInt ≤ 16 ∧ readable(pAddr, NumAddrs.toInt * 24) ∧ aligned(pAddr, 4) ∧ separate(pAddr, NumAddrs.toInt * 24, this_, 38120)",
+          "statement": "`pAddr` points to `NumAddrs` addresses that are separate from the client and no part of a global or static variable. There are 1 to 16.",
+          "lean_expr": "1 ≤ NumAddrs.toInt ∧ NumAddrs.toInt ≤ 16 ∧ readable(pAddr, NumAddrs.toInt * 24) ∧ aligned(pAddr, 4) ∧ separate(pAddr, NumAddrs.toInt * 24, this_, 38120) ∧ not_in_variable(pAddr)",
           "assumption_ids": [
             "SERVER-ADDRESSES"
           ],
@@ -793,6 +838,15 @@
           "confirms_only": false
         },
         {
+          "precondition_id": "not-in-variable",
+          "statement": "The client is no part of a global or static variable.",
+          "lean_expr": "not_in_variable(this_)",
+          "assumption_ids": [
+            "CLIENT-NOT-IN-VARIABLE"
+          ],
+          "confirms_only": false
+        },
+        {
           "precondition_id": "socket-and-stun",
           "statement": "The client has no socket or an open one. It has no CStun, or it has a socket and a CStun of its own. The client, the socket and the CStun are separate live objects.",
           "lean_expr": "(ptr(this_ + 38112) = null ∨ from_heap(ptr(this_ + 38112)) ∧ writable(ptr(this_ + 38112), 205856) ∧ separate(ptr(this_ + 38112), 205856, this_, 38120)) ∧ (ptr(this_ + 38104) = null ∨ ptr(this_ + 38112) ≠ null ∧ from_new(ptr(this_ + 38104)) ∧ writable(ptr(this_ + 38104), 224) ∧ aligned(ptr(this_ + 38104), 8) ∧ separate(ptr(this_ + 38112), 205856, ptr(this_ + 38104), 224) ∧ separate(ptr(this_ + 38104), 224, this_, 38120))",
@@ -830,8 +884,8 @@
         },
         {
           "precondition_id": "addresses",
-          "statement": "`pAddr` points to `NumAddrs` addresses that are separate from the client. There are 1 to 16.",
-          "lean_expr": "1 ≤ NumAddrs.toInt ∧ NumAddrs.toInt ≤ 16 ∧ readable(pAddr, NumAddrs.toInt * 24) ∧ aligned(pAddr, 4) ∧ separate(pAddr, NumAddrs.toInt * 24, this_, 38120)",
+          "statement": "`pAddr` points to `NumAddrs` addresses that are separate from the client and no part of a global or static variable. There are 1 to 16.",
+          "lean_expr": "1 ≤ NumAddrs.toInt ∧ NumAddrs.toInt ≤ 16 ∧ readable(pAddr, NumAddrs.toInt * 24) ∧ aligned(pAddr, 4) ∧ separate(pAddr, NumAddrs.toInt * 24, this_, 38120) ∧ not_in_variable(pAddr)",
           "assumption_ids": [
             "SERVER-ADDRESSES"
           ],
@@ -894,6 +948,15 @@
           "lean_expr": "writable(this_, 38120) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CNetClient"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "not-in-variable",
+          "statement": "The client is no part of a global or static variable.",
+          "lean_expr": "not_in_variable(this_)",
+          "assumption_ids": [
+            "CLIENT-NOT-IN-VARIABLE"
           ],
           "confirms_only": false
         },
@@ -1169,8 +1232,8 @@
         },
         {
           "precondition_id": "results",
-          "statement": "`pChunk` points to a writable CNetChunk and `pResponseToken` to four writable bytes. Both are aligned, separate from each other, and no part of the client, its socket, its CStun or the memory of its token cache's lists.",
-          "lean_expr": "writable(pChunk, 56) ∧ aligned(pChunk, 8) ∧ writable(pResponseToken, 4) ∧ aligned(pResponseToken, 4) ∧ separate(pChunk, 56, pResponseToken, 4) ∧ separate(pChunk, 56, this_, 38120) ∧ (ptr(this_ + 38112) = null ∨ separate(pChunk, 56, ptr(this_ + 38112), 205856)) ∧ (ptr(this_ + 38104) = null ∨ separate(pChunk, 56, ptr(this_ + 38104), 224)) ∧ separate(pResponseToken, 4, this_, 38120) ∧ (ptr(this_ + 38112) = null ∨ separate(pResponseToken, 4, ptr(this_ + 38112), 205856)) ∧ (ptr(this_ + 38104) = null ∨ separate(pResponseToken, 4, ptr(this_ + 38104), 224)) ∧ (ptr(this_ + 38056) = null ∨ separate(pChunk, 56, ptr(this_ + 38056), distance(ptr(this_ + 38056), ptr(this_ + 38072)))) ∧ (ptr(this_ + 38080) = null ∨ separate(pChunk, 56, ptr(this_ + 38080), distance(ptr(this_ + 38080), ptr(this_ + 38096)))) ∧ (ptr(this_ + 38056) = null ∨ separate(pResponseToken, 4, ptr(this_ + 38056), distance(ptr(this_ + 38056), ptr(this_ + 38072)))) ∧ (ptr(this_ + 38080) = null ∨ separate(pResponseToken, 4, ptr(this_ + 38080), distance(ptr(this_ + 38080), ptr(this_ + 38096))))",
+          "statement": "`pChunk` points to a writable CNetChunk and `pResponseToken` to four writable bytes. Both are aligned, separate from each other, and no part of the client, its socket, its CStun, the memory of its token cache's lists, or a global or static variable.",
+          "lean_expr": "writable(pChunk, 56) ∧ aligned(pChunk, 8) ∧ writable(pResponseToken, 4) ∧ aligned(pResponseToken, 4) ∧ separate(pChunk, 56, pResponseToken, 4) ∧ separate(pChunk, 56, this_, 38120) ∧ (ptr(this_ + 38112) = null ∨ separate(pChunk, 56, ptr(this_ + 38112), 205856)) ∧ (ptr(this_ + 38104) = null ∨ separate(pChunk, 56, ptr(this_ + 38104), 224)) ∧ separate(pResponseToken, 4, this_, 38120) ∧ (ptr(this_ + 38112) = null ∨ separate(pResponseToken, 4, ptr(this_ + 38112), 205856)) ∧ (ptr(this_ + 38104) = null ∨ separate(pResponseToken, 4, ptr(this_ + 38104), 224)) ∧ (ptr(this_ + 38056) = null ∨ separate(pChunk, 56, ptr(this_ + 38056), distance(ptr(this_ + 38056), ptr(this_ + 38072)))) ∧ (ptr(this_ + 38080) = null ∨ separate(pChunk, 56, ptr(this_ + 38080), distance(ptr(this_ + 38080), ptr(this_ + 38096)))) ∧ (ptr(this_ + 38056) = null ∨ separate(pResponseToken, 4, ptr(this_ + 38056), distance(ptr(this_ + 38056), ptr(this_ + 38072)))) ∧ (ptr(this_ + 38080) = null ∨ separate(pResponseToken, 4, ptr(this_ + 38080), distance(ptr(this_ + 38080), ptr(this_ + 38096)))) ∧ not_in_variable(pChunk) ∧ not_in_variable(pResponseToken)",
           "assumption_ids": [
             "RECEIVED-CHUNK"
           ],
@@ -1194,6 +1257,15 @@
           "lean_expr": "writable(this_, 38120) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CNetClient"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "not-in-variable",
+          "statement": "The client is no part of a global or static variable.",
+          "lean_expr": "not_in_variable(this_)",
+          "assumption_ids": [
+            "CLIENT-NOT-IN-VARIABLE"
           ],
           "confirms_only": false
         },
@@ -1361,8 +1433,8 @@
         },
         {
           "precondition_id": "chunk",
-          "statement": "`pChunk` points to a writable, aligned CNetChunk that is no part of the client, its socket, its CStun or the memory of its token cache's lists. Its client ID, flags, size and data pointer are set.",
-          "lean_expr": "writable(pChunk, 56) ∧ aligned(pChunk, 8) ∧ separate(pChunk, 56, this_, 38120) ∧ (ptr(this_ + 38112) = null ∨ separate(pChunk, 56, ptr(this_ + 38112), 205856)) ∧ (ptr(this_ + 38104) = null ∨ separate(pChunk, 56, ptr(this_ + 38104), 224)) ∧ (ptr(this_ + 38056) = null ∨ separate(pChunk, 56, ptr(this_ + 38056), distance(ptr(this_ + 38056), ptr(this_ + 38072)))) ∧ (ptr(this_ + 38080) = null ∨ separate(pChunk, 56, ptr(this_ + 38080), distance(ptr(this_ + 38080), ptr(this_ + 38096)))) ∧ plain(pChunk + 0, 4) ∧ plain(pChunk + 28, 4) ∧ plain(pChunk + 32, 4) ∧ initialized(pChunk + 40, 8)",
+          "statement": "`pChunk` points to a writable, aligned CNetChunk that is no part of the client, its socket, its CStun, the memory of its token cache's lists, or a global or static variable. Its client ID, flags, size and data pointer are set.",
+          "lean_expr": "writable(pChunk, 56) ∧ aligned(pChunk, 8) ∧ separate(pChunk, 56, this_, 38120) ∧ (ptr(this_ + 38112) = null ∨ separate(pChunk, 56, ptr(this_ + 38112), 205856)) ∧ (ptr(this_ + 38104) = null ∨ separate(pChunk, 56, ptr(this_ + 38104), 224)) ∧ (ptr(this_ + 38056) = null ∨ separate(pChunk, 56, ptr(this_ + 38056), distance(ptr(this_ + 38056), ptr(this_ + 38072)))) ∧ (ptr(this_ + 38080) = null ∨ separate(pChunk, 56, ptr(this_ + 38080), distance(ptr(this_ + 38080), ptr(this_ + 38096)))) ∧ plain(pChunk + 0, 4) ∧ plain(pChunk + 28, 4) ∧ plain(pChunk + 32, 4) ∧ initialized(pChunk + 40, 8) ∧ not_in_variable(pChunk)",
           "assumption_ids": [
             "CHUNK-TO-SEND"
           ],
@@ -1379,8 +1451,8 @@
         },
         {
           "precondition_id": "chunk-data",
-          "statement": "The chunk's data pointer points to as many initialized bytes with any values as its size says. They are no part of the client, its socket, its CStun or the memory of its token cache's lists.",
-          "lean_expr": "plain(ptr(pChunk + 40), i32(pChunk + 32)) ∧ separate(ptr(pChunk + 40), i32(pChunk + 32), this_, 38120) ∧ (ptr(this_ + 38112) = null ∨ separate(ptr(pChunk + 40), i32(pChunk + 32), ptr(this_ + 38112), 205856)) ∧ (ptr(this_ + 38104) = null ∨ separate(ptr(pChunk + 40), i32(pChunk + 32), ptr(this_ + 38104), 224)) ∧ (ptr(this_ + 38056) = null ∨ separate(ptr(pChunk + 40), i32(pChunk + 32), ptr(this_ + 38056), distance(ptr(this_ + 38056), ptr(this_ + 38072)))) ∧ (ptr(this_ + 38080) = null ∨ separate(ptr(pChunk + 40), i32(pChunk + 32), ptr(this_ + 38080), distance(ptr(this_ + 38080), ptr(this_ + 38096))))",
+          "statement": "The chunk's data pointer points to as many initialized bytes with any values as its size says. They are no part of the client, its socket, its CStun, the memory of its token cache's lists, or a global or static variable.",
+          "lean_expr": "plain(ptr(pChunk + 40), i32(pChunk + 32)) ∧ separate(ptr(pChunk + 40), i32(pChunk + 32), this_, 38120) ∧ (ptr(this_ + 38112) = null ∨ separate(ptr(pChunk + 40), i32(pChunk + 32), ptr(this_ + 38112), 205856)) ∧ (ptr(this_ + 38104) = null ∨ separate(ptr(pChunk + 40), i32(pChunk + 32), ptr(this_ + 38104), 224)) ∧ (ptr(this_ + 38056) = null ∨ separate(ptr(pChunk + 40), i32(pChunk + 32), ptr(this_ + 38056), distance(ptr(this_ + 38056), ptr(this_ + 38072)))) ∧ (ptr(this_ + 38080) = null ∨ separate(ptr(pChunk + 40), i32(pChunk + 32), ptr(this_ + 38080), distance(ptr(this_ + 38080), ptr(this_ + 38096)))) ∧ not_in_variable(ptr(pChunk + 40))",
           "assumption_ids": [
             "CHUNK-DATA"
           ],
@@ -1456,6 +1528,15 @@
           "confirms_only": false
         },
         {
+          "precondition_id": "not-in-variable",
+          "statement": "The client is no part of a global or static variable.",
+          "lean_expr": "not_in_variable(this_)",
+          "assumption_ids": [
+            "CLIENT-NOT-IN-VARIABLE"
+          ],
+          "confirms_only": false
+        },
+        {
           "precondition_id": "socket-and-stun",
           "statement": "The client has no socket or an open one. It has no CStun, or it has a socket and a CStun of its own. The client, the socket and the CStun are separate live objects.",
           "lean_expr": "(ptr(this_ + 38112) = null ∨ from_heap(ptr(this_ + 38112)) ∧ writable(ptr(this_ + 38112), 205856) ∧ separate(ptr(this_ + 38112), 205856, this_, 38120)) ∧ (ptr(this_ + 38104) = null ∨ ptr(this_ + 38112) ≠ null ∧ from_new(ptr(this_ + 38104)) ∧ writable(ptr(this_ + 38104), 224) ∧ aligned(ptr(this_ + 38104), 8) ∧ separate(ptr(this_ + 38112), 205856, ptr(this_ + 38104), 224) ∧ separate(ptr(this_ + 38104), 224, this_, 38120))",
@@ -1509,6 +1590,15 @@
           "lean_expr": "readable(this_, 38120) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CNetClient"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "not-in-variable",
+          "statement": "The client is no part of a global or static variable.",
+          "lean_expr": "not_in_variable(this_)",
+          "assumption_ids": [
+            "CLIENT-NOT-IN-VARIABLE"
           ],
           "confirms_only": false
         },
@@ -1569,6 +1659,15 @@
           "lean_expr": "writable(StunServer, 24) ∧ aligned(StunServer, 8) ∧ separate(StunServer, 24, this_, 38120)",
           "assumption_ids": [
             "VALUE-CNetClient-StunServer"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "not-in-variable",
+          "statement": "The client is no part of a global or static variable.",
+          "lean_expr": "not_in_variable(this_)",
+          "assumption_ids": [
+            "CLIENT-NOT-IN-VARIABLE"
           ],
           "confirms_only": false
         },
@@ -1639,6 +1738,15 @@
           "confirms_only": false
         },
         {
+          "precondition_id": "not-in-variable",
+          "statement": "The client is no part of a global or static variable.",
+          "lean_expr": "not_in_variable(this_)",
+          "assumption_ids": [
+            "CLIENT-NOT-IN-VARIABLE"
+          ],
+          "confirms_only": false
+        },
+        {
           "precondition_id": "socket-and-stun",
           "statement": "The client has no socket or an open one. It has no CStun, or it has a socket and a CStun of its own. The client, the socket and the CStun are separate live objects.",
           "lean_expr": "(ptr(this_ + 38112) = null ∨ from_heap(ptr(this_ + 38112)) ∧ writable(ptr(this_ + 38112), 205856) ∧ separate(ptr(this_ + 38112), 205856, this_, 38120)) ∧ (ptr(this_ + 38104) = null ∨ ptr(this_ + 38112) ≠ null ∧ from_new(ptr(this_ + 38104)) ∧ writable(ptr(this_ + 38104), 224) ∧ aligned(ptr(this_ + 38104), 8) ∧ separate(ptr(this_ + 38112), 205856, ptr(this_ + 38104), 224) ∧ separate(ptr(this_ + 38104), 224, this_, 38120))",
@@ -1674,6 +1782,15 @@
           "lean_expr": "writable(this_, 38120) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CNetClient"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "not-in-variable",
+          "statement": "The client is no part of a global or static variable.",
+          "lean_expr": "not_in_variable(this_)",
+          "assumption_ids": [
+            "CLIENT-NOT-IN-VARIABLE"
           ],
           "confirms_only": false
         },
@@ -1796,6 +1913,15 @@
           "confirms_only": false
         },
         {
+          "precondition_id": "not-in-variable",
+          "statement": "The object is no part of a global or static variable.",
+          "lean_expr": "not_in_variable(this_)",
+          "assumption_ids": [
+            "STUN-NOT-IN-VARIABLE"
+          ],
+          "confirms_only": false
+        },
+        {
           "precondition_id": "new-index",
           "statement": "`Index` is 0 or 1.",
           "lean_expr": "Index.toInt = 0 ∨ Index.toInt = 1",
@@ -1853,6 +1979,15 @@
           "confirms_only": false
         },
         {
+          "precondition_id": "not-in-variable",
+          "statement": "The object is no part of a global or static variable.",
+          "lean_expr": "not_in_variable(this_)",
+          "assumption_ids": [
+            "STUN-NOT-IN-VARIABLE"
+          ],
+          "confirms_only": false
+        },
+        {
           "precondition_id": "server",
           "statement": "The flag for the STUN server is 0 or 1, and the server's address has a value. If the flag is set, the address has the type that belongs to the object's index.",
           "lean_expr": "u8(this_ + 28) ≤ 1 ∧ plain(this_ + 32, 22) ∧ (u8(this_ + 28) = 1 → i32(this_) = 0 ∧ u32(this_ + 32) = 2 ∨ i32(this_) = 1 ∧ u32(this_ + 32) = 1)",
@@ -1899,6 +2034,15 @@
             "OBJECT-CStun.CProtocol"
           ],
           "confirms_only": false
+        },
+        {
+          "precondition_id": "not-in-variable",
+          "statement": "The object is no part of a global or static variable.",
+          "lean_expr": "not_in_variable(this_)",
+          "assumption_ids": [
+            "STUN-NOT-IN-VARIABLE"
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -1918,6 +2062,15 @@
           "lean_expr": "writable(this_, 108) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CStun.CProtocol"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "not-in-variable",
+          "statement": "The object is no part of a global or static variable.",
+          "lean_expr": "not_in_variable(this_)",
+          "assumption_ids": [
+            "STUN-NOT-IN-VARIABLE"
           ],
           "confirms_only": false
         },
@@ -1985,6 +2138,15 @@
           "lean_expr": "writable(Addr, 24) ∧ aligned(Addr, 8) ∧ separate(Addr, 24, this_, 108)",
           "assumption_ids": [
             "VALUE-CStun.CProtocol-Addr"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "not-in-variable",
+          "statement": "The object is no part of a global or static variable.",
+          "lean_expr": "not_in_variable(this_)",
+          "assumption_ids": [
+            "STUN-NOT-IN-VARIABLE"
           ],
           "confirms_only": false
         },
@@ -2073,6 +2235,15 @@
           "confirms_only": false
         },
         {
+          "precondition_id": "not-in-variable",
+          "statement": "The object is no part of a global or static variable.",
+          "lean_expr": "not_in_variable(this_)",
+          "assumption_ids": [
+            "STUN-NOT-IN-VARIABLE"
+          ],
+          "confirms_only": false
+        },
+        {
           "precondition_id": "server",
           "statement": "The flag for the STUN server is 0 or 1, and the server's address has a value. If the flag is set, the address has the type that belongs to the object's index.",
           "lean_expr": "u8(this_ + 28) ≤ 1 ∧ plain(this_ + 32, 22) ∧ (u8(this_ + 28) = 1 → i32(this_) = 0 ∧ u32(this_ + 32) = 2 ∨ i32(this_) = 1 ∧ u32(this_ + 32) = 1)",
@@ -2130,6 +2301,15 @@
           "confirms_only": false
         },
         {
+          "precondition_id": "not-in-variable",
+          "statement": "The object is no part of a global or static variable.",
+          "lean_expr": "not_in_variable(this_)",
+          "assumption_ids": [
+            "STUN-NOT-IN-VARIABLE"
+          ],
+          "confirms_only": false
+        },
+        {
           "precondition_id": "new-socket",
           "statement": "`Socket` is an open socket.",
           "lean_expr": "writable(Socket, 205856)",
@@ -2178,6 +2358,15 @@
           "confirms_only": false
         },
         {
+          "precondition_id": "not-in-variable",
+          "statement": "The object is no part of a global or static variable.",
+          "lean_expr": "not_in_variable(this_)",
+          "assumption_ids": [
+            "STUN-NOT-IN-VARIABLE"
+          ],
+          "confirms_only": false
+        },
+        {
           "precondition_id": "protocols",
           "statement": "The first protocol object has the index 0 and the second one the index 1. In both, the flags are 0 or 1, the numbers have values, and the addresses are those that the flags announce.",
           "lean_expr": "i32(this_) = 0 ∧ u8(this_ + 28) ≤ 1 ∧ plain(this_ + 32, 22) ∧ (u8(this_ + 28) = 1 → u32(this_ + 32) = 2) ∧ plain(this_ + 16, 12) ∧ u8(this_ + 56) ≤ 1 ∧ (u8(this_ + 56) = 1 → plain(this_ + 60, 22) ∧ (u32(this_ + 60) = 1 ∨ u32(this_ + 60) = 2)) ∧ -1 ≤ i64(this_ + 88) ∧ initialized(this_ + 96, 12) ∧ i32(this_ + 112) = 1 ∧ u8(this_ + 140) ≤ 1 ∧ plain(this_ + 144, 22) ∧ (u8(this_ + 140) = 1 → u32(this_ + 144) = 1) ∧ plain(this_ + 128, 12) ∧ u8(this_ + 168) ≤ 1 ∧ (u8(this_ + 168) = 1 → plain(this_ + 172, 22) ∧ (u32(this_ + 172) = 1 ∨ u32(this_ + 172) = 2)) ∧ -1 ≤ i64(this_ + 200) ∧ initialized(this_ + 208, 12)",
@@ -2215,6 +2404,15 @@
             "OBJECT-CStun"
           ],
           "confirms_only": false
+        },
+        {
+          "precondition_id": "not-in-variable",
+          "statement": "The object is no part of a global or static variable.",
+          "lean_expr": "not_in_variable(this_)",
+          "assumption_ids": [
+            "STUN-NOT-IN-VARIABLE"
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -2234,6 +2432,15 @@
           "lean_expr": "writable(this_, 224) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CStun"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "not-in-variable",
+          "statement": "The object is no part of a global or static variable.",
+          "lean_expr": "not_in_variable(this_)",
+          "assumption_ids": [
+            "STUN-NOT-IN-VARIABLE"
           ],
           "confirms_only": false
         },
@@ -2283,6 +2490,15 @@
           "lean_expr": "writable(Addr, 24) ∧ aligned(Addr, 8) ∧ separate(Addr, 24, this_, 224)",
           "assumption_ids": [
             "VALUE-CStun-Addr"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "not-in-variable",
+          "statement": "The object is no part of a global or static variable.",
+          "lean_expr": "not_in_variable(this_)",
+          "assumption_ids": [
+            "STUN-NOT-IN-VARIABLE"
           ],
           "confirms_only": false
         },
@@ -2340,6 +2556,15 @@
           "lean_expr": "writable(this_, 224) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CStun"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "not-in-variable",
+          "statement": "The object is no part of a global or static variable.",
+          "lean_expr": "not_in_variable(this_)",
+          "assumption_ids": [
+            "STUN-NOT-IN-VARIABLE"
           ],
           "confirms_only": false
         },
@@ -2411,7 +2636,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -2452,7 +2677,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -2493,7 +2718,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -2534,7 +2759,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -2574,7 +2799,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -2614,7 +2839,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -2654,7 +2879,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": null
@@ -2698,7 +2923,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZL13IndexToSystemi@src/engine/shared/network_stun.cpp",
-          "sha256": "e18b300e5e6d77d0b3397d35fd088c85b895abe669727f1bf5487063950156b7"
+          "sha256": "cb943a6dec7f6a55fe4c47b1cfcdc9acc5539b71a62a70cda7e98f0c31dc3baf"
         }
       ],
       "keepers": null
@@ -2725,7 +2950,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN5CStunC2EP18NETSOCKET_INTERNAL",
-          "sha256": "b3012f6b5506dd8328cff5a0fcf82f54e521b57bba833f2cd57341ca6778dce0"
+          "sha256": "bc4ad9522592039079fc2480960bb899b205bcf90a7328d0c265920d385f5699"
         }
       ],
       "keepers": null
@@ -2747,7 +2972,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN5CStunC2EP18NETSOCKET_INTERNAL",
-          "sha256": "b3012f6b5506dd8328cff5a0fcf82f54e521b57bba833f2cd57341ca6778dce0"
+          "sha256": "bc4ad9522592039079fc2480960bb899b205bcf90a7328d0c265920d385f5699"
         }
       ],
       "keepers": null
@@ -2770,7 +2995,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN5CStun9CProtocolC2EiP18NETSOCKET_INTERNAL",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": null
@@ -2814,7 +3039,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN5CStun8OnPacketE7NETADDRPhi",
-          "sha256": "11eb0f65dcfae7603d6e3cb06cf0b31c7f6d79dfc0624f46d3c043bf5487645f"
+          "sha256": "f2a7868866328797653c3cad71266af9afde8c76d4a80932eede1fd60c41363e"
         },
         {
           "kind": "direct_callers",
@@ -2841,7 +3066,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN5CStun8OnPacketE7NETADDRPhi",
-          "sha256": "11eb0f65dcfae7603d6e3cb06cf0b31c7f6d79dfc0624f46d3c043bf5487645f"
+          "sha256": "f2a7868866328797653c3cad71266af9afde8c76d4a80932eede1fd60c41363e"
         },
         {
           "kind": "direct_callers",
@@ -2869,7 +3094,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN5CStun8OnPacketE7NETADDRPhi",
-          "sha256": "11eb0f65dcfae7603d6e3cb06cf0b31c7f6d79dfc0624f46d3c043bf5487645f"
+          "sha256": "f2a7868866328797653c3cad71266af9afde8c76d4a80932eede1fd60c41363e"
         }
       ],
       "keepers": null
@@ -2897,6 +3122,34 @@
       "keepers": null
     },
     {
+      "assumption_id": "STUN-NOT-IN-VARIABLE",
+      "kind": "caller_obligation",
+      "statement": "A CStun with its two protocol objects is never part of a global or static variable.",
+      "guarantor": "caller",
+      "guarantor_detail": "CNetClient::Open is the only place that creates a CStun, and it allocates it with new (network_client.cpp:26). The protocol objects exist only as the two members of a CStun (network.h:222).",
+      "formal_role": "hypothesis",
+      "lean_expr": "not_in_variable(this_)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_client.cpp:13-31",
+        "src/engine/shared/network_stun.cpp:143-146",
+        "src/engine/shared/network.h:222"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN5CStun9CProtocolC2EiP18NETSOCKET_INTERNAL",
+          "sha256": "0d96aa947c1a1dbbf505a5257bcb5ecaada94f5b22be117aef27685afe42667a"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN5CStunC2EP18NETSOCKET_INTERNAL",
+          "sha256": "bc4ad9522592039079fc2480960bb899b205bcf90a7328d0c265920d385f5699"
+        }
+      ],
+      "keepers": null
+    },
+    {
       "assumption_id": "STUN-PROTOCOLS",
       "kind": "data_invariant",
       "statement": "The class CStun keeps this fact: its first protocol object has the index 0 and its second one the index 1, and for both of them the facts STUN-SERVER, STUN-SECRET, STUN-ADDRESS and STUN-PROGRESS hold. It holds after construction. If it holds before a call of any method, it holds after that call. In this build, only these functions write CStun::CProtocol.m_Index, CStun::CProtocol.m_HaveStunServer, CStun::CProtocol.m_StunServer, CStun::CProtocol.m_Stun, CStun::CProtocol.m_HaveAddr, CStun::CProtocol.m_Addr, CStun::CProtocol.m_LastResponse, CStun::CProtocol.m_NextTry, CStun::CProtocol.m_NumUnsuccessfulTries through a pointer, reference or object of the class: CStun::CProtocol::CProtocol (network_stun.cpp:40), CStun::CProtocol::FeedStunServer (network_stun.cpp:50), CStun::CProtocol::Refresh (network_stun.cpp:62), CStun::CProtocol::Update (network_stun.cpp:67), CStun::CProtocol::OnPacket (network_stun.cpp:85).",
@@ -2913,7 +3166,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -2953,7 +3206,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -2995,7 +3248,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -3054,7 +3307,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -3113,7 +3366,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -3170,7 +3423,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -3229,7 +3482,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -3293,7 +3546,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -3354,7 +3607,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -3414,7 +3667,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -3477,7 +3730,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -3539,7 +3792,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -3601,7 +3854,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -3665,7 +3918,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -3727,7 +3980,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -3787,7 +4040,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -3847,7 +4100,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -3907,7 +4160,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -3967,7 +4220,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -4027,7 +4280,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -4087,7 +4340,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -4147,7 +4400,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -4207,7 +4460,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -4267,7 +4520,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -4330,7 +4583,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -4391,7 +4644,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -4451,7 +4704,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -4512,7 +4765,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -4574,7 +4827,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -4635,7 +4888,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -4694,7 +4947,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -4752,7 +5005,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -4810,7 +5063,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -4868,7 +5121,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -4928,7 +5181,36 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClientaSEOS_",
-          "sha256": "be35928cfbfec82b200388b078ba8ee07b4d2ae88935b83e3e3695ce59b95b64"
+          "sha256": "2618d45cfbea8332491167077defaf89799d1e913dc1ef95b00f9e6410a90779"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "CLIENT-NOT-IN-VARIABLE",
+      "kind": "caller_obligation",
+      "statement": "A CNetClient is never part of a global or static variable.",
+      "guarantor": "caller",
+      "guarantor_detail": "Its constructor runs in three places: for the clients in a CClient (client.h:80), which CreateClient allocates with new (client.cpp:4731), for a local variable of twping (twping.cpp:27), and for the temporary object in CNetClient::Open (network_client.cpp:22).",
+      "formal_role": "hypothesis",
+      "lean_expr": "not_in_variable(this_)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/client/client.h:80",
+        "src/engine/client/client.cpp:4729-4732",
+        "src/tools/twping.cpp:16-40",
+        "src/engine/shared/network_client.cpp:13-31"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10CNetClientC2Ev",
+          "sha256": "4a212ea84f8fbbcc55ec4bc6ea35f2ca008a66ee847ce505cd54e272e9f76c80"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN7CClientC2Ev",
+          "sha256": "e5e93dcbd40005c346fcc8f1393dc6d677382f6d488701144a27110aff96d878"
         }
       ],
       "keepers": null
@@ -4953,12 +5235,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient4OpenE7NETADDR",
-          "sha256": "40a4dbb1cb9e12dcb5b1ca5d656b3bc1b178c730af5721f82c5ba12555d6e95d"
+          "sha256": "7b2ddb242c9c52b157392ab9ef198163de76d89db6d790b81b1228f6d6710cf3"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN7CClient21InitNetworkClientImplE7NETADDRiPcm",
-          "sha256": "53fcdf3ee6925b54e3a781c7fccae4bb7eb73a15aa561adf1c89eb66ab8f03cf"
+          "sha256": "5008f3c7092b25a30d5f37eb8ec3caf481fe892c371ca7f334e953b14317262d"
         }
       ],
       "keepers": null
@@ -4985,17 +5267,17 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN10CNetClient11RefreshStunEv",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN10CNetClient14FeedStunServerE7NETADDR",
-          "sha256": "c4781f53bb7891e2bf49b7d5223f11a369f3b1e9274a76ed08d74f08b1616bb7"
+          "sha256": "b32fb1cbb13828d5536dabfe5415371fadd678831c271fad05f079a2fcb47fce"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN10CNetClient15GetConnectivityEiP7NETADDR",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         },
         {
           "kind": "transitive_callers",
@@ -5005,12 +5287,12 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN10CNetClient7ConnectEPK7NETADDRi",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN10CNetClient8Connect7EPK7NETADDRi",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": null
@@ -5037,7 +5319,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN10CNetClient10DisconnectEPKc",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": null
@@ -5062,7 +5344,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZNK10CNetClient7NetTypeEv",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": null
@@ -5087,17 +5369,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient10DisconnectEPKc",
-          "sha256": "c262e0a327483e4359201defccd7637c6d02d1c3ed22d80714f7173da94d8bf3"
+          "sha256": "f97aca22f03dc9069a220c4c0bb5d6f45890eb48d345e6ec1af79d2b51531369"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN7CClient15DummyDisconnectEPKc",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN7CClient20DisconnectWithReasonEPKc",
-          "sha256": "f055134b1e777508c1f4f27d2190a07a4e3b8d5f3ba7e624adcd382435e77b61"
+          "sha256": "b4a62bd30c4d0c30b9b3d2c724a2eca6e58607d2886a5ae86905b36f59a3c27c"
         }
       ],
       "keepers": null
@@ -5105,11 +5387,11 @@
     {
       "assumption_id": "SERVER-ADDRESSES",
       "kind": "caller_obligation",
-      "statement": "Connect and Connect7 get an array of 1 to 16 addresses and their number. The array is stored outside the client.",
+      "statement": "Connect and Connect7 get an array of 1 to 16 addresses and their number. The array is stored outside the client and is no part of a global or static variable.",
       "guarantor": "caller",
-      "guarantor_detail": "CClient::Connect passes a local array of 16 addresses. It stores no more than fit and returns if there is none (client.cpp:640-724). CClient::DummyConnect passes one address, the peer address of another client (856-859).",
+      "guarantor_detail": "CClient::Connect passes a local array of 16 addresses. It stores no more than fit and returns if there is none (client.cpp:640-724). CClient::DummyConnect passes one address, the peer address of another client (856-859), and no client is part of a variable (CLIENT-NOT-IN-VARIABLE).",
       "formal_role": "hypothesis",
-      "lean_expr": "1 ≤ NumAddrs.toInt ∧ NumAddrs.toInt ≤ 16 ∧ readable(pAddr, NumAddrs.toInt * 24) ∧ aligned(pAddr, 4) ∧ separate(pAddr, NumAddrs.toInt * 24, this_, 38120)",
+      "lean_expr": "1 ≤ NumAddrs.toInt ∧ NumAddrs.toInt ≤ 16 ∧ readable(pAddr, NumAddrs.toInt * 24) ∧ aligned(pAddr, 4) ∧ separate(pAddr, NumAddrs.toInt * 24, this_, 38120) ∧ not_in_variable(pAddr)",
       "origin": "model",
       "source_refs": [
         "src/engine/client/client.cpp:622-733",
@@ -5120,12 +5402,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient7ConnectEPK7NETADDRi",
-          "sha256": "5b885c68a54b4a38cc9f5414da626f78f0d25615dc4c40bffa698a81e6492f32"
+          "sha256": "f2806ac0ee25a93f2aef1183a8649b2b14aaf1b87b19fea905e829dcdf291a19"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient8Connect7EPK7NETADDRi",
-          "sha256": "d9db523e5d160459f471407df1d8284d6accdd288fbd641ff348f252ea6fd041"
+          "sha256": "22fcc5e41984882b6b491668d6338d4a06021555d8d89e4437c90e679614126a"
         }
       ],
       "keepers": null
@@ -5150,12 +5432,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient7ConnectEPK7NETADDRi",
-          "sha256": "5b885c68a54b4a38cc9f5414da626f78f0d25615dc4c40bffa698a81e6492f32"
+          "sha256": "f2806ac0ee25a93f2aef1183a8649b2b14aaf1b87b19fea905e829dcdf291a19"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient8Connect7EPK7NETADDRi",
-          "sha256": "d9db523e5d160459f471407df1d8284d6accdd288fbd641ff348f252ea6fd041"
+          "sha256": "22fcc5e41984882b6b491668d6338d4a06021555d8d89e4437c90e679614126a"
         }
       ],
       "keepers": null
@@ -5179,7 +5461,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient8Connect7EPK7NETADDRi",
-          "sha256": "d9db523e5d160459f471407df1d8284d6accdd288fbd641ff348f252ea6fd041"
+          "sha256": "22fcc5e41984882b6b491668d6338d4a06021555d8d89e4437c90e679614126a"
         }
       ],
       "keepers": null
@@ -5187,21 +5469,21 @@
     {
       "assumption_id": "RECEIVED-CHUNK",
       "kind": "caller_obligation",
-      "statement": "Recv gets a CNetChunk to fill and a token of four bytes to set. They are separate, live and aligned, and no part of the client, its socket, its CStun or the memory of its token cache's lists. They may have no values yet.",
+      "statement": "Recv gets a CNetChunk to fill and a token of four bytes to set. They are separate, live and aligned, and no part of the client, its socket, its CStun, the memory of its token cache's lists, or a global or static variable. They may have no values yet.",
       "guarantor": "caller",
       "guarantor_detail": "Both callers pass two local variables: CClient::PumpNetwork (client.cpp:2734-2738) and twping (twping.cpp:51, 68-69).",
       "formal_role": "hypothesis",
-      "lean_expr": "writable(pChunk, 56) ∧ aligned(pChunk, 8) ∧ writable(pResponseToken, 4) ∧ aligned(pResponseToken, 4) ∧ separate(pChunk, 56, pResponseToken, 4) ∧ separate(pChunk, 56, this_, 38120) ∧ (ptr(this_ + 38112) = null ∨ separate(pChunk, 56, ptr(this_ + 38112), 205856)) ∧ (ptr(this_ + 38104) = null ∨ separate(pChunk, 56, ptr(this_ + 38104), 224)) ∧ separate(pResponseToken, 4, this_, 38120) ∧ (ptr(this_ + 38112) = null ∨ separate(pResponseToken, 4, ptr(this_ + 38112), 205856)) ∧ (ptr(this_ + 38104) = null ∨ separate(pResponseToken, 4, ptr(this_ + 38104), 224)) ∧ (ptr(this_ + 38056) = null ∨ separate(pChunk, 56, ptr(this_ + 38056), distance(ptr(this_ + 38056), ptr(this_ + 38072)))) ∧ (ptr(this_ + 38080) = null ∨ separate(pChunk, 56, ptr(this_ + 38080), distance(ptr(this_ + 38080), ptr(this_ + 38096)))) ∧ (ptr(this_ + 38056) = null ∨ separate(pResponseToken, 4, ptr(this_ + 38056), distance(ptr(this_ + 38056), ptr(this_ + 38072)))) ∧ (ptr(this_ + 38080) = null ∨ separate(pResponseToken, 4, ptr(this_ + 38080), distance(ptr(this_ + 38080), ptr(this_ + 38096))))",
+      "lean_expr": "writable(pChunk, 56) ∧ aligned(pChunk, 8) ∧ writable(pResponseToken, 4) ∧ aligned(pResponseToken, 4) ∧ separate(pChunk, 56, pResponseToken, 4) ∧ separate(pChunk, 56, this_, 38120) ∧ (ptr(this_ + 38112) = null ∨ separate(pChunk, 56, ptr(this_ + 38112), 205856)) ∧ (ptr(this_ + 38104) = null ∨ separate(pChunk, 56, ptr(this_ + 38104), 224)) ∧ separate(pResponseToken, 4, this_, 38120) ∧ (ptr(this_ + 38112) = null ∨ separate(pResponseToken, 4, ptr(this_ + 38112), 205856)) ∧ (ptr(this_ + 38104) = null ∨ separate(pResponseToken, 4, ptr(this_ + 38104), 224)) ∧ (ptr(this_ + 38056) = null ∨ separate(pChunk, 56, ptr(this_ + 38056), distance(ptr(this_ + 38056), ptr(this_ + 38072)))) ∧ (ptr(this_ + 38080) = null ∨ separate(pChunk, 56, ptr(this_ + 38080), distance(ptr(this_ + 38080), ptr(this_ + 38096)))) ∧ (ptr(this_ + 38056) = null ∨ separate(pResponseToken, 4, ptr(this_ + 38056), distance(ptr(this_ + 38056), ptr(this_ + 38072)))) ∧ (ptr(this_ + 38080) = null ∨ separate(pResponseToken, 4, ptr(this_ + 38080), distance(ptr(this_ + 38080), ptr(this_ + 38096)))) ∧ not_in_variable(pChunk) ∧ not_in_variable(pResponseToken)",
       "origin": "model",
       "source_refs": [
         "src/engine/client/client.cpp:2672-2790",
-        "src/tools/twping.cpp:47-90"
+        "src/tools/twping.cpp:47-88"
       ],
       "describes": [
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient4RecvEP9CNetChunkPib",
-          "sha256": "12dd0253745c493308b674db3f843e6c792491ac6551c0ce9dd605827062b11f"
+          "sha256": "4ac8a1fd47a66484866f41f06d7ef609955821e7f3a6ee49072da7f3d1d14f8a"
         }
       ],
       "keepers": null
@@ -5209,11 +5491,11 @@
     {
       "assumption_id": "CHUNK-TO-SEND",
       "kind": "caller_obligation",
-      "statement": "Send gets a live, aligned CNetChunk that is no part of the client, its socket, its CStun or the memory of its token cache's lists. Its client ID, flags, size and data pointer are set.",
+      "statement": "Send gets a live, aligned CNetChunk that is no part of the client, its socket, its CStun, the memory of its token cache's lists, or a global or static variable. Its client ID, flags, size and data pointer are set.",
       "guarantor": "caller",
       "guarantor_detail": "All callers pass a local variable: CClient::SendMsg (client.cpp:196-229), CServerBrowser::Refresh (serverbrowser.cpp:1031-1067), CServerBrowser::RequestImpl (1125-1151) and twping (twping.cpp:51-58). The first two fill it with zeros first, and the others set these members one by one.",
       "formal_role": "hypothesis",
-      "lean_expr": "writable(pChunk, 56) ∧ aligned(pChunk, 8) ∧ separate(pChunk, 56, this_, 38120) ∧ (ptr(this_ + 38112) = null ∨ separate(pChunk, 56, ptr(this_ + 38112), 205856)) ∧ (ptr(this_ + 38104) = null ∨ separate(pChunk, 56, ptr(this_ + 38104), 224)) ∧ (ptr(this_ + 38056) = null ∨ separate(pChunk, 56, ptr(this_ + 38056), distance(ptr(this_ + 38056), ptr(this_ + 38072)))) ∧ (ptr(this_ + 38080) = null ∨ separate(pChunk, 56, ptr(this_ + 38080), distance(ptr(this_ + 38080), ptr(this_ + 38096)))) ∧ plain(pChunk + 0, 4) ∧ plain(pChunk + 28, 4) ∧ plain(pChunk + 32, 4) ∧ initialized(pChunk + 40, 8)",
+      "lean_expr": "writable(pChunk, 56) ∧ aligned(pChunk, 8) ∧ separate(pChunk, 56, this_, 38120) ∧ (ptr(this_ + 38112) = null ∨ separate(pChunk, 56, ptr(this_ + 38112), 205856)) ∧ (ptr(this_ + 38104) = null ∨ separate(pChunk, 56, ptr(this_ + 38104), 224)) ∧ (ptr(this_ + 38056) = null ∨ separate(pChunk, 56, ptr(this_ + 38056), distance(ptr(this_ + 38056), ptr(this_ + 38072)))) ∧ (ptr(this_ + 38080) = null ∨ separate(pChunk, 56, ptr(this_ + 38080), distance(ptr(this_ + 38080), ptr(this_ + 38096)))) ∧ plain(pChunk + 0, 4) ∧ plain(pChunk + 28, 4) ∧ plain(pChunk + 32, 4) ∧ initialized(pChunk + 40, 8) ∧ not_in_variable(pChunk)",
       "origin": "model",
       "source_refs": [
         "src/engine/client/client.cpp:194-233",
@@ -5225,7 +5507,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient4SendEP9CNetChunk",
-          "sha256": "16f04aa78fee2b8b86abf247a43e5d2b7deb6665525cb65b5b6be22a9b1906c0"
+          "sha256": "862cb043255c0fe021a92f79bfcbb9055962f468797a00c4bdc88f9541938f6a"
         }
       ],
       "keepers": null
@@ -5252,7 +5534,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient4SendEP9CNetChunk",
-          "sha256": "16f04aa78fee2b8b86abf247a43e5d2b7deb6665525cb65b5b6be22a9b1906c0"
+          "sha256": "862cb043255c0fe021a92f79bfcbb9055962f468797a00c4bdc88f9541938f6a"
         }
       ],
       "keepers": null
@@ -5260,11 +5542,11 @@
     {
       "assumption_id": "CHUNK-DATA",
       "kind": "caller_obligation",
-      "statement": "The data pointer of the chunk that Send gets points to as many initialized bytes as the size says. They are no part of the client, its socket, its CStun or the memory of its token cache's lists. Their values are not limited in any way.",
+      "statement": "The data pointer of the chunk that Send gets points to as many initialized bytes as the size says. They are no part of the client, its socket, its CStun, the memory of its token cache's lists, or a global or static variable. Their values are not limited in any way.",
       "guarantor": "caller",
       "guarantor_detail": "The data is a local packer or a local array: CClient::SendMsg (client.cpp:202-209), CServerBrowser::Refresh (serverbrowser.cpp:1030-1059), CServerBrowser::RequestImpl (1120-1146) and twping (twping.cpp:47-56). A packer's size counts only bytes that it wrote.",
       "formal_role": "hypothesis",
-      "lean_expr": "plain(ptr(pChunk + 40), i32(pChunk + 32)) ∧ separate(ptr(pChunk + 40), i32(pChunk + 32), this_, 38120) ∧ (ptr(this_ + 38112) = null ∨ separate(ptr(pChunk + 40), i32(pChunk + 32), ptr(this_ + 38112), 205856)) ∧ (ptr(this_ + 38104) = null ∨ separate(ptr(pChunk + 40), i32(pChunk + 32), ptr(this_ + 38104), 224)) ∧ (ptr(this_ + 38056) = null ∨ separate(ptr(pChunk + 40), i32(pChunk + 32), ptr(this_ + 38056), distance(ptr(this_ + 38056), ptr(this_ + 38072)))) ∧ (ptr(this_ + 38080) = null ∨ separate(ptr(pChunk + 40), i32(pChunk + 32), ptr(this_ + 38080), distance(ptr(this_ + 38080), ptr(this_ + 38096))))",
+      "lean_expr": "plain(ptr(pChunk + 40), i32(pChunk + 32)) ∧ separate(ptr(pChunk + 40), i32(pChunk + 32), this_, 38120) ∧ (ptr(this_ + 38112) = null ∨ separate(ptr(pChunk + 40), i32(pChunk + 32), ptr(this_ + 38112), 205856)) ∧ (ptr(this_ + 38104) = null ∨ separate(ptr(pChunk + 40), i32(pChunk + 32), ptr(this_ + 38104), 224)) ∧ (ptr(this_ + 38056) = null ∨ separate(ptr(pChunk + 40), i32(pChunk + 32), ptr(this_ + 38056), distance(ptr(this_ + 38056), ptr(this_ + 38072)))) ∧ (ptr(this_ + 38080) = null ∨ separate(ptr(pChunk + 40), i32(pChunk + 32), ptr(this_ + 38080), distance(ptr(this_ + 38080), ptr(this_ + 38096)))) ∧ not_in_variable(ptr(pChunk + 40))",
       "origin": "model",
       "source_refs": [
         "src/engine/client/client.cpp:138-233",
@@ -5277,7 +5559,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient4SendEP9CNetChunk",
-          "sha256": "16f04aa78fee2b8b86abf247a43e5d2b7deb6665525cb65b5b6be22a9b1906c0"
+          "sha256": "862cb043255c0fe021a92f79bfcbb9055962f468797a00c4bdc88f9541938f6a"
         }
       ],
       "keepers": null
@@ -5303,12 +5585,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient4SendEP9CNetChunk",
-          "sha256": "16f04aa78fee2b8b86abf247a43e5d2b7deb6665525cb65b5b6be22a9b1906c0"
+          "sha256": "862cb043255c0fe021a92f79bfcbb9055962f468797a00c4bdc88f9541938f6a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK14CServerBrowser11RequestImplERK7NETADDRPN14IServerBrowser12CServerEntryEPiS6_b",
-          "sha256": "bf0e7d9b253bda82009470abb007451701f0accb90e4d00208830d9bba61f6a3"
+          "sha256": "70fe326f75ba03e13413ac7eb2817ac0b979a7213e159e02fb7fa6221578a072"
         }
       ],
       "keepers": null
@@ -5330,7 +5612,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient4SendEP9CNetChunk",
-          "sha256": "16f04aa78fee2b8b86abf247a43e5d2b7deb6665525cb65b5b6be22a9b1906c0"
+          "sha256": "862cb043255c0fe021a92f79bfcbb9055962f468797a00c4bdc88f9541938f6a"
         }
       ],
       "keepers": null
@@ -5375,17 +5657,17 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN10CNetClient14FeedStunServerE7NETADDR",
-          "sha256": "c4781f53bb7891e2bf49b7d5223f11a369f3b1e9274a76ed08d74f08b1616bb7"
+          "sha256": "b32fb1cbb13828d5536dabfe5415371fadd678831c271fad05f079a2fcb47fce"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN5CStun14FeedStunServerE7NETADDR",
-          "sha256": "7293214ddaa5ebbfb6d12ccc2fd63851f3dd7285a9ed5bf1d2a7a9de3fa9309c"
+          "sha256": "697283421daccdaafee72bc51c5549ddf244a8c25a7199f05ff974f91896b32e"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN5CStun9CProtocol14FeedStunServerE7NETADDR",
-          "sha256": "44d47bfc042081da01228bde99bd7f4f5167700cf7c12f3253010a5cd1491c90"
+          "sha256": "53a85b8741e2a2ad046a06107a2aac2c9b3150643b1690c898e7c03b63ea3208"
         }
       ],
       "keepers": null
@@ -5407,12 +5689,12 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN10CNetClient15GetConnectivityEiP7NETADDR",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN5CStun15GetConnectivityEiP7NETADDR",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": null
@@ -5433,7 +5715,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient15GetConnectivityEiP7NETADDR",
-          "sha256": "a0cc7cd7106f2cbd6e833aeaf2b4c89f7215c8f77a791e6cbc929317d8cfe081"
+          "sha256": "254f3d75d4bb4a779fc9bb202ae62f52eb0585c06d89c26754139d1583a8e5cc"
         }
       ],
       "keepers": null
@@ -5455,7 +5737,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN5CStun15GetConnectivityEiP7NETADDR",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": null
@@ -5478,7 +5760,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN5CStun9CProtocol15GetConnectivityEP7NETADDR",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": null
@@ -5497,47 +5779,47 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient10DisconnectEPKc",
-          "sha256": "c262e0a327483e4359201defccd7637c6d02d1c3ed22d80714f7173da94d8bf3"
+          "sha256": "f97aca22f03dc9069a220c4c0bb5d6f45890eb48d345e6ec1af79d2b51531369"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient11RefreshStunEv",
-          "sha256": "e6a21e8e87b335ddf6e65381192933b3654063b65b98a978a6998ca30e1ddf52"
+          "sha256": "72ead65926f5ae1f472d30c4ecbf50ee3717a52008ac25b129e39b6dc7b9cc1b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient14FeedStunServerE7NETADDR",
-          "sha256": "b79234e691d97c318b67fcae5f2dc0b637aa8a0b72669c51748b6a6ca039a656"
+          "sha256": "149ac011a6b3259aea2531b2c5bab1d1bc2992907a2400dea974d6ebacc1904d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient15GetConnectivityEiP7NETADDR",
-          "sha256": "a0cc7cd7106f2cbd6e833aeaf2b4c89f7215c8f77a791e6cbc929317d8cfe081"
+          "sha256": "254f3d75d4bb4a779fc9bb202ae62f52eb0585c06d89c26754139d1583a8e5cc"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient16ResetErrorStringEv",
-          "sha256": "b1c7250f0bc3087ad6c8f0c2b0365308bc43cdd3a0eab98e28fc343a528deb1e"
+          "sha256": "d85ca281b88e7fc037ba59e5ba25e7d37439235e21c0bee17612255bd890918a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient4OpenE7NETADDR",
-          "sha256": "40a4dbb1cb9e12dcb5b1ca5d656b3bc1b178c730af5721f82c5ba12555d6e95d"
+          "sha256": "7b2ddb242c9c52b157392ab9ef198163de76d89db6d790b81b1228f6d6710cf3"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient4RecvEP9CNetChunkPib",
-          "sha256": "12dd0253745c493308b674db3f843e6c792491ac6551c0ce9dd605827062b11f"
+          "sha256": "4ac8a1fd47a66484866f41f06d7ef609955821e7f3a6ee49072da7f3d1d14f8a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient4SendEP9CNetChunk",
-          "sha256": "16f04aa78fee2b8b86abf247a43e5d2b7deb6665525cb65b5b6be22a9b1906c0"
+          "sha256": "862cb043255c0fe021a92f79bfcbb9055962f468797a00c4bdc88f9541938f6a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient5CloseEv",
-          "sha256": "abb0c2f1cd95d132d33c231ad7e4aaa8eff6a3d5d8d3e7fced1b5e5da3f73b2e"
+          "sha256": "5d11014be9c16c88e5512ba0a35e2ed704277faaa711582aad76b6c30e471705"
         },
         {
           "kind": "direct_callers",
@@ -5547,42 +5829,42 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient5StateEv",
-          "sha256": "937eb4c554c54ab532ba6c0141bcf1009c642bbe167247a0d24ee3d953b7d42e"
+          "sha256": "412e362ca428ce463456754fd989ece8948e7cf65abad801cc6c07d12e891567"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient6UpdateEv",
-          "sha256": "be51f4419749acbd1f6d07f9bf420e5989694d0d1c404d4c536f6aa475c32dec"
+          "sha256": "e8c45d682b6bb6cf20dcc892ffba3c37d2df87692078b46a7045f602dcd2c373"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient7ConnectEPK7NETADDRi",
-          "sha256": "5b885c68a54b4a38cc9f5414da626f78f0d25615dc4c40bffa698a81e6492f32"
+          "sha256": "f2806ac0ee25a93f2aef1183a8649b2b14aaf1b87b19fea905e829dcdf291a19"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient8Connect7EPK7NETADDRi",
-          "sha256": "d9db523e5d160459f471407df1d8284d6accdd288fbd641ff348f252ea6fd041"
+          "sha256": "22fcc5e41984882b6b491668d6338d4a06021555d8d89e4437c90e679614126a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClientC2Ev",
-          "sha256": "b10c9183e3ef5ad95683d092fdb37868c7bcc9f3acec022c4e14a020bb0051ab"
+          "sha256": "4a212ea84f8fbbcc55ec4bc6ea35f2ca008a66ee847ce505cd54e272e9f76c80"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClientD2Ev",
-          "sha256": "25f10bdaa5b62d8ed2457280653b33c62116e558f5135bb60ceb05e60b39acb1"
+          "sha256": "633845a835e9ce70f66715621ed987396b61b80593c85a0120b444f7f35eea4f"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClientaSEOS_",
-          "sha256": "be35928cfbfec82b200388b078ba8ee07b4d2ae88935b83e3e3695ce59b95b64"
+          "sha256": "2618d45cfbea8332491167077defaf89799d1e913dc1ef95b00f9e6410a90779"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK10CNetClient11ErrorStringEv",
-          "sha256": "deaa6c8027422a43cf800f3d11e0938421c0bd3d1d984912f9f7b9a1e87867db"
+          "sha256": "b427e30a67790d8de05be96cb762da854a65d2db5241ca931797ca99c366a6ab"
         },
         {
           "kind": "direct_callers",
@@ -5592,7 +5874,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK10CNetClient13ServerAddressEv",
-          "sha256": "feef3496d0e6c5e1a9a6b4a13bde052c60f7ffe244514361cd56f7fe26d3dabb"
+          "sha256": "823eeea2c12c720cc75e924d415aa940df8419691c27cfc805b09f44a142037c"
         },
         {
           "kind": "direct_callers",
@@ -5602,7 +5884,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK10CNetClient7NetTypeEv",
-          "sha256": "1772a112e15f579bb3870fa85b837f66f24c2da42ce434c7d53df77fecf5ad69"
+          "sha256": "a293c8fd1fb6be0c3ec0159c8f08a26e3b23c636d6ec0b7202c76c44cac138e8"
         }
       ],
       "keepers": null
@@ -5621,7 +5903,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClientaSEOS_",
-          "sha256": "be35928cfbfec82b200388b078ba8ee07b4d2ae88935b83e3e3695ce59b95b64"
+          "sha256": "2618d45cfbea8332491167077defaf89799d1e913dc1ef95b00f9e6410a90779"
         }
       ],
       "keepers": null
@@ -5640,7 +5922,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient4OpenE7NETADDR",
-          "sha256": "40a4dbb1cb9e12dcb5b1ca5d656b3bc1b178c730af5721f82c5ba12555d6e95d"
+          "sha256": "7b2ddb242c9c52b157392ab9ef198163de76d89db6d790b81b1228f6d6710cf3"
         }
       ],
       "keepers": null
@@ -5659,7 +5941,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient14FeedStunServerE7NETADDR",
-          "sha256": "b79234e691d97c318b67fcae5f2dc0b637aa8a0b72669c51748b6a6ca039a656"
+          "sha256": "149ac011a6b3259aea2531b2c5bab1d1bc2992907a2400dea974d6ebacc1904d"
         }
       ],
       "keepers": null
@@ -5683,7 +5965,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN5CStun9CProtocol15GetConnectivityEP7NETADDR",
-          "sha256": "c5a728e9d19370a5b007efa4b05d13e036ac3c9daae4cd4dd158feed1b75faae"
+          "sha256": "3099751d99bcf3cc51ffc8600aeb3c0b87dd2f5fafd52396ebe7a01676eddc14"
         },
         {
           "kind": "direct_callers",
@@ -5770,7 +6052,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN5CStun6UpdateEv",
-          "sha256": "d37ddadc9b34c4318c166db93caacc4f44921c4459edbfcfdc7df757a27d0404"
+          "sha256": "6f84a5ee00ab2b25d04a94f79d050c075f00b45dd1a6827341f82bd1ae35a993"
         },
         {
           "kind": "direct_callers",
@@ -5780,12 +6062,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN5CStun8OnPacketE7NETADDRPhi",
-          "sha256": "11eb0f65dcfae7603d6e3cb06cf0b31c7f6d79dfc0624f46d3c043bf5487645f"
+          "sha256": "f2a7868866328797653c3cad71266af9afde8c76d4a80932eede1fd60c41363e"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN5CStunC2EP18NETSOCKET_INTERNAL",
-          "sha256": "b3012f6b5506dd8328cff5a0fcf82f54e521b57bba833f2cd57341ca6778dce0"
+          "sha256": "bc4ad9522592039079fc2480960bb899b205bcf90a7328d0c265920d385f5699"
         }
       ],
       "keepers": null
@@ -5823,7 +6105,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN5CStun8OnPacketE7NETADDRPhi",
-          "sha256": "11eb0f65dcfae7603d6e3cb06cf0b31c7f6d79dfc0624f46d3c043bf5487645f"
+          "sha256": "f2a7868866328797653c3cad71266af9afde8c76d4a80932eede1fd60c41363e"
         }
       ],
       "keepers": null
@@ -5857,7 +6139,7 @@
     {
       "assumption_id": "external:_Z12net_addr_strPK7NETADDRPcib",
       "kind": "library_behavior",
-      "statement": "`net_addr_str` writes the text of an address to the first `max_length` bytes of the buffer, zero-terminated, and changes nothing else. The size has to be positive. The address has to be an IPv4 or IPv6 address, with or without the flag that marks Teeworlds 0.7. Any other type would stop the process. Calls with the same arguments and the same memory behind them always have the same result.",
+      "statement": "`net_addr_str` writes the text of an address to the first `max_length` bytes of the buffer, zero-terminated, and changes nothing else. The size has to be positive. The address has to be an IPv4 or IPv6 address, with or without the flag that marks Teeworlds 0.7. This text covers no other type. Calls with the same arguments and the same memory behind them always have the same result.",
       "guarantor": "library",
       "guarantor_detail": "src/base/net.cpp:248-311 writes the text with str_format. NETTYPE_IPV4 is 1, NETTYPE_IPV6 is 2 and NETTYPE_TW7 is 32 (types.h:119-147). An unknown type fails an assertion.",
       "formal_role": "hypothesis",
@@ -5871,12 +6153,12 @@
         {
           "kind": "function_closure",
           "subject": "_Z12net_addr_strPK7NETADDRPcib",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "library",
           "subject": "_Z12net_addr_strPK7NETADDRPcib",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
@@ -5884,14 +6166,15 @@
     {
       "assumption_id": "external:_Z12net_udp_recvP18NETSOCKET_INTERNALP7NETADDRPPh",
       "kind": "library_behavior",
-      "statement": "`net_udp_recv` returns 0 when no datagram is waiting. Otherwise it returns the size of one datagram, from 1 to 1400, points `*data` at that many bytes inside the socket object, which may be written, and stores the sender's IPv4 or IPv6 address in `*addr`. The bytes and the address are whatever the sender chose. The call may overwrite the whole socket object, `*addr` and `*data`, and changes nothing else. Two calls with the same arguments and the same memory behind them can have different results.",
+      "statement": "`net_udp_recv` returns 0 when no datagram is waiting. Otherwise it returns the size of one datagram, from 1 to 1400, points `*data` at that many bytes in the buffer of the socket object, which may be written, and stores the sender's IPv4 or IPv6 address in `*addr`. The object has an open socket for that kind of address. The bytes and the address are whatever the sender chose. The call may overwrite the object's buffer, `*addr` and `*data`. The rest of the object stays the same. Two calls with the same arguments and the same memory behind them can have different results.",
       "guarantor": "operating_system",
-      "guarantor_detail": "src/base/net.cpp:1163-1240 with buffers of PACKETSIZE = 1400 bytes in the socket (net.cpp:47-75). recvmmsg cuts longer datagrams. sockaddr_to_netaddr clears the address first (net.cpp:144-167). The bytes stay valid until the next call for the same socket.",
+      "guarantor_detail": "src/base/net.cpp:1163-1240 with buffers of PACKETSIZE = 1400 bytes (47-75). recvmmsg cuts longer datagrams. Only net.cpp knows the object's fields. The buffer holds only what earlier calls received from the object's own sockets, whose numbers change only when it is created (927-1036). sockaddr_to_netaddr takes the kind from the socket that received the datagram (144-167). The bytes stay valid until the next call.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; changes arg1, 205856; changes arg2, 24; changes arg3, 8; ensures 0 ≤ result.toInt ∧ result.toInt ≤ 1400 ∧ (0 < result.toInt → plain(arg2, 20 + 2) ∧ (u32(arg2) = 1 ∨ u32(arg2) = 2) ∧ plain(ptr(arg3), result.toInt) ∧ writable(ptr(arg3), result.toInt) ∧ 0 ≤ distance(arg1, ptr(arg3)) ∧ distance(arg1, ptr(arg3)) + result.toInt ≤ 205856)",
+      "lean_expr": "returns; changes arg1 + 24, 205856 - 24; changes arg2, 24; changes arg3, 8; ensures 0 ≤ result.toInt ∧ result.toInt ≤ 1400 ∧ (0 < result.toInt → plain(arg2, 20 + 2) ∧ ((u32(arg2) = 1 ∧ 0 ≤ i32(arg1 + 4)) ∨ (u32(arg2) = 2 ∧ 0 ≤ i32(arg1 + 8))) ∧ plain(ptr(arg3), result.toInt) ∧ writable(ptr(arg3), result.toInt) ∧ 24 ≤ distance(arg1, ptr(arg3)) ∧ distance(arg1, ptr(arg3)) + result.toInt ≤ 205856)",
       "origin": "model",
       "source_refs": [
         "src/base/net.cpp:47-75",
+        "src/base/net.cpp:111-121",
         "src/base/net.cpp:144-167",
         "src/base/net.cpp:1163-1240"
       ],
@@ -5899,7 +6182,7 @@
         {
           "kind": "function_closure",
           "subject": "_Z12net_udp_recvP18NETSOCKET_INTERNALP7NETADDRPPh",
-          "sha256": "4e9ffa276ce959bba448df87317a0b701dd1c9a9e5edb92ab2b7f137f866b882"
+          "sha256": "7139dc09b7519a1ccaf5ce2d794057b41913f32a7ad900680b68a9d72039795b"
         },
         {
           "kind": "library",
@@ -5912,24 +6195,49 @@
     {
       "assumption_id": "external:_Z12net_udp_sendP18NETSOCKET_INTERNALPK7NETADDRPKvi",
       "kind": "library_behavior",
-      "statement": "`net_udp_send` reads the address, `size` bytes from `data`, and the socket object, which has to be live. It returns -1 or the number of bytes sent. It may set the socket's flag `broken` and changes no other memory of the UDP code. A datagram that was sent may be lost, repeated or reordered on the way. If sending fails, the call may log that. This covers such a call as long as the server has no logged-in remote administrator and no connected console client, because its logger would send the line on during the call, through the UDP or console code. Two calls with the same arguments and the same memory behind them can have different results.",
+      "statement": "`net_udp_send` reads the address, `size` bytes from `data`, and the socket object, which has to be live. It returns -1 or the number of bytes sent. It may set the socket's flag `broken`. A datagram may be lost, repeated or reordered. It logs a line in two cases only: the operating system reports a broken pipe, or the socket object has no open socket for the kind of the address, IPv4 or IPv6. No other memory of the UDP code changes except through the installed logger. In the game client, two loggers store the line in ring buffers. On the server, it goes to administrators, a client whose command is running, and console clients. That can change m_Construct, m_Sequence, m_LastSendTime and m_Buffer of their connections, m_State and m_aErrorString of a console connection, and what the network log's open files hold. Which files are open and the Huffman coder CNetBase::ms_Huffman stay the same. The arguments do not lead to this memory, so the formal text treats it as unchanged. This makes no difference if neither case can occur, or if the calling function's result and memory use do not depend on it. No statement may claim that it stays the same where a case can occur. Only the game client and the tool `twping` run functions of this contract. Their loggers write a line to the terminal, to a log file or to memory of their own, and send it nowhere. So a line that the call logs changes neither the client with its connection, resend buffer, unpacker and token cache nor the network log. The flag `broken` is the only memory of the UDP code that a send changes there. Two calls with the same arguments and the same memory behind them can have different results.",
       "guarantor": "operating_system",
-      "guarantor_detail": "src/base/net.cpp:1052-1161 passes the bytes to sendto and counts statistics. If the operating system reports a broken pipe, priv_net_udp_send_failed sets the flag (1038-1050). It logs that, and the call also logs when the socket has no address of the wanted kind. On the main thread CServerLogger::Log calls CServer::SendLogLine (server.cpp:660-670).",
+      "guarantor_detail": "src/base/net.cpp:1052-1161 passes the bytes to sendto and counts statistics. priv_net_udp_send_failed sets the flag and logs, only for EPIPE and once for each socket (1038-1050). The other two messages are at 1079-1082 and 1131-1134. Websockets would add more, but these programs are built without them. On the main thread CServerLogger::Log calls CServer::SendLogLine (server.cpp:660-670). Only OpenLog and CloseLog store the log files and only Init sets up the coder. No logger calls them.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires writable(arg1, 205856) ∧ plain(arg2, 20 + 2) ∧ plain(arg3, arg4.toInt); changes arg1 + 20, 1; ensures -1 ≤ result.toInt ∧ result.toInt ≤ arg4.toInt",
+      "lean_expr": "returns; requires writable(arg1, 205856) ∧ plain(arg2, 20 + 2) ∧ plain(arg3, arg4.toInt); changes arg1 + 20, 1; ensures -1 ≤ result.toInt ∧ result.toInt ≤ arg4.toInt ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogSentE), 8) ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogRecvE), 8) ∧ unchanged(variable(_ZN8CNetBase10ms_HuffmanE), 16416)",
       "origin": "model",
       "source_refs": [
         "src/base/net.cpp:1038-1050",
         "src/base/net.cpp:1052-1161",
         "src/base/net.cpp:47-75",
+        "src/engine/shared/network.cpp:490-547",
         "src/engine/server/server_logger.cpp:14-42",
-        "src/engine/server/server.cpp:660-670"
+        "src/engine/server/server.cpp:660-670",
+        "src/engine/server/server.cpp:1496-1515",
+        "src/engine/shared/network_server.cpp:770-803",
+        "src/engine/shared/network_conn.cpp:121-212",
+        "src/engine/shared/engine.cpp:33-53",
+        "src/engine/shared/engine.cpp:72-93",
+        "src/engine/shared/econ.cpp:152-169",
+        "src/engine/shared/network_console_conn.cpp:171-203",
+        "src/engine/server/server.cpp:214-221",
+        "src/game/server/gamecontext.cpp:68-82",
+        "src/game/client/components/console.cpp:54-72",
+        "src/game/client/components/console.cpp:767-778",
+        "src/engine/shared/assertion_logger.cpp:35-44",
+        "src/engine/client/client.cpp:4846-4877",
+        "src/engine/client/client.cpp:5075-5101",
+        "src/engine/client/client.cpp:5214-5236",
+        "src/game/client/components/console.cpp:1810-1818",
+        "src/tools/twping.cpp:16-20",
+        "src/base/log.cpp:54-57",
+        "src/base/log.cpp:217-225"
       ],
       "describes": [
         {
           "kind": "function_closure",
           "subject": "_Z12net_udp_sendP18NETSOCKET_INTERNALPK7NETADDRPKvi",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "library",
@@ -5942,11 +6250,11 @@
     {
       "assumption_id": "external:_Z13net_udp_closeP18NETSOCKET_INTERNAL",
       "kind": "library_behavior",
-      "statement": "`net_udp_close` closes the socket, releases its object and changes nothing else. It has to get the start of a live object that `net_udp_create` allocated. This covers calls for which the operating system closes the socket. If it reports an error, DDNet stops the process.",
+      "statement": "`net_udp_close` closes the socket, releases its object and changes nothing else. It has to get the start of a live object that `net_udp_create` allocated. If the operating system reports an error, DDNet stops the process instead.",
       "guarantor": "operating_system",
       "guarantor_detail": "src/base/net.cpp:1279-1282 calls priv_net_close_all_sockets (814-849), which closes each open socket, marks it closed in the object and then frees the object. net_udp_create allocates it with malloc (929).",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires writable(arg1, 205856); changes arg1, 205856; releases arg1",
+      "lean_expr": "returns or ends; requires writable(arg1, 205856); changes arg1, 205856; releases arg1",
       "origin": "model",
       "source_refs": [
         "src/base/net.cpp:805-849",
@@ -5957,7 +6265,7 @@
         {
           "kind": "function_closure",
           "subject": "_Z13net_udp_closeP18NETSOCKET_INTERNAL",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "library",
@@ -5986,7 +6294,7 @@
         {
           "kind": "function_closure",
           "subject": "_Z14net_udp_create7NETADDR",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "library",
@@ -6004,11 +6312,11 @@
     {
       "assumption_id": "external:_Z18secure_random_fillPvj",
       "kind": "library_behavior",
-      "statement": "`secure_random_fill` fills exactly `length` bytes with random values and changes nothing else. Nobody outside the process can predict the values. This covers calls for which the operating system delivers the bytes. If it does not, DDNet stops the process. Two calls with the same arguments and the same memory behind them can have different results.",
+      "statement": "`secure_random_fill` fills exactly `length` bytes with random values and changes nothing else. Nobody outside the process can predict the values. If the operating system does not deliver the bytes, DDNet stops the process instead. Two calls with the same arguments and the same memory behind them can have different results.",
       "guarantor": "operating_system",
       "guarantor_detail": "src/base/secure.cpp:83-95 reads /dev/urandom and asserts that the read was complete.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; changes arg1, arg2.toNat; ensures plain(arg1, arg2.toNat)",
+      "lean_expr": "returns or ends; changes arg1, arg2.toNat; ensures plain(arg1, arg2.toNat)",
       "origin": "model",
       "source_refs": [
         "src/base/secure.cpp:83-95"
@@ -6017,12 +6325,12 @@
         {
           "kind": "function_closure",
           "subject": "_Z18secure_random_fillPvj",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "library",
           "subject": "_Z18secure_random_fillPvj",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
@@ -6030,47 +6338,64 @@
     {
       "assumption_id": "external:_Z7dbg_msgPKcS0_z",
       "kind": "library_behavior",
-      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`dbg_msg` returns nothing. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. The function hands the line to the installed logger. No memory of the UDP code changes except through that logger. In the game client, two loggers store the line in their own ring buffers. On the server, the logger sends the line to administrators, to a client whose command is running, and to console clients during the call. That can change m_Construct, m_Sequence, m_LastSendTime and m_Buffer with its blocks in a client's CNetConnection, m_State and m_aErrorString of a console connection, the socket's flag `broken`, and what the open files of the network log hold. Which files are open stays the same, and so do g_UuidManager and the Huffman coder CNetBase::ms_Huffman. A formal text can only name memory that an argument or a variable leads to, so this one treats the rest as unchanged. This makes no difference to a function whose result and memory use do not depend on it after the call. No statement may claim that this memory stays the same. Only the game client and the tool `twping` run functions of this contract. Their loggers write a line to the terminal, to a log file or to memory of their own, and send it nowhere. So after the call, the client with its connection, resend buffer, unpacker and token cache, its socket and the network log are what they were before it.",
       "guarantor": "library",
-      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
+      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing. No logger writes the four variables that the formal text names.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1); format arg2",
+      "lean_expr": "returns; requires terminated(arg1); format arg2; ensures unchanged(variable(_ZN8CNetBase14ms_DataLogSentE), 8) ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogRecvE), 8) ∧ unchanged(variable(_ZN8CNetBase10ms_HuffmanE), 16416) ∧ unchanged(variable(g_UuidManager), 48)",
       "origin": "model",
       "source_refs": [
         "src/base/dbg.cpp:57-63",
         "src/base/log.cpp:76-140",
+        "src/engine/shared/network.cpp:490-547",
+        "src/engine/shared/global_uuid_manager.cpp:7-16",
         "src/engine/server/server_logger.cpp:14-42",
         "src/engine/server/server.cpp:660-670",
         "src/engine/server/server.cpp:1496-1515",
+        "src/engine/shared/network_server.cpp:770-803",
+        "src/engine/shared/network_conn.cpp:121-212",
         "src/game/client/components/console.cpp:54-72",
         "src/game/client/components/console.cpp:767-778",
-        "src/engine/shared/assertion_logger.cpp:35-44"
+        "src/engine/shared/assertion_logger.cpp:35-44",
+        "src/engine/shared/engine.cpp:33-53",
+        "src/engine/shared/engine.cpp:72-93",
+        "src/engine/shared/econ.cpp:152-169",
+        "src/engine/shared/network_console_conn.cpp:171-203",
+        "src/engine/server/server.cpp:214-221",
+        "src/game/server/gamecontext.cpp:68-82",
+        "src/engine/client/client.cpp:4846-4877",
+        "src/engine/client/client.cpp:5075-5101",
+        "src/engine/client/client.cpp:5214-5236",
+        "src/game/client/components/console.cpp:1810-1818",
+        "src/tools/twping.cpp:16-20",
+        "src/base/log.cpp:54-57",
+        "src/base/log.cpp:217-225"
       ],
       "describes": [
         {
           "kind": "function_closure",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN14CConsoleLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN16CAssertionLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "library",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
@@ -6078,46 +6403,63 @@
     {
       "assumption_id": "external:_Z7log_log5LEVELPKcS1_z",
       "kind": "library_behavior",
-      "statement": "`log_log` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`log_log` returns nothing. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. The function hands the line to the installed logger. No memory of the UDP code changes except through that logger. In the game client, two loggers store the line in their own ring buffers. On the server, the logger sends the line to administrators, to a client whose command is running, and to console clients during the call. That can change m_Construct, m_Sequence, m_LastSendTime and m_Buffer with its blocks in a client's CNetConnection, m_State and m_aErrorString of a console connection, the socket's flag `broken`, and what the open files of the network log hold. Which files are open stays the same, and so do g_UuidManager and the Huffman coder CNetBase::ms_Huffman. A formal text can only name memory that an argument or a variable leads to, so this one treats the rest as unchanged. This makes no difference to a function whose result and memory use do not depend on it after the call. No statement may claim that this memory stays the same. Only the game client and the tool `twping` run functions of this contract. Their loggers write a line to the terminal, to a log file or to memory of their own, and send it nowhere. So after the call, the STUN objects, the client with its connection, resend buffer, unpacker and token cache, its socket and the network log are what they were before it.",
       "guarantor": "library",
-      "guarantor_detail": "log.cpp:76-140 builds the line in a local buffer and hands it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
+      "guarantor_detail": "log.cpp:76-140 builds the line in a local buffer and hands it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing. No logger writes the four variables that the formal text names.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg2); format arg3",
+      "lean_expr": "returns; requires terminated(arg2); format arg3; ensures unchanged(variable(_ZN8CNetBase14ms_DataLogSentE), 8) ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogRecvE), 8) ∧ unchanged(variable(_ZN8CNetBase10ms_HuffmanE), 16416) ∧ unchanged(variable(g_UuidManager), 48)",
       "origin": "model",
       "source_refs": [
         "src/base/log.cpp:76-140",
+        "src/engine/shared/network.cpp:490-547",
+        "src/engine/shared/global_uuid_manager.cpp:7-16",
         "src/engine/server/server_logger.cpp:14-42",
         "src/engine/server/server.cpp:660-670",
         "src/engine/server/server.cpp:1496-1515",
+        "src/engine/shared/network_server.cpp:770-803",
+        "src/engine/shared/network_conn.cpp:121-212",
         "src/game/client/components/console.cpp:54-72",
         "src/game/client/components/console.cpp:767-778",
-        "src/engine/shared/assertion_logger.cpp:35-44"
+        "src/engine/shared/assertion_logger.cpp:35-44",
+        "src/engine/shared/engine.cpp:33-53",
+        "src/engine/shared/engine.cpp:72-93",
+        "src/engine/shared/econ.cpp:152-169",
+        "src/engine/shared/network_console_conn.cpp:171-203",
+        "src/engine/server/server.cpp:214-221",
+        "src/game/server/gamecontext.cpp:68-82",
+        "src/engine/client/client.cpp:4846-4877",
+        "src/engine/client/client.cpp:5075-5101",
+        "src/engine/client/client.cpp:5214-5236",
+        "src/game/client/components/console.cpp:1810-1818",
+        "src/tools/twping.cpp:16-20",
+        "src/base/log.cpp:54-57",
+        "src/base/log.cpp:217-225"
       ],
       "describes": [
         {
           "kind": "function_closure",
           "subject": "_Z7log_log5LEVELPKcS1_z",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN14CConsoleLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN16CAssertionLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "library",
           "subject": "_Z7log_log5LEVELPKcS1_z",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
@@ -6165,12 +6507,12 @@
         {
           "kind": "function_closure",
           "subject": "dbg_assert_imp",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "library",
           "subject": "dbg_assert_imp",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
@@ -6199,68 +6541,66 @@
       "keepers": null
     },
     {
-      "assumption_id": "external:strncat",
-      "kind": "library_behavior",
-      "statement": "`strncat` appends at most `n` bytes of the source and a zero byte to the destination string, returns the destination, and changes nothing else. It stops at the first zero byte of the source and reads at most `n` bytes of it. The destination has to be a zero-terminated string with `n` + 1 writable bytes from its end. The source has to be a zero-terminated string or have `n` bytes with values, and must not overlap the destination. Calls with the same arguments and the same memory behind them always have the same result.",
-      "guarantor": "library",
-      "guarantor_detail": "C standard library (C17 7.24.3.2). str_copy and str_append of the headers call it with the size of the destination. CNetConnection::Feed copies a part of a packet with it (network_conn.cpp:415).",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ ((terminated(arg2) ∧ separate(arg1, strlen(arg1) + arg3.toNat + 1, arg2, strlen(arg2) + 1)) ∨ (plain(arg2, arg3.toNat) ∧ separate(arg1, strlen(arg1) + arg3.toNat + 1, arg2, arg3.toNat))); changes arg1 + strlen(arg1), arg3.toNat + 1; ensures result = arg1 ∧ terminated(arg1) ∧ strlen(arg1) ≤ old(strlen(arg1)) + arg3.toNat",
-      "origin": "model",
-      "source_refs": [],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "strncat",
-          "sha256": "f769d2ff6d102a44d965fd01bed6dbcaf990ff194c2ff1dc022b241eb65b347c"
-        }
-      ],
-      "keepers": null
-    },
-    {
       "assumption_id": "external:_Z7dbg_msgPKcS0_z/49a2baa95a",
       "kind": "library_behavior",
-      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`dbg_msg` returns nothing. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. The function hands the line to the installed logger. No memory of the UDP code changes except through that logger. In the game client, two loggers store the line in their own ring buffers. On the server, the logger sends the line to administrators, to a client whose command is running, and to console clients during the call. That can change m_Construct, m_Sequence, m_LastSendTime and m_Buffer with its blocks in a client's CNetConnection, m_State and m_aErrorString of a console connection, the socket's flag `broken`, and what the open files of the network log hold. Which files are open stays the same, and so do g_UuidManager and the Huffman coder CNetBase::ms_Huffman. A formal text can only name memory that an argument or a variable leads to, so this one treats the rest as unchanged. This makes no difference to a function whose result and memory use do not depend on it after the call. No statement may claim that this memory stays the same. Only the game client and the tool `twping` run functions of this contract. Their loggers write a line to the terminal, to a log file or to memory of their own, and send it nowhere. So after the call, the client with its connection, resend buffer, unpacker and token cache, its socket and the network log are what they were before it.",
       "guarantor": "library",
-      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
+      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing. No logger writes the four variables that the formal text names.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1); format arg2",
+      "lean_expr": "returns; requires terminated(arg1); format arg2; ensures unchanged(variable(_ZN8CNetBase14ms_DataLogSentE), 8) ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogRecvE), 8) ∧ unchanged(variable(_ZN8CNetBase10ms_HuffmanE), 16416) ∧ unchanged(variable(g_UuidManager), 48)",
       "origin": "model",
       "source_refs": [
         "src/base/dbg.cpp:57-63",
         "src/base/log.cpp:76-140",
+        "src/engine/shared/network.cpp:490-547",
+        "src/engine/shared/global_uuid_manager.cpp:7-16",
         "src/engine/server/server_logger.cpp:14-42",
         "src/engine/server/server.cpp:660-670",
         "src/engine/server/server.cpp:1496-1515",
+        "src/engine/shared/network_server.cpp:770-803",
+        "src/engine/shared/network_conn.cpp:121-212",
         "src/game/client/components/console.cpp:54-72",
         "src/game/client/components/console.cpp:767-778",
-        "src/engine/shared/assertion_logger.cpp:35-44"
+        "src/engine/shared/assertion_logger.cpp:35-44",
+        "src/engine/shared/engine.cpp:33-53",
+        "src/engine/shared/engine.cpp:72-93",
+        "src/engine/shared/econ.cpp:152-169",
+        "src/engine/shared/network_console_conn.cpp:171-203",
+        "src/engine/server/server.cpp:214-221",
+        "src/game/server/gamecontext.cpp:68-82",
+        "src/engine/client/client.cpp:4846-4877",
+        "src/engine/client/client.cpp:5075-5101",
+        "src/engine/client/client.cpp:5214-5236",
+        "src/game/client/components/console.cpp:1810-1818",
+        "src/tools/twping.cpp:16-20",
+        "src/base/log.cpp:54-57",
+        "src/base/log.cpp:217-225"
       ],
       "describes": [
         {
           "kind": "function_closure",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN14CConsoleLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN16CAssertionLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "library",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
@@ -6268,47 +6608,64 @@
     {
       "assumption_id": "external:_Z7dbg_msgPKcS0_z/6c89e07554",
       "kind": "library_behavior",
-      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`dbg_msg` returns nothing. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. The function hands the line to the installed logger. No memory of the UDP code changes except through that logger. In the game client, two loggers store the line in their own ring buffers. On the server, the logger sends the line to administrators, to a client whose command is running, and to console clients during the call. That can change m_Construct, m_Sequence, m_LastSendTime and m_Buffer with its blocks in a client's CNetConnection, m_State and m_aErrorString of a console connection, the socket's flag `broken`, and what the open files of the network log hold. Which files are open stays the same, and so do g_UuidManager and the Huffman coder CNetBase::ms_Huffman. A formal text can only name memory that an argument or a variable leads to, so this one treats the rest as unchanged. This makes no difference to a function whose result and memory use do not depend on it after the call. No statement may claim that this memory stays the same. Only the game client and the tool `twping` run functions of this contract. Their loggers write a line to the terminal, to a log file or to memory of their own, and send it nowhere. So after the call, the client with its connection, resend buffer, unpacker and token cache, its socket and the network log are what they were before it.",
       "guarantor": "library",
-      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
+      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing. No logger writes the four variables that the formal text names.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1); format arg2",
+      "lean_expr": "returns; requires terminated(arg1); format arg2; ensures unchanged(variable(_ZN8CNetBase14ms_DataLogSentE), 8) ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogRecvE), 8) ∧ unchanged(variable(_ZN8CNetBase10ms_HuffmanE), 16416) ∧ unchanged(variable(g_UuidManager), 48)",
       "origin": "model",
       "source_refs": [
         "src/base/dbg.cpp:57-63",
         "src/base/log.cpp:76-140",
+        "src/engine/shared/network.cpp:490-547",
+        "src/engine/shared/global_uuid_manager.cpp:7-16",
         "src/engine/server/server_logger.cpp:14-42",
         "src/engine/server/server.cpp:660-670",
         "src/engine/server/server.cpp:1496-1515",
+        "src/engine/shared/network_server.cpp:770-803",
+        "src/engine/shared/network_conn.cpp:121-212",
         "src/game/client/components/console.cpp:54-72",
         "src/game/client/components/console.cpp:767-778",
-        "src/engine/shared/assertion_logger.cpp:35-44"
+        "src/engine/shared/assertion_logger.cpp:35-44",
+        "src/engine/shared/engine.cpp:33-53",
+        "src/engine/shared/engine.cpp:72-93",
+        "src/engine/shared/econ.cpp:152-169",
+        "src/engine/shared/network_console_conn.cpp:171-203",
+        "src/engine/server/server.cpp:214-221",
+        "src/game/server/gamecontext.cpp:68-82",
+        "src/engine/client/client.cpp:4846-4877",
+        "src/engine/client/client.cpp:5075-5101",
+        "src/engine/client/client.cpp:5214-5236",
+        "src/game/client/components/console.cpp:1810-1818",
+        "src/tools/twping.cpp:16-20",
+        "src/base/log.cpp:54-57",
+        "src/base/log.cpp:217-225"
       ],
       "describes": [
         {
           "kind": "function_closure",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN14CConsoleLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN16CAssertionLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "library",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
@@ -6316,47 +6673,64 @@
     {
       "assumption_id": "external:_Z7dbg_msgPKcS0_z/d40dee984f",
       "kind": "library_behavior",
-      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`dbg_msg` returns nothing. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. The function hands the line to the installed logger. No memory of the UDP code changes except through that logger. In the game client, two loggers store the line in their own ring buffers. On the server, the logger sends the line to administrators, to a client whose command is running, and to console clients during the call. That can change m_Construct, m_Sequence, m_LastSendTime and m_Buffer with its blocks in a client's CNetConnection, m_State and m_aErrorString of a console connection, the socket's flag `broken`, and what the open files of the network log hold. Which files are open stays the same, and so do g_UuidManager and the Huffman coder CNetBase::ms_Huffman. A formal text can only name memory that an argument or a variable leads to, so this one treats the rest as unchanged. This makes no difference to a function whose result and memory use do not depend on it after the call. No statement may claim that this memory stays the same. Only the game client and the tool `twping` run functions of this contract. Their loggers write a line to the terminal, to a log file or to memory of their own, and send it nowhere. So after the call, the client with its connection, resend buffer, unpacker and token cache, its socket and the network log are what they were before it.",
       "guarantor": "library",
-      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
+      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing. No logger writes the four variables that the formal text names.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1); format arg2",
+      "lean_expr": "returns; requires terminated(arg1); format arg2; ensures unchanged(variable(_ZN8CNetBase14ms_DataLogSentE), 8) ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogRecvE), 8) ∧ unchanged(variable(_ZN8CNetBase10ms_HuffmanE), 16416) ∧ unchanged(variable(g_UuidManager), 48)",
       "origin": "model",
       "source_refs": [
         "src/base/dbg.cpp:57-63",
         "src/base/log.cpp:76-140",
+        "src/engine/shared/network.cpp:490-547",
+        "src/engine/shared/global_uuid_manager.cpp:7-16",
         "src/engine/server/server_logger.cpp:14-42",
         "src/engine/server/server.cpp:660-670",
         "src/engine/server/server.cpp:1496-1515",
+        "src/engine/shared/network_server.cpp:770-803",
+        "src/engine/shared/network_conn.cpp:121-212",
         "src/game/client/components/console.cpp:54-72",
         "src/game/client/components/console.cpp:767-778",
-        "src/engine/shared/assertion_logger.cpp:35-44"
+        "src/engine/shared/assertion_logger.cpp:35-44",
+        "src/engine/shared/engine.cpp:33-53",
+        "src/engine/shared/engine.cpp:72-93",
+        "src/engine/shared/econ.cpp:152-169",
+        "src/engine/shared/network_console_conn.cpp:171-203",
+        "src/engine/server/server.cpp:214-221",
+        "src/game/server/gamecontext.cpp:68-82",
+        "src/engine/client/client.cpp:4846-4877",
+        "src/engine/client/client.cpp:5075-5101",
+        "src/engine/client/client.cpp:5214-5236",
+        "src/game/client/components/console.cpp:1810-1818",
+        "src/tools/twping.cpp:16-20",
+        "src/base/log.cpp:54-57",
+        "src/base/log.cpp:217-225"
       ],
       "describes": [
         {
           "kind": "function_closure",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN14CConsoleLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN16CAssertionLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "library",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
@@ -6364,46 +6738,63 @@
     {
       "assumption_id": "external:_Z7log_log5LEVELPKcS1_z/a30da58ee9",
       "kind": "library_behavior",
-      "statement": "`log_log` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`log_log` returns nothing. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. The function hands the line to the installed logger. No memory of the UDP code changes except through that logger. In the game client, two loggers store the line in their own ring buffers. On the server, the logger sends the line to administrators, to a client whose command is running, and to console clients during the call. That can change m_Construct, m_Sequence, m_LastSendTime and m_Buffer with its blocks in a client's CNetConnection, m_State and m_aErrorString of a console connection, the socket's flag `broken`, and what the open files of the network log hold. Which files are open stays the same, and so do g_UuidManager and the Huffman coder CNetBase::ms_Huffman. A formal text can only name memory that an argument or a variable leads to, so this one treats the rest as unchanged. This makes no difference to a function whose result and memory use do not depend on it after the call. No statement may claim that this memory stays the same. Only the game client and the tool `twping` run functions of this contract. Their loggers write a line to the terminal, to a log file or to memory of their own, and send it nowhere. So after the call, the STUN objects, the client with its connection, resend buffer, unpacker and token cache, its socket and the network log are what they were before it.",
       "guarantor": "library",
-      "guarantor_detail": "log.cpp:76-140 builds the line in a local buffer and hands it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
+      "guarantor_detail": "log.cpp:76-140 builds the line in a local buffer and hands it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing. No logger writes the four variables that the formal text names.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg2); format arg3",
+      "lean_expr": "returns; requires terminated(arg2); format arg3; ensures unchanged(variable(_ZN8CNetBase14ms_DataLogSentE), 8) ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogRecvE), 8) ∧ unchanged(variable(_ZN8CNetBase10ms_HuffmanE), 16416) ∧ unchanged(variable(g_UuidManager), 48)",
       "origin": "model",
       "source_refs": [
         "src/base/log.cpp:76-140",
+        "src/engine/shared/network.cpp:490-547",
+        "src/engine/shared/global_uuid_manager.cpp:7-16",
         "src/engine/server/server_logger.cpp:14-42",
         "src/engine/server/server.cpp:660-670",
         "src/engine/server/server.cpp:1496-1515",
+        "src/engine/shared/network_server.cpp:770-803",
+        "src/engine/shared/network_conn.cpp:121-212",
         "src/game/client/components/console.cpp:54-72",
         "src/game/client/components/console.cpp:767-778",
-        "src/engine/shared/assertion_logger.cpp:35-44"
+        "src/engine/shared/assertion_logger.cpp:35-44",
+        "src/engine/shared/engine.cpp:33-53",
+        "src/engine/shared/engine.cpp:72-93",
+        "src/engine/shared/econ.cpp:152-169",
+        "src/engine/shared/network_console_conn.cpp:171-203",
+        "src/engine/server/server.cpp:214-221",
+        "src/game/server/gamecontext.cpp:68-82",
+        "src/engine/client/client.cpp:4846-4877",
+        "src/engine/client/client.cpp:5075-5101",
+        "src/engine/client/client.cpp:5214-5236",
+        "src/game/client/components/console.cpp:1810-1818",
+        "src/tools/twping.cpp:16-20",
+        "src/base/log.cpp:54-57",
+        "src/base/log.cpp:217-225"
       ],
       "describes": [
         {
           "kind": "function_closure",
           "subject": "_Z7log_log5LEVELPKcS1_z",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN14CConsoleLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN16CAssertionLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "library",
           "subject": "_Z7log_log5LEVELPKcS1_z",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
@@ -6411,46 +6802,63 @@
     {
       "assumption_id": "external:_Z7log_log5LEVELPKcS1_z/f9676f78e2",
       "kind": "library_behavior",
-      "statement": "`log_log` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`log_log` returns nothing. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. The function hands the line to the installed logger. No memory of the UDP code changes except through that logger. In the game client, two loggers store the line in their own ring buffers. On the server, the logger sends the line to administrators, to a client whose command is running, and to console clients during the call. That can change m_Construct, m_Sequence, m_LastSendTime and m_Buffer with its blocks in a client's CNetConnection, m_State and m_aErrorString of a console connection, the socket's flag `broken`, and what the open files of the network log hold. Which files are open stays the same, and so do g_UuidManager and the Huffman coder CNetBase::ms_Huffman. A formal text can only name memory that an argument or a variable leads to, so this one treats the rest as unchanged. This makes no difference to a function whose result and memory use do not depend on it after the call. No statement may claim that this memory stays the same. Only the game client and the tool `twping` run functions of this contract. Their loggers write a line to the terminal, to a log file or to memory of their own, and send it nowhere. So after the call, the STUN objects, the client with its connection, resend buffer, unpacker and token cache, its socket and the network log are what they were before it.",
       "guarantor": "library",
-      "guarantor_detail": "log.cpp:76-140 builds the line in a local buffer and hands it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
+      "guarantor_detail": "log.cpp:76-140 builds the line in a local buffer and hands it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing. No logger writes the four variables that the formal text names.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg2); format arg3",
+      "lean_expr": "returns; requires terminated(arg2); format arg3; ensures unchanged(variable(_ZN8CNetBase14ms_DataLogSentE), 8) ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogRecvE), 8) ∧ unchanged(variable(_ZN8CNetBase10ms_HuffmanE), 16416) ∧ unchanged(variable(g_UuidManager), 48)",
       "origin": "model",
       "source_refs": [
         "src/base/log.cpp:76-140",
+        "src/engine/shared/network.cpp:490-547",
+        "src/engine/shared/global_uuid_manager.cpp:7-16",
         "src/engine/server/server_logger.cpp:14-42",
         "src/engine/server/server.cpp:660-670",
         "src/engine/server/server.cpp:1496-1515",
+        "src/engine/shared/network_server.cpp:770-803",
+        "src/engine/shared/network_conn.cpp:121-212",
         "src/game/client/components/console.cpp:54-72",
         "src/game/client/components/console.cpp:767-778",
-        "src/engine/shared/assertion_logger.cpp:35-44"
+        "src/engine/shared/assertion_logger.cpp:35-44",
+        "src/engine/shared/engine.cpp:33-53",
+        "src/engine/shared/engine.cpp:72-93",
+        "src/engine/shared/econ.cpp:152-169",
+        "src/engine/shared/network_console_conn.cpp:171-203",
+        "src/engine/server/server.cpp:214-221",
+        "src/game/server/gamecontext.cpp:68-82",
+        "src/engine/client/client.cpp:4846-4877",
+        "src/engine/client/client.cpp:5075-5101",
+        "src/engine/client/client.cpp:5214-5236",
+        "src/game/client/components/console.cpp:1810-1818",
+        "src/tools/twping.cpp:16-20",
+        "src/base/log.cpp:54-57",
+        "src/base/log.cpp:217-225"
       ],
       "describes": [
         {
           "kind": "function_closure",
           "subject": "_Z7log_log5LEVELPKcS1_z",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN14CConsoleLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN16CAssertionLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "library",
           "subject": "_Z7log_log5LEVELPKcS1_z",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
@@ -6458,46 +6866,63 @@
     {
       "assumption_id": "external:_Z7log_log5LEVELPKcS1_z/fa5d63749f",
       "kind": "library_behavior",
-      "statement": "`log_log` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`log_log` returns nothing. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. The function hands the line to the installed logger. No memory of the UDP code changes except through that logger. In the game client, two loggers store the line in their own ring buffers. On the server, the logger sends the line to administrators, to a client whose command is running, and to console clients during the call. That can change m_Construct, m_Sequence, m_LastSendTime and m_Buffer with its blocks in a client's CNetConnection, m_State and m_aErrorString of a console connection, the socket's flag `broken`, and what the open files of the network log hold. Which files are open stays the same, and so do g_UuidManager and the Huffman coder CNetBase::ms_Huffman. A formal text can only name memory that an argument or a variable leads to, so this one treats the rest as unchanged. This makes no difference to a function whose result and memory use do not depend on it after the call. No statement may claim that this memory stays the same. Only the game client and the tool `twping` run functions of this contract. Their loggers write a line to the terminal, to a log file or to memory of their own, and send it nowhere. So after the call, the STUN objects, the client with its connection, resend buffer, unpacker and token cache, its socket and the network log are what they were before it.",
       "guarantor": "library",
-      "guarantor_detail": "log.cpp:76-140 builds the line in a local buffer and hands it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
+      "guarantor_detail": "log.cpp:76-140 builds the line in a local buffer and hands it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing. No logger writes the four variables that the formal text names.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg2); format arg3",
+      "lean_expr": "returns; requires terminated(arg2); format arg3; ensures unchanged(variable(_ZN8CNetBase14ms_DataLogSentE), 8) ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogRecvE), 8) ∧ unchanged(variable(_ZN8CNetBase10ms_HuffmanE), 16416) ∧ unchanged(variable(g_UuidManager), 48)",
       "origin": "model",
       "source_refs": [
         "src/base/log.cpp:76-140",
+        "src/engine/shared/network.cpp:490-547",
+        "src/engine/shared/global_uuid_manager.cpp:7-16",
         "src/engine/server/server_logger.cpp:14-42",
         "src/engine/server/server.cpp:660-670",
         "src/engine/server/server.cpp:1496-1515",
+        "src/engine/shared/network_server.cpp:770-803",
+        "src/engine/shared/network_conn.cpp:121-212",
         "src/game/client/components/console.cpp:54-72",
         "src/game/client/components/console.cpp:767-778",
-        "src/engine/shared/assertion_logger.cpp:35-44"
+        "src/engine/shared/assertion_logger.cpp:35-44",
+        "src/engine/shared/engine.cpp:33-53",
+        "src/engine/shared/engine.cpp:72-93",
+        "src/engine/shared/econ.cpp:152-169",
+        "src/engine/shared/network_console_conn.cpp:171-203",
+        "src/engine/server/server.cpp:214-221",
+        "src/game/server/gamecontext.cpp:68-82",
+        "src/engine/client/client.cpp:4846-4877",
+        "src/engine/client/client.cpp:5075-5101",
+        "src/engine/client/client.cpp:5214-5236",
+        "src/game/client/components/console.cpp:1810-1818",
+        "src/tools/twping.cpp:16-20",
+        "src/base/log.cpp:54-57",
+        "src/base/log.cpp:217-225"
       ],
       "describes": [
         {
           "kind": "function_closure",
           "subject": "_Z7log_log5LEVELPKcS1_z",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN14CConsoleLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN16CAssertionLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "library",
           "subject": "_Z7log_log5LEVELPKcS1_z",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
@@ -6519,12 +6944,12 @@
         {
           "kind": "function_closure",
           "subject": "dbg_assert_imp",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "library",
           "subject": "dbg_assert_imp",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
@@ -6546,12 +6971,12 @@
         {
           "kind": "function_closure",
           "subject": "dbg_assert_imp",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "library",
           "subject": "dbg_assert_imp",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
@@ -6573,12 +6998,12 @@
         {
           "kind": "function_closure",
           "subject": "dbg_assert_imp",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "library",
           "subject": "dbg_assert_imp",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
@@ -6600,12 +7025,12 @@
         {
           "kind": "function_closure",
           "subject": "dbg_assert_imp",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "library",
           "subject": "dbg_assert_imp",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
@@ -6622,7 +7047,7 @@
     },
     {
       "subject": "What the global variables hold that these functions read",
-      "reason": "A condition cannot name a global variable. So no condition says which values the configuration (g_Config) has or whether the two files of the network log are open."
+      "reason": "No condition says yet which values the configuration (g_Config) has or whether the two files of the network log are open. What depends on them stays undecided."
     },
     {
       "subject": "Inline functions of the UDP headers that no compiled file calls",
@@ -7548,7 +7973,7 @@
   "libraries": [
     {
       "library_id": "glibc-2.39",
-      "sha256": "ba0aeb343a84ffece6a6dfb4c1b655bb0e4f6ebbc9f1968ba7db0256f352e3a3",
+      "sha256": "26ca47362483fad5d7c1ea96b73316b5e5cd68791e23028bb7eced2bd7964b53",
       "sizes": []
     }
   ]

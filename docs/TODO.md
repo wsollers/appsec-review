@@ -525,6 +525,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5291 | [Look up known vulnerabilities of the system libraries that the target links](#t-5291-look-up-known-vulnerabilities-of-the-system-libraries-that-the-target-links) | data | open |
 | T-5292 | [Build a CMake project whose directories come from add_subdirectory](#t-5292-build-a-cmake-project-whose-directories-come-from-add_subdirectory) | topology | open |
 | T-5293 | [Model the code of app that its own Dockerfile builds](#t-5293-model-the-code-of-app-that-its-own-dockerfile-builds) | native | open |
+| T-5294 | [Let a repaired comparison end a contradiction it checked again](#t-5294-let-a-repaired-comparison-end-a-contradiction-it-checked-again) | native | open |
 
 ## Active entries
 
@@ -6944,6 +6945,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Make `app` the main build for the `smoke-app-*` contracts, so that their models describe the code its Dockerfile builds. The top folder then becomes the other project in the comparison. This needs the image `tool-native-cpp-packages` for the main build of these contracts, and contracts for the library functions that the replacement headers hide today. The image's package versions and its Clang still differ from those of the Dockerfile. Decide this after the first registered Smoke C++ run.
 - **Done when:** the manifests of the `smoke-app-*` contracts name the `app` build, and a finding in a function that uses the real JSON or HTTP library can be refuted.
 - **Refs:** `src/appsec_review/jobs/job_lean_model_generation/other_projects.py`, `src/appsec_review/jobs/job_lean_model_generation/other_code.py`, `containers/tools/native-cpp-packages/README.md`, `docs/operations/job_lean_model_generation.md`
+
+### T-5294 — Let a repaired comparison end a contradiction it checked again
+
+- **State:** open
+- **Area:** native
+- **Why:** if a real call contradicts the description of an outside function, no refutation may rest on that description until its Lean text changes, even if the comparison itself was at fault and has been repaired. This is safe, but leaves claims undecided.
+- **Scope:** record the digest of the full input text with each contradiction, and let `DescriptionTests` name the earlier contradictions whose call was made again. A contradiction ends only if the same call of the same code was checked again and fits. A document that lists as many contradictions as it may hold never ends one.
+- **Done when:** unit tests show that a contradiction ends for such a call, and stays if the call was not made, could not be checked, or got another answer from the real function.
+- **Refs:** `src/appsec_review/lean/determination/description_tests.py`, `src/appsec_review/jobs/job_lean_correspondence/described.py`, `docs/operations/job_lean_determination.md`
 
 ## Legacy backlog
 

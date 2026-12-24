@@ -247,7 +247,7 @@ def Answer.apply (a : Answer) (objects : Objects) (buffer : Nat → BlockId) (ar
 
 /-- A call as text: the function, the types and values of its arguments, and all memory. -/
 def showCall (f : String) (args : List Val) (m : Mem) : String :=
-  s!"{f} {shape args}>{String.join (args.map fun v => " " ++ showVal v)}{showMem m true}{showConstants m args}"
+  s!"{f} {shape args}>{String.join (args.map fun v => " " ++ showVal v)}{showMem m true}{showConstants m args true}"
 
 /-! ## Whether an answer is one that the description of its function allows -/
 
@@ -339,7 +339,7 @@ def Description.check (d : Description) (args : List Val) (before : Mem) (ending
     else .contradicted "ensures" s!"returns {showVal result}")
 
 /-- What the native build fills memory with that nobody has set. -/
-def fillers : List Byte := [.val 0xaa, .val 0xbe, .val 0xff]
+def filler : Byte := .val 0xbe
 
 def Ending.thrown : Ending → Bool
   | .throws _ => true
@@ -355,8 +355,8 @@ def Description.line (d : Description) (answer : Option Answer) (objects : Objec
       let known := a.number objects m.dyn.size
       let before ← a.shown known (Place.find known buffer args m) m
       let (v, after) ← a.apply objects buffer args m .undef
-      let others ← fillers.mapM fun b => do pure (← a.apply objects buffer args m b).2
-      pure (before, some (a.ending, v, after, others))
+      let (_, filled) ← a.apply objects buffer args m filler
+      pure (before, some (a.ending, v, after, [filled]))
   s!"{d.number} " ++ match found with
   | .error _ => "undecided the model can't take this answer"
   | .ok (before, ended) =>
@@ -428,10 +428,19 @@ def calls (run : Ext → Outcome α) (answers : Array Answer) (buffer : Nat → 
     | _ => return (out, objects)
   return (out, objects)
 
+/-- How many of `most` calls a run makes before it ends. -/
+def callsMade (run : Ext → Outcome α) (answers : Array Answer) (buffer : Nat → BlockId) (objects : Objects)
+    (most : Nat) : Nat :=
+  let made (n : Nat) : Bool := match run (answering answers objects buffer (some n)) with
+    | .aborted w _ => w.startsWith stopped
+    | _ => false
+  ((List.range most).find? fun n => !made n).getD most
+
 /-- Run every case of the file `args[0]` and write to `args[1]` one line per run, and one `<id>@<n>` for
 each call to a function outside the model. `<id>@<n>!` says how the call fits one of the descriptions
 in `described`. A case that ends in undefined behaviour is run again without the checks sanitizers
-cannot make, as `<id>~`. -/
+cannot make, as `<id>~`. The calls are those of that second run, and the line of the first one ends with
+how many of them it makes. -/
 def main (table : Ext → Nat → List Val → M (List Val)) (described : List Description)
     (globals : List (String × Block)) (limit : Nat) (args : List String) : IO UInt32 := do
   let globals := dedup globals
@@ -449,8 +458,10 @@ def main (table : Ext → Nat → List Val → M (List Val)) (described : List D
         for (part, k) in (w.splitOn "\n").zipIdx do h.putStrLn s!"{c.id}@{n}{if k == 0 then "" else "!"} {part}"
       let ext := answering given objects (blockId c) none
       let r := run true ext
-      h.putStrLn s!"{c.id} {showOutcome r}"
-      if r.isUB then h.putStrLn s!"{c.id}~ {showOutcome (run false ext)}"
+      if r.isUB then
+        h.putStrLn s!"{c.id} {showOutcome r} {callsMade (run true) given (blockId c) objects found.size}"
+        h.putStrLn s!"{c.id}~ {showOutcome (run false ext)}"
+      else h.putStrLn s!"{c.id} {showOutcome r}"
   h.flush
   pure 0
 

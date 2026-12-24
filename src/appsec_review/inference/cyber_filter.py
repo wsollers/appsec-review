@@ -27,7 +27,7 @@ from appsec_review.runtime import execution_safety as safety
 from appsec_review.storage import FileLock, LockUnavailable, canonical_json
 
 from .errors import ModelOutputError, ProviderError
-from .request import ModelRequest, ReviewModelRequest, plan_prompt, review_user_text
+from .request import ModelRequest, ReviewModelRequest, plan_wire, review_user_text
 
 if TYPE_CHECKING:
     from .execution import CallContext
@@ -614,13 +614,9 @@ def render_wire_prompts(request: ModelRequest | ReviewModelRequest) -> tuple[str
         if request.provider == "claude-cli":
             return "claude_cli_stdin", None, user_prompt
         return "copilot_user_prompt", None, user_prompt
-    if request.provider == "anthropic-api":
-        system_prompt = "\n\n".join(part for part in (request.persona, request.role) if part) or None
-        user_prompt = json.dumps(plan_prompt(request, include_persona=False), sort_keys=True)
-        return "anthropic_messages", system_prompt, user_prompt
-    user_prompt = json.dumps(plan_prompt(request, include_persona=True), sort_keys=True)
-    wire_format = "claude_cli_stdin" if request.provider == "claude-cli" else "copilot_user_prompt"
-    return wire_format, None, user_prompt
+    wire_format = {"anthropic-api": "anthropic_messages", "claude-cli": "claude_cli_stdin"}.get(
+        request.provider, "copilot_user_prompt")
+    return wire_format, *plan_wire(request)
 
 
 def _write_private_bytes(path: Path, payload: bytes) -> None:

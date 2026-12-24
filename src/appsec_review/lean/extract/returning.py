@@ -356,22 +356,6 @@ def place_of(program: Program, graph: CallGraph, origins: Origins, key: Key, dbg
     return row.source_path, row.start_line
 
 
-def doubt(row: BoundaryFunction) -> str | None:
-    """What speaks against the assumptions that say this function never returns, or None."""
-    if not row.said_to_end or row.never_returns:
-        return None
-    said = f"{', '.join(row.said_to_end)} {'says' if len(row.said_to_end) == 1 else 'say'}"
-    start = (f"Contradiction: {said} that {row.key} never returns, but its compiled code can return."
-             if row.contradicted else f"Nothing confirms that {row.key} ends the program, as {said}.")
-    found = [(reason, body.source_path) for body in row.bodies for reason in body.reasons
-             if reason.can_return or not row.contradicted]
-    places = [f"{reason.source_path or path}:{reason.line}" if reason.line else reason.source_path or path
-              for reason, path in found]
-    text = [reason.detail + (f" ({place})" if place else "") for (reason, _), place in zip(found, places, strict=True)]
-    more = [f"And {len(text) - 5} more reasons."] * (len(text) > 5)
-    return " ".join([start, *text[:5], *more])
-
-
 def _complete_switches(fn: Function) -> Iterator[str]:
     """The blocks that end in a ``switch`` whose default is never taken.
 

@@ -31,6 +31,7 @@
 #include <new>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <typeinfo>
 #include <unistd.h>
@@ -168,6 +169,51 @@ LX_RANGE(void *, __msan_memset, int, out)
 LX_RANGE(void *, __asan_memcpy, const void *, out)
 LX_RANGE(void *, __asan_memmove, const void *, out)
 LX_RANGE(void *, __asan_memset, int, out)
+
+// ---- local variables
+//
+// Fill them like a new block of the heap, before they are set and again when their lifetime ends. The memory
+// at a call then shows which bytes the program has not set, and a model that lost a store differs.
+static const size_t FRAME_HEAD = 32;  // of a frame that AddressSanitizer allocates; its own notes
+RAW static void unset(uintptr_t from, uintptr_t to) {
+  for (; from < to; from++) *reinterpret_cast<volatile uint8_t *>(from) = 0xbe;
+}
+
+extern "C" void __asan_get_shadow_mapping(size_t *scale, size_t *offset);
+extern "C" void __real___asan_set_shadow_f8(uintptr_t at, uintptr_t n);
+extern "C" RAW void __wrap___asan_set_shadow_f8(uintptr_t at, uintptr_t n) {
+  __real___asan_set_shadow_f8(at, n);
+  size_t scale, offset;
+  __asan_get_shadow_mapping(&scale, &offset);
+  unset((at - offset) << scale, (at + n - offset) << scale);
+}
+
+// ``alloca`` and arrays whose size is not known before the call.
+extern "C" void __real___asan_alloca_poison(uintptr_t at, uintptr_t n);
+extern "C" RAW void __wrap___asan_alloca_poison(uintptr_t at, uintptr_t n) {
+  __real___asan_alloca_poison(at, n);
+  unset(at, at + n);
+}
+
+#define LX_FRAME(size)                                                       \
+  extern "C" uintptr_t __real___asan_stack_malloc_##size(uintptr_t n);       \
+  extern "C" RAW uintptr_t __wrap___asan_stack_malloc_##size(uintptr_t n) {  \
+    uintptr_t frame = __real___asan_stack_malloc_##size(n);                  \
+    uintptr_t most = (uintptr_t(64) << size) - 8;                            \
+    if (frame) unset(frame + FRAME_HEAD, frame + (n < most ? n : most));     \
+    return frame;                                                            \
+  }
+LX_FRAME(0)
+LX_FRAME(1)
+LX_FRAME(2)
+LX_FRAME(3)
+LX_FRAME(4)
+LX_FRAME(5)
+LX_FRAME(6)
+LX_FRAME(7)
+LX_FRAME(8)
+LX_FRAME(9)
+LX_FRAME(10)
 #endif
 
 // ---- results that C++ leaves open
@@ -852,6 +898,15 @@ static void run_case() {
   finish();
 }
 
+// Before `fork`, the sanitizers lock their tables one entry at a time, and unlock them in both processes. That takes
+// longer than a case. It is only needed if another thread could hold one of these locks, so `_Fork` leaves it out.
+// The kernel counts the threads of this process as links of the folder, which has two links besides.
+static pid_t start_case() {
+  struct stat threads;
+  bool alone = stat("/proc/self/task", &threads) == 0 && threads.st_nlink == 3;
+  return alone ? _Fork() : fork();
+}
+
 int main(int argc, char **argv) {
   if (argc != 7 || !read_code(argv[6])) return 2;
   FILE *in = fopen(argv[1], "r");
@@ -904,7 +959,7 @@ int main(int argc, char **argv) {
     }
     if (ftruncate(err, 0) || lseek(err, 0, SEEK_SET)) return 2;
     fflush(out);
-    pid_t pid = fork();
+    pid_t pid = start_case();
     if (pid < 0) return 2;
     if (pid == 0) {
       dup2(err, 2);

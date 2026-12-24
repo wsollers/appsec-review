@@ -6,11 +6,12 @@ from typing import Any
 
 import pytest
 
+from appsec_review.lean.compare.descriptions import CallChecks
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.acceptance import check_determination, refutation_obstacles, undecided
 from appsec_review.lean.determination.bundle import RoundBundle, contradicting, load_bundle, save_bundle
-from appsec_review.lean.determination.description_tests import cleared, index_tests, still_counting
-from appsec_review.lean.determination.model import DescriptionTests
+from appsec_review.lean.determination.description_tests import description_sha256, index_tests, still_counting
+from appsec_review.lean.determination.model import Contradiction, DescriptionTests
 from appsec_review.lean.determination.upkeep import UpkeepAction as A
 from appsec_review.lean.determination.upkeep import plan_upkeep
 from tests.unit.lean_determination import examples
@@ -153,21 +154,29 @@ def document(**changes: Any) -> DescriptionTests:
     return row
 
 
-@pytest.mark.parametrize("changes, expected", [
-    ({"harness": "repaired"}, True),
-    ({}, False),
-    ({"harness": "repaired", "recorded": (("parse", {"checked": 39}),)}, False),
-    ({"harness": "repaired", "recorded": (("parse", SILENT),)}, False),
-    ({"harness": "repaired", "recorded": (("parse", {"seed": 8}),)}, False),
-    ({"harness": "repaired", "functions": tuple(
-        replace(row, representation_sha256=examples.sha("another body")) if row.linkage_name == "parse" else row
-        for row in examples.FUNCTIONS)}, False),
-], ids=["repaired", "same environment", "fewer calls", "not run", "other inputs", "changed code"])
-def test_only_the_same_comparison_in_another_environment_clears_a_contradiction(
-        changes: dict[str, Any], expected: bool) -> None:
-    old, now = document(recorded=(WRONG,)), document(**changes)
-    assert cleared(old, now) is expected
-    assert still_counting((old,), (now,)) == (() if expected else (old,))
+@pytest.mark.parametrize("before, after", [
+    ([("n = 1", 0, "contradicted")], [("n = 1", 0, "kept"), ("n = 2", 0, "kept")]),
+    ([("n = 1", 0, "contradicted"), ("n = 2", 0, "undecided")], [("n = 1", 0, "undecided"), ("n = 2", 0, "kept")]),
+    ([("n = 1", 1, "contradicted")], [("n = 3", 0, "kept"), ("n = 4", 0, "kept")]),
+], ids=["more calls passed", "could not be checked", "was not made"])
+def test_a_later_comparison_that_passes_does_not_end_a_contradiction(
+        before: list[tuple[str, int, str]], after: list[tuple[str, int, str]]) -> None:
+    """The tests give only numbers of calls, so they can't show that the call in question was checked and fits."""
+    old, now = compared("first", *before), compared("repaired", *after)
+    assert old.contradictions and now.passed and now.checked >= old.checked
+    assert still_counting((old,), (now,)) == (old,)
+
+
+def compared(environment: str, *calls: tuple[str, int, str]) -> DescriptionTests:
+    """The document of a comparison that made these calls, each given as its input, its number and the answer."""
+    checks, usual = CallChecks(), document()
+    for case, number, answer in calls:
+        checks.add(case, number, answer, "returns", "ends the program" if answer == "contradicted" else "time limit")
+    return replace(
+        usual, checked=checks.checked, undecided=sum(checks.undecided.values()), not_covered=checks.not_covered,
+        contradictions=tuple(Contradiction("parse", row.case, row.call, row.clause, row.seen)
+                             for row in checks.contradictions),
+        basis=replace(usual.basis, environment_sha256=examples.sha(environment)))
 
 
 def test_what_is_known_does_not_depend_on_the_order_of_the_contracts() -> None:
@@ -181,7 +190,7 @@ def test_what_is_known_does_not_depend_on_the_order_of_the_contracts() -> None:
     assert [item.contract_id for item in row.contradictions] == ["packet", "server"] and row.checked == 80
 
 
-def test_a_contradiction_stays_in_the_rounds_until_a_repaired_comparison_clears_it(tmp_path: Any) -> None:
+def test_a_contradiction_stays_in_every_later_round(tmp_path: Any) -> None:
     one = packet("one", recorded=(examples.contradicting("serve"),))
     rounds = [stopped(one)]
     without = one.changed("two", function("serve", 21, "other", ("parse",)), recorded=())
@@ -192,8 +201,9 @@ def test_a_contradiction_stays_in_the_rounds_until_a_repaired_comparison_clears_
         saved = save_bundle(tmp_path / str(number), rounds[-1])
         assert load_bundle(tmp_path / str(number), saved.sha256) == rounds[-1]
         assert reasons(target) == [(CONTRADICTED, RECV.assumption_id)]
-    repaired = stopped(one.changed("two", harness="repaired", recorded=()), rounds[0])
-    assert contradicting(repaired) == ()
+    repaired = one.changed("two", harness="repaired", recorded=())
+    assert [row.basis.function_id for row in contradicting(stopped(repaired, rounds[0]))] == ["serve"]
+    assert reasons(repaired) == [(CONTRADICTED, RECV.assumption_id)]
 
 
 @pytest.mark.parametrize("meanwhile", [
@@ -211,3 +221,37 @@ def test_a_contradiction_outlasts_a_round_that_does_not_use_the_description(
     three = Target(name="three", scope=SCOPE, **describing("parse"))
     (known,) = index_tests((three.part,), contradicting(middle)).values()
     assert [row.found.function_id for row in known.contradictions] == ["serve"]
+
+
+def named(assumption_id: str, *callers: str) -> dict[str, Any]:
+    """``describing``, with the ID that the type of ``recv`` gets if another type comes first in the contract."""
+    usual = describing(*callers)
+    return {"facts": tuple(replace(row, assumption_id=assumption_id) for row in usual["facts"]),
+            "generated": tuple((who, replace(row, assumption_id=assumption_id)) for who, row in usual["generated"])}
+
+
+@pytest.mark.parametrize("theirs, ours", [("external:recv", "external:recv/0123456789"),
+                                          ("external:recv/0123456789", "external:recv")], ids=["first", "second"])
+def test_a_contradiction_counts_in_a_contract_that_lists_the_types_in_another_order(theirs: str, ours: str) -> None:
+    other = Target(component="server", scope=("serve",), called=("serve",),
+                   recorded=(examples.contradicting("serve"),), **named(theirs, "serve"))
+    found = reasons(Target(beside=(other,), **named(ours, "parse")))
+    assert [reason for reason, _ in found] == [CONTRADICTED]
+
+
+def test_a_contradiction_counts_after_new_code_changed_the_order_of_the_types() -> None:
+    before = Target(name="one", scope=SCOPE, recorded=(examples.contradicting("serve"),),
+                    **named("external:recv", "parse", "serve"))
+    after = before.changed("two", function("serve", 21, "other", ("parse",)), recorded=(),
+                           **named("external:recv/0123456789", "parse", "serve"))
+    stopped(after, stopped(before))
+    assert [reason for reason, _ in reasons(after)] == [CONTRADICTED]
+
+
+@pytest.mark.parametrize("change, same", [
+    ({"assumption_id": "external:recv/0123456789"}, True), ({"statement": "Other words."}, True),
+    ({"lean_expr": "returns\n  or ends "}, True), ({"lean_expr": "returns"}, False),
+    ({"assumption_id": "external:recvfrom"}, False), ({"ends_by_exception": False}, False),
+], ids=["type", "words", "spacing", "text", "function", "exception"])
+def test_what_makes_two_descriptions_the_same(change: dict[str, Any], same: bool) -> None:
+    assert (description_sha256(replace(RECV, **change)) == description_sha256(RECV)) is same

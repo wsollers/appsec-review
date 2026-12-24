@@ -161,7 +161,7 @@ def test_descriptions_import_the_definitions_they_share() -> None:
     modules = lean_modules([0, 1], texts, ())
     own, shared = [modules.pop(f"Described{n}") for n in (0, 1)], modules
     assert shared and all(f"import {name}\n" in text for name in shared for text in own)
-    assert [text.count("def taken'") for text in (*own, *shared.values())] == [0, 0, 1]
+    assert not any("def taken'" in text for text in own) and "".join(shared.values()).count("def taken'") == 1
 
 
 def test_a_truth_value_is_passed_on_as_one() -> None:
