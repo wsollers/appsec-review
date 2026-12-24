@@ -33,7 +33,7 @@ from appsec_review.lean.determination.member_bounds import unseen
 from appsec_review.lean.determination.model import ModelManifest
 from appsec_review.lean.determination.proposition import Property
 from appsec_review.lean.determination.render import NotRendered, read_versions
-from appsec_review.lean.determination.stated_limits import open_elements, unused_parts
+from appsec_review.lean.determination.stated_limits import open_elements, pieces, unused_parts
 
 CONTRACT, MANIFEST = "component-contract.json", "model-manifest.json"
 NO_UB = Property(V.PropertyTemplate.NO_UNDEFINED_BEHAVIOR)
@@ -43,12 +43,14 @@ UNCHECKED = "manifest without a list of lost limits"
 TIED, INLINE = "pointers tied by the contract", "text inside a short string"
 ELEMENT, UNCHECKED_ELEMENTS = "limit of an element lost", "manifest without a list of lost limits of elements"
 CONTAINER = "functions of a container that do not check its size"
+PIECE = "functions of the program hand out pointers, perhaps into a larger block"
 NODES, ELEMENTS = "nodes of a map, set or list are read", "elements of a vector or the like are read without a check"
 #: How the texts about memory that is there but not in use begin.
 IN_USE = {
     "Nobody checked ": "manifest without a list of memory of which a part can be in use",
     "Only a part ": "array or block of which a part can be in use",
     "The code uses ": CONTAINER,
+    "The code gets a pointer ": PIECE,
     "The contract promises ": "contract does not say how much of the memory is in use",
     "The parameter ": "contract does not say how much of the memory is in use",
 }
@@ -122,9 +124,10 @@ def rows(contract: ComponentContract, manifest: ModelManifest) -> Iterator[Row]:
         called = [question.function for question in questions]
         absent = {cause for cause, reads in ((NODES, reads_nodes), (ELEMENTS, reads_elements))
                   if any(reads(function, manifest) for function in called)}
+        divided = {PIECE for function in called if any(pieces(function, manifest))}
         block = lost_limits(True) | absent
         yield Row(start.contract, start.function, start.name, True, None, *(tuple(sorted(causes)) for causes in (
-            block, block | in_use & {CONTAINER}, lost_limits(False) | absent | elements | in_use, absent,
+            block | divided, block | in_use & {CONTAINER, PIECE}, lost_limits(False) | absent | elements | in_use, absent,
             {f"{limit.source_path}:{limit.line}" for limit in lost if limit.called_from})))
 
 

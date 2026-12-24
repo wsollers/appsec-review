@@ -16,7 +16,7 @@ from appsec_review.lean.determination.component import Precondition
 from tests.unit.lean_determination.examples import ROOT, Target
 from tests.unit.lean_determination.scenes import Scene
 from tests.unit.lean_determination.test_member_bounds import CALLED, INLINE, LIMIT, READER, TEXT, WHOLE
-from tests.unit.lean_determination.test_stated_limits import calling
+from tests.unit.lean_determination.test_stated_limits import calling, getting
 
 TIE = ("writable(r, 64)", "ptr(r) = r + 24")
 
@@ -67,6 +67,8 @@ def test_what_keeps_a_finding_open(script: ModuleType) -> None:
             ({"unchecked_use": None}, script.IN_USE["Nobody checked "])):
         found = parse(scene(**changes))
         assert found.unclear == (cause,) and found.counted() == (*(True,) * 5, False, True)
+    piece = parse(getting())
+    assert piece.block == piece.array == piece.unclear == (script.PIECE,) and piece.pointer == ()
     data = parse(calling("std::vector<int>::data"))
     assert (data.block, data.array, data.unclear, data.pointer) == ((), (script.CONTAINER,), (script.CONTAINER,), ())
     for name, cause in ("std::map<int, int>::erase", script.NODES), ("std::vector<int>::front", script.ELEMENTS):
