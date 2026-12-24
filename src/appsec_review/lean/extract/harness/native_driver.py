@@ -9,13 +9,16 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from bisect import bisect_left
+from collections import Counter
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import blocks
 import libraries
 import skipped
 from batches import in_time
@@ -173,17 +176,23 @@ def build(request: dict, name: str, sanitize: list[str]) -> dict | None:
     A library the image lacks is left out. Code that needs it then calls address zero, and those cases
     count as failed.
 
+    ``places`` are functions whose lines per basic block the address build writes to ``<unit>.blocks``.
+
     The target's static initializers do not run. A case sets every variable that its model reads, and all
     cases start from one process, so an initializer that fails would end every one of them."""
     objects = []
     outside = request.get("outside", {}).get(name, {})
+    places = request.get("places", []) if name == "address" else []
     renamed = [x for symbol, k in outside.items() for x in ("--redefine-sym", f"{symbol}=lx_out_{k}")]
     for n, item in enumerate(request["units"]):
         out = str(Path(f"{name}-{item['output']}").resolve())
-        code, text = run([*item["argv"], *sanitize, *INLINED, f"-foptimization-record-file={out}.inlined", "-c", "-o", out],
-                         item["cwd"])
+        dump = [*blocks.DUMP, f"-ir-dump-directory={out}.ir"] if places else []
+        code, text = run([*item["argv"], *sanitize, *dump, *INLINED, f"-foptimization-record-file={out}.inlined",
+                          "-c", "-o", out], item["cwd"])
         if code:
             return {"error": f"native build of {item['name']} failed", "detail": text}
+        if places:
+            Path(f"{out}.blocks").write_text(json.dumps(tables_in(Path(f"{out}.ir"), places)))
         # Units of different programs can be linked together, and each has its own main.
         edits = ["--redefine-sym", f"main=lx_target_main_{n}"]
         edits += [f"--globalize-symbol={s}" for s in item["globalize"]]
@@ -211,6 +220,28 @@ def build(request: dict, name: str, sanitize: list[str]) -> dict | None:
         if code:
             return {"error": "native harness build failed", "detail": text}
     return None
+
+
+def tables_in(dump: Path, symbols: list[str]) -> dict[str, list[dict]]:
+    """The blocks of the given functions in what the compiler wrote to ``dump``. The folder is large and is removed.
+
+    A text that cannot be read gives no table. The lines of its functions are then unknown."""
+    try:
+        text, = dump.glob("*.ll")
+        return blocks.tables(text, symbols)
+    except (LookupError, ValueError):
+        return {}
+    finally:
+        shutil.rmtree(dump, ignore_errors=True)
+
+
+def one_table(request: dict, name: str) -> dict[str, list[dict]]:
+    """The tables of all units. A function that several of them compile has one only if all agree."""
+    found: dict[str, list[list[dict]]] = {}
+    for item in request["units"] if request.get("places") else ():
+        for symbol, table in json.loads(Path(f"{name}-{item['output']}.blocks").read_text()).items():
+            found.setdefault(symbol, []).append(table)
+    return {symbol: every[0] for symbol, every in found.items() if all(t == every[0] for t in every)}
 
 
 def inlined(request: dict, name: str) -> list[str]:
@@ -319,31 +350,44 @@ def compare(request: dict) -> dict:
         if word == "pc":
             guards.append(rest)
         elif word == "path":
-            paths.append({int(x) for x in rest})
+            paths.append({int(x.rstrip("+")): x.endswith("+") for x in rest})
         else:
             taken[rest[0]] = int(rest[1])
     functions, reports = layout("address")
+    # The program's own main was renamed. The one that is left belongs to the harness.
+    functions = {a: {"main" if n == "lx_target_main_0" else n for n in names - {"main"}} for a, names in functions.items()}
     rank = {name: i for i, name in enumerate(request["coverage_functions"])}
     named = {a: min(names & rank.keys(), key=rank.__getitem__)
              for a, names in functions.items() if names & rank.keys()}
-    kept, current = {}, 0
+    kept, tables = {}, {}
     starts = [int(pc, 16) for pc, _ in guards]
-    for i, (pc, flags) in enumerate(guards):
-        if int(flags, 16) & 1:
-            current = starts[i]
-        if current not in named:
+    entries = [i for i, (_, flags) in enumerate(guards) if int(flags, 16) & 1]
+    known = one_table(request, "address")
+    once = Counter(named.values())
+    for first, after in zip(entries, [*entries[1:], len(guards)], strict=True):
+        if (name := named.get(starts[first])) is None:
             continue
-        # A block that ends in a sanitizer report is not part of the function under test.
-        end = min((x for x in starts[i + 1 : i + 2]), default=starts[i] + 4096)
-        if not any(starts[i] <= r < end for r in reports[bisect_left(reports, starts[i]) :][:1]):
-            kept[i] = (named[current], pc)
-    table = symbolize("address", sorted({pc for _, pc in kept.values()}))
+        if once[name] == 1 and len(known.get(name, ())) == after - first:
+            tables[name] = known[name]
+        for i in range(first, after):
+            # A block that ends in a sanitizer report is not part of the function under test.
+            if name in tables:
+                reporting = tables[name][i - first]["kind"] == "report"
+            else:
+                end = starts[i + 1] if i + 1 < len(starts) else starts[i] + 4096
+                reporting = any(starts[i] <= r < end for r in reports[bisect_left(reports, starts[i]) :][:1])
+            if not reporting:
+                kept[i] = (name, guards[i][0], i - first)
+    table = symbolize("address", sorted({pc for _, pc, _ in kept.values()}))
     order = {i: k for k, i in enumerate(kept)}
     return {
         "memory_error": memory,
-        # One row per basic block of the requested functions, then which of them each case ran.
-        "blocks": [[fn, table[pc][1], table[pc][2]] for fn, pc in kept.values()],
-        "paths": [sorted(order[i] for i in p & kept.keys()) for p in paths],
+        # One row per basic block of the requested functions, with its number in the function. Then the rows that
+        # each case ran, in the order of the first time, and those of them that it ran again.
+        "blocks": [[fn, table[pc][1], table[pc][2], k] for fn, pc, k in kept.values()],
+        "paths": [[order[i] for i in p if i in kept] for p in paths],
+        "again": [[order[i] for i, more in p.items() if more and i in kept] for p in paths],
+        "tables": tables,
         "taken": taken,
         "inlined": inlined(request, "address"),
     }

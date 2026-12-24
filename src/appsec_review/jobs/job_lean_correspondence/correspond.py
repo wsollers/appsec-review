@@ -26,7 +26,7 @@ import time
 from typing import Any, Protocol
 
 from appsec_review.interchange import GapCode, producer_gap
-from appsec_review.lean.compare.record import Harness, correspondence, differences, rechecked
+from appsec_review.lean.compare.record import Harness, correspondence, differences, rechecked, reworded
 from appsec_review.lean.compare.run import Comparison
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.bundle import CorrespondencePart
@@ -341,6 +341,11 @@ class ComponentUpdate:
                     self.planned[name], action=UpkeepAction.REDO,
                     reason=f"answers in the comparison were chosen from a description that may say something else now: "
                            f"{', '.join(outdated)}")
+            elif reworded(state, record):
+                del kept[name]
+                self.planned[name] = replace(
+                    self.planned[name], action=UpkeepAction.REDO,
+                    reason="the source text of the function changed, so the lines in the record may be other ones now")
             elif (row := state.manifest.function(name)) and _open_inputs(row, state, harness, earlier, record):
                 del kept[name]
                 self.planned[name] = replace(

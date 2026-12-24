@@ -55,8 +55,31 @@ from .descriptions import (
 )
 from .inputs import Case as Input
 from .inputs import Generator, NoGenerator, Unfit
-from .judge import ATOMIC, PRINTING, Case, Run, Verdict, judge, native_kind, out_of_time, parse, same_outcome, visible
-from .outside_calls import NotRecorded, Outside, chosen_calls, native_outside, outside_calls, refused, unanswered, wrappers
+from .judge import (
+    ATOMIC,
+    PRINTING,
+    Case,
+    Run,
+    Verdict,
+    judge,
+    native_kind,
+    out_of_time,
+    parse,
+    same_outcome,
+    visible,
+)
+from .outside_calls import (
+    NotRecorded,
+    Outside,
+    chosen_calls,
+    native_outside,
+    outside_calls,
+    refused,
+    unanswered,
+    wrappers,
+)
+from .places import Lines, Places, stop_line
+from .places import Path as Way
 from .pointees import Pointees
 
 #: A constant or function in the text of a model. Names of other shapes are not compared by address.
@@ -98,7 +121,7 @@ STRINGS_TEXT = """#include_next <bits/c++config.h>
 #: Flags of the two native builds. The first two of each are also used to link.
 SANITIZE = {
     "address": [
-        *("-fsanitize=address,undefined,float-cast-overflow", "-fsanitize-coverage=trace-pc-guard,pc-table"),
+        *("-fsanitize=address,undefined,float-cast-overflow", "-fsanitize-coverage=trace-pc-guard,pc-table,no-prune"),
         *("-fno-sanitize-recover=all", "-fsanitize-address-use-after-scope", "-fno-omit-frame-pointer"),
         # The runtime then learns of each local variable whose lifetime ends, and fills it.
         *("-mllvm", "-asan-max-inline-poisoning-size=0"),
@@ -277,6 +300,10 @@ class Comparison:
     covered: int = 0
     regions: int = 0
     lines_missed: list[int] = field(default_factory=list)
+    #: The lines that the agreed cases reached and did not reach. None if the blocks have no known lines.
+    places: Lines | None = None
+    #: Agreed cases on which the function returned.
+    returned: int = 0
     transcript_sha256: str = ""
     #: Agreed errors by (model kind, native kind). They can name different broken rules of one call.
     kinds: Counter[tuple[str, str]] = field(default_factory=Counter)
@@ -336,19 +363,34 @@ class Comparison:
 
 @dataclass(frozen=True)
 class Coverage:
-    """Basic blocks of the compared functions and which of them each native case ran."""
+    """Basic blocks of the compared functions and which of them each native case ran.
 
-    blocks: list[tuple[str, str, int]]
+    A block has its function, file and line, and its number in the function. A path has its blocks in the order in
+    which a case entered them first."""
+
+    blocks: list[tuple[str, str, int, int]]
     paths: list[list[int]]
     taken: Mapping[str, int]
     #: Symbols of functions that the compiler put into a caller. They can run there without a block of their own.
     inlined: frozenset[str] = frozenset()
+    #: For each path the blocks that were entered more than once.
+    again: Sequence[Sequence[int]] = ()
+    #: By symbol, the lines that each block of a function runs. ``extract/harness/blocks.py`` describes the rows.
+    tables: Mapping[str, Sequence[Mapping[str, Any]]] = field(default_factory=dict)
 
     def of(self, symbol: str, cases: Iterable[str]) -> tuple[int, int, list[int]]:
         """Blocks run by the given cases, all blocks, and the lines of blocks never run."""
         mine = {i for i, b in enumerate(self.blocks) if b[0] == symbol}
         hit = {i for p in {self.taken[c] for c in cases if c in self.taken} for i in self.paths[p]} & mine
         return len(hit), len(mine), sorted({int(self.blocks[i][2]) for i in mine - hit})
+
+    def path(self, symbol: str, case: str) -> Way | None:
+        """The way of a case through one function that has a table, or None if nobody recorded it."""
+        if symbol not in self.tables or case not in self.taken:
+            return None
+        way, again = (tuple(self.blocks[i][3] for i in rows[self.taken[case]] if self.blocks[i][0] == symbol)
+                      for rows in (self.paths, self.again))
+        return Way(way, frozenset(again))
 
     def functions(self, case: str) -> set[str] | None:
         """The symbols that ran in a case, or None if nobody recorded it."""
@@ -673,6 +715,7 @@ class Comparer:
                     *(p.translated.symbol for p in plans),
                     *sorted({k[1] for p in plans for k in p.library.closure(p.result.key)}),
                 ])),
+                "places": sorted({p.translated.symbol for p in plans}),
                 "copies": self.copies(plans),
             },
             [Mount(Path(h), t, True) for h, t in self.capture.mounts.items()],
@@ -695,7 +738,8 @@ class Comparer:
         for name in ("address",) if result["memory_error"] else SANITIZE:
             if not is_regular(folder / name):
                 raise UnusableFile(f"the native {name} binary is missing or not a regular file")
-        return runs, Coverage(result["blocks"], result["paths"], result["taken"], frozenset(result["inlined"]))
+        return runs, Coverage(result["blocks"], result["paths"], result["taken"], frozenset(result["inlined"]),
+                              result["again"], result["tables"])
 
     def copies(self, plans: Sequence[_Plan]) -> list[tuple[str, str, int, int, int, int]]:
         """The loads of structures with bytes that need no value: function, file, line, column, size, and a
@@ -1030,7 +1074,9 @@ class Comparer:
         answered.update(dict.fromkeys([*(c.name for c in p.outside), *p.unrecorded], 0))
         running = _Running(p, coverage)
         answers: defaultdict[tuple[str, str, str], Used] = defaultdict(Used)
-        different: dict[int | None, Tried] = {}
+        different: dict[frozenset[int] | None, Tried] = {}
+        symbol, own = p.translated.symbol, p.library.module(r.key).name.removeprefix("Model.")
+        places = Places(coverage.tables.get(symbol), catches(p))
         transcript += [{"again": _digest(x.case), "result": x.result, "why": x.why} for x in r.repeated.values()]
         for i, case in enumerate(p.cases):
             there = native.get(f"{n}.{i}", missing)
@@ -1081,12 +1127,15 @@ class Comparer:
                 if len(r.mismatches) < 20:
                     r.mismatches.append((case.line(str(i), 0), v.why))
                 text = case.line("case", 0)
-                way = coverage.taken.get(f"{n}.{i}")
+                taken = coverage.taken.get(f"{n}.{i}")
+                way = None if taken is None else frozenset(coverage.paths[taken])
                 if text not in r.repeated and (way not in different or len(text) < len(different[way].case)):
                     different[way] = Tried(text, DIFFERS, v.why, *running.of(f"{n}.{i}"))
             # Only agreement is evidence, so no other case adds to the coverage.
             if v.result in ("value", "error"):
                 counted.append(f"{n}.{i}")
+                places.add(coverage.path(symbol, f"{n}.{i}"), here.status,
+                           stop_line(here, there, own, symbol, locate, contracts))
                 answered.update(c.detail.split()[0] for c in there.calls if c.answer)
                 if p.chosen:
                     names = {b: name[len(variables.PREFIX):] for name, b in at.items()}
@@ -1114,7 +1163,8 @@ class Comparer:
             else:
                 seen = k in detected or k in differs
                 r.controls.append(ControlResult(name, k in detected, seen, detected.get(k, ""), k in unseen and not seen))
-        r.covered, r.regions, r.lines_missed = coverage.of(p.translated.symbol, counted)
+        r.covered, r.regions, r.lines_missed = coverage.of(symbol, counted)
+        r.places, r.returned = places.lines(), places.returned
         r.differences = _telling(different.values())
         if p.chosen:
             pointers = variables.with_pointers(self.library.project.statics, self.state(p.library, r.key))
@@ -1169,6 +1219,12 @@ def swapped(library: Library, table: Table, names: Iterable[str]) -> Table | Non
     return None
 
 
+def catches(p: _Plan) -> bool:
+    """Whether the function, or anything it calls, can catch an exception."""
+    found = map(p.library.translated, p.library.closure(p.result.key))
+    return any(i.op == "landingpad" for t in found if isinstance(t, Translated) for b in t.function.blocks for i in b.instrs)
+
+
 def describe(r: Comparison) -> dict:
     """A JSON form of a comparison for logs and coverage tables."""
     return {
@@ -1195,6 +1251,8 @@ def describe(r: Comparison) -> dict:
         **({"chosen": dict(sorted(r.chosen.items()))} if r.chosen else {}),
         **({"described": {k: _checks(x) for k, x in sorted(r.described.items())}} if r.described else {}),
         "lines_missed": r.lines_missed,
+        "places": r.places,
+        "returned": r.returned,
     }
 
 

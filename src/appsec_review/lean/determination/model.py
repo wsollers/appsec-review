@@ -1109,6 +1109,27 @@ class ComparedPlaces:
 
 
 @dataclass(frozen=True, slots=True)
+class WrittenAt:
+    """Where the compared function was in the source, and what its lines said. The fields mean what they do in
+    ``FunctionFingerprint``."""
+
+    source_path: str
+    start_line: int
+    end_line: int
+    source_text_sha256: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> WrittenAt:
+        read = Fields(raw, where)
+        result = cls(read.path("source_path"), read.integer("start_line", 1), read.integer("end_line", 1),
+                     read.sha256("source_text_sha256"))
+        read.done()
+        if result.end_line < result.start_line:
+            raise read.fail("end_line", "must not precede start_line")
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class TestedEvidence:
     """Native code and executable model run on the same generated inputs.
 
@@ -1131,6 +1152,10 @@ class TestedEvidence:
     ``places`` has the lines of the target that agreed inputs reached or didn't reach, and is None if nobody
     recorded them. ``returned`` counts the agreed inputs on which the function returned: without an error, an
     exception or the end of the program.
+
+    ``written_at`` says which lines the function had then. A record can be kept while the source around the function
+    changes, and line numbers in ``coverage`` and ``places`` are those of that time. Lines of the function with the
+    same text have only moved. All others are certain only in the snapshot of the record.
     """
 
     generator: str
@@ -1152,6 +1177,7 @@ class TestedEvidence:
     unjudged_controls: tuple[str, ...] = optional_field(())
     places: tuple[ComparedPlaces, ...] | None = optional_field(None)
     returned: int | None = optional_field(None)
+    written_at: WrittenAt | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> TestedEvidence:
@@ -1170,6 +1196,7 @@ class TestedEvidence:
             read.optional("unjudged_controls", lambda name: read.scalars(name, "text")) or (),
             read.optional("places", lambda name: read.items(name, ComparedPlaces.from_mapping, limit=MODEL_LIST_LIMIT)),
             read.optional("returned", read.integer),
+            read.optional("written_at", lambda name: WrittenAt.from_mapping(read.take(name), f"{where}.{name}")),
         )
         read.done()
         unique_by(result.replaced, lambda row: row.symbol, f"{where}.replaced")

@@ -15,6 +15,8 @@ from typing import Any
 from .judge import Run, report_location
 
 Place = tuple[str, int]
+#: For each source file the lines reached and the lines not reached.
+Lines = list[tuple[str, tuple[int, ...], tuple[int, ...]]]
 
 
 @dataclass(frozen=True)
@@ -69,12 +71,14 @@ class Places:
             return []
         # The program ended itself or an exception left the function. Every block was left before that for the
         # next one, except the block where this happened: the last new one, or one that was complete before.
-        *before, last = path.blocks or (0,)
+        if not path.blocks:
+            return []
+        *before, last = path.blocks
         call = self.table[last]["call"]
         short = end(last) if last in path.again or call is None else min(end(last), call)
         return [*((b, end(b)) for b in before), (last, short)]
 
-    def lines(self) -> list[tuple[str, tuple[int, ...], tuple[int, ...]]] | None:
+    def lines(self) -> Lines | None:
         """For each file the lines reached and the lines not reached, or None if nobody can tell.
 
         A line can be in both lists, because it can belong to several blocks. A block that runs only while an

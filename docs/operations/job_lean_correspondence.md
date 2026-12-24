@@ -60,6 +60,32 @@ could not start. Such a record says nothing about the function, and the next rou
 The last part is left out when the model calls outside functions, when the function makes more than 4,096
 allocations, or when the function ends with an exception whose destructor is the project's own.
 
+### Which lines the inputs reached
+
+A comparison can agree on every input and still never have come near the line that a finding is about. A record
+with results from the native program therefore says where the inputs went:
+
+- `places` has one row per source file. `reached` lists the lines that an input ran on which the model and the
+  code agreed. `not_reached` lists the lines that have some code which no such input ran. A line with several
+  parts, such as `if (a && b)`, can be in both lists.
+- `returned` counts the agreed inputs on which the function returned normally: without an error, an exception
+  or a stop of the program.
+- `written_at` names the file, the first and last line and the digest of the function's text when the record
+  was written. The line numbers in `places` and `uncovered` are from that time.
+
+An input that ends in an agreed error reached the lines up to the error and nothing after it. If the place of the
+error is not certain, or the function called itself, the record leaves lines out rather than claim them. Code that
+runs only while an exception passes through the function is never listed as not reached. The lists only cover
+the compared function, including code that the compiler put into it from elsewhere, for example from a header.
+
+The lines come from the address build. Clang writes down the source lines of each part of the program that it
+counts, and the native program reports which parts ran and in what order. `places` is missing if that table does not
+fit the program, or if the function has too many lines. Nobody knows then what was reached.
+
+If text is inserted above a function, the function moves but its record stays as it was. The reader has to shift
+the lines by the difference between `written_at` and the present inventory. If the function's own text changed, even
+only in a comment, the job compares it again.
+
 ### Functions that call code outside the model
 
 A model has no code for a function outside it. The compiled program runs the real function, and the
@@ -443,7 +469,7 @@ Apply the [four walk checks](../processes/walk-charter.md#5-accepting-a-job-the-
 `previous_rounds` in the settings of `job_lean_model_generation` names the saved round of each contract.
 A record is kept unchanged, with the same hash, while all of these are the same:
 
-- its function and its model;
+- its function, including the text of its source, and its model;
 - the functions that the contract names as possible targets of a pointer (`is_function` in the function's
   preconditions, in the assumptions behind them, in the invariants it keeps, or in a description of an outside
   function), and the code of these functions;

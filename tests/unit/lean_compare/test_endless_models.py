@@ -8,7 +8,7 @@ import pytest
 
 from appsec_review.lean.compare.calls import SHORT_FUEL, Entry, lean_driver
 from appsec_review.lean.compare.judge import Case, judge, parse
-from appsec_review.lean.compare.run import FUEL, UNFINISHED_FUEL, Comparer, _Plan
+from appsec_review.lean.compare.run import FUEL, UNFINISHED_FUEL, Comparer, Coverage, _Plan
 from appsec_review.lean.extract.library import Library
 
 from ..lean_extract.programs import project
@@ -28,6 +28,10 @@ end:
   ret i32 %i
 }
 """
+
+
+#: Every case ran the only block of the function.
+COVERED = Coverage([("f", "a.c", 9, 0)], [[0]], {"0.0": 0, "0.1": 0})
 
 
 def plan() -> tuple[Comparer, _Plan]:
@@ -58,9 +62,8 @@ def test_only_a_wrong_model_gets_the_short_limit_and_only_where_the_right_one_en
 def test_a_wrong_model_that_never_ends_is_exposed(right: str, exposed: bool) -> None:
     comparer, p = plan()
     answers = {"0.0.0": parse(f"0.0.0 {right}")[1], "0.0.1": parse("0.0.1 fuel")[1]}
-    coverage = SimpleNamespace(of=lambda symbol, counted: (1, 1, []))
     native = {"0.0": parse("0.0 ok i 3")[1]}
-    comparer.score(0, p, native, answers, lambda site: None, (), {}, coverage)  # type: ignore[arg-type]
+    comparer.score(0, p, native, answers, lambda site: None, (), {}, COVERED)  # type: ignore[arg-type]
     assert [c.detected for c in p.result.controls] == [exposed]
     assert p.result.tested is exposed
 
@@ -71,8 +74,7 @@ def test_a_wrong_model_is_exposed_when_it_never_ends_after_a_stop_that_native_co
     report = '{"tool": "asan", "message": "heap-buffer-overflow READ", "frames": [["f", "a.c", 9]]}'
     native = {"0.0": parse(f"0.0 report {report}")[1]}
     answers = {cid: parse(f"{cid} {text}")[1] for cid, text in texts.items()}
-    coverage = SimpleNamespace(of=lambda symbol, counted: (1, 1, []))
-    comparer.score(0, p, native, answers, lambda site: ("a.c", 9), (set(), set()), {}, coverage)  # type: ignore[arg-type]
+    comparer.score(0, p, native, answers, lambda site: ("a.c", 9), (set(), set()), {}, COVERED)  # type: ignore[arg-type]
     assert [c.detected for c in p.result.controls] == [True] and not p.result.mismatches
 
 
@@ -87,8 +89,7 @@ def test_an_input_that_neither_side_finishes_does_not_spoil_the_others(code: int
     # The wrong model did not run for the second input.
     texts = {"0.0.0": "ok i 3", "0.0.1": "ok i 4", "0.1.0": "fuel"}
     answers = {cid: parse(f"{cid} {text}")[1] for cid, text in texts.items()}
-    coverage = SimpleNamespace(of=lambda symbol, counted: (1, 1, []), taken={})
-    comparer.score(0, p, native, answers, lambda site: None, (), {}, coverage)  # type: ignore[arg-type]
+    comparer.score(0, p, native, answers, lambda site: None, (), {}, COVERED)  # type: ignore[arg-type]
     r = p.result
     assert r.tested and r.values == 1 and dict(r.inconclusive) == {"neither side finished within its limit": 1}
 
