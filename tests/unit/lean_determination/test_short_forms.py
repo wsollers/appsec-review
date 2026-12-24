@@ -11,7 +11,7 @@ from appsec_review.lean.determination.helper_module import with_definitions
 from appsec_review.lean.determination.library_module import library_module, scope_with
 from appsec_review.lean.determination.model import ModelVariable
 from appsec_review.lean.determination.proposition import LeanStatement, Property
-from appsec_review.lean.determination.render import Form
+from appsec_review.lean.determination.render import Form, longest_text
 from appsec_review.lean.determination.said_once import BY_PARTS, once_for_all_versions, one_proof
 from tests.unit.lean_determination.boxes import box
 from tests.unit.lean_determination.scenes import COPY, NO_UB, Scene, ensures
@@ -145,16 +145,17 @@ def test_the_text_of_a_version_has_what_it_names_of_an_earlier_one() -> None:
 
 def test_a_statement_that_is_still_too_long_is_joined(monkeypatch: pytest.MonkeyPatch) -> None:
     rows = " ∧ ".join(f"u32(ptr(p + 8 * i) + {4 * k}) ≤ 99" for k in range(12))
-    scene = Scene.of("ptr(p) ≠ null", f"every(i, 9, ptr(p + 8 * i) = null ∨ ({rows}))", parameters=COPY)
+    scene = Scene.of("ptr(p) ≠ null", *(f"every(i, {n}, ptr(p + 8 * i) = null ∨ ({rows}))" for n in range(7, 10)), parameters=COPY)
     named, short, joined = (scene.in_form(form) for form in list(Form)[1:])
-    lengths = [len(with_definitions(row)) for row in (named, short, joined)]
+    lengths = [longest_text(row) for row in (named, short, joined)]
     assert lengths == sorted(lengths, reverse=True) and len(set(lengths)) == 3
+    assert lengths[0] == len(named.source) > len(with_definitions(named))  # the source counts too
     monkeypatch.setattr(render, "_NAME_READS_FROM", 0)
     for limit, expected in ((lengths[0], named), (lengths[0] - 1, short), (lengths[1] - 1, joined)):
         monkeypatch.setattr(render, "LONGEST", limit)
         assert scene.statement(NO_UB) == expected
     monkeypatch.setattr(render, "LONGEST", lengths[2] - 1)
-    with pytest.raises(render.NotRendered, match="too long to be read"):
+    with pytest.raises(render.NotRendered, match="too long to be kept, or to be read"):
         scene.statement(NO_UB)
 
 

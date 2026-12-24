@@ -450,7 +450,7 @@ def test_a_statement_about_several_compiled_versions_needs_a_proof_of_all(asked:
 def test_a_rendered_statement_about_two_compiled_versions_needs_both(form: Form, tmp_path: Path) -> None:
     names = ("Model.t.pick", "Model.t.pick_b")
     checker = ProofChecker(ROOT, tmp_path / "run")
-    scene = Scene.of(" ∧ ".join(f"i.toNat ≠ {number}" for number in range(100, 150)),
+    scene = Scene.of(*(" ∧ ".join(f"i.toNat ≠ {number}" for number in range(first, first + 30)) for first in (100, 200)),
                      parameters=(("i", "uint32_t", "BitVec 32"),), model=names[0]).compiled_twice(
         model_symbol=f"{names[1]}.run")
     scene = replace(scene, manifest=replace(
@@ -466,7 +466,7 @@ def {name}.run (i : BitVec 32) : M (BitVec 32) := do
     with only(form):
         frozen = scene.frozen(claim(Target(), cwe="CWE-125", hint=None))
     assert frozen.stated_functions == ("parse", "parse_b")
-    assert ("Version0.Allowed0 i" in frozen.statement.source) == (BY_PARTS in frozen.statement.source) == (form is Form.JOINED)
+    assert ("Version0.Allowed0 mem' i" in frozen.statement.source) == (BY_PARTS in frozen.statement.source) == (form is Form.JOINED)
     question = checker.prepare(checker.compile_model(scene.manifest, tmp_path), frozen)
     statement = frozen.statement
     base = statement.constant.rpartition(".")[0]

@@ -892,8 +892,8 @@ def render_statement(question: Question, *others: Question) -> LeanStatement:
         statement = LeanStatement(name, f"{name}.statement", imports, _source(questions, name, imports, form), (
             *(StatementModule(*row) for row in shared),
             *lean_modules(_libraries(questions), shared=_only_shared(questions), maps=MAPS in own)))
-        if len(with_definitions(statement)) > LONGEST:
-            raise ValueError("it is too long to be read by the independent check")
+        if longest_text(statement) > LONGEST:
+            raise ValueError("it is too long to be kept, or to be read by the independent check")
         return statement
 
     long = len(_source(questions, "@", imports)) > _NAME_READS_FROM
@@ -904,6 +904,11 @@ def render_statement(question: Question, *others: Question) -> LeanStatement:
             reason = error
     raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
                       f"the statement cannot be written down; use a shorter property ({reason})") from reason
+
+
+def longest_text(statement: LeanStatement) -> int:
+    """The length of its longest text: what Lean compiles has instances that a reader does not get."""
+    return max(map(len, (statement.source, with_definitions(statement), *(row.source for row in statement.modules))))
 
 
 def _libraries(questions: Iterable[Question]) -> tuple[LibraryModule, ...]:

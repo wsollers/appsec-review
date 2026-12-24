@@ -140,8 +140,8 @@ HERE = LibraryWords.shared().scope((("p", "Ptr"),))
 WRONG = """
 open CxxModel Determination
 def p : Ptr := .loc (.dyn 0) 0
-/-- One byte, 2. The next one isn't there, so ``u8(p + 1) < 9`` says nothing. -/
-def mem' : Mem := { dyn := #[{ kind := .malloc, data := #[.val 2#8] }] }
+/-- One byte. The next one isn't there, so ``u8(p + 1) < 9`` says nothing. -/
+def one (n : BitVec 8) : Mem := { dyn := #[{ kind := .malloc, data := #[.val n] }] }
 """
 
 
@@ -150,10 +150,11 @@ def test_each_pattern_says_the_same_and_what_only_looks_like_one_is_not_joined(t
     rows = {name: theorem(f"«{name}»", term) for name, term in terms.items()}
     assert {name for name, row in rows.items() if row is None} == set()
     wrong = []
-    for name in ("not-and", "implied", "either"):
+    # With this first byte the first part holds without the byte after it.
+    for name, byte in (("not-and", 2), ("implied", 2), ("either", 1)):
         first, second = terms[name].args
         assert isinstance(first, Term) and isinstance(second, Term)
-        wrong.append(f"example : ¬ {joined_condition(terms[name])} := by decide\n"
-                     f"example : ({joined_condition(first)} ∧ {expressions.lean(second)}) := by decide\n")
+        wrong += (f"example : ¬ {joined_condition(terms[name])} := by decide\n".replace("mem'", f"(one {byte}#8)"),
+                  f"example : ({joined_condition(first)} ∧ {expressions.lean(second)}) := by decide\n".replace("mem'", f"(one {byte}#8)"))
     assert compiled(tmp_path, MODELS, {"SAFE": STATEMENTS["SAFE"]}, "", Wrong=WRONG + "\n".join(wrong),
                     **modules(map(str, rows.values()))) == {}
