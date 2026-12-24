@@ -308,7 +308,7 @@ def test_is_reconcile_cyber_refusal_detects_embedded_safety_refusals_only(
     assert _is_reconcile_cyber_refusal({**payload, "propositions": [{"neutral_predicate": "p"}]}) is False
 
 
-def test_reconcile_rescues_json_embedded_refusal_on_hydrogen_and_non_copilot_falls_back_to_astra(
+def test_reconcile_refusal_moves_to_the_next_model_and_non_copilot_falls_back_to_astra(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -323,8 +323,7 @@ def test_reconcile_rescues_json_embedded_refusal_on_hydrogen_and_non_copilot_fal
     core, scope, _ = _build_club_fixture(run_root, sink_count=2)
     area_id = scope.board_items[0].area_id
 
-    reconcile_dispatches: list[tuple[bool, str, str]] = []
-    first_reconcile_cell: list[str] = []
+    reconcile_dispatches: list[tuple[str, str, str]] = []
     zero_query_catalog_sizes: list[tuple[str, str, int, list[str]]] = []
 
     def _infer(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
@@ -369,11 +368,8 @@ def test_reconcile_rescues_json_embedded_refusal_on_hydrogen_and_non_copilot_fal
                 "missing_supplier": None,
             }
         elif req.role == "club_team_lead" and task_name == "reconcile_readings":
-            if not first_reconcile_cell:
-                first_reconcile_cell.append(req.cell_id)
-            is_rescue = req.cell_id != first_reconcile_cell[0]
-            reconcile_dispatches.append((is_rescue, req.model, req.reasoning))
-            if not is_rescue:
+            reconcile_dispatches.append((req.cell_id, req.model, req.reasoning))
+            if req.model == "gemini-4-neon":
                 payload = {
                     "schema": "appsec-review/club-lead-reconciliation/1",
                     "outcome": "unresolved_missing_evidence",
@@ -383,12 +379,10 @@ def test_reconcile_rescues_json_embedded_refusal_on_hydrogen_and_non_copilot_fal
                     "followup_requests": [],
                 }
             else:
-                assert req.model == "gemini-4-hydrogen"
-                assert req.reasoning == "high"
                 payload = {
                     "schema": "appsec-review/club-lead-reconciliation/1",
                     "outcome": "propositions_emitted",
-                    "reconciliation_summary": "Hydrogen rescue recovered SQL interpolation divergence.",
+                    "reconciliation_summary": "SQL interpolation diverges from the contract.",
                     "propositions": [
                         {
                             "neutral_predicate": "sink_op_0 interpolates untrusted_0 into SQL string.",
@@ -437,23 +431,17 @@ def test_reconcile_rescues_json_embedded_refusal_on_hydrogen_and_non_copilot_fal
 
     assert res.accounting.areas_closed == 1
     assert len(res.verifier_propositions) == 1
-    assert reconcile_dispatches == [
-        (False, "gemini-4-neon", "medium"),
-        (True, "gemini-4-hydrogen", "high"),
-    ]
+    assert [(model, reasoning) for _, model, reasoning in reconcile_dispatches] == [
+        ("gemini-4-neon", "medium"), ("gemini-helium", "medium")]
+    assert len({cell_id for cell_id, _, _ in reconcile_dispatches}) == 1
     with sqlite3.connect(attempt_root / "coordination" / "club_board.sqlite3") as conn:
         logical_keys = {
             str(k): str(lc)
             for k, lc in conn.execute("SELECT logical_key, lifecycle FROM assignments").fetchall()
         }
-    assert any(k.endswith("|rescue:hydrogen") for k in logical_keys)
-    assert not any(k.endswith("|rescue:astra") for k in logical_keys)
-    primary_rec_key = next(k for k in logical_keys if k.startswith("reconcile|") and "|rescue:" not in k)
-    assert logical_keys[primary_rec_key] == AssignmentLifecycle.MODEL_FAILED.value
-    assert any(
-        g["code"] == GapCode.PRODUCER_FAILED.value and "safety refusal" in g["reason"]
-        for g in res.producer_gaps
-    )
+    # The refused assignment was answered: no second assignment, and no gap for it.
+    assert not any("|rescue:" in k for k in logical_keys)
+    assert not any("refus" in g["reason"] for g in res.producer_gaps)
 
     # Fix 3 check: every max_queries == 0 Club call had empty tools and empty tool_catalog
     assert len(zero_query_catalog_sizes) >= 5

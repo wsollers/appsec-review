@@ -63,6 +63,8 @@ from appsec_review.reporting.formalization_attempts import (
     ROUND_JOB,
     attempt_folder,
     attempts_without_round,
+    builds_without_round,
+    check_builds,
     check_contracts,
     check_other_projects,
     ran_again,
@@ -616,6 +618,7 @@ class _Saved:
             "follows": self.record.previous_run.id if self.record.previous_run else None,
             "finished": not unfinished, "unfinished_jobs": unfinished,
             "contracts_without_round": [row.contract.id for row in self.record.without_round],
+            "mostly_unread": [row.build_profile for row in self.record.builds if row.mostly_unread],
             "claims_cut_off": dict(Counter(
                 kind for part in self.parts for row in part.results if (kind := _cut_off(row)) is not None)),
             "gaps": {row.job_id: {gap.code.value: gap.count for gap in row.gaps} for row in self.record.jobs if row.gaps}}
@@ -685,9 +688,10 @@ def read_runs(list_id: str, known: Mapping[str, Any], rows: Iterable[Mapping[str
 
     The digest is that of the run record, which names the digest of every bundle. A run is refused if a bundle
     is missing or differs, if a claim is in no part of it, if it did not read the list, if it reviewed other source
-    than the list is about, or if it did not use the contracts or the image that were registered for it. A run given
-    twice has a second attempt, which is only accepted after a broad failure. A run that saved no round is given as the
-    output of ``job_lean_claim_intake`` instead, and leaves all its claims undecided.
+    than the list is about, if it did not use the contracts or the image that were registered for it, or if it is the
+    first one that could not read most files of a build. A run given twice has a second attempt, which is only accepted
+    after a broad failure. A run that saved no round is given as the output of ``job_lean_claim_intake`` instead, and
+    leaves all its claims undecided.
     """
     runs: dict[str, list[_Saved]] = {}
     lost: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {}
@@ -699,6 +703,8 @@ def read_runs(list_id: str, known: Mapping[str, Any], rows: Iterable[Mapping[str
             if state["run_id"] not in named:
                 raise ValueError(f"{state['run_id']} is not a run that was named for {list_id}")
             _check_start(folder / row["claims"], named[state["run_id"]], known)
+            check_builds(state["run_id"], builds_without_round((folder / row["claims"]).resolve().parents[4]),
+                         named[state["run_id"]], known["runs"])
             lost[state["run_id"]] = {**state, "commits": commits[state["run_id"]]}, claims
             continue
         saved = _Saved.load(folder / row["path"], row["sha256"])
@@ -710,6 +716,7 @@ def read_runs(list_id: str, known: Mapping[str, Any], rows: Iterable[Mapping[str
         _check_source(run_id, list_id, saved.record.snapshot, (row for part in saved.parts for row in part.claims.claims))
         if saved.attempt:
             _check_start(folder / row["path"], named[run_id], known)
+        check_builds(run_id, saved.record.builds, named[run_id], known["runs"])
         runs.setdefault(run_id, []).append(saved)
         if len(runs[run_id]) > 2:
             raise ValueError(f"{run_id} may have one second attempt and no third")

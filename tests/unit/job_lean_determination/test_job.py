@@ -15,6 +15,8 @@ import pytest
 from appsec_review.inference import ModelOutputError
 from appsec_review.jobs import artifacts as A
 from appsec_review.jobs.job_lean_determination import decide
+from appsec_review.jobs.job_lean_determination.records import ProofTry
+from appsec_review.jobs.job_lean_determination.settings import DeterminationSettings
 from appsec_review.jobs.job_lean_determination.tools import ComponentTools
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.claims import Claim
@@ -46,6 +48,7 @@ from tests.unit.job_lean_determination.run import (
 )
 from tests.unit.job_lean_statement_check.scene import BUFFER_SOURCE, buffer_target
 from tests.unit.lean_determination.examples import CLAIM_PLACE, FACT, PATH, Target, freeze, native
+from tests.unit.lean_determination.refusing import OPUS, ORDER, SETTINGS, Models
 from tests.unit.lean_determination.scenes import Scene
 
 NO, UNSURE = V.CheckAnswer.NO, V.CheckAnswer.CANNOT_TELL
@@ -312,6 +315,54 @@ def test_every_model_call_is_in_the_telemetry_of_the_run(tmp_path: Path) -> None
     cost = done.row("V-1").cost
     assert sum(row["input_tokens"] for row in calls) == cost.input_tokens
     assert sum(row["output_tokens"] for row in calls) == cost.output_tokens
+
+
+@pytest.mark.parametrize("refusing", [1, 3], ids=["neon-answers", "hydrogen-answers"])
+def test_a_refused_proof_is_asked_of_the_next_models(tmp_path: Path, refusing: int) -> None:
+    refuses = (OPUS["model"], *ORDER)[:refusing]
+    answered = ORDER[refusing - 1]
+    done = run(tmp_path, one(), Models(proves, refuses), settings=SETTINGS)
+    assert done.decided == {"V-1": ("refuted", None)}
+    assert done.writer.asked == [*refuses, answered]
+    assert all(replace(sent, model=OPUS["model"]) == done.writer.requests[0] for sent in done.writer.requests)
+    (tried,) = done.row().steps[-1].tries
+    assert (tried.provider, tried.model, tried.refused_by) == ("copilot-sdk", answered, refuses)
+    assert tried.cost.model_calls == done.row().cost.model_calls == refusing + 1
+    records, _ = PipelineLog(done.context.run_root).read()
+    (event,) = [row for row in records if row["event_type"] == "MODEL_REFUSAL_FALLBACK"]
+    assert event["job_id"] == done.context.config.job_id
+    assert event["details"]["answered_model"] == answered and event["details"]["refused_models"] == list(refuses)
+
+
+def test_a_proof_that_every_model_refuses_is_not_asked_for_again(tmp_path: Path) -> None:
+    done = run(tmp_path, one(), Models(proves, (OPUS["model"], *ORDER)), settings=SETTINGS)
+    assert done.writer.asked == [OPUS["model"], *ORDER]
+    assert done.decided == {"V-1": ("undecided", "tool_failure")} and done.steps()[-1] == (PROVE, "failed")
+    assert done.unit["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert f"refused by {', '.join(done.writer.asked)}" in done.results["V-1"].explanation
+    (tried,) = done.row().steps[-1].tries
+    assert (tried.model, tried.refused_by, tried.cost.model_calls) == (OPUS["model"], (OPUS["model"], *ORDER), 5)
+
+
+def test_a_timeout_does_not_ask_another_model_for_the_proof(tmp_path: Path) -> None:
+    done = run(tmp_path, one(), Models(lambda: TimeoutError("too slow")), settings=SETTINGS)
+    assert done.writer.asked == [OPUS["model"]] * 3
+    assert all(not row.refused_by for row in done.row().steps[-1].tries)
+
+
+def test_a_try_without_a_refusal_is_stored_as_before(tmp_path: Path) -> None:
+    done = run(tmp_path, one())
+    (stored,) = json.loads(json.dumps(done.items.to_dict()))["claims"][0]["steps"][-1]["tries"]
+    assert "refused_by" not in stored and ProofTry.from_mapping(stored, "try").refused_by == ()
+    stored["cost"]["model_calls"] = 2
+    with pytest.raises(ValueError, match="requires one model call"):
+        ProofTry.from_mapping(stored, "try")
+
+
+def test_an_earlier_failure_counts_only_with_the_same_fallback_models() -> None:
+    settings = DeterminationSettings.from_mapping({"enabled": True, **SETTINGS})
+    given = [settings.search_sha256("a" * 64, models) for models in ((), ORDER, ORDER[::-1])]
+    assert len(set(given)) == 3 and given[0] == settings.search_sha256("a" * 64)
 
 
 @pytest.mark.parametrize(("change", "calls"), [

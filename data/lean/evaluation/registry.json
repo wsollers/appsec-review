@@ -12,7 +12,8 @@
       "second_labels_sha256": "70ca7676b498321fb0663e1dae1243fb058be225b45631a8adc2254032932c7e",
       "answers_sha256": {
         "model_reading": "68e7894b9cf2bb8dc634ac2fb0bda91fe3afac6fab29fafb4832ee5714861ae4"
-      }
+      },
+      "baseline_files_sha256": "943dfd141a0cfa4d3a8c2e7c94c63406e209c37c64c2ba7f5fd0cffa3a925790"
     },
     {
       "list_id": "ddnet-fix-history-r0",
@@ -24,7 +25,8 @@
       "labels_sha256": "a79380f7a92667ce5b6a3edc9adb0a2a7b91a59dffff25d33e5530d26e0be2d5",
       "answers_sha256": {
         "model_reading": "23b792d09762f573eecc000935371f099c3201fa15550d3561a6ffec49c18afa"
-      }
+      },
+      "baseline_files_sha256": "e6d87f9518c273c968efbdda220132bc49e9fb9efdd01600d51be20a8f510f1a"
     },
     {
       "list_id": "smoke-cpp-hard-r0",
@@ -201,6 +203,24 @@
       "commit": "6185b4c35300a6885b1236276195c2b68a6d0cbe"
     },
     {
+      "commit": "de104a0eb782cb0809c2cb053fbd6b158cc96a26"
+    },
+    {
+      "commit": "04dd0a2c4c58a05c31a012d90266ae876925a284"
+    },
+    {
+      "commit": "73d10e02a30fed75119a6e8280250543cda1893d"
+    },
+    {
+      "commit": "239b949b4bfb4d3d59dff0d73b29762c951de720"
+    },
+    {
+      "commit": "2cf1f5604c1ffbcca30a66625cd96e3071bf011f"
+    },
+    {
+      "commit": "424e6d4d272ff7bca2a112515744efcf7a186af9"
+    },
+    {
       "commit": "fd89b5e7387bb9f1f19a900f71da7ea06f22deb6",
       "target": "ddnet"
     },
@@ -229,6 +249,14 @@
       "target": "ddnet"
     },
     {
+      "commit": "bd8a7aa88bb0fde7c87908a1c87d847ee30301d7",
+      "target": "ddnet"
+    },
+    {
+      "commit": "4a283ad88c355e09bae3c0620cc78d2171646d8d",
+      "target": "ddnet"
+    },
+    {
       "commit": "7b5b2ff234eecfdf8b344395d1e60d258f3713b5",
       "target": "appsec-review-smoke-cpp"
     },
@@ -242,15 +270,15 @@
     },
     {
       "commit": null,
-      "still_missing": "the fix so that the checking agent is always asked whether a direct caller only hands a value on, also when no function above it is listed as missing and when the direct caller is compiler-generated or library code"
+      "still_missing": "the fix for two gaps that 04dd0a2c4 leaves, and the repeated test: a caller that is missing or too large must rule out a yes also for a condition that is tied only to the whole program, and functions that are handed to a library must be named to the checking agent"
     },
     {
       "commit": null,
-      "still_missing": "the fix so that a recorded difference between model and compiled code ends only after its input ran again with the new model and both agreed, and counts for every modeled function that ran for that input"
+      "still_missing": "the part of the comparison that runs the input of a recorded difference again, without which no difference can end, the fix for four gaps that de104a0eb leaves, and the repeated test of both"
     },
     {
       "commit": null,
-      "still_missing": "the fix so that a function that reads a value nobody set does not pass as tested although the model left out a call to outside code before that read, and so that the record of a comparison says which description of an outside function it tested"
+      "still_missing": "the repeated test of 2cf1f5604, with which a function that reads a value nobody set no longer passes as tested although the model left out a call before that read"
     },
     {
       "commit": null,
@@ -258,8 +286,12 @@
     },
     {
       "commit": null,
+      "still_missing": "the fix for a gap that 239b949b4 leaves: a function that throws in one case and ends the program or loops in another"
+    },
+    {
+      "commit": null,
       "target": "ddnet",
-      "still_missing": "the design session's comparison of the models that the two builds give, for the precompiled header fix f7f21112f"
+      "still_missing": "the design session's comparison of the models that the two builds give, for the precompiled header fix 4ee1b70cf with bd8a7aa88"
     },
     {
       "commit": null,
@@ -270,6 +302,16 @@
       "commit": null,
       "target": "ddnet",
       "still_missing": "the fix for the limit of the object analysis that DDNet-Server reaches"
+    },
+    {
+      "commit": null,
+      "target": "ddnet",
+      "still_missing": "the fix so that the C++ files that the target's own build generates are modeled or counted as unread, because callers in them are not seen today"
+    },
+    {
+      "commit": null,
+      "target": "ddnet",
+      "still_missing": "the fix so that files that one tool of DDNet compiles a second time with other options no longer count as not compiled"
     }
   ],
   "other_projects_image": {

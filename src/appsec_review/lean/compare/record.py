@@ -122,13 +122,17 @@ def _agreed_errors(result: Comparison) -> tuple[AgreedErrors, ...]:
 
 def _replaced(result: Comparison) -> tuple[ReplacedCalls, ...]:
     """The functions outside the model that it can call, with the number of answers that stood in for each and the
-    assumption if only one is about it."""
+    assumptions about it."""
     about: dict[str, list[str]] = {}
-    for name, checks in result.described.items():
+    for name, checks in sorted(result.described.items()):
         about.setdefault(checks.symbol, []).append(name)
-    only = {symbol: names[0] for symbol, names in about.items() if len(names) == 1}
-    return tuple(ReplacedCalls(symbol, only.get(symbol), result.recorded[symbol], result.chosen[symbol])
-                 for symbol in sorted({*result.recorded, *result.chosen}))
+    rows = []
+    for symbol in sorted({*result.recorded, *result.chosen}):
+        names = about.get(symbol, [])
+        one, more = (names[0], ()) if len(names) == 1 else (None, tuple(names))
+        left = sorted({printable(x, 2000) for name in names for x in result.untried.get(name, ())}) if result.chosen[symbol] else ()
+        rows.append(ReplacedCalls(symbol, one, result.recorded[symbol], result.chosen[symbol], more, tuple(left)))
+    return tuple(rows)
 
 
 def tested_evidence(result: Comparison) -> TestedEvidence:

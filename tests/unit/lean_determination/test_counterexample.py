@@ -662,6 +662,19 @@ def test_an_input_within_the_limits_is_preferred(tmp_path: Path, limited: str, l
     assert kept is not True or int(next(v.value for v in example.inputs if v.name == "n"), 16) >= least
 
 
+@pytest.mark.parametrize("started, notes", ((False, 0), (True, 1)), ids=("the function", "an entry"))
+@pytest.mark.parametrize("least, ordered", ((3, True), (10**10, False)), ids=("some", "none"))
+def test_an_input_with_a_map_that_a_program_can_build_is_preferred(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, started: bool, notes: int, least: int, ordered: bool) -> None:
+    monkeypatch.setattr(C, "ascending", lambda input_: input_.case.args[1][1] >= least)
+    result = search(question(tmp_path, entry=started), FEW)
+    example = result.counterexample
+    assert result.as_claimed and example is not None and example.native is not None
+    assert example.native.map_keys_ascending is ordered
+    assert sum("maps are not known to be in order" in note for note in result.entry_notes) == (0 if ordered else notes)
+    assert not ordered or int(next(v.value for v in example.inputs if v.name == "n"), 16) >= least
+
+
 def test_finding_nothing_gives_no_evidence(tmp_path: Path) -> None:
     result = search(question(tmp_path, lean=lambda *_: (True, True, "ok i 0"), native=lambda *_: Run("ok")), FEW)
     assert (result.counterexample, result.as_claimed, result.failing) == (None, False, 0)

@@ -82,6 +82,59 @@ def test_a_model_that_leaves_out_a_call_that_ends_the_native_run_does_not_agree(
     assert judge(there, here, None, CASE).result == result
 
 
+UNSET = "ub uninitRead a.c 7"
+
+
+def unset_read(address: Run, calls: int, line: int = 7) -> Run:
+    """Native runs that the memory build stops at an unset value after ``calls`` calls."""
+    return replace(address, memory=calling(report("use-of-uninitialized-value", line, "memory"), calls))
+
+
+@pytest.mark.parametrize("address", [parse("0 ok i 5")[1], overflow(5)], ids=["passes the read", "stops elsewhere"])
+@pytest.mark.parametrize(
+    ("model", "program", "result"),
+    [
+        (0, 0, "error"),
+        (1, 1, "error"),
+        # if (x >= 3) look(p); return v > 0;   and a model with x > 3
+        (0, 1, "mismatch"),
+        (1, 3, "mismatch"),
+        # The address build makes the calls of the model, so the memory build took another path.
+        (1, 0, "inconclusive"),
+        (3, 1, "inconclusive"),
+    ],
+)
+def test_the_calls_before_an_unset_read_are_those_of_the_model(model: int, program: int, result: str, address: Run) -> None:
+    """The address build goes on after the read, so its three calls say nothing about where the read is."""
+    native = unset_read(calling(replace(address, calls=[]), 3), program)
+    verdict = judge(native, calling(parse(f"0 {UNSET}")[1], model), None, CASE)
+    assert verdict.result == result, verdict
+    if result == "mismatch":
+        assert f"native calls look (call {model}) before it reads the indeterminate value" in verdict.why
+
+
+def test_a_call_that_only_a_chosen_answer_could_end_is_still_a_missing_call() -> None:
+    """The model had no call to choose an answer for, so the memory build stops at it."""
+    memory = parse("0 unanswered look")[1]
+    memory.calls = [parse("0 call look p>i p 0 0 R 0 b 1 1 00 ]")[1]]
+    native = replace(memory, calls=list(memory.calls), memory=memory)
+    assert judge(native, parse(f"0 {UNSET}")[1], None, CASE).result == "mismatch"
+
+
+@pytest.mark.parametrize("address", [overflow(5), parse("0 refused half")[1]], ids=["error", "refused"])
+def test_an_unset_read_is_not_agreed_on_if_the_address_build_may_have_stopped_before_it(address: Run) -> None:
+    native = calling(unset_read(replace(address, calls=[]), 1), 1)
+    assert judge(native, calling(parse(f"0 {UNSET}")[1], 1), None, CASE).result == "inconclusive"
+
+
+def test_an_unset_read_inside_outside_code_is_no_difference() -> None:
+    """The memory build reports it where the value is used, which can be behind the call that got it."""
+    memory = calling(report("use-of-uninitialized-value", 90, "memory"), 1)
+    memory.report["frames"] = [["look", "a.c", 90], ["f", "a.c", 7]]
+    native = calling(replace(parse("0 ok i 5")[1], memory=memory), 1)
+    assert judge(native, calling(parse("0 ub uninitRead a.c 8")[1], 1), None, CASE).result == "inconclusive"
+
+
 def test_a_zero_that_the_model_never_set_is_a_difference_outside_local_variables() -> None:
     assert at_call(f"p 1 0{BUFFER} R 1 b 1 1 00 ]", f"p 2 0{BUFFER} R 2 b 1 1 ?? ]").result == "mismatch"
 

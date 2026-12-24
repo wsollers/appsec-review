@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Any
 
 from appsec_review.interchange import ProducerStatus
+from appsec_review.lean.determination.inventory import SnapshotInventory
+from appsec_review.lean.determination.run_record import BuildState, build_states
 
 ROUND_JOB, MODEL_JOB = "job_lean_round_record", "job_lean_model_generation"
 ENDED = frozenset({ProducerStatus.COMPLETED, ProducerStatus.COMPLETE, ProducerStatus.SUCCEEDED,
@@ -25,6 +27,7 @@ _LEAN = "job_lean_"
 _EVENTS = Path("data", "logs", "pipeline.jsonl")
 _SETTINGS = Path("data", "configuration", "resolved.json")
 _SUMMARY = Path("out", "lean_model_generation_tool_io", "summary.json")
+_INVENTORIES = Path("out", "lean_snapshot_inventory")
 _ROUND = Path("out", "lean_run_record", "run.json")
 
 
@@ -128,6 +131,27 @@ def check_other_projects(run: Path, image: Mapping[str, str]) -> None:
                for row in summary.get("other_projects", {}).values()):
             raise ValueError(f"{run.name} is no result: it compared the other projects in an image "
                              f"that is not the registered {image['name']}")
+
+
+def check_builds(run_id: str, builds: Iterable[BuildState], registered: Mapping[str, Any],
+                 named: Iterable[Mapping[str, Any]]) -> None:
+    """Refuse a run that could not read most files of a build, but only once for each version of the code.
+
+    Its decisions say little about the claims. If the run that takes its place fails in the same way, that is a result.
+    """
+    unread = [f"{row.unread_files} of {row.files} files of {row.build_profile}" for row in builds if row.mostly_unread]
+    if unread and not any(row.get("builds_unread") and row.get("snapshot_id") == registered.get("snapshot_id")
+                          for row in named):
+        raise ValueError(f"{run_id} is no result: it could not read {', '.join(unread)}")
+
+
+def builds_without_round(run: Path) -> tuple[BuildState, ...]:
+    """How much of each build a run could read that saved no round."""
+    return build_states(
+        SnapshotInventory.from_mapping(json.loads(path.read_bytes()))
+        for instance in (run / "jobs" / MODEL_JOB).glob("*")
+        for folder in [folder for folder in _attempts(instance) if _ended(folder)][-1:]
+        for path in (folder / _INVENTORIES).glob("*/snapshot-inventory.json"))
 
 
 def _forbidden_repeat(tries: Sequence[Path], first: Path) -> str | None:

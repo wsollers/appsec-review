@@ -16,7 +16,9 @@ import pytest
 
 from appsec_review.container_runtime.catalog import load_catalog
 from appsec_review.container_runtime.executor import ContainerExecutor
+from appsec_review.lean.compare import run
 from appsec_review.lean.compare.answers import ENDS, KEPT, Answer, At, Int, New, Null, Write, words
+from appsec_review.lean.compare.controls import CONTROLS, printer_for
 from appsec_review.lean.compare.inputs import Buffer, Case
 from appsec_review.lean.compare.judge import Run
 from appsec_review.lean.compare.run import Comparer, Comparison
@@ -78,6 +80,14 @@ int use_pay(short cents, int *paid) {
   return got;
 }
 int use_remove(const char *p) { return remove(p); }
+void note(int v) {
+  if (system("note") == v) abort();
+}
+int use_late(int x) {
+  int v;
+  if (x >= 3) note(x);
+  return v > 0 ? 1 : 2;
+}
 }
 """
 NAMES = ("use_system", "use_read", "use_unread", "use_fcntl", "use_file", "use_open", "use_pay")
@@ -100,7 +110,9 @@ def descriptions() -> list[Outside]:
     texts = {row["symbol"]: entry["lean_expr"] for entry in library["functions"] for row in entry["symbols"]}
     rows = [Outside.read(name, Signature.of(name, kind), (), texts[name]) for name, kind in CALLED.items()]
     pay = "returns or ends; ensures result.toInt = 0 \u2228 result.toInt = -1"
-    return [row.with_errno() for row in (*rows, Outside.read("pay", Signature.of("pay", "i32 (i32)"), (), pay))]
+    rows.append(Outside.read("pay", Signature.of("pay", "i32 (i32)"), (), pay))
+    rows.append(Outside.read("note", Signature.of("note", "void (i32)"), (), "returns"))
+    return [row.with_errno() for row in rows]
 
 
 @pytest.fixture(scope="module")
@@ -124,7 +136,7 @@ def comparer(tmp_path_factory: pytest.TempPathFactory) -> Comparer:
         [CompileUnit(UNIT, str(source), ("clang-18", "-c", str(source / UNIT)))],
         folder / "ir",
     )
-    project = Project(("pay",))
+    project = Project(("pay", "note"))
     project.add_unit(UNIT, captured.units[UNIT].text())
     build = LeanBuild(LeanContainerRunner(repository_root=ROOT, run_root=folder), folder / "lean")
     return Comparer(Library(project), captured, executor, build, folder / "work", descriptions())
@@ -268,6 +280,18 @@ def test_wrong_models_are_noticed(results: dict[str, Comparison]) -> None:
     ways = [c for r in results.values() for c in r.wrong_models if "outside code" in c.name]
     assert [c.name for c in ways if not c.detected] == []
     assert len({c.name for c in ways}) == 3
+
+
+def test_a_missing_call_before_an_unset_read_is_a_difference(comparer: Comparer) -> None:
+    """The model has ``x > 3``. The memory build stops at the call, for which the model has no answer."""
+    named = {c.name: c for c in CONTROLS}
+    wrong = "a signed comparison excludes equality"
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(run, "choose", lambda *_: [(wrong, printer_for(named[wrong], 0))])
+        (r,) = comparer.compare(UNIT, ["use_late"], count=120, seed=1)
+    assert (r.reason, r.mismatches, dict(r.failed)) == ("", [], {})
+    assert r.errors["uninitRead"] > 40 and r.agreed > sum(r.inconclusive.values())
+    assert [(c.name, c.detected) for c in r.wrong_models] == [(wrong, True)]
 
 
 def test_chosen_answers_say_nothing_about_the_description(results: dict[str, Comparison]) -> None:

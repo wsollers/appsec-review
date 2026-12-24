@@ -15,7 +15,7 @@ from typing import Any
 
 from appsec_review.container_runtime.executor import ContainerExecutor, Mount
 
-from .capture import Capture, native_request
+from .capture import Capture, native_units
 
 
 def ranges(lines: Iterable[int]) -> tuple[tuple[int, int], ...]:
@@ -100,5 +100,5 @@ def source_regions(executor: ContainerExecutor, capture: Capture, work: Path) ->
     usable = [u for u in capture.units.values() if not u.error]
     rows = [{"name": u.path, "argv": list(u.argv), "cwd": u.cwd, "roots": ["/target"]} for u in usable]
     mounts = [Mount(Path(h), t, True) for h, t in capture.mounts.items()]
-    result = native_request(executor, capture.source_root, work, {"operation": "regions", "units": rows}, mounts, "4g")
+    result = native_units(executor, capture.source_root, work, "regions", rows, mounts, "4g")
     return merge(result["units"], (u.path for u in capture.units.values() if u.error))

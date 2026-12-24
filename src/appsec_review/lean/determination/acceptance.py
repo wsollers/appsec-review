@@ -49,7 +49,7 @@ from .library_module import libraries_behind
 from .member_bounds import MEMBER_ASSUMPTION, only_past_the_end, unseen, why_out_of_bounds
 from .model import FunctionCorrespondence, assumption_index
 from .proposition import FrozenProposition, check_coverage, check_proposition
-from .render import SAY_SET, describe, stated_questions, unset_can_leave
+from .render import SAY_SET, describe, not_as_frozen, stated_questions, unset_can_leave
 from .result import (
     AssumptionUse,
     BuildUse,
@@ -63,6 +63,7 @@ from .result import (
     RunUse,
     SensitivityCheck,
     SharedPart,
+    UnchangingMember,
 )
 from .searching import why_not_met
 from .source_lists import left_out
@@ -294,7 +295,11 @@ def shared_part(part: Part) -> SharedPart:
         state.contract.ref, state.manifest.ref, ground.facts, _assumption_uses(ground, state),
         tuple(correspondence_use(item, state) for item in ground.functions),
         _check_uses(ground_questions(ground, state), state),
-        tuple(row.difference_id for row in differences_touching(ground, state)))
+        tuple(row.difference_id for row in differences_touching(ground, state)), _unchanging(ground))
+
+
+def _unchanging(ground: Grounds) -> tuple[UnchangingMember, ...]:
+    return tuple(member for row in ground.left_out for member in row.members)
 
 
 def build_use(claim: Claim, proposition: FrozenProposition, state: DecisionState) -> BuildUse:
@@ -361,6 +366,7 @@ def derived(claim: Claim, proposition: FrozenProposition, state: DecisionState, 
         "ruled_out_inputs": ruled_out_inputs(claim, proposition, state) if outcome is Outcome.REFUTED else None,
         "standing_assumptions": relying_on_facts(
             outcome is Outcome.REFUTED and bool(ground.facts or ground.parts)),
+        "unchanging": _unchanging(ground),
     }
 
 
@@ -375,6 +381,7 @@ _DERIVED = {
     "remaining_effects": "result does not say what may still happen",
     "ruled_out_inputs": "result does not say which conditions leave out the reported input and what allowed that",
     "standing_assumptions": "result does not say what relying on a fact about an object takes for granted",
+    "unchanging": "result does not list the members that a fact about an object needs no proof for",
 }
 
 
@@ -893,7 +900,9 @@ def check_determination(result: DeterminationResult, claim: Claim, proposition: 
         found = check_proposition(proposition, claim, state.contract, state.manifest)
         problems.extend(found or _reading_problems(proposition, claim, state))
     else:
-        problems.extend(check_coverage(proposition, state.contract, state.manifest))
+        # The reading may name lines that have moved since, but the Lean text has to be the same.
+        found = check_coverage(proposition, state.contract, state.manifest)
+        problems.extend(found or filter(None, [not_as_frozen(proposition, state.contract, state.manifest)]))
     expected = derived(claim, proposition, state, result.outcome, result.run_use)
     problems.extend(_DERIVED[name] for name, value in expected.items() if getattr(result, name) != value)
     problems.extend(_undecided_problems(result, claim, proposition, state))

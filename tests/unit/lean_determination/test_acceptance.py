@@ -444,6 +444,14 @@ def test_a_confirmation_keeps_to_the_limits_of_the_function_it_started_at() -> N
     assert check_determination(refuted(target, row, proposition), row, proposition, state) == ()
 
 
+OUT_OF_ORDER = "the run started with a std::map whose keys are not in order, and no program can build one"
+
+
+def with_keys(result: DeterminationResult, ascending: bool) -> DeterminationResult:
+    assert result.counterexample is not None and result.counterexample.native is not None
+    return with_part("counterexample", native=replace(result.counterexample.native, map_keys_ascending=ascending))(result)
+
+
 @pytest.mark.parametrize("said, only", [
     ("map(p, 64)", False), ("map(p, 64)", True), ("p = null \u2228 u64(p + 40) = 1 \u2227 u8(entry(p, 64, 0)) = 7", False),
 ], ids=["map", "limit", "entry"])
@@ -459,6 +467,27 @@ def test_a_run_that_started_with_a_map_confirms_nothing_until_its_keys_are_check
     assert check_determination(refuted(target, row, proposition), row, proposition, state) == ()
     whole = confirmed(target, row, proposition, run=native("network", V.ReproductionLevel.PROGRAM))
     assert check_determination(whole, row, proposition, state) == (), "a program builds its maps itself"
+    assert check_determination(with_keys(result, True), row, proposition, state) == ()
+    assert check_determination(with_keys(result, False), row, proposition, state) == (OUT_OF_ORDER,)
+    assert check_determination(reopened(with_keys(result, True), R.MAP_ORDER_NOT_CHECKED, "parse"), row, proposition,
+                               state) == ("the result keeps no failure of a run that started with an unchecked std::map",)
+
+
+def test_a_map_out_of_order_blocks_also_when_no_condition_names_it() -> None:
+    target, row, proposition, state = case()
+    result = with_keys(confirmed(target, row, proposition), False)
+    assert check_determination(result, row, proposition, state) == (OUT_OF_ORDER,)
+    assert check_determination(reopened(result, R.MAP_ORDER_NOT_CHECKED, "parse"), row, proposition, state) == ()
+
+
+def test_a_run_says_whether_its_keys_were_in_order_only_if_that_was_checked() -> None:
+    target, row, proposition, _ = case()
+    silent = confirmed(target, row, proposition)
+    assert "map_keys_ascending" not in json.dumps(closed(silent).to_dict())
+    assert closed(with_keys(silent, False)) == with_keys(silent, False)
+    whole = with_keys(confirmed(target, row, proposition, run=native("network", V.ReproductionLevel.PROGRAM)), True)
+    with pytest.raises(ValueError, match="is a run of the whole program, which builds its maps itself"):
+        closed(whole)
 
 
 @pytest.mark.parametrize("reason", sorted(R))
