@@ -14,6 +14,7 @@ import pytest
 
 from appsec_review.container_runtime.catalog import load_catalog
 from appsec_review.container_runtime.executor import ContainerExecutor
+from appsec_review.jobs.job_lean_correspondence.broken import input_sha256, replays
 from appsec_review.lean.compare import run
 from appsec_review.lean.compare.answers import At, read_answers
 from appsec_review.lean.compare.controls import CONTROLS, printer_for
@@ -457,6 +458,16 @@ def test_a_wrong_description_is_contradicted_by_the_clause_that_is_wrong(
     assert {c.clause for c in checks.contradictions} == {DESCRIBED[symbol][2][1]}
     kept = [(c.case, read_case(c.case)) for c in checks.contradictions]
     assert all(case.line("case", 0) == text and not case.answers for text, case in kept), "it can run again"
+
+
+def test_an_input_that_broke_one_text_shows_what_another_says_about_the_same_call(
+    comparer: Comparer, results: dict[str, Comparison]
+) -> None:
+    broke = results["use_fill"].described["wrong:fill"].contradictions[0]
+    done, = comparer.compare(UNIT, ["use_fill"], 4, 2, 1, {"use_fill": [broke.case]})
+    again = replays(done.transcript)[input_sha256(broke.case)]
+    said = {(assumption, result) for assumption, call, result, _ in again.calls if call == broke.call}
+    assert said == {("wrong:fill", "contradicted"), ("right:fill", "kept")}
 
 
 def test_a_call_that_the_description_leaves_out_counts_neither_way(results: dict[str, Comparison]) -> None:

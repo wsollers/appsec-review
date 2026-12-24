@@ -165,12 +165,20 @@ the return value, the memory it may change, the objects it creates or releases, 
 | `undecided` | Calls that reach bytes whose value the model does not know. They count neither for nor against it. |
 | `contradictions` | Up to 20 calls that broke a clause, with the function, the input, the clause and what was seen. |
 | `not_run` | Why no call was checked, for example `no compared input called it`, or because the description names a program variable that the function's model does not use. |
+| `repeated` | Inputs that broke an earlier text of the description and had to run again, each with the reason if its calls could not be checked. |
 
 One contradiction means that the assumption is wrong. This job only publishes it. The deciding jobs
 [refuse every refutation](job_lean_determination.md#descriptions-that-a-real-call-contradicted) that rests on
 this description, in any contract. They also refuse one if a record is missing, so this job writes a record for
 every description that a function's code can use, even if nothing was run. Calls that all fit are evidence from
 tests and not a proof. A record with `not_run`, or with undecided calls only, says nothing.
+
+When the Lean text of a description changes, the inputs that broke the old text run again, and their calls are checked
+against the new one. A call that breaks both counts against the new text as well. Some inputs give no answer, for
+example because the function has other parameters now or no longer makes the call. A gap then names the description,
+the function and the input, in every later round, and blocks nothing. An input over 4 MB is never kept. Its
+contradiction counts against every later text of the same description, because nothing can show that the text allows
+the call.
 
 `basis` names the description, the contract, the function, its code and the comparison that the record is about.
 A record without it, or with another one, is made again.
@@ -388,7 +396,7 @@ the result is the same:
 - the functions that the contract names for its callbacks
 - what the contract says about the functions outside the model that it calls. Who else calls these does not matter.
 - the compiled functions that get no model, if a pointer in the inputs can lead to a function
-- the inputs of earlier rounds that have to run again
+- the inputs of earlier rounds that have to run again, because the two sides differed or a call broke a description
 
 If one of them differs, the function is compared again. A comparison is not used for another contract if the function
 could not be compared, an input failed, or a part of the evidence was missing, such as the memory sanitizer build.
@@ -420,7 +428,7 @@ flowchart TD
   kept --> records
   judge --> described["lean_description_tests: do the calls fit the assumptions?"]
   judge --> differ["lean_comparison_disagreement: inputs on which they differ"]
-  round -- inputs that differed before --> inputs
+  round -- inputs that differed or broke a description before --> inputs
   judge --> io["lean_correspondence_tool_io: transcripts and receipts"]
   holds --> items["lean_correspondence_round_items: what happened to each record"]
 ```
@@ -433,8 +441,8 @@ flowchart TD
 | `TRUNCATED` | Functions were not reached in time. Each function that the contract names goes first, together with everything it calls. Claims about the others cannot be dismissed. | Raise `total_seconds`, or name the saved round of this run in `previous_rounds` of the next one, which then continues with the functions that are left. |
 | `PRODUCER_BLOCKED` | No comparison could start for a component, or its functions could not be compared because an image is missing, is not the pinned one, or has another Lean version than the models were made with. | Restore the image, or rerun `job_lean_model_generation` when the new image is wanted. Then resume the run. |
 | `PROVENANCE_UNAVAILABLE` | The model that would be tested is not the one the manifest names. | Rerun `job_lean_model_generation`. |
-| `PRODUCER_REPORTED_GAP` | The library cannot compare some functions, a part of the evidence is missing, such as the memory sanitizer build, or an assumption could not be checked against any call. | Each record says why. |
-| `INPUT_UNAVAILABLE` | The inputs or the earlier round of one component could not be read, or the inputs on which a model and its code differed in the round of any contract. | Fix the named input. The other components are not affected. Without those inputs the functions stay undecided. |
+| `PRODUCER_REPORTED_GAP` | The library cannot compare some functions, a part of the evidence is missing, such as the memory sanitizer build, or an assumption could not be checked against any call. Also inputs that broke an earlier text of an assumption and don't show whether the text in its place is right. | Each record says why. |
+| `INPUT_UNAVAILABLE` | The inputs or the earlier round of one component could not be read, or the inputs of any contract's round on which a model and its code differed or that broke a description. | Fix the named input. The other components are not affected. Without those inputs the functions stay undecided. |
 
 A disagreement or a contradicted assumption is a result and not a gap. A disagreement can be a fault of the model or of the
 comparison, so the reason gives one example, and the transcript lists every input that disagreed. A `tested` record can
@@ -504,7 +512,8 @@ The saved round holds claim IDs and earlier outcomes for other jobs. This job lo
 the inventory, the correspondence records, the results about assumptions and the inputs on which a model and its code
 differed, and does not check the rest of the round. It reads those inputs from the saved rounds of all contracts.
 
-Within one run, the job is repeated as a whole. A repeated job still keeps the records of the earlier round,
+Within one run, the job is repeated as a whole, also when its
+[code](recovery-repair.md#lean-jobs-repeat-when-their-code-changes) has changed. A repeated job still keeps the records of the earlier round,
 but not those of its own earlier attempt: these comparisons are made again. After a complete saved round
 that is little work. In a first run over all contracts it can be many hours, so check the images before it starts.
 
@@ -534,7 +543,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `compare` | `compare.function_correspondence` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_correspondence/job.py#L251) |
+| `compare` | `compare.function_correspondence` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_correspondence/job.py#L259) |
 
 ### Accepted input declarations
 

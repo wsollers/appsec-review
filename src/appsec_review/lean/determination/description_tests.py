@@ -112,6 +112,43 @@ class DescriptionRecord:
     unchecked: tuple[str, ...] | None = None
 
 
+def rewritten(tests: DescriptionTests, contract: ComponentContract,
+              described: Mapping[str, ExternalAssumption]) -> dict[str, str]:
+    """The digests of what ``contract`` says now in place of the text that ``tests`` are about, by assumption ID.
+
+    Empty while the text is the same, and if the contract says nothing about that function."""
+    if tests.basis is None:
+        return {}
+    name = tests.assumption.id
+    names = [name] if name in described else [row for row in described if without_type(row) == without_type(name)]
+    digests = {row: description_sha256(described[row], contract) for row in names}
+    return {} if tests.basis.description_sha256 in digests.values() else digests
+
+
+def replaces(tests: DescriptionTests, contract: ComponentContract, assumption: ExternalAssumption) -> bool:
+    """Whether another text of ``assumption`` is a new version of the one in ``tests``. Two contracts can also
+    describe one function differently from the start."""
+    return assumption.library is not None or tests.basis is not None and tests.basis.contract_id == contract.contract_id
+
+
+def _not_repeatable(rows: Iterable[ComparedPart],
+                    earlier: Iterable[DescriptionTests]) -> dict[str, list[tuple[str, FoundContradiction]]]:
+    """The contradictions of an earlier text whose input was not kept, by the digest of the text that replaced it.
+
+    Nothing can show whether the new text allows that call, so they count against it as well."""
+    known = [row for row in earlier if any(item.case is None for item in row.contradictions)]
+    found: dict[str, dict[tuple[str, Contradiction], tuple[str, FoundContradiction]]] = {}
+    for part in rows if known else ():
+        described = checkable_descriptions(part.contract, part.manifest)
+        for tests in known:
+            for name, digest in rewritten(tests, part.contract, described).items():
+                if replaces(tests, part.contract, described[name]):
+                    contract_id = tests.basis.contract_id  # type: ignore[union-attr]
+                    found.setdefault(digest, {}).update({(contract_id, item): (name, FoundContradiction(contract_id, item))
+                                                         for item in tests.contradictions if item.case is None})
+    return {digest: list(items.values()) for digest, items in found.items()}
+
+
 def still_counting(earlier: Iterable[DescriptionTests],
                    current: Iterable[DescriptionTests]) -> tuple[DescriptionTests, ...]:
     """The tests of earlier rounds with a contradiction, without those that are among the tests of this round.
@@ -129,7 +166,8 @@ def index_tests(parts: Iterable[ComparedPart],
     """What is known about each description, by ``description_sha256``.
 
     ``parts`` has every contract of this run, because a contradiction counts in all of them. ``earlier``
-    has the tests of earlier rounds. Only their contradictions count.
+    has the tests of earlier rounds. Only their contradictions count, and one whose input is gone also counts against
+    the text that replaced the one it broke.
     """
     rows, found = tuple(parts), {}
     current = [row for part in rows for row in part.documents if row.basis is not None]
@@ -137,14 +175,17 @@ def index_tests(parts: Iterable[ComparedPart],
     def of(basis: DescriptionBasis, assumption_id: str) -> DescriptionRecord:
         return found.setdefault(basis.description_sha256, DescriptionRecord(assumption_id))
 
-    seen = {}
-    for tests in sorted((*current, *still_counting(earlier, current)), key=lambda row: row.ref.sha256):
+    seen, counting = {}, still_counting(earlier, current)
+    for tests in sorted((*current, *counting), key=lambda row: row.ref.sha256):
         for item in tests.contradictions:
             # Without its input, what was seen has to tell one call from another.
             seen.setdefault((tests.basis.description_sha256, tests.basis.contract_id, item.function_id, item.case or "",
                              item.call, item.clause, item.seen if item.case is None else ""), (tests, item))
     for _, (tests, item) in sorted(seen.items(), key=lambda row: row[0]):
         of(tests.basis, tests.assumption.id).contradictions.append(FoundContradiction(tests.basis.contract_id, item))
+    for digest, items in sorted(_not_repeatable(rows, counting).items()):
+        for name, item in items:
+            found.setdefault(digest, DescriptionRecord(name)).contradictions.append(item)
     reasons: dict[str, set[str]] = {}
     unchecked: dict[str, list[tuple[str, ...] | None]] = {}
     for tests in current:
