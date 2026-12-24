@@ -72,8 +72,11 @@ claim that is neither followed nor kept fails this job.
 ## Starting the next run from this one
 
 Copy everything in `next-run.toml` into `[jobs.job_lean_model_generation.settings]`. It names the run
-record and every round with their SHA-256. All entries belong together: the next run refuses a round without
+record and every round with their SHA-256. These entries belong together: the next run refuses a round without
 its run record, or a run record without all of its rounds.
+
+It also names the models that this run compiled, as `previous_models`. The next run then compiles only what
+changed. This entry can be left out, and the folder can be gone: the next run then takes longer and has the same results.
 
 Nothing looks for the latest run. Without these settings a run starts from zero.
 

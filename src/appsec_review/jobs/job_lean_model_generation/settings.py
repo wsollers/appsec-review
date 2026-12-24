@@ -52,6 +52,18 @@ def _is_path(value: str) -> bool:
     return bool(value) and "\\" not in value and ".." not in PurePosixPath(value).parts
 
 
+def _folder(raw: object, field: str, index: str) -> tuple[str, str]:
+    """A folder of an earlier run and the SHA-256 of the file in it that names all others."""
+    if not isinstance(raw, Mapping) or set(raw) != {"path", "sha256"}:
+        raise _refuse(field, "needs exactly path and sha256")
+    path, sha256 = _text(raw, "path", ""), _text(raw, "sha256", "")
+    if not _is_path(path):
+        raise _refuse(field, "needs a path without '..'")
+    if not _SHA256.fullmatch(sha256):
+        raise _refuse(field, f"needs the SHA-256 of the run's {index}")
+    return path, sha256
+
+
 @dataclass(frozen=True, slots=True)
 class PreviousRound:
     """The saved round of an earlier run for one component contract."""
@@ -82,14 +94,19 @@ class PreviousRun:
 
     @classmethod
     def from_mapping(cls, raw: object, field: str) -> PreviousRun:
-        if not isinstance(raw, Mapping) or set(raw) != {"path", "sha256"}:
-            raise _refuse(field, "needs exactly path and sha256")
-        path, sha256 = _text(raw, "path", ""), _text(raw, "sha256", "")
-        if not _is_path(path):
-            raise _refuse(field, "needs a path without '..'")
-        if not _SHA256.fullmatch(sha256):
-            raise _refuse(field, "needs the SHA-256 of the run's run.json")
-        return cls(path, sha256)
+        return cls(*_folder(raw, field, "run.json"))
+
+
+@dataclass(frozen=True, slots=True)
+class PreviousModels:
+    """The compiled models of an earlier run. They only save time: what is not in them is compiled."""
+
+    path: str
+    sha256: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, field: str) -> PreviousModels:
+        return cls(*_folder(raw, field, "compiled-models.json"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,6 +162,7 @@ class ModelGenerationSettings:
     previous_run: PreviousRun | None = None
     #: The image that configures and compiles the target's other projects. Empty means the compiler image.
     other_projects_tool_id: str = ""
+    previous_models: PreviousModels | None = None
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> ModelGenerationSettings:
@@ -176,4 +194,5 @@ class ModelGenerationSettings:
             tool_id,
             PreviousRun.from_mapping(run, "previous_run") if (run := raw.get("previous_run")) else None,
             other_projects,
+            PreviousModels.from_mapping(models, "previous_models") if (models := raw.get("previous_models")) else None,
         )

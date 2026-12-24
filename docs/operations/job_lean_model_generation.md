@@ -37,6 +37,7 @@ One unit, `generate.component_models`, does all of the work:
 5. Compile every module in the Lean image. A function whose module Lean rejects is listed as not modeled.
    Components often call the same library functions. The job compiles a module once if its text, its imports,
    the options and the Lean version are the same, and links the result into the folder of each component.
+   With `previous_models` it also [takes over what an earlier run compiled](#compiled-models-of-an-earlier-run).
 6. If the settings name an earlier round of the component, [compare with it](#what-is-kept-from-an-earlier-round).
 7. Write the documents and `summary.json`, and a gap for everything that has no model or is in doubt.
 
@@ -955,6 +956,21 @@ changed in the source:
   functions of the target that the previous rounds did not have and that no contract names. A gap names
   the first 20.
 
+### Compiled models of an earlier run
+
+Compiling takes Lean about a third of this job's time on Smoke C++: 34 of 113 minutes for 6,184 modules. So the job
+lists every module it compiled in `lean_model_generation_tool_io/compiled-models.json`, and a later run can take
+over the modules that are still the same. The setting `previous_models` names that folder and the SHA-256 of the list.
+
+- **What counts as the same:** the text, everything it imports, the Lean options and the Lean image. A changed
+  function costs its own module and those of the functions that call it, directly or through others.
+- **What is checked:** the list has the SHA-256 of each compiled file, and a file with another content is not used.
+- **The results are the same with and without it.** Models are generated and compared as always. If the earlier
+  folder is gone, damaged or from another Lean image, the job compiles everything and reports no gap.
+  `compiled_models` in `summary.json` counts the modules that were `compiled` and `reused`, without those that Lean
+  rejected. `previous_unusable` has the reason if nothing could be reused.
+- **The files are copies.** The earlier run can be deleted afterwards.
+
 ## Settings
 
 | Setting | Meaning |
@@ -964,6 +980,7 @@ changed in the source:
 | `target` | Target name the contracts use, when it differs from the run's own target name. See the example below. |
 | `previous_rounds` | One entry for each contract with an earlier round: `contract_id`, `path` and the SHA-256 of its `bundle.json`. `path` is the round's folder or that file. |
 | `previous_run` | The record of the run those rounds are from: `path` and the SHA-256 of its `run.json`. `path` is the record's folder or that file. Not set by default. It has the claims that no contract covers. |
+| `previous_models` | What an earlier run compiled: `path` and the SHA-256 of its `compiled-models.json`. `path` is the folder or that file. Not set by default. It [only saves time](#compiled-models-of-an-earlier-run). |
 | `other_projects_tool_id` | Image for configuring and compiling the [other projects of the target](#other-projects-that-compile-the-same-files). It has to be built on `tool-native-cpp`. Empty by default, which means `tool-native-cpp` itself. |
 | `boundary_functions` | For experiments: more compiled functions to leave out of the model, without changing the contract. One entry for each contract: `contract_id` and `functions`, a list of linker names. |
 | `tool_id`, `memory`, `memory_swap`, `lean_*` | Lean container and its limits, the same as `job_lean_formalization`. |
@@ -982,11 +999,12 @@ says so in a sentence. `run_target_names` has the names that the job looked for,
 those in the contracts.
 
 Set `previous_run` and `previous_rounds` from the same earlier run. A saved run comes with a file `next-run.toml` that has them
-ready to copy. The other Lean jobs read them here too, and refuse rounds that leave out some claims of
+ready to copy, together with `previous_models`. The other Lean jobs read them here too, and refuse rounds that leave out some claims of
 their run.
 
 ```toml
 previous_run = { path = "runs/?/out/lean_run_record", sha256 = "?" }
+previous_models = { path = "runs/?/out/lean_model_generation_tool_io", sha256 = "?" }
 previous_rounds = [
   { contract_id = "smoke-udp", path = "runs/?/out/lean_round_bundle/smoke-udp", sha256 = "?" },
 ]
@@ -1080,7 +1098,7 @@ folder name.
 | `lean_model_package` | `<component>/**/*.lean`: the models, the `CxxModel` library they import, and what variables hold at the start (`ModelStart/`) |
 | `lean_model_source_map` | `<component>/model-source-map.json`: the source line of each check in a model |
 | `lean_model_round_items` | `<component>/model-round-items.json`: [what is kept from the previous round](#what-is-kept-from-an-earlier-round), and what happened to each function |
-| `lean_model_generation_tool_io` | `summary.json`, `<build profile>/capture/`, `<build profile>/libraries.json`, `<component>/lean/`, `failures/` and receipts |
+| `lean_model_generation_tool_io` | `summary.json`, `compiled-models.json`, `<build profile>/capture/`, `<build profile>/libraries.json`, `<component>/lean/`, `failures/` and receipts |
 
 `capture/` has the IR and the exact command of every file. `lean/` has the compiled modules. It is complete for
 its component, but components can share files as hard links, so never change a file in place. The output of Lean is
