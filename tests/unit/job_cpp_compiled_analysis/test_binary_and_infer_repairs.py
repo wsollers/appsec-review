@@ -79,8 +79,8 @@ def test_infer_execution_requests_4g_memory_limit(tmp_path: Path) -> None:
         "mapping": {"project_id": "cpp:root", "root": ".", "case_snapshot": "b" * 64},
     }
     cpp_job._run_infer(unit, "case-1", catalog, lambda _u: RecordingExecutor())
-    assert len(captured_requests) == 1
-    assert captured_requests[0].memory == "4g"
+    assert [request.argv[1] for request in captured_requests] == ["capture", "analyze"]
+    assert {request.memory for request in captured_requests} == {"4g"}
 
 
 def test_binary_index_rejects_missing_or_failed_tool_receipts_fail_closed(tmp_path: Path) -> None:
