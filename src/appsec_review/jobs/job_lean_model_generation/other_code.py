@@ -412,8 +412,9 @@ class _Rows:
         ids = {row.key: row.function_id for row in self.manifest.functions}
         outside = {row.linkage_name: row.key for row in self.manifest.functions if row.outside is not None}
         candidates: dict[str, tuple[str, ...]] = {}
+        in_files = {key for key, row in theirs.graph.rows.items() if any(code.source_path in self.paths for code in row.written_at)}
         for key, row in theirs.graph.rows.items():
-            here = any(code.source_path in self.paths for code in row.written_at)
+            here = key in in_files
             if not row.in_target:
                 if here or row.linkage_name in outside:
                     candidates[key] = tuple(mine for mine in ours.by_name.get(row.linkage_name, ())
@@ -426,6 +427,9 @@ class _Rows:
                                         if ours.graph.rows[mine].linkage_name == row.linkage_name)
         found = pairs.problems([(mine, key) for key, keys in sorted(candidates.items()) for mine in keys],
                                self._described(ours), self._behind_pointers(ours))
+        equal = {key: [mine for mine in keys if (mine, key) not in found and pairs.parameters((mine, key)) is None]
+                 for key, keys in candidates.items()}
+        there = {mine for keys in equal.values() for mine in keys}
         for key, keys in candidates.items():
             row = theirs.graph.rows[key]
             if not keys:
@@ -434,11 +438,16 @@ class _Rows:
                                      "only this project compiles this version of the function" if here else
                                      "only this project compiles it")
                 continue
-            same = [mine for mine in keys if (mine, key) not in found and pairs.parameters((mine, key)) is None]
-            modeled = sorted(mine for mine in same or keys if mine in ids)
-            # Without one of them in the manifest, a claim about this place fails for our own build already.
-            if modeled and same and row.written_at:
-                yield self._function(row, sorted(ids[mine] for mine in modeled), BuildComparisonResult.SAME, None)
+            modeled = sorted(mine for mine in keys if mine in ids)
+            same = [mine for mine in modeled if mine in equal[key]]
+            if same and row.written_at:
+                yield self._function(row, sorted(ids[mine] for mine in same), BuildComparisonResult.SAME, None)
+            elif modeled and not same and equal[key]:
+                # Our build has this version too, but not in the manifest. The row names no function whose own version
+                # that project also has, because the code that uses it there is compared by itself.
+                if key in in_files:
+                    yield self._function(row, sorted(ids[mine] for mine in modeled if mine not in there),
+                                         BuildComparisonResult.DIFFERENT, "it is a version of the function that is not modeled")
             elif modeled and not same:
                 pair = modeled[0], key
                 first, problem = found.get(pair) or (pair, pairs.parameters(pair) or PARAMETERS)
