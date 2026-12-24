@@ -285,6 +285,9 @@
       "commit": "ac5ffb071e2b8685038523011fc0a909fe238625"
     },
     {
+      "commit": "561f4f40675fb8daf655eb2f9579f90330e32501"
+    },
+    {
       "commit": "fd89b5e7387bb9f1f19a900f71da7ea06f22deb6",
       "target": "ddnet"
     },
@@ -354,7 +357,11 @@
     },
     {
       "commit": null,
-      "still_missing": "the fix for three more gaps that the repeated test of 358f7465d and ac5ffb071 found in the question about callers, and another repeated test"
+      "still_missing": "a passed repeated test of 561f4f406, which fixes three more gaps in the question about callers"
+    },
+    {
+      "commit": null,
+      "still_missing": "the change of which callers without source stop a yes to a condition about direct callers, and its test. The statement check isn't final before that"
     },
     {
       "commit": null,
@@ -420,6 +427,11 @@
       "commit": null,
       "target": "ddnet",
       "still_missing": "the fix so that files that one tool of DDNet compiles a second time with other options no longer count as not compiled"
+    },
+    {
+      "commit": null,
+      "target": "ddnet",
+      "still_missing": "the change so that uses of the names behind the limits stream-buffers, no-jump-out and no-cancellation inside third-party libraries become a named assumption, and its test"
     }
   ],
   "other_projects_image": {
