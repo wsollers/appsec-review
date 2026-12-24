@@ -327,6 +327,21 @@ def test_variables_meet_conditions_and_keep_their_size_and_kind(tmp_path: Path) 
     assert sum(held(case, "hidden") == (7).to_bytes(4, "little") for case in changed) < 10
 
 
+def test_a_pointer_is_led_out_of_a_variable_that_it_must_not_lead_into(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    change = C.repaired
+
+    def led(case: Case, *given: Any) -> Case:
+        args = list(case.args)
+        args[TEXT] = ("p", places(case)["g:title"], 0)
+        return change(replace(case, args=args), *given)
+
+    monkeypatch.setattr(C, "repaired", led)
+    changed, _ = cases(tmp_path, "not_in_variable(text)", ir=STATIC, variables=VARIABLES)
+    # Nothing else in these cases is a text that the argument could lead to.
+    assert len(changed) == 100 and all(raw(case, TEXT) == [] for case in changed)
+
+
 #: The ``mark`` is ``long id; bool on; unsigned at;`` instead, whose second half has a register of its own.
 HALVES = CARRIES
 for old, new in (
