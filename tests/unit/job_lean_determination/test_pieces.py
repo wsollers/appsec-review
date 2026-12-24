@@ -98,6 +98,49 @@ def test_the_writer_sees_one_function_and_what_it_can_use(tmp_path: Path) -> Non
                                "lemmas": ["theorem returns : 1 < 2"]}], "not those about functions further down"
 
 
+def test_the_writer_sees_the_functions_behind_the_called_ones(tmp_path: Path) -> None:
+    """``serve`` calls only ``parse``. A lemma about ``parse`` hides what it calls, unless the lemma speaks about that."""
+    names = iter(("Model.t.read_u16.run = Model.t.read_u16.run", "1 < 2"))
+
+    def write(task: Mapping[str, Any]) -> ModelResult:
+        if "wanted" in task:
+            return lemmas(lemma("returns", statement=f": {next(names)}"))
+        return needs("parse") if len(task["lemmas"]) < 1 else proves()
+
+    done = decide(tmp_path, Writer(write), "serve")
+    first, inner, last = ({row["module"]: "lean" in row for row in request.summary["called"]} for request in done.writer.requests)
+    assert first == last == {"Model.t.parse": True, "Model.t.read_u16": True} and inner == {"Model.t.read_u16": True}
+
+
+def callees(calls: Mapping[str, str], sizes: Mapping[str, int] | None = None, **about: str) -> list[str]:
+    """What the proof of ``f`` is shown, if each function calls the ones named and each lemma ``about`` one says this."""
+    sizes = {"f": 0, **dict.fromkeys(calls, 100), **(sizes or {})}
+    model = {f"Model.{name}": "".join(f"import Model.{row}\n" for row in calls[name].split()).ljust(sizes[name], "-")
+             for name in calls}
+    kept = [SimpleNamespace(function=f"Model.{name}", offers=True, shown=lambda _, text=text: {"lemmas": [text]})
+            for name, text in about.items()]
+    return [name.removeprefix("Model.") for name in proving._callees(SimpleNamespace(model=model, kept=kept), ["Model.f"])]
+
+
+CHAIN = {"f": "a b", "a": "c", "b": "d", "c": "e", "d": "", "e": ""}
+
+
+@pytest.mark.parametrize("calls, sizes, about, expected", [
+    (CHAIN, {}, {}, "a b c d e"),
+    (CHAIN, {"a": 200}, {}, "a b c d"),
+    (CHAIN, {"c": 301}, {}, "a b d"),
+    (CHAIN, {"a": 400, "b": 400}, {}, "a b"),
+    ({**CHAIN, "c": "a f", "e": "c"}, {}, {}, "a b c d"),
+    (CHAIN, {}, {"a": "theorem x : 1 < 2"}, "a b d"),
+    (CHAIN, {}, {"a": "theorem x : Returns Model.e.run"}, "a b e d"),
+], ids=["nearest-first", "no-room-for-the-last", "too-long", "no-room-for-the-called", "recursion", "lemma", "lemma-names-one"])
+def test_functions_further_down_only_get_the_room_that_the_called_ones_leave(
+        monkeypatch: pytest.MonkeyPatch, calls: dict[str, str], sizes: dict[str, int], about: dict[str, str],
+        expected: str) -> None:
+    monkeypatch.setattr(proving, "_CALLED_CHARACTERS", 500)
+    assert callees(calls, sizes, **about) == expected.split()
+
+
 def test_a_lemma_is_proved_once_for_all_claims_and_callers(tmp_path: Path) -> None:
     done = decide(tmp_path, Writer(step_by_step), "serve", "parse", "parse")
     assert set(done.decided.values()) == {REFUTED}
