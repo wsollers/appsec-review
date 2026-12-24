@@ -56,6 +56,7 @@ from appsec_review.runtime import Job, JobContext, TargetAccess, Unit, UnitConte
 from appsec_review.runtime.artifacts import Artifact
 from appsec_review.storage.atomic import canonical_json_sha256
 
+from .broken import Checked, open_inputs
 from .comparing import function_ids, names_for_callbacks, start_comparisons
 from .correspond import Budget, ComponentRound, ComponentUpdate, Comparisons, round_gaps
 from .saved import SavedModels
@@ -120,7 +121,7 @@ class _Round:
         self.comparisons = SharedComparisons()
         self.versions = LeanVersions()
         self.receipts = 0
-        self.differences, self.unread = self._differences()
+        self.differences, self.broken, self.unread = self._earlier()
 
     def component(self, folder: str, contract: ComponentContract) -> Component:
         manifest = next((row for row in self.manifests if row.contract == contract.ref), None)
@@ -140,22 +141,28 @@ class _Round:
             return None
         return load_correspondence_part(Path(self.context.repository_root) / row.path, row.sha256)
 
-    def _differences(self) -> tuple[tuple[ModelDisagreement, ...], list[dict[str, Any]]]:
-        """Where a model and its code differed in earlier rounds of any contract, and a gap for each round that
-        can't be read."""
+    def _earlier(self) -> tuple[tuple[ModelDisagreement, ...], tuple[DescriptionTests, ...], list[dict[str, Any]]]:
+        """Where a model and its code differed in earlier rounds of any contract, their tests with a contradicted
+        description, and a gap for each round that can't be read."""
         found: dict[DocumentRef, ModelDisagreement] = {}
+        broken: dict[DocumentRef, DescriptionTests] = {}
         gaps = []
         for row in self.shared.previous_rounds:
             try:
                 saved = open_files(Path(self.context.repository_root) / row.path, INDEX_NAME, BundleIndex.from_mapping,
                                    row.sha256)
                 refs = (*saved.index.kept_disagreements, *saved.index.disagreements)
-                found |= zip(refs, saved.many(ModelDisagreement, refs), strict=True)
+                tests = (*saved.index.kept_description_tests, *saved.index.description_tests)
+                differed = dict(zip(refs, saved.many(ModelDisagreement, refs), strict=True))
+                broken |= {ref: one for ref, one in zip(tests, saved.many(DescriptionTests, tests), strict=True)
+                           if one.contradictions}
+                found |= differed
             except Exception as error:  # noqa: BLE001 - the inputs of the other rounds are still wanted
                 gaps.append(producer_gap(GapCode.INPUT_UNAVAILABLE, printable(
-                    f"inputs on which a model and its code differed in the round of {row.contract_id} did not run again: "
-                    f"{type(error).__name__}: {error}"), unit_id=self.unit.unit_id, scope_id=row.contract_id))
-        return tuple(found.values()), gaps
+                    f"inputs on which a model and its code differed, or that broke a description, in the round of "
+                    f"{row.contract_id} did not run again: {type(error).__name__}: {error}"),
+                    unit_id=self.unit.unit_id, scope_id=row.contract_id))
+        return tuple(found.values()), tuple(broken.values()), gaps
 
     def keep_receipt(self, folder: str, receipt: Path) -> None:
         if receipt.is_file():
@@ -202,7 +209,7 @@ def _open(work: _Round, folder: str, contract: ComponentContract) -> _Part:
     update = ComponentUpdate(
         state, harness, start, previous, shared, lambda sha256, text: context.write_text(
             LEAN_CORRESPONDENCE_TOOL_IO, f"{folder}/transcripts/{sha256}.jsonl", text),
-        lambda: function_ids(item.manifest, work.saved.program(item.manifest)), work.differences)
+        lambda: function_ids(item.manifest, work.saved.program(item.manifest)), work.differences, work.broken)
     return _Part(item, update, previous, harness, scratch)
 
 
@@ -256,6 +263,7 @@ def _compare(unit: UnitContext) -> Mapping[str, Any]:
     total, gaps, rows = work.settings.total_seconds, list(work.unread), []
     end = started + total
     parts: dict[str, _Part] = {}
+    checked: list[Checked] = []
 
     def budget(deadline: float) -> Budget:
         return Budget(deadline, total, work.settings.group_size)
@@ -279,6 +287,7 @@ def _compare(unit: UnitContext) -> Mapping[str, Any]:
         out = part.update.finish(budget(end))
         gaps.extend(_publish(work, part, out))
         rows.append(_summary(part.item.contract.contract_id, out))
+        checked.append(Checked(part.item.contract, part.item.manifest, tuple(out.described.values())))
 
     for index, (folder, contract) in enumerate(work.contracts):
         # Time a component leaves unused passes on to the ones after it.
@@ -302,6 +311,7 @@ def _compare(unit: UnitContext) -> Mapping[str, Any]:
             finish(part)
     if not rows:
         raise RuntimeError(f"no component could be compared: {gaps[0]['reason']}")
+    gaps += open_inputs(work.broken, checked, unit.unit_id)
     rows.sort(key=lambda row: row["contract_id"])
     if all(row["unfinished"] == row["functions"] for row in rows):
         # There is no result to keep, and what stops every comparison, such as a missing image, can be fixed.

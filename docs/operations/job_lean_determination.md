@@ -111,8 +111,11 @@ a description that such a call contradicted. The claim is then undecided with `d
   in every contract that describes the same function with the same Lean text. The English words don't matter, and
   neither does the type that the function is compiled with, because calls with different arguments give one
   function several types. A description with another Lean text starts without contradictions.
-- **How long it counts:** In all later rounds that continue this one, until the Lean text changes. A corrected text
-  ends it at once, and the wrong text counts again if it comes back. `kept_description_tests` of the round keeps it.
+- **How long it counts:** In all later rounds that continue this one, until the Lean text changes. The wrong text
+  counts again if it comes back. `kept_description_tests` of the round keeps it. The comparison
+  [runs the input again](job_lean_correspondence.md#whether-a-description-fits) with a corrected text, so a call that
+  this text doesn't allow either counts against it too. Without its input, a contradiction also counts against the
+  corrected text.
   A later comparison that passes doesn't end it, because the records don't show whether the same call was checked
   again ([T-5294](../TODO.md)). If the comparison itself was at fault, start a run that continues no earlier round.
 - **The order of the claims doesn't matter.** What the search for one claim finds also stops the refutations that this
