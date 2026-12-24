@@ -847,6 +847,9 @@ PROFILES: tuple[str, ...] = ("dev", "prod", "fast-triage", "copilot-dev", "copil
                             "copilot-dev-astra-6.2", "copilot-dev-gemini", "copilot-dev-opus-5.5", "wsollers1-dev")
 PROFILE_DIRECTORY = "profiles"
 _NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")
+# Settings of the source-only judgment that a profile may set besides its models.
+PROFILE_SOURCE_ONLY_KEYS: Mapping[str, type] = MappingProxyType({
+    "enabled": bool, "parallel_findings": int, "finding_timeout_seconds": int})
 PROFILE_MODEL_JOBS: tuple[str, ...] = (
     "job_target_analysis_plan", "job_project_build", "job_post_build_security_assessment",
     "job_dependency_intelligence", "job_owasp_control_assessment")
@@ -999,6 +1002,7 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
         keys.append("inference.refusal_fallback_models")
     jobs = (
         table(root["jobs"], "jobs", {
+            "job_source_only_judgment",
             *PROFILE_MODEL_JOBS, *PROFILE_NAMED_MODEL_JOBS, *PROFILE_COMPLETION_MODEL_JOBS,
             JOB_ID, "job_independent_review_club", "job_cbmc_analysis", "job_lean_formalization"})
         if "jobs" in root else {}
@@ -1006,6 +1010,15 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
     for job_id in sorted(jobs):
         field = f"jobs.{job_id}"
         job = table(jobs[job_id], field, {"settings"})
+        if job_id == "job_source_only_judgment":
+            settings = table(job["settings"], f"{field}.settings", {"models", *PROFILE_SOURCE_ONLY_KEYS})
+            scalars = {key: value for key, value in settings.items() if key != "models"}
+            if scalars:
+                keys += typed(scalars, f"{field}.settings", PROFILE_SOURCE_ONLY_KEYS)
+            if "models" in settings:
+                for name, model in table(settings["models"], f"{field}.settings.models", {"default"}).items():
+                    keys += typed(model, f"{field}.settings.models.{name}", PROFILE_REVIEW_MODEL_KEYS)
+            continue
         if job_id in PROFILE_MODEL_JOBS:
             settings = table(
                 job["settings"],
@@ -1253,6 +1266,12 @@ def _apply_profile(document: dict[str, Any], profile: Mapping[str, Any]) -> None
                         f"configuration profile key is rejected: jobs.{job_id}.settings.models.{name}.enabled"
                     )
                 target.update(values)
+            continue
+        if job_id == "job_source_only_judgment":
+            base_table(("jobs", job_id, "settings")).update(
+                {key: settings[key] for key in PROFILE_SOURCE_ONLY_KEYS if key in settings})
+            for name, values in settings.get("models", {}).items():
+                base_table(("jobs", job_id, "settings", "models", name)).update(values)
             continue
         if job_id in PROFILE_NAMED_MODEL_JOBS:
             for scalar_key in ("enabled", "max_candidates", "max_excerpt_lines", "formulation_workers"):
@@ -2154,6 +2173,9 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         elif job_id == "job_lean_finding_verification":
             from appsec_review.lean.contracts import LeanFindingVerificationSettings
             typed_settings = LeanFindingVerificationSettings.from_mapping(settings)
+        elif job_id == "job_source_only_judgment":
+            from appsec_review.jobs.job_source_only_judgment.settings import SourceOnlyJudgmentSettings
+            typed_settings = SourceOnlyJudgmentSettings.from_mapping(settings)
         elif job_id == "job_independent_review_club":
             from .independent_club import (
                 parse_frozen_independent_club_settings,

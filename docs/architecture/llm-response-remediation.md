@@ -3,7 +3,7 @@ title: "LLM response contracts, input verification, and 3-attempt remediation"
 kind: "architecture"
 subsystem: "review inference and guidance"
 status: "current"
-jobs: ["job_dependency_intelligence", "job_dossier_publication", "job_independent_review_club", "job_inference_security_review", "job_lean_finding_verification", "job_owasp_control_assessment", "job_poc_generation", "job_post_build_security_assessment", "job_project_build", "job_remediation_planning", "job_remediation_validation", "job_security_tagging", "job_target_analysis_plan"]
+jobs: ["job_dependency_intelligence", "job_dossier_publication", "job_independent_review_club", "job_inference_security_review", "job_lean_finding_verification", "job_owasp_control_assessment", "job_poc_generation", "job_post_build_security_assessment", "job_project_build", "job_remediation_planning", "job_remediation_validation", "job_security_tagging", "job_source_only_judgment", "job_target_analysis_plan"]
 last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # LLM response contracts, input verification, and 3-attempt remediation
@@ -137,8 +137,8 @@ redacted, bounded events to `runs/<run-id>/data/logs/pipeline.jsonl`:
 
 ## 3. Global call-site and boundary coverage matrix
 
-All **11 model-calling jobs** (out of 51 registered jobs; `job_model_connectivity` performs
-catalog/availability checks without structured task generation, and the remaining 39 jobs are
+All **13 model-calling jobs** (out of 54 registered jobs; `job_model_connectivity` performs
+catalog/availability checks without structured task generation, and the remaining 40 jobs are
 deterministic) plus schema-validated publication boundaries are wired to the shared contract,
 input verifier, and 3-attempt remediation engine:
 
@@ -155,5 +155,6 @@ input verifier, and 3-attempt remediation engine:
 | `job_inference_security_review` (cells & chains) | `review/cells.py`, `teams.py`, `chains.py`, `independent_club_bridge.py` | `worker-turn/1` + compact/direct Red, Blue, Verifier, Judge, Chain composer/challenger schemas | Yes (`review_prompt`) | In-place Turn 1..K remediation for JSON parse, turn shape, compact expansion, label/entity citations, and ceiling bounds |
 | `job_inference_security_review` (triage, hunt plan, bounded comparison) | `review/lead_triage.py`, `review/hunt_plan.py`, `bounded_comparison.py` | `lead-triage-result/1`, `hunting-campaign-plan/1`, `bounded-comparison-answer/1` | Yes (`review_prompt` + `WireCodec`) | 3-attempt remediation on `lead_id` bijection, `F`/`N`/`E` brief IDs, and verbatim excerpt span quotes |
 | `job_poc_generation` | `jobs/job_poc_generation/writer.py`, `job.py` | `worker-turn/1` + `poc-writer-answer/1` | Yes (`review_prompt`) | In-place per-turn remediation preserving retrieved source transcript on C/C++ `JSONDecodeError`, AST/entrypoint checks, and ungrounded declines |
+| `job_source_only_judgment` | `jobs/job_source_only_judgment/judge.py` | `worker-turn/1` + `source-only-answer/1` | Yes (`review_prompt`) | In-place per-turn remediation on JSON parse, turn shape, verdict words, and places that name lines the agent was never shown; exhaustion is the gap `unusable_answer` |
 | `job_remediation_planning` & `job_remediation_validation` | `jobs/job_remediation_planning/model.py`, `job.py`, `job_remediation_validation/job.py` | `worker-turn/1` + `remediation-plan/1` (`remediation-exact-patch/1`) & semantic review | Yes (`review_prompt` + `WireCodec`) | In-place per-turn remediation for `remediation_writer` and `remediation_reviewer` on JSON parse, patch hunk match, enum decisions, and `evrel` citations |
 | Publication & handoff boundaries | `jobs/job_inference_security_review/stages.py`, `reporting/dossiers.py`, `job_dossier_publication/job.py` | `inference-review-handoff/3`, `finding-package/2`, `finding-dossier` | Deterministic schema & projection checks | Deduplicates collections, bounds `poc_basis` text/digests, normalizes enums, and isolates out-of-contract candidates/relations as `producer-gap/1` |

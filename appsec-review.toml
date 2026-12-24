@@ -4021,6 +4021,49 @@ workers = 1
 workers = 1
 [jobs.job_poc_generation.steps.publish.tasks.publish_handoff]
 
+# One agent judges each finding of the review from its text and the target's source alone: real, not real
+# or cannot tell. It is told nothing that any tool or reviewer concluded. The verdict is recorded beside
+# the review's own verification and changes nothing. `enabled = false` switches the job off.
+[jobs.job_source_only_judgment]
+name = "source_only_judgment"
+description = "Judge each finding from its text and the target source alone, and record the verdict."
+workers = 1
+
+[jobs.job_source_only_judgment.settings]
+enabled = true
+parallel_findings = 8
+finding_timeout_seconds = 2400
+max_requests_per_turn = 8
+max_window_lines = 240
+max_search_matches = 60
+max_listed_files = 200
+
+[jobs.job_source_only_judgment.settings.models.default]
+provider = "claude-cli"
+model = "claude-sonnet-5-5"
+reasoning = "high"
+max_input_tokens = 200000
+max_output_tokens = 32768
+max_queries = 64
+max_turns = 16
+timeout_seconds = 600
+
+[jobs.job_source_only_judgment.settings.retry]
+max_attempts = 2
+backoff_seconds = [5]
+
+[jobs.job_source_only_judgment.steps.load]
+workers = 1
+[jobs.job_source_only_judgment.steps.load.tasks.select_findings]
+
+[jobs.job_source_only_judgment.steps.judge]
+workers = 1
+[jobs.job_source_only_judgment.steps.judge.tasks.judge_findings]
+
+[jobs.job_source_only_judgment.steps.acceptance]
+workers = 1
+[jobs.job_source_only_judgment.steps.acceptance.tasks.publish_handoff]
+
 # Forked Lean 4 finding verification: checks a forked copy of candidate findings intersecting modeled
 # target components for kernel-verified counterexample witnesses (corroboration) or safety theorems
 # (refutation with explicit SOURCE_PROPERTY_PROVEN vs MODEL_PROVEN provenance). Non-halting on fault.

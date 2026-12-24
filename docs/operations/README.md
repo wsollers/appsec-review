@@ -137,6 +137,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | [sanitizer_build](job_sanitizer_build.md) | target acquisition and build | current |
 | [security_tagging](job_security_tagging.md) | review inference and guidance | current |
 | [source_history_analysis](job_source_history_analysis.md) | scanners and evidence collection | current |
+| [Judgment of findings from the source code alone](job_source_only_judgment.md) | review inference and guidance | current |
 | [svf_alias_analysis](job_svf_alias_analysis.md) | code intelligence | current |
 | [Target acquisition](job_target_acquisition.md) | target acquisition and build | current |
 | [target_analysis_plan](job_target_analysis_plan.md) | target acquisition and build | current |

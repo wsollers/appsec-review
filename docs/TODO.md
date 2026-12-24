@@ -512,6 +512,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5278 | [Investigate GitHub Copilot claude-opus-5.5 128k prompt-budget enforcement vs 1M catalog limit](#t-5278-investigate-github-copilot-claude-opus-55-128k-prompt-budget-enforcement-vs-1m-catalog-limit) | pipeline | open |
 | T-5279 | [Cache review_admission shard population across all cell roles and isolate RetrievalGap as WORKER_GAP](#t-5279-cache-review_admission-shard-population-across-all-cell-roles-and-isolate-retrievalgap-as-worker_gap) | review | done (2026-12-14, fix/retrieval-gap-and-step-salvage) |
 | T-5280 | [Extract and run CodeQL cert-c-coding-standards for C translation units](#t-5280-extract-and-run-codeql-cert-c-coding-standards-for-c-translation-units) | codeql | open |
+| T-5296 | [Complete the source-only judgment after its first reviews](#t-5296-complete-the-source-only-judgment-after-its-first-reviews) | review | open |
 
 ## Active entries
 
@@ -6809,6 +6810,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Extract `cert-c-coding-standards.tgz` into `/opt/codeql/custom-queries/cert-c` in `containers/tools/codeql/Dockerfile.custom-source`; vendor/pin its pack metadata and suite SHA-256 in `containers/tools/codeql/assets.lock.json` and `rules/cpp-cert/`; add a `cert-c` (`codeql/cert-c-coding-standards`, `codeql-suites/cert-c-default.qls`) entry under `jobs.job_codeql_analysis.settings.languages.cpp.custom_queries` in `appsec-review.toml`; and rebuild/re-pin the CodeQL source image (`audit-codeql:custom-2.27.0`) and `review_policy.releases.codeql`.
 - **Done when:** `audit-codeql:custom-2.27.0` passes `inventory` verification with both `cert-cpp` and `cert-c` locked in `assets.lock.json`, `job_codeql_analysis` executes `cert-c-default.qls` alongside `cert-cpp-default.qls` on C/C++ scopes, and C translation units emit verified `c/cert/*` SARIF findings without coverage gaps.
 - **Refs:** `containers/tools/codeql/Dockerfile.custom-source`, `containers/tools/codeql/assets.lock.json`, `appsec-review.toml`, `rules/cpp-cert/bundle-lock.json`, `src/appsec_review/jobs/job_codeql_analysis/job.py`.
+
+### T-5296 — Complete the source-only judgment after its first reviews
+
+- **State:** open
+- **Area:** review
+- **Why:** `job_source_only_judgment` records one blind verdict per finding. It has been tested with scripted answers and with a few real calls on made-up code, not in a review. The shared helper that sends a refused request to other models isn't on this branch yet, so here a refusal is a gap at once; the job uses the helper without a change as soon as it is merged, but only scripted answers have shown that. The job has no visual dossier, because the generator needs a browser for the PDF. Ids T-5281 to T-5295 belong to a branch that isn't merged yet, which is why this one doesn't follow T-5280.
+- **Scope:** After the merge with the shared refusal helper, check that `test_a_refused_finding_goes_to_the_fallback_models` runs instead of being skipped, and remove its skip; generate the dossier page and PDF with `scripts/generate-job-dossiers.py`; after the first reviews, compare verdicts, gaps, tokens and time with the review's own results, and ask the user whether the verdict may do more than stand beside them; drop `ALLOCATED_ELSEWHERE` from `tests/test_todo_registry.py` once those ids have arrived.
+- **Done when:** The refusal test runs without a skip, the job has its dossier, the user has decided on the future role of the verdict from real runs, and the TODO test has no list of ids from elsewhere.
+- **Refs:** `docs/operations/job_source_only_judgment.md`, `src/appsec_review/jobs/job_source_only_judgment/judge.py`, `src/appsec_review/inference/execution.py`, `scripts/generate-job-dossiers.py`, `tests/test_todo_registry.py`.
 
 ## Legacy backlog
 

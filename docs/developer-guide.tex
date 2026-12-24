@@ -231,7 +231,7 @@
 \vspace{7mm}
 
 \noindent
-\statcard{53}{Registered semantic jobs\\(49 enabled in review graph)}{evidence-accent}\hfill
+\statcard{54}{Registered semantic jobs\\(50 enabled in review graph)}{evidence-accent}\hfill
 \statcard{31}{Read-only retrieval tools\\(MCP + in-process)}{result-accent}\hfill
 \statcard{51}{Enabled catalog images\\(4 bases, 11 build, 36 tools)}{response-accent}\hfill
 \statcard{16}{Runtime worker skills\\(41 registered roles)}{feedback-accent}
@@ -332,15 +332,15 @@ Authoritative repository sources: \code{AGENTS.md}, \code{docs/architecture/*}, 
 
 \subsection{Registered Jobs and Pipeline Stages}
 
-The runtime registry (\code{src/appsec\_review/runtime/registry.py}) registers \textbf{53 semantic jobs} partitioned into three dispatch classes (\code{DispatchClass} in \code{src/appsec\_review/runtime/job.py}):
+The runtime registry (\code{src/appsec\_review/runtime/registry.py}) registers \textbf{54 semantic jobs} partitioned into three dispatch classes (\code{DispatchClass} in \code{src/appsec\_review/runtime/job.py}):
 
 \begin{itemize}
-  \item \textbf{51 \code{review\_graph} jobs:} 49 enabled by default in the Dagster \code{wave1\_review} graph (including asynchronous \code{job\_lean\_formalization} and forked \code{job\_lean\_finding\_verification}), plus 2 opt-in C/C++ graph analyzers disabled by default in \code{appsec-review.toml} (\code{job\_cpg\_analysis} and \code{job\_svf\_alias\_analysis}; \code{job\_cbmc\_analysis} also opts in via \code{--cbmc}).
+  \item \textbf{52 \code{review\_graph} jobs:} 50 enabled by default in the Dagster \code{wave1\_review} graph (including asynchronous \code{job\_lean\_formalization} and forked \code{job\_lean\_finding\_verification}), plus 2 opt-in C/C++ graph analyzers disabled by default in \code{appsec-review.toml} (\code{job\_cpg\_analysis} and \code{job\_svf\_alias\_analysis}; \code{job\_cbmc\_analysis} also opts in via \code{--cbmc}).
   \item \textbf{1 \code{internal\_transaction} job:} \code{job\_build\_iteration}, invoked as a bounded transaction inside \code{job\_project\_build} to execute iterative compile-fix attempts inside a selected build environment container.
   \item \textbf{1 \code{maintenance} job:} \code{job\_third\_party\_data\_sync}, which refreshes local vulnerability feeds (CWE, OSV, KEV, EPSS) outside the review DAG before offline runs.
 \end{itemize}
 
-The Dagster adapter (\code{src/appsec\_review/orchestration/dagster/adapter.py}) exposes four composite review pipelines: \code{wave1\_review} (full 49-job default review graph), \code{wave1\_collection} (deterministic collection prefix terminating at \code{job\_review\_data\_indexing}), \code{project\_build\_review} (build-focused slice), and \code{ci\_configuration\_review} (CI/workflow security slice), alongside \code{wave1\_error\_state} for explicit failure-state testing.
+The Dagster adapter (\code{src/appsec\_review/orchestration/dagster/adapter.py}) exposes four composite review pipelines: \code{wave1\_review} (full 50-job default review graph), \code{wave1\_collection} (deterministic collection prefix terminating at \code{job\_review\_data\_indexing}), \code{project\_build\_review} (build-focused slice), and \code{ci\_configuration\_review} (CI/workflow security slice), alongside \code{wave1\_error\_state} for explicit failure-state testing.
 
 \begin{table}[htbp]
   \centering
@@ -354,10 +354,10 @@ The Dagster adapter (\code{src/appsec\_review/orchestration/dagster/adapter.py})
     3 & Analyze \& Formalize & \code{job\_lean\_formalization} (async Python SHA-256 excerpt check, \code{coverage.md} parser, offline \code{tool-lean} \code{lake build} + \code{leanchecker} + \code{\#print axioms}), \code{job\_evidence\_collection}, \code{job\_dependency\_intelligence}, \code{job\_ci\_configuration\_analysis}, \code{job\_artifact\_security\_analysis}, \code{job\_cpp\_compiled\_analysis}, \code{job\_clang\_static\_analysis}, \code{job\_cbmc\_analysis}, \code{job\_sanitizer\_build}, \code{job\_cpp\_symbol\_index}, \code{job\_binary\_evidence\_indexing}, \code{job\_codeql\_analysis}, \code{job\_code\_graph\_index}, plus opt-in \code{job\_cpg\_analysis} and \code{job\_svf\_alias\_analysis}. \\
     4 & Index \& Posture & \code{job\_owasp\_control\_assessment} (dynamic worker batching), \code{job\_security\_tagging}, \code{job\_review\_prioritization}, \code{job\_threat\_model\_generation}, \code{job\_threat\_model\_report}, \code{job\_review\_data\_indexing}, \code{job\_review\_package\_assembly}, \code{job\_document\_issue\_analysis}. Materializes sealed SQLite/FTS5 shards and posture views. \\
     5 & AI Review \& Forked Lean Check & SAST-blind \code{job\_independent\_review\_club} alongside \code{job\_inference\_security\_review} (streaming \code{CooperatingStagePipeline} + \code{AtomicMaildirSpool}, Lane A, multi-area Lane B Hunt units, Blue falsification, R6 blind \code{independent\_verifier}, and R5 adjudication), forking into \code{job\_lean\_finding\_verification} (\code{tool-lean} \code{COUNTEREXAMPLE\_CHECKED} witnesses \& \code{SOURCE\_PROPERTY\_PROVEN} vs.\ \code{MODEL\_PROVEN} proofs). \\
-    6 & Validate \& Report & Parallel \code{job\_poc\_generation} $\parallel$ \code{job\_remediation\_planning} $\to$ \code{job\_remediation\_validation}, then \code{job\_dossier\_publication}, \code{job\_final\_publication\_gate}, \code{job\_final\_report\_publication} (with \code{suite/truth\_audit.py} HTML parity gate), \code{job\_detailed\_finding\_report}, and \code{job\_openvex\_export}. \\
+    6 & Validate \& Report & Parallel \code{job\_poc\_generation} $\parallel$ \code{job\_remediation\_planning} $\to$ \code{job\_remediation\_validation} $\parallel$ \code{job\_source\_only\_judgment} (one blind verdict per finding from its text and the source alone; recorded only), then \code{job\_dossier\_publication}, \code{job\_final\_publication\_gate}, \code{job\_final\_report\_publication} (with \code{suite/truth\_audit.py} HTML parity gate), \code{job\_detailed\_finding\_report}, and \code{job\_openvex\_export}. \\
     \bottomrule
   \end{tabularx}
-  \caption{Six pipeline stages across the 51 \code{review\_graph} jobs.}
+  \caption{Six pipeline stages across the 52 \code{review\_graph} jobs.}
   \label{tab:pipeline-stages}
 \end{table}
 
@@ -634,7 +634,7 @@ Key top-level sections in \code{appsec-review.toml}:
   \item \code{[review\_policy]}: Evidence-adjudication gates, independent-family corroboration rules for \code{ship\_blocking}, and cost/turn bounds.
   \item \code{[turn\_limits]}: Retrieval window caps and \code{response\_remediation\_attempts = 3} (governing in-place validation-feedback retries across all 12 structured LLM jobs).
   \item \code{[signing]}: Image launch enforcement (\code{image\_enforcement = "disabled"} by default, or \code{"required"}), trust anchor directories, and statement stores.
-  \item \code{[jobs.<job\_id>]}: Typed configuration table for each of the 53 registered jobs (including \code{enabled = false} for opt-in \code{job\_cpg\_analysis}, \code{job\_svf\_alias\_analysis}, and \code{job\_cbmc\_analysis}).
+  \item \code{[jobs.<job\_id>]}: Typed configuration table for each of the 54 registered jobs (including \code{enabled = false} for opt-in \code{job\_cpg\_analysis}, \code{job\_svf\_alias\_analysis}, and \code{job\_cbmc\_analysis}).
 \end{itemize}
 
 \subsection{Closed-Allowlist Profile Overlays (\code{profiles/*.toml})}
@@ -846,7 +846,7 @@ Runtime worker prompts are composed deterministically from versioned files under
   \item \textbf{Single authority file:} \code{pipeline/prompt-fragments/governing-rules.md} defines shared worker rules once. Personas describe viewpoint, roles describe responsibility, and task prompts frame the bounded question; none may repeat or widen global authority.
   \item \textbf{Guidance registry:} \code{pipeline/\allowbreak guidance/\allowbreak registry.json} (\code{appsec-review/guidance-registry/1}) registers \textbf{41 roles} (including \code{lean\_obligation\_writer}) and \textbf{16 runtime skills} (including \code{lean-finding-verification}), declaring explicit \code{allowed\_jobs}, persona/task pairings, and closed output JSON schemas.
   \item \textbf{Hash-pinned composition:} \code{src/appsec\_review/guidance/compose.py} (\code{compose\_bundle}, \code{verify\_bundle}, \code{render\_prompt}, \code{pin\_bundle}) assembles a canonical \code{appsec-review/guidance-bundle/4} (hard-capped at \textbf{48 KiB}), hashes its exact bytes, and writes the bundle to \code{runs/<run-id>/data/guidance/<bundle-sha256>/}. Conflicting rules fail assembly immediately; prompt ordering never resolves authority.
-  \item \textbf{Global 3-retry structured response contracts \& HTML suite truth audit:} Every structured call across all 12 model-calling jobs embeds \code{appsec-review/llm-response-contract/1} compiled by \code{src/appsec\_review/inference/response\_contract.py} (closed JSON skeletons, per-enum semantic definitions from \code{enum\_meanings.py}, and relational invariants), normalizes boundary drift via \code{input\_verification.py}, and runs up to \code{[turn\_limits].response\_remediation\_attempts = 3} in-place validation-feedback retries (\code{docs/architecture/llm-response-remediation.md}). At report publication, \code{src/appsec\_review/reporting/suite/truth\_audit.py} verifies read-only metrics parity against sealed \code{jobs/*/*/current/} artifacts and rejects placeholder, \code{NaN}/\code{undefined}, or \code{<redacted:...>} DOM leaks across executive, candidate, detailed-finding, threat-model, and suite HTML deliverables.
+  \item \textbf{Global 3-retry structured response contracts \& HTML suite truth audit:} Every structured call across all 13 model-calling jobs embeds \code{appsec-review/llm-response-contract/1} compiled by \code{src/appsec\_review/inference/response\_contract.py} (closed JSON skeletons, per-enum semantic definitions from \code{enum\_meanings.py}, and relational invariants), normalizes boundary drift via \code{input\_verification.py}, and runs up to \code{[turn\_limits].response\_remediation\_attempts = 3} in-place validation-feedback retries (\code{docs/architecture/llm-response-remediation.md}). At report publication, \code{src/appsec\_review/reporting/suite/truth\_audit.py} verifies read-only metrics parity against sealed \code{jobs/*/*/current/} artifacts and rejects placeholder, \code{NaN}/\code{undefined}, or \code{<redacted:...>} DOM leaks across executive, candidate, detailed-finding, threat-model, and suite HTML deliverables.
 \end{itemize}
 
 \begin{notebox}[response-accent]{Adding a Runtime Skill or Role Task Without Widening Authority}

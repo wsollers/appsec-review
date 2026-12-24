@@ -38,6 +38,7 @@ from appsec_review.jobs.job_final_publication_gate.verify import (
     load_accepted_gate, verify_gate_snapshot as _verify_bindings,
 )
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
+from appsec_review.jobs.source_only_view import certified_summary
 from appsec_review.lean.consumer import LeanVerificationView, load_lean_verification_context
 from appsec_review.observability.funnel import is_non_scanner_tool_id, scanner_owner_job
 from appsec_review.reporting.dimensions import radar_telemetry
@@ -49,7 +50,7 @@ from appsec_review.reporting.executive_candidates import (
     render_executive_candidate_html,
     render_executive_candidate_markdown,
 )
-from appsec_review.reporting.executive_report import render_executive_html
+from appsec_review.reporting.executive_report import render_executive_html, with_attached_records
 from appsec_review.reporting.sarif_contracts import SARIF_DOCUMENT_NAME, SARIF_RESULT_NAME
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
@@ -140,6 +141,11 @@ def _gate_bound_lean_context(run_root: Path, gate: Mapping[str, Any]) -> LeanVer
         if isinstance(row, Mapping) and isinstance(row.get("path"), str) and isinstance(row.get("sha256"), str)
     }
     return load_lean_verification_context(run_root, bound_set=bound_set)
+
+
+def _source_only_context(unit: UnitContext, gate: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    return certified_summary(unit.job.run_root, gate,
+                             _resolved_configuration_record(unit.job.run_root, unit.job.resolved_config_sha256))
 
 
 def _gate_bound_funnel_context(
@@ -817,12 +823,13 @@ def build_job(*, repository_root: Path | None = None,
         poc_meta, rem_meta = _bind_workbench_metadata(root, report, gate["bindings"])
         claim_meta, club_doc = bind_gate_render_context(root, gate, report, rem_meta)
         lean_ctx = _gate_bound_lean_context(root, gate)
+        source_only = _source_only_context(unit, gate)
         formats = {row.dossier_id: row.additional_formats for row in dossiers}
         text = render_markdown(report, evidence_ids=settings.markdown_evidence_ids, gap_ids=settings.markdown_gap_ids,
-                               dossier_formats=formats, lean_context=lean_ctx)
+                               dossier_formats=formats, lean_context=lean_ctx, source_only=source_only)
         if text != render_markdown(report, evidence_ids=settings.markdown_evidence_ids,
                                    gap_ids=settings.markdown_gap_ids, dossier_formats=formats,
-                                   lean_context=lean_ctx):
+                                   lean_context=lean_ctx, source_only=source_only):
             raise IntegrityError("report rendering is not deterministic")
         html_text = render_executive_html(
             report,
@@ -831,6 +838,7 @@ def build_job(*, repository_root: Path | None = None,
             remediation_metadata=rem_meta,
             claim_metadata=claim_meta,
             independent_club_verification=club_doc,
+            source_only_judgment=source_only,
         )
         if html_text != render_executive_html(
             report,
@@ -839,6 +847,7 @@ def build_job(*, repository_root: Path | None = None,
             remediation_metadata=rem_meta,
             claim_metadata=claim_meta,
             independent_club_verification=club_doc,
+            source_only_judgment=source_only,
         ):
             raise IntegrityError("executive HTML rendering is not deterministic")
         path = pub_dir / REPORT_MARKDOWN
@@ -939,6 +948,7 @@ def build_job(*, repository_root: Path | None = None,
             if club_doc_pdf is not None and "independent_club_verification" not in report
             else report
         )
+        report_for_tex = with_attached_records(report_for_tex, source_only_judgment=_source_only_context(unit, gate))
         from appsec_review.reporting.executive_candidates import render_executive_candidate_latex
 
         cand_tex_by_id: dict[str, bytes] = {}
@@ -1066,16 +1076,18 @@ def build_job(*, repository_root: Path | None = None,
         dossiers = bind_dossiers(run_root, report, gate["bindings"])
         poc_meta, rem_meta = _bind_workbench_metadata(run_root, report, gate["bindings"])
         claim_meta, club_doc = bind_gate_render_context(run_root, gate, report, rem_meta)
+        source_only = _source_only_context(unit, gate)
         lean_ctx = _gate_bound_lean_context(run_root, gate)
         report_for_tex_pub: Mapping[str, Any] = (
             ChainMap({"independent_club_verification": club_doc}, report)
             if club_doc is not None and "independent_club_verification" not in report
             else report
         )
+        report_for_tex_pub = with_attached_records(report_for_tex_pub, source_only_judgment=source_only)
         formats = {row.dossier_id: row.additional_formats for row in dossiers}
         expected = render_markdown(report, evidence_ids=settings.markdown_evidence_ids,
                                    gap_ids=settings.markdown_gap_ids, dossier_formats=formats,
-                                   lean_context=lean_ctx).encode("utf-8")
+                                   lean_context=lean_ctx, source_only=source_only).encode("utf-8")
         if read_bound(run_root, rendered["artifact"]) != expected:
             raise IntegrityError("final-report.md is not the rendering of final-report.json")
         if report["provenance"]["gate_handoff"] != loaded["gate_handoff"]:
@@ -1087,6 +1099,7 @@ def build_job(*, repository_root: Path | None = None,
             remediation_metadata=rem_meta,
             claim_metadata=claim_meta,
             independent_club_verification=club_doc,
+            source_only_judgment=source_only,
         ).encode("utf-8")
         if read_bound(run_root, rendered["html"]) != expected_html:
             raise IntegrityError("final-report.html is not the rendering of final-report.json")

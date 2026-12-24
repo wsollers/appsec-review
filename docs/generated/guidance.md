@@ -1016,6 +1016,16 @@ Jobs: No dispatched job declaration.
 }
 ```
 
+## roles source_only_judge
+
+Jobs: `job_source_only_judgment`.
+
+```json
+{
+  "responsibility": "Decide from the text of one finding and the target's source alone whether it is real, not real or cannot be told; recorded only."
+}
+```
+
 ## roles unit_purpose_collator
 
 Jobs: `job_security_tagging`.
@@ -1555,6 +1565,19 @@ Jobs: `job_inference_security_review`, `job_owasp_control_assessment`.
     "job_owasp_control_assessment"
   ],
   "path": "pipeline/skills/predicate-verification/SKILL.md"
+}
+```
+
+## runtime_skills source-only-judgment
+
+Jobs: `job_source_only_judgment`.
+
+```json
+{
+  "jobs": [
+    "job_source_only_judgment"
+  ],
+  "path": "pipeline/skills/source-only-judgment/SKILL.md"
 }
 ```
 

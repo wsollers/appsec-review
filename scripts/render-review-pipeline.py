@@ -14,7 +14,7 @@ LIMITS = Limits(svg_canvas_max_width=2800, svg_canvas_max_height=1600, max_svg_n
 
 PANELS = (
     (
-        "01   Six-stage review pipeline (53 registered jobs; 51 review_graph declarations)",
+        "01   Six-stage review pipeline (54 registered jobs; 52 review_graph declarations)",
         "A pinned checkout or multi-repository system enters Stage 1; every stage seals immutable outputs and named gaps.",
         (
             ("target_in", "external_entity", "Pinned target",

@@ -2764,6 +2764,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "operations",
+      "path": "docs/operations/job_source_only_judgment.md",
+      "reason": "Canonical operational job contract for job_source_only_judgment.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
       "path": "docs/operations/job_svf_alias_analysis.md",
       "reason": "Retain the authored T-130 job process and acceptance around its regenerated contract.",
       "subsystem": "code intelligence"
@@ -4783,6 +4791,30 @@
       "path": "docs/schemas/smoke-score.schema.json",
       "reason": "Keep smoke-score.schema.json as a machine-readable contract consumed by code and linked rather than restated in prose.",
       "subsystem": "reporting and metrics"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/source-only-judgment/source-only-answer.schema.json",
+      "reason": "Closed JSON Schema contract (source-only-answer.schema.json) for the judgment of findings from the source alone.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/source-only-judgment/source-only-judgment-summary.schema.json",
+      "reason": "Closed JSON Schema contract (source-only-judgment-summary.schema.json) for the judgment of findings from the source alone.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/source-only-judgment/source-only-judgment.schema.json",
+      "reason": "Closed JSON Schema contract (source-only-judgment.schema.json) for the judgment of findings from the source alone.",
+      "subsystem": "review inference and guidance"
     },
     {
       "decision_record": false,
