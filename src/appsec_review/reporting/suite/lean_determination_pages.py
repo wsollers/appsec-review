@@ -706,12 +706,8 @@ def _evidence(row: FindingDecision, places: Places) -> Iterator[Block]:
         lines.append(f"The model was compared with the compiled code for {many(len(result.correspondence), 'function')}. "
                      f"Weakest level: {words(weakest.level)}.")
     if result.claimed_lines:
-        if result.claimed_lines.partly_reached:
-            lines.append(("Test inputs ran only a part of the claimed code at ",
-                          *_line_ranges(result.claimed_lines.partly_reached), "."))
-        if result.claimed_lines.no_code:
-            lines.append(("The comparison recorded no code at ", *_line_ranges(result.claimed_lines.no_code),
-                          ". There is none, or it only runs while an exception passes through."))
+        lines.append(("The comparison recorded no code at ", *_line_ranges(result.claimed_lines.no_code),
+                      ". There is none, or it only runs while an exception passes through."))
     if result.satisfiability:
         lines.append(("Input that meets all assumptions" + (" and reaches the claimed situation" if
                       result.satisfiability.exercised else ""), ": ", *_values(result.satisfiability.inputs), "."))

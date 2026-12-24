@@ -1930,19 +1930,10 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "partly_reached",
         "no_code"
       ],
-      "description": "Claimed code that a refutation rests on although its comparison shows less than all of it.",
+      "description": "Claimed lines about which the comparisons behind a refutation say nothing.",
       "properties": {
-        "partly_reached": {
-          "type": "array",
-          "maxItems": 32768,
-          "items": {
-            "$ref": "#/$defs/code_lines"
-          },
-          "description": "Agreed inputs ran only a part of the code on these lines."
-        },
         "no_code": {
           "type": "array",
           "maxItems": 32768,

@@ -624,21 +624,19 @@ class ComparedLines:
 
 @dataclass(frozen=True, slots=True)
 class ClaimedLines:
-    """Claimed code that a refutation rests on although its comparison shows less than all of it.
+    """Claimed lines about which the comparisons behind a refutation say nothing.
 
-    Of ``partly_reached`` only a part ran. For ``no_code`` no comparison recorded any code: there is none, or it only
-    runs while an exception passes through.
+    For ``no_code`` no comparison recorded any code: there is none, or it only runs while an exception passes through.
     """
 
-    partly_reached: tuple[CodeLines, ...]
     no_code: tuple[CodeLines, ...]
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> ClaimedLines:
         read = Fields(raw, where)
-        result = cls(_code_lines(read, "partly_reached"), _code_lines(read, "no_code"))
+        result = cls(_code_lines(read, "no_code"))
         read.done()
-        if not result.partly_reached and not result.no_code:
+        if not result.no_code:
             raise ValueError(f"{where} names no line")
         return result
 
