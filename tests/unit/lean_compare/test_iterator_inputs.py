@@ -223,3 +223,52 @@ def test_a_choice_that_is_taken_back_leaves_no_sequence_behind(library: Library)
     for _ in range(20):
         g.one_of((0, 1), make)
     assert [q.buffer for q in g.sequences[3]] == list(range(20))
+
+
+#: ``int named(const Named &n)``, where ``Named`` has one member. Its type is only declared in the debug
+#: information, as clang does for templates that another file instantiates.
+DECLARED = """
+declare void @llvm.dbg.declare(metadata, metadata, metadata)
+define dso_local i32 @named(ptr noundef nonnull align 8 %n) !dbg !20 {
+  %n.addr = alloca ptr, align 8
+  store ptr %n, ptr %n.addr, align 8
+  call void @llvm.dbg.declare(metadata ptr %n.addr, metadata !61, metadata !DIExpression()), !dbg !80
+  ret i32 0
+}
+!llvm.dbg.cu = !{!0}
+!llvm.module.flags = !{!2}
+!0 = distinct !DICompileUnit(language: DW_LANG_C_plus_plus_14, file: !1, producer: "x", isOptimized: false, emissionKind: FullDebug)
+!1 = !DIFile(filename: "a.cpp", directory: "/target")
+!2 = !{i32 2, !"Debug Info Version", i32 3}
+!3 = !DIBasicType(name: "int", size: 32, encoding: DW_ATE_signed)
+!5 = !DIBasicType(name: "char", size: 8, encoding: DW_ATE_signed_char)
+!10 = distinct !DICompositeType(tag: DW_TAG_structure_type, name: "Named", file: !1, size: 256, elements: !11, identifier: "Named")
+!11 = !{!12}
+!12 = !DIDerivedType(tag: DW_TAG_member, name: "name", scope: !10, file: !1, baseType: !13, size: 256)
+!13 = !DICompositeType(tag: DW_TAG_class_type, name: "NAME", file: !1, size: 256, flags: DIFlagFwdDecl | DIFlagNonTrivial, templateParams: !14, identifier: "S")
+!14 = !{!15}
+!15 = !DITemplateTypeParameter(name: "_CharT", type: !5)
+!20 = distinct !DISubprogram(name: "named", scope: !1, file: !1, line: 1, type: !40, unit: !0, retainedNodes: !60)
+!40 = !DISubroutineType(types: !41)
+!41 = !{!3, !50}
+!50 = !DIDerivedType(tag: DW_TAG_reference_type, baseType: !10, size: 64)
+!60 = !{!61}
+!61 = !DILocalVariable(name: "n", arg: 1, scope: !20, file: !1, line: 1, type: !50)
+!80 = !DILocation(line: 1, scope: !20)
+"""
+
+
+def test_a_string_that_the_unit_only_declares_still_gets_a_text() -> None:
+    texts = []
+    for c in cases(Library(project(DECLARED.replace("NAME", "basic_string<char>"))), "named"):
+        b = c.args[0][1]
+        to, at = c.buffers[b].links[0]
+        size = int.from_bytes(bytes(x or 0 for x in c.buffers[b].data[8:16]), "little")
+        texts.append(bytes(x or 0 for x in c.buffers[to].data[at : at + size]))
+    assert len({*texts}) > 20 and {len(t) > 15 for t in texts} == {True, False}
+
+
+def test_another_type_that_the_unit_only_declares_is_a_reason_for_no_input() -> None:
+    """It must not stay unset without a word."""
+    with pytest.raises(NoGenerator, match="type Hidden is incomplete"):
+        cases(Library(project(DECLARED.replace("NAME", "Hidden"))), "named")

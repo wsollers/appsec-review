@@ -157,6 +157,10 @@ class NativeReproduction:
     limits. ``reproduced`` also means that the inputs met the preconditions of the function the run
     started at. ``scripted`` lists what stand-ins for outside functions answered in this run. A run of
     the whole program has none.
+
+    ``map_keys_ascending`` says whether every ``std::map`` that the run started with had its keys in order, as in
+    any program. It is false when one did not, and null when that is not known for a map in the conditions of
+    ``started_at``, or when they name none.
     """
 
     level: ReproductionLevel
@@ -167,6 +171,7 @@ class NativeReproduction:
     binary_sha256: str
     log_sha256: str
     scripted: tuple[ScriptedAnswer, ...] = ()
+    map_keys_ascending: bool | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> NativeReproduction:
@@ -174,11 +179,14 @@ class NativeReproduction:
         result = cls(read.enum("level", ReproductionLevel), read.identifier("started_at"),
                      read.scalars("setup", "identifier"), read.boolean("reproduced"), read.text("observation"),
                      read.sha256("binary_sha256"), read.sha256("log_sha256"),
-                     read.items("scripted", ScriptedAnswer.from_mapping))
+                     read.items("scripted", ScriptedAnswer.from_mapping),
+                     read.optional("map_keys_ascending", read.boolean))
         read.done()
         unique_by(result.scripted, lambda row: row.content_sha256, f"{where}.scripted")
         if result.scripted and result.level is ReproductionLevel.PROGRAM:
             raise ValueError(f"{where} is a run of the whole program, so nothing in it can be a stand-in")
+        if result.map_keys_ascending is not None and result.level is ReproductionLevel.PROGRAM:
+            raise ValueError(f"{where} is a run of the whole program, which builds its maps itself")
         return result
 
 
