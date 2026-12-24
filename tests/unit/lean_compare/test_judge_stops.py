@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from appsec_review.lean.compare.judge import NOT_BUILT, Case, Run, Verdict, judge, parse
+from appsec_review.lean.compare.judge import ELSEWHERE, NOT_BUILT, Case, Run, Verdict, judge, parse
 
 CASE = Case(1, frozenset(), frozenset(), lambda site: None)
 MODEL = "1.0.0 aborted fail R 0 b 2 1 0102 ]"
@@ -140,3 +140,30 @@ def test_a_call_on_a_null_object_is_the_null_argument_of_the_model(call: str) ->
 def test_a_copy_that_ends_within_a_pointer_has_no_target_to_compare(last: str, result: str) -> None:
     model = parse(f"1.0.0 aborted fail R 0 b 4 1 01pp{last}02 1 2 544 ] R 2 b 1 1 00 ]")[1]
     assert judge(native(state="R 0 b 4 1 01200002 ]"), model, None, CASE).result == result
+
+
+@pytest.mark.parametrize(
+    ("kind", "line", "result"),
+    [("ptrArith", 3, "error"), ("ptrArith", 4, "inconclusive"), ("ptrCompare", 3, "inconclusive"),
+     ("signedOverflow", 3, "mismatch")],
+    ids=["same", "later", "unseen", "seen"],
+)
+def test_an_address_that_wraps_confirms_only_the_same_error(kind: str, line: int, result: str) -> None:
+    """The check sees no address before one that wraps around, so it can stop after the model did."""
+    wraps = native("addition of unsigned offset to 0x5020 overflowed to 0x501f", None)
+    case = Case(1, frozenset(), frozenset(), lambda site: ("/target/a.c", line))
+    assert judge(wraps, parse(f"1.0.0 ub {kind} f 1")[1], None, case).result == result
+    assert judge(wraps, parse("1.0.0 ok i 5")[1], None, case).result == "mismatch"
+
+
+@pytest.mark.parametrize("model", ["ok i 5", "ub uninitRead f 1"])
+@pytest.mark.parametrize(("place", "judged"), [(["memchr", "", 0], False), (["f", "/target/a.c", 3], True)],
+                         ids=["library", "program"])
+def test_an_indeterminate_read_outside_the_program_decides_nothing(place: list, judged: bool, model: str) -> None:
+    run = parse("1.0 ok i 5")[1]
+    run.memory = Run("report", report={"tool": "memory", "message": "use-of-uninitialized-value", "frames": [place]})
+    verdict = judge(run, parse(f"1.0.0 {model}")[1], None, Case(1, frozenset(), frozenset(), lambda s: ("/target/a.c", 3)))
+    if judged:
+        assert verdict.result == ("mismatch" if model.startswith("ok") else "error")
+    else:
+        assert verdict == Verdict("inconclusive", ELSEWHERE)

@@ -677,7 +677,12 @@ example : MIXED.statement := by
     rename_i c
     obtain ⟨hc, _⟩ := h
     have hp : writable' { c with calls := m.calls + 1 + 1 } (.loc b i) 4 = true := by
-      rw [hc]; exact writable_back (m := { a with calls := m.calls + 1 }) c [.loc b i] [] hp
+      rw [hc]
+      first
+        | exact writable_back (m := { a with calls := m.calls + 1 }) (p := .loc b i) (n := 4) c [.loc b i] [] hp
+        | have hp : writable' { a with calls := m.calls + 1 } (.loc b i) 4 = true := by
+            simpa [writable', readable', object', Mem.block?] using hp
+          exact writable_back (m := { a with calls := m.calls + 1 }) (p := .loc b i) (n := 4) c [.loc b i] [] hp
     obtain ⟨d, hd⟩ := stored 1#8 (Model.t.mixed.site 2) hp (by decide)
     simp only [M.pure_apply, hd]
     have h := ask d trivial

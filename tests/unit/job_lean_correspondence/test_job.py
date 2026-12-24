@@ -46,7 +46,7 @@ from appsec_review.runtime.artifacts import (
 )
 from appsec_review.storage.atomic import atomic_json, file_sha256
 from tests.unit.job_lean_claim_intake.review import undecided_round
-from tests.unit.job_lean_correspondence.fakes import DISAGREED, HARNESS, Fake
+from tests.unit.job_lean_correspondence.fakes import DISAGREED, HARNESS, Fake, ids_of
 from tests.unit.lean.test_saved_capture import made
 from tests.unit.lean_determination.examples import RECV, Target, claim, throwing
 
@@ -115,6 +115,7 @@ def install(monkeypatch: pytest.MonkeyPatch, fake: Fake) -> None:
     monkeypatch.setattr(saved, "with_boundary", lambda _program, symbols: list(symbols))
     monkeypatch.setattr(correspondence_job, "start_comparisons", lambda *_: fake)
     monkeypatch.setattr(correspondence_job, "names_for_callbacks", lambda *_: lambda _row: ())
+    monkeypatch.setattr(correspondence_job, "function_ids", lambda manifest, _program: ids_of(manifest))
 
 
 def test_a_target_without_a_contract_is_not_applicable(tmp_path: Path) -> None:
