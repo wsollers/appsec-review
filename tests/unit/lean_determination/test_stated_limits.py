@@ -1,0 +1,212 @@
+"""Limits inside one array or block: which findings are about them, and when a proof may still dismiss one."""
+from __future__ import annotations
+
+from dataclasses import replace
+from typing import Any
+
+import pytest
+
+from appsec_review.lean.determination import vocabulary as V
+from appsec_review.lean.determination.acceptance import check_determination, refutation_obstacles
+from appsec_review.lean.determination.claims import Claim
+from appsec_review.lean.determination.member_bounds import MEMBER_ASSUMPTION
+from appsec_review.lean.determination.model import OwnObject, UncheckedLimit
+from appsec_review.lean.determination.stated_limits import beyond_use, leaves_the_whole
+from tests.unit.lean_determination.examples import Target, claim, confirmed, freeze, refuted
+from tests.unit.lean_determination.scenes import NO_UB, Scene, ensures
+from tests.unit.lean_determination.test_acceptance import reopened
+from tests.unit.lean_determination.test_member_bounds import LIMIT, WHOLE, about, scene
+
+R = V.UndecidedReason
+ARRAY = "A long name is written past the end of the array."
+ALL_OF_IT = "A long name is written past the end of the whole array."
+IN_USE = "The loop reads past the received bytes."
+BYTES = "std::vector<unsigned char, std::allocator<unsigned char> >"
+
+
+@pytest.mark.parametrize("statement", [
+    ALL_OF_IT,
+    "The copy writes beyond the heap allocation.",
+    "The index is larger than the size of the entire table.",
+    "The loop overwrites the saved return address.",
+    "The last write goes past the last row.",
+    "It writes past the end of the array of structs.",
+])
+def test_claims_that_clearly_leave_the_whole_thing(statement: str) -> None:
+    assert leaves_the_whole(about(statement=statement))
+
+
+@pytest.mark.parametrize("statement", [
+    ARRAY,
+    "It overflows the stack buffer.",
+    "The copy runs into the next row.",
+    "The copy leaves the row and later the whole array.",
+    "It writes past the end of an entry in the heap allocation.",
+    "The name overwrites the adjacent session record and the return address.",
+    "The whole array is copied and the index is out of range.",
+])
+def test_unclear_claims_and_those_about_one_element(statement: str) -> None:
+    assert not leaves_the_whole(about(statement=statement))
+
+
+def test_the_words_of_an_agent_only_count_for_the_smaller_limit() -> None:
+    assert not leaves_the_whole(about(statement=ARRAY), "It writes past the end of the whole allocation.")
+    assert not leaves_the_whole(about(statement=ALL_OF_IT), "It writes into the next row.")
+
+
+def calling(name: str, *needs: str, **changes: Any) -> Scene:
+    """``parse`` calls a function of this name directly."""
+    made = scene(*(needs or WHOLE), **{"unchecked_elements": (), "unchecked_use": (), **changes})
+    return replace(made, manifest=replace(made.manifest, functions=tuple(
+        replace(row, qualified_name=name) if row.function_id == "read_u16" else row for row in made.manifest.functions)))
+
+
+def sources(made: Scene, row: Claim) -> set[str]:
+    starts = {"Only a part": "list", "Nobody checked": "no list", "The contract promises": "contract",
+              "The parameter": "contract", "The code uses": "container"}
+    return {next(kind for start, kind in starts.items() if text.startswith(start))
+            for text in beyond_use(made.question(NO_UB), row, made.manifest)}
+
+
+@pytest.mark.parametrize(("rule", "statement", "expected"), [
+    ("CWE-125", IN_USE, {"list", "contract", "container"}),
+    ("CWE-125", "A packet that is shorter than its header is read.", {"list", "contract", "container"}),
+    ("CWE-787", "The entry is stored past the number of entries in the table.", {"list", "contract", "container"}),
+    ("CWE-125", "The index can be larger than size().", {"list", "contract", "container"}),
+    ("CWE-130", "The message is parsed without a check.", {"list", "contract", "container"}),
+    ("CWE-787", "The length of the name is not checked.", {"list", "contract", "container"}),
+    # The end of an array that is named. A vector has none before `size()`.
+    ("CWE-787", "The length is not checked, so the name overflows the buffer.", {"container"}),
+    ("CWE-787", ARRAY, {"container"}),
+    ("CWE-787", "The index is out of range.", {"container"}),
+    ("CWE-787", ALL_OF_IT, set()),
+])
+def test_which_claims_can_be_about_the_part_in_use(rule: str, statement: str, expected: set[str]) -> None:
+    either = replace(LIMIT, access=V.LimitAccess.ADDRESS)
+    made = calling(f"{BYTES}::operator[]", "readable(p, 64)", unchecked_use=(either,))
+    assert sources(made, about(rule, statement)) == expected
+
+
+def test_a_place_that_only_writes_does_not_matter_to_a_claim_about_reading() -> None:
+    made = scene(*WHOLE, unchecked_use=(LIMIT,))
+    assert LIMIT.access is V.LimitAccess.WRITE
+    assert sources(made, about("CWE-125", IN_USE)) == set()
+    assert sources(made, about(None, "The loop goes past the received bytes.")) == {"list"}
+    assert sources(made, about("CWE-125", "It reads past the received bytes and writes them back.")) == {"list"}
+
+
+@pytest.mark.parametrize("needs", [
+    WHOLE,
+    ("readable(p, 4 * n.toNat)", WHOLE[1]),
+    (*WHOLE, "u32(p) = 7"),
+])
+def test_a_contract_that_promises_exactly_what_a_parameter_counts(needs: tuple[str, ...]) -> None:
+    assert sources(scene(*needs, unchecked_use=()), about("CWE-125", IN_USE)) == set()
+
+
+def test_a_contract_that_promises_what_lies_between_two_parameters() -> None:
+    ends = (("begin", "const char *", "Ptr"), ("end", "const char *", "Ptr"))
+    made = scene("readable(begin, distance(begin, end))", parameters=ends, unchecked_use=())
+    assert sources(made, about("CWE-125", IN_USE)) == set()
+
+
+@pytest.mark.parametrize("needs", [
+    ("readable(p, 64)", WHOLE[1]),
+    ("readable(p + 4, n.toNat)", WHOLE[1]),
+    ("readable(p, n.toNat + 4)", WHOLE[1]),
+    # The parameter counts the memory, and another number says how much of it is in use.
+    (*WHOLE, "u32(p) ≤ n.toNat"),
+    (*WHOLE, "cap.toNat ≤ n.toNat"),
+    (*WHOLE, "¬(n.toNat < cap.toNat)"),
+    # Nothing says what cap counts.
+    ("readable(p, n.toNat)",),
+])
+def test_a_contract_that_may_promise_more_than_is_in_use(needs: tuple[str, ...]) -> None:
+    assert sources(scene(*needs, unchecked_use=()), about("CWE-125", IN_USE)) == {"contract"}
+
+
+def test_the_memory_of_one_object_has_its_arrays_in_the_list() -> None:
+    def of(kind: str, size: int, **changes: Any) -> set[str]:
+        return sources(scene(f"writable(r, {size})", parameters=(("r", kind, "Ptr"),), unchecked_use=(), **changes),
+                       about("CWE-125", IN_USE))
+
+    assert of("Reader &", 24) == set()
+    assert of("Reader *", 24) == {"contract"}
+    assert of("Reader *", 24, own_objects=(OwnObject("r", 24),)) == set()
+    assert of("Reader *", 48, own_objects=(OwnObject("r", 24),)) == {"contract"}
+
+
+@pytest.mark.parametrize(("name", "expected"), [
+    (f"{BYTES}::operator[]", {"container"}),
+    (f"{BYTES}::pop_back", {"container"}),
+    ("std::basic_string_view<char, std::char_traits<char> >::operator[]", {"container"}),
+    ("std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::data", {"container"}),
+    ("std::vector<std::vector<int> >::front", {"container"}),
+    (f"{BYTES}::at", set()),
+    (f"{BYTES}::push_back", set()),
+    # The model checks this index against the length.
+    ("std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::operator[]", set()),
+    ("net::vector::front", set()),
+])
+def test_functions_of_a_container_that_do_not_look_at_its_size(name: str, expected: set[str]) -> None:
+    assert sources(calling(name), about("CWE-125", IN_USE)) == expected
+
+
+def decided(target: Target, statement: str, **changes: Any) -> tuple[Any, ...]:
+    row = claim(target, title="The parser is wrong", statement=statement)
+    proposition = freeze(target, row, **changes)
+    return row, proposition, target.checked(row, proposition)
+
+
+@pytest.mark.parametrize(("lists", "statement", "reason", "subject"), [
+    ({"elements": (LIMIT,)}, ARRAY, R.ELEMENT_BOUNDS_NOT_CHECKED, MEMBER_ASSUMPTION),
+    ({"elements": None}, ARRAY, R.ELEMENT_BOUNDS_NOT_CHECKED, MEMBER_ASSUMPTION),
+    ({"use": (replace(LIMIT, access=V.LimitAccess.READ),)}, IN_USE, R.USED_PART_NOT_CHECKED, None),
+    ({"use": None}, IN_USE, R.USED_PART_NOT_CHECKED, None),
+], ids=["element", "elements-unknown", "use", "use-unknown"])
+def test_a_smaller_limit_keeps_the_finding_open(
+    lists: dict[str, tuple[UncheckedLimit, ...] | None], statement: str, reason: V.UndecidedReason, subject: str | None
+) -> None:
+    target = Target(**lists)
+    row, proposition, state = decided(target, statement)
+    (found,) = refutation_obstacles(row, proposition, state)
+    assert (found.reason, found.subject) == (reason, subject)
+    result = refuted(target, row, proposition)
+    assert check_determination(result, row, proposition, state)
+    assert check_determination(reopened(result, reason, subject), row, proposition, state) == ()
+    assert any("cannot dismiss it" in line for line in proposition.reading)
+    # A failure that a run shows is still one.
+    assert check_determination(confirmed(target, row, proposition), row, proposition, state) == ()
+    # The same finding about all of the array.
+    row, proposition, state = decided(target, ALL_OF_IT)
+    assert refutation_obstacles(row, proposition, state) == ()
+    assert check_determination(refuted(target, row, proposition), row, proposition, state) == ()
+
+
+def test_neither_reason_can_be_given_when_nothing_is_missed() -> None:
+    target = Target()
+    row, proposition, state = decided(target, IN_USE)
+    assert refutation_obstacles(row, proposition, state) == ()
+    for reason, subject in ((R.ELEMENT_BOUNDS_NOT_CHECKED, MEMBER_ASSUMPTION), (R.USED_PART_NOT_CHECKED, None)):
+        assert check_determination(reopened(refuted(target, row, proposition), reason, subject), row, proposition, state)
+
+
+def test_a_property_that_states_the_limit_can_answer_a_claim_about_the_part_in_use() -> None:
+    target = Target(use=None)
+    row, proposition, state = decided(target, IN_USE, property=ensures("result.toNat ≤ n.toNat"))
+    assert R.USED_PART_NOT_CHECKED not in {found.reason for found in refutation_obstacles(row, proposition, state)}
+
+
+def test_every_compiled_version_counts() -> None:
+    row = about(statement=ARRAY)
+    for changes, hidden in (({}, False), ({"unchecked_elements": (LIMIT,)}, True)):
+        both = scene(*WHOLE).compiled_twice(**changes)
+        lines = "\n".join(both.reading(row, both.frozen(row)).left_out)
+        assert ("ACCESSES THAT LEAVE ONE ELEMENT OF AN ARRAY" in lines) is hidden
+
+
+def test_other_findings_are_not_touched() -> None:
+    made = scene(*WHOLE, unchecked_elements=(LIMIT,), unchecked_use=None)
+    row = about("CWE-476", "The packet pointer is null and is used.")
+    lines = [line for line in made.reading(row, made.frozen(row)).left_out if "one element of an array" in line]
+    assert len(lines) == 1 and "src/packet.cpp:12" in lines[0] and "dismiss" not in lines[0]

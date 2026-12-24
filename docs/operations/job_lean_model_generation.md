@@ -983,6 +983,13 @@ The list can't show these, so they need the reader's attention:
   its caller. Only a claim about the caller shows that place.
 - **A conversion to a derived class** is taken at its word: `static_cast<RowNode *>(node)` counts as a whole `RowNode`.
 
+### Memory of which only a part may be in use
+
+A buffer of 1,500 bytes may hold a packet of 20, and a vector may have room for more than `size()` elements. A model
+reports no error in the rest, because it is allocated. `unchecked_use` is the place in the manifest for a list of
+accesses to such memory. The generator doesn't write it yet, which means that nobody looked. So a statement that nothing
+undefined happens can't refute a finding about reading or writing behind the part in use.
+
 ### Pointers that come from memory
 
 `uses_stored_pointers` says whether the function, or anything it calls, uses memory through a pointer that it reads

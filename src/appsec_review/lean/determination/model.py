@@ -269,6 +269,9 @@ class ModelFunction:
     was found, and null when nobody looked. ``own_objects`` has the parameters that it relies on.
     ``unchecked_elements`` has the accesses that start in one element of an array of objects or arrays and may
     run into the next one, except those that ``unchecked_limits`` has already. It relies on the same parameters.
+    ``unchecked_use`` has the places that use memory by position, or give it to the library with a length, where
+    only a part of the memory may be in use: an array of fixed size, memory that the code allocates, or memory
+    behind a pointer that the code reads. Null means for all three lists that nobody looked.
     ``registers`` has one entry for each parameter or result of the Lean type ``Held n``.
 
     ``uses_stored_pointers`` also covers everything it calls. It is false only when every access goes
@@ -303,6 +306,7 @@ class ModelFunction:
     uses_stored_pointers: bool | None = optional_field(None)
     own_objects: tuple[OwnObject, ...] = optional_field(())
     unchecked_elements: tuple[UncheckedLimit, ...] | None = optional_field(None)
+    unchecked_use: tuple[UncheckedLimit, ...] | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> ModelFunction:
@@ -323,6 +327,7 @@ class ModelFunction:
             read.optional("uses_stored_pointers", read.boolean),
             read.optional("own_objects", lambda name: read.items(name, OwnObject.from_mapping, minimum=1)) or (),
             read.optional("unchecked_elements", lambda name: read.items(name, UncheckedLimit.from_mapping, limit=10_000)),
+            read.optional("unchecked_use", lambda name: read.items(name, UncheckedLimit.from_mapping, limit=10_000)),
         )
         read.done()
         types = {**{item.name: item.lean_type for item in result.parameters}, None: result.result_type}
@@ -330,7 +335,8 @@ class ModelFunction:
         if sorted(expected, key=str) != sorted(((row.parameter, f"Held {row.size}") for row in result.registers), key=str):
             raise read.fail("registers", "must describe each parameter and result of type Held once, and nothing else")
         unique_by(result.variables, lambda row: row.name, f"{where}.variables")
-        for name, places in (("unchecked_limits", result.unchecked_limits), ("unchecked_elements", result.unchecked_elements)):
+        for name, places in (("unchecked_limits", result.unchecked_limits), ("unchecked_elements", result.unchecked_elements),
+                             ("unchecked_use", result.unchecked_use)):
             if places is not None and not result.modeled:
                 raise read.fail(name, "requires a model")
             if places is not None and len(set(places)) != len(places):
