@@ -30,6 +30,7 @@ from appsec_review.lean.determination.libraries import (
     UnusedName,
 )
 from appsec_review.lean.determination.model import (
+    CASE_LIMIT,
     ComparedPlaces,
     Contradiction,
     DescriptionBasis,
@@ -39,6 +40,7 @@ from appsec_review.lean.determination.model import (
     NativeBuild,
     Package,
     ReplacedCalls,
+    kept_case,
 )
 from appsec_review.lean.determination.searching import WantedNames
 from tests.unit.lean_determination.examples import PATH, Target, called_by, closed, searching, sha, tool
@@ -383,3 +385,6 @@ def test_a_contradiction_keeps_its_whole_input_or_says_that_it_has_none() -> Non
     both = replace(tests, contradictions=(found, replace(found, case=None)))
     record = index_tests((), (both,))[both.basis.description_sha256]
     assert [row.found.case for row in record.contradictions] == [None, found.case]
+    lost = [replace(found, case=None, **other) for other in ({}, {"call": 4}, {"clause": "errno"}, {"seen": "result = 2"}, {})]
+    assert len(index_tests((), (replace(tests, contradictions=tuple(lost)),))[tests.basis.description_sha256].contradictions) == 4
+    assert [kept_case(text) for text in ("case 0 0 0", "case 0\x00", "c" * (CASE_LIMIT + 1))] == ["case 0 0 0", None, None]

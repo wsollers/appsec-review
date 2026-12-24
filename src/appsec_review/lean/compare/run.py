@@ -1053,8 +1053,10 @@ class Comparer:
             fits = [(self.descriptions[d].assumption_id, *rest) for d, *rest in check_calls(there, here, context)]
             # Lean reports on the descriptions of every function in the group.
             fits = [x for x in fits if x[0] in r.described and not r.described[x[0]].not_run]
+            # The real function answers again when a later comparison repeats the input.
+            text = replace(case, answers="").line("case", 0) if any(x[2] == "contradicted" for x in fits) else ""
             for assumption, call, result, clause, seen in fits:
-                r.described[assumption].add(case.line(str(i), 0), call, result, clause, seen)
+                r.described[assumption].add(text, call, result, clause, seen)
             row["calls"] = [list(x) for x in fits]
             if (text := p.saved.get(i)) is not None:
                 row["again"] = _digest(text)

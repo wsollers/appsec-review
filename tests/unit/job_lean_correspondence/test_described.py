@@ -15,6 +15,7 @@ from appsec_review.lean.determination.bundle import CorrespondencePart
 from appsec_review.lean.determination.component import ElsewhereRow
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.model import (
+    CASE_LIMIT,
     BoundaryBody,
     BoundaryFunction,
     DescriptionTests,
@@ -106,6 +107,13 @@ def test_a_contradiction_names_the_function_and_the_input_and_is_a_result() -> N
     assert row.contradictions[0].case == "3 0 p 4 00000000" and row.contradictions[0].clause == "changes"
     assert done.records["parse"].level.value == "tested", "the answers were the real ones, so the comparison stands"
     assert gaps(done) == []
+
+
+@pytest.mark.parametrize("length, kept", [(50_000, True), (CASE_LIMIT + 1, False)], ids=["long", "too long"])
+def test_a_contradiction_has_its_input_or_none(length: int, kept: bool) -> None:
+    found = Contradiction("c" * length, 1, "changes", "byte 0 of object 0 was 00 and is 07")
+    done = run(target(), Fake({**ALL_GOOD, "parse": checks(checked=40, contradicted=1, contradictions=[found])}))
+    assert by_function(done)["parse"].contradictions[0].case == (found.case if kept else None)
 
 
 @pytest.mark.parametrize("fault, why", [

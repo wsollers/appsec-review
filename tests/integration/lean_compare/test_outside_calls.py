@@ -17,6 +17,7 @@ from appsec_review.container_runtime.executor import ContainerExecutor
 from appsec_review.lean.compare import run
 from appsec_review.lean.compare.answers import At, read_answers
 from appsec_review.lean.compare.controls import CONTROLS, printer_for
+from appsec_review.lean.compare.inputs import read_case
 from appsec_review.lean.compare.judge import Run, ended_itself
 from appsec_review.lean.compare.run import Comparer, Comparison, recorded
 from appsec_review.lean.contracts import LEAN_IMAGE_TAG_DEFAULT
@@ -454,6 +455,8 @@ def test_a_wrong_description_is_contradicted_by_the_clause_that_is_wrong(
     checks = results[caller(symbol)].described[f"wrong:{symbol}"]
     assert checks.contradicted > 0
     assert {c.clause for c in checks.contradictions} == {DESCRIBED[symbol][2][1]}
+    kept = [(c.case, read_case(c.case)) for c in checks.contradictions]
+    assert all(case.line("case", 0) == text and not case.answers for text, case in kept), "it can run again"
 
 
 def test_a_call_that_the_description_leaves_out_counts_neither_way(results: dict[str, Comparison]) -> None:

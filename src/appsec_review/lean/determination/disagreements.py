@@ -27,12 +27,12 @@ from appsec_review.storage.atomic import canonical_json_sha256
 from .identity import DocumentRef
 from .inventory import CallGraph
 from .model import (
-    CASE_LIMIT,
     FunctionCorrespondence,
     ModelDisagreement,
     ModelFunction,
     ModelManifest,
     RanFunction,
+    kept_case,
 )
 from .vocabulary import DependencyKind, DisagreementKind
 
@@ -73,7 +73,7 @@ def model_disagreement(kind: DisagreementKind, function_id: str, manifest: Model
                                   claim.sha256 if claim is not None else None, seen if case is None else case])
     return ModelDisagreement(f"disagreement:{name}", manifest.snapshot, kind, manifest.contract.id, code, test_sha256,
                              functions, ran is not None, claim,
-                             case if case is not None and len(case) <= CASE_LIMIT else None, seen[:_SEEN_LIMIT],
+                             None if case is None else kept_case(case), seen[:_SEEN_LIMIT],
                              log_sha256, _made_by(manifest))
 
 

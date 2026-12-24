@@ -52,8 +52,13 @@ DESCRIPTION_TESTS_SCHEMA = "appsec-review/lean-description-tests/1"
 MODEL_DISAGREEMENT_SCHEMA = "appsec-review/lean-model-disagreement/1"
 NOT_EXAMINED = "nothing has looked at that code"
 _HELD_RE = re.compile(r"Held [0-9]+")
-#: The longest input that a disagreement keeps. A connection object of DDNet alone needs about 70 KB.
+#: The longest input that a record keeps. A connection object of DDNet alone needs about 70 KB.
 CASE_LIMIT = 4 * 1024 * 1024
+
+
+def kept_case(line: str) -> str | None:
+    """An input as a record keeps it: unchanged, or not at all."""
+    return line if len(line) <= CASE_LIMIT and line.isprintable() else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1195,7 +1200,7 @@ class Contradiction:
     """A call of the real function that its description allows, with an answer that it rules out.
 
     ``case`` is the input of ``function_id`` as the native test program reads it, so that a corrected description can
-    be tested with it again. It is None if the input was too long to keep.
+    be tested with it again. It is None if the input was not kept.
     """
 
     function_id: str

@@ -29,6 +29,7 @@ from appsec_review.lean.determination.model import (
     DescriptionTests,
     FunctionCorrespondence,
     NativeBuild,
+    kept_case,
 )
 from appsec_review.lean.determination.outside import Outside, Signature
 from appsec_review.lean.determination.render import code_behind
@@ -38,8 +39,6 @@ from appsec_review.lean.extract.inventory import printable
 LATER = "not checked in this round: "
 #: The reason when the comparison ran and could have checked the calls.
 NEVER_CALLED = "no compared input called it"
-#: The longest input a contradiction holds. The transcript has every input.
-LONGEST_CASE = 10_000
 
 
 @dataclass(frozen=True)
@@ -111,14 +110,10 @@ def from_comparison(state: DecisionState, harness: Harness, row: Described, reco
         tests_id(row.assumption.assumption_id, record), state.manifest.snapshot, row.ref,
         NativeBuild(harness.compiler, result.arguments, harness.image.name, result.binaries["address"]),
         GENERATOR, result.seed, checks.checked, checks.not_covered,
-        tuple(Contradiction(record.function_id, _case(found.case), found.call, found.clause, printable(found.seen))
+        tuple(Contradiction(record.function_id, kept_case(found.case), found.call, found.clause, printable(found.seen))
               for found in checks.contradictions),
         None, result.transcript_sha256, cost, sum(checks.undecided.values()),
         basis_of(row.assumption, state.contract, record))
-
-
-def _case(text: str) -> str:
-    return printable(text, LONGEST_CASE) if len(text) <= LONGEST_CASE else f"case {text.split()[0]} of the transcript"
 
 
 def outdated_answers(state: DecisionState, record: FunctionCorrespondence, rows: Mapping[str, Described],

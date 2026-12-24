@@ -137,8 +137,9 @@ def index_tests(parts: Iterable[ComparedPart],
     seen = {}
     for tests in sorted((*current, *still_counting(earlier, current)), key=lambda row: row.ref.sha256):
         for item in tests.contradictions:
+            # Without its input, what was seen has to tell one call from another.
             seen.setdefault((tests.basis.description_sha256, tests.basis.contract_id, item.function_id, item.case or "",
-                             item.call, item.clause), (tests, item))
+                             item.call, item.clause, item.seen if item.case is None else ""), (tests, item))
     for _, (tests, item) in sorted(seen.items(), key=lambda row: row[0]):
         of(tests.basis, tests.assumption.id).contradictions.append(FoundContradiction(tests.basis.contract_id, item))
     reasons: dict[str, set[str]] = {}
