@@ -1403,28 +1403,35 @@ for each finding.
     limit that isn't shown leaves a refutation undecided and never affects a confirmation.
   - **Every run:** the fix so that the statement check asks the fallback models too. A `yes` of such a model
     [supports no refutation](#testing-the-checking-agent).
-  - **Every run:** the repeated test of `358f7465d` and `ac5ffb071`, for callers that are missing and functions that
-    are handed to a library. The report counts `caller_without_source` separately, like every other reason.
-  - **Every run:** the repeated test of `63d4fdf18` and `828c4d780`, for recorded differences between a model and its
-    compiled code, also for those that the comparison itself finds. It also isn't shown yet that every function that
-    runs inlined is listed.
+  - **Every run:** the fix for three more gaps in the question about callers, which the repeated test of `358f7465d`
+    and `ac5ffb071` found, and then another repeated test. The report counts `caller_without_source` separately, like
+    every other reason.
+  - **Every run:** evidence that every function that runs inlined is listed. Otherwise a recorded difference between a
+    model and its compiled code could miss one. The rest of `63d4fdf18` and `828c4d780` passed its repeated test.
   - **Every run:** the fix so that a refutation needs at least one conclusively compared input that reached the
     claimed place. Without it, a finding could be refuted from a model that was never tested there. Until then, the
     job that decides has to refuse a refutation if no compared input covered the claimed line. That part isn't
     published yet either.
-  - **Every run:** the repeated test of `a001e9929`, for functions described as always throwing.
   - **Every run:** the fix for outside functions that return a new object through a pointer argument. They are only
     compared without an object today.
   - **Every run:** the fix for a description that a real function broke during the search. Today it stops only
     findings whose functions the searched one can reach. Others that rest on the same description can still be
-    refuted.
+    refuted. The fix also has to cover a contract whose list of differences is damaged and whose record is missing.
+    Then no claim of another contract may be refuted either.
   - **Only runs that continue an earlier round:** the fix so that the input that broke a description runs again with
     the corrected text.
+  - **Only runs that continue an earlier round:** the fix so that after a change of the code only new code of the
+    function itself lets a recorded difference end. Today a changed translator or support library is enough.
+  - **Only runs that continue an earlier round:** the fix so that a new initial value of a global variable that can
+    change asks the questions about callers and the program again.
   - **DDNet:** the comparison of the models that the two builds give, one with the header that CMake precompiled and
     one with its text included. The fix itself is in `4ee1b70cf` and `bd8a7aa88`. An earlier version of this plan
     named `f7f21112f`, which changed nothing for DDNet.
   - **DDNet:** the contract conditions for memory that lines of the log change, in the contracts for `packet`,
     `connection` and `server`.
+  - **DDNet:** the fix so that the search for a counterexample can place variables that only a condition of the
+    contract names (`in_variable`, from `bee15604e`). Until then, a finding stays undecided if a condition of its
+    function always needs such a variable.
   - **DDNet:** the fix for the limit of the object analysis, which `DDNet-Server` reaches.
   - **DDNet:** the fix for C++ files that the target's own build generates (8 in 20.2.1). The model job leaves them out
     without counting them as unread. So it doesn't see callers in them, and a refutation could rest on a list of
@@ -1438,8 +1445,9 @@ for each finding.
   scored run doesn't need it. Without it, the report says that this count is missing.
 - **What ends a contradiction**, as the coordinator decided:
     - *A difference in results* between a model and its compiled code ends for a function only after the same input
-      ran again and both agreed. If any code has changed since, the function's own code, the translator or its support
-      library must also be new. Otherwise the findings that rest on it stay undecided.
+      ran again and both agreed. If any code has changed since, the function's own code must also be new. A new
+      translator or support library isn't enough then. Otherwise the findings that rest on it stay undecided. A
+      corrected description doesn't end such a difference.
     - *A description that the real function broke* is recorded with its text, and ends when the text is corrected.
 - **The run must have reviewed the source the list is about.** The scorer refuses a run if none of the list's findings
   belongs to the source it reviewed. Such a run is no result, for the same reason as a run without contracts (below).
@@ -1748,3 +1756,4 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | At the coordinator's request: two more commits are required for every run, and two more for DDNet. The fix for precompiled headers was named wrongly and is corrected. Three entries now name the gaps that repeated tests found, and one entry is new. The repeated test of `73d10e02a` passed in all 30 cases. Labels, lists, outcomes and thresholds are unchanged | The gaps could let a wrong refutation stand. No pipeline or tool result on any finding existed |
 | 2026-12-23 | Added how CBMC, ESBMC and the sanitizers search, and which of their checks count, with the hash of the script that runs them. The report also shows the reading that is best for the tools, and a verdict that depends on it is "not enough evidence". Registered how the conditions of the harnesses were sorted (`sorted_conditions_sha256`). The packages that the sorting agents got were fixed before any of them answered (`428e9c0f50de12030e13610ee53621aa236682d288e1058e98d10cbd20887f0d`). Budgets, labels, lists and thresholds are unchanged | The rules have to be fixed before the first result exists. No pipeline or tool result on any finding existed |
 | 2026-12-23 | At the coordinator's request: 12 more commits are required for every run and two more for DDNet. The repeated tests of `2cf1f5604` and `fe514ea25` passed. Three entries are new, one of them only for runs that continue an earlier round. Such a run now has to be named as one. The plan says what ends a contradiction. The list of functions in the published contract for the console of DDNet was checked and is complete. Labels, lists, outcomes and thresholds are unchanged | Most of the gaps could let a wrong refutation stand. No pipeline or tool result on any finding existed |
+| 2026-12-23 | At the coordinator's request: the repeated tests of `a001e9929`, `63d4fdf18` and `828c4d780` passed. The one of `358f7465d` and `ac5ffb071` found three more gaps, so its entry stays open. Three entries are new: two for runs that continue an earlier round and one for DDNet. The rule for what ends a contradiction is stricter: after a change of the code, a new translator or support library is no longer enough. Labels, lists, outcomes and thresholds are unchanged | Most of the gaps could let a wrong refutation stand. CBMC, ESBMC and the sanitizers were running, and nobody had opened a result |
