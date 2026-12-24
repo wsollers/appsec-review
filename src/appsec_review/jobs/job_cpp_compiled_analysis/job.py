@@ -143,6 +143,10 @@ BINARY_RECORDS_MAX_BYTES = 512 * 1024 * 1024
 NATIVE_CPP_CPUS = "4"
 NATIVE_CPP_MEMORY = "4g"
 NATIVE_CPP_TIMEOUT_SECONDS = 1800
+# Clang writes one syntax tree dump of every included header per translation unit, so this step's
+# time grows with the unit count. Units the limit cuts off stay named gaps.
+NATIVE_CPP_AST_SECONDS_PER_UNIT = 20
+NATIVE_CPP_AST_TIMEOUT_MAX_SECONDS = 7200
 NATIVE_CPP_PIDS_LIMIT = 512
 _DEFAULT_CONTAINER_EXECUTOR = ContainerExecutor
 _SKIPPED_UPSTREAM_STATUSES = frozenset({
@@ -835,7 +839,7 @@ class _NativeCppCatalog:
         base_timeout = int(getattr(self._base, "admission_timeout_seconds", 3600))
         if base_timeout < 3600:
             return base_timeout
-        return max(base_timeout, INFER_TIMEOUT_SECONDS + NATIVE_CPP_TIMEOUT_SECONDS + 1800)
+        return max(base_timeout, INFER_TIMEOUT_SECONDS + NATIVE_CPP_AST_TIMEOUT_MAX_SECONDS + 1800)
 
     def tool(self, tool_id: str) -> ToolImage:
         if tool_id == self._target_tool_id:
@@ -843,18 +847,26 @@ class _NativeCppCatalog:
         return self._base.tool(tool_id)
 
 
+def _native_cpp_timeout_seconds(mode: str, translation_units: int) -> int:
+    if mode != "ast":
+        return NATIVE_CPP_TIMEOUT_SECONDS
+    return max(NATIVE_CPP_TIMEOUT_SECONDS,
+               min(translation_units * NATIVE_CPP_AST_SECONDS_PER_UNIT, NATIVE_CPP_AST_TIMEOUT_MAX_SECONDS))
+
+
 class _NativeCppExecutor(ContainerExecutor):
     """Run ``tool-native-cpp`` with staged ``native.py``, raised bounds, and live derived build images when present."""
 
     def __init__(self, catalog: Any, run_root: Path, *, repository_root: Path,
                  metadata_root: Path | None = None,
-                 build_receipt: Mapping[str, Any] | None = None, **kwargs: Any):
+                 build_receipt: Mapping[str, Any] | None = None,
+                 timeout_seconds: int = NATIVE_CPP_TIMEOUT_SECONDS, **kwargs: Any):
         base_tool = catalog.tool("tool-native-cpp")
         upgraded = replace(
             base_tool,
             cpus=NATIVE_CPP_CPUS,
             memory=NATIVE_CPP_MEMORY,
-            timeout_seconds=max(base_tool.timeout_seconds, NATIVE_CPP_TIMEOUT_SECONDS),
+            timeout_seconds=max(base_tool.timeout_seconds, timeout_seconds),
             pids_limit=max(base_tool.pids_limit, NATIVE_CPP_PIDS_LIMIT),
         )
         self._fallback_tool = upgraded
@@ -936,7 +948,7 @@ def _lookup_build_receipt(unit: UnitContext, case_id: str) -> Mapping[str, Any] 
 
 
 def _run_tool(unit: UnitContext, case_id: str, argv: tuple[str, ...], executor_factory=None,
-              label: str = "") -> Mapping[str, Any]:
+              label: str = "", *, translation_units: int = 0) -> Mapping[str, Any]:
     root = _case_root(unit, case_id)
     if executor_factory is not None:
         executor = executor_factory(unit)
@@ -946,6 +958,7 @@ def _run_tool(unit: UnitContext, case_id: str, argv: tuple[str, ...], executor_f
             repository_root=unit.job.repository_root,
             metadata_root=getattr(unit.job, "metadata_root", None),
             build_receipt=_lookup_build_receipt(unit, case_id),
+            timeout_seconds=_native_cpp_timeout_seconds(argv[0], translation_units),
         )
     else:
         executor = ContainerExecutor(load_catalog(unit.job.repository_root), unit.job.run_root)
@@ -1286,7 +1299,8 @@ def _run_replay_with_dedup(
 
     if len(to_execute_positions) == len(subset):
         replay_artifact = _write_replay_json_artifact(unit, root, mode, subset) if write_subset_file else None
-        execution = _run_tool(unit, case_id, (mode,), executor_factory, label=label)
+        execution = _run_tool(unit, case_id, (mode,), executor_factory, label=label,
+                              translation_units=len(subset))
         if not execution["timed_out"] and not execution["oom_killed"] and execution["exit_code"] in (0, 2):
             receipt_path = destination / "receipt.json"
             if receipt_path.is_file() and not receipt_path.is_symlink():
@@ -1358,7 +1372,8 @@ def _run_replay_with_dedup(
 
     exec_subset = [subset[pos] for pos in to_execute_positions]
     _write_replay_json_artifact(unit, root, mode, exec_subset)
-    execution = _run_tool(unit, case_id, (mode,), executor_factory, label=label)
+    execution = _run_tool(unit, case_id, (mode,), executor_factory, label=label,
+                          translation_units=len(exec_subset))
     receipt_path = destination / "receipt.json"
     assembled_ok = False
     if (
@@ -1449,7 +1464,8 @@ def _run_replay_with_dedup(
         else:
             (root / seeded.REPLAY[mode]).unlink(missing_ok=True)
             replay_artifact = None
-        return replay_artifact, _run_tool(unit, case_id, (mode,), executor_factory, label=label)
+        return replay_artifact, _run_tool(unit, case_id, (mode,), executor_factory, label=label,
+                                          translation_units=len(subset))
 
     if write_subset_file:
         replay_artifact = _write_replay_json_artifact(unit, root, mode, subset)
