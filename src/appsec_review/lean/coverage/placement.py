@@ -15,7 +15,7 @@ import re
 from typing import Any
 
 from appsec_review.debug_symbols.filtering import is_third_party_path
-from appsec_review.lean.determination.identity import symbol_key
+from appsec_review.lean.determination.identity import source_of_unit, symbol_key
 
 from .binaries import Binary, BinaryEvidence, CLONE, DebugFunction
 
@@ -40,6 +40,11 @@ class Wanted:
     @property
     def key(self) -> str:
         return symbol_key(self.name, self.unit)
+
+    @property
+    def compiled_file(self) -> str | None:
+        """The source file of ``unit``. Binaries do not tell several versions of a file apart."""
+        return self.unit and source_of_unit(self.unit)
 
     @property
     def mangled(self) -> bool:
@@ -115,13 +120,13 @@ class Matcher:
             states.add(UNCLEAR)
         status = next((state for state in (IN_BINARY, INLINED, UNCLEAR) if state in states),
                       IN_NONE if self.evidence.images else NOT_CHECKED)
-        compiled = [row for row in self.evidence.compiled(wanted.name) if wanted.unit in (None, row.unit)]
+        compiled = [row for row in self.evidence.compiled(wanted.name) if wanted.compiled_file in (None, row.unit)]
         return Placement(wanted, status, rows, elsewhere, compiled)
 
     def _same(self, wanted: Wanted, row: DebugFunction) -> bool | None:
         """Whether the debug information describes this very function. ``None`` means it does not say."""
         if wanted.unit is not None:
-            return None if row.unit is None else row.unit == wanted.unit
+            return None if row.unit is None else row.unit == wanted.compiled_file
         if wanted.mangled:
             return True
         return None if row.path is None else row.path == wanted.path
@@ -131,7 +136,7 @@ class Matcher:
         origins = [row for row in self.evidence.compiled(wanted.name) if image.sha256 in self.evidence.images_of(row)]
         if len(origins) != 1 or origins[0].unit is None:
             return None
-        return origins[0].unit == (wanted.unit or wanted.path)
+        return origins[0].unit == (wanted.compiled_file or wanted.path)
 
     def _in_image(self, wanted: Wanted, image: Binary) -> Found:
         symbols = image.symbols.get(wanted.name, [])
@@ -210,8 +215,8 @@ class Matcher:
     def _not_linked(self, wanted: Wanted, image: Binary) -> bool:
         """The build record names every object file of this program, and none was compiled from this file."""
         linked = self._linked.get(image.sha256, set())
-        unit = wanted.unit or (wanted.path if wanted.path and not wanted.path.endswith((".h", ".hh", ".hpp", ".hxx",
-                                                                                        ".inl", ".ipp", ".tpp")) else None)
+        header = wanted.path is None or wanted.path.endswith((".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp", ".tpp"))
+        unit = wanted.compiled_file or (None if header else wanted.path)
         return bool(linked) and "(unknown)" not in linked and unit is not None and unit not in linked
 
 
