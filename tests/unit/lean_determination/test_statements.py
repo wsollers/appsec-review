@@ -9,9 +9,9 @@ import pytest
 
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.expressions import Scope, condition, show, situations, truth
-from appsec_review.lean.determination.helper_module import with_definitions
+from appsec_review.lean.determination.helper_module import used_definitions, with_definitions
 from appsec_review.lean.determination.model import ModelVariable
-from appsec_review.lean.determination.proposition import Property
+from appsec_review.lean.determination.proposition import LeanStatement, Property
 from appsec_review.lean.determination.render import NotRendered
 from tests.unit.lean_determination.examples import ROOT, Target, claim, lead
 from tests.unit.lean_determination.scenes import COPY, NO_UB, SCALE, Scene, T, ensures, left_open
@@ -26,6 +26,11 @@ def definition(source: str, name: str) -> str:
     found = re.search(rf"^def {name}[ :].*?(?=\n\n)", source, re.MULTILINE | re.DOTALL)
     assert found is not None
     return found.group()
+
+
+def whole(statement: LeanStatement) -> str:
+    """The statement and the shared definitions it uses, with the instances that Lean needs."""
+    return "\n\n".join((statement.source, *used_definitions(statement), ""))
 
 
 def test_spelling_does_not_change_the_statement() -> None:
@@ -195,7 +200,7 @@ def test_only_a_normal_return_can_meet_a_statement(asked: Property) -> None:
     So no statement may ask for the absence of one kind of fault. Every outcome that the support
     library has, apart from a normal return, makes ``Holds`` false.
     """
-    source = with_definitions(Scene.of(*NEEDS).statement(asked))
+    source = whole(Scene.of(*NEEDS).statement(asked))
     assert "| .ok r a => q r a\n  | _ => False" in definition(source, "returned'")
     assert definition(source, "Holds").endswith("returned' (outcome fuel' mem' p n out cap) (Claimed mem' p n out cap)")
     assert definition(source, "statement").endswith(
@@ -490,7 +495,7 @@ def body(source: str, name: str) -> str:
 ], ids=["no-undefined-behaviour", "postcondition", "bounded-output", "guarded-effect", "effect-in-the-result"])
 def test_exception_is_accepted_only_when_chosen(asked: Property, after_a_throw: str) -> None:
     scene = Scene.of(*NEEDS)
-    chosen, plain = (with_definitions(scene.statement(replace(asked, may_throw=on))) for on in (True, False))
+    chosen, plain = (whole(scene.statement(replace(asked, may_throw=on))) for on in (True, False))
     assert "| .threw .. => isFalse" in plain and "Thrown" not in plain
     assert after_a_throw in body(chosen, "Thrown") and "result'" not in body(chosen, "Thrown")
     assert body(chosen, "Claimed") == body(plain, "Claimed")
@@ -556,10 +561,10 @@ STOPPING = Scene.of(*NEEDS).ending("assert_failed", "_ZSt9terminatev", "abort")
     Property(T.BOUNDED_OUTPUT, measure="result.toNat", bound="100", may_abort=True)],
     ids=lambda row: row.template.value)
 def test_stop_is_accepted_only_when_chosen_and_only_in_functions_that_end_the_program(asked: Property) -> None:
-    plain = with_definitions(STOPPING.statement(replace(asked, may_abort=False)))
-    assert plain == with_definitions(Scene.of(*NEEDS).statement(replace(asked, may_abort=False)))
+    plain = whole(STOPPING.statement(replace(asked, may_abort=False)))
+    assert plain == whole(Scene.of(*NEEDS).statement(replace(asked, may_abort=False)))
     assert "| .aborted .. => isFalse" in plain and "Stopped" not in plain
-    chosen = with_definitions(STOPPING.statement(asked))
+    chosen = whole(STOPPING.statement(asked))
     assert body(chosen, "Place") == " ∨ ".join(
         f'by\' = "{name}"' for name in ("abort", "assert_failed", "std::terminate"))
     assert "(Stopped mem' p n out cap)" in body(chosen, "Holds")
@@ -570,7 +575,7 @@ def test_stop_is_accepted_only_when_chosen_and_only_in_functions_that_end_the_pr
 
 
 def test_stop_and_exception_are_separate_choices() -> None:
-    both, throws, stops = (with_definitions(STOPPING.statement(row)) for row in (
+    both, throws, stops = (whole(STOPPING.statement(row)) for row in (
         replace(THROWS, may_abort=True), THROWS, STOPS))
     assert body(both, "Holds").endswith("(Thrown mem' p n out cap) (Stopped mem' p n out cap)")
     assert "| .threw _ a => t a" in both and "| .aborted w a => s w a" in both
