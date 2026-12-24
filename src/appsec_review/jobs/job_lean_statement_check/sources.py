@@ -54,6 +54,7 @@ _INCLUDE = re.compile(r'\s*#\s*(?:include|import)\s*(?:"([^"]+)"|<([^>]*/[^>]+)>
 _REFERENCE = re.compile(r"(.+?):([1-9]\d{0,8})(?:-([1-9]\d{0,8}))?")
 _NAMES_IN = re.compile(r"([^\s:]+\.\w+)(?::\s*|\s+)(\S.*)", re.DOTALL)
 _LAMBDA = re.compile(r"\((?:unnamed|lambda)[^()]*\)::operator\(\)")
+_HAND_ON = "THESE NAME IT WITHOUT CALLING IT, SO THEY MAY GIVE IT TO A LIBRARY THAT CALLS IT"
 _PASSED_ON = re.compile(r"\b[A-Za-z_]\w*\b(?!\s*[(<])")
 _STARTS_THREAD = re.compile(r"thread_?(?:create|new|start|spawn)|create_?thread|thrd_create|_M_start_thread|_beginthread"
                             r"|GOMP_parallel|__kmpc_fork_call", re.IGNORECASE)
@@ -126,6 +127,7 @@ class Code:
     _written: dict[str, set[int]] = field(init=False)
     _signatures: Signatures | None = field(init=False, default=None)
     _sure: dict[str, set[str]] | None = field(init=False, default=None)
+    _handing: dict[str, set[str]] | None = field(init=False, default=None)
 
     def __post_init__(self) -> None:
         problems = check_manifest(self.manifest, self.contract)
@@ -193,6 +195,28 @@ class Code:
                         item.key for item in around if (item.end_line or 0) - (item.start_line or 0) == inner)
             self._sure = sure
         return frozenset(self._sure.get(key, ()))
+
+    def handing_on(self, key: str) -> frozenset[str]:
+        """The target's functions that name this one without calling it, so that they may give it to other code.
+
+        A library can call what it is given, and no list of callers has that.
+        """
+        if self._handing is None:
+            taken, self._handing = dict[str, list[str]](), {}
+            for row in self.graph.inventory.functions:
+                if row.in_target and row.address_taken:
+                    taken.setdefault(row.qualified_name.rsplit("::", 1)[-1], []).append(row.key)
+            for row in self.graph.inventory.functions if taken else ():
+                for word in self._named_only(row) & taken.keys():
+                    for named in taken[word]:
+                        self._handing.setdefault(named, set()).add(row.key)
+        return frozenset(self._handing.get(key, ())) - {key}
+
+    def _named_only(self, row: FunctionFingerprint) -> set[str]:
+        if not row.in_target or row.source_path is None or row.start_line is None:
+            return set()
+        lines = self.files.lines(row.source_path) or ()
+        return set(_PASSED_ON.findall("\n".join(lines[row.start_line - 1:row.end_line or row.start_line])))
 
     def passed_on(self, keys: Iterable[str]) -> tuple[str, ...]:
         """The target's functions that these name without calling them, such as a callback they hand over."""
@@ -413,14 +437,16 @@ class _Shown:
         for unit in graph.inventory.incomplete_units:
             self.note(f"{unit.path} could not be compiled, so callers in it are not known.")
         for key in called:
-            row = graph.rows[key]
+            row, handing = graph.rows[key], self._code.handing_on(key)
             if not graph.callers(key):
                 self.note(f"Nothing in the source calls {_name(row)}.")
             if row.address_taken:
                 self.note(f"{_name(row)} may also be called through a pointer. Every function that makes "
                           "such calls counts as a caller here.")
+            if handing:
+                self.note(_listing(f"{_HAND_ON}, {_name(row)}", [_place_of(graph.rows[item]) for item in sorted(handing)]))
         if all_of_them:
-            sure = tuple(_nearest_first(called, self._code.sure_callers))
+            sure = tuple(_nearest_first(called, lambda key: self._code.sure_callers(key) | self._code.handing_on(key)))
             passed_on = self._code.passed_on((*called, *sure))
             self.functions(sure, "which can reach the function in question")
             self.functions(passed_on, "which code that can reach the function in question passes on")
@@ -430,6 +456,9 @@ class _Shown:
         else:
             self.functions(sorted({row for key in called for row in graph.callers(key)} - set(called)),
                            "which calls the function in question")
+            handing_on = sorted({row for key in called for row in self._code.handing_on(key)} - set(called))
+            self.functions(handing_on, "which hands on the function in question")
+            self.sure.update(dict.fromkeys(handing_on))
 
     def _whole(self, key: str) -> bool:
         row = self._code.graph.rows[key]
@@ -665,7 +694,10 @@ def for_assumption(code: Code, assumption: ExternalAssumption, others: Mapping[s
         shown.callers(relying, all_of_them=True)
         if threads:
             _threads(code, shown, starts)
-        else:
+        elif assumption.kind is AssumptionKind.CALLER_OBLIGATION and not of_callers:
+            groups += _brings(code, shown, relying)
+            _name_without_source(code, shown, _without_source(code, relying))
+        if not threads:
             shown.note("This is about the whole program. Only the functions it lists, those that rely on it, and "
                        "what can reach them were chosen to be shown.")
     shown.functions(relying, "which relies on this")
@@ -828,7 +860,8 @@ def _further_up(code: Code, shown: _Shown, called: Iterable[str]) -> SourceList:
     They are named and not shown, because an answer must not rest on code that the condition does not record.
     They matter when a caller only hands on what it was given.
     """
-    callers = {row for key in code.graph.rows.keys() & set(called) for row in code.graph.callers(key)}
+    callers = {row for key in code.graph.rows.keys() & set(called)
+               for row in code.graph.callers(key) | code.handing_on(key)}
     names = [_place_of(row) for row in sorted(_next_written(code, callers, code.graph.callers), key=lambda row: row.key)
              if shown.is_missing(row.key) and not shown.is_named(row.key)]
     if names:
