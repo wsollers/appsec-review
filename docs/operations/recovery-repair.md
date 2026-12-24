@@ -83,6 +83,9 @@ such a file counts, even a comment.
 - Container images. After an image change, restart from the first Lean job that uses the image.
 - `job_lean_finding_verification`, `job_lean_formalization` and `job_lean_history`. No finding is dismissed because
   of them, so they follow the general rule.
+- How the reports show a decision: `jobs/lean_decisions.py`, `reporting/lean_marks.py` and `reporting/suite/`. The two
+  report jobs have no key. After a fix there, restart from `job_lean_coverage_indexing`, which both read. Otherwise
+  the reports keep the old marks.
 
 **Before you resume:**
 
