@@ -8,14 +8,15 @@ source the checker never saw.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import os
 from pathlib import Path
 import posixpath
 import re
 from types import MappingProxyType
 
-from appsec_review.jobs.job_lean_statement_check.included_text import text_includes
+from appsec_review.jobs.job_lean_statement_check.function_lines import function_lines, places_of
+from appsec_review.jobs.job_lean_statement_check.included_text import Around, text_includes
 from appsec_review.jobs.job_lean_statement_check.signatures import Signatures
 from appsec_review.jobs.job_lean_statement_check.thread_notes import RUNS_FIRST, STARTS, thread_notes
 from appsec_review.lean.determination.claims import Claim
@@ -55,7 +56,16 @@ _PART_OF_CALLERS = "READ EACH OF THESE AS PART OF EVERY FUNCTION THAT CALLS IT"
 _NO_SOURCE = "NO SOURCE HERE, BUT THEY CALL THE FUNCTION DIRECTLY"
 _NO_SOURCE_ABOVE = "NO SOURCE HERE, BUT THEY CAN REACH THE FUNCTION THROUGH ONE OF ITS CALLERS"
 _INCLUDE = re.compile(r'\s*#\s*(?:include|import)\s*(?:"([^"]+)"|<([^>]*/[^>]+)>)')
+_ANY_INCLUDE = re.compile(r'\s*#\s*(?:include|import|include_next)\s*("[^"]+"|<[^>]+>)')
 _INCLUDED_FILE = re.compile(r'"([^"]+)"|<([^>]+)>')
+_NOT_FOLLOWED = "SHOWN FILES INCLUDE THESE, WHICH ARE NOT SHOWN BECAUSE IT IS NOT CERTAIN WHICH FILE IS MEANT"
+_MISSING_TEXT = {
+    Around.TEXT: "What {place} takes in there with #include, {file}, did not fit.",
+    Around.MEMBERS: "{file} did not fit. The #include at {place} takes members of a class from there, so their types, "
+                    "sizes, initial values and functions are not known, and neither is the size of the class.",
+    Around.VALUES: "{file} did not fit. The #include at {place} takes values of an enumeration from there, so these "
+                   "values and those that follow them in the enumeration are not known.",
+}
 _REFERENCE = re.compile(r"(.+?):([1-9]\d{0,8})(?:-([1-9]\d{0,8}))?")
 _NAMES_IN = re.compile(r"([^\s:]+\.\w+)(?::\s*|\s+)(\S.*)", re.DOTALL)
 _LAMBDA = re.compile(r"\((?:unnamed|lambda)[^()]*\)::operator\(\)")
@@ -84,7 +94,7 @@ class SourceFiles:
         self._generated = tuple(sorted(generated))
         self._root = Path(root).resolve(strict=True)
         self._lines: dict[str, tuple[str, ...] | None] = {}
-        self._taken_in: dict[str, tuple[tuple[int, str, str | None, bool], ...]] = {}
+        self._taken_in: dict[tuple[str, Around], tuple[tuple[int, str, Around, str | None, bool], ...]] = {}
         self._by_name: dict[str, list[str]] | None = None
 
     def lines(self, path: str) -> tuple[str, ...] | None:
@@ -105,25 +115,39 @@ class SourceFiles:
 
     def _included(self, path: str, quoted: str | None, other: str) -> tuple[str | None, bool]:
         """The file that an include means, and whether it is certain that no other folder has another one."""
-        name = posixpath.normpath(quoted or other)
-        beside = posixpath.normpath(posixpath.join(posixpath.dirname(path), name))
+        beside = posixpath.normpath(posixpath.join(posixpath.dirname(path), quoted or other))
         if quoted and self.tree.content(beside) is not None:
             return beside, True
-        matches = [row for row in self._named(posixpath.basename(name)) if f"/{row}".endswith(f"/{name}")]
+        matches = self._matching(quoted or other)
         return (matches[0], matches[0] in self._generated) if len(matches) == 1 else (None, False)
 
-    def taken_in(self, path: str) -> tuple[tuple[int, str, str | None, bool], ...]:
+    def _matching(self, name: str) -> list[str]:
+        name = posixpath.normpath(name)
+        return [row for row in self._named(posixpath.basename(name)) if f"/{row}".endswith(f"/{name}")]
+
+    def not_followed(self, path: str) -> Iterator[tuple[int, str]]:
+        """The includes for which ``included`` has no file, with the reason, but not those of a library."""
+        for number, line in enumerate(self.lines(path) or (), 1):
+            found = _ANY_INCLUDE.match(line)
+            if found is None or (known := _INCLUDE.match(line)) and self._included(path, known[1], known[2])[0]:
+                continue
+            files = self._matching(found[1][1:-1])
+            if files or found[1][0] == '"':
+                yield number, f"{found[1]} in {path} ({' or '.join(files[:5]) or 'not in the source'})"
+
+    def taken_in(self, path: str, around: Around) -> tuple[tuple[int, str, Around, str | None, bool], ...]:
         """The includes that put their text into the middle of something, such as the rows of a table.
 
-        Each has its line, what it names, the file that it means and whether that is certain.
+        Each has its line, what it names and stands in, the file that it means and whether that is certain.
+        ``around`` is what the text of ``path`` is itself taken into.
         """
-        if path not in self._taken_in:
-            rows = list[tuple[int, str, str | None, bool]]()
-            for line, name in text_includes("\n".join(self.lines(path) or ())):
+        if (path, around) not in self._taken_in:
+            rows = list[tuple[int, str, Around, str | None, bool]]()
+            for line, name, inside in text_includes("\n".join(self.lines(path) or ()), around):
                 found = _INCLUDED_FILE.fullmatch(name)
-                rows.append((line, name, *(self._included(path, found[1], found[2]) if found else (None, False))))
-            self._taken_in[path] = tuple(rows)
-        return self._taken_in[path]
+                rows.append((line, name, inside, *(self._included(path, found[1], found[2]) if found else (None, False))))
+            self._taken_in[path, around] = tuple(rows)
+        return self._taken_in[path, around]
 
     def _named(self, name: str) -> list[str]:
         if self._by_name is None:
@@ -156,7 +180,8 @@ class Code:
     access: ObjectAccess | None = None
     threads: ThreadAccess | None = None
     _callees: dict[str, tuple[str, ...]] = field(init=False)
-    _written: dict[str, set[int]] = field(init=False)
+    _places: dict[str, frozenset[tuple[int, int]]] = field(init=False)
+    _outside: dict[str, tuple[int, ...]] = field(init=False, default_factory=dict)
     _signatures: Signatures | None = field(init=False, default=None)
     _sure: dict[str, set[str]] | None = field(init=False, default=None)
     _handing: dict[str, set[str]] | None = field(init=False, default=None)
@@ -180,11 +205,7 @@ class Code:
         keys = {row.function_id: row.key for row in self.manifest.functions}
         self._callees = {row.key: tuple(keys[name] for name in row.callees if name in keys)
                          for row in self.manifest.functions}
-        self._written = {}
-        for row in inventory.functions:
-            if row.in_target and row.source_path is not None and row.start_line is not None:
-                self._written.setdefault(row.source_path, set()).update(
-                    range(row.start_line, (row.end_line or row.start_line) + 1))
+        self._places = places_of(inventory)
 
     def key(self, function_id: str) -> str | None:
         row = self.manifest.function(function_id)
@@ -294,21 +315,24 @@ class Code:
         """The target's headers that a file includes, also through others."""
         return list(_nearest_first((path,), self.files.included))
 
-    def outside_functions(self, path: str) -> list[int]:
-        """The lines of a file that belong to no function: includes, constants, types and globals."""
-        written = self._written.get(path, set())
-        return [number for number in range(1, len(self.files.lines(path) or ()) + 1) if number not in written]
+    def outside_functions(self, path: str) -> tuple[int, ...]:
+        """The lines of a file that do not belong to functions alone: includes, constants, types and globals."""
+        if path not in self._outside:
+            lines = self.files.lines(path) or ()
+            own = function_lines("\n".join(lines), self._places.get(path, frozenset())).own
+            self._outside[path] = tuple(number for number in range(1, len(lines) + 1) if number not in own)
+        return self._outside[path]
 
-    def taken_in(self, path: str) -> list[tuple[int, str, str | None]]:
-        """The includes that complete the text around them: line, name and file.
+    def taken_in(self, path: str, around: Around = Around.DECLARATIONS) -> list[tuple[int, str, Around, str | None]]:
+        """The includes that complete the text around them: line, name, what they stand in, and file.
 
         The file is None if the source does not have it. The same goes for one that was only found by its name,
         unless compiled code comes from it: the build may have used another file with that name.
         """
         if self._compiled is None:
             self._compiled = frozenset(place.source_path for row in self.graph.inventory.functions for place in row.written_at)
-        return [(line, name, file if certain or file in self._compiled else None)
-                for line, name, file, certain in self.files.taken_in(path)]
+        return [(line, name, inside, file if certain or file in self._compiled else None)
+                for line, name, inside, file, certain in self.files.taken_in(path, around)]
 
     def words_outside_functions(self, path: str) -> set[str]:
         text = self.files.lines(path) or ()
@@ -390,6 +414,7 @@ class _Shown:
         self._size = 0
         self._notes: dict[str, None] = {}
         self._left: dict[tuple[str, int, int], str] = {}
+        self._taken: dict[tuple[str, int], str] = {}
         self._tried: dict[str, None] = {}
         self._deeper: dict[str, None] = {}
         self.sure: dict[str, None] = {}
@@ -530,39 +555,51 @@ class _Shown:
         return True
 
     def all_taken_in(self, paths: Iterable[str]) -> bool:
-        """Adds what these files include in the middle of the text outside functions. Says whether all of it is shown."""
-        pending = list(paths)
-        seen = set(pending)
-        while pending:
-            path = pending.pop()
-            outside = set(self._code.outside_functions(path))
-            for file in (file for line, _, file in self._code.taken_in(path) if line in outside):
-                if file is None or not self.all_outside_functions(file):
-                    return False
-                if file not in seen:
-                    seen.add(file)
-                    pending.append(file)
-        return True
+        """Adds what these files include in the middle of the text outside functions. Says whether that is enough."""
+        return not self._take_in({path: set(self._code.outside_functions(path)) for path in paths})
 
     def text_not_shown(self) -> list[str]:
-        """Adds what the lines shown include in the middle of something. Says what of it is not shown."""
-        whole = dict[str, bool]()
-        while files := {file for path, shown in self._lines.items() for line, _, file in self._code.taken_in(path)
-                        if line in shown and file is not None} - whole.keys():
-            for file in sorted(files):
-                whole[file] = self.all_outside_functions(file)
-                if not whole[file]:
-                    self._left.setdefault((file, 0, 0), f"What {file} declares outside functions did not fit.")
-        return [*self.text_without_source(),
-                *(f"What {path}:{line} takes in there with #include {name[:300]} did not fit."
-                  for path, shown in sorted(self._lines.items()) for line, name, file in self._code.taken_in(path)
-                  if line in shown and file is not None and not whole[file])]
+        """Adds what the lines shown include in the middle of something. Says what is missing to understand them."""
+        return self._take_in(self._lines)
 
-    def text_without_source(self) -> list[str]:
+    def _take_in(self, lines: Mapping[str, set[int]]) -> list[str]:
+        """Adds what these lines include in the middle of something, and names whatever is not shown.
+
+        Returns what nobody can do without. More members of a class or values of an enumeration are not among
+        it if their file is known, because the agent is told about them and can see whether one of them matters.
+        """
+        code, needed = self._code, list[str]()
+        pending = [(path, Around.DECLARATIONS, numbers) for path, numbers in sorted(lines.items())]
+        seen = set[tuple[str, Around]]()
+        for path, around, numbers in pending:
+            for line, name, inside, file in code.taken_in(path, around):
+                if line not in numbers:
+                    continue
+                if file is None:
+                    self._taken[path, line] = _unknown_text(path, line, name)
+                    needed.append(self._taken[path, line])
+                    continue
+                if not self.all_outside_functions(file):
+                    self._taken[path, line] = _MISSING_TEXT[inside].format(place=f"{path}:{line}", file=file)
+                    if inside is Around.TEXT:
+                        needed.append(self._taken[path, line])
+                if (file, inside) not in seen:
+                    seen.add((file, inside))
+                    pending.append((file, inside, set(code.outside_functions(file))))
+        return needed
+
+    def _text_without_source(self) -> list[str]:
         """What the lines shown include in the middle of something, and what the source does not have."""
-        return [f"What {path}:{line} takes in there with #include {name[:300]} is not in the source, or it is not certain "
-                "which file that is." for path, shown in sorted(self._lines.items())
-                for line, name, file in self._code.taken_in(path) if line in shown and file is None]
+        return [_unknown_text(path, line, name) for path, shown in sorted(self._lines.items())
+                for line, name, _, file in self._code.taken_in(path) if line in shown and file is None]
+
+    def _not_followed(self) -> list[str]:
+        """The other includes in the lines shown whose file is not known."""
+        found = list[str]()
+        for path, shown in sorted(self._lines.items()):
+            said = {line for line, *_ in self._code.taken_in(path)}
+            found += [text for line, text in self._code.files.not_followed(path) if line in shown - said]
+        return found
 
     def callers(self, keys: Iterable[str], *, all_of_them: bool) -> None:
         graph = self._code.graph
@@ -610,8 +647,26 @@ class _Shown:
 
     def _whole(self, key: str) -> bool:
         row = self._code.graph.rows[key]
-        return (row.source_path is not None and row.start_line is not None and self._lines.get(
-            row.source_path, set()).issuperset(range(row.start_line, (row.end_line or row.start_line) + 1)))
+        return (row.source_path is not None and row.start_line is not None
+                and self._has(row.source_path, row.start_line, row.end_line or row.start_line))
+
+    def _has(self, path: str, first: int, last: int) -> bool:
+        return self._lines.get(path, set()).issuperset(range(first, last + 1))
+
+    def rest_of(self, row: FunctionFingerprint) -> bool:
+        """Whether the code is shown that a function has from elsewhere, such as the initial value of a member."""
+        return not self._rest_missing(row)
+
+    def _rest_missing(self, row: FunctionFingerprint) -> list[str]:
+        return [f"{code.source_path}:{code.start_line}-{code.end_line}" for code in row.code_elsewhere
+                if not self._has(code.source_path, code.start_line, code.end_line)]
+
+    def _missing_part(self, row: FunctionFingerprint) -> str:
+        """The function's name and place, and which part of it is not shown if the rest is."""
+        parts = self._rest_missing(row) if self._whole(row.key) else []
+        more = f" and {len(parts) - _CALLERS_NAMED} more places" if len(parts) > _CALLERS_NAMED else ""
+        return _place_of(row) + (f", of which only the code at {', '.join(parts[:_CALLERS_NAMED])}{more} is missing"
+                                 if parts else "")
 
     def called(self, but: Iterable[str]) -> set[str]:
         """What the functions shown call, directly or through code that has no source here. ``but`` are left out."""
@@ -625,7 +680,8 @@ class _Shown:
 
     def is_missing(self, key: str) -> bool:
         row = self._code.graph.rows.get(key)
-        return row is not None and row.in_target and not row.compiler_generated and not self._whole(key)
+        return (row is not None and row.in_target and not row.compiler_generated
+                and not (self._whole(key) and self.rest_of(row)))
 
     def is_named(self, key: str) -> bool:
         """Whether something else already says that this function is missing."""
@@ -647,7 +703,7 @@ class _Shown:
                 self._deeper.pop(key, None)
                 if row.source_path is not None and row.start_line is not None:
                     self._left.pop((row.source_path, row.start_line, row.end_line or row.start_line), None)
-                (certain if key in self.sure or key in self.passed_on else others).append(_place_of(row))
+                (certain if key in self.sure or key in self.passed_on else others).append(self._missing_part(row))
             lines = [*(_listings(group.heading, certain) if certain else ()),
                      *((_listing(group.heading, others),) if others else ())]
             yield group, [*certain, *others], lines
@@ -674,7 +730,9 @@ class _Shown:
                 said = [number for number in run if text[number - 1].strip()]
                 if said:
                     excerpts.append(Excerpt(path, said[0], said[-1], "\n".join(text[said[0] - 1:said[-1]])))
-        left = [*self.text_without_source(), *self._left.values()]
+        left = [*dict.fromkeys((*self._taken.values(), *self._text_without_source(), *self._left.values()))]
+        if unclear := self._not_followed():
+            left.append(_listing(_NOT_FOLLOWED, unclear))
         deeper = [key for key in self._deeper if key not in self._tried and self.is_missing(key)]
         recorded = (
             *(SourceList.of(kind, names, all(row.settled for row in groups if row.kind is kind))
@@ -850,6 +908,11 @@ def for_assumption(code: Code, assumption: ExternalAssumption, others: Mapping[s
                        "what can reach them were chosen to be shown.")
     shown.functions(relying, "which relies on this")
     shown.declarations()
+    if assumption.kind is AssumptionKind.DATA_INVARIANT and (texts := shown.text_not_shown()):
+        # What is stored in a table can stand in the rows that are not shown.
+        if keepers is None:
+            return shown.result(*groups, lists=(SourceList.of(SourceListKind.MAY_CHANGE, texts),))
+        groups = [replace(row, also=(*row.also, *texts)) if row.kind is SourceListKind.MAY_CHANGE else row for row in groups]
     if not duty:
         return shown.result(*groups)
     whole = relying if subjects(kind.PROGRAM) else ()
@@ -1050,8 +1113,10 @@ def _unread_callers(code: Code, shown: _Shown, only_direct: set[str], every: set
 
     For a duty of only the direct callers that is each of them. For one of every caller the code behind them
     counts too, at every step, so it is only those that nothing in the source runs by name, or that a pointer can
-    reach as well. A library may call these, and nobody knows with what. The compiler's start-up code for global
-    objects is no such caller if the text it was made from is shown, because what it passes on is written there.
+    reach as well. A library may call these, and nobody knows with what. So does one that passes on code from
+    elsewhere that is not shown, such as a constructor with the initial values of members. The compiler's start-up
+    code for global objects is no such caller if the text it was made from is shown, because what it passes on is
+    written there.
     """
     rows, unknown = code.graph.rows, list[str]()
     unread = set(_without_source(code, only_direct))
@@ -1074,6 +1139,9 @@ def _unread_callers(code: Code, shown: _Shown, only_direct: set[str], every: set
         elif rows[key].address_taken and (behind or by_start_up(key)):
             text += (f", called by {_place_of(behind[0]) if behind else 'the code that makes global objects'} and perhaps "
                      "through a pointer, so it is not known what it passes on")
+            counts = True
+        elif not shown.rest_of(rows[key]):
+            text += ", and not all of the code is shown that it has from elsewhere, such as the initial values of members"
             counts = True
         elif not behind and by_start_up(key):
             text += ", called by the code that makes global objects"
@@ -1117,6 +1185,11 @@ def _part_of_callers(code: Code, shown: _Shown, called: Iterable[str]) -> None:
                    and key not in outside and not code.graph.rows[key].address_taken)
     for text in _listings(_PART_OF_CALLERS, [_place_of(code.graph.rows[key]) for key in inner]) if inner else ():
         shown.note(text)
+
+
+def _unknown_text(path: str, line: int, name: str) -> str:
+    return (f"What {path}:{line} takes in there with #include {name[:300]} is not in the source, or it is not certain "
+            "which file that is.")
 
 
 def _further_up(code: Code, shown: _Shown, called: Iterable[str], *, alone: bool) -> SourceList:

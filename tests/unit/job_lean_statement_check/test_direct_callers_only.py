@@ -56,18 +56,20 @@ HANDED_ON = {
 
 
 @pytest.mark.parametrize("what", HANDED_ON)
-def test_a_missing_function_further_up_is_named_and_only_the_second_answer_decides(tmp_path: Path, what: str) -> None:
+@pytest.mark.parametrize(("passes_on", "ends"), [
+    ("yes", UNDECIDED), ("cannot_tell", UNDECIDED), (None, UNDECIDED), ("no", REFUTED)], ids=["yes", "unknown", "silent", "no"])
+def test_a_missing_function_further_up_is_named_and_only_the_second_answer_decides(
+        tmp_path: Path, passes_on: str | None, ends: str, what: str) -> None:
     """``outer`` sets what ``serve`` hands on, and is too large to show."""
     serve, sets = HANDED_ON[what]
     place, source = calls(far(sets), {"outer": ("serve",)}, serve)
-    for passes_on, ends in (("yes", UNDECIDED), ("cannot_tell", UNDECIDED), (None, UNDECIDED), ("no", REFUTED)):
-        asks = Asked(passes_on)
-        assert decide(tmp_path / str(passes_on), recorded(place, DIRECT), source, asks).decided["V-1"] == ends
-        assert len(asks.about_callers) == 1
-        shown, named = told(asks)
-        assert serve in shown and sets not in shown
-        assert "NOT SHOWN, BUT THEY CALL ONE OF THE CALLERS: outer" in named
-        assert "THEY CAN CALL THE FUNCTION" not in named and PART not in named
+    asks = Asked(passes_on)
+    assert decide(tmp_path, recorded(place, DIRECT), source, asks).decided["V-1"] == ends
+    assert len(asks.about_callers) == 1
+    shown, named = told(asks)
+    assert serve in shown and sets not in shown
+    assert "NOT SHOWN, BUT THEY CALL ONE OF THE CALLERS: outer" in named
+    assert "THEY CAN CALL THE FUNCTION" not in named and PART not in named
 
 
 @pytest.mark.parametrize("kinds", [(EVERY,), (PROGRAM,), (DIRECT, EVERY), (DIRECT, PROGRAM)],
