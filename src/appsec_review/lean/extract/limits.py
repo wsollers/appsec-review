@@ -375,6 +375,9 @@ class _Reader:
             return (low, high) if low >= 0 else (0, (1 << width) - 1)
         if ins.op == "sext":
             return max(low, -(1 << (width - 1))), min(high, (1 << (width - 1)) - 1)
+        if ins.op == "trunc":
+            half = 1 << (v.ty[1] - 1)
+            return (low, high) if -half <= low and high < half else (-inf, inf)
         constant = a[1].data if len(a) > 1 and a[1].kind == "int" else None
         if constant is None or constant < 0:
             return -inf, inf

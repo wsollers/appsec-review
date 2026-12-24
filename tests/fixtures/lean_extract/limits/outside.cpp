@@ -12,6 +12,7 @@ extern "C" void put(char *p);
 extern "C" void clear(char *p, int count);
 extern "C" void behind(Packet *p);
 extern "C" void say(const char *text);
+extern "C" void note(const char *text);
 extern "C" char *same(char *p);
 extern "C" void find(char *p, char **where);
 extern "C" void anything(char *p);
@@ -28,6 +29,11 @@ void right_nothing_named(Packet *p) {
   say("done");
 }
 void right_number_from_a_call(Packet *p) { fill(p->token, Sized<12>::size()); }
+void right_number_cut_to_an_int(Packet *p) { clear(p->token, Sized<3>::size()); }
+void right_variable_of_the_program(Packet *p) {
+  p->text = p->token;
+  note("done");
+}
 void end_of_the_program(Packet *p) {
   p->text = p->token;
   if (p->kind) stop("bad");
@@ -56,6 +62,12 @@ void wrong_number_with_a_limit(Packet *p, unsigned n) {
 }
 void wrong_number_from_a_call(Packet *p) {
   fill(p->token, Sized<13>::size()); // unchecked
+}
+void wrong_number_cut_to_an_int(Packet *p) {
+  clear(p->token, Sized<4>::size()); // unchecked
+}
+void wrong_number_beyond_an_int(Packet *p, unsigned long n) {
+  clear(p->token, n & 0xffffffff); // unchecked
 }
 void wrong_one_of_two_numbers(Packet *p, bool one) {
   fill(p->token, one_or_two(one)); // unchecked
