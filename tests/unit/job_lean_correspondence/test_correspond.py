@@ -4,6 +4,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 
+from typing import Any
+
 import pytest
 
 from appsec_review.jobs.job_lean_correspondence.correspond import ImageNotUsable, ModelMismatch, round_gaps
@@ -72,10 +74,10 @@ class Limited(Fake):
     takes: Mapping[str, float] = field(default_factory=dict)
     limit: float = 540
 
-    def compare(self, unit: str, symbols: Sequence[str]) -> list[Comparison]:
+    def compare(self, unit: str, symbols: Sequence[str], again: Any) -> list[Comparison]:
         together = sum(self.takes.get(name, 20) for name in symbols)
         self.seconds = min(together, self.limit)
-        made = super().compare(unit, symbols)
+        made = super().compare(unit, symbols, again)
         if together > self.limit:
             raise RuntimeError("the native run took too long")
         return made
@@ -101,10 +103,10 @@ def test_a_group_that_runs_out_of_time_leaves_the_records_of_functions_compared_
 
 def test_a_group_without_the_memory_build_is_compared_again_in_parts() -> None:
     class NoMemory(Fake):
-        def compare(self, unit: str, symbols: Sequence[str]) -> list[Comparison]:
+        def compare(self, unit: str, symbols: Sequence[str], again: Any) -> list[Comparison]:
             if "parse" in symbols:
                 self.notes.append(f"{unit}: the memory build failed")
-            return super().compare(unit, symbols)
+            return super().compare(unit, symbols, again)
 
     fake = NoMemory()
     done = run(WHOLE, fake)
@@ -114,10 +116,10 @@ def test_a_group_without_the_memory_build_is_compared_again_in_parts() -> None:
     assert done.notes == ("src/packet.cpp: the memory build failed",)
 
     class OnlyTogether(Fake):
-        def compare(self, unit: str, symbols: Sequence[str]) -> list[Comparison]:
+        def compare(self, unit: str, symbols: Sequence[str], again: Any) -> list[Comparison]:
             if len(symbols) > 1:
                 self.notes.append(f"{unit}: the memory build failed")
-            return super().compare(unit, symbols)
+            return super().compare(unit, symbols, again)
 
     assert run(WHOLE, OnlyTogether()).notes == ()
 
@@ -307,11 +309,11 @@ def test_a_resume_tries_again_when_an_image_could_not_be_used_later(plan, total:
     (None, []), (BOOM, [("PRODUCER_FAILED", "parse")])], ids=["compared", "other-failure"])
 def test_an_image_that_could_be_used_again_leaves_no_gap(second, expected: list[tuple[str, str]]) -> None:
     class Again(Fake):
-        def compare(self, unit, symbols):
+        def compare(self, unit, symbols, again):
             if not self.calls:
                 self.calls.append(tuple(symbols))
                 raise OTHER_IMAGE
-            return super().compare(unit, symbols)
+            return super().compare(unit, symbols, again)
 
     done = run(WHOLE, Again({"parse": second} if second else {}))
 

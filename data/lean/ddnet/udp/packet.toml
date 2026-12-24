@@ -10,11 +10,14 @@ entry = [
 ]
 
 [macros]
-# $1 is the pointer to a CNetTokenCache. The memory of each list is a block of its own, or the list has none.
+# $1 is the pointer to a CNetTokenCache. The memory of each list is a block of its own that the cache is not part of, or
+# the list has none.
 token_blocks = """
 (ptr($1 + {CNetTokenCache.m_TokenCache}) = null ∨ from_new(ptr($1 + {CNetTokenCache.m_TokenCache})))
 ∧ (ptr($1 + {CNetTokenCache.m_ConnlessPackets}) = null ∨ from_new(ptr($1 + {CNetTokenCache.m_ConnlessPackets})))
-∧ separate(ptr($1 + {CNetTokenCache.m_TokenCache}), 1, ptr($1 + {CNetTokenCache.m_ConnlessPackets}), 1)"""
+∧ separate(ptr($1 + {CNetTokenCache.m_TokenCache}), 1, ptr($1 + {CNetTokenCache.m_ConnlessPackets}), 1)
+∧ different_objects($1, ptr($1 + {CNetTokenCache.m_TokenCache}))
+∧ different_objects($1, ptr($1 + {CNetTokenCache.m_ConnlessPackets}))"""
 # $1 is the pointer to one of the lists, $2 the size of its entries. The list owns no memory, or it has live memory
 # with its entries first and then nothing or room for at least one more.
 token_list = "{token_list_empty:$1} ∨ {token_list_filled:$1|$2}"
@@ -236,6 +239,26 @@ why = """Both Recv functions pass on the pointer they get. It leads to a local v
 server.cpp:3041-3056, network_client.cpp:82, client.cpp:2734-2738, twping.cpp:51-69)."""
 refs = ["src/engine/shared/network_server.cpp:619-640", "src/engine/shared/network_client.cpp:77-95", "src/engine/server/server.cpp:3039-3060", "src/engine/client/client.cpp:2733-2740", "src/tools/twping.cpp:51-70"]
 pins = ["direct_callers", "direct_callers:_ZN10CNetServer4RecvEP9CNetChunkPi", "direct_callers:_ZN10CNetClient4RecvEP9CNetChunkPib"]
+
+[[assumption]]
+id = "UNPACKER-NOT-IN-VARIABLE"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "No unpacker, and no connection that an unpacker was given, is part of a global or static variable."
+why = """Both are members of CNetServer and CNetClient (network.h:426-476, 612-617). These are members of CServer and CClient, which
+are made with `new` (server.cpp:4841, client.cpp:4729-4732). twping has a CNetClient of its own, a local variable of main
+(twping.cpp:27), and CNetClient::Open uses a temporary one (network_client.cpp:22)."""
+refs = [
+  "src/engine/shared/network.h:426-476", "src/engine/shared/network.h:612-620", "src/engine/server/server.h:232",
+  "src/engine/client/client.h:80", "src/engine/server/server.cpp:4841", "src/engine/client/client.cpp:4729-4732",
+  "src/tools/twping.cpp:18-30", "src/engine/shared/network_client.cpp:10-30",
+]
+pins = [
+  "direct_callers:_ZN20CPacketChunkUnpackerC2Ev", "direct_callers:_ZN14CNetConnectionC2Ev",
+  "direct_callers:_ZN20CPacketChunkUnpacker10FeedPacketERK7NETADDRRK19CNetPacketConstructP14CNetConnectioni",
+  "direct_callers:_ZN10CNetServerC2Ev", "direct_callers:_ZN7CServerC2Ev",
+  "direct_callers:_ZN10CNetClientC2Ev", "direct_callers:_ZN7CClientC2Ev",
+]
 
 [[assumption]]
 id = "HEADER-BYTES"
@@ -638,21 +661,29 @@ id = "TOKEN-CACHE-CHUNK"
 kind = "caller_obligation"
 guarantor = "caller"
 statement = """CNetTokenCache::SendPacketConnless gets a live, aligned chunk with an address and from 0 to 1391 initialized bytes. Neither
-the chunk nor its data is part of the cache or of its socket."""
+the chunk nor its data is part of the cache, of its socket, or of a global or static variable."""
 why = """CNetClient::Send passes on its connectionless chunks for 0.7 addresses (network_client.cpp:159-170). The client's server
-browser makes them, with at most 13 bytes (serverbrowser.cpp:1031-1060, 1125-1151)."""
-refs = ["src/engine/shared/network_client.cpp:159-190", "src/engine/client/serverbrowser.cpp:1031-1060", "src/engine/client/serverbrowser.cpp:1125-1151"]
-pins = ["direct_callers"]
+browser makes them as local variables, with at most 13 bytes from a local packer (serverbrowser.cpp:1031-1066, 1125-1151)."""
+refs = ["src/engine/shared/network_client.cpp:159-190", "src/engine/client/serverbrowser.cpp:1031-1066", "src/engine/client/serverbrowser.cpp:1115-1151"]
+pins = ["direct_callers", "direct_callers:_ZN10CNetClient4SendEP9CNetChunk"]
 
 [[assumption]]
 id = "TOKEN-CACHE-ADDRESS"
 kind = "caller_obligation"
 guarantor = "caller"
-statement = "The type, the IP address and the port of the address given to the token cache are set."
-why = """SendPacketConnless passes the address of its chunk (network.cpp:556, 564). CNetClient::Recv passes an address that
-net_udp_recv filled in (network_client.cpp:77-141)."""
-refs = ["src/engine/shared/network.cpp:554-586", "src/engine/shared/network_client.cpp:77-141"]
-pins = ["direct_callers"]
+statement = """The type, the IP address and the port of the address given to the token cache are set. The address is not part of a
+global or static variable."""
+why = """SendPacketConnless passes the address in its chunk (network.cpp:556, 564), a local variable of the server browser
+(serverbrowser.cpp:1049-1064, 1125-1138). CNetClient::Recv passes a local address that net_udp_recv filled in
+(network_client.cpp:77-141)."""
+refs = [
+  "src/engine/shared/network.cpp:554-586", "src/engine/shared/network_client.cpp:77-170",
+  "src/engine/client/serverbrowser.cpp:1031-1066", "src/engine/client/serverbrowser.cpp:1115-1140",
+]
+pins = [
+  "direct_callers", "direct_callers:_ZN14CNetTokenCache18SendPacketConnlessEP9CNetChunk",
+  "direct_callers:_ZN10CNetClient4SendEP9CNetChunk",
+]
 
 [[assumption]]
 id = "ADDED-ADDRESS"
@@ -662,6 +693,20 @@ statement = "The address given to AddToken is not part of the cache, of the memo
 why = "CNetClient::Recv passes a local variable (network_client.cpp:77-141)."
 refs = ["src/engine/shared/network_client.cpp:77-141"]
 pins = ["direct_callers"]
+
+[[assumption]]
+id = "TOKEN-CACHE-NOT-IN-VARIABLE"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "No token cache is part of a global or static variable."
+why = """A cache is a member of CNetClient (network.h:617). The game client's lie in its CClient, which is made with `new`
+(client.h:80, client.cpp:4729-4732), and twping's is a local variable (twping.cpp:27). CNetClient::Open uses a
+temporary one (network_client.cpp:22)."""
+refs = [
+  "src/engine/shared/network.h:612-620", "src/engine/client/client.h:80", "src/engine/client/client.cpp:4729-4732",
+  "src/tools/twping.cpp:18-30", "src/engine/shared/network_client.cpp:10-30",
+]
+pins = ["direct_callers", "direct_callers:_ZN10CNetClientC2Ev", "direct_callers:_ZN7CClientC2Ev"]
 
 [[assumption]]
 id = "TOKEN-CACHE-TOKENS"
@@ -699,9 +744,9 @@ pins = ["program"]
 id = "TOKEN-CACHE-MEMORY"
 kind = "data_invariant"
 guarantor = "component_owner"
-statement = """The class keeps this fact: the memory of each list is one block from `operator new` that nothing else owns, or the list
-has none. It holds after construction. If it holds before a call of any method, it holds after that call. The inner function
-of SendPacketConnless that saves a packet keeps it too, for the cache that it works on."""
+statement = """The class keeps this fact: the memory of each list is one block from `operator new` that nothing else owns and that the
+cache is not part of, or the list has none. It holds after construction. If it holds before a call of any method, it holds
+after that call. The inner function of SendPacketConnless that saves a packet keeps it too, for the cache that it works on."""
 why = """std::vector with the default allocator gets its memory from `operator new`, and no other code touches the two private
 members (network.h:577-610)."""
 refs = ["src/engine/shared/network.h:577-610", "src/engine/shared/network.cpp:549-659"]
@@ -888,6 +933,13 @@ text = "If the unpacker was given a connection, the three sequence numbers of th
 lean = "{fed_connection:} → {sequence_numbers:{connection:}}"
 assumption = "CONNECTION-NUMBERS"
 wording = true
+
+[[require]]
+id = "not-in-variable"
+of = 'CPacketChunkUnpacker::UnpackNextChunk'
+text = "Neither the unpacker nor the connection that it was given is part of a global or static variable."
+lean = "not_in_variable(this_) ∧ ({fed_connection:} → not_in_variable({connection:}))"
+assumption = "UNPACKER-NOT-IN-VARIABLE"
 
 [[require]]
 id = "result"
@@ -1125,9 +1177,11 @@ assumption = "TOKEN-CACHE-OPEN"
 id = "chunk"
 of = 'CNetTokenCache::SendPacketConnless'
 text = """`pChunk` points to a live, aligned chunk. Its address is set, and it points to 0 to 1391 initialized bytes with any values.
-Neither the chunk nor these bytes are part of the cache or of its socket."""
+Neither the chunk nor these bytes are part of the cache, of its socket, or of a global or static
+variable."""
 lean = """
-readable(pChunk, {CNetChunk}) ∧ aligned(pChunk, 8) ∧ separate(this_, {CNetTokenCache}, pChunk, {CNetChunk})
+not_in_variable(pChunk) ∧ not_in_variable(ptr(pChunk + {CNetChunk.m_pData}))
+∧ readable(pChunk, {CNetChunk}) ∧ aligned(pChunk, 8) ∧ separate(this_, {CNetTokenCache}, pChunk, {CNetChunk})
 ∧ plain(pChunk + {CNetChunk.m_Address}, {NETADDR.port} + 2) ∧ initialized(pChunk + {CNetChunk.m_DataSize}, 4)
 ∧ i32(pChunk + {CNetChunk.m_DataSize}) ≤ 1391
 ∧ plain(ptr(pChunk + {CNetChunk.m_pData}), i32(pChunk + {CNetChunk.m_DataSize}))
@@ -1139,8 +1193,8 @@ assumption = "TOKEN-CACHE-CHUNK"
 [[require]]
 id = "address"
 of = 'CNetTokenCache::(FetchToken|GetToken|AddToken)'
-text = "`pAddr` points to an address whose type, IP address and port are initialized."
-lean = "plain(pAddr, {NETADDR.port} + 2)"
+text = "`pAddr` points to an address whose type, IP address and port are initialized. It is no part of a global or static variable."
+lean = "plain(pAddr, {NETADDR.port} + 2) ∧ not_in_variable(pAddr)"
 assumption = "TOKEN-CACHE-ADDRESS"
 
 [[require]]
@@ -1156,6 +1210,13 @@ separate(pAddr, {NETADDR}, this_, {CNetTokenCache}) ∧ separate(pAddr, {NETADDR
   ∨ separate(pAddr, {NETADDR}, ptr(this_ + {CNetTokenCache.m_ConnlessPackets}),
     distance(ptr(this_ + {CNetTokenCache.m_ConnlessPackets}), ptr(this_ + {CNetTokenCache.m_ConnlessPackets} + 16))))"""
 assumption = "ADDED-ADDRESS"
+
+[[require]]
+id = "not-in-variable"
+of = 'CNetTokenCache::(SendPacketConnless|FetchToken|AddToken|Update)'
+text = "The cache is no part of a global or static variable."
+lean = "not_in_variable(this_)"
+assumption = "TOKEN-CACHE-NOT-IN-VARIABLE"
 
 [[require]]
 id = "tokens"
@@ -1175,8 +1236,8 @@ assumption = "TOKEN-CACHE-PACKETS"
 
 [[require]]
 id = "memory"
-of = 'CNetTokenCache::(SendPacketConnless|AddToken|~CNetTokenCache|operator=)'
-text = "The memory of each list is a block of its own from `operator new`, or the list has none."
+of = 'CNetTokenCache::(SendPacketConnless|AddToken|Update|~CNetTokenCache|operator=)'
+text = "The memory of each list is a block of its own from `operator new` without the cache, or the list has none."
 lean = "{token_blocks:this_}"
 assumption = "TOKEN-CACHE-MEMORY"
 
@@ -1223,7 +1284,7 @@ wording = true
 [[require]]
 id = "memory"
 of = 'CNetTokenCache::SendPacketConnless::.*operator\(\)'
-text = """The memory of each list of the cache is a block of its own from `operator new`, or the list has none."""
+text = "The memory of each list of the cache is a block of its own from `operator new` without the cache, or the list has none."
 lean = "{token_blocks:ptr(this_ + 16)}"
 assumption = "TOKEN-CACHE-MEMORY"
 wording = true

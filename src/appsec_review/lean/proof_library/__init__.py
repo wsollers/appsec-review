@@ -16,7 +16,10 @@ from ..determination.helper_module import every_module
 PROOF_LIBRARY_ROOT = "CxxProof"
 PROOF_LIBRARY_HELPERS = f"{PROOF_LIBRARY_ROOT}.Helpers"
 PROOF_LIBRARY_STATEMENTS_LIMIT = 21_000
-"""``proof_library_statements`` goes into every question to a proof writer, so its length is limited."""
+"""Every question to a proof writer comes with ``proof_library_statements``, so its length is limited.
+
+The writer gets it as ``statements.md``, a part of its fixed text. A test compares that file with the lemmas.
+"""
 
 _HERE = Path(__file__).resolve().parent
 

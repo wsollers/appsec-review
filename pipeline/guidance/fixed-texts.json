@@ -19,7 +19,8 @@
         "src/appsec_review/lean/extract/support/CxxModel/Exceptions.lean",
         "src/appsec_review/lean/extract/support/CxxModel/StdTree.lean",
         "src/appsec_review/lean/extract/support/CxxModel/Zlib.lean",
-        "src/appsec_review/lean/extract/support/CxxModel/Calls.lean"
+        "src/appsec_review/lean/extract/support/CxxModel/Calls.lean",
+        "src/appsec_review/lean/proof_library/statements.md"
       ]
     }
   }

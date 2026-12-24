@@ -7,7 +7,7 @@ on the memory that both sides had at the call and on what the real function then
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Container, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from appsec_review.lean.determination.expressions import (
@@ -121,16 +121,27 @@ def result_letters(d: Description) -> str:
         return "?"
 
 
-def untried(d: Description) -> tuple[str, ...]:
+def untried(d: Description, pointers: Collection[str] = ()) -> tuple[str, ...]:
     """The clauses that chosen answers may never have used, although the outside function can do these things.
 
     ``CxxModel.Choose`` changes only places that it can name from the call: where an argument points, where a
-    pointer stored there points, and the buffers of the input. It never ends a call by an exception."""
+    pointer stored there points, and the buffers of the input. It never ends a call by an exception. A new object
+    is always what the call returns, never something it only stores a pointer to. Of a list it releases only the
+    first entry. It leaves pointers in variables alone; ``pointers`` are the variables that have some."""
     rows = []
     for start, size, _ in d.changes:
         terms = [*start.walk()]
         if sum(t.op == "fact" and t.name == "ptr" for t in terms) > 1 or any(t.op == "variable" for t in terms):
             rows.append(f"changes {show(start)}, {show(size)}")
+    own = {v.name for v in d.frame.own}
+    named = {v.name for v in d.frame.changed}
+    if kept := sorted(x for x in pointers if x not in own and (d.frame.others or x in named)):
+        rows.append(f"changes variables (the pointers in {', '.join(kept)})")
+    if d.release_list is not None:
+        rows.append(f"releases {show(d.release_list)}")
+    made = [t.args[0].op for t in d.ensures.walk() if t.op == "fact" and t.name == "created"] if d.ensures else []
+    if d.creates and (LETTER["Ptr"] not in result_letters(d) or any(op != "result" for op in made)):
+        rows.append("creates")
     return (*rows, "throws") if d.throws else tuple(rows)
 
 

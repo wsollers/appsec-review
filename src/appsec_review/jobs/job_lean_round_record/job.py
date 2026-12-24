@@ -24,7 +24,7 @@ from appsec_review.lean.extract.inventory import printable
 from appsec_review.runtime import Job, JobContext, TargetAccess, Unit, UnitContext, UnitExecutor
 
 from .assemble import assemble
-from .inputs import CONSUMES, continues_earlier, load_published, model_summary, nothing_modeled
+from .inputs import CONSUMES, compiled_models, continues_earlier, load_published, model_summary, nothing_modeled
 from .records import JOB_ID, NO_MODEL, SETTINGS_NAME, next_run_settings, read_saved, round_folder
 from .settings import RoundRecordSettings
 
@@ -95,10 +95,11 @@ def record_round(unit: UnitContext) -> dict[str, Any]:
         save_bundle(context.output_dir(LEAN_ROUND_BUNDLE) / folder, row)
         context.write_json(LEAN_MAINTENANCE_ROUND, f"{folder}.json", row.record.to_dict())
     saved = save_run(context.output_dir(LEAN_RUN_RECORD), made.run, made.rounds, made.previous)
-    record = made.run.record
+    record, models = made.run.record, compiled_models(context)
     context.write_text(LEAN_NEXT_RUN_SETTINGS, SETTINGS_NAME, next_run_settings(
         record, saved.sha256, _located(context, context.output_dir(LEAN_RUN_RECORD)),
-        _located(context, context.output_dir(LEAN_ROUND_BUNDLE))))
+        _located(context, context.output_dir(LEAN_ROUND_BUNDLE)),
+        None if models is None else (_located(context, models[0]), models[1])))
     results = [item for part in (*made.rounds, made.run.uncovered) for item in part.results]
     unanswered = sum(row.undecided_reason in UNFINISHED for row in results)
     gaps = _gaps(made.run, unanswered)

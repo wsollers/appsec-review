@@ -87,100 +87,10 @@ STATEMENTS = {
     "ERRED": failing("returns").statement(ALWAYS),
     "QUIET": failing("returns; ensures unchanged(errno, 4)").statement(ALWAYS),
 }
-VERDICTS = """
-set_option linter.unusedSimpArgs false
-open CxxModel Determination
-abbrev at' (g : String) : Ptr := .loc (.glob g) 0
-
--- A call that changes nothing the description leaves open is always an allowed answer, whatever is in memory.
-theorem lookup_write (m : Mem) (g k : String) (i : Nat) (xs : List Byte) :
-    (m.write (.glob g) i xs).glob.lookup k =
-      if k = g then (m.glob.lookup k).map fun o => { o with data := Mem.writeAt o.data i xs } else m.glob.lookup k := by
-  simp only [Mem.write, Mem.modifyBlock]
-  induction m.glob with
-  | nil => simp
-  | cons row rest ih =>
-    obtain ⟨j, o⟩ := row
-    have no {a b : String} (h : ¬a = b) : (a == b) = false := beq_eq_false_iff_ne.mpr h
-    by_cases hj : j = g
-    · subst hj
-      by_cases hk : k = j
-      · subst hk; simp [List.lookup]
-      · simp only [hk, ite_false] at ih
-        simp only [List.map_cons, beq_self_eq_true, ite_true, List.lookup, no hk, hk, ite_false]
-        exact ih
-    · by_cases hk : k = j
-      · subst hk; simp [List.lookup, hj]
-      · simp only [List.map_cons, no hj, Bool.false_eq_true, ite_false, List.lookup, no hk]
-        exact ih
-
-theorem writeAt_self (n : Nat) : ∀ (d : Array Byte) (i : Nat),
-    Mem.writeAt d i ((List.range' i n).map fun k => d.getD k .undef) = d := by
-  induction n with
-  | zero => intros; rfl
-  | succ n ih =>
-    intro d i
-    have h : d.setIfInBounds i (d.getD i .undef) = d := by
-      apply Array.ext (by simp)
-      intro j h1 h2
-      by_cases hj : i = j
-      · subst hj; simp [Array.getD_eq_getD_getElem?, h2]
-      · grind
-    rw [List.range'_succ, List.map_cons, Mem.writeAt, h]
-    exact ih d (i + 1)
-
+# A call that changes nothing the description leaves open is always an allowed answer, whatever is in memory. If a
+# variable is there twice, a lookup finds only the first, so the memory itself need not be the answer.
+POSSIBLE = """
 abbrev Same (a m : Mem) : Prop := ∀ g, a.glob.lookup g = m.glob.lookup g
-
-theorem same_bytes {a m : Mem} (h : Same a m) (g : String) (n : Int) :
-    bytes' a (at' g) n = bytes' m (at' g) n := by
-  simp only [bytes', object', Mem.block?, h g]
-
-theorem same_compared {a m : Mem} (h : Same a m) (g : String) (n : Int) : compared' m a (at' g) n = true := by
-  simp [compared', same_bytes h]
-
-theorem same_unchanged {a m : Mem} (h : Same a m) (g : String) (n : Int) (hr : readable' m (at' g) n = true) :
-    unchanged' m a (at' g) n = true := by
-  have ht : readable' a (at' g) n = true := by
-    rw [← hr]; simp only [readable', object', Mem.block?, h g]
-  simp [unchanged', hr, ht, same_bytes h]
-
-theorem taken_same {x m : Mem} (h : Same x m) (g : String) (n : Int) : Same (taken' x m (at' g) n) m := by
-  intro k
-  simp only [taken', lookup_write, h k]
-  split
-  · next hk =>
-    subst hk
-    cases hb : m.glob.lookup k with
-    | none => rfl
-    | some o =>
-      simp only [Option.map_some, bytes', object', Mem.block?, hb]
-      obtain ⟨kind, align, live, data, release, named⟩ := o
-      cases live
-      · rfl
-      · have := writeAt_self n.toNat data 0
-        simp only [← List.range_eq_range'] at this
-        show some (Block.mk kind align true
-          (Mem.writeAt data 0 ((List.range n.toNat).map fun k => data.getD (0 + k) .undef)) release named) = _
-        simp only [Nat.zero_add, this]
-  · rfl
-
-theorem varied_same (m : Mem) : ∀ (l : List (String × Int)) (x : Mem), Same x m → Same (varied' x m l) m
-  | [], _, h => h
-  | (g, n) :: rest, _, h => varied_same m rest _ (taken_same h g n)
-
-theorem varied_of_same {a m : Mem} (h : Same a m) : ∀ (l : List (String × Int)) (x : Mem),
-    varied' x a l = varied' x m l
-  | [], _ => rfl
-  | (g, n) :: rest, x => by
-    have : taken' x a (at' g) n = taken' x m (at' g) n := by
-      show x.write _ _ (bytes' a (at' g) n) = x.write _ _ (bytes' m (at' g) n)
-      rw [same_bytes h]
-    simp only [varied', this]
-    exact varied_of_same h rest _
-
-theorem varied_possible (m : Mem) (l : List (String × Int)) :
-    varied' m m l = { varied' m (varied' m m l) l with calls := (varied' m m l).calls } := by
-  rw [varied_of_same (varied_same m l m fun _ => rfl)]
 
 def left (a : Mem) (kept : List String) (g : String) (o : Block) : Block :=
   if o.kind != .global || kept.contains g then o else
@@ -244,6 +154,99 @@ theorem back_possible (m : Mem) (ps : List Ptr) (kept : List String) :
   split
   · exact but_possible m kept
   · rfl
+"""
+VERDICTS = """
+set_option linter.unusedSimpArgs false
+open CxxModel Determination
+POSSIBLE
+abbrev at' (g : String) : Ptr := .loc (.glob g) 0
+
+theorem lookup_write (m : Mem) (g k : String) (i : Nat) (xs : List Byte) :
+    (m.write (.glob g) i xs).glob.lookup k =
+      if k = g then (m.glob.lookup k).map fun o => { o with data := Mem.writeAt o.data i xs } else m.glob.lookup k := by
+  simp only [Mem.write, Mem.modifyBlock]
+  induction m.glob with
+  | nil => simp
+  | cons row rest ih =>
+    obtain ⟨j, o⟩ := row
+    have no {a b : String} (h : ¬a = b) : (a == b) = false := beq_eq_false_iff_ne.mpr h
+    by_cases hj : j = g
+    · subst hj
+      by_cases hk : k = j
+      · subst hk; simp [List.lookup]
+      · simp only [hk, ite_false] at ih
+        simp only [List.map_cons, beq_self_eq_true, ite_true, List.lookup, no hk, hk, ite_false]
+        exact ih
+    · by_cases hk : k = j
+      · subst hk; simp [List.lookup, hj]
+      · simp only [List.map_cons, no hj, Bool.false_eq_true, ite_false, List.lookup, no hk]
+        exact ih
+
+theorem writeAt_self (n : Nat) : ∀ (d : Array Byte) (i : Nat),
+    Mem.writeAt d i ((List.range' i n).map fun k => d.getD k .undef) = d := by
+  induction n with
+  | zero => intros; rfl
+  | succ n ih =>
+    intro d i
+    have h : d.setIfInBounds i (d.getD i .undef) = d := by
+      apply Array.ext (by simp)
+      intro j h1 h2
+      by_cases hj : i = j
+      · subst hj; simp [Array.getD_eq_getD_getElem?, h2]
+      · grind
+    rw [List.range'_succ, List.map_cons, Mem.writeAt, h]
+    exact ih d (i + 1)
+
+theorem same_bytes {a m : Mem} (h : Same a m) (g : String) (n : Int) :
+    bytes' a (at' g) n = bytes' m (at' g) n := by
+  simp only [bytes', object', Mem.block?, h g]
+
+theorem same_compared {a m : Mem} (h : Same a m) (g : String) (n : Int) : compared' m a (at' g) n = true := by
+  simp [compared', same_bytes h]
+
+theorem same_unchanged {a m : Mem} (h : Same a m) (g : String) (n : Int) (hr : readable' m (at' g) n = true) :
+    unchanged' m a (at' g) n = true := by
+  have ht : readable' a (at' g) n = true := by
+    rw [← hr]; simp only [readable', object', Mem.block?, h g]
+  simp [unchanged', hr, ht, same_bytes h]
+
+theorem taken_same {x m : Mem} (h : Same x m) (g : String) (n : Int) : Same (taken' x m (at' g) n) m := by
+  intro k
+  simp only [taken', lookup_write, h k]
+  split
+  · next hk =>
+    subst hk
+    cases hb : m.glob.lookup k with
+    | none => rfl
+    | some o =>
+      simp only [Option.map_some, bytes', object', Mem.block?, hb]
+      obtain ⟨kind, align, live, data, release, named⟩ := o
+      cases live
+      · rfl
+      · have := writeAt_self n.toNat data 0
+        simp only [← List.range_eq_range'] at this
+        show some (Block.mk kind align true
+          (Mem.writeAt data 0 ((List.range n.toNat).map fun k => data.getD (0 + k) .undef)) release named) = _
+        simp only [Nat.zero_add, this]
+  · rfl
+
+theorem varied_same (m : Mem) : ∀ (l : List (String × Int)) (x : Mem), Same x m → Same (varied' x m l) m
+  | [], _, h => h
+  | (g, n) :: rest, _, h => varied_same m rest _ (taken_same h g n)
+
+theorem varied_of_same {a m : Mem} (h : Same a m) : ∀ (l : List (String × Int)) (x : Mem),
+    varied' x a l = varied' x m l
+  | [], _ => rfl
+  | (g, n) :: rest, x => by
+    have : taken' x a (at' g) n = taken' x m (at' g) n := by
+      show x.write _ _ (bytes' a (at' g) n) = x.write _ _ (bytes' m (at' g) n)
+      rw [same_bytes h]
+    simp only [varied', this]
+    exact varied_of_same h rest _
+
+theorem varied_possible (m : Mem) (l : List (String × Int)) :
+    varied' m m l = { varied' m (varied' m m l) l with calls := (varied' m m l).calls } := by
+  rw [varied_of_same (varied_same m l m fun _ => rfl)]
 
 theorem present_but {m : Mem} {s : Storage} (h : s.present m = true) (a : Mem) (kept : List String) :
     s.present (variedBut' m a kept) = true := by
@@ -576,7 +579,7 @@ theorem quiet : QUIET.statement := by
   show (number d errno == 0#32) = true
   have nc : number { c with calls := b.calls + 1 } errno = number b errno := nc
   simp [nd, nc, nb]
-"""
+""".replace("POSSIBLE", POSSIBLE.strip())
 
 
 def test_only_what_the_description_says_stays(tmp_path: Path) -> None:

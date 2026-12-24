@@ -8,7 +8,9 @@ from typing import Any
 
 import pytest
 
+from appsec_review.jobs.job_lean_model_generation.rounds import measured_digests
 from appsec_review.lean.determination._fields import LIST_LIMIT, plain
+from appsec_review.lean.determination.changes import rebind_contract
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.description_tests import description_sha256
 from appsec_review.lean.determination.inventory import CallGraph
@@ -18,6 +20,7 @@ from appsec_review.lean.determination.model import (
 from appsec_review.lean.determination.outside import Signature
 from appsec_review.lean.determination.vocabulary import BoundarySource, FormalRole, ReturnKind
 from appsec_review.lean.extract.boundary import blocking_functions, bounded_program, with_boundary
+from appsec_review.lean.extract.installed import Installed
 from appsec_review.lean.extract.inventory import Origins, Program
 from appsec_review.lean.extract.manifest import ManifestError, Toolchain, build_manifest
 from tests.unit.job_lean_model_generation import fakes
@@ -139,6 +142,61 @@ def test_a_function_that_is_described_as_throwing_does_not_have_to_end_the_progr
         for row in contract.assumptions))
     stop, = code_.manifest(contract).boundary_functions
     assert stop.said_to_end == ("external:stop",) * listed
+
+
+@pytest.mark.parametrize("code, listed", [
+    ("callbr void asm \"\", \"\"() to label %d [label %d] ; d: ; ret i32 0", True),
+    ("%r = call i32 @inner(i32 %x) ; ret i32 %r", True),
+    ("call void asm \"ret\", \"\"() ; unreachable", True),
+    ("call void @__cxa_throw(ptr null, ptr null, ptr null) ; unreachable", False),
+], ids=["unread", "calls-unread", "assembly", "throws"])
+@pytest.mark.parametrize("lean_expr", ["throws", "throws; requires arg1.toNat = 0"])
+def test_code_after_a_call_that_may_come_back_is_not_ruled_out_by_a_body_nobody_can_read(
+        tmp_path: Path, lean_expr: str, code: str, listed: bool) -> None:
+    """The function isn't declared as one that never returns, so its callers have code after the call."""
+    code_ = Code(tmp_path, {"a.c": "inner ir indirectbr ptr null, [label %a] ; a: ; ret i32 0\n"
+                                   f"stop ir {code}\nnext ir %r = call i32 @stop(i32 %x) ; ret i32 %r\n"}, ("next",))
+    contract = code_.contract("stop")
+    contract = replace(contract, assumptions=tuple(
+        replace(row, lean_expr=lean_expr, formal_role=FormalRole.HYPOTHESIS) if row.assumption_id == "external:stop" else row
+        for row in contract.assumptions))
+    stop, = code_.manifest(contract).boundary_functions
+    assert stop.said_to_end == ("external:stop",) * listed
+
+
+def test_throwing_through_a_helper_does_not_hide_what_else_the_helper_does(tmp_path: Path) -> None:
+    throw = "call void @__cxa_throw(ptr null, ptr null, ptr null) ; unreachable"
+    other = {"throw": throw, "exit": "call void @exit(i32 %x) ; unreachable", "loop": "br label %b",
+             "ret": "ret i32 0", "off": "unreachable"}
+    files = {"n.c": "".join(f"next_{name} ir %r = call i32 @stop_{name}(i32 %x) ; unreachable\n" for name in other)}
+    for name, code in other.items():
+        files[f"{name}.c"] = (f"never inner_{name} ir %c = icmp eq i32 %x, 0 ; br i1 %c, label %a, label %b ; a: ; {throw} ; b: ; {code}\n"
+                              f"never stop_{name} ir %r = call i32 @inner_{name}(i32 %x) ; unreachable\n")
+    code_ = Code(tmp_path, files, [f"next_{name}" for name in other])
+    contract = code_.contract(*(f"stop_{name}" for name in other))
+    contract = replace(contract, assumptions=tuple(
+        replace(row, lean_expr="throws", formal_role=FormalRole.HYPOTHESIS) if row.assumption_id.startswith("external:") else row
+        for row in contract.assumptions))
+    assert {row.symbol: bool(row.said_to_end) for row in code_.manifest(contract).boundary_functions} == {
+        f"stop_{name}": name != "throw" for name in other}
+
+
+@pytest.mark.parametrize("missing", [False, True], ids=["library", "a-file-did-not-compile"])
+def test_a_function_without_a_body_that_is_said_to_throw_needs_every_file_compiled(tmp_path: Path, missing: bool) -> None:
+    files = {"a.c": "next ir %r = call i32 @stop(i32 %x) ; ret i32 %r\n", **({"b.c": "error: no such header\n"} if missing else {})}
+    code_ = Code(tmp_path, files, ("next",))
+    contract = code_.contract("stop")
+    contract = replace(contract, assumptions=tuple(
+        replace(row, lean_expr="throws", formal_role=FormalRole.HYPOTHESIS) if row.assumption_id == "external:stop" else row
+        for row in contract.assumptions))
+    manifest = code_.manifest(contract)
+    assert manifest.boundary_functions == ()
+    pins, = (row.describes for row in manifest.generated_assumptions if row.assumption_id == "external:stop")
+    contract = replace(contract, assumptions=tuple(
+        replace(row, describes=pins) if row.assumption_id == "external:stop" else row for row in contract.assumptions))
+    measured = measured_digests(contract, manifest, code_.graph, Installed(fakes.IMAGE))
+    assert [pin.sha256 is None for pin in pins] == [missing]
+    assert rebind_contract(contract, code_.graph, measured).contract.assumption("external:stop").pinned != missing
 
 
 def test_a_boundary_leaves_constants_readable(tmp_path: Path) -> None:
@@ -362,7 +420,8 @@ def test_a_description_is_recognized_whichever_type_of_the_function_comes_first(
 
     def seen(name: str, *entries: str) -> dict[str, str]:
         code = Code(tmp_path / name, files, entries)
-        return {row.statement: description_sha256(row) for row in code.manifest(code.contract()).generated_assumptions
+        contract = code.contract()
+        return {row.statement: description_sha256(row, contract) for row in code.manifest(contract).generated_assumptions
                 if row.assumption_id.startswith("external:log")}
 
     both, alone = seen("both", "above", "below"), seen("alone", "below")

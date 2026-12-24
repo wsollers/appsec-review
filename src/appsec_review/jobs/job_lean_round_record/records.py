@@ -51,11 +51,13 @@ def published_run(context: JobContext) -> tuple[SavedRun, tuple[RoundBundle, ...
     return read_saved(Path(runs[0].path), Path(rounds[0].path) if rounds else None)
 
 
-def next_run_settings(record: RunRecord, sha256: str, run_path: PurePosixPath, rounds_path: PurePosixPath) -> str:
+def next_run_settings(record: RunRecord, sha256: str, run_path: PurePosixPath, rounds_path: PurePosixPath,
+                      models: tuple[PurePosixPath, str] | None = None) -> str:
     """The settings with which a later run continues from this one, as TOML.
 
     The paths are those of this attempt, so they keep naming the same files. All lines belong together:
     without one of the rounds or without the run, some claims would be missing, and the next run refuses.
+    Only ``models``, the compiled models with the digest of their list, can be left out. They just save time.
     """
     def entry(**values: str) -> str:
         return "{ " + ", ".join(f"{key} = {json.dumps(value)}" for key, value in values.items()) + " }"
@@ -65,4 +67,5 @@ def next_run_settings(record: RunRecord, sha256: str, run_path: PurePosixPath, r
     return "\n".join((
         f"# Continues from run {record.run_id}. Copy all of it into [{_SETTINGS}].",
         f"previous_run = {entry(path=str(run_path), sha256=sha256)}",
+        *((f"previous_models = {entry(path=str(models[0]), sha256=models[1])}",) if models else ()),
         *(("previous_rounds = [", *rounds, "]") if rounds else ("previous_rounds = []",)), ""))

@@ -16,6 +16,7 @@ from appsec_review.interchange import ProducerStatus
 from appsec_review.jobs.artifacts import (
     LEAN_CLAIM_INTAKE,
     LEAN_CLAIM_SET,
+    LEAN_COMPARISON_DISAGREEMENT,
     LEAN_COMPONENT_CONTRACT,
     LEAN_CORRESPONDENCE_ROUND_ITEMS,
     LEAN_DESCRIPTION_TESTS,
@@ -69,6 +70,7 @@ from appsec_review.lean.determination.rounds import RoundItem, add_cost
 from appsec_review.lean.determination.run_record import ContractWithoutRound, GapCount, JobState
 from appsec_review.lean.determination.statement_check import StatementCheck
 from appsec_review.lean.determination.vocabulary import CheckSubject
+from appsec_review.lean.extract.compiled_modules import INDEX_NAME
 from appsec_review.runtime import JobContext
 from appsec_review.runtime.artifacts import Artifact, ResolvedInput
 from appsec_review.runtime.configuration import configuration_snapshot
@@ -78,7 +80,7 @@ CONSUMES = (
     LEAN_CLAIM_INTAKE, LEAN_CLAIM_SET,
     LEAN_COMPONENT_CONTRACT, LEAN_SNAPSHOT_INVENTORY, LEAN_MODEL_MANIFEST, LEAN_MODEL_ROUND_ITEMS,
     LEAN_MODEL_GENERATION_TOOL_IO,
-    LEAN_FUNCTION_CORRESPONDENCE, LEAN_DESCRIPTION_TESTS, LEAN_CORRESPONDENCE_ROUND_ITEMS,
+    LEAN_FUNCTION_CORRESPONDENCE, LEAN_COMPARISON_DISAGREEMENT, LEAN_DESCRIPTION_TESTS, LEAN_CORRESPONDENCE_ROUND_ITEMS,
     LEAN_FROZEN_PROPOSITION, LEAN_UNFROZEN_RESULT, LEAN_FREEZE_ROUND_ITEMS,
     LEAN_STATEMENT_CHECK, LEAN_STATEMENT_CHECK_ROUND_ITEMS,
     LEAN_FACT_STATEMENT, LEAN_FACT_PROOF, LEAN_FACT_PROOF_SOURCE, LEAN_FACT_ROUND_ITEMS,
@@ -164,6 +166,15 @@ def model_summary(context: JobContext) -> Mapping[str, Any]:
             return document
     raise ValueError(f"{MODEL_JOB} did not finish: it left no {SUMMARY_NAME}, so the contracts of this run are "
                      "unknown. A later run can still start from the earlier run")
+
+
+def compiled_models(context: JobContext) -> tuple[Path, str] | None:
+    """Where the model job listed what it compiled, with the digest of that list. None if it compiled nothing."""
+    for row in context.inputs(LEAN_MODEL_GENERATION_TOOL_IO):
+        if row.relative_path == INDEX_NAME:
+            path = Path(row.path)
+            return path.parent, hashlib.sha256(path.read_bytes()).hexdigest()
+    return None
 
 
 def _shared_settings(context: JobContext) -> ModelGenerationSettings:
@@ -326,8 +337,11 @@ def load_published(context: JobContext, summary: Mapping[str, Any]) -> Published
     results = _by_claim(_read(context, LEAN_DETERMINATION_RESULT, DeterminationResult.from_mapping), claims, "result")
     if results and determination is None:
         raise ValueError("results were published without saying what was done for them")
-    disagreements = _read(context, LEAN_MODEL_DISAGREEMENT, ModelDisagreement.from_mapping)
-    if {row.ref for row in disagreements} != set(determination.disagreements if determination else ()):
+    compared = [DocumentRef.from_mapping(item, "disagreements") for row in published_documents(
+        context, LEAN_CORRESPONDENCE_ROUND_ITEMS) for item in row.get("disagreements", ())]
+    disagreements = tuple(row for artifact in (LEAN_COMPARISON_DISAGREEMENT, LEAN_MODEL_DISAGREEMENT)
+                          for row in _read(context, artifact, ModelDisagreement.from_mapping))
+    if {row.ref for row in disagreements} != {*compared, *(determination.disagreements if determination else ())}:
         raise ValueError("a record of a wrong model is missing, so a later run could trust that model again")
     components = _components(context, asked)
     earlier, previous_run = _earlier(context, claims)

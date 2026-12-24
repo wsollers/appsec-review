@@ -8,6 +8,7 @@ from pathlib import Path
 from appsec_review.jobs.job_lean_statement_check.questions import questions_about
 from appsec_review.jobs.job_lean_statement_check.sources import for_assumption
 from appsec_review.lean.determination import dependencies
+from appsec_review.lean.determination.component import ElsewhereRow
 from appsec_review.lean.determination.identity import Dependency, lines_sha256
 from appsec_review.lean.determination.proposition import Property
 from appsec_review.lean.determination.vocabulary import (
@@ -168,6 +169,16 @@ def test_calls_further_down_are_shown_a_step_at_a_time_and_counted_when_they_do_
     shown = "\n".join(row.text for row in excerpts)
     assert "int serve(" in shown and "int parse(" in shown and "int read_u16(" not in shown
     assert "1 of the functions that are called only further down did not fit." in omitted
+
+
+def test_memory_that_a_call_changes_elsewhere_is_shown_with_the_functions_that_do_it(tmp_path: Path) -> None:
+    about = replace(target().assumption, assumption_id="log-lines", kind=AssumptionKind.LIBRARY_BEHAVIOR, lean_expr=None,
+                    guarantor=Guarantor.LIBRARY, elsewhere=(ElsewhereRow(("parse",), "changes p, 4", ("count",), ("read_u16",)),),
+                    describes=(Dependency(DependencyKind.LIBRARY, "log", "0" * 64),))
+    excerpts, _, _ = for_assumption(code(tmp_path), about)
+    shown = "\n".join(row.text for row in excerpts)
+    assert "int read_u16(" in shown and "int parse(" in shown
+    assert "int unrelated(" not in shown
 
 
 def test_a_library_function_that_the_build_compiles_is_shown_with_what_it_calls(tmp_path: Path) -> None:
