@@ -51,7 +51,16 @@
     "camera.register_save_crash_routes.-unnamed-.operator:1933975802": "this_:Ptr req:Ptr res:Ptr"
   },
   "outside": {
+    "getenv": "ptr (ptr)",
     "_Z10EVP_DigestPKvmPhPjPK9evp_md_stPv": "i32 (ptr, i64, ptr, ptr, ptr, ptr)",
+    "_ZNSt6vectorIhSaIhEE6insertEN9__gnu_cxx17__normal_iteratorIPKhS1_EEmRS4_": "ptr (ptr, ptr, i64, ptr)",
+    "__errno_location": "ptr ()",
+    "__isoc23_strtoll": "i64 (ptr, ptr, i32)",
+    "__isoc23_strtoull": "i64 (ptr, ptr, i32)",
+    "close": "i32 (i32)",
+    "recv": "i64 (i32, ptr, i64, i32)",
+    "send": "i64 (i32, ptr, i64, i32)",
+    "strtod": "double (ptr, ptr)",
     "_ZNKSt7__cxx1119basic_ostringstreamIcSt11char_traitsIcESaIcEE3strEv": "void (ptr, ptr)",
     "_ZNKSt9basic_iosIcSt11char_traitsIcEEcvbEv": "i1 (ptr)",
     "_ZNKSt9basic_iosIcSt11char_traitsIcEEntEv": "i1 (ptr)",
@@ -59,7 +68,6 @@
     "_ZNSolsEPFRSt8ios_baseS0_E": "ptr (ptr, ptr)",
     "_ZNSolsEi": "ptr (ptr, i32)",
     "_ZNSolsEm": "ptr (ptr, i64)",
-    "_ZNSt6vectorIhSaIhEE6insertEN9__gnu_cxx17__normal_iteratorIPKhS1_EEmRS4_": "ptr (ptr, ptr, i64, ptr)",
     "_ZNSt7__cxx1119basic_istringstreamIcSt11char_traitsIcESaIcEEC1ERKNS_12basic_stringIcS2_S3_EESt13_Ios_Openmode": "void (ptr, ptr, i32)",
     "_ZNSt7__cxx1119basic_istringstreamIcSt11char_traitsIcESaIcEED1Ev": "void (ptr)",
     "_ZNSt7__cxx1119basic_ostringstreamIcSt11char_traitsIcESaIcEEC1Ev": "void (ptr)",
@@ -75,7 +83,6 @@
     "connect": "i32 (i32, ptr, i32)",
     "freeaddrinfo": "void (ptr)",
     "getaddrinfo": "i32 (ptr, ptr, ptr, ptr)",
-    "getenv": "ptr (ptr)",
     "socket": "i32 (i32, i32, i32)"
   }
 }

@@ -966,6 +966,7 @@
           "infer_observations",
           "lean_claim_intake",
           "lean_claim_set",
+          "lean_comparison_disagreement",
           "lean_component_contract",
           "lean_contract_choice",
           "lean_correspondence_round_items",
@@ -9759,7 +9760,7 @@
       "authority": "producer_evidence",
       "bucket": "review_products",
       "dataset": "lean_next_run_settings",
-      "description": "The previous_run and previous_rounds settings with which a later run continues from this one.",
+      "description": "The previous_run, previous_rounds and previous_models settings with which a later run continues from this one.",
       "family": "formal_verification",
       "gap": [
         "T-157"
@@ -13699,6 +13700,60 @@
       "stage": "artifact_only",
       "store": "retrieval",
       "target_access": "checkout"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "scanner_observations",
+      "dataset": "lean_comparison_disagreement",
+      "description": "Inputs on which the comparison saw a model and its native code differ, so that later rounds run them again. One file for each input, one folder for each component.",
+      "family": "formal_verification",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_lean_correspondence",
+      "producer_languages": {
+        "basis": "job_lean_correspondence: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/lean-model-disagreement/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_lean_correspondence.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
     },
     {
       "access": "sanitized_metadata_only",
@@ -29746,6 +29801,7 @@
         "job_evidence_collection/static_tool_observations",
         "job_lean_claim_intake/lean_claim_intake",
         "job_lean_claim_intake/lean_claim_set",
+        "job_lean_correspondence/lean_comparison_disagreement",
         "job_lean_correspondence/lean_correspondence_round_items",
         "job_lean_correspondence/lean_correspondence_tool_io",
         "job_lean_correspondence/lean_description_tests",
@@ -29888,6 +29944,7 @@
         "job_evidence_collection/static_tool_observations",
         "job_lean_claim_intake/lean_claim_intake",
         "job_lean_claim_intake/lean_claim_set",
+        "job_lean_correspondence/lean_comparison_disagreement",
         "job_lean_correspondence/lean_correspondence_round_items",
         "job_lean_correspondence/lean_correspondence_tool_io",
         "job_lean_correspondence/lean_description_tests",
@@ -30030,6 +30087,7 @@
         "job_evidence_collection/static_tool_observations",
         "job_lean_claim_intake/lean_claim_intake",
         "job_lean_claim_intake/lean_claim_set",
+        "job_lean_correspondence/lean_comparison_disagreement",
         "job_lean_correspondence/lean_correspondence_round_items",
         "job_lean_correspondence/lean_correspondence_tool_io",
         "job_lean_correspondence/lean_description_tests",
@@ -30172,6 +30230,7 @@
         "job_evidence_collection/static_tool_observations",
         "job_lean_claim_intake/lean_claim_intake",
         "job_lean_claim_intake/lean_claim_set",
+        "job_lean_correspondence/lean_comparison_disagreement",
         "job_lean_correspondence/lean_correspondence_round_items",
         "job_lean_correspondence/lean_correspondence_tool_io",
         "job_lean_correspondence/lean_description_tests",
@@ -30314,6 +30373,7 @@
         "job_evidence_collection/static_tool_observations",
         "job_lean_claim_intake/lean_claim_intake",
         "job_lean_claim_intake/lean_claim_set",
+        "job_lean_correspondence/lean_comparison_disagreement",
         "job_lean_correspondence/lean_correspondence_round_items",
         "job_lean_correspondence/lean_correspondence_tool_io",
         "job_lean_correspondence/lean_description_tests",
@@ -30456,6 +30516,7 @@
         "job_evidence_collection/static_tool_observations",
         "job_lean_claim_intake/lean_claim_intake",
         "job_lean_claim_intake/lean_claim_set",
+        "job_lean_correspondence/lean_comparison_disagreement",
         "job_lean_correspondence/lean_correspondence_round_items",
         "job_lean_correspondence/lean_correspondence_tool_io",
         "job_lean_correspondence/lean_description_tests",
@@ -30598,6 +30659,7 @@
         "job_evidence_collection/static_tool_observations",
         "job_lean_claim_intake/lean_claim_intake",
         "job_lean_claim_intake/lean_claim_set",
+        "job_lean_correspondence/lean_comparison_disagreement",
         "job_lean_correspondence/lean_correspondence_round_items",
         "job_lean_correspondence/lean_correspondence_tool_io",
         "job_lean_correspondence/lean_description_tests",
@@ -30740,6 +30802,7 @@
         "job_evidence_collection/static_tool_observations",
         "job_lean_claim_intake/lean_claim_intake",
         "job_lean_claim_intake/lean_claim_set",
+        "job_lean_correspondence/lean_comparison_disagreement",
         "job_lean_correspondence/lean_correspondence_round_items",
         "job_lean_correspondence/lean_correspondence_tool_io",
         "job_lean_correspondence/lean_description_tests",
@@ -30882,6 +30945,7 @@
         "job_evidence_collection/static_tool_observations",
         "job_lean_claim_intake/lean_claim_intake",
         "job_lean_claim_intake/lean_claim_set",
+        "job_lean_correspondence/lean_comparison_disagreement",
         "job_lean_correspondence/lean_correspondence_round_items",
         "job_lean_correspondence/lean_correspondence_tool_io",
         "job_lean_correspondence/lean_description_tests",
@@ -31017,6 +31081,7 @@
         "job_evidence_collection/static_tool_observations",
         "job_lean_claim_intake/lean_claim_intake",
         "job_lean_claim_intake/lean_claim_set",
+        "job_lean_correspondence/lean_comparison_disagreement",
         "job_lean_correspondence/lean_correspondence_round_items",
         "job_lean_correspondence/lean_correspondence_tool_io",
         "job_lean_correspondence/lean_description_tests",
@@ -31152,6 +31217,7 @@
         "job_evidence_collection/static_tool_observations",
         "job_lean_claim_intake/lean_claim_intake",
         "job_lean_claim_intake/lean_claim_set",
+        "job_lean_correspondence/lean_comparison_disagreement",
         "job_lean_correspondence/lean_correspondence_round_items",
         "job_lean_correspondence/lean_correspondence_tool_io",
         "job_lean_correspondence/lean_description_tests",
@@ -31294,6 +31360,7 @@
         "job_evidence_collection/static_tool_observations",
         "job_lean_claim_intake/lean_claim_intake",
         "job_lean_claim_intake/lean_claim_set",
+        "job_lean_correspondence/lean_comparison_disagreement",
         "job_lean_correspondence/lean_correspondence_round_items",
         "job_lean_correspondence/lean_correspondence_tool_io",
         "job_lean_correspondence/lean_description_tests",
@@ -31436,6 +31503,7 @@
         "job_evidence_collection/static_tool_observations",
         "job_lean_claim_intake/lean_claim_intake",
         "job_lean_claim_intake/lean_claim_set",
+        "job_lean_correspondence/lean_comparison_disagreement",
         "job_lean_correspondence/lean_correspondence_round_items",
         "job_lean_correspondence/lean_correspondence_tool_io",
         "job_lean_correspondence/lean_description_tests",
@@ -31578,6 +31646,7 @@
         "job_evidence_collection/static_tool_observations",
         "job_lean_claim_intake/lean_claim_intake",
         "job_lean_claim_intake/lean_claim_set",
+        "job_lean_correspondence/lean_comparison_disagreement",
         "job_lean_correspondence/lean_correspondence_round_items",
         "job_lean_correspondence/lean_correspondence_tool_io",
         "job_lean_correspondence/lean_description_tests",
@@ -31713,6 +31782,7 @@
         "job_evidence_collection/static_tool_observations",
         "job_lean_claim_intake/lean_claim_intake",
         "job_lean_claim_intake/lean_claim_set",
+        "job_lean_correspondence/lean_comparison_disagreement",
         "job_lean_correspondence/lean_correspondence_round_items",
         "job_lean_correspondence/lean_correspondence_tool_io",
         "job_lean_correspondence/lean_description_tests",
@@ -31848,6 +31918,7 @@
         "job_evidence_collection/static_tool_observations",
         "job_lean_claim_intake/lean_claim_intake",
         "job_lean_claim_intake/lean_claim_set",
+        "job_lean_correspondence/lean_comparison_disagreement",
         "job_lean_correspondence/lean_correspondence_round_items",
         "job_lean_correspondence/lean_correspondence_tool_io",
         "job_lean_correspondence/lean_description_tests",
@@ -31990,6 +32061,7 @@
         "job_evidence_collection/static_tool_observations",
         "job_lean_claim_intake/lean_claim_intake",
         "job_lean_claim_intake/lean_claim_set",
+        "job_lean_correspondence/lean_comparison_disagreement",
         "job_lean_correspondence/lean_correspondence_round_items",
         "job_lean_correspondence/lean_correspondence_tool_io",
         "job_lean_correspondence/lean_description_tests",

@@ -19,7 +19,7 @@ from .proposition import LeanStatement
 #: The helper functions that a condition can use, by their Lean names, with the number of arguments.
 HELPERS = {"readable'": 2, "writable'": 2, "initialized'": 2, "exact'": 2, "plain'": 2, "aligned'": 2, "number'": 2,
            "pointer'": 1, "distance'": 2, "length'": 1, "lacks'": 2, "same'": 3, "separate'": 4, "owned'": 2,
-           "heap'": 1, "moved'": 2, "differentObjects'": 2, "dangling'": 1}
+           "heap'": 1, "moved'": 2, "differentObjects'": 2, "dangling'": 1, "notInVariable'": 1}
 #: What says that entries of different sizes follow each other, and that all they are asked about is there.
 CHAINS = ("chained", "chainThere")
 #: Helpers with another ``op``. An input has no NaN that the program computed, so there ``exact'`` and

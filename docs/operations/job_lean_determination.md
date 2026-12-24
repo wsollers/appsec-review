@@ -139,10 +139,6 @@ is wrong, and a proof about it shows nothing about the program. The search publi
   fits the parameters, or if the function that was run is gone. The same holds for a called function if the comparison
   lists the functions that ran and this one isn't among them, or if the code changed and there is no such list. The
   result says which it is. The way out is a run that continues no earlier round.
-
-> **Not there yet:** The model comparison doesn't run these inputs again so far. Until it does, only a run without
-> earlier rounds ends a difference.
-
 - **Inputs that couldn't be compared**, for example because the native build lacks a function, are counted in the
   search step with their causes. If that was every input, the claim is undecided with `inputs_not_compared`.
 - **A confirmation** never depends on these records, because the native code failed as well.
