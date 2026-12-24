@@ -1149,7 +1149,8 @@ class Contradiction:
 class DescriptionBasis:
     """What was tested, in which code, and with what. A later round needs it to tell which description a contradiction counts against.
 
-    ``description_sha256`` covers only what a call can contradict: the function, whatever its type, and the Lean text.
+    ``description_sha256`` covers only what a call can contradict: the function, whatever its type, the Lean text, and
+    the table of the memory it changes elsewhere if it has one.
     ``code_sha256`` and ``environment_sha256`` are those of the correspondence record. Null is unknown.
     """
 
@@ -1267,7 +1268,7 @@ class ModelDisagreement(Document):
 
     ``claim`` is the one whose search found it, or null when a comparison did. ``case`` is the input as the
     native test program reads it, or null when it was not kept, and then nobody can run it again. ``seen``
-    says what differed.
+    says what differed. ``translator_sha256`` is for the translator and support library that made the models.
     """
 
     SCHEMA: ClassVar[str] = MODEL_DISAGREEMENT_SCHEMA
@@ -1284,6 +1285,7 @@ class ModelDisagreement(Document):
     case: str | None
     seen: str
     log_sha256: str | None
+    translator_sha256: str | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> ModelDisagreement:
@@ -1295,7 +1297,7 @@ class ModelDisagreement(Document):
             read.items("functions", RanFunction.from_mapping, limit=MODEL_LIST_LIMIT, minimum=1), read.boolean("traced"),
             read.optional("claim", lambda name: DocumentRef.from_mapping(read.take(name), f"disagreement.{name}")),
             read.optional("case", lambda name: read.text(name, CASE_LIMIT)), read.text("seen", 4000),
-            read.optional("log_sha256", read.sha256))
+            read.optional("log_sha256", read.sha256), read.optional("translator_sha256", read.sha256))
         read.done()
         unique_by(result.functions, lambda row: row.function_id, "disagreement.functions")
         unique_by(result.functions, lambda row: row.key, "disagreement.functions")

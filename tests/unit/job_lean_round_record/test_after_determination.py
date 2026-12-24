@@ -18,6 +18,7 @@ from appsec_review.jobs.job_lean_determination import proving
 from appsec_review.jobs.job_lean_round_record.records import round_folder
 from appsec_review.lean.determination.bundle import RoundBundle
 from appsec_review.lean.determination.identity import DocumentRef
+from appsec_review.lean.determination.model import ModelDisagreement
 from appsec_review.lean.determination.run_record import SavedRun
 from appsec_review.lean.determination.vocabulary import (
     DecisionBasis,
@@ -32,17 +33,18 @@ from tests.unit.job_lean_determination.test_shared_facts import given as shared_
 from tests.unit.job_lean_determination.test_shared_facts import place as shared_place
 from tests.unit.job_lean_round_record.bench import Outcome, Upstream, record
 from tests.unit.job_lean_statement_check.scene import BUFFER_SOURCE, checker
-from tests.unit.lean_determination.examples import Target
+from tests.unit.lean_determination.examples import Target, seen
 from tests.unit.lean_determination.runs import no_contract
 
 REFUTED = ("refuted", None)
 
 
 def one_run(root: Path, given: D5.Given, previous: Outcome | None = None, *, facts: bool = True,
-            facts_failed: bool = False, **settings: Any) -> tuple[D5.Ran, Outcome]:
+            facts_failed: bool = False, differing: tuple[ModelDisagreement, ...] = (), **settings: Any) -> tuple[D5.Ran, Outcome]:
     """Both jobs of one run. They read the folders that the round job of ``previous`` wrote.
 
     Without ``facts`` the job for facts leaves nothing behind. With ``facts_failed`` it failed twice.
+    ``differing`` are the inputs on which the comparison found a wrong model.
     """
     done: list[D5.Ran] = []
     jobs = (*((job_lean_fact_proof,) if facts else ()), job_lean_determination)
@@ -59,11 +61,12 @@ def one_run(root: Path, given: D5.Given, previous: Outcome | None = None, *, fac
     def files(run_id: str) -> Mapping[Artifact, Mapping[str, bytes]]:
         (root / "decided").mkdir(exist_ok=True)
         before = {"previous": previous.rounds, "previous_run": previous.run} if previous else {}
+        found = {"files": D5.differing(given, *differing)} if differing else {}
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(D5, "save_run", copy_run)
             patch.setattr(D5, "save_bundle", copy_round)
             ran = D5.run(root / "decided", given, name=run_id, facts=facts and not facts_failed,
-                         facts_failed=facts_failed, **before, **settings)
+                         facts_failed=facts_failed, **before, **found, **settings)
         done.append(ran)
         units = {job_lean_determination.JOB_ID: ran.unit,
                  **({job_lean_fact_proof.JOB_ID: ran.facts_unit} if facts and not facts_failed else {})}
@@ -74,6 +77,7 @@ def one_run(root: Path, given: D5.Given, previous: Outcome | None = None, *, fac
 
     saved = record(root, Upstream(given.target, given.claims, given.places, propositions=given.statements,
                                   unfrozen=given.settled, checker=checker().agent, real=files, gaps=with_gaps,
+                                  differing=differing,
                                   unfinished=frozenset() if facts else frozenset({job_lean_fact_proof.JOB_ID})),
                    previous)
     assert isinstance(saved, Outcome)
@@ -145,6 +149,17 @@ def test_a_wrong_model_reopens_a_kept_refutation_and_counts_in_the_next_run(tmp_
         bundle, = saved.rounds
         found, = (*bundle.disagreements, *bundle.kept_disagreements)
         assert (found.function_id, found.claim.id) == ("parse", "V-2")
+
+
+def test_a_difference_that_the_comparison_found_counts_in_the_next_run(tmp_path: Path) -> None:
+    place = D5.target()
+    item = seen(place, "read_u16", claim=None)
+    ran, saved = one_run(tmp_path, D5.Given.of(place, D5.finding(place)), differing=(item,))
+    assert ran.decided == {"V-1": ("undecided", "model_contradicted")} and saved.rounds[0].disagreements == (item,)
+    place = D5.edited(place, "read_u16")
+    ran, saved = one_run(tmp_path, D5.Given.of(place, D5.finding(place)), saved)
+    assert ran.decided == {"V-1": ("undecided", "model_contradicted")}
+    assert saved.rounds[0].kept_disagreements == (item,)
 
 
 def test_a_tool_failure_is_saved_and_tried_again(tmp_path: Path) -> None:

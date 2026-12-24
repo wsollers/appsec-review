@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from appsec_review.lean.compare.judge import Case, Run
+from appsec_review.lean.compare.judge import Case, Run, Unclear, parse
 from appsec_review.lean.compare.run import Comparer, Comparison
 from appsec_review.lean.determination import counterexample as C
 from appsec_review.lean.determination.code_edits import Edit, candidate_edits
@@ -34,6 +34,7 @@ from appsec_review.lean.determination.counterexample import (
 from appsec_review.lean.determination.facts import FactStatement
 from appsec_review.lean.determination.identity import SourceLocation
 from appsec_review.lean.determination.model import ModelFunction
+from appsec_review.lean.determination.outside import Outside, Signature
 from appsec_review.lean.determination.proposition import LeanStatement, Property
 from appsec_review.lean.determination.render import fact_question, render_statement
 from appsec_review.lean.determination.vocabulary import (
@@ -158,6 +159,10 @@ MARKED = IR.replace("signext i8 @item", "i64 @item", 1).replace(
     "%call = call signext i8 @item(ptr noundef %row, i32 noundef %n)", "%call = add i8 0, 0").replace(
         "line: 1, type: !12", "line: 1, type: !30") + "\n".join(
             ["!30 = !DISubroutineType(types: !31)", "!31 = !{!35, !15, !17}", *re.findall(r"^!3[5-8].*|^!40.*", CARRIES, re.M)]) + "\n"
+#: What another unit defines as ``peer``. A project that leaves it outside the model can still run it.
+PEER_ITSELF = IR.partition("define")[0] + "define i32 @peer(ptr %row, i32 %n) {\nentry:\n  ret i32 %n\n}\n"
+#: One call of ``peer`` as both sides print it, and what it answered.
+CALL, ANSWER = "call peer pi>i p 0 0 i 1", "peer pi>i r 1 i 1 0 0 0 0"
 STATEMENT = LeanStatement("Determination.T", "Determination.T.statement", ("CxxModel", "Model.row"), "-- the statement")
 
 Words = tuple[int, int]  # bytes in the buffer after the pointer, and n
@@ -225,6 +230,7 @@ class Build:
 
     def answer(self, line: str) -> str:
         cid, room, n = read(line)
+        self.runner.asked.append(line)
         driver = (self.folder / "CounterexampleDriver.lean").read_text()
         used = [name for name in re.findall(r"^import (Model\S+)", driver, re.M)]
         entered = any("last" in name for name in used)
@@ -237,8 +243,10 @@ class Build:
         tag, site = self.runner.sites[module]
         occurs = self.runner.occurs if outcome.startswith("ok") else "0" * len(self.runner.occurs)
         mark, outcome = ("!", outcome[2:]) if outcome.startswith("! ") else ("-", outcome)
-        text = f"{cid} {allowed:d}{within} {holds:d} {occurs}{mark} {outcome.format(tag=tag, site=site)}\n"
-        text += f"{cid}~ 0 0 - {outcome.format(tag=tag, site=site)}\n" if outcome.startswith("ub") else ""
+        checks = [f"! {check}" for check in self.runner.checks(room, n)] if self.runner.checks else ()
+        text = "".join(f"{cid}@0{x}\n" for x in (f" {CALL}", *checks)) if checks else ""
+        text += f"{cid} {allowed:d}{within} {holds:d} {occurs}{mark} {outcome.format(tag=tag, site=site, made=' 0')}\n"
+        text += f"{cid}~ 0 0 - {outcome.format(tag=tag, site=site, made='')}\n" if outcome.startswith("ub") else ""
         if self.runner.filled is not None and outcome.startswith("ok") and not holds:
             allowed, holds, outcome = self.runner.filled(far, room, n)
             text += f"{cid}= {allowed:d}{within} {holds:d} {occurs}- {outcome.format(tag=tag, site=site)}\n"
@@ -249,10 +257,18 @@ class Build:
 
 
 class Runs(Comparer):
-    """The real planner with a native build that answers from a function."""
+    """The real planner with a native build that answers from a function, and with one chosen answer."""
+
+    def choose(self, plans: Any) -> None:
+        for plan in plans:
+            if plan.chosen:
+                if self.build.runner.no_choice:  # type: ignore[attr-defined]
+                    raise RuntimeError("Lean stopped")
+                plan.cases = [replace(c, answers=f"1 {ANSWER}") for c in plan.cases]
 
     def native(self, unit: str, plans: Any, folder: Path, lines: Any) -> Any:  # type: ignore[override]
         rows = {}
+        self.build.runner.ran.append(list(lines))  # type: ignore[attr-defined]
         for line in lines:
             cid, room, n = read(line)
             asked = plans[0].translated.symbol if unit == UNIT else "other"
@@ -269,14 +285,20 @@ class Runs(Comparer):
 def comparer(tmp: Path, *, lean: Lean = lean, native: Native = native, occurs: str = "1",
              rejected: Mapping[str, str] | None = None, within: Callable[[int], bool] = bool,
              other: str = "", another_pick: Lean | None = None, filled: Lean | None = None,
-             ir: str = IR) -> Comparer:
+             ir: str = IR, peer: tuple[Outside, ...] | None = None,
+             checks: Callable[[int, int], tuple[str, ...]] | None = None, stand_in: bool = False,
+             no_choice: bool = False) -> Comparer:
     """``ir`` is what the source compiles to, and ``other`` is the same for the second file.
 
     The native function sees the ``item`` of the second file as ``other``.
 
-    An outcome of ``lean`` that starts with ``!`` is one in which a heap request failed.
+    An outcome of ``lean`` that starts with ``!`` is one in which a heap request failed. With ``{made}``
+    at its end, only the run without the model's own checks gets to the call of ``peer``.
     ``another_pick`` answers for the runs in which open results are something else, and ``filled`` for
     those in which every byte of the input has a value.
+    ``peer`` are the descriptions of that function, which is then outside the model but in the native
+    build. ``checks`` is what Lean says about the one call of it, a line for each description.
+    With ``stand_in`` no run may call it, so its answers are chosen, unless ``no_choice`` stops that.
     """
     (tmp / "source/src").mkdir(parents=True)
     (tmp / "source" / UNIT).write_text(SOURCE)
@@ -287,12 +309,16 @@ def comparer(tmp: Path, *, lean: Lean = lean, native: Native = native, occurs: s
             (tmp / f"{n}.ll").write_text(text)
             project.add_unit(unit, text)
             units[unit] = CapturedUnit(unit, ("cc", "-c", unit), "/target", "0" * 64, tmp / f"{n}.ll")
+    if peer is not None and not stand_in:
+        project.add_unit("src/peer.c", PEER_ITSELF)
+        project.boundary = frozenset({"peer"})
     runner = SimpleNamespace(lean=lean, native=native, occurs=occurs, within=within, sites={},
-                             other=another_pick, filled=filled)
+                             other=another_pick, filled=filled, checks=checks, asked=[], ran=[], no_choice=no_choice)
     build = Build(tmp / "lean", runner, rejected or {}, {})
-    result = Runs(Library(project), Capture(tmp / "source", {}, units), None, build, tmp / "work")  # type: ignore[arg-type]
+    result = Runs(Library(project), Capture(tmp / "source", {}, units), None, build, tmp / "work",  # type: ignore[arg-type]
+                  peer or ())
     for unit in units:
-        plan = result.plan((unit, "item"), 1, 1, 1)
+        plan = result.plan((unit, "item"), 1, 1, 1, answers=True)
         if isinstance(plan, Comparison):
             continue
         module, locate = result.library.module((unit, "item")), result.locate([plan])
@@ -545,8 +571,9 @@ def test_a_call_through_a_pointer_runs_the_form_of_the_model_that_knows_where_it
     entry, driver = library.entry(asked.key), (build.folder / "CounterexampleDriver.lean").read_text()
     assert entry.needs_ext and entry.name != library.module(asked.key).name
     assert f"\nimport {entry.name}\n" in driver and entry.name in build.texts
-    # ``outer`` has no description, so a run that calls it has no answer.
-    assert re.search(r"\.Holds Ext\.none \d+ mem x0", driver) and re.search(r"\.outcome Ext\.none \d+ mem x0", driver)
+    # Functions outside the model answer as the case says.
+    assert re.search(r"\.Holds ext \d+ mem x0", driver) and re.search(r"\.outcome ext \d+ mem x0", driver)
+    assert re.search(r"Counterexample\.main ask constants \d+ true described args", driver)
     assert re.search(r"\.Allowed mem x0", driver)
 
     assert "| [.ptr x0, .int _ x1, .ptr x2, .fp 64 x3, .held x4] =>" in driver
@@ -1229,10 +1256,10 @@ def test_a_function_that_calls_code_outside_the_model_gives_only_reasons(tmp_pat
 
 @pytest.mark.parametrize("rule", ("boundary", "local", "ambiguous"))
 def test_a_variant_leaves_the_same_calls_outside_the_model(tmp_path: Path, compiled: Any, rule: str) -> None:
-    compiled(PEER)
+    builds = compiled(PEER)
     asked = question(tmp_path, lean=careful, native=lambda *_: OVERREAD)
     project = asked.comparer.library.project
-    project.add_unit("src/peer.c", IR.partition("define")[0] + "define i32 @peer(ptr %row, i32 %n) {\nentry:\n  ret i32 %n\n}\n")
+    project.add_unit("src/peer.c", PEER_ITSELF)
     if rule == "boundary":
         project.boundary = frozenset({"peer"})
     elif rule == "local":
@@ -1241,7 +1268,217 @@ def test_a_variant_leaves_the_same_calls_outside_the_model(tmp_path: Path, compi
     else:
         project.ambiguous = lambda _, symbol: symbol == "peer"
     result = sensitivity(asked, replace(FEW, edits=1))
-    assert [a.result for a in result.attempts] == ["not modeled"], result.attempts[0].detail
+    if rule == "boundary":  # The native build has this one, so the variant can run with its answers.
+        assert [a.result for a in result.attempts] == ["statement holds"], result.attempts[0].detail
+        assert any("ext" in text for name, text in builds[0].texts.items() if name.startswith("Model."))
+    else:
+        assert [a.result for a in result.attempts] == ["not modeled"], result.attempts[0].detail
+
+
+# -- calls to functions outside the model
+
+WRITES = Outside.read("external:peer", Signature.read("peer, compiled as i32 (ptr, i32), is not modeled."), (),
+                      "returns; requires terminated(arg1)")
+PRINTS = Outside.read("external:peer", Signature.read("peer, compiled as i32 (ptr, i32), is not modeled."), (),
+                      "returns; requires terminated(arg1); format arg1")
+IN_PEER = (("peer", "/lib/x86_64-linux-gnu/libpeer.so", 0),)
+CRASH = report("SEGV on unknown address 0x7f0000001000", access="read", above=IN_PEER)
+PAST_END = report(OVERFLOW, access="read", above=IN_PEER)
+
+
+def calling(run: Run, *, back: bool = True) -> Run:
+    """A native run with one call of ``peer``, which came back or not."""
+    call = parse(f"0 {CALL}")[1]
+    call.answer = parse(f"0 answer {ANSWER}")[1] if back else None
+    return replace(run, calls=[call])
+
+
+def outside(tmp_path: Path, run: Run, *checks: str, by: Outside = WRITES, outcome: str = "ok i 0", holds: bool = True,
+            cwe: str | None = None, **settings: Any) -> Question:
+    """The native run is ``run`` for every input, and Lean says ``checks`` about the call in it."""
+    asked = question(tmp_path, ir=PEER, peer=(by,), native=lambda *_: run, checks=lambda *_: checks,
+                     lean=lambda far, room, n: (room > 0, holds, outcome), **settings)
+    return replace(asked, claim=replace(asked.claim, cwe=cwe))
+
+
+def test_the_model_gets_the_answers_of_one_native_run(tmp_path: Path) -> None:
+    asked = outside(tmp_path, calling(Run("ok", values=[("i", 0)])), "0 kept")
+    result = search(asked, FEW)
+    assert (result.counterexample, result.disagreements) == (None, ()) and result.satisfiability is not None
+    runner = asked.comparer.build.runner
+    assert runner.asked and all(line.endswith(f" 1 {ANSWER}") for line in runner.asked)
+    assert len(runner.ran) == 1 and not any("peer" in line for line in runner.ran[0])
+
+
+@pytest.mark.parametrize("more", [0, 1, 5], ids=["in a call", "after a call", "in a result"])
+def test_an_input_that_lean_did_not_finish_is_left_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, more: int) -> None:
+    whole, cases = Build.run, 0
+
+    def stopped(self: Build, argv: Any) -> Any:
+        nonlocal cases
+        done = whole(self, argv)
+        for file in self.folder.glob("statement*.out"):
+            text = file.read_text()
+            cases += len(re.findall(r"^\S+@0 ", text, re.M)) - 1
+            file.write_text(text[:text.index("\n", text.rindex("@0 ")) + more])
+        return done
+
+    monkeypatch.setattr(Build, "run", stopped)
+    result = search(outside(tmp_path, calling(Run("ok", values=[("i", 0)])), "0 kept"), FEW)
+    assert (result.reason, result.cases) == ("", cases) and result.satisfiability is not None
+
+
+def test_answers_that_no_run_can_record_are_chosen_and_named(tmp_path: Path) -> None:
+    fails = {"outcome": "ub oobRead {tag} {site}", "holds": False}
+    asked = outside(tmp_path, calling(OVERREAD), "0 kept", stand_in=True, **fails)
+    result = search(asked, FEW)
+    runner = asked.comparer.build.runner
+    assert all(line.endswith(f" 1 {ANSWER}") for line in (*runner.asked, *runner.ran[0]))
+    assert result.as_claimed and result.counterexample is not None and result.counterexample.native is not None
+    (answer,) = result.counterexample.native.scripted
+    assert (answer.symbol, answer.result, answer.arguments[1]) == ("peer", "1", "1")
+    assert any("chosen from those that the contract allows" in row.value for row in result.counterexample.inputs)
+    recorded = search(outside(tmp_path / "real", calling(OVERREAD), "0 kept", **fails), FEW).counterexample
+    assert recorded is not None and recorded.native is not None and recorded.native.scripted == ()
+
+
+def test_a_call_outside_its_description_is_not_reproduced_with_a_stand_in(tmp_path: Path) -> None:
+    result = search(outside(tmp_path, calling(Run("ok", values=[("i", 0)])), "0 uncovered", stand_in=True), FEW)
+    assert not result.as_claimed and result.counterexample is not None and result.counterexample.native is not None
+    assert "no run may call the real peer" in result.counterexample.native.observation
+
+
+def test_a_search_without_chosen_answers_says_why(tmp_path: Path) -> None:
+    result = search(outside(tmp_path, calling(OVERREAD), "0 kept", stand_in=True, no_choice=True), FEW)
+    assert result.counterexample is None and result.reason == "no chosen answers from Lean: Lean stopped"
+
+
+@pytest.mark.parametrize(("run", "check", "confirmed", "why"), (
+    (calling(PAST_END, back=False), "0 uncovered", True, "Native, in peer: asan reported"),
+    (calling(Run("ok", values=[("i", 0)])), "0 uncovered", False, "no native error was found in it"),
+    (calling(PAST_END), "0 uncovered", False, "no native error was found in it"),  # it crashed after the call
+    (calling(PAST_END, back=False), "0 undecided memory of the library", False, ""),
+), ids=("crash", "no crash", "later crash", "undecided"))
+def test_a_call_outside_its_description_confirms_only_with_a_native_error_in_it(
+        tmp_path: Path, run: Run, check: str, confirmed: bool, why: str) -> None:
+    result = search(outside(tmp_path, run, check, outcome="stuck row.item 0 no answer of peer is known"), FEW)
+    assert result.as_claimed is confirmed
+    example = result.counterexample
+    assert (example is not None) is bool(why)
+    if example is not None:
+        assert example.native is not None and why in example.native.observation
+        assert example.native.reproduced is confirmed
+        assert not confirmed or (example.model_error, example.site.start_line) == (K.OUT_OF_BOUNDS_READ, 2)
+
+
+def test_a_call_after_the_point_where_the_model_stops_can_be_the_failure(tmp_path: Path) -> None:
+    early, late = (outside(tmp_path / name, calling(PAST_END, back=False), "0 uncovered", holds=False,
+                           outcome=f"ub libPrecondition {{tag}} {{site}}{made}")
+                   for name, made in (("early", "{made}"), ("late", "")))
+    result = search(early, FEW)
+    assert result.as_claimed and result.counterexample is not None and result.counterexample.native is not None
+    assert "Native, in peer: asan reported" in result.counterexample.native.observation
+    said = [str(allowed_input(asked.comparer, asked.key, FACT, FEW).failing) for asked in (early, late)]
+    assert "has undefined behaviour (libPrecondition)" in said[0] and "calls peer in a way" in said[1]
+
+
+def test_a_call_whose_memory_cannot_be_compared_is_not_blamed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def unclear(*_: Any) -> None:
+        raise Unclear("nothing tells whether byte 3 agrees")
+
+    monkeypatch.setattr(C, "call_difference", unclear)
+    asked = outside(tmp_path, calling(PAST_END, back=False), "0 uncovered", outcome="stuck row.item 0 no answer of peer is known")
+    result = search(asked, FEW)
+    assert not result.as_claimed and result.counterexample is not None and result.counterexample.native is not None
+    assert not result.counterexample.native.reproduced
+
+
+IN_PRINTF = (("__strlen_avx2", "/lib/libc.so.6", 0), ("vsnprintf", "/lib/libc.so.6", 0))
+BAD_TEXT = report("SEGV on unknown address 0x000000000006", access="read", above=IN_PRINTF)
+
+
+@pytest.mark.parametrize(("run", "reads_format", "claimed", "confirmed"), (
+    (BAD_TEXT, True, K.CALLEE_PRECONDITION, True),
+    (replace(Run("ok", values=[("i", 0)]), memory=BAD_TEXT), True, K.CALLEE_PRECONDITION, True),
+    (BAD_TEXT, False, K.CALLEE_PRECONDITION, False),
+    (report("SEGV on unknown address 0x000000000006", 3, access="read", above=IN_PRINTF), True, K.CALLEE_PRECONDITION, False),
+    (report("SEGV on unknown address 0x000000000006", access="read", above=IN_PRINTF[:1]), True, K.CALLEE_PRECONDITION, False),
+    (Run("ok", values=[("i", 0)]), True, K.CALLEE_PRECONDITION, False),
+    (BAD_TEXT, True, K.UNINITIALIZED_READ, False),
+), ids=("in the call", "only in the memory build", "another rule", "another line", "another call", "no error", "another claim"))
+def test_a_format_that_the_model_reads_itself_needs_a_memory_error_in_that_call(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run: Run, reads_format: bool, claimed: K, confirmed: bool) -> None:
+    monkeypatch.setattr(Runs, "prints", lambda *_: lambda site: reads_format)
+    asked = question(tmp_path, kind=claimed, native=lambda *_: run,
+                     lean=lambda far, room, n: (room > 0, False, "ub libPrecondition {tag} {site}"))
+    result = search(replace(asked, claim=replace(asked.claim, cwe="CWE-134")), FEW)
+    assert result.as_claimed is confirmed and result.counterexample is not None
+    seen = result.counterexample.native
+    assert seen is not None and (C.MISFIT in seen.observation) is confirmed
+    assert not confirmed or (result.counterexample.model_error, seen.reproduced) == (K.CALLEE_PRECONDITION, True)
+
+
+@pytest.mark.parametrize(("run", "wrong", "text", "cwe", "confirmed"), (
+    (CRASH, "uncovered", "kept", "CWE-134", True),
+    (CRASH, "kept", "kept", "CWE-134", False),
+    (CRASH, "uncovered", "uncovered", "CWE-134", False),
+    (Run("ok", values=[("i", 0)]), "uncovered", "kept", "CWE-685", False),
+    (report("null pointer passed as argument 1, which is declared to never be null", tool="ubsan"), "kept", "kept", None, True),
+    (report("null pointer passed as argument 1, which is declared to never be null", tool="ubsan"), "kept", "kept",
+     "CWE-685", False),
+), ids=("wrong format", "wrong pointer", "no text", "prints a number", "null", "null for a format claim"))
+def test_only_a_broken_format_confirms_a_finding_about_one(tmp_path: Path, run: Run, wrong: str, text: str,
+                                                           cwe: str | None, confirmed: bool) -> None:
+    asked = outside(tmp_path, calling(run, back=run.status == "ok"), "0 uncovered", f"1 {wrong}", f"2 {text}", by=PRINTS,
+                    outcome="stuck row.item 0 no answer of peer is known", kind=K.CALLEE_PRECONDITION, cwe=cwe)
+    result = search(asked, FEW)
+    assert result.as_claimed is confirmed
+    example = result.counterexample
+    assert example is not None and example.native is not None and example.native.reproduced is confirmed
+
+
+def test_a_format_is_checked_apart_from_the_rest(tmp_path: Path) -> None:
+    asked = outside(tmp_path, calling(Run("ok", values=[("i", 0)])), "0 kept", by=PRINTS)
+    checks = C.call_checks(asked.comparer, asked.key)
+    said = {n: [term.name for term in d.terms if term.op == "fact"] for n, d in checks.items()}
+    assert set(said) == {0, 1, 2} and set(said[1]) == {"format"} and set(said[2]) == {"terminated"}
+
+
+def test_a_description_that_lean_rejects_only_loses_its_checks(tmp_path: Path) -> None:
+    asked = outside(tmp_path, calling(Run("ok", values=[("i", 0)])), rejected={"Described0": "error"})
+    result = search(asked, FEW)
+    assert result.reason == "" and result.satisfiability is not None and result.satisfiability.satisfiable
+    assert "described0" not in (asked.comparer.build.folder / "CounterexampleDriver.lean").read_text().lower()
+
+
+def test_a_function_that_breaks_its_assumption_is_a_disagreement(tmp_path: Path) -> None:
+    asked = outside(tmp_path, calling(Run("ok", values=[("i", 0)])), "0 contradicted changes 0 at 2")
+    (found,) = search(asked, FEW).disagreements
+    assert "call 0 of peer contradicts external:peer (changes): 0 at 2" in found
+    thrown = outside(tmp_path / "throws", calling(Run("ok", values=[("i", 0)])), "0 contradicted returns throws St9bad_alloc")
+    assert search(thrown, FEW).disagreements
+    thrown.comparer.leaving_out_throws = {"external:peer"}
+    assert not search(thrown, FEW).disagreements
+
+
+def test_the_memory_build_shows_that_a_call_read_unset_memory(tmp_path: Path) -> None:
+    quiet = calling(Run("ok", values=[("i", 0)]))
+    unset = report("use of uninitialized value", tool="memory", above=IN_PEER)
+    result = search(outside(tmp_path, replace(quiet, memory=unset), "0 uncovered", kind=K.UNINITIALIZED_READ), FEW)
+    assert result.as_claimed and result.counterexample is not None
+    elsewhere = replace(quiet, memory=report("use of uninitialized value", tool="memory"))
+    assert not search(outside(tmp_path / "other", elsewhere, "0 uncovered", kind=K.UNINITIALIZED_READ), FEW).as_claimed
+
+
+def test_a_variant_with_a_wrong_format_shows_that_the_statement_can_fail(tmp_path: Path, compiled: Any) -> None:
+    far = PEER.replace("zext i32 %m", "zext i32 %odd").replace("  %idxprom", "  %odd = add i32 %m, 1, !dbg !20\n  %idxprom", 1)
+    compiled({UNIT: far, "src/peer.c": PEER_ITSELF})
+    asked = outside(tmp_path, calling(CRASH, back=False), "0 uncovered", "1 uncovered", "2 kept", by=PRINTS,
+                    kind=K.CALLEE_PRECONDITION, cwe="CWE-134", outcome="stuck row.item 0 no answer of peer is known")
+    (tmp_path / "source" / UNIT).write_text(SOURCE.replace("row[n]", 'row[peer("%d", n)]', 1))
+    check = sensitivity(asked, FEW).check
+    assert check is not None and check.model_error is K.CALLEE_PRECONDITION
+    assert "`\"%d\"` replaced by" in check.description
 
 
 def test_each_compiled_version_needs_a_variant_that_fails(tmp_path: Path, compiled: Any) -> None:
@@ -1289,6 +1526,16 @@ def proposed(line: int, *kinds: K | E, text: str = GUARDED) -> list[Edit]:
     row = replace(base, function_id="f", source_path=UNIT, start_line=1, end_line=text.count("\n"))
     return list(candidate_edits({UNIT: text}, [row], [SourceLocation(UNIT, line)], [k for k in kinds if isinstance(k, K)],
                                 [k for k in kinds if isinstance(k, E)]))
+
+
+@pytest.mark.parametrize(("call", "old"), (
+    ('printf(s, n);', "s"),
+    ('snprintf(b, sizeof(b), "%d" X, n);', '"%d" X'),
+    ('log_line(3, "%d", n);', '"%d"'),
+))
+def test_a_format_is_replaced_by_one_that_asks_for_more(call: str, old: str) -> None:
+    first = proposed(2, K.CALLEE_PRECONDITION, text=f"void f(const char *s, int n) {{\n  {call}\n}}\n")[0]
+    assert first.what.startswith(f"`{old}` replaced by") and "%s%s%s" in first.what
 
 
 def test_checks_on_the_claimed_values_are_removed_before_faults_are_put_in() -> None:

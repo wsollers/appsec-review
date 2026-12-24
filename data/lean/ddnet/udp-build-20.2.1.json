@@ -200,10 +200,11 @@
       "_Z7log_log5LEVELPKcS1_z",
       "_Z8time_getv",
       "_Z9net_errnov",
+      "_ZNK7CNetBan8IsBannedEPK7NETADDRPcj",
       "dbg_assert_imp"
     ],
     "normalization": "clang-front-end-ir/1",
-    "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+    "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
   },
   "generated_files": [
     {"path": "src/generated/checksum.cpp", "sha256": "eb5f89dc577b91b69420f09e02589d1f446f294d48b35546682828235c2c2844"},
@@ -498,7 +499,7 @@
     {"path": "src/base/color.cpp", "command": "command-1", "modeled": false, "source_sha256": "031a8d1dba7b341fadad5fe8f8efc60a3f4ec62741fa449004bc24e697287a13", "representation_sha256": "1b262de8f847c7038444a4989108462767268c328230077607bf78a91494b4e5"},
     {"path": "src/base/crashdump.cpp", "command": "command-1", "modeled": false, "source_sha256": "3489f72c8f7046ef6c6561d1c56544ffc23d77a8d895aff0d40168256a855e87", "representation_sha256": "657bd37ef8d53d0bbd0d8c4bcfd6ff48841d8b7ca39770e46a23c654a17c5513"},
     {"path": "src/base/dbg.cpp", "command": "command-1", "modeled": true, "source_sha256": "7380318178dfe1040098da4c5afe280401538cb8ef6fcbefefcf98e4965abe72", "representation_sha256": "a4dc22fdb95988f6d8eda9dca5b11746df699a21092460b8796ba19bcf234511"},
-    {"path": "src/base/fs.cpp", "command": "command-1", "modeled": true, "source_sha256": "dc38bbf4c39b7353a25e25a257860d80f5df117e1ab38c20a25b0ce628a39190", "representation_sha256": "758506f0ea124eacd905d552c3443c96d8586dd2d0e522b5f04d8c3d0af8f94c"},
+    {"path": "src/base/fs.cpp", "command": "command-1", "modeled": false, "source_sha256": "dc38bbf4c39b7353a25e25a257860d80f5df117e1ab38c20a25b0ce628a39190", "representation_sha256": "758506f0ea124eacd905d552c3443c96d8586dd2d0e522b5f04d8c3d0af8f94c"},
     {"path": "src/base/hash.cpp", "command": "command-1", "modeled": false, "source_sha256": "5ef1ce9b3d09f805e01982e31000acee3319ca495ef563134bdbfdcd0636b8ae", "representation_sha256": "9e2114cbd4b410fb07aeb352351d483194cb2f1e9cb7179a1529c59cf45d0ea0"},
     {"path": "src/base/hash_bundled.cpp", "command": "command-1", "modeled": false, "source_sha256": "f4383abf8aeab2875cf81ae48fdeb827862ff515e8ff59e8ed7020425cbdafaa", "representation_sha256": "7dbe15d582099d3147cb765d5dc59ee54734cc862c6aa7b998ac320a3de0cd67"},
     {"path": "src/base/hash_libtomcrypt.cpp", "command": "command-1", "modeled": false, "source_sha256": "a7d46312dfe175efa789715a9f3478353de4afa124d73cfeb2a276961fa3b793", "representation_sha256": "057a99bec6231459e78f4c895e6e80e6f75f3023d9d1c56caf08e6eb1c092e29"},
@@ -507,7 +508,7 @@
     {"path": "src/base/log.cpp", "command": "command-1", "modeled": true, "source_sha256": "0bb2750a0830883ce80b9641823237df7d16c962e9514222cb89b3014d5c9d2a", "representation_sha256": "860ffef2f17780d136c49610e173ff7f971c184424985cd6ac99bfd86d90aa82"},
     {"path": "src/base/mem.cpp", "command": "command-1", "modeled": true, "source_sha256": "678e3b5e4502c315d002c3e9dfe5a72cfd6b5f6d820a84cec3f3cf4b57ec0b59", "representation_sha256": "bd6a5a01eae7c75b1f9aa5a28e1dd9998c1c1ff0860443e448f4bf6067d20ed7"},
     {"path": "src/base/net.cpp", "command": "command-1", "modeled": true, "source_sha256": "abf03bf11f12d2386e5a2022072950ab464d0120359a6c0d3b2fedeee2bf5770", "representation_sha256": "882450a24d1020d2cdb8db3e3477049d2f41e7f3ce2c58cd95aa44424a8410a4"},
-    {"path": "src/base/os.cpp", "command": "command-1", "modeled": true, "source_sha256": "ed2fa7d67ff48bcdcbbff6b3b5e585fea9a0358f84cee8c71c0b87aa208d583b", "representation_sha256": "af778d8775d29caaa64f2538f66399169b817538e1ae124a2fe375cae5bab538"},
+    {"path": "src/base/os.cpp", "command": "command-1", "modeled": false, "source_sha256": "ed2fa7d67ff48bcdcbbff6b3b5e585fea9a0358f84cee8c71c0b87aa208d583b", "representation_sha256": "af778d8775d29caaa64f2538f66399169b817538e1ae124a2fe375cae5bab538"},
     {"path": "src/base/process.cpp", "command": "command-1", "modeled": false, "source_sha256": "c24bc790301b9cdc0d6b117adfb8a9252dfe55ac76775bd13277c8a9f2dd2041", "representation_sha256": "39a4c8d4e3f60e6c4bcea400e16fb38d407cb80df8669a5742fc4332c14aec58"},
     {"path": "src/base/secure.cpp", "command": "command-1", "modeled": false, "source_sha256": "410361a3ee0c1e5433b5aab7a42ce74b43008a41e19ceb8d5d5da347c1fe536b", "representation_sha256": "2597bcaad7ea4a9080d6eaff4a3a1e98eee3272d73b98e1c23cc7a35fecf42ef"},
     {"path": "src/base/sphore.cpp", "command": "command-1", "modeled": false, "source_sha256": "0db526293635f4a4ea34530bd6fc31320b27a010482c87b4277487f439ef9b42", "representation_sha256": "f700e024c136a85fed9095014412caaab04fdcc250a9eb5c5d26323a99e32eaa"},
@@ -605,7 +606,7 @@
     {"path": "src/engine/shared/map.cpp", "command": "command-1", "modeled": false, "source_sha256": "3b326375f1a625879bb4861c8d6126de350205bcd49cc5dd7919e1d6df6ac41e", "representation_sha256": "f16eb75e9ce9536fdffe7e19e2e1f348548975859068fed3b774863600217b6c"},
     {"path": "src/engine/shared/masterserver.cpp", "command": "command-1", "modeled": false, "source_sha256": "2567d77e0a376202fe9949c30a35cf18feb3af70abff7def14f1690f90b5008d", "representation_sha256": "5f19219fa42f3b365a680dae26f2246ca69941097b601cc25519e130d3bd75b9"},
     {"path": "src/engine/shared/memheap.cpp", "command": "command-1", "modeled": false, "source_sha256": "30ae9a4446fb23c02561acaaba6e4b654fbe44fed20174f10b3b8b1c608386b1", "representation_sha256": "e50fbd552b8fa92fe873a4ab6191e741a03c73e65489a6acb14edc7d41d04960"},
-    {"path": "src/engine/shared/netban.cpp", "command": "command-1", "modeled": true, "source_sha256": "9ad8ecafb7f932839a0f281f1368c9a06c9aa27780c6af9e3f03e70c2ec73ebd", "representation_sha256": "81eee38862622711a4a9e61ab6239a1a50bfe378a891598e738009c64d581397"},
+    {"path": "src/engine/shared/netban.cpp", "command": "command-1", "modeled": false, "source_sha256": "9ad8ecafb7f932839a0f281f1368c9a06c9aa27780c6af9e3f03e70c2ec73ebd", "representation_sha256": "81eee38862622711a4a9e61ab6239a1a50bfe378a891598e738009c64d581397"},
     {"path": "src/engine/shared/network.cpp", "command": "command-1", "modeled": true, "source_sha256": "bd660f5a83be3624e9cabf6eb7dbc1371d8889f4b4c4299887b05f36314ed25e", "representation_sha256": "a6438d8c1210b1c7bd9f95db6afebd4d7418a61eb37f76a5af7304aafcc95232"},
     {"path": "src/engine/shared/network_client.cpp", "command": "command-1", "modeled": true, "source_sha256": "a663f67184ffd30e5b8fb189972fbbeec5d8d9bd2751a231bfa12b689c8f6ba5", "representation_sha256": "991109fced712ffd6f301ea2309c0a339f896862278387752687eef8dc7934c3"},
     {"path": "src/engine/shared/network_conn.cpp", "command": "command-1", "modeled": true, "source_sha256": "a55a362398dc64944dd089352a84e64639254550588ea1f373f57ee38e98920b", "representation_sha256": "16f7209801efa3276bef9494d61defa303ffd45891cba101690bccaee66c6d1b"},

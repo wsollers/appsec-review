@@ -55,7 +55,7 @@ from appsec_review.lean.determination.upkeep import plan_upkeep
 from appsec_review.lean.extract.boundary import blocking_functions, bounded_program
 from appsec_review.lean.extract.build_difference import COVERING, BuildComparison
 from appsec_review.lean.extract.capture import Capture, CaptureError
-from appsec_review.lean.extract.compiled_modules import CompiledModules
+from appsec_review.lean.extract.compiled_modules import INDEX_NAME, CompiledModules, load_compiled
 from appsec_review.lean.extract.contracts import names_ruled_out
 from appsec_review.lean.extract.installed import Installed
 from appsec_review.lean.extract.inventory import Key, Origins, Program, build_inventory
@@ -204,6 +204,8 @@ class _Generation:
     folders: dict[tuple[str, str], str] = field(default_factory=dict)
     lean: LeanTools | None = None
     modules: CompiledModules = field(default_factory=CompiledModules)
+    #: Why no compiled model of the earlier run could be used.
+    models_unusable: str | None = None
     host_failures: list[str] = field(default_factory=list)
     new_functions: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     scopes: Sequence[IndexScope] = ()
@@ -369,6 +371,7 @@ class _Generation:
             raise ValueError("no compile unit could be compiled")
         if self.lean is None:
             self.lean = self.lean_factory(self.repository, self.run_root, self.settings, self.tool_io / "lean-version")
+            self.take_compiled(self.lean.tool)
         graph = CallGraph(inventory)
         libraries: list[LinkedLibrary] = []
         self.attempt(f"finding the library files for build profile {name}", (),
@@ -550,6 +553,24 @@ class _Generation:
             raise ValueError(f"Lean rejects the support library: {broken[0]}: {rejected[broken[0]]}")
         return (make(rebound.contract, rejected=rejected) if rejected else package), rebound
 
+    def take_compiled(self, tool: Tool) -> None:
+        """Offer this run the compiled models of the earlier one. Without them it has the same results, only later."""
+        if (given := self.settings.previous_models) is None:
+            return
+        place = self.repository / given.path
+        folder = place.parent if place.name == INDEX_NAME else place
+        try:
+            self.modules = CompiledModules(load_compiled(folder, given.sha256, tool))
+        except (OSError, ValueError) as error:
+            self.models_unusable = str(error)[:2000]
+
+    def compiled_models(self) -> dict[str, Any]:
+        """Keep a list of the compiled models for a later run, and say how many this one had to compile."""
+        if self.lean is not None:
+            self.modules.save(self.tool_io, self.lean.tool)
+        reused = len(self.modules.reused)
+        return {"compiled": len(self.modules.places) - reused, "reused": reused, "previous_unusable": self.models_unusable}
+
     def unlike_the_build(self, name: str, contract: ComponentContract, manifest: ModelManifest, program: Program,
                          profile: _Profile) -> dict[Key, str]:
         """The modeled functions for which the build has other code, unless a difference in the contract covers them."""
@@ -674,6 +695,7 @@ def _generate(unit: UnitContext, native_factory: NativeFactory, lean_factory: Le
         "other_projects": run.other_projects,
         "object_facts": run.object_facts,
         "thread_facts": run.thread_facts,
+        "compiled_models": run.compiled_models(),
         "gaps": run.gaps,
     }
     unit.job.write_json(LEAN_MODEL_GENERATION_TOOL_IO, "summary.json", result)
@@ -684,8 +706,7 @@ def _lost(_unit: UnitContext, _reason: str) -> Mapping[str, Any]:
     return {"run_target_names": [], "contract_target_names": [], "no_contract": None,
             "components": [], "not_applicable": [], "contracts_for_other_targets": [], "unused_previous_rounds": [],
             "unused_boundary_functions": [], "contract_choice": None, "new_functions_outside_components": {}, "other_projects": {},
-            "object_facts": {},
-            "thread_facts": {}}
+            "object_facts": {}, "thread_facts": {}, "compiled_models": None}
 
 
 def build_job(*, native_factory: NativeFactory = ContainerTools, lean_factory: LeanFactory = container_lean,

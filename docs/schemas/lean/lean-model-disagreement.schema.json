@@ -107,6 +107,11 @@
           "type": "null"
         }
       ]
+    },
+    "translator_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "For the translator and the support library that made the models. Left out by older records."
     }
   },
   "$defs": {

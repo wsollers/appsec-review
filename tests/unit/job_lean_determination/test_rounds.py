@@ -24,6 +24,7 @@ from tests.unit.job_lean_determination.run import (
     Given,
     Ran,
     Writer,
+    differing,
     edited,
     fails,
     finding,
@@ -44,8 +45,10 @@ from tests.unit.lean_determination.examples import (
     contradicting,
     describing,
     function,
+    seen,
     sha,
     throwing,
+    tool,
 )
 from tests.unit.lean_determination.runs import make_run, no_contract
 
@@ -263,10 +266,19 @@ def test_a_disagreement_outlives_a_change_of_the_code(tmp_path: Path, change: Ca
     assert done.decided == {"V-1": ("undecided", "model_contradicted")} and not done.writer.requests
 
 
+@pytest.mark.parametrize("name", ["parse", "read_u16"])
+def test_a_difference_that_the_comparison_found_stops_a_refutation(tmp_path: Path, name: str) -> None:
+    place = target()
+    done = run(tmp_path, given(place), files=differing(given(place), seen(place, name, claim=None)))
+    assert done.decided == {"V-1": ("undecided", "model_contradicted")} and not done.writer.requests
+    assert f"The comparison of {name} found it: n = 3: 0 and 7" in done.results["V-1"].explanation
+    assert not done.unit["gaps"] and not done.disagreements
+
+
 def test_a_disagreement_ends_when_the_comparison_ran_the_input_again(tmp_path: Path) -> None:
     before = first(tmp_path, searched=lambda _, statement: passes(statement, disagreements=(WRONG,)))
     item, = before.disagreements
-    place = edited(before.given.target, "parse")
+    place = edited(before.given.target, "parse", translator=tool("translator", "2"), rewritten=("read_u16",))
     record = place.compared.correspondences["parse"]
     again = replace(record, tested=replace(record.tested, rechecked=(
         Rechecked(item.ref.sha256, functions=("parse", "read_u16")),)))

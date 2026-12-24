@@ -125,6 +125,33 @@
             "OBJECT-CSnapshot"
           ],
           "confirms_only": false
+        },
+        {
+          "precondition_id": "layout",
+          "statement": "The snapshot has 0 to 1024 items and at most 65536 bytes. The header, the offsets and the data are initialized, start at a multiple of 4 and end at one.",
+          "lean_expr": "0 ≤ i32(this_ + 4) ∧ i32(this_ + 4) ≤ 1024 ∧ 0 ≤ i32(this_) ∧ 8 + 4 * i32(this_ + 4) + i32(this_) ≤ 65536 ∧ plain(this_, 8 + 4 * i32(this_ + 4) + i32(this_)) ∧ aligned(this_, 4) ∧ aligned(this_ + (8 + 4 * i32(this_ + 4) + i32(this_)), 4)",
+          "assumption_ids": [
+            "SNAPSHOT-LAYOUT"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "number",
+          "statement": "`Index` is the number of an item in the snapshot.",
+          "lean_expr": "0 ≤ Index.toInt ∧ Index.toInt < i32(this_ + 4)",
+          "assumption_ids": [
+            "SNAPSHOT-ITEM-NUMBER"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "items",
+          "statement": "Each item's offset is a multiple of 4 and not negative, and the item's header ends before the next item, or before the end of the data if it is the last.",
+          "lean_expr": "every(i, 1024, i < i32(this_ + 4) → 0 ≤ i32(this_ + 8 + 4 * i) ∧ i32(this_ + 8 + 4 * i) + 4 ≤ i32(this_) ∧ aligned(this_ + 8 + 4 * i32(this_ + 4) + i32(this_ + 8 + 4 * i), 4) ∧ (i + 1 < i32(this_ + 4) → i32(this_ + 8 + 4 * i) + 4 ≤ i32(this_ + 8 + 4 * (i + 1))))",
+          "assumption_ids": [
+            "SNAPSHOT-ITEM-PLACE"
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -144,6 +171,24 @@
           "lean_expr": "readable(this_, 8) ∧ aligned(this_, 4)",
           "assumption_ids": [
             "OBJECT-CSnapshot"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "layout",
+          "statement": "The snapshot has 0 to 1024 items and at most 65536 bytes. The header, the offsets and the data are initialized, start at a multiple of 4 and end at one.",
+          "lean_expr": "0 ≤ i32(this_ + 4) ∧ i32(this_ + 4) ≤ 1024 ∧ 0 ≤ i32(this_) ∧ 8 + 4 * i32(this_ + 4) + i32(this_) ≤ 65536 ∧ plain(this_, 8 + 4 * i32(this_ + 4) + i32(this_)) ∧ aligned(this_, 4) ∧ aligned(this_ + (8 + 4 * i32(this_ + 4) + i32(this_)), 4)",
+          "assumption_ids": [
+            "SNAPSHOT-LAYOUT"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "items",
+          "statement": "Each item's offset is a multiple of 4 and not negative, and the item's header ends before the next item, or before the end of the data if it is the last.",
+          "lean_expr": "every(i, 1024, i < i32(this_ + 4) → 0 ≤ i32(this_ + 8 + 4 * i) ∧ i32(this_ + 8 + 4 * i) + 4 ≤ i32(this_) ∧ aligned(this_ + 8 + 4 * i32(this_ + 4) + i32(this_ + 8 + 4 * i), 4) ∧ (i + 1 < i32(this_ + 4) → i32(this_ + 8 + 4 * i) + 4 ≤ i32(this_ + 8 + 4 * (i + 1))))",
+          "assumption_ids": [
+            "SNAPSHOT-ITEM-PLACE"
           ],
           "confirms_only": false
         }
@@ -254,6 +299,33 @@
             "OBJECT-CSnapshot"
           ],
           "confirms_only": false
+        },
+        {
+          "precondition_id": "layout",
+          "statement": "The snapshot has 0 to 1024 items and at most 65536 bytes. The header, the offsets and the data are initialized, start at a multiple of 4 and end at one.",
+          "lean_expr": "0 ≤ i32(this_ + 4) ∧ i32(this_ + 4) ≤ 1024 ∧ 0 ≤ i32(this_) ∧ 8 + 4 * i32(this_ + 4) + i32(this_) ≤ 65536 ∧ plain(this_, 8 + 4 * i32(this_ + 4) + i32(this_)) ∧ aligned(this_, 4) ∧ aligned(this_ + (8 + 4 * i32(this_ + 4) + i32(this_)), 4)",
+          "assumption_ids": [
+            "SNAPSHOT-LAYOUT"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "items",
+          "statement": "Each item's offset is a multiple of 4 and not negative, and the item's header ends before the next item, or before the end of the data if it is the last.",
+          "lean_expr": "every(i, 1024, i < i32(this_ + 4) → 0 ≤ i32(this_ + 8 + 4 * i) ∧ i32(this_ + 8 + 4 * i) + 4 ≤ i32(this_) ∧ aligned(this_ + 8 + 4 * i32(this_ + 4) + i32(this_ + 8 + 4 * i), 4) ∧ (i + 1 < i32(this_ + 4) → i32(this_ + 8 + 4 * i) + 4 ≤ i32(this_ + 8 + 4 * (i + 1))))",
+          "assumption_ids": [
+            "SNAPSHOT-ITEM-PLACE"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "type",
+          "statement": "`Type` is less than 65623.",
+          "lean_expr": "Type_.toInt < 65623",
+          "assumption_ids": [
+            "ITEM-TYPE"
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -330,6 +402,15 @@
           "lean_expr": "every(i, 1024, i < i32(this_ + 4) → 0 ≤ i32(this_ + 8 + 4 * i) ∧ i32(this_ + 8 + 4 * i) + 4 ≤ i32(this_) ∧ aligned(this_ + 8 + 4 * i32(this_ + 4) + i32(this_ + 8 + 4 * i), 4) ∧ (i + 1 < i32(this_ + 4) → i32(this_ + 8 + 4 * i) + 4 ≤ i32(this_ + 8 + 4 * (i + 1))))",
           "assumption_ids": [
             "SNAPSHOT-ITEM-PLACE"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "printed",
+          "statement": "The snapshot is not part of a variable of the program that can change.",
+          "lean_expr": "not_in_variable(this_)",
+          "assumption_ids": [
+            "PRINTED-SNAPSHOT"
           ],
           "confirms_only": false
         }
@@ -727,6 +808,24 @@
             "OBJECT-CSnapshotDelta"
           ],
           "confirms_only": false
+        },
+        {
+          "precondition_id": "sizes",
+          "statement": "The 64 fixed item sizes are initialized.",
+          "lean_expr": "plain(this_ + 0, 128)",
+          "assumption_ids": [
+            "ITEM-SIZES"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "printed",
+          "statement": "`DataSize` is a multiple of 4 and not negative. `pSrcData` is aligned to 4 and points to at least 12 live bytes. The first `DataSize` bytes are initialized. Neither the delta nor `this` is part of a variable of the program that can change.",
+          "lean_expr": "0 ≤ DataSize.toInt ∧ aligned(pSrcData, 4) ∧ aligned(pSrcData + DataSize.toInt, 4) ∧ readable(pSrcData, 12) ∧ plain(pSrcData, DataSize.toInt) ∧ not_in_variable(pSrcData) ∧ not_in_variable(this_)",
+          "assumption_ids": [
+            "PRINTED-DELTA"
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -746,6 +845,78 @@
           "lean_expr": "writable(this_, 524432) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CSnapshotDelta"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "sizes",
+          "statement": "The 64 fixed item sizes are initialized.",
+          "lean_expr": "plain(this_ + 0, 128)",
+          "assumption_ids": [
+            "ITEM-SIZES"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "counters",
+          "statement": "All counters of the data rate are initialized.",
+          "lean_expr": "plain(this_ + 128, 262144)",
+          "assumption_ids": [
+            "DATA-RATES"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "updates",
+          "statement": "All counters of the updates are initialized.",
+          "lean_expr": "plain(this_ + 262272, 262144)",
+          "assumption_ids": [
+            "DATA-UPDATES"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "old",
+          "statement": "`pFrom` has 0 to 1024 items and at most 65536 bytes. The header, the offsets and the data are initialized, start at a multiple of 4 and end at one.",
+          "lean_expr": "0 ≤ i32(pFrom + 4) ∧ i32(pFrom + 4) ≤ 1024 ∧ 0 ≤ i32(pFrom) ∧ 8 + 4 * i32(pFrom + 4) + i32(pFrom) ≤ 65536 ∧ plain(pFrom, 8 + 4 * i32(pFrom + 4) + i32(pFrom)) ∧ aligned(pFrom, 4) ∧ aligned(pFrom + (8 + 4 * i32(pFrom + 4) + i32(pFrom)), 4)",
+          "assumption_ids": [
+            "SNAPSHOT-LAYOUT"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "old-items",
+          "statement": "Each item's offset in `pFrom` is a multiple of 4 and not negative, and the item's header ends before the next item, or before the end of the data if it is the last.",
+          "lean_expr": "every(i, 1024, i < i32(pFrom + 4) → 0 ≤ i32(pFrom + 8 + 4 * i) ∧ i32(pFrom + 8 + 4 * i) + 4 ≤ i32(pFrom) ∧ aligned(pFrom + 8 + 4 * i32(pFrom + 4) + i32(pFrom + 8 + 4 * i), 4) ∧ (i + 1 < i32(pFrom + 4) → i32(pFrom + 8 + 4 * i) + 4 ≤ i32(pFrom + 8 + 4 * (i + 1))))",
+          "assumption_ids": [
+            "SNAPSHOT-ITEM-PLACE"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "empty",
+          "statement": "The 12 bytes of `m_Empty` are initialized.",
+          "lean_expr": "plain(this_ + 524416, 12)",
+          "assumption_ids": [
+            "EMPTY-DELTA"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "delta",
+          "statement": "`DataSize` is a multiple of 4 from 0 to 131072. `pSrcData` is aligned to 4 and points to at least 12 live bytes. The first `DataSize` bytes are initialized. No part of this overlaps the item sizes or the counters.",
+          "lean_expr": "0 ≤ DataSize.toInt ∧ DataSize.toInt ≤ 131072 ∧ aligned(pSrcData, 4) ∧ aligned(pSrcData + DataSize.toInt, 4) ∧ readable(pSrcData, 12) ∧ plain(pSrcData, DataSize.toInt) ∧ separate(pSrcData, 12, this_, 524416) ∧ separate(pSrcData, DataSize.toInt, this_, 524416)",
+          "assumption_ids": [
+            "UNPACKED-DELTA"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "buffer",
+          "statement": "`pTo` points to 65536 live, writable bytes and is aligned to 4. It does not overlap `this`, the snapshot `pFrom` or the delta. `pFrom` does not overlap `this`.",
+          "lean_expr": "writable(pTo, 65536) ∧ aligned(pTo, 4) ∧ separate(pTo, 65536, this_, 524432) ∧ separate(pTo, 65536, pFrom, 8 + 4 * i32(pFrom + 4) + i32(pFrom)) ∧ separate(pTo, 65536, pSrcData, 12) ∧ separate(pTo, 65536, pSrcData, DataSize.toInt) ∧ separate(pFrom, 8 + 4 * i32(pFrom + 4) + i32(pFrom), this_, 524432)",
+          "assumption_ids": [
+            "UNPACKED-SNAPSHOT"
           ],
           "confirms_only": false
         }
@@ -802,17 +973,26 @@
         },
         {
           "precondition_id": "first",
-          "statement": "`m_pFirst` is null or points to a live, writable holder from malloc. Its numbers are initialized, and nothing comes before it. It does not overlap `this`.",
-          "lean_expr": "ptr(this_) = null ∨ from_malloc(ptr(this_)) ∧ writable(ptr(this_), 56) ∧ aligned(ptr(this_), 8) ∧ separate(this_, 16, ptr(this_), 56) ∧ plain(ptr(this_) + 16, 32 + 4 - 16) ∧ ptr(ptr(this_) + 0) = null",
+          "statement": "`m_pFirst` is null or points to a live, writable holder from malloc. Its numbers are initialized, and nothing comes before it. `this` is not part of its allocation.",
+          "lean_expr": "ptr(this_) = null ∨ from_malloc(ptr(this_)) ∧ writable(ptr(this_), 56) ∧ aligned(ptr(this_), 8) ∧ separate(this_, 16, ptr(this_), 56) ∧ different_objects(this_, ptr(this_)) ∧ plain(ptr(this_) + 16, 32 + 4 - 16) ∧ ptr(ptr(this_) + 0) = null",
           "assumption_ids": [
             "STORAGE-FIRST"
           ],
           "confirms_only": false
         },
         {
+          "precondition_id": "last",
+          "statement": "`m_pLast` is null or points to a live, writable holder from malloc. Its numbers are initialized, and nothing comes after it. `this` is not part of its allocation.",
+          "lean_expr": "ptr(this_ + 8) = null ∨ from_malloc(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), 56) ∧ aligned(ptr(this_ + 8), 8) ∧ separate(this_, 16, ptr(this_ + 8), 56) ∧ different_objects(this_, ptr(this_ + 8)) ∧ plain(ptr(this_ + 8) + 16, 32 + 4 - 16) ∧ ptr(ptr(this_ + 8) + 8) = null",
+          "assumption_ids": [
+            "STORAGE-LAST"
+          ],
+          "confirms_only": false
+        },
+        {
           "precondition_id": "first_snapshot",
-          "statement": "If there is a first holder, its snapshot comes from malloc and has the recorded size of 8 to 65536 bytes. It does not overlap the holder or `this`.",
-          "lean_expr": "ptr(this_) = null ∨ from_malloc(ptr(ptr(this_) + 40)) ∧ 8 ≤ i32(ptr(this_) + 28) ∧ i32(ptr(this_) + 28) ≤ 65536 ∧ readable(ptr(ptr(this_) + 40), i32(ptr(this_) + 28)) ∧ separate(ptr(ptr(this_) + 40), i32(ptr(this_) + 28), ptr(this_), 56) ∧ separate(ptr(ptr(this_) + 40), i32(ptr(this_) + 28), this_, 16)",
+          "statement": "If there is a first holder, its snapshot comes from malloc and has the recorded size of 8 to 65536 bytes. Neither the holder nor `this` is part of its allocation.",
+          "lean_expr": "ptr(this_) = null ∨ from_malloc(ptr(ptr(this_) + 40)) ∧ 8 ≤ i32(ptr(this_) + 28) ∧ i32(ptr(this_) + 28) ≤ 65536 ∧ readable(ptr(ptr(this_) + 40), i32(ptr(this_) + 28)) ∧ separate(ptr(ptr(this_) + 40), i32(ptr(this_) + 28), ptr(this_), 56) ∧ separate(ptr(ptr(this_) + 40), i32(ptr(this_) + 28), this_, 16) ∧ different_objects(this_, ptr(ptr(this_) + 40))",
           "assumption_ids": [
             "STORAGE-SNAPSHOT"
           ],
@@ -820,8 +1000,8 @@
         },
         {
           "precondition_id": "second_snapshot",
-          "statement": "If there is a first holder, its second snapshot is null or comes from malloc. It does not overlap the holder, its snapshot or `this`.",
-          "lean_expr": "ptr(this_) = null ∨ ptr(ptr(this_) + 48) = null ∨ from_malloc(ptr(ptr(this_) + 48)) ∧ separate(ptr(ptr(this_) + 48), 1, ptr(this_), 56) ∧ separate(ptr(ptr(this_) + 48), 1, this_, 16) ∧ separate(ptr(ptr(this_) + 48), 1, ptr(ptr(this_) + 40), i32(ptr(this_) + 28))",
+          "statement": "If there is a first holder, its second snapshot is null or comes from malloc. The holder, its snapshot and `this` are not part of its allocation.",
+          "lean_expr": "ptr(this_) = null ∨ ptr(ptr(this_) + 48) = null ∨ from_malloc(ptr(ptr(this_) + 48)) ∧ separate(ptr(ptr(this_) + 48), 1, ptr(this_), 56) ∧ separate(ptr(ptr(this_) + 48), 1, this_, 16) ∧ different_objects(this_, ptr(ptr(this_) + 48)) ∧ separate(ptr(ptr(this_) + 48), 1, ptr(ptr(this_) + 40), i32(ptr(this_) + 28))",
           "assumption_ids": [
             "STORAGE-SECOND-SNAPSHOT"
           ],
@@ -859,17 +1039,26 @@
         },
         {
           "precondition_id": "first",
-          "statement": "`m_pFirst` is null or points to a live, writable holder from malloc. Its numbers are initialized, and nothing comes before it. It does not overlap `this`.",
-          "lean_expr": "ptr(this_) = null ∨ from_malloc(ptr(this_)) ∧ writable(ptr(this_), 56) ∧ aligned(ptr(this_), 8) ∧ separate(this_, 16, ptr(this_), 56) ∧ plain(ptr(this_) + 16, 32 + 4 - 16) ∧ ptr(ptr(this_) + 0) = null",
+          "statement": "`m_pFirst` is null or points to a live, writable holder from malloc. Its numbers are initialized, and nothing comes before it. `this` is not part of its allocation.",
+          "lean_expr": "ptr(this_) = null ∨ from_malloc(ptr(this_)) ∧ writable(ptr(this_), 56) ∧ aligned(ptr(this_), 8) ∧ separate(this_, 16, ptr(this_), 56) ∧ different_objects(this_, ptr(this_)) ∧ plain(ptr(this_) + 16, 32 + 4 - 16) ∧ ptr(ptr(this_) + 0) = null",
           "assumption_ids": [
             "STORAGE-FIRST"
           ],
           "confirms_only": false
         },
         {
+          "precondition_id": "last",
+          "statement": "`m_pLast` is null or points to a live, writable holder from malloc. Its numbers are initialized, and nothing comes after it. `this` is not part of its allocation.",
+          "lean_expr": "ptr(this_ + 8) = null ∨ from_malloc(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), 56) ∧ aligned(ptr(this_ + 8), 8) ∧ separate(this_, 16, ptr(this_ + 8), 56) ∧ different_objects(this_, ptr(this_ + 8)) ∧ plain(ptr(this_ + 8) + 16, 32 + 4 - 16) ∧ ptr(ptr(this_ + 8) + 8) = null",
+          "assumption_ids": [
+            "STORAGE-LAST"
+          ],
+          "confirms_only": false
+        },
+        {
           "precondition_id": "first_snapshot",
-          "statement": "If there is a first holder, its snapshot comes from malloc and has the recorded size of 8 to 65536 bytes. It does not overlap the holder or `this`.",
-          "lean_expr": "ptr(this_) = null ∨ from_malloc(ptr(ptr(this_) + 40)) ∧ 8 ≤ i32(ptr(this_) + 28) ∧ i32(ptr(this_) + 28) ≤ 65536 ∧ readable(ptr(ptr(this_) + 40), i32(ptr(this_) + 28)) ∧ separate(ptr(ptr(this_) + 40), i32(ptr(this_) + 28), ptr(this_), 56) ∧ separate(ptr(ptr(this_) + 40), i32(ptr(this_) + 28), this_, 16)",
+          "statement": "If there is a first holder, its snapshot comes from malloc and has the recorded size of 8 to 65536 bytes. Neither the holder nor `this` is part of its allocation.",
+          "lean_expr": "ptr(this_) = null ∨ from_malloc(ptr(ptr(this_) + 40)) ∧ 8 ≤ i32(ptr(this_) + 28) ∧ i32(ptr(this_) + 28) ≤ 65536 ∧ readable(ptr(ptr(this_) + 40), i32(ptr(this_) + 28)) ∧ separate(ptr(ptr(this_) + 40), i32(ptr(this_) + 28), ptr(this_), 56) ∧ separate(ptr(ptr(this_) + 40), i32(ptr(this_) + 28), this_, 16) ∧ different_objects(this_, ptr(ptr(this_) + 40))",
           "assumption_ids": [
             "STORAGE-SNAPSHOT"
           ],
@@ -877,8 +1066,8 @@
         },
         {
           "precondition_id": "second_snapshot",
-          "statement": "If there is a first holder, its second snapshot is null or comes from malloc. It does not overlap the holder, its snapshot or `this`.",
-          "lean_expr": "ptr(this_) = null ∨ ptr(ptr(this_) + 48) = null ∨ from_malloc(ptr(ptr(this_) + 48)) ∧ separate(ptr(ptr(this_) + 48), 1, ptr(this_), 56) ∧ separate(ptr(ptr(this_) + 48), 1, this_, 16) ∧ separate(ptr(ptr(this_) + 48), 1, ptr(ptr(this_) + 40), i32(ptr(this_) + 28))",
+          "statement": "If there is a first holder, its second snapshot is null or comes from malloc. The holder, its snapshot and `this` are not part of its allocation.",
+          "lean_expr": "ptr(this_) = null ∨ ptr(ptr(this_) + 48) = null ∨ from_malloc(ptr(ptr(this_) + 48)) ∧ separate(ptr(ptr(this_) + 48), 1, ptr(this_), 56) ∧ separate(ptr(ptr(this_) + 48), 1, this_, 16) ∧ different_objects(this_, ptr(ptr(this_) + 48)) ∧ separate(ptr(ptr(this_) + 48), 1, ptr(ptr(this_) + 40), i32(ptr(this_) + 28))",
           "assumption_ids": [
             "STORAGE-SECOND-SNAPSHOT"
           ],
@@ -915,9 +1104,18 @@
           "confirms_only": false
         },
         {
+          "precondition_id": "first",
+          "statement": "`m_pFirst` is null or points to a live, writable holder from malloc. Its numbers are initialized, and nothing comes before it. `this` is not part of its allocation.",
+          "lean_expr": "ptr(this_) = null ∨ from_malloc(ptr(this_)) ∧ writable(ptr(this_), 56) ∧ aligned(ptr(this_), 8) ∧ separate(this_, 16, ptr(this_), 56) ∧ different_objects(this_, ptr(this_)) ∧ plain(ptr(this_) + 16, 32 + 4 - 16) ∧ ptr(ptr(this_) + 0) = null",
+          "assumption_ids": [
+            "STORAGE-FIRST"
+          ],
+          "confirms_only": false
+        },
+        {
           "precondition_id": "last",
-          "statement": "`m_pLast` is null or points to a live, writable holder from malloc. Its numbers are initialized, and nothing comes after it. It does not overlap `this`.",
-          "lean_expr": "ptr(this_ + 8) = null ∨ from_malloc(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), 56) ∧ aligned(ptr(this_ + 8), 8) ∧ separate(this_, 16, ptr(this_ + 8), 56) ∧ plain(ptr(this_ + 8) + 16, 32 + 4 - 16) ∧ ptr(ptr(this_ + 8) + 8) = null",
+          "statement": "`m_pLast` is null or points to a live, writable holder from malloc. Its numbers are initialized, and nothing comes after it. `this` is not part of its allocation.",
+          "lean_expr": "ptr(this_ + 8) = null ∨ from_malloc(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), 56) ∧ aligned(ptr(this_ + 8), 8) ∧ separate(this_, 16, ptr(this_ + 8), 56) ∧ different_objects(this_, ptr(this_ + 8)) ∧ plain(ptr(this_ + 8) + 16, 32 + 4 - 16) ∧ ptr(ptr(this_ + 8) + 8) = null",
           "assumption_ids": [
             "STORAGE-LAST"
           ],
@@ -972,9 +1170,18 @@
           "confirms_only": false
         },
         {
+          "precondition_id": "first",
+          "statement": "`m_pFirst` is null or points to a live, writable holder from malloc. Its numbers are initialized, and nothing comes before it. `this` is not part of its allocation.",
+          "lean_expr": "ptr(this_) = null ∨ from_malloc(ptr(this_)) ∧ writable(ptr(this_), 56) ∧ aligned(ptr(this_), 8) ∧ separate(this_, 16, ptr(this_), 56) ∧ different_objects(this_, ptr(this_)) ∧ plain(ptr(this_) + 16, 32 + 4 - 16) ∧ ptr(ptr(this_) + 0) = null",
+          "assumption_ids": [
+            "STORAGE-FIRST"
+          ],
+          "confirms_only": false
+        },
+        {
           "precondition_id": "last",
-          "statement": "`m_pLast` is null or points to a live, writable holder from malloc. Its numbers are initialized, and nothing comes after it. It does not overlap `this`.",
-          "lean_expr": "ptr(this_ + 8) = null ∨ from_malloc(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), 56) ∧ aligned(ptr(this_ + 8), 8) ∧ separate(this_, 16, ptr(this_ + 8), 56) ∧ plain(ptr(this_ + 8) + 16, 32 + 4 - 16) ∧ ptr(ptr(this_ + 8) + 8) = null",
+          "statement": "`m_pLast` is null or points to a live, writable holder from malloc. Its numbers are initialized, and nothing comes after it. `this` is not part of its allocation.",
+          "lean_expr": "ptr(this_ + 8) = null ∨ from_malloc(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), 56) ∧ aligned(ptr(this_ + 8), 8) ∧ separate(this_, 16, ptr(this_ + 8), 56) ∧ different_objects(this_, ptr(this_ + 8)) ∧ plain(ptr(this_ + 8) + 16, 32 + 4 - 16) ∧ ptr(ptr(this_ + 8) + 8) = null",
           "assumption_ids": [
             "STORAGE-LAST"
           ],
@@ -1016,6 +1223,24 @@
           "lean_expr": "writable(this_, 69903) ∧ aligned(this_, 4)",
           "assumption_ids": [
             "OBJECT-CSnapshotBuilder"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "flags",
+          "statement": "`m_Building`, `m_HasDroppedItem` and `m_Sixup` are each true or false.",
+          "lean_expr": "u8(this_ + 69900) ≤ 1 ∧ u8(this_ + 69901) ≤ 1 ∧ u8(this_ + 69902) ≤ 1",
+          "assumption_ids": [
+            "BUILDER-FLAGS"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "extended",
+          "statement": "The builder knows 0 to 64 extended item types, and each of them is 65536 to 65622.",
+          "lean_expr": "0 ≤ i32(this_ + 69896) ∧ i32(this_ + 69896) ≤ 64 ∧ plain(this_ + 69640, 4 * i32(this_ + 69896)) ∧ every(i, 64, i < i32(this_ + 69896) → 65536 ≤ i32(this_ + 69640 + 4 * i) ∧ i32(this_ + 69640 + 4 * i) < 65623)",
+          "assumption_ids": [
+            "BUILDER-EXTENDED-TYPES"
           ],
           "confirms_only": false
         }
@@ -1240,6 +1465,24 @@
             "BUILDER-ITEM-PLACE"
           ],
           "confirms_only": false
+        },
+        {
+          "precondition_id": "passed-buffer",
+          "statement": "`pSnapData` points to 65536 live, writable bytes, is aligned to 4 and does not overlap `this`.",
+          "lean_expr": "writable(pSnapData, 65536) ∧ aligned(pSnapData, 4) ∧ separate(pSnapData, 65536, this_, 69904)",
+          "assumption_ids": [
+            "BUFFER-PASSED-ON"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "flags",
+          "statement": "`m_Building`, `m_HasDroppedItem` and `m_Sixup` are each true or false.",
+          "lean_expr": "u8(this_ + 69900) ≤ 1 ∧ u8(this_ + 69901) ≤ 1 ∧ u8(this_ + 69902) ≤ 1",
+          "assumption_ids": [
+            "BUILDER-FLAGS"
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -1348,6 +1591,42 @@
             "OBJECT-CSnapshotBuilder"
           ],
           "confirms_only": false
+        },
+        {
+          "precondition_id": "contents",
+          "statement": "The builder has 0 to 1024 items. The size of their data is a multiple of 4 and not negative, and the finished snapshot has at most 65536 bytes. The used data and offsets are initialized.",
+          "lean_expr": "0 ≤ i32(this_ + 69636) ∧ i32(this_ + 69636) ≤ 1024 ∧ 0 ≤ i32(this_ + 65536) ∧ 8 + 4 * i32(this_ + 69636) + i32(this_ + 65536) ≤ 65536 ∧ plain(this_ + 0, i32(this_ + 65536)) ∧ plain(this_ + 65540, 4 * i32(this_ + 69636)) ∧ aligned(this_ + 0 + i32(this_ + 65536), 4)",
+          "assumption_ids": [
+            "BUILDER-CONTENTS"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "items",
+          "statement": "Each item's offset is a multiple of 4 and not negative, and the item's header ends before the next item, or before the end of the data if it is the last.",
+          "lean_expr": "every(i, 1024, i < i32(this_ + 69636) → 0 ≤ i32(this_ + 65540 + 4 * i) ∧ i32(this_ + 65540 + 4 * i) + 4 ≤ i32(this_ + 65536) ∧ aligned(this_ + 0 + i32(this_ + 65540 + 4 * i), 4) ∧ (i + 1 < i32(this_ + 69636) → i32(this_ + 65540 + 4 * i) + 4 ≤ i32(this_ + 65540 + 4 * (i + 1))))",
+          "assumption_ids": [
+            "BUILDER-ITEM-PLACE"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "flags",
+          "statement": "`m_Building`, `m_HasDroppedItem` and `m_Sixup` are each true or false.",
+          "lean_expr": "u8(this_ + 69900) ≤ 1 ∧ u8(this_ + 69901) ≤ 1 ∧ u8(this_ + 69902) ≤ 1",
+          "assumption_ids": [
+            "BUILDER-FLAGS"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "extended",
+          "statement": "The builder knows 0 to 64 extended item types, and each of them is 65536 to 65622.",
+          "lean_expr": "0 ≤ i32(this_ + 69896) ∧ i32(this_ + 69896) ≤ 64 ∧ plain(this_ + 69640, 4 * i32(this_ + 69896)) ∧ every(i, 64, i < i32(this_ + 69896) → 65536 ≤ i32(this_ + 69640 + 4 * i) ∧ i32(this_ + 69640 + 4 * i) < 65623)",
+          "assumption_ids": [
+            "BUILDER-EXTENDED-TYPES"
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -1367,6 +1646,51 @@
           "lean_expr": "writable(this_, 69903) ∧ aligned(this_, 4)",
           "assumption_ids": [
             "OBJECT-CSnapshotBuilder"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "contents",
+          "statement": "The builder has 0 to 1024 items. The size of their data is a multiple of 4 and not negative, and the finished snapshot has at most 65536 bytes. The used data and offsets are initialized.",
+          "lean_expr": "0 ≤ i32(this_ + 69636) ∧ i32(this_ + 69636) ≤ 1024 ∧ 0 ≤ i32(this_ + 65536) ∧ 8 + 4 * i32(this_ + 69636) + i32(this_ + 65536) ≤ 65536 ∧ plain(this_ + 0, i32(this_ + 65536)) ∧ plain(this_ + 65540, 4 * i32(this_ + 69636)) ∧ aligned(this_ + 0 + i32(this_ + 65536), 4)",
+          "assumption_ids": [
+            "BUILDER-CONTENTS"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "items",
+          "statement": "Each item's offset is a multiple of 4 and not negative, and the item's header ends before the next item, or before the end of the data if it is the last.",
+          "lean_expr": "every(i, 1024, i < i32(this_ + 69636) → 0 ≤ i32(this_ + 65540 + 4 * i) ∧ i32(this_ + 65540 + 4 * i) + 4 ≤ i32(this_ + 65536) ∧ aligned(this_ + 0 + i32(this_ + 65540 + 4 * i), 4) ∧ (i + 1 < i32(this_ + 69636) → i32(this_ + 65540 + 4 * i) + 4 ≤ i32(this_ + 65540 + 4 * (i + 1))))",
+          "assumption_ids": [
+            "BUILDER-ITEM-PLACE"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "flags",
+          "statement": "`m_Building`, `m_HasDroppedItem` and `m_Sixup` are each true or false.",
+          "lean_expr": "u8(this_ + 69900) ≤ 1 ∧ u8(this_ + 69901) ≤ 1 ∧ u8(this_ + 69902) ≤ 1",
+          "assumption_ids": [
+            "BUILDER-FLAGS"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "extended",
+          "statement": "The builder knows 0 to 64 extended item types, and each of them is 65536 to 65622.",
+          "lean_expr": "0 ≤ i32(this_ + 69896) ∧ i32(this_ + 69896) ≤ 64 ∧ plain(this_ + 69640, 4 * i32(this_ + 69896)) ∧ every(i, 64, i < i32(this_ + 69896) → 65536 ≤ i32(this_ + 69640 + 4 * i) ∧ i32(this_ + 69640 + 4 * i) < 65623)",
+          "assumption_ids": [
+            "BUILDER-EXTENDED-TYPES"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "type",
+          "statement": "`TypeId` is 65536 to 65622.",
+          "lean_expr": "65536 ≤ TypeId.toInt ∧ TypeId.toInt < 65623",
+          "assumption_ids": [
+            "EXTENDED-TYPE"
           ],
           "confirms_only": false
         }
@@ -1390,6 +1714,60 @@
             "OBJECT-CSnapshotBuilder"
           ],
           "confirms_only": false
+        },
+        {
+          "precondition_id": "contents",
+          "statement": "The builder has 0 to 1024 items. The size of their data is a multiple of 4 and not negative, and the finished snapshot has at most 65536 bytes. The used data and offsets are initialized.",
+          "lean_expr": "0 ≤ i32(this_ + 69636) ∧ i32(this_ + 69636) ≤ 1024 ∧ 0 ≤ i32(this_ + 65536) ∧ 8 + 4 * i32(this_ + 69636) + i32(this_ + 65536) ≤ 65536 ∧ plain(this_ + 0, i32(this_ + 65536)) ∧ plain(this_ + 65540, 4 * i32(this_ + 69636)) ∧ aligned(this_ + 0 + i32(this_ + 65536), 4)",
+          "assumption_ids": [
+            "BUILDER-CONTENTS"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "items",
+          "statement": "Each item's offset is a multiple of 4 and not negative, and the item's header ends before the next item, or before the end of the data if it is the last.",
+          "lean_expr": "every(i, 1024, i < i32(this_ + 69636) → 0 ≤ i32(this_ + 65540 + 4 * i) ∧ i32(this_ + 65540 + 4 * i) + 4 ≤ i32(this_ + 65536) ∧ aligned(this_ + 0 + i32(this_ + 65540 + 4 * i), 4) ∧ (i + 1 < i32(this_ + 69636) → i32(this_ + 65540 + 4 * i) + 4 ≤ i32(this_ + 65540 + 4 * (i + 1))))",
+          "assumption_ids": [
+            "BUILDER-ITEM-PLACE"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "flags",
+          "statement": "`m_Building`, `m_HasDroppedItem` and `m_Sixup` are each true or false.",
+          "lean_expr": "u8(this_ + 69900) ≤ 1 ∧ u8(this_ + 69901) ≤ 1 ∧ u8(this_ + 69902) ≤ 1",
+          "assumption_ids": [
+            "BUILDER-FLAGS"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "extended",
+          "statement": "The builder knows 0 to 64 extended item types, and each of them is 65536 to 65622.",
+          "lean_expr": "0 ≤ i32(this_ + 69896) ∧ i32(this_ + 69896) ≤ 64 ∧ plain(this_ + 69640, 4 * i32(this_ + 69896)) ∧ every(i, 64, i < i32(this_ + 69896) → 65536 ≤ i32(this_ + 69640 + 4 * i) ∧ i32(this_ + 69640 + 4 * i) < 65623)",
+          "assumption_ids": [
+            "BUILDER-EXTENDED-TYPES"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "type",
+          "statement": "`Type` is less than 65623.",
+          "lean_expr": "Type_.toInt < 65623",
+          "assumption_ids": [
+            "ITEM-TYPE"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "data",
+          "statement": "`Size` is 0 to 65520. `pData` points to that many initialized bytes, and they do not overlap `this`.",
+          "lean_expr": "0 ≤ Size.toInt ∧ Size.toInt ≤ 65520 ∧ plain(pData, Size.toInt) ∧ separate(pData, Size.toInt, this_, 69904)",
+          "assumption_ids": [
+            "NEW-ITEM-DATA"
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -1409,6 +1787,51 @@
           "lean_expr": "writable(this_, 69903) ∧ aligned(this_, 4)",
           "assumption_ids": [
             "OBJECT-CSnapshotBuilder"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "contents",
+          "statement": "The builder has 0 to 1024 items. The size of their data is a multiple of 4 and not negative, and the finished snapshot has at most 65536 bytes. The used data and offsets are initialized.",
+          "lean_expr": "0 ≤ i32(this_ + 69636) ∧ i32(this_ + 69636) ≤ 1024 ∧ 0 ≤ i32(this_ + 65536) ∧ 8 + 4 * i32(this_ + 69636) + i32(this_ + 65536) ≤ 65536 ∧ plain(this_ + 0, i32(this_ + 65536)) ∧ plain(this_ + 65540, 4 * i32(this_ + 69636)) ∧ aligned(this_ + 0 + i32(this_ + 65536), 4)",
+          "assumption_ids": [
+            "BUILDER-CONTENTS"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "items",
+          "statement": "Each item's offset is a multiple of 4 and not negative, and the item's header ends before the next item, or before the end of the data if it is the last.",
+          "lean_expr": "every(i, 1024, i < i32(this_ + 69636) → 0 ≤ i32(this_ + 65540 + 4 * i) ∧ i32(this_ + 65540 + 4 * i) + 4 ≤ i32(this_ + 65536) ∧ aligned(this_ + 0 + i32(this_ + 65540 + 4 * i), 4) ∧ (i + 1 < i32(this_ + 69636) → i32(this_ + 65540 + 4 * i) + 4 ≤ i32(this_ + 65540 + 4 * (i + 1))))",
+          "assumption_ids": [
+            "BUILDER-ITEM-PLACE"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "flags",
+          "statement": "`m_Building`, `m_HasDroppedItem` and `m_Sixup` are each true or false.",
+          "lean_expr": "u8(this_ + 69900) ≤ 1 ∧ u8(this_ + 69901) ≤ 1 ∧ u8(this_ + 69902) ≤ 1",
+          "assumption_ids": [
+            "BUILDER-FLAGS"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "extended",
+          "statement": "The builder knows 0 to 64 extended item types, and each of them is 65536 to 65622.",
+          "lean_expr": "0 ≤ i32(this_ + 69896) ∧ i32(this_ + 69896) ≤ 64 ∧ plain(this_ + 69640, 4 * i32(this_ + 69896)) ∧ every(i, 64, i < i32(this_ + 69896) → 65536 ≤ i32(this_ + 69640 + 4 * i) ∧ i32(this_ + 69640 + 4 * i) < 65623)",
+          "assumption_ids": [
+            "BUILDER-EXTENDED-TYPES"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "type",
+          "statement": "`Type` is less than 65623.",
+          "lean_expr": "Type_.toInt < 65623",
+          "assumption_ids": [
+            "ITEM-TYPE"
           ],
           "confirms_only": false
         }
@@ -1847,7 +2270,7 @@
           "confirms_only": false
         },
         {
-          "precondition_id": "counters",
+          "precondition_id": "updates",
           "statement": "All counters of the updates are initialized.",
           "lean_expr": "plain(this_ + 262272, 262144)",
           "assumption_ids": [
@@ -1908,17 +2331,26 @@
         },
         {
           "precondition_id": "first",
-          "statement": "`m_pFirst` is null or points to a live, writable holder from malloc. Its numbers are initialized, and nothing comes before it. It does not overlap `this`.",
-          "lean_expr": "ptr(this_) = null ∨ from_malloc(ptr(this_)) ∧ writable(ptr(this_), 56) ∧ aligned(ptr(this_), 8) ∧ separate(this_, 16, ptr(this_), 56) ∧ plain(ptr(this_) + 16, 32 + 4 - 16) ∧ ptr(ptr(this_) + 0) = null",
+          "statement": "`m_pFirst` is null or points to a live, writable holder from malloc. Its numbers are initialized, and nothing comes before it. `this` is not part of its allocation.",
+          "lean_expr": "ptr(this_) = null ∨ from_malloc(ptr(this_)) ∧ writable(ptr(this_), 56) ∧ aligned(ptr(this_), 8) ∧ separate(this_, 16, ptr(this_), 56) ∧ different_objects(this_, ptr(this_)) ∧ plain(ptr(this_) + 16, 32 + 4 - 16) ∧ ptr(ptr(this_) + 0) = null",
           "assumption_ids": [
             "STORAGE-FIRST"
           ],
           "confirms_only": false
         },
         {
+          "precondition_id": "last",
+          "statement": "`m_pLast` is null or points to a live, writable holder from malloc. Its numbers are initialized, and nothing comes after it. `this` is not part of its allocation.",
+          "lean_expr": "ptr(this_ + 8) = null ∨ from_malloc(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), 56) ∧ aligned(ptr(this_ + 8), 8) ∧ separate(this_, 16, ptr(this_ + 8), 56) ∧ different_objects(this_, ptr(this_ + 8)) ∧ plain(ptr(this_ + 8) + 16, 32 + 4 - 16) ∧ ptr(ptr(this_ + 8) + 8) = null",
+          "assumption_ids": [
+            "STORAGE-LAST"
+          ],
+          "confirms_only": false
+        },
+        {
           "precondition_id": "first_snapshot",
-          "statement": "If there is a first holder, its snapshot comes from malloc and has the recorded size of 8 to 65536 bytes. It does not overlap the holder or `this`.",
-          "lean_expr": "ptr(this_) = null ∨ from_malloc(ptr(ptr(this_) + 40)) ∧ 8 ≤ i32(ptr(this_) + 28) ∧ i32(ptr(this_) + 28) ≤ 65536 ∧ readable(ptr(ptr(this_) + 40), i32(ptr(this_) + 28)) ∧ separate(ptr(ptr(this_) + 40), i32(ptr(this_) + 28), ptr(this_), 56) ∧ separate(ptr(ptr(this_) + 40), i32(ptr(this_) + 28), this_, 16)",
+          "statement": "If there is a first holder, its snapshot comes from malloc and has the recorded size of 8 to 65536 bytes. Neither the holder nor `this` is part of its allocation.",
+          "lean_expr": "ptr(this_) = null ∨ from_malloc(ptr(ptr(this_) + 40)) ∧ 8 ≤ i32(ptr(this_) + 28) ∧ i32(ptr(this_) + 28) ≤ 65536 ∧ readable(ptr(ptr(this_) + 40), i32(ptr(this_) + 28)) ∧ separate(ptr(ptr(this_) + 40), i32(ptr(this_) + 28), ptr(this_), 56) ∧ separate(ptr(ptr(this_) + 40), i32(ptr(this_) + 28), this_, 16) ∧ different_objects(this_, ptr(ptr(this_) + 40))",
           "assumption_ids": [
             "STORAGE-SNAPSHOT"
           ],
@@ -1926,8 +2358,8 @@
         },
         {
           "precondition_id": "second_snapshot",
-          "statement": "If there is a first holder, its second snapshot is null or comes from malloc. It does not overlap the holder, its snapshot or `this`.",
-          "lean_expr": "ptr(this_) = null ∨ ptr(ptr(this_) + 48) = null ∨ from_malloc(ptr(ptr(this_) + 48)) ∧ separate(ptr(ptr(this_) + 48), 1, ptr(this_), 56) ∧ separate(ptr(ptr(this_) + 48), 1, this_, 16) ∧ separate(ptr(ptr(this_) + 48), 1, ptr(ptr(this_) + 40), i32(ptr(this_) + 28))",
+          "statement": "If there is a first holder, its second snapshot is null or comes from malloc. The holder, its snapshot and `this` are not part of its allocation.",
+          "lean_expr": "ptr(this_) = null ∨ ptr(ptr(this_) + 48) = null ∨ from_malloc(ptr(ptr(this_) + 48)) ∧ separate(ptr(ptr(this_) + 48), 1, ptr(this_), 56) ∧ separate(ptr(ptr(this_) + 48), 1, this_, 16) ∧ different_objects(this_, ptr(ptr(this_) + 48)) ∧ separate(ptr(ptr(this_) + 48), 1, ptr(ptr(this_) + 40), i32(ptr(this_) + 28))",
           "assumption_ids": [
             "STORAGE-SECOND-SNAPSHOT"
           ],
@@ -1993,7 +2425,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -2067,7 +2499,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -2124,9 +2556,9 @@
     {
       "assumption_id": "SNAPSHOT-LAYOUT",
       "kind": "data_invariant",
-      "statement": "A snapshot keeps this fact: it has at most 1024 items and at most 65536 bytes in total. The header, the offsets and the data follow each other in live memory, and all these bytes are initialized. The start and the total size are multiples of 4. CSnapshotBuilder::Finish establishes it for the snapshot it makes, and CSnapshot::IsValid for one that it accepts. It holds for the empty snapshot and for a buffer filled with zeros. A copy of a whole snapshot has it too: CSnapshotStorage::Add, CDemoRecorder::RecordSnapshot, CDemoPlayer::DoTick, CClient and demo_extract_chat make such copies. The methods of CSnapshot keep it, and so do CSnapshotDelta::CreateDelta for `pTo` and GenerateHash for `pSnapshot`. It ends when the memory is released or used for other data. In this build, only these functions write CSnapshot.m_DataSize, CSnapshot.m_NumItems through a pointer, reference or object of the class: CClient::OnDemoPlayerSnapshot (client.cpp:2756), CSnapshotStorage::Add (snapshot.cpp:677), CSnapshotBuilder::Finish (snapshot.cpp:804), CClientSnapshotHandler::OnDemoPlayerSnapshot (demo_extract_chat.cpp:122).",
+      "statement": "A snapshot keeps this fact: it has at most 1024 items and at most 65536 bytes in total. The header, the offsets and the data follow each other in live memory, and all these bytes are initialized. The start and the total size are multiples of 4. CSnapshotBuilder::Finish establishes it for the snapshot it makes, and CSnapshot::IsValid for one that it accepts. It holds for the empty snapshot and for a buffer filled with zeros. A copy of a whole snapshot has it too: CSnapshotStorage::Add, CDemoRecorder::RecordSnapshot, CDemoPlayer::DoTick, CClient and demo_extract_chat make such copies. The methods of CSnapshot keep it, and so do CSnapshotDelta::CreateDelta for `pTo`, CSnapshotDelta::UnpackDelta for `pFrom` and GenerateHash for `pSnapshot`. It ends when the memory is released or used for other data. In this build, only these functions write CSnapshot.m_DataSize, CSnapshot.m_NumItems through a pointer, reference or object of the class: CClient::OnDemoPlayerSnapshot (client.cpp:2756), CSnapshotStorage::Add (snapshot.cpp:677), CSnapshotBuilder::Finish (snapshot.cpp:804), CClientSnapshotHandler::OnDemoPlayerSnapshot (demo_extract_chat.cpp:122).",
       "guarantor": "component_owner",
-      "guarantor_detail": "Finish copies the builder's initialized data. IsValid checks the numbers and the total size (snapshot.cpp:139-144) of data from Finish or CVariableInt::Decompress, which writes every byte it reports. CreateDelta gets as `pTo` what Finish just made (server.cpp:1067-1124) or RecordSnapshot's argument (demo.cpp:335), which comes from there (server.cpp:1042-1079, client.cpp:2282) or passed IsValid (demo.cpp:705-743, client.cpp:2215). GenerateHash gets a snapshot of CreateDelta.",
+      "guarantor_detail": "Finish copies initialized data. IsValid checks numbers and total size (snapshot.cpp:139-144) of data from Finish or CVariableInt::Decompress, which writes all it reports. CreateDelta gets as `pTo` what Finish made (server.cpp:1067-1124) or RecordSnapshot's argument (demo.cpp:335), which comes from there (server.cpp:1042-1079, client.cpp:2282) or passed IsValid (demo.cpp:705-743, client.cpp:2215). UnpackDelta gets a stored, the empty (client.cpp:2172-2209) or the last one (demo.cpp:690-732).",
       "formal_role": "hypothesis",
       "lean_expr": "0 ≤ i32(this_ + 4) ∧ i32(this_ + 4) ≤ 1024 ∧ 0 ≤ i32(this_) ∧ 8 + 4 * i32(this_ + 4) + i32(this_) ≤ 65536 ∧ plain(this_, 8 + 4 * i32(this_ + 4) + i32(this_)) ∧ aligned(this_, 4) ∧ aligned(this_ + (8 + 4 * i32(this_ + 4) + i32(this_)), 4)",
       "origin": "model",
@@ -2141,7 +2573,7 @@
         "src/engine/shared/demo.cpp:628-745",
         "src/engine/shared/demo.cpp:1330-1370",
         "src/engine/shared/compression.cpp:37-55",
-        "src/engine/client/client.cpp:2193-2300",
+        "src/engine/client/client.cpp:2165-2300",
         "src/engine/client/client.cpp:2756-2792",
         "src/engine/client/client.cpp:4130-4140",
         "src/game/client/sixup_translate_snapshot.cpp:12-72",
@@ -2152,7 +2584,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -2176,6 +2608,7 @@
           "CSnapshot.DebugDump:0bc8686b36",
           "GenerateHash:826ed13a42",
           "CSnapshotDelta.CreateDelta:9cb5caba4e",
+          "CSnapshotDelta.UnpackDelta:6c5abf7b67",
           "CSnapshot.Offsets:104cce9ebc",
           "CSnapshot.DataStart:39d1477b50",
           "CSnapshot.OffsetSize:033896f67b",
@@ -2200,6 +2633,12 @@
           {
             "function_id": "CSnapshotDelta.CreateDelta:9cb5caba4e",
             "lean_expr": "0 ≤ i32(pTo + 4) ∧ i32(pTo + 4) ≤ 1024 ∧ 0 ≤ i32(pTo) ∧ 8 + 4 * i32(pTo + 4) + i32(pTo) ≤ 65536 ∧ plain(pTo, 8 + 4 * i32(pTo + 4) + i32(pTo)) ∧ aligned(pTo, 4) ∧ aligned(pTo + (8 + 4 * i32(pTo + 4) + i32(pTo)), 4)",
+            "object": null,
+            "apart_by": null
+          },
+          {
+            "function_id": "CSnapshotDelta.UnpackDelta:6c5abf7b67",
+            "lean_expr": "0 ≤ i32(pFrom + 4) ∧ i32(pFrom + 4) ≤ 1024 ∧ 0 ≤ i32(pFrom) ∧ 8 + 4 * i32(pFrom + 4) + i32(pFrom) ≤ 65536 ∧ plain(pFrom, 8 + 4 * i32(pFrom + 4) + i32(pFrom)) ∧ aligned(pFrom, 4) ∧ aligned(pFrom + (8 + 4 * i32(pFrom + 4) + i32(pFrom)), 4)",
             "object": null,
             "apart_by": null
           },
@@ -2247,7 +2686,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": null
@@ -2255,9 +2694,9 @@
     {
       "assumption_id": "SNAPSHOT-ITEM-NUMBER",
       "kind": "caller_obligation",
-      "statement": "CSnapshot::GetItem, GetItemSize and InvalidateItem only get the number of an item that the snapshot has.",
+      "statement": "CSnapshot::GetItem, GetItemType, GetItemSize and InvalidateItem only get the number of an item that the snapshot has.",
       "guarantor": "caller",
-      "guarantor_detail": "GetItemIndex, FindItem, Crc, DebugDump, IsValid, GenerateHash, CreateDelta, UnpackDelta, DebugDumpSnapshot, TranslateSnap, ProcessDemoSnapshot, UnpackAndValidateSnapshot and the callers of SnapGetItem count up to the number of items. The other numbers are results of GetItemIndex or GetItemIndexHashed for the same snapshot that are not -1 (snapshot.cpp:49-55, 91-105, 340-347, 605-613). GetItemType passes on its own argument.",
+      "guarantor_detail": "GetItemIndex, FindItem, Crc, DebugDump, IsValid, GenerateHash, CreateDelta, UnpackDelta, DebugDumpSnapshot, TranslateSnap, ProcessDemoSnapshot, UnpackAndValidateSnapshot and the callers of SnapGetItem count up to the number of items. The other numbers are results of GetItemIndex or GetItemIndexHashed for the same snapshot that are not -1 (snapshot.cpp:49-55, 91-105, 340-347, 605-613). GetItemType passes its own argument on to GetItem.",
       "formal_role": "hypothesis",
       "lean_expr": "0 ≤ Index.toInt ∧ Index.toInt < i32(this_ + 4)",
       "origin": "model",
@@ -2282,17 +2721,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN9CSnapshot14InvalidateItemEi",
-          "sha256": "d755399dd745b8217208e3aaba29dfd8ad8643c0b020be6056c4b0ec7a0566bb"
+          "sha256": "614b8ba0cab07e13a599e577a024c53956a365cb032a26ff5a26a22e40fc7706"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CSnapshot11GetItemSizeEi",
-          "sha256": "e7c72fb2a39cd59c5d3e6d71d26575d0da05600939403b6add0fec780d9fb37f"
+          "sha256": "422f8a6f1e9e0b5363857df08a4071628c7fd8826ba3e60da03ab31aee14256c"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK9CSnapshot11GetItemTypeEi",
+          "sha256": "c0e16f9a33ddeeb3e94b826937e75fb0355ae8348cbc4d3a8053392ceacd125c"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CSnapshot7GetItemEi",
-          "sha256": "7530ff0f51fe6e47583ad5f3287e34fd7872793d18bc4874beb380d121910c21"
+          "sha256": "1edfa9d872bf5d3b6587d3df04396e78b2ae69cf061177ac0a472414a22ebf2a"
         }
       ],
       "keepers": null
@@ -2300,7 +2744,7 @@
     {
       "assumption_id": "SNAPSHOT-ITEM-PLACE",
       "kind": "data_invariant",
-      "statement": "A snapshot keeps this fact for each of its items: the item's offset is a multiple of 4 and not negative, and at least its 4-byte header fits before the next item or the end of the data. CSnapshotBuilder::Finish establishes it for the snapshot it makes, and CSnapshot::IsValid for one that it accepts. It also holds for a snapshot without items. The methods of CSnapshot do not change offsets, and neither do CSnapshotDelta::CreateDelta for `pTo` and GenerateHash for `pSnapshot`. A copy of a whole snapshot has the same offsets. The fact ends when the memory is used for other data. In this build, only these functions write CSnapshot.m_DataSize, CSnapshot.m_NumItems through a pointer, reference or object of the class: CClient::OnDemoPlayerSnapshot (client.cpp:2756), CSnapshotStorage::Add (snapshot.cpp:677), CSnapshotBuilder::Finish (snapshot.cpp:804), CClientSnapshotHandler::OnDemoPlayerSnapshot (demo_extract_chat.cpp:122).",
+      "statement": "A snapshot keeps this fact for each of its items: the item's offset is a multiple of 4 and not negative, and at least its 4-byte header fits before the next item or the end of the data. CSnapshotBuilder::Finish establishes it for the snapshot it makes, and CSnapshot::IsValid for one that it accepts. It also holds for a snapshot without items. The methods of CSnapshot do not change offsets, and neither do CSnapshotDelta::CreateDelta for `pTo`, CSnapshotDelta::UnpackDelta for `pFrom` and GenerateHash for `pSnapshot`. A copy of a whole snapshot has the same offsets. The fact ends when the memory is used for other data. In this build, only these functions write CSnapshot.m_DataSize, CSnapshot.m_NumItems through a pointer, reference or object of the class: CClient::OnDemoPlayerSnapshot (client.cpp:2756), CSnapshotStorage::Add (snapshot.cpp:677), CSnapshotBuilder::Finish (snapshot.cpp:804), CClientSnapshotHandler::OnDemoPlayerSnapshot (demo_extract_chat.cpp:122).",
       "guarantor": "component_owner",
       "guarantor_detail": "IsValid checks each offset (snapshot.cpp:148-157) and that no item has a negative size (snapshot.cpp:160-170). NewItemRaw adds each item at the end of the data and then counts its header and data (snapshot.cpp:906-930).",
       "formal_role": "hypothesis",
@@ -2316,7 +2760,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -2340,6 +2784,7 @@
           "CSnapshot.DebugDump:0bc8686b36",
           "GenerateHash:826ed13a42",
           "CSnapshotDelta.CreateDelta:9cb5caba4e",
+          "CSnapshotDelta.UnpackDelta:6c5abf7b67",
           "CSnapshot.Offsets:104cce9ebc",
           "CSnapshot.DataStart:39d1477b50",
           "CSnapshot.OffsetSize:033896f67b",
@@ -2364,6 +2809,12 @@
           {
             "function_id": "CSnapshotDelta.CreateDelta:9cb5caba4e",
             "lean_expr": "every(i, 1024, i < i32(pTo + 4) → 0 ≤ i32(pTo + 8 + 4 * i) ∧ i32(pTo + 8 + 4 * i) + 4 ≤ i32(pTo) ∧ aligned(pTo + 8 + 4 * i32(pTo + 4) + i32(pTo + 8 + 4 * i), 4) ∧ (i + 1 < i32(pTo + 4) → i32(pTo + 8 + 4 * i) + 4 ≤ i32(pTo + 8 + 4 * (i + 1))))",
+            "object": null,
+            "apart_by": null
+          },
+          {
+            "function_id": "CSnapshotDelta.UnpackDelta:6c5abf7b67",
+            "lean_expr": "every(i, 1024, i < i32(pFrom + 4) → 0 ≤ i32(pFrom + 8 + 4 * i) ∧ i32(pFrom + 8 + 4 * i) + 4 ≤ i32(pFrom) ∧ aligned(pFrom + 8 + 4 * i32(pFrom + 4) + i32(pFrom + 8 + 4 * i), 4) ∧ (i + 1 < i32(pFrom + 4) → i32(pFrom + 8 + 4 * i) + 4 ≤ i32(pFrom + 8 + 4 * (i + 1))))",
             "object": null,
             "apart_by": null
           },
@@ -2403,7 +2854,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -2477,17 +2928,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CSnapshot7IsValidEm",
-          "sha256": "be93510645187ddbe2adf176aa871e7ef5bb6db1cb15b683e176521bd36bdaf4"
+          "sha256": "95acdc90656ed91bb7e3d00685123993b2de8c88104d3c23045c257153c908a4"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12CVariableInt10DecompressEPKviPvi",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN14CSnapshotDelta11UnpackDeltaEPK9CSnapshotP15CSnapshotBufferPKvi",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
@@ -2513,7 +2964,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": null
@@ -2537,7 +2988,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -2617,7 +3068,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CSnapshotDelta11CreateDeltaEPK9CSnapshotS2_P20CSnapshotDeltaBuffer",
-          "sha256": "e95e18aada72cb6a3b25812e30073cdc44a6494c82f24276c1751650cb4cdce4"
+          "sha256": "76ca58ce4607487bbf911a8c6bd2dba0b80f5e66c6b37a4e173722cf930c08e7"
         }
       ],
       "keepers": null
@@ -2639,7 +3090,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -2694,7 +3145,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -2776,7 +3227,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -2855,7 +3306,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CSnapshotDelta11CreateDeltaEPK9CSnapshotS2_P20CSnapshotDeltaBuffer",
-          "sha256": "e95e18aada72cb6a3b25812e30073cdc44a6494c82f24276c1751650cb4cdce4"
+          "sha256": "76ca58ce4607487bbf911a8c6bd2dba0b80f5e66c6b37a4e173722cf930c08e7"
         }
       ],
       "keepers": null
@@ -2877,7 +3328,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -2889,8 +3340,6 @@
           "CSnapshotDelta.CSnapshotDelta:79e840c98d"
         ],
         "kept_by": [
-          "CSnapshotDelta.DiffItem:f4e4080c67",
-          "CSnapshotDelta.UndiffItem:d311e1c84d",
           "CSnapshotDelta.SetStaticsize:0308b89544",
           "CSnapshotDelta.EmptyDelta:4eb5f0e50f",
           "CSnapshotDelta.CreateDelta:9cb5caba4e",
@@ -2910,7 +3359,7 @@
       "kind": "data_invariant",
       "statement": "The class keeps this fact: all 32768 counters of the data rate are initialized. Both constructors establish it. If it holds before a call of any other method, it holds after that call. UnpackDelta adds to one counter, and so does UndiffItem through the pointer that UnpackDelta passes to it. The fact ends when the object is destroyed. In this build, only these functions write CSnapshotDelta.m_aSnapshotDataRate through a pointer, reference or object of the class: CSnapshotDelta::CSnapshotDelta (snapshot.cpp:269), CSnapshotDelta::CSnapshotDelta (snapshot.cpp:277), CSnapshotDelta::UnpackDelta (snapshot.cpp:513).",
       "guarantor": "component_owner",
-      "guarantor_detail": "The array is private (snapshot.h:111). The first constructor sets all of it to 0 and the second copies it (snapshot.cpp:269-283). After that, UnpackDelta and UndiffItem only add to a counter (snapshot.cpp:246-267, 613-618).",
+      "guarantor_detail": "The array is private (snapshot.h:111). The first constructor sets all of it to 0 and the second copies it (snapshot.cpp:269-283). After that, UnpackDelta and UndiffItem only add to a counter (snapshot.cpp:246-267, 613-618). UndiffItem writes only initialized integers to `pOut` (snapshot.cpp:251), so the fact does not depend on where `pOut` points.",
       "formal_role": "hypothesis",
       "lean_expr": "plain(this_ + 128, 262144)",
       "origin": "model",
@@ -2923,7 +3372,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -2935,7 +3384,6 @@
           "CSnapshotDelta.CSnapshotDelta:79e840c98d"
         ],
         "kept_by": [
-          "CSnapshotDelta.DiffItem:f4e4080c67",
           "CSnapshotDelta.UndiffItem:d311e1c84d",
           "CSnapshotDelta.SetStaticsize:0308b89544",
           "CSnapshotDelta.EmptyDelta:4eb5f0e50f",
@@ -2976,7 +3424,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -2988,8 +3436,6 @@
           "CSnapshotDelta.CSnapshotDelta:79e840c98d"
         ],
         "kept_by": [
-          "CSnapshotDelta.DiffItem:f4e4080c67",
-          "CSnapshotDelta.UndiffItem:d311e1c84d",
           "CSnapshotDelta.SetStaticsize:0308b89544",
           "CSnapshotDelta.EmptyDelta:4eb5f0e50f",
           "CSnapshotDelta.CreateDelta:9cb5caba4e",
@@ -3007,15 +3453,15 @@
     {
       "assumption_id": "COPIED-DELTA",
       "kind": "data_invariant",
-      "statement": "The CSnapshotDelta that the copy constructor gets as `Old` keeps this fact: its 64 fixed item sizes and its 65536 counters are initialized. The default constructor establishes it. The copy constructor only reads `Old`, and if the fact holds before a call of any other method, it holds after that call. It ends when the object is destroyed. In this build, only these functions write CSnapshotDelta.m_aItemSizes, CSnapshotDelta.m_aSnapshotDataRate, CSnapshotDelta.m_aSnapshotDataUpdates through a pointer, reference or object of the class: CSnapshotDelta::CSnapshotDelta (snapshot.cpp:269), CSnapshotDelta::CSnapshotDelta (snapshot.cpp:277), CSnapshotDelta::SetStaticsize (snapshot.cpp:285), CSnapshotDelta::UnpackDelta (snapshot.cpp:513).",
+      "statement": "The CSnapshotDelta that the copy constructor gets as `Old` keeps this fact: its 64 fixed item sizes and its 65536 counters are initialized. The default constructor establishes it. The copy constructor only reads `Old`, and if the fact holds before a call of any other method, it holds after that call. UndiffItem adds to one of the counters through the pointer that UnpackDelta passes to it. The fact ends when the object is destroyed. In this build, only these functions write CSnapshotDelta.m_aItemSizes, CSnapshotDelta.m_aSnapshotDataRate, CSnapshotDelta.m_aSnapshotDataUpdates through a pointer, reference or object of the class: CSnapshotDelta::CSnapshotDelta (snapshot.cpp:269), CSnapshotDelta::CSnapshotDelta (snapshot.cpp:277), CSnapshotDelta::SetStaticsize (snapshot.cpp:285), CSnapshotDelta::UnpackDelta (snapshot.cpp:513).",
       "guarantor": "component_owner",
-      "guarantor_detail": "CDemoEdit::CDemoEdit is the only caller. It copies the two objects that belong to CClient (demoedit.cpp:8-10, client.cpp:4058), which the default constructor made (client.h:211-212).",
+      "guarantor_detail": "CDemoEdit::CDemoEdit is the only caller. It copies the two objects that belong to CClient (demoedit.cpp:8-10, client.cpp:4058), which the default constructor made (client.h:211-212). UndiffItem writes only initialized integers to `pOut` (snapshot.cpp:251), so the fact does not depend on where `pOut` points.",
       "formal_role": "hypothesis",
       "lean_expr": "plain(this_ + 0, 128) ∧ plain(this_ + 128, 262144) ∧ plain(this_ + 262272, 262144)",
       "origin": "model",
       "source_refs": [
         "src/engine/shared/snapshot.h:93-128",
-        "src/engine/shared/snapshot.cpp:269-290",
+        "src/engine/shared/snapshot.cpp:246-290",
         "src/engine/shared/snapshot.cpp:555-623",
         "src/engine/client/demoedit.cpp:8-21",
         "src/engine/client/client.h:209-213",
@@ -3025,7 +3471,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -3036,7 +3482,6 @@
           "CSnapshotDelta.CSnapshotDelta:c0c0a32f34"
         ],
         "kept_by": [
-          "CSnapshotDelta.DiffItem:f4e4080c67",
           "CSnapshotDelta.UndiffItem:d311e1c84d",
           "CSnapshotDelta.CSnapshotDelta:79e840c98d",
           "CSnapshotDelta.SetStaticsize:0308b89544",
@@ -3049,6 +3494,12 @@
         ],
         "ended_by": [],
         "wordings": [
+          {
+            "function_id": "CSnapshotDelta.UndiffItem:d311e1c84d",
+            "lean_expr": "plain(pDataRate, 8)",
+            "object": null,
+            "apart_by": null
+          },
           {
             "function_id": "CSnapshotDelta.CSnapshotDelta:79e840c98d",
             "lean_expr": "plain(Old + 0, 128) ∧ plain(Old + 128, 262144) ∧ plain(Old + 262272, 262144)",
@@ -3078,7 +3529,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CSnapshotDeltaC2ERKS_",
-          "sha256": "e07eb787fae2b4c5c8287c9c4615050af799772c55348916ad6329684eaf3179"
+          "sha256": "dfc101502943740940b40a188b91390d1f761ad80d1d7126d3007077af957222"
         }
       ],
       "keepers": null
@@ -3101,12 +3552,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK14CSnapshotDelta11GetDataRateEi",
-          "sha256": "19cdff3f26b044501a1d871bf529ec2e20f1080964f0a6ef2d525061942d4a26"
+          "sha256": "cd4e5dcf76aca3022c76f7e6e7b48aa7ab5bacff5b576457b833e7df753ed822"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK14CSnapshotDelta14GetDataUpdatesEi",
-          "sha256": "617bcf8dcc4ba2c50b7855cc59ba84061a560214774855b47f61e2280f596035"
+          "sha256": "51745df39a39ab0fda40a89e3a3c0b1bca8a0028e7365c3268bfb7f9d0f05b07"
         }
       ],
       "keepers": null
@@ -3136,12 +3587,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN7CServer17SnapSetStaticsizeEii",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN7CServer18SnapSetStaticsize7Eii",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": null
@@ -3165,7 +3616,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CSnapshotDelta8DiffItemEPKiS1_Pii",
-          "sha256": "ecfc4dbeba9a772835fcbe2de6a187ee129f90c38c28c9da82784adf49d560ff"
+          "sha256": "9c373df2862e1b352bdcbffdcc232a438171164988c385b3e281f603c1d94074"
         }
       ],
       "keepers": null
@@ -3189,12 +3640,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CSnapshotDelta10UndiffItemEPKiS1_PiiPm",
-          "sha256": "60e7733c6bcdd6b2fb3af0c54ca65ee1784b77a95fc042ed703999a5a31a2a5d"
+          "sha256": "59cb39430d32cc096a96b93bde8d255da431ddfd5cda0cb107500ca3686a9623"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CSnapshotDelta11UnpackDeltaEPK9CSnapshotP15CSnapshotBufferPKvi",
-          "sha256": "6448b5a0515f66c2331fc96b3c508ed2a93f4d4afb3ee1085e1823abd370092c"
+          "sha256": "30c73615a056b94ec4dce193f54c0178fd7eb4418e9f9eb8a5f3c12870cf1e62"
         }
       ],
       "keepers": null
@@ -3216,7 +3667,146 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CSnapshotDelta10UndiffItemEPKiS1_PiiPm",
-          "sha256": "60e7733c6bcdd6b2fb3af0c54ca65ee1784b77a95fc042ed703999a5a31a2a5d"
+          "sha256": "59cb39430d32cc096a96b93bde8d255da431ddfd5cda0cb107500ca3686a9623"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "EMPTY-DELTA",
+      "kind": "data_invariant",
+      "statement": "The class keeps this fact: the 12 bytes of the empty delta that is part of the object are initialized. Both constructors establish it. If it holds before a call of any other method, it holds after that call. It ends when the object is destroyed. In this build, only these functions write CSnapshotDelta.m_Empty through a pointer, reference or object of the class: CSnapshotDelta::CSnapshotDelta (snapshot.cpp:269), CSnapshotDelta::CSnapshotDelta (snapshot.cpp:277).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "m_Empty is private (snapshot.h:113). Both constructors set it to zero (snapshot.cpp:274, 282). EmptyDelta returns its address as a pointer to constant data (292-295), and nothing else uses it.",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(this_ + 524416, 12)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/snapshot.h:93-128",
+        "src/engine/shared/snapshot.cpp:269-296"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "CSnapshotDelta"
+        ],
+        "established_by": [
+          "CSnapshotDelta.CSnapshotDelta:c0c0a32f34",
+          "CSnapshotDelta.CSnapshotDelta:79e840c98d"
+        ],
+        "kept_by": [
+          "CSnapshotDelta.SetStaticsize:0308b89544",
+          "CSnapshotDelta.EmptyDelta:4eb5f0e50f",
+          "CSnapshotDelta.CreateDelta:9cb5caba4e",
+          "CSnapshotDelta.DebugDumpDelta:02cdcee4e9",
+          "CSnapshotDelta.UnpackDelta:6c5abf7b67",
+          "CSnapshotDelta.GetDataRate:39eaef26ee",
+          "CSnapshotDelta.GetDataUpdates:c106e9e8e0"
+        ],
+        "ended_by": [],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "UNPACKED-DELTA",
+      "kind": "caller_obligation",
+      "statement": "CSnapshotDelta::UnpackDelta gets a delta of 0 to 131072 bytes, a multiple of 4. That many bytes at `pSrcData` are initialized, with any values, and at least 12 bytes are there. The start is a multiple of 4. The delta can be the object's own empty one, but no part of the item sizes or of the counters.",
+      "guarantor": "caller",
+      "guarantor_detail": "The demo player passes m_aChunkData and 0 for an empty chunk or what CVariableInt::Decompress returned (demo.cpp:665-699). CClient passes a local buffer with such a result, or the 12 bytes of EmptyDelta (client.cpp:2165-2209). Both stop at a negative result. Decompress returns 4 times the number of integers it stored (compression.cpp:37-55).",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ DataSize.toInt ∧ DataSize.toInt ≤ 131072 ∧ aligned(pSrcData, 4) ∧ aligned(pSrcData + DataSize.toInt, 4) ∧ readable(pSrcData, 12) ∧ plain(pSrcData, DataSize.toInt) ∧ separate(pSrcData, 12, this_, 524416) ∧ separate(pSrcData, DataSize.toInt, this_, 524416)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/snapshot.h:43-51",
+        "src/engine/shared/snapshot.h:82-89",
+        "src/engine/shared/snapshot.h:93-128",
+        "src/engine/shared/demo.h:125-140",
+        "src/engine/shared/demo.cpp:665-699",
+        "src/engine/shared/compression.cpp:37-55",
+        "src/engine/client/client.cpp:2165-2209"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN14CSnapshotDelta11UnpackDeltaEPK9CSnapshotP15CSnapshotBufferPKvi",
+          "sha256": "30c73615a056b94ec4dce193f54c0178fd7eb4418e9f9eb8a5f3c12870cf1e62"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "PRINTED-SNAPSHOT",
+      "kind": "caller_obligation",
+      "statement": "No compiled function calls CSnapshot::DebugDump. So no call breaks this duty: the snapshot is not part of a variable of the program that can change.",
+      "guarantor": "caller",
+      "guarantor_detail": "The name occurs only in the declaration and the definition. DebugDump logs lines while it reads the snapshot, and the installed logger can change variables. A new caller changes the list of callers, and then this has to be checked again.",
+      "formal_role": "hypothesis",
+      "lean_expr": "not_in_variable(this_)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/snapshot.h:60-70",
+        "src/engine/shared/snapshot.cpp:123-136"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK9CSnapshot9DebugDumpEv",
+          "sha256": "79cbc0452583404cd21dd25445677c7c3c9d05ab7ef42a1cbe96a87a4acca824"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "PRINTED-DELTA",
+      "kind": "caller_obligation",
+      "statement": "No compiled function calls CSnapshotDelta::DebugDumpDelta. So no call breaks this duty: `DataSize` is a multiple of 4 and not negative, that many bytes at `pSrcData` are initialized, with any values, at least 12 bytes are there, and the start is a multiple of 4. Neither the delta nor the object is part of a variable of the program that can change.",
+      "guarantor": "caller",
+      "guarantor_detail": "The name occurs only in the declaration and the definition. The duty is the part of UNPACKED-DELTA about the delta's own memory. The function logs lines while it reads both, and the installed logger can change variables. A new caller changes the list of callers, and then this has to be checked again.",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ DataSize.toInt ∧ aligned(pSrcData, 4) ∧ aligned(pSrcData + DataSize.toInt, 4) ∧ readable(pSrcData, 12) ∧ plain(pSrcData, DataSize.toInt) ∧ not_in_variable(pSrcData) ∧ not_in_variable(this_)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/snapshot.h:127",
+        "src/engine/shared/snapshot.cpp:381-511"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN14CSnapshotDelta14DebugDumpDeltaEPKvi",
+          "sha256": "79cbc0452583404cd21dd25445677c7c3c9d05ab7ef42a1cbe96a87a4acca824"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "UNPACKED-SNAPSHOT",
+      "kind": "caller_obligation",
+      "statement": "CSnapshotDelta::UnpackDelta writes to a live CSnapshotBuffer of 65536 bytes. It is not part of the object, of the old snapshot or of the delta, and it need not be initialized. The old snapshot is not part of the object either.",
+      "guarantor": "caller",
+      "guarantor_detail": "The demo player passes its member m_Snapshot, and as the old snapshot m_LastSnapshotData (demo.cpp:699). CClient passes a local buffer, and as the old snapshot a stored one or the empty one (client.cpp:2165-2209).",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(pTo, 65536) ∧ aligned(pTo, 4) ∧ separate(pTo, 65536, this_, 524432) ∧ separate(pTo, 65536, pFrom, 8 + 4 * i32(pFrom + 4) + i32(pFrom)) ∧ separate(pTo, 65536, pSrcData, 12) ∧ separate(pTo, 65536, pSrcData, DataSize.toInt) ∧ separate(pFrom, 8 + 4 * i32(pFrom + 4) + i32(pFrom), this_, 524432)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/snapshot.h:73-80",
+        "src/engine/shared/demo.h:125-140",
+        "src/engine/shared/demo.cpp:690-700",
+        "src/engine/client/client.cpp:2165-2209",
+        "src/engine/client/client.h:200-260"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN14CSnapshotDelta11UnpackDeltaEPK9CSnapshotP15CSnapshotBufferPKvi",
+          "sha256": "30c73615a056b94ec4dce193f54c0178fd7eb4418e9f9eb8a5f3c12870cf1e62"
         }
       ],
       "keepers": null
@@ -3238,7 +3828,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -3267,11 +3857,11 @@
     {
       "assumption_id": "STORAGE-FIRST",
       "kind": "data_invariant",
-      "statement": "The class keeps this fact: m_pFirst is null or points to a live holder from malloc whose numbers are initialized and that has no previous holder. The constructor and Init establish it with an empty list. If it holds before a call of Add, PurgeUntil, PurgeAll or Get, it holds after that call. It ends when the object is destroyed. In this build, only these functions write CSnapshotStorage.m_pFirst, CSnapshotStorage::CHolder.m_pPrev through a pointer, reference or object of the class: mem_zero (mem.h:56), CSnapshotStorage::Init (snapshot.cpp:631), CSnapshotStorage::PurgeAll (snapshot.cpp:637), CSnapshotStorage::PurgeUntil (snapshot.cpp:650), CSnapshotStorage::Add (snapshot.cpp:677).",
+      "statement": "The class keeps this fact: m_pFirst is null or points to a live holder from malloc whose numbers are initialized and that has no previous holder. The storage is not part of the same allocation. The constructor and Init establish it with an empty list. If it holds before a call of Add, PurgeUntil, PurgeAll or Get, it holds after that call. It ends when the object is destroyed. In this build, only these functions write CSnapshotStorage.m_pFirst, CSnapshotStorage::CHolder.m_pPrev through a pointer, reference or object of the class: mem_zero (mem.h:56), CSnapshotStorage::Init (snapshot.cpp:631), CSnapshotStorage::PurgeAll (snapshot.cpp:637), CSnapshotStorage::PurgeUntil (snapshot.cpp:650), CSnapshotStorage::Add (snapshot.cpp:677).",
       "guarantor": "component_owner",
       "guarantor_detail": "Add allocates and fills a holder before it links it (snapshot.cpp:682-714). When PurgeUntil releases the first holder, it makes the next one the first and clears its m_pPrev (snapshot.cpp:654-674).",
       "formal_role": "hypothesis",
-      "lean_expr": "ptr(this_) = null ∨ from_malloc(ptr(this_)) ∧ writable(ptr(this_), 56) ∧ aligned(ptr(this_), 8) ∧ separate(this_, 16, ptr(this_), 56) ∧ plain(ptr(this_) + 16, 32 + 4 - 16) ∧ ptr(ptr(this_) + 0) = null",
+      "lean_expr": "ptr(this_) = null ∨ from_malloc(ptr(this_)) ∧ writable(ptr(this_), 56) ∧ aligned(ptr(this_), 8) ∧ separate(this_, 16, ptr(this_), 56) ∧ different_objects(this_, ptr(this_)) ∧ plain(ptr(this_) + 16, 32 + 4 - 16) ∧ ptr(ptr(this_) + 0) = null",
       "origin": "model",
       "source_refs": [
         "src/engine/shared/snapshot.h:132-161",
@@ -3281,7 +3871,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -3310,11 +3900,11 @@
     {
       "assumption_id": "STORAGE-LAST",
       "kind": "data_invariant",
-      "statement": "The class keeps this fact: m_pLast is null or points to a live holder from malloc whose numbers are initialized and that has no next holder. The constructor and Init establish it with an empty list. If it holds before a call of Add, PurgeUntil, PurgeAll or Get, it holds after that call. It ends when the object is destroyed. In this build, only these functions write CSnapshotStorage.m_pLast, CSnapshotStorage::CHolder.m_pNext through a pointer, reference or object of the class: mem_zero (mem.h:56), CSnapshotStorage::Init (snapshot.cpp:631), CSnapshotStorage::PurgeAll (snapshot.cpp:637), CSnapshotStorage::PurgeUntil (snapshot.cpp:650), CSnapshotStorage::Add (snapshot.cpp:677).",
+      "statement": "The class keeps this fact: m_pLast is null or points to a live holder from malloc whose numbers are initialized and that has no next holder. The storage is not part of the same allocation. The constructor and Init establish it with an empty list. If it holds before a call of Add, PurgeUntil, PurgeAll or Get, it holds after that call. It ends when the object is destroyed. In this build, only these functions write CSnapshotStorage.m_pLast, CSnapshotStorage::CHolder.m_pNext through a pointer, reference or object of the class: mem_zero (mem.h:56), CSnapshotStorage::Init (snapshot.cpp:631), CSnapshotStorage::PurgeAll (snapshot.cpp:637), CSnapshotStorage::PurgeUntil (snapshot.cpp:650), CSnapshotStorage::Add (snapshot.cpp:677).",
       "guarantor": "component_owner",
       "guarantor_detail": "Add allocates and fills a holder and clears its m_pNext before it makes it the last one (snapshot.cpp:682-714). PurgeUntil and PurgeAll set m_pLast to null when they have released every holder (snapshot.cpp:637-675).",
       "formal_role": "hypothesis",
-      "lean_expr": "ptr(this_ + 8) = null ∨ from_malloc(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), 56) ∧ aligned(ptr(this_ + 8), 8) ∧ separate(this_, 16, ptr(this_ + 8), 56) ∧ plain(ptr(this_ + 8) + 16, 32 + 4 - 16) ∧ ptr(ptr(this_ + 8) + 8) = null",
+      "lean_expr": "ptr(this_ + 8) = null ∨ from_malloc(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), 56) ∧ aligned(ptr(this_ + 8), 8) ∧ separate(this_, 16, ptr(this_ + 8), 56) ∧ different_objects(this_, ptr(this_ + 8)) ∧ plain(ptr(this_ + 8) + 16, 32 + 4 - 16) ∧ ptr(ptr(this_ + 8) + 8) = null",
       "origin": "model",
       "source_refs": [
         "src/engine/shared/snapshot.h:132-161",
@@ -3324,7 +3914,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -3353,11 +3943,11 @@
     {
       "assumption_id": "STORAGE-SNAPSHOT",
       "kind": "data_invariant",
-      "statement": "The class keeps this fact: the list is empty, or the first holder's snapshot comes from malloc and has 8 to 65536 bytes, which is the size that the holder records. It shares no memory with the holder or the storage. The constructor and Init establish it with an empty list. If it holds before a call of Add, PurgeUntil, PurgeAll or Get, it holds after that call. It ends when the object is destroyed. In this build, only these functions write CSnapshotStorage::CHolder.m_pSnap, CSnapshotStorage::CHolder.m_SnapSize through a pointer, reference or object of the class: mem_zero (mem.h:56), CClient::DemoPlayer_Play (client.cpp:4075), CSnapshotStorage::Add (snapshot.cpp:677).",
+      "statement": "The class keeps this fact: the list is empty, or the first holder's snapshot comes from malloc and has 8 to 65536 bytes, which is the size that the holder records. Neither the holder nor the storage is part of the same allocation. The constructor and Init establish it with an empty list. If it holds before a call of Add, PurgeUntil, PurgeAll or Get, it holds after that call. It ends when the object is destroyed. In this build, only these functions write CSnapshotStorage::CHolder.m_pSnap, CSnapshotStorage::CHolder.m_SnapSize through a pointer, reference or object of the class: mem_zero (mem.h:56), CClient::DemoPlayer_Play (client.cpp:4075), CSnapshotStorage::Add (snapshot.cpp:677).",
       "guarantor": "component_owner",
       "guarantor_detail": "The snapshot comes from a malloc call of its own in Add (snapshot.cpp:686-688). The size is what CSnapshotBuilder::Finish returned (server.cpp:1067-1094, client.cpp:2209-2272). Only PurgeUntil and PurgeAll release it (snapshot.cpp:642-644, 659-661).",
       "formal_role": "hypothesis",
-      "lean_expr": "ptr(this_) = null ∨ from_malloc(ptr(ptr(this_) + 40)) ∧ 8 ≤ i32(ptr(this_) + 28) ∧ i32(ptr(this_) + 28) ≤ 65536 ∧ readable(ptr(ptr(this_) + 40), i32(ptr(this_) + 28)) ∧ separate(ptr(ptr(this_) + 40), i32(ptr(this_) + 28), ptr(this_), 56) ∧ separate(ptr(ptr(this_) + 40), i32(ptr(this_) + 28), this_, 16)",
+      "lean_expr": "ptr(this_) = null ∨ from_malloc(ptr(ptr(this_) + 40)) ∧ 8 ≤ i32(ptr(this_) + 28) ∧ i32(ptr(this_) + 28) ≤ 65536 ∧ readable(ptr(ptr(this_) + 40), i32(ptr(this_) + 28)) ∧ separate(ptr(ptr(this_) + 40), i32(ptr(this_) + 28), ptr(this_), 56) ∧ separate(ptr(ptr(this_) + 40), i32(ptr(this_) + 28), this_, 16) ∧ different_objects(this_, ptr(ptr(this_) + 40))",
       "origin": "model",
       "source_refs": [
         "src/engine/shared/snapshot.h:132-161",
@@ -3369,7 +3959,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -3398,11 +3988,11 @@
     {
       "assumption_id": "STORAGE-SECOND-SNAPSHOT",
       "kind": "data_invariant",
-      "statement": "The class keeps this fact: the list is empty, or the first holder's second snapshot is null or comes from malloc. It shares no memory with the holder, its snapshot or the storage. The constructor and Init establish it with an empty list. If it holds before a call of Add, PurgeUntil, PurgeAll or Get, it holds after that call. It ends when the object is destroyed. In this build, only these functions write CSnapshotStorage::CHolder.m_pAltSnap through a pointer, reference or object of the class: mem_zero (mem.h:56), CClient::DemoPlayer_Play (client.cpp:4075), CSnapshotStorage::Add (snapshot.cpp:677).",
+      "statement": "The class keeps this fact: the list is empty, or the first holder's second snapshot is null or comes from malloc. The holder, its snapshot and the storage are not part of the same allocation. The constructor and Init establish it with an empty list. If it holds before a call of Add, PurgeUntil, PurgeAll or Get, it holds after that call. It ends when the object is destroyed. In this build, only these functions write CSnapshotStorage::CHolder.m_pAltSnap through a pointer, reference or object of the class: mem_zero (mem.h:56), CClient::DemoPlayer_Play (client.cpp:4075), CSnapshotStorage::Add (snapshot.cpp:677).",
       "guarantor": "component_owner",
       "guarantor_detail": "Add sets the member to null or to the result of a malloc call of its own (snapshot.cpp:690-700). Only PurgeUntil and PurgeAll release it (snapshot.cpp:642-644, 659-661).",
       "formal_role": "hypothesis",
-      "lean_expr": "ptr(this_) = null ∨ ptr(ptr(this_) + 48) = null ∨ from_malloc(ptr(ptr(this_) + 48)) ∧ separate(ptr(ptr(this_) + 48), 1, ptr(this_), 56) ∧ separate(ptr(ptr(this_) + 48), 1, this_, 16) ∧ separate(ptr(ptr(this_) + 48), 1, ptr(ptr(this_) + 40), i32(ptr(this_) + 28))",
+      "lean_expr": "ptr(this_) = null ∨ ptr(ptr(this_) + 48) = null ∨ from_malloc(ptr(ptr(this_) + 48)) ∧ separate(ptr(ptr(this_) + 48), 1, ptr(this_), 56) ∧ separate(ptr(ptr(this_) + 48), 1, this_, 16) ∧ different_objects(this_, ptr(ptr(this_) + 48)) ∧ separate(ptr(ptr(this_) + 48), 1, ptr(ptr(this_) + 40), i32(ptr(this_) + 28))",
       "origin": "model",
       "source_refs": [
         "src/engine/shared/snapshot.h:132-161",
@@ -3412,7 +4002,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -3458,12 +4048,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotStorage3AddEilmPKvmS1_",
-          "sha256": "5e8aae634873dbccc1d3aa608982312ef0b363b2fff5fdc4097ead85d27b58e3"
+          "sha256": "fc02b7df9bcf787f17fe1d7b0e5f9a59713cc3830d479af12ad733af4e3d3b3d"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN16CSnapshotBuilder6FinishEP15CSnapshotBuffer",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
@@ -3491,12 +4081,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotStorage3AddEilmPKvmS1_",
-          "sha256": "5e8aae634873dbccc1d3aa608982312ef0b363b2fff5fdc4097ead85d27b58e3"
+          "sha256": "fc02b7df9bcf787f17fe1d7b0e5f9a59713cc3830d479af12ad733af4e3d3b3d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN7CServer10DoSnapshotEv",
-          "sha256": "b1f123b9bcea71d827d3af3abe8a126fabdd78a4f895b892269b9dcd2299adee"
+          "sha256": "2f592eb4e8d04128a0b9f9074d5924a1e07182e7ed5c2aad830a30e095d3b160"
         }
       ],
       "keepers": null
@@ -3520,7 +4110,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK16CSnapshotStorage3GetEiPlPPK9CSnapshotS4_",
-          "sha256": "cbf7646d735b82fa71e76325da467fb8d5378f4fb4aa67b744f955871486f1c5"
+          "sha256": "a03c23bee8a1da35f322d2944599585c2f36aee9a75d0a5eb13bfc97fb10a201"
         }
       ],
       "keepers": null
@@ -3543,7 +4133,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK16CSnapshotStorage3GetEiPlPPK9CSnapshotS4_",
-          "sha256": "cbf7646d735b82fa71e76325da467fb8d5378f4fb4aa67b744f955871486f1c5"
+          "sha256": "a03c23bee8a1da35f322d2944599585c2f36aee9a75d0a5eb13bfc97fb10a201"
         }
       ],
       "keepers": null
@@ -3579,7 +4169,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -3627,7 +4217,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotBuilder11GetItemDataEi",
-          "sha256": "3e69bc65e8da9d0214b354e44894bcb4d5aae69507570bff2d80bc505c6e2cea"
+          "sha256": "d47a690e6012bdcf9859aab1a6c7821c451d520d36019ca7c31700cc8a6de2bc"
         },
         {
           "kind": "direct_callers",
@@ -3637,7 +4227,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK16CSnapshotBuilder11GetItemSizeEi",
-          "sha256": "f508e1fb280460902fe611487d1c0a2e644dcb4ef694e4a097c9c09f47e41158"
+          "sha256": "cce674b17f23e69e23fcbc4bcbebc1751774b51d8e8dcb2714b3d54674fba709"
         }
       ],
       "keepers": null
@@ -3661,7 +4251,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -3715,7 +4305,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": {
@@ -3768,12 +4358,49 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CSnapshotDelta11UnpackDeltaEPK9CSnapshotP15CSnapshotBufferPKvi",
-          "sha256": "6448b5a0515f66c2331fc96b3c508ed2a93f4d4afb3ee1085e1823abd370092c"
+          "sha256": "30c73615a056b94ec4dce193f54c0178fd7eb4418e9f9eb8a5f3c12870cf1e62"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotBuilder6FinishEP15CSnapshotBuffer",
-          "sha256": "a7306ebb49aba9a5f2998d65c0762030e8f853e33bf12ad8d29f82cfa33f6d61"
+          "sha256": "9b73bb9da62c06ad99de001ff3dc6fe2e93c06d2d0111871baee95c235ebbefc"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "BUFFER-PASSED-ON",
+      "kind": "caller_obligation",
+      "statement": "CSnapshotBuilder::FinishIfNoDroppedItems gets a live CSnapshotBuffer of 65536 bytes that is not part of the builder. It need not be initialized.",
+      "guarantor": "caller",
+      "guarantor_detail": "Its two callers, TranslateSnap and OnDemoRecSnap7, pass on their own argument (sixup_translate_snapshot.cpp:436, 489) and use a local builder (lines 14 and 441). Every caller of these two passes a local buffer: AltSnapBuffer (client.cpp:2252-2258, 2764-2769) or SnapSeven (client.cpp:2278-2282).",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(pSnapData, 65536) ∧ aligned(pSnapData, 4) ∧ separate(pSnapData, 65536, this_, 69904)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/snapshot.h:73-80",
+        "src/engine/shared/snapshot.cpp:793-802",
+        "src/game/client/sixup_translate_snapshot.cpp:12-15",
+        "src/game/client/sixup_translate_snapshot.cpp:436-442",
+        "src/game/client/sixup_translate_snapshot.cpp:489",
+        "src/engine/client/client.cpp:2250-2283",
+        "src/engine/client/client.cpp:2756-2770"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN11CGameClient13TranslateSnapEP15CSnapshotBufferP9CSnapshotib",
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN11CGameClient14OnDemoRecSnap7EP9CSnapshotP15CSnapshotBufferi",
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN16CSnapshotBuilder22FinishIfNoDroppedItemsEP15CSnapshotBuffer",
+          "sha256": "4a2ecab997a5cb200b3e3d243ebabd3bcc15e6263f04f303d41ffc5dfd46a8a4"
         }
       ],
       "keepers": null
@@ -3796,7 +4423,223 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK16CSnapshotBuilder16GetTypeFromIndexEi",
-          "sha256": "751ea20d215447a432466f55b47cb802fa38fa2adec843ec7bbf7ae167f23c45"
+          "sha256": "5735131180e121ebbb5cf68137b88909163e5433ccf39db33fd871ce596c06fc"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "BUILDER-FLAGS",
+      "kind": "data_invariant",
+      "statement": "The class keeps this fact: m_Building, m_HasDroppedItem and m_Sixup are each true or false. The constructor establishes it with false for all three. If it holds before a call of any other method, it holds after that call. It ends when the object is destroyed. In this build, only these functions write CSnapshotBuilder.m_Building, CSnapshotBuilder.m_HasDroppedItem, CSnapshotBuilder.m_Sixup through a pointer, reference or object of the class: CSnapshotBuilder::Init7 (sixup_translate_snapshot.cpp:6), CSnapshotBuilder::Init (snapshot.cpp:745), CSnapshotBuilder::FinishIfNoDroppedItems (snapshot.cpp:793), CSnapshotBuilder::Finish (snapshot.cpp:804), CSnapshotBuilder::NewItem (snapshot.cpp:864), CSnapshotBuilder::CSnapshotBuilder (snapshot.h:163).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "All three are private and get false in the class definition (snapshot.h:182-184). The methods store only truth values in them.",
+      "formal_role": "hypothesis",
+      "lean_expr": "u8(this_ + 69900) ≤ 1 ∧ u8(this_ + 69901) ≤ 1 ∧ u8(this_ + 69902) ≤ 1",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/snapshot.h:163-201",
+        "src/engine/shared/snapshot.cpp:744-934",
+        "src/engine/shared/sixup_translate_snapshot.cpp:6-20"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "CSnapshotBuilder"
+        ],
+        "established_by": [
+          "CSnapshotBuilder.CSnapshotBuilder:527a28335c"
+        ],
+        "kept_by": [
+          "CSnapshotBuilder.Init:f9ab146a2c",
+          "CSnapshotBuilder.GetItem:4c24c21518",
+          "CSnapshotBuilder.GetItemSize:334601431e",
+          "CSnapshotBuilder.GetItemData:fd853234ec",
+          "CSnapshotBuilder.FindItemIndexByKey:a5d8817940",
+          "CSnapshotBuilder.FinishIfNoDroppedItems:e039fe3244",
+          "CSnapshotBuilder.Finish:a628b5a6ef",
+          "CSnapshotBuilder.GetTypeFromIndex:f1bd9b47ce",
+          "CSnapshotBuilder.AddExtendedItemType:7da31958ba",
+          "CSnapshotBuilder.GetExtendedItemTypeIndex:726aa7afa2",
+          "CSnapshotBuilder.NewItem:937e606931",
+          "CSnapshotBuilder.NewItemRaw:99364141d2"
+        ],
+        "ended_by": [],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "BUILDER-EXTENDED-TYPES",
+      "kind": "data_invariant",
+      "statement": "The class keeps this fact: the builder knows 0 to 64 extended item types, and each of them is a registered number, from 65536 to 65622. The constructor establishes it with none. If it holds before a call of any other method, it holds after that call. It ends when the object is destroyed. In this build, only these functions write CSnapshotBuilder.m_aExtendedItemTypes, CSnapshotBuilder.m_NumExtendedItemTypes through a pointer, reference or object of the class: CSnapshotBuilder::GetExtendedItemTypeIndex (snapshot.cpp:843), CSnapshotBuilder::CSnapshotBuilder (snapshot.h:163).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The members are private, and their number starts at 0 (snapshot.h:175-176). Only GetExtendedItemTypeIndex adds a type. It stops the program if there are 64 already, and takes the type away again if it cannot add its item (snapshot.cpp:842-862). EXTENDED-TYPE says which numbers it gets.",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ i32(this_ + 69896) ∧ i32(this_ + 69896) ≤ 64 ∧ plain(this_ + 69640, 4 * i32(this_ + 69896)) ∧ every(i, 64, i < i32(this_ + 69896) → 65536 ≤ i32(this_ + 69640 + 4 * i) ∧ i32(this_ + 69640 + 4 * i) < 65623)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/snapshot.h:163-201",
+        "src/engine/shared/snapshot.cpp:744-759",
+        "src/engine/shared/snapshot.cpp:821-862",
+        "src/engine/shared/sixup_translate_snapshot.cpp:6-20",
+        "src/engine/shared/uuid_manager.h:16-25"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "CSnapshotBuilder"
+        ],
+        "established_by": [
+          "CSnapshotBuilder.CSnapshotBuilder:527a28335c"
+        ],
+        "kept_by": [
+          "CSnapshotBuilder.Init:f9ab146a2c",
+          "CSnapshotBuilder.GetItem:4c24c21518",
+          "CSnapshotBuilder.GetItemSize:334601431e",
+          "CSnapshotBuilder.GetItemData:fd853234ec",
+          "CSnapshotBuilder.FindItemIndexByKey:a5d8817940",
+          "CSnapshotBuilder.FinishIfNoDroppedItems:e039fe3244",
+          "CSnapshotBuilder.Finish:a628b5a6ef",
+          "CSnapshotBuilder.GetTypeFromIndex:f1bd9b47ce",
+          "CSnapshotBuilder.AddExtendedItemType:7da31958ba",
+          "CSnapshotBuilder.GetExtendedItemTypeIndex:726aa7afa2",
+          "CSnapshotBuilder.NewItem:937e606931",
+          "CSnapshotBuilder.NewItemRaw:99364141d2"
+        ],
+        "ended_by": [],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "ITEM-TYPE",
+      "kind": "caller_obligation",
+      "statement": "An item type given to CSnapshotBuilder::NewItem or NewItemRaw, or to CSnapshot::FindItem, is less than 65623. So if it is an extended type, which starts at 65536, it is a registered one.",
+      "guarantor": "caller",
+      "guarantor_detail": "The callers pass constants, types with 16 bits from a snapshot or a delta, or results of LookupUuid: a registered type, -1 or -2 (server.h:323-330, eventhandler.cpp:48-130, snapshot.cpp:548, 599, 831, 871, client.cpp:929-934, 2433-2478, gameclient.cpp:1835-2162, items.cpp:550-576, sixup_translate_snapshot.cpp:55-487, demo_extract_chat.cpp:43-81). The enums of extended types follow each other from OFFSET_UUID (65536) on: 20 messages, 21 chunks, 43 types made by compile.py, 3 map items.",
+      "formal_role": "hypothesis",
+      "lean_expr": "Type_.toInt < 65623",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/uuid_manager.h:16-25",
+        "src/engine/shared/protocol_ex.h:10-23",
+        "src/engine/shared/protocol_ex_msgs.h:27-47",
+        "src/engine/shared/teehistorian_ex.h:5-12",
+        "src/engine/shared/teehistorian_ex_chunks.h:8-28",
+        "datasrc/compile.py:64-78",
+        "src/game/mapitems_ex.h:7-14",
+        "src/game/mapitems_ex_types.h:8-10",
+        "src/engine/shared/global_uuid_manager.cpp:7-16",
+        "src/engine/shared/uuid_manager.cpp:168-179",
+        "src/engine/shared/snapshot.cpp:36-59",
+        "src/engine/shared/snapshot.cpp:530-600",
+        "src/engine/shared/snapshot.cpp:821-879",
+        "src/engine/server.h:323-330",
+        "src/engine/server/server.cpp:4826-4829",
+        "src/game/server/eventhandler.cpp:48-130",
+        "src/engine/client/client.cpp:916-943",
+        "src/engine/client/client.cpp:2433-2478",
+        "src/game/client/gameclient.cpp:1835-2162",
+        "src/game/client/components/items.cpp:540-580",
+        "src/game/client/sixup_translate_snapshot.cpp:12-490",
+        "src/tools/demo_extract_chat.cpp:43-81"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN16CSnapshotBuilder10NewItemRawEiii",
+          "sha256": "5202faa952f3108a4c2e4e81ddb729ed906bbbcfee236d9a4e2a509e429b47fc"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN16CSnapshotBuilder7NewItemEiiPKvi",
+          "sha256": "dceeef42b3994c4bd7890d4624cb21a6264b85579b6b0e2eddd5acda944a221d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN7CServer11SnapNewItemEiiPKvi",
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK7CClient12SnapFindItemEiii",
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK9CSnapshot8FindItemEii",
+          "sha256": "54be544afc9e157cfa3ba0e8d7ce670b2cfce30013f84ed3fb2a9f883bdaed9d"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "EXTENDED-TYPE",
+      "kind": "caller_obligation",
+      "statement": "CSnapshotBuilder::GetExtendedItemTypeIndex gets a registered extended item type, from 65536 to 65622.",
+      "guarantor": "caller",
+      "guarantor_detail": "NewItemRaw calls it only for types from OFFSET_UUID on (snapshot.cpp:884-892), and ITEM-TYPE says that these are registered.",
+      "formal_role": "hypothesis",
+      "lean_expr": "65536 ≤ TypeId.toInt ∧ TypeId.toInt < 65623",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/uuid_manager.h:16-25",
+        "src/engine/shared/protocol_ex.h:10-23",
+        "src/engine/shared/snapshot.cpp:842-862",
+        "src/engine/shared/snapshot.cpp:881-898"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN16CSnapshotBuilder24GetExtendedItemTypeIndexEi",
+          "sha256": "55c90f9866f876df5d8dd5e13cca989c0decf70e5f645e34ca940be6164b266f"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "NEW-ITEM-DATA",
+      "kind": "caller_obligation",
+      "statement": "CSnapshotBuilder::NewItem gets the size of the item's data, from 0 to 65520 bytes, and a pointer to that many initialized bytes. They are not part of the builder.",
+      "guarantor": "caller",
+      "guarantor_detail": "The callers pass whole objects or arrays that they have filled in, or the data of an item in a complete snapshot. That has at most 65536 bytes, of which the header, the offset and the item's own header take 16. BUILDER-CONTENTS says where the objects come from.",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ Size.toInt ∧ Size.toInt ≤ 65520 ∧ plain(pData, Size.toInt) ∧ separate(pData, Size.toInt, this_, 69904)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/snapshot.cpp:864-879",
+        "src/engine/server.h:323-330",
+        "src/engine/server/server.cpp:4826-4829",
+        "src/game/server/eventhandler.cpp:48-130",
+        "src/engine/client/client.cpp:2433-2478",
+        "src/game/client/sixup_translate_snapshot.cpp:12-490",
+        "src/tools/demo_extract_chat.cpp:43-81"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN16CSnapshotBuilder7NewItemEiiPKvi",
+          "sha256": "dceeef42b3994c4bd7890d4624cb21a6264b85579b6b0e2eddd5acda944a221d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN7CServer11SnapNewItemEiiPKvi",
+          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": null
@@ -3815,57 +4658,57 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN9CSnapshot14InvalidateItemEi",
-          "sha256": "d755399dd745b8217208e3aaba29dfd8ad8643c0b020be6056c4b0ec7a0566bb"
+          "sha256": "614b8ba0cab07e13a599e577a024c53956a365cb032a26ff5a26a22e40fc7706"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CSnapshot10OffsetSizeEv",
-          "sha256": "6799810eaa3a2fd476fa62703ac3e51c42206d495a04bcd7c978831610a93f5e"
+          "sha256": "242c4b33e4b57139b281695aa52a2c3d556fc4f617a6c06aec5d5790b27b6166"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CSnapshot11GetItemSizeEi",
-          "sha256": "e7c72fb2a39cd59c5d3e6d71d26575d0da05600939403b6add0fec780d9fb37f"
+          "sha256": "422f8a6f1e9e0b5363857df08a4071628c7fd8826ba3e60da03ab31aee14256c"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CSnapshot11GetItemTypeEi",
-          "sha256": "10b634f5ce9a2c09a724246981b47e4ff4f9ab22741a47e433a7e56a882d4d3a"
+          "sha256": "c0e16f9a33ddeeb3e94b826937e75fb0355ae8348cbc4d3a8053392ceacd125c"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CSnapshot12GetItemIndexEi",
-          "sha256": "ae8c4bbb9c1cb22c0b43b0aee22df60cfe7d21d9c4d49e5de6c87fddb57b62cd"
+          "sha256": "7367753ecf959a7548645e99d86d457af1ad896d3c6459b2deeec86a2c467080"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CSnapshot19GetExternalItemTypeEi",
-          "sha256": "b79341610a3e2a246ab0cbdf9697cf996da2a99cb87fd67e667b0c6e3e2d0483"
+          "sha256": "921f1a730ca1d9cc089135358ba96b7c29ca3a743918cb44f25c494aafa3cba6"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CSnapshot3CrcEv",
-          "sha256": "f7cc7c6c831196d723443e9631e66cd3c3829971bc317847060f825219a0883e"
+          "sha256": "085fe19e3efbfaa4ebfc472c767dfbd32b8cf7a6f2f68505a2b0d3ffc7bdafae"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CSnapshot7GetItemEi",
-          "sha256": "7530ff0f51fe6e47583ad5f3287e34fd7872793d18bc4874beb380d121910c21"
+          "sha256": "1edfa9d872bf5d3b6587d3df04396e78b2ae69cf061177ac0a472414a22ebf2a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CSnapshot7IsValidEm",
-          "sha256": "be93510645187ddbe2adf176aa871e7ef5bb6db1cb15b683e176521bd36bdaf4"
+          "sha256": "95acdc90656ed91bb7e3d00685123993b2de8c88104d3c23045c257153c908a4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CSnapshot7OffsetsEv",
-          "sha256": "7049ffc99a54629e8e36e14aa2b4b8526d54a24c6778c05e2266cff07a13b539"
+          "sha256": "aa7295ce547d2c62f82e24ea995968809b53325c9229ebc6b1f9b4b909e4d80f"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CSnapshot8DataSizeEv",
-          "sha256": "de4753e3e5df7903ece2ca6fe37ff474ea5ac9d150bfb677cdcd256c73855b7f"
+          "sha256": "3d20018744352e704547fe4e1e12bc1a08608eb714a48f1d91534a69f6b3cab3"
         },
         {
           "kind": "direct_callers",
@@ -3875,12 +4718,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CSnapshot8NumItemsEv",
-          "sha256": "d3466f3655c3d46959d89fab1b8eb18c0655b85cda2de826b771cbe0a6986449"
+          "sha256": "4b6361508baffa00b88cc8c1c1f573a7ab9c2947eac883904deeafcc849d9ec2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CSnapshot9DataStartEv",
-          "sha256": "7e6f15f4569dc92de3939e3a1974cab4bbbaf8fd8043bac9d850ff64db0cd686"
+          "sha256": "8a3aac9ade330d5a20e5f84fcbbc9282192bc426b84082384815b117e53f8db1"
         },
         {
           "kind": "direct_callers",
@@ -3890,7 +4733,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CSnapshot9TotalSizeEv",
-          "sha256": "75bf8f32c3220aeec65f3597de84ff62f537f8593cf44abba228721170486b70"
+          "sha256": "059b876e9f3df710cec32aef9b2e8d1caf63fb462d2d3c820e46a8e53640292d"
         }
       ],
       "keepers": null
@@ -3909,12 +4752,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CSnapshotDelta11CreateDeltaEPK9CSnapshotS2_P20CSnapshotDeltaBuffer",
-          "sha256": "e95e18aada72cb6a3b25812e30073cdc44a6494c82f24276c1751650cb4cdce4"
+          "sha256": "76ca58ce4607487bbf911a8c6bd2dba0b80f5e66c6b37a4e173722cf930c08e7"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CSnapshotDelta11UnpackDeltaEPK9CSnapshotP15CSnapshotBufferPKvi",
-          "sha256": "6448b5a0515f66c2331fc96b3c508ed2a93f4d4afb3ee1085e1823abd370092c"
+          "sha256": "30c73615a056b94ec4dce193f54c0178fd7eb4418e9f9eb8a5f3c12870cf1e62"
         },
         {
           "kind": "direct_callers",
@@ -3929,27 +4772,27 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CSnapshotDeltaC2ERKS_",
-          "sha256": "e07eb787fae2b4c5c8287c9c4615050af799772c55348916ad6329684eaf3179"
+          "sha256": "dfc101502943740940b40a188b91390d1f761ad80d1d7126d3007077af957222"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CSnapshotDeltaC2Ev",
-          "sha256": "8d4370a6a6fb64564c3a062022328b929e9446525b2d6af89a79f36953d2d887"
+          "sha256": "cad7e5c28d641988608cf1473a45b87a7fbc68404facf81ec78daf183effae99"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK14CSnapshotDelta10EmptyDeltaEv",
-          "sha256": "95570990c8e89e1ddd6fcc052f5a23fc747ee165207d96460cc09999bc6e886d"
+          "sha256": "55f4887da61544deb1298f2fcff5b707b738d03fa63bbd87989aa52cfcc2f9a3"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK14CSnapshotDelta11GetDataRateEi",
-          "sha256": "19cdff3f26b044501a1d871bf529ec2e20f1080964f0a6ef2d525061942d4a26"
+          "sha256": "cd4e5dcf76aca3022c76f7e6e7b48aa7ab5bacff5b576457b833e7df753ed822"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK14CSnapshotDelta14GetDataUpdatesEi",
-          "sha256": "617bcf8dcc4ba2c50b7855cc59ba84061a560214774855b47f61e2280f596035"
+          "sha256": "51745df39a39ab0fda40a89e3a3c0b1bca8a0028e7365c3268bfb7f9d0f05b07"
         }
       ],
       "keepers": null
@@ -3968,7 +4811,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CSnapshotDeltaC2ERKS_",
-          "sha256": "e07eb787fae2b4c5c8287c9c4615050af799772c55348916ad6329684eaf3179"
+          "sha256": "dfc101502943740940b40a188b91390d1f761ad80d1d7126d3007077af957222"
         }
       ],
       "keepers": null
@@ -3987,37 +4830,37 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotStorage10PurgeUntilEi",
-          "sha256": "4cc501fb56906b9ea1580999188c0af7971565a30595eb39b964fc11dff52c98"
+          "sha256": "7518a1ab4880c1daf453f6d29304e035bec871e3fa33f4ce9c7cb520881d06c6"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotStorage3AddEilmPKvmS1_",
-          "sha256": "5e8aae634873dbccc1d3aa608982312ef0b363b2fff5fdc4097ead85d27b58e3"
+          "sha256": "fc02b7df9bcf787f17fe1d7b0e5f9a59713cc3830d479af12ad733af4e3d3b3d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotStorage4InitEv",
-          "sha256": "d11cd960d6203a58a78ff3c8804cd95fc096dacc66f016203c5cb743e0ee6948"
+          "sha256": "b2222f1d6d4eba108424e1920584428ab663ecca008aca4782c677a15b6321ec"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotStorage8PurgeAllEv",
-          "sha256": "e1f3600c7f07d364bdbf51fb716f2484cc0f3736468cc6182133be01257cb659"
+          "sha256": "6eaf1accceaed03497e2bbdb56fe1f1af3a0ac4dd0944a22644abe48c694f1e6"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotStorageC2Ev",
-          "sha256": "b27fe04f5656cf6f5930f2b9b12a146a231ca1a46f60ee5dbd23f159c9937a83"
+          "sha256": "d1857a3f59b8de1ab9bc9487f4ce9801365bb25990036904ad20a87e2840d6e6"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotStorageD2Ev",
-          "sha256": "26423a35215b30074ab45e9ffb3783b1d36d7c65ac197ab457bb09ef06dd331d"
+          "sha256": "1ec763974a64e997fcc76928e813f933cf9c09e016cc718a52f2f038f2501628"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK16CSnapshotStorage3GetEiPlPPK9CSnapshotS4_",
-          "sha256": "cbf7646d735b82fa71e76325da467fb8d5378f4fb4aa67b744f955871486f1c5"
+          "sha256": "a03c23bee8a1da35f322d2944599585c2f36aee9a75d0a5eb13bfc97fb10a201"
         }
       ],
       "keepers": null
@@ -4036,42 +4879,42 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotBuilder10NewItemRawEiii",
-          "sha256": "1fc44a74c2f1d846162a8f07b763a42e765689c495482e82b0cf137ecb0edc08"
+          "sha256": "5202faa952f3108a4c2e4e81ddb729ed906bbbcfee236d9a4e2a509e429b47fc"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotBuilder11GetItemDataEi",
-          "sha256": "3e69bc65e8da9d0214b354e44894bcb4d5aae69507570bff2d80bc505c6e2cea"
+          "sha256": "d47a690e6012bdcf9859aab1a6c7821c451d520d36019ca7c31700cc8a6de2bc"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotBuilder18FindItemIndexByKeyEi",
-          "sha256": "a1e95c4a90ce9767d373d6c8ca3f13aca8663ffa8e2734a34f08ed7641cb08e5"
+          "sha256": "f5e36bfadfa4498cd918de27faaefff719eb84632deaf3a011f677b862f9c44c"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotBuilder19AddExtendedItemTypeEi",
-          "sha256": "f7932b58e1508bb803bba2affa136db6d57ee0131f4642f4a8ee804959ed3f16"
+          "sha256": "5f9784d7e55af1bc8918748bb441d0fd1d4cb02175e0133fc4b2845156f67ebe"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotBuilder22FinishIfNoDroppedItemsEP15CSnapshotBuffer",
-          "sha256": "439e3851ffa761f2c74149b378afd7c01fbd665e496c5c8fa524ace87b8f0eb9"
+          "sha256": "4a2ecab997a5cb200b3e3d243ebabd3bcc15e6263f04f303d41ffc5dfd46a8a4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotBuilder24GetExtendedItemTypeIndexEi",
-          "sha256": "41a57aecf4cc51866b33a6d243c04405b0bc0925705144bb28ee03b3b7c616a3"
+          "sha256": "55c90f9866f876df5d8dd5e13cca989c0decf70e5f645e34ca940be6164b266f"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotBuilder4InitEb",
-          "sha256": "d2a201702db887f06fa9a3358d5b8f6d6d3f5208ad26ad95ca70ba2ac6a2b06d"
+          "sha256": "a7dc5f183c4e93eb4f9ae1413d31d2bfebb55e10c14ba0f9170322bf05e356d3"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotBuilder6FinishEP15CSnapshotBuffer",
-          "sha256": "a7306ebb49aba9a5f2998d65c0762030e8f853e33bf12ad8d29f82cfa33f6d61"
+          "sha256": "9b73bb9da62c06ad99de001ff3dc6fe2e93c06d2d0111871baee95c235ebbefc"
         },
         {
           "kind": "direct_callers",
@@ -4081,22 +4924,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotBuilder7NewItemEiiPKvi",
-          "sha256": "fe72b13ffc90f4766d7b12d6f6afe8d0c83767d809e08123326a1738169ccff2"
+          "sha256": "dceeef42b3994c4bd7890d4624cb21a6264b85579b6b0e2eddd5acda944a221d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotBuilderC2Ev",
-          "sha256": "4c6820e20ccd24d931318fdc03823b3a4a5a6d42f3c87463d6e566955428464c"
+          "sha256": "9b38dd3c687b05c2d38d791ad3fdf0e79da8f4f5923dd0eae8887becf006eaa1"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK16CSnapshotBuilder11GetItemSizeEi",
-          "sha256": "f508e1fb280460902fe611487d1c0a2e644dcb4ef694e4a097c9c09f47e41158"
+          "sha256": "cce674b17f23e69e23fcbc4bcbebc1751774b51d8e8dcb2714b3d54674fba709"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK16CSnapshotBuilder16GetTypeFromIndexEi",
-          "sha256": "751ea20d215447a432466f55b47cb802fa38fa2adec843ec7bbf7ae167f23c45"
+          "sha256": "5735131180e121ebbb5cf68137b88909163e5433ccf39db33fd871ce596c06fc"
         }
       ],
       "keepers": null
@@ -4120,27 +4963,27 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN13CSnapshotItem4DataEv",
-          "sha256": "0c7f155a36264125bd80a09f22643c1925eef9bd16a2dd6427469ea0a3b87e5b"
+          "sha256": "c2f0be45c5f412cfab9d1e3d6b4522d0da520302033fb32ca0aa7a78db669429"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK13CSnapshotItem12InternalTypeEv",
-          "sha256": "71a7f22a65cbf15d334fc3c56182d7500b5b3034606bfdb588b3b0d6598fc99b"
+          "sha256": "fa6d0ae57735350461df49451e687469cb24ad98389188db9f5ff87ff4a29176"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK13CSnapshotItem2IdEv",
-          "sha256": "84e61637c986cf6b7ab90ae70114dda71a6c7f325b14c2e2258f3e60cd10d10b"
+          "sha256": "87891d6d234b2393851335a1b83cd49fd4fd400e36e353c07c960bbf750a5847"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK13CSnapshotItem3KeyEv",
-          "sha256": "3714befdadf69f8550454d78b66e294c6d15b0870e919c4cb951c8a2d4689bfe"
+          "sha256": "ffe69356606322c634e8beb3ec4c03fa9255043306e2b36cef6e1e67bb93a639"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK13CSnapshotItem4DataEv",
-          "sha256": "b44127c067cbdc9713b9acf42b2f296b08cb816f04995aebad53f033d8dbca4a"
+          "sha256": "7f7184272dd98b8869755fd0871855e7113d37750b4bd697e103cd273117addf"
         }
       ],
       "keepers": null
@@ -4159,7 +5002,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15CSnapshotBuffer10AsSnapshotEv",
-          "sha256": "bf7f9bfba02776cd5de2fff5b4671e69727ebb10333eb22dfdd6b48af26a066f"
+          "sha256": "c18600646272c4f7e4e757681f2ea22416632172d1afeb52b2c09cba1ade68ab"
         }
       ],
       "keepers": null
@@ -4199,27 +5042,27 @@
         {
           "kind": "function_closure",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN14CConsoleLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN16CAssertionLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "library",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
@@ -4241,12 +5084,12 @@
         {
           "kind": "function_closure",
           "subject": "dbg_assert_imp",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "library",
           "subject": "dbg_assert_imp",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
@@ -4286,27 +5129,27 @@
         {
           "kind": "function_closure",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN14CConsoleLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN16CAssertionLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "library",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
@@ -4346,27 +5189,27 @@
         {
           "kind": "function_closure",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN14CConsoleLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN16CAssertionLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "library",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
@@ -4406,27 +5249,27 @@
         {
           "kind": "function_closure",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN14CConsoleLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN16CAssertionLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "library",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
@@ -4466,27 +5309,27 @@
         {
           "kind": "function_closure",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN14CConsoleLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN16CAssertionLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "library",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
@@ -4526,27 +5369,27 @@
         {
           "kind": "function_closure",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN14CConsoleLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN16CAssertionLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "library",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
@@ -4586,27 +5429,27 @@
         {
           "kind": "function_closure",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN14CConsoleLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN16CAssertionLogger3LogEPK11CLogMessage",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "library",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
@@ -4628,12 +5471,12 @@
         {
           "kind": "function_closure",
           "subject": "dbg_assert_imp",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "library",
           "subject": "dbg_assert_imp",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
@@ -4655,12 +5498,12 @@
         {
           "kind": "function_closure",
           "subject": "dbg_assert_imp",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         },
         {
           "kind": "library",
           "subject": "dbg_assert_imp",
-          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
@@ -4692,8 +5535,8 @@
       "reason": "No condition can follow a list of any length. So the links, ticks and memory of the holders in between are not stated. This affects Get, PurgeUntil and PurgeAll."
     },
     {
-      "subject": "What the snapshot functions without a model do",
-      "reason": "UnpackDelta, FindItem, GetItemType, GetExternalItemType and the builder's Init, NewItem, NewItemRaw, AddExtendedItemType and GetExtendedItemTypeIndex have no model. Facts that they establish are assumed here with their source, not proved."
+      "subject": "What g_UuidManager holds when the functions for extended item types run",
+      "reason": "It is a global variable, which the program fills before main (global_uuid_manager.cpp:16)."
     }
   ],
   "differences": [

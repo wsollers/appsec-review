@@ -112,11 +112,14 @@ is wrong, and a proof about it shows nothing about the program. The search publi
 | The compiled function did something else than the model | `correspondence_disagrees` | `model_contradicted` |
 | The language leaves the result open, and the compiled function matched none of the runs that were tried | `native_result_not_modeled` | `native_result_not_modeled` |
 
+The [model comparison](job_lean_correspondence.md) of the same run records such inputs as well, as
+`lean_comparison_disagreement`. They count here for every claim, as `model_contradicted`.
+
 - **What counts as resting on it:** The claimed function itself, a function it calls, or a function that a proved
   fact is about.
 - **Which models count as wrong:** The model of the function that was run and of every modeled function that ran
-  for this input, because nobody knows which of them is wrong. The search doesn't record which ones ran, so all that
-  the function can reach count. If the record names them (`traced`), only those count.
+  for this input, because nobody knows which of them is wrong. The comparison names the ones that ran if it saw them
+  (`traced`), and then only those count. The search doesn't record them, so all that the function can reach count.
 - **The order of the claims doesn't matter.** When all claims are decided, the job checks each refutation again,
   also those it kept from an earlier round. A withdrawn one keeps its proof in the result.
 - **In which contracts:** In every contract that models one of these functions.
@@ -124,20 +127,29 @@ is wrong, and a proof about it shows nothing about the program. The search publi
   has run the same input again, with a new model or a new test program, and both agree. New code or a new model alone
   doesn't end it, because random inputs may not hit the same place twice. `kept_disagreements` of each round keeps the
   record. An agreement counts only for the model that was compared.
+- **After a change of the code:** The same input can then lead to other values in the functions that ran, so an
+  agreement no longer shows that a function whose own code is unchanged is modeled correctly. It counts for such a
+  function only if the translator or the support library is another one than in the record. It also counts once the
+  code of all functions is as recorded again.
+- **What to do about a difference:** Correct the translator, the support library or the function itself, and let the
+  next round's comparison run the same input again. If the test program was wrong, correct it before the code changes.
+  Starting over with a run that continues no earlier round also works. The reason of each undecided claim says this.
 - **How long an unmatched result counts:** The same, but a new model of a function also ends it for that function.
   The compiled code may have been right all along, with a value that wasn't tried.
-- **New names:** A static function is named after a file that contains it, and a lambda after its position. If a
-  recorded function is no longer there unchanged, every function with the same symbol or the same compiled code counts
-  as the recorded one. A copy with the same code as the function that was run always counts. If no build has the
-  recorded function any more, a gap names it.
+- **New names:** A static function is named after a file that contains it. A lambda or a class inside a function is
+  named after its position, which is also in the names of the templates that get it. If a recorded function is no
+  longer there unchanged, every function with the same symbol counts as the recorded one. Names that differ only in
+  such a position count as the same even if it is there, because another lambda may have the old position now. If no
+  build has the recorded function any more, a gap names it, until every function that may be it agreed for the same
+  input.
+- **Copies:** A function with the same compiled code as a recorded one also counts, for example another instance of a
+  template. For a copy of the function that was run, the comparison runs the input as well. The input can't be run
+  for a copy of a called function, so it ends together with that function, but only if neither uses variables, both
+  have the same types and the models of what both call are equal.
 - **What nothing ends:** The claims stay undecided if the input wasn't kept because it is over 4 MiB, if it no longer
-  fits the parameters, or if the function that was run is gone. The same holds for a called function if the code
-  changed and the comparison doesn't show that it still runs for the input. The result says which it is. The way out is
-  a run that continues no earlier round.
-
-> **Not there yet:** The model comparison doesn't run these inputs again so far. Until it does, only a run without
-> earlier rounds ends a difference.
-
+  fits the parameters, or if the function that was run is gone. The same holds for a called function if the comparison
+  lists the functions that ran and this one isn't among them, or if the code changed and there is no such list. The
+  result says which it is. The way out is a run that continues no earlier round.
 - **Inputs that couldn't be compared**, for example because the native build lacks a function, are counted in the
   search step with their causes. If that was every input, the claim is undecided with `inputs_not_compared`.
 - **A confirmation** never depends on these records, because the native code failed as well.
@@ -215,6 +227,13 @@ never shown:
 It cannot change the statement, the assumptions or the model. If a proof needs something that is not
 stated, the claim stays undecided and the result says what was missing.
 
+The rules, the role, the skill, the support library and the list of proved general lemmas are the same for every
+question, about 68,000 tokens. They go into the
+[system part of the request](../architecture/bounded-worker-execution.md#fixed-text-in-the-system-part-of-a-request),
+which the provider can cache. The files are listed under `lean-proof-writer` in
+`pipeline/guidance/fixed-texts.json`. The first question of each job is answered before the others are asked, so that
+only one call writes them to the cache.
+
 ## Settings
 
 | Setting | Meaning |
@@ -255,6 +274,9 @@ rounds, the Lean image and its limits come from the settings of
   `accepted`, `kept`, `asked_for_lemmas`, `refused`, `gave_up`, `bad_answer`, `model_failed` or
   `tool_failed`. Lemmas about a called function are listed, with their cost, under the claim or fact that
   asked for them first.
+- Each entry in `tries` also has `cache_tokens` and `cache_write_tokens`, the part of its input tokens that the
+  provider read from its cache or wrote to it. They are left out if the provider didn't say. The digests of the fixed
+  text and its files are under `fixed_text` in `asked.json`.
 - `cost` has the wall time, container time, model calls and tokens. `lean` has the Lean runs, their
   time, and how long they waited for other users of the Lean container. The waiting time is an
   estimate.
@@ -309,6 +331,8 @@ The job ends with gaps that name each claim that a failure or a limit left open.
   - Without exactly one readable statement or result, the claim is undecided because of `tool_failure`. The next
     round does it again.
   - A comparison counts as not made, a fact as not proved.
+  - A `lean_comparison_disagreement` can be about any model. So no function of the run counts as compared, and no
+    claim of any contract can be refuted. A listed one that wasn't published counts the same.
   - An answer of the independent check may have been a "no". So no answer to the same question counts, not even
     one from an earlier round. If the record doesn't even show which question it answers, no answer counts at all.
   - Without lemmas from the facts job, the proof search starts without them.
@@ -380,6 +404,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_lean_model_generation` | `lean_model_generation_tool_io` | `appsec-review/container-execution/1` | current_out | optional | gap |
 | `job_lean_correspondence` | `lean_function_correspondence` | `appsec-review/lean-function-correspondence/1` | current_out | optional | gap |
 | `job_lean_correspondence` | `lean_correspondence_round_items` | `appsec-review/lean-correspondence-round-items/1` | current_out | optional | gap |
+| `job_lean_correspondence` | `lean_comparison_disagreement` | `appsec-review/lean-model-disagreement/1` | current_out | optional | gap |
 | `job_lean_correspondence` | `lean_description_tests` | `appsec-review/lean-description-tests/1` | current_out | optional | gap |
 | `job_lean_proposition_freeze` | `lean_frozen_proposition` | `appsec-review/lean-frozen-proposition/1` | current_out | optional | gap |
 | `job_lean_proposition_freeze` | `lean_unfrozen_result` | `appsec-review/lean-determination-result/1` | current_out | optional | gap |
@@ -493,40 +518,45 @@ flowchart LR
   producer7 --> input7 --> job
   input7 -. schema .-> input_schema7
   producer8["job_lean_correspondence"]
-  input8["lean_description_tests"]
-  input_schema8["appsec-review/lean-description-tests/1"]
+  input8["lean_comparison_disagreement"]
+  input_schema8["appsec-review/lean-model-disagreement/1"]
   producer8 --> input8 --> job
   input8 -. schema .-> input_schema8
-  producer9["job_lean_proposition_freeze"]
-  input9["lean_frozen_proposition"]
-  input_schema9["appsec-review/lean-frozen-proposition/1"]
+  producer9["job_lean_correspondence"]
+  input9["lean_description_tests"]
+  input_schema9["appsec-review/lean-description-tests/1"]
   producer9 --> input9 --> job
   input9 -. schema .-> input_schema9
   producer10["job_lean_proposition_freeze"]
-  input10["lean_unfrozen_result"]
-  input_schema10["appsec-review/lean-determination-result/1"]
+  input10["lean_frozen_proposition"]
+  input_schema10["appsec-review/lean-frozen-proposition/1"]
   producer10 --> input10 --> job
   input10 -. schema .-> input_schema10
-  producer11["job_lean_statement_check"]
-  input11["lean_statement_check"]
-  input_schema11["appsec-review/lean-statement-check/1"]
+  producer11["job_lean_proposition_freeze"]
+  input11["lean_unfrozen_result"]
+  input_schema11["appsec-review/lean-determination-result/1"]
   producer11 --> input11 --> job
   input11 -. schema .-> input_schema11
-  producer12["job_lean_fact_proof"]
-  input12["lean_fact_round_items"]
-  input_schema12["appsec-review/lean-fact-round-items/1"]
+  producer12["job_lean_statement_check"]
+  input12["lean_statement_check"]
+  input_schema12["appsec-review/lean-statement-check/1"]
   producer12 --> input12 --> job
   input12 -. schema .-> input_schema12
   producer13["job_lean_fact_proof"]
-  input13["lean_fact_proof"]
-  input_schema13["appsec-review/lean-fact-proof/1"]
+  input13["lean_fact_round_items"]
+  input_schema13["appsec-review/lean-fact-round-items/1"]
   producer13 --> input13 --> job
   input13 -. schema .-> input_schema13
   producer14["job_lean_fact_proof"]
-  input14["lean_fact_lemmas"]
-  input_schema14["appsec-review/lean-fact-lemmas/1"]
+  input14["lean_fact_proof"]
+  input_schema14["appsec-review/lean-fact-proof/1"]
   producer14 --> input14 --> job
   input14 -. schema .-> input_schema14
+  producer15["job_lean_fact_proof"]
+  input15["lean_fact_lemmas"]
+  input_schema15["appsec-review/lean-fact-lemmas/1"]
+  producer15 --> input15 --> job
+  input15 -. schema .-> input_schema15
   output0["lean_determination_result"]
   output_schema0["appsec-review/lean-determination-result/1"]
   job --> output0

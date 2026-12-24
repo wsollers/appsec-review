@@ -43,6 +43,40 @@ theorem number_of {ns : List Nat} {b : Nat} (h : b ∈ ns) : ∃ i : Nat, i < ns
 theorem count_of {m : Mem} {size : Nat} {p : Ptr} {ns : List Nat} (h : nodes m size p = some ns) :
     number m (moved p 40) 8 = some ns.length := (nodes_iff.mp h).2
 
+theorem leNat_lt : ∀ (xs : List Byte) {v : Nat}, leNat xs = .ok v → v < 2 ^ (8 * xs.length)
+  | [], v, h => by cases h; simp
+  | .val w :: rest, v, h => by
+    simp only [leNat] at h
+    cases e : leNat rest with
+    | error => rw [e] at h; cases h
+    | ok r =>
+      rw [e] at h
+      cases h
+      have := leNat_lt rest e
+      have := w.isLt
+      rw [List.length_cons, Nat.mul_add, Nat.pow_add]
+      omega
+  | .undef :: _, _, h => by cases h
+  | .frag _ _ :: _, _, h => by cases h
+  | .nan _ _ :: _, _, h => by cases h
+
+/-- A number of eight bytes. -/
+theorem number_few {m : Mem} {p : Ptr} {v : Nat} (h : number m p 8 = some v) : v < 2 ^ 64 := by
+  unfold number at h
+  split at h
+  · cases e : leNat (bytes m p (8 : Nat)) with
+    | error => rw [e] at h; cases h
+    | ok w =>
+      rw [e] at h
+      cases h
+      have l : (bytes m p (8 : Nat)).length ≤ 8 := by unfold bytes; split <;> (try split) <;> simp
+      exact Nat.lt_of_lt_of_le (leNat_lt _ e) (Nat.pow_le_pow_right (by decide) (by omega))
+  · cases h
+
+/-- A valid container has fewer than `2 ^ 64` entries. -/
+theorem few {m : Mem} {size : Nat} {p : Ptr} {ns : List Nat} (h : nodes m size p = some ns) : ns.length < 2 ^ 64 :=
+  number_few (count_of h)
+
 /-- A precondition `each(i, u64(p + 40), C)` about `entry(p, size, i)`, for the entry in the node `b`. Give `C` by name. -/
 theorem in_node {m : Mem} {size b : Nat} {p : Ptr} {ns : List Nat} {C : Ptr → Prop} (h : nodes m size p = some ns)
     (all : ∀ i : Nat, i < Int.toNat (((number m (moved p 40) 8).getD 0 : Nat) : Int) → C (entry m size p i)) (hb : b ∈ ns) :
@@ -159,6 +193,39 @@ theorem wp_child {m : Mem} {s : Site} {E : Ends} {Q : Ptr → Mem → Prop} {b n
     wp (loadPtr (.loc (.dyn b) o) 8 s) Q E m := by
   obtain ⟨y, hy, hl, _, ha, _⟩ := hb
   exact wp_pointer hx (by simp [aligned, object, hy, hl, ha, ho]) q
+
+/-- The root, for code that reads it more than once. -/
+theorem root_sub {m : Mem} {size : Nat} {ns : List Nat} {c : BlockId} {i : Int} (h : nodes m size (.loc c i) = some ns) :
+    ∃ x, pointer m (.loc c (i + 16)) = some x ∧ Sub m size x ns := by
+  obtain ⟨root, k, _, e1, _, _, _, hb, _⟩ := nodes_parts h
+  exact ⟨root, e1, _, _, _, _, hb⟩
+
+/- By size, because `Sub.cases` gives the two parts. -/
+theorem kids_of {m : Mem} {size b : Nat} : ∀ (t : Nat) {x : Ptr} {xs : List Nat}, xs.length ≤ t → Sub m size x xs → b ∈ xs →
+    ∃ l r, pointer m (.loc (.dyn b) 16) = some l ∧ pointer m (.loc (.dyn b) 24) = some r := by
+  intro t
+  induction t with
+  | zero =>
+    intro x xs hl _ hb
+    cases xs with
+    | nil => cases hb
+    | cons => simp at hl
+  | succ t ih =>
+    intro x xs hl hx hb
+    rcases hx.cases with ⟨rfl, rfl⟩ | ⟨a, l, r, ls, rs, rfl, rfl, hn, hl', hr, sl, sr⟩
+    · cases hb
+    · simp only [List.length_append, List.length_cons] at hl
+      rcases List.mem_append.1 hb with hb | hb
+      · exact ih (by omega) sl hb
+      · rcases List.mem_cons.1 hb with rfl | hb
+        · exact ⟨l, r, hl', hr⟩
+        · exact ih (by omega) sr hb
+
+/-- A node that is reached by an iterator and not from the root has a left and a right link too. For `wp_child`. -/
+theorem node_kids {m : Mem} {size b : Nat} {ns : List Nat} {c : BlockId} {i : Int} (h : nodes m size (.loc c i) = some ns)
+    (hb : b ∈ ns) : ∃ l r, pointer m (.loc (.dyn b) 16) = some l ∧ pointer m (.loc (.dyn b) 24) = some r := by
+  obtain ⟨x, _, hx⟩ := root_sub h
+  exact kids_of _ (Nat.le_refl _) hx hb
 
 /-! ### Comparing iterators -/
 
@@ -282,6 +349,30 @@ theorem nodes_quiet {m m' : Mem} {size : Nat} {p : Ptr} {ns : List Nat} (h : nod
 theorem pointer_quiet {m m' : Mem} {b : BlockId} {o : Int} {x : Ptr} (h : pointer m (.loc b o) = some x) (s : CxxProof.Quiet m m') :
     pointer m' (.loc b o) = some x := pointer_keep s (fun _ _ _ _ _ _ => trivial) h
 
+/-- One more step, `s`, that leaves alone what was there at the start. Use it after each step on a local variable, to get the
+`Quiet m m'` that `nodes_quiet` and `Same.pop` want. -/
+theorem quiet_then {m m1 m2 : Mem} {P : BlockId → Int → Prop} (q : CxxProof.Quiet m m1) (s : CxxProof.Same P m1 m2)
+    (h : ∀ b i, CxxProof.rank b < m.dyn.size → P b i := by cxx_side) : CxxProof.Quiet m m2 :=
+  CxxProof.Same.trans (P := fun _ _ => True) q s (fun _ _ _ _ => trivial) fun b i hr _ => h b i hr
+
+/-- A container that a function changed is still valid after the function has returned. `Blk.rank` of the container's block at
+the start of the function gives `hk`; a container that the function created itself is not a local variable. -/
+theorem nodes_pop {m : Mem} {size base : Nat} {ns : List Nat} {c : BlockId} {i : Int} (h : nodes m size (.loc c i) = some ns)
+    (hk : CxxProof.rank c < base ∨ ∃ K A n, Blk m c K A n ∧ K ≠ .stack := by
+      first | (apply Or.inl; omega) | exact .inr ⟨_, _, _, by assumption, by nofun⟩) :
+    nodes (m.popFrame base) size (.loc c i) = some ns := by
+  have s : CxxProof.Same (fun b _ => CxxProof.rank b < base ∨ ∃ bl, m.block? b = some bl ∧ bl.kind ≠ .stack) m (m.popFrame base) :=
+    ⟨fun b _ bl hb e => ⟨bl, (CxxProof.pop_block hb).trans e, rfl, rfl⟩, fun _ _ _ _ => CxxProof.pop_byte ..,
+      by rw [CxxProof.pop_size]; exact Nat.le_refl _, rfl, rfl⟩
+  have kind : ∀ {b : BlockId} {K : Kind} {A n : Nat}, Blk m b K A n → K ≠ .stack → ∃ bl, m.block? b = some bl ∧ bl.kind ≠ .stack :=
+    fun hb hK => by
+      obtain ⟨bl, h1, _, h3, _⟩ := hb
+      exact ⟨bl, h1, by rw [h3]; exact hK⟩
+  refine nodes_keep h s (fun b j e _ _ _ => ?_) fun b hb _ _ _ => .inr (kind (node_block h hb) (by nofun))
+  injection e with e
+  subst e
+  exact hk.imp id fun ⟨_, _, _, hb, hK⟩ => kind hb hK
+
 /- One write of whole words. -/
 theorem store_ok {m : Mem} {x : Ptr} {xs : List Byte} (hx : room m x xs.length 8 = true) (s : Site) : ∃ m' b i,
     x = .loc b i ∧ writeBytes x 8 xs s m = .ok () m' ∧ readable m' x xs.length = true ∧ bytes m' x xs.length = xs ∧
@@ -379,7 +470,9 @@ theorem set_count {m : Mem} {size : Nat} {p : Ptr} {ns : List Nat} {s : Site} {E
   have : k + 40 = i := by omega
   rwa [this]
 
-/-- The write of the new count, after which the container is valid again. -/
+/-- The write of the new count, after which the container is valid again. `few` says that the count is
+below `2 ^ 64`. One more could be too many: `hv` after an insertion needs a bound on the count from the precondition. Code that
+does not use the container afterwards does not need this rule, `wp_storeInt` is enough. -/
 theorem wp_set_count {m : Mem} {size : Nat} {c : BlockId} {i o : Int} {ns : List Nat} {s : Site} {E : Ends} {Q : Unit → Mem → Prop}
     {v : BitVec (8 * 8)} (t : Tree m size (.loc c i) ns)
     (q : ∀ m', nodes m' size (.loc c i) = some ns → CxxProof.Same (CxxProof.outside c (i + 40) 8) m m' → Q () m')

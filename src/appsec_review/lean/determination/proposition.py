@@ -272,7 +272,8 @@ def used_assumptions(function_id: str, contract: ComponentContract, manifest: Mo
     ambient assumption of the contract, because those have no formal use to look for. Only what a
     description of outside code takes for granted counts just for those that use the description. A
     generated assumption counts only for the functions that name it. One about other threads already
-    covers everything its function calls, so those of the callees are left out.
+    covers everything its function calls, so those of the callees are left out. If a call changes memory
+    elsewhere, the facts that it keeps there count too, because a statement uses them after the call.
     """
     used = set(contract.always_used)
     threads = {row.assumption_id for row in manifest.generated_assumptions if row.kind is AssumptionKind.CONCURRENCY}
@@ -281,7 +282,10 @@ def used_assumptions(function_id: str, contract: ComponentContract, manifest: Mo
         used |= {item for row in (scoped.required if scoped else ()) for item in row.assumption_ids}
         used |= {item for row in manifest.closure(stated) for item in row.assumption_ids
                  if row.function_id == stated or item not in threads}
-    return tuple(sorted(with_limits(used, assumption_index(contract, manifest))))
+    known = assumption_index(contract, manifest)
+    named = with_limits(used, known)
+    rows = (known[item].elsewhere_for(stated) for item in named if item in known for stated in (function_id, *other_versions))
+    return tuple(sorted(named.union(*(row.keeps for row in rows if row is not None))))
 
 
 def check_proposition(proposition: FrozenProposition, claim: Claim, contract: ComponentContract,

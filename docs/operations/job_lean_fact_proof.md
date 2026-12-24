@@ -74,7 +74,7 @@ flowchart LR
 ## Model usage
 
 The job uses the same role (`lean_proof_writer`), skill (`lean-proof-search`), model and limits as the
-determination job. Each fact gets its own session. The model sees the statement of the fact, the Lean model
+determination job, and the same fixed text in the system part of the request. Each fact gets its own session. The model sees the statement of the fact, the Lean model
 and the checker's errors. It is not told which claims rest on the fact, and it is never shown where a claim
 came from or what other tools said about it. See
 [Model usage](job_lean_determination.md#model-usage) of the determination job.
@@ -170,6 +170,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_lean_model_generation` | `lean_model_generation_tool_io` | `appsec-review/container-execution/1` | current_out | optional | gap |
 | `job_lean_correspondence` | `lean_function_correspondence` | `appsec-review/lean-function-correspondence/1` | current_out | optional | gap |
 | `job_lean_correspondence` | `lean_correspondence_round_items` | `appsec-review/lean-correspondence-round-items/1` | current_out | optional | gap |
+| `job_lean_correspondence` | `lean_comparison_disagreement` | `appsec-review/lean-model-disagreement/1` | current_out | optional | gap |
 | `job_lean_correspondence` | `lean_description_tests` | `appsec-review/lean-description-tests/1` | current_out | optional | gap |
 | `job_lean_proposition_freeze` | `lean_frozen_proposition` | `appsec-review/lean-frozen-proposition/1` | current_out | optional | gap |
 | `job_lean_proposition_freeze` | `lean_unfrozen_result` | `appsec-review/lean-determination-result/1` | current_out | optional | gap |
@@ -253,25 +254,30 @@ flowchart LR
   producer7 --> input7 --> job
   input7 -. schema .-> input_schema7
   producer8["job_lean_correspondence"]
-  input8["lean_description_tests"]
-  input_schema8["appsec-review/lean-description-tests/1"]
+  input8["lean_comparison_disagreement"]
+  input_schema8["appsec-review/lean-model-disagreement/1"]
   producer8 --> input8 --> job
   input8 -. schema .-> input_schema8
-  producer9["job_lean_proposition_freeze"]
-  input9["lean_frozen_proposition"]
-  input_schema9["appsec-review/lean-frozen-proposition/1"]
+  producer9["job_lean_correspondence"]
+  input9["lean_description_tests"]
+  input_schema9["appsec-review/lean-description-tests/1"]
   producer9 --> input9 --> job
   input9 -. schema .-> input_schema9
   producer10["job_lean_proposition_freeze"]
-  input10["lean_unfrozen_result"]
-  input_schema10["appsec-review/lean-determination-result/1"]
+  input10["lean_frozen_proposition"]
+  input_schema10["appsec-review/lean-frozen-proposition/1"]
   producer10 --> input10 --> job
   input10 -. schema .-> input_schema10
-  producer11["job_lean_statement_check"]
-  input11["lean_statement_check"]
-  input_schema11["appsec-review/lean-statement-check/1"]
+  producer11["job_lean_proposition_freeze"]
+  input11["lean_unfrozen_result"]
+  input_schema11["appsec-review/lean-determination-result/1"]
   producer11 --> input11 --> job
   input11 -. schema .-> input_schema11
+  producer12["job_lean_statement_check"]
+  input12["lean_statement_check"]
+  input_schema12["appsec-review/lean-statement-check/1"]
+  producer12 --> input12 --> job
+  input12 -. schema .-> input_schema12
   output0["lean_fact_lemmas"]
   output_schema0["appsec-review/lean-fact-lemmas/1"]
   job --> output0

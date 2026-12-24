@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 from appsec_review.lean.determination.expressions import ERRNO
 from appsec_review.lean.determination.outside import ERRNO_PLACE
 from appsec_review.lean.extract.debuginfo import NoTypeInfo, sizeof, strip
-from appsec_review.lean.extract.llir import IRSyntaxError, Module, Type
+from appsec_review.lean.extract.llir import PTR, IRSyntaxError, Module, Type
 from appsec_review.lean.extract.ssa import Refuse
 from appsec_review.lean.extract.statics import Statics, Storage
 from appsec_review.lean.extract.translate import GUARDS
@@ -88,6 +88,17 @@ def _start(statics: Statics, s: Storage) -> tuple[int, ...] | None:
         return None
     numbers = tuple(x for x in found if isinstance(x, int))
     return numbers if len(numbers) == len(found) else None
+
+
+def with_pointers(statics: Statics, state: Mapping[str, Storage]) -> list[str]:
+    """The names of the variables whose type has a pointer in it."""
+    def has(module: Module, ty: Type) -> bool:
+        ty = module.expand(ty)
+        return ty == PTR or (ty[0] == "struct" and any(has(module, t) for t in ty[2])) or (
+            ty[0] in ("array", "vector") and has(module, ty[2]))
+
+    found = ((s, statics.units[s.unit].module) for s in state.values() if s.name != ERRNO)
+    return sorted(s.name for s, module in found if (gv := module.global_var(s.symbol)) is not None and has(module, gv.ty))
 
 
 # -- contents

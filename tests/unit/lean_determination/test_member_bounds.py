@@ -203,11 +203,44 @@ def test_what_a_function_outside_the_model_returns_can_be_tied_too() -> None:
     def said_about(name: str) -> tuple[str, ...]:
         return reasons(*WHOLE, outside={name: ("ptr (ptr)", "returns; ensures result = null ∨ result = arg1 + 8")})
 
+    # The description names all bytes up to there, but the contract can promise more of them.
     end = "returns; requires readable(arg1, 8); ensures plain(ptr(arg1), arg2.toNat) ∧ result = ptr(arg1) + arg2.toNat"
-    assert reasons(*WHOLE, outside={"end_of": ("ptr (ptr, i64)", end)}) == ()
+    assert reasons(*WHOLE, outside={"end_of": ("ptr (ptr, i64)", end)})
     (text,) = said_about("payload_of")
     assert text.startswith("The contract says about payload_of that ")
     assert said_about("strchr") == ()
+
+
+@pytest.mark.parametrize(("symbol", "text", "is_tied"), [
+    ("__errno_location", "returns; ensures result = errno", False),
+    ("second_errno", "returns; ensures result = errno + 4", True),
+    ("either", "returns; ensures result = errno ∨ result = variable(rows)", True),
+    ("_ZNSolsEi", "returns; ensures result = arg1", False),
+    ("_ZStlsISt11char_traitsIcEERSt13basic_ostreamIcT_ES5_PKc", "returns; ensures result = arg1", False),
+    ("_ZNSolsEi", "returns; ensures result = arg1 + 8", True),
+    ("_ZNSolsEi", "returns; ensures result = arg1 ∧ ptr(arg1) = arg1 + 16", True),
+    # ``char *name(Packet *)`` returns the first member, and what leaves it stays in the packet.
+    ("_Z4nameP6Packet", "returns; ensures result = arg1", True),
+    ("_ZN6Packet4nameEv", "returns; ensures result = arg1", True),
+    ("_ZNSt5arrayIcLm8EE5beginEv", "returns; ensures result = arg1", True),
+])
+def test_a_result_that_is_errno_or_the_object_itself_is_no_part(symbol: str, text: str, is_tied: bool) -> None:
+    described = {symbol: ("ptr (ptr)" if "arg1" in text else "ptr ()", text)}
+    found = reasons(*WHOLE, outside=described, variables=(ROWS,))
+    assert bool(found) is is_tied
+    assert all(row.startswith(f"The contract says about {symbol} that ") for row in found)
+
+
+def test_a_view_of_a_text_leads_to_the_text_itself() -> None:
+    string = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE"
+    to_view, view = f"{string}17_S_to_string_viewESt17basic_string_viewIcS2_E", "ptr (i64, ptr)"
+    assert reasons(*WHOLE, outside={to_view: (view, "returns; ensures result = arg2")}) == ()
+    assert reasons(*WHOLE, outside={f"{string}4dataEv": (view, "returns; ensures result = arg2")})
+
+
+def test_a_second_argument_that_is_returned_is_still_a_tie() -> None:
+    name = "_ZStrsIcSt11char_traitsIcEERSt13basic_istreamIT_T0_ES6_PS3_"
+    assert reasons(*WHOLE, outside={name: ("ptr (ptr, ptr)", "returns; ensures result = arg2")})
 
 
 def test_an_overflow_into_the_next_member_is_not_refuted() -> None:

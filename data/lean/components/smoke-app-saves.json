@@ -545,6 +545,22 @@
           ]
         },
         {
+          "precondition_id": "save-string-place",
+          "statement": "The std::string at raw is no part of a global or static variable.",
+          "lean_expr": "not_in_variable(raw)",
+          "assumption_ids": [
+            "save-string-place"
+          ]
+        },
+        {
+          "precondition_id": "save-text-place",
+          "statement": "The text of raw is no part of a global or static variable.",
+          "lean_expr": "not_in_variable(ptr(raw))",
+          "assumption_ids": [
+            "save-text-place"
+          ]
+        },
+        {
           "precondition_id": "memory",
           "statement": "Every request for memory succeeds.",
           "lean_expr": "allocations_succeed",
@@ -1764,22 +1780,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110with_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt8multimapIS5_S5_St4lessIS5_ESaISt4pairIS6_S5_EEE@app/src/save_crash.cpp",
-          "sha256": "1f5f1b745ebe46bb10cdbf8afec7317f787a038f49c2629f364f04b1c468b434"
+          "sha256": "c852402f4b0e0a29739798f0686aa8a18c93d50377f9217ba0ed055882ad901a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112storage_hostB5cxx11Ev@app/src/save_crash.cpp",
-          "sha256": "d66c008743adbcfcb1fa243cecb9f99f6346e3128da79337a54d0913fe2fbdc0"
+          "sha256": "39f9d73227d281ed898adc8f47e9cc4c0099fd4aaf07203d23909c0eb543e098"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_113base64_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/save_crash.cpp",
-          "sha256": "6f1a6708013ef008ca27ad40893740b28e7765a386bf68aca9732c1498d33b82"
+          "sha256": "33a7d4dfe5d62ddbd4bcc2344f7bb431d2b8dc5286d4760b84dc98bf4679f69a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_116optional_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE@app/src/save_crash.cpp",
-          "sha256": "6f4a57352d6bca2f6767a13b40ecc9c093c189b1517d73cb740936feed62774b"
+          "sha256": "345028b145095c10e54ed7837b214d311bda4e402cfc18bc0dc0f508ff72ea85"
         },
         {
           "kind": "direct_callers",
@@ -1805,17 +1821,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_117parse_json_objectERKN7httplib7RequestE@app/src/save_crash.cpp",
-          "sha256": "da5e9a61e9d3eecc87cf36a0ff099088f5184d38236275c2e0509b5f5e79f49e"
+          "sha256": "cdf36593a16b1401f7870f1f4cbf0b98494e3137db7285c4c7aaf54a88a3c650"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera23scrub_crash_environmentERKN8nlohmann4jsonE",
-          "sha256": "62be0305fb2bfa59f8df7e5554815bb617a1e9aa107fbc5d709e52fcb9717446"
+          "sha256": "79eeea10f6645a52db242cd18aa8da26cd661361b7cc8a6a8e5603801ba6d67c"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_117parse_json_objectERKN7httplib7RequestE@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
@@ -1840,7 +1856,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_119base64_decode_bytesERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/save_crash.cpp",
-          "sha256": "11cc5bac1729aac94aada72465ca4d65acf5778c0c54dbe92ae443b96a0d5f5b"
+          "sha256": "45c50d0f123af11903c3448633f9a31df617ae6ab7026e14ac9ee21958e834d4"
         },
         {
           "kind": "function_closure",
@@ -1865,7 +1881,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera20parse_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "382c069d0977d75b89d21aff2ce37edd3248d2b20749f0650fba0f7c4e9c92f9"
+          "sha256": "b7086eac1741799eb5df0bab2a61bdf83bc47a7c0960ae657491405886c29297"
         },
         {
           "kind": "function_closure",
@@ -1891,7 +1907,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera20parse_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "382c069d0977d75b89d21aff2ce37edd3248d2b20749f0650fba0f7c4e9c92f9"
+          "sha256": "b7086eac1741799eb5df0bab2a61bdf83bc47a7c0960ae657491405886c29297"
         }
       ]
     },
@@ -1914,12 +1930,66 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN6camera20parse_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+        }
+      ]
+    },
+    {
+      "assumption_id": "save-string-place",
+      "kind": "caller_obligation",
+      "statement": "raw does not lie in a global or static variable. The save handler passes the body of a Request that is a local variable of handle_connection, and the test program passes strings that are local variables of its main function. Nothing else calls the function.",
+      "guarantor": "caller",
+      "guarantor_detail": "The save handler, with the request of the HTTP server, and the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "not_in_variable(raw)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_crash.cpp: register_save_crash_routes, the parse_save_container call",
+        "third_party/studio_compat/httplib.h: Server::handle_connection, req",
+        "app/src/save_crash_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera20parse_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+        }
+      ]
+    },
+    {
+      "assumption_id": "save-text-place",
+      "kind": "caller_obligation",
+      "statement": "The text of raw does not lie in a global or static variable. A std::string keeps its text inside the string object or in memory that it requested. The save handler passes the body of a Request that is a local variable of handle_connection, and the test program passes strings that are local variables of its main function. Nothing else calls the function.",
+      "guarantor": "caller",
+      "guarantor_detail": "The save handler, with the request of the HTTP server, and the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "not_in_variable(ptr(raw))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_crash.cpp: register_save_crash_routes, the parse_save_container call",
+        "third_party/studio_compat/httplib.h: Server::handle_connection, req",
+        "app/src/save_crash_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera20parse_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         }
       ]
     },
@@ -1942,7 +2012,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera23inspect_minidump_headerERKSt6vectorIhSaIhEE",
-          "sha256": "01935afb71f1dd4e288dea58dc245b2363ea7f1bec84e4ee98d0538b6893a378"
+          "sha256": "7de8ddb5e6db2515d7f833d475c7713a12570adc21b8a1c96e05ecd2f9d1145b"
         },
         {
           "kind": "function_closure",
@@ -1952,7 +2022,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN6camera23inspect_minidump_headerERKSt6vectorIhSaIhEE",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         }
       ]
     },
@@ -1974,7 +2044,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera23scrub_crash_environmentERKN8nlohmann4jsonE",
-          "sha256": "62be0305fb2bfa59f8df7e5554815bb617a1e9aa107fbc5d709e52fcb9717446"
+          "sha256": "79eeea10f6645a52db242cd18aa8da26cd661361b7cc8a6a8e5603801ba6d67c"
         },
         {
           "kind": "function_closure",
@@ -2055,7 +2125,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_113base64_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/save_crash.cpp",
-          "sha256": "6f1a6708013ef008ca27ad40893740b28e7765a386bf68aca9732c1498d33b82"
+          "sha256": "33a7d4dfe5d62ddbd4bcc2344f7bb431d2b8dc5286d4760b84dc98bf4679f69a"
         },
         {
           "kind": "function_closure",
@@ -2086,7 +2156,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_113base64_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/save_crash.cpp",
-          "sha256": "6f1a6708013ef008ca27ad40893740b28e7765a386bf68aca9732c1498d33b82"
+          "sha256": "33a7d4dfe5d62ddbd4bcc2344f7bb431d2b8dc5286d4760b84dc98bf4679f69a"
         },
         {
           "kind": "function_closure",
@@ -2213,12 +2283,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_119base64_decode_bytesERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/save_crash.cpp",
-          "sha256": "11cc5bac1729aac94aada72465ca4d65acf5778c0c54dbe92ae443b96a0d5f5b"
+          "sha256": "45c50d0f123af11903c3448633f9a31df617ae6ab7026e14ac9ee21958e834d4"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_119base64_decode_bytesERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         }
       ]
     },
@@ -2239,12 +2309,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_117parse_json_objectERKN7httplib7RequestE@app/src/save_crash.cpp",
-          "sha256": "da5e9a61e9d3eecc87cf36a0ff099088f5184d38236275c2e0509b5f5e79f49e"
+          "sha256": "cdf36593a16b1401f7870f1f4cbf0b98494e3137db7285c4c7aaf54a88a3c650"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_117parse_json_objectERKN7httplib7RequestE@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         }
       ]
     },
@@ -2265,17 +2335,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_116optional_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE@app/src/save_crash.cpp",
-          "sha256": "6f4a57352d6bca2f6767a13b40ecc9c093c189b1517d73cb740936feed62774b"
+          "sha256": "345028b145095c10e54ed7837b214d311bda4e402cfc18bc0dc0f508ff72ea85"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
-          "sha256": "3aab8404141c76f9033e33d662cf65f57662fd6ebc754666460a6cba10e812e5"
+          "sha256": "460e1f72ac1746b5837684bccdca6727bd677a77498c76648478a4f2880559e7"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_116optional_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         }
       ]
     },
@@ -2296,7 +2366,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110with_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt8multimapIS5_S5_St4lessIS5_ESaISt4pairIS6_S5_EEE@app/src/save_crash.cpp",
-          "sha256": "1f5f1b745ebe46bb10cdbf8afec7317f787a038f49c2629f364f04b1c468b434"
+          "sha256": "c852402f4b0e0a29739798f0686aa8a18c93d50377f9217ba0ed055882ad901a"
         },
         {
           "kind": "function_closure",
@@ -2327,7 +2397,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_110with_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt8multimapIS5_S5_St4lessIS5_ESaISt4pairIS6_S5_EEE@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         }
       ]
     },
@@ -2348,7 +2418,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_114apply_timeoutsERN7httplib6ClientE@app/src/save_crash.cpp",
-          "sha256": "1793adc5ee422dc02a93ab71de9fd02b24e9e981f0a091b51956147c2566c3bd"
+          "sha256": "ae86b7422c53851cc3fdc04ea7bf0b5921eb4b18dccedaba3e3735d993724e29"
         },
         {
           "kind": "function_closure",
@@ -2374,7 +2444,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_114apply_timeoutsERN7httplib6ClientE@app/src/save_crash.cpp",
-          "sha256": "1793adc5ee422dc02a93ab71de9fd02b24e9e981f0a091b51956147c2566c3bd"
+          "sha256": "ae86b7422c53851cc3fdc04ea7bf0b5921eb4b18dccedaba3e3735d993724e29"
         },
         {
           "kind": "function_closure",
@@ -2400,12 +2470,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111relay_replyERKN7httplib6ResultERNS0_8ResponseEPKcS7_@app/src/save_crash.cpp",
-          "sha256": "9cde18674e2886bc3b12847e08e2011cc33810a9c20fa6c26288042626eb4f4b"
+          "sha256": "7278087773e7ab27f6a3fc4256af528f2e59c648346a2dd6dd23e94ddb37bf63"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_111relay_replyERKN7httplib6ResultERNS0_8ResponseEPKcS7_@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         }
       ]
     },
@@ -2426,12 +2496,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111relay_replyERKN7httplib6ResultERNS0_8ResponseEPKcS7_@app/src/save_crash.cpp",
-          "sha256": "9cde18674e2886bc3b12847e08e2011cc33810a9c20fa6c26288042626eb4f4b"
+          "sha256": "7278087773e7ab27f6a3fc4256af528f2e59c648346a2dd6dd23e94ddb37bf63"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_111relay_replyERKN7httplib6ResultERNS0_8ResponseEPKcS7_@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         }
       ]
     },
@@ -2452,47 +2522,47 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111relay_replyERKN7httplib6ResultERNS0_8ResponseEPKcS7_@app/src/save_crash.cpp",
-          "sha256": "9cde18674e2886bc3b12847e08e2011cc33810a9c20fa6c26288042626eb4f4b"
+          "sha256": "7278087773e7ab27f6a3fc4256af528f2e59c648346a2dd6dd23e94ddb37bf63"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_111relay_replyERKN7httplib6ResultERNS0_8ResponseEPKcS7_@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_4clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_5clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_6clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         }
       ]
     },
@@ -2533,12 +2603,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
-          "sha256": "3aab8404141c76f9033e33d662cf65f57662fd6ebc754666460a6cba10e812e5"
+          "sha256": "460e1f72ac1746b5837684bccdca6727bd677a77498c76648478a4f2880559e7"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
-          "sha256": "ae58075093d17e197cd56b08cb12106c00e7dfe15b30c83ca467ab24739e725f"
+          "sha256": "dd93ca29c6710bda71adf62a95e1128695df0861a65077b29726abc49fd189f3"
         }
       ]
     },
@@ -2559,12 +2629,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
-          "sha256": "3aab8404141c76f9033e33d662cf65f57662fd6ebc754666460a6cba10e812e5"
+          "sha256": "460e1f72ac1746b5837684bccdca6727bd677a77498c76648478a4f2880559e7"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         }
       ]
     },
@@ -2586,37 +2656,37 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_4clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_5clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_6clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         }
       ]
     },
@@ -2636,37 +2706,37 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_4clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_5clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_6clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         }
       ]
     },
@@ -2688,42 +2758,42 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
-          "sha256": "3aab8404141c76f9033e33d662cf65f57662fd6ebc754666460a6cba10e812e5"
+          "sha256": "460e1f72ac1746b5837684bccdca6727bd677a77498c76648478a4f2880559e7"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_4clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_5clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_6clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         }
       ]
     },
@@ -2745,72 +2815,72 @@
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2EOSF_@app/src/save_crash.cpp",
-          "sha256": "2b93495b33b29c180ad3b043aaa35324ad23a834abb325338de3ae174edc2875"
+          "sha256": "ecb0a557b27fc3da8acbdde76e6bb472489b891a792cd852c64d8ff424ed43f9"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "93300e2526d8016fd1dd17afed7b72e4050c214220c0503460d0f8b98ccc3895"
+          "sha256": "a7b9736273afe38c40a263c8ef270dae2eeb0a7864643b4bb7569ea8be6d7da3"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2EOSF_@app/src/save_crash.cpp",
-          "sha256": "5a6181977a5107d2a14fa3652d7d64cd06b69872e43c21dc724094eb09036bb2"
+          "sha256": "6a919518462dbb419e4df0466681a5e9bed2add6ed5881587f97ff967f13c7ee"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "198cf3634de90106f7ab7a4c7fdade280776b8263c1455369cccc9636e1cc398"
+          "sha256": "8207a2780384de3090dbf3cdae17e91400b691202093a927deca5366c471edac"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2EOSF_@app/src/save_crash.cpp",
-          "sha256": "e4aff22b035a0b5683a63a2bb38b0f8fb26041462227de02a31cf1a37407e557"
+          "sha256": "452749bed2e1ce38264330ebee040406ec0e823dd2da1c9912b175b92a1eb470"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "d0067405f87f4e6bac689a117dbe151f97cac637dd17333f4bef52e4f05094a0"
+          "sha256": "c373cceb84be0806563c5a43e3cf8a6064976a80949c3f01c102a362bdcb7000"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2EOSF_@app/src/save_crash.cpp",
-          "sha256": "e1296aa386e71780b7613211f7d01752217d198d278ab881172c39679ad443ca"
+          "sha256": "59cd809ed4f246263fdc74acb8d67935e429ee6ccdd2eac6d8a23a285f36a4e9"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "de5a29ef01f366fc4e690474cdc2e2d77f50b653fd75b86908bf40dfd19a9ca2"
+          "sha256": "b66ecab2d000d900f5ce51f15503a2d3602cec42ce15538c7e81ea7e026f3b8a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4C2EOSF_@app/src/save_crash.cpp",
-          "sha256": "906f906a8e1d054a7d39e2b3a2ac038bd0e0b88b1c8d9824bd9b4bd255f5639d"
+          "sha256": "349b34206b9c8801b653f8ad016546e882c54c61d51e497e724791c39e19f3bb"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "9ac165ba717654262ff7de2e3922b7e8ec6d94ba06fc6c1245850e7edc83ba14"
+          "sha256": "5fb288c8180daf14da987984be8e917e027f635c16f2ad3eb07bdcb88f81585b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_5C2EOSF_@app/src/save_crash.cpp",
-          "sha256": "eb5d94d4c37c15235fc3e24404557921cba5ea30cdaf114b8e58845664bcd6ed"
+          "sha256": "4cc21d23a94badfc23adda6e3ba2db94bddfb39c8ed0710bb500fb968f835d72"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_5C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "dc375a4dec88542e76c1b95095dfd98c39f34151249e618303062e49304ea299"
+          "sha256": "6fc90cacfd42b9f77fbe82cf72d9caa627eb4e400e289db7c36e4c0df3039e52"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_6C2EOSF_@app/src/save_crash.cpp",
-          "sha256": "dd7de5e4ad0f14a75a5b2331f605191a632a6b007d89157c93c2158b552363be"
+          "sha256": "9c2245b4a48d8797b2de7c0bd732ef7458cecaa5579dd1a0d7b60ebe060429b2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_6C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "4698b2666863f7a4c6040f2d80ae6c6245d5b55db78030cf429d09b33fbdc9fa"
+          "sha256": "e0c30492afb4ff66e480b49840e29d847503b7a28441d48049a42ae6533c08f3"
         },
         {
           "kind": "function_closure",
@@ -2820,7 +2890,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
@@ -2830,7 +2900,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
@@ -2840,7 +2910,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
@@ -2850,7 +2920,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
@@ -2860,7 +2930,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
@@ -2870,7 +2940,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_5C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
@@ -2880,7 +2950,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_6C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         }
       ]
     },
@@ -2901,72 +2971,72 @@
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2EOSF_@app/src/save_crash.cpp",
-          "sha256": "2b93495b33b29c180ad3b043aaa35324ad23a834abb325338de3ae174edc2875"
+          "sha256": "ecb0a557b27fc3da8acbdde76e6bb472489b891a792cd852c64d8ff424ed43f9"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "93300e2526d8016fd1dd17afed7b72e4050c214220c0503460d0f8b98ccc3895"
+          "sha256": "a7b9736273afe38c40a263c8ef270dae2eeb0a7864643b4bb7569ea8be6d7da3"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2EOSF_@app/src/save_crash.cpp",
-          "sha256": "5a6181977a5107d2a14fa3652d7d64cd06b69872e43c21dc724094eb09036bb2"
+          "sha256": "6a919518462dbb419e4df0466681a5e9bed2add6ed5881587f97ff967f13c7ee"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "198cf3634de90106f7ab7a4c7fdade280776b8263c1455369cccc9636e1cc398"
+          "sha256": "8207a2780384de3090dbf3cdae17e91400b691202093a927deca5366c471edac"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2EOSF_@app/src/save_crash.cpp",
-          "sha256": "e4aff22b035a0b5683a63a2bb38b0f8fb26041462227de02a31cf1a37407e557"
+          "sha256": "452749bed2e1ce38264330ebee040406ec0e823dd2da1c9912b175b92a1eb470"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "d0067405f87f4e6bac689a117dbe151f97cac637dd17333f4bef52e4f05094a0"
+          "sha256": "c373cceb84be0806563c5a43e3cf8a6064976a80949c3f01c102a362bdcb7000"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2EOSF_@app/src/save_crash.cpp",
-          "sha256": "e1296aa386e71780b7613211f7d01752217d198d278ab881172c39679ad443ca"
+          "sha256": "59cd809ed4f246263fdc74acb8d67935e429ee6ccdd2eac6d8a23a285f36a4e9"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "de5a29ef01f366fc4e690474cdc2e2d77f50b653fd75b86908bf40dfd19a9ca2"
+          "sha256": "b66ecab2d000d900f5ce51f15503a2d3602cec42ce15538c7e81ea7e026f3b8a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4C2EOSF_@app/src/save_crash.cpp",
-          "sha256": "906f906a8e1d054a7d39e2b3a2ac038bd0e0b88b1c8d9824bd9b4bd255f5639d"
+          "sha256": "349b34206b9c8801b653f8ad016546e882c54c61d51e497e724791c39e19f3bb"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "9ac165ba717654262ff7de2e3922b7e8ec6d94ba06fc6c1245850e7edc83ba14"
+          "sha256": "5fb288c8180daf14da987984be8e917e027f635c16f2ad3eb07bdcb88f81585b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_5C2EOSF_@app/src/save_crash.cpp",
-          "sha256": "eb5d94d4c37c15235fc3e24404557921cba5ea30cdaf114b8e58845664bcd6ed"
+          "sha256": "4cc21d23a94badfc23adda6e3ba2db94bddfb39c8ed0710bb500fb968f835d72"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_5C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "dc375a4dec88542e76c1b95095dfd98c39f34151249e618303062e49304ea299"
+          "sha256": "6fc90cacfd42b9f77fbe82cf72d9caa627eb4e400e289db7c36e4c0df3039e52"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_6C2EOSF_@app/src/save_crash.cpp",
-          "sha256": "dd7de5e4ad0f14a75a5b2331f605191a632a6b007d89157c93c2158b552363be"
+          "sha256": "9c2245b4a48d8797b2de7c0bd732ef7458cecaa5579dd1a0d7b60ebe060429b2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_6C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "4698b2666863f7a4c6040f2d80ae6c6245d5b55db78030cf429d09b33fbdc9fa"
+          "sha256": "e0c30492afb4ff66e480b49840e29d847503b7a28441d48049a42ae6533c08f3"
         },
         {
           "kind": "function_closure",
@@ -2976,7 +3046,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
@@ -2986,7 +3056,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
@@ -2996,7 +3066,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
@@ -3006,7 +3076,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
@@ -3016,7 +3086,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
@@ -3026,7 +3096,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_5C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
@@ -3036,7 +3106,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_6C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         }
       ]
     },
@@ -3058,77 +3128,77 @@
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2EOSF_@app/src/save_crash.cpp",
-          "sha256": "2b93495b33b29c180ad3b043aaa35324ad23a834abb325338de3ae174edc2875"
+          "sha256": "ecb0a557b27fc3da8acbdde76e6bb472489b891a792cd852c64d8ff424ed43f9"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "93300e2526d8016fd1dd17afed7b72e4050c214220c0503460d0f8b98ccc3895"
+          "sha256": "a7b9736273afe38c40a263c8ef270dae2eeb0a7864643b4bb7569ea8be6d7da3"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2EOSF_@app/src/save_crash.cpp",
-          "sha256": "5a6181977a5107d2a14fa3652d7d64cd06b69872e43c21dc724094eb09036bb2"
+          "sha256": "6a919518462dbb419e4df0466681a5e9bed2add6ed5881587f97ff967f13c7ee"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "198cf3634de90106f7ab7a4c7fdade280776b8263c1455369cccc9636e1cc398"
+          "sha256": "8207a2780384de3090dbf3cdae17e91400b691202093a927deca5366c471edac"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2EOSF_@app/src/save_crash.cpp",
-          "sha256": "e4aff22b035a0b5683a63a2bb38b0f8fb26041462227de02a31cf1a37407e557"
+          "sha256": "452749bed2e1ce38264330ebee040406ec0e823dd2da1c9912b175b92a1eb470"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "d0067405f87f4e6bac689a117dbe151f97cac637dd17333f4bef52e4f05094a0"
+          "sha256": "c373cceb84be0806563c5a43e3cf8a6064976a80949c3f01c102a362bdcb7000"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2EOSF_@app/src/save_crash.cpp",
-          "sha256": "e1296aa386e71780b7613211f7d01752217d198d278ab881172c39679ad443ca"
+          "sha256": "59cd809ed4f246263fdc74acb8d67935e429ee6ccdd2eac6d8a23a285f36a4e9"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "de5a29ef01f366fc4e690474cdc2e2d77f50b653fd75b86908bf40dfd19a9ca2"
+          "sha256": "b66ecab2d000d900f5ce51f15503a2d3602cec42ce15538c7e81ea7e026f3b8a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4C2EOSF_@app/src/save_crash.cpp",
-          "sha256": "906f906a8e1d054a7d39e2b3a2ac038bd0e0b88b1c8d9824bd9b4bd255f5639d"
+          "sha256": "349b34206b9c8801b653f8ad016546e882c54c61d51e497e724791c39e19f3bb"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "9ac165ba717654262ff7de2e3922b7e8ec6d94ba06fc6c1245850e7edc83ba14"
+          "sha256": "5fb288c8180daf14da987984be8e917e027f635c16f2ad3eb07bdcb88f81585b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_5C2EOSF_@app/src/save_crash.cpp",
-          "sha256": "eb5d94d4c37c15235fc3e24404557921cba5ea30cdaf114b8e58845664bcd6ed"
+          "sha256": "4cc21d23a94badfc23adda6e3ba2db94bddfb39c8ed0710bb500fb968f835d72"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_5C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "dc375a4dec88542e76c1b95095dfd98c39f34151249e618303062e49304ea299"
+          "sha256": "6fc90cacfd42b9f77fbe82cf72d9caa627eb4e400e289db7c36e4c0df3039e52"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_6C2EOSF_@app/src/save_crash.cpp",
-          "sha256": "dd7de5e4ad0f14a75a5b2331f605191a632a6b007d89157c93c2158b552363be"
+          "sha256": "9c2245b4a48d8797b2de7c0bd732ef7458cecaa5579dd1a0d7b60ebe060429b2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_6C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "4698b2666863f7a4c6040f2d80ae6c6245d5b55db78030cf429d09b33fbdc9fa"
+          "sha256": "e0c30492afb4ff66e480b49840e29d847503b7a28441d48049a42ae6533c08f3"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         }
       ]
     },
@@ -3149,72 +3219,72 @@
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0D2Ev@app/src/save_crash.cpp",
-          "sha256": "05f4a1d3969f459d7491941dc62bebafd09c9c7c11cc526cc9aba00d1cb8c860"
+          "sha256": "e0aaee209b84fac4719ab945c1873afabf8830ca929fb26691924886608b20a1"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1D2Ev@app/src/save_crash.cpp",
-          "sha256": "12c427ff27e1aaeab9e6ce9d8a681e24fd619af982af704a6e20a0577136db35"
+          "sha256": "90c4e68daab5bbd1d1e573a15b8774f22fa86dd03a0198e8c95f3f65d25c90e4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2D2Ev@app/src/save_crash.cpp",
-          "sha256": "80701ff87a668bfdf4dded1852bff039b23faca30ab8a89971bcef90c16d4c38"
+          "sha256": "e6800a5e590567fc8306af9fd57256816439383e0b8bef7a41e5a7a7685668d8"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3D2Ev@app/src/save_crash.cpp",
-          "sha256": "155d70d2cce1c880bafd1a570416f69924818c8b0cfb4bd4543c62e184146cfa"
+          "sha256": "c9c98b1279a59ec28ef38457f002a584be7485e01a45c561ada4b92c2d677435"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4D2Ev@app/src/save_crash.cpp",
-          "sha256": "dda0fabbb340fc7990371c803c8dfed70d1fa45809cfd1657b3a5b9b4df3d468"
+          "sha256": "7ef5bd182346311c0e46b2c8be0edbef70da25c937f1a9c4a5ae82499d1beee7"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_5D2Ev@app/src/save_crash.cpp",
-          "sha256": "b844f15b96c51a1f9f30a5b1dfa2af847c4fe24a007545dd6459ed0910367c75"
+          "sha256": "ab57b9d1ba1e8c3b7f4bfab785daf46cb066a0f9c33669fa5125933c0ab09b3f"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_6D2Ev@app/src/save_crash.cpp",
-          "sha256": "66b376071079985003678d85eb1762f911bdb3b6d3bdc6f3f4950dc2604bf39c"
+          "sha256": "1b61e63d94b7af8c34690baeca7baf482f9f27ff2e50cbbf79c9452baaf393ee"
         },
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0D2Ev@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1D2Ev@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2D2Ev@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3D2Ev@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4D2Ev@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_5D2Ev@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_6D2Ev@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         }
       ]
     },
@@ -3235,37 +3305,37 @@
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0D2Ev@app/src/save_crash.cpp",
-          "sha256": "05f4a1d3969f459d7491941dc62bebafd09c9c7c11cc526cc9aba00d1cb8c860"
+          "sha256": "e0aaee209b84fac4719ab945c1873afabf8830ca929fb26691924886608b20a1"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1D2Ev@app/src/save_crash.cpp",
-          "sha256": "12c427ff27e1aaeab9e6ce9d8a681e24fd619af982af704a6e20a0577136db35"
+          "sha256": "90c4e68daab5bbd1d1e573a15b8774f22fa86dd03a0198e8c95f3f65d25c90e4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2D2Ev@app/src/save_crash.cpp",
-          "sha256": "80701ff87a668bfdf4dded1852bff039b23faca30ab8a89971bcef90c16d4c38"
+          "sha256": "e6800a5e590567fc8306af9fd57256816439383e0b8bef7a41e5a7a7685668d8"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3D2Ev@app/src/save_crash.cpp",
-          "sha256": "155d70d2cce1c880bafd1a570416f69924818c8b0cfb4bd4543c62e184146cfa"
+          "sha256": "c9c98b1279a59ec28ef38457f002a584be7485e01a45c561ada4b92c2d677435"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4D2Ev@app/src/save_crash.cpp",
-          "sha256": "dda0fabbb340fc7990371c803c8dfed70d1fa45809cfd1657b3a5b9b4df3d468"
+          "sha256": "7ef5bd182346311c0e46b2c8be0edbef70da25c937f1a9c4a5ae82499d1beee7"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_5D2Ev@app/src/save_crash.cpp",
-          "sha256": "b844f15b96c51a1f9f30a5b1dfa2af847c4fe24a007545dd6459ed0910367c75"
+          "sha256": "ab57b9d1ba1e8c3b7f4bfab785daf46cb066a0f9c33669fa5125933c0ab09b3f"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_6D2Ev@app/src/save_crash.cpp",
-          "sha256": "66b376071079985003678d85eb1762f911bdb3b6d3bdc6f3f4950dc2604bf39c"
+          "sha256": "1b61e63d94b7af8c34690baeca7baf482f9f27ff2e50cbbf79c9452baaf393ee"
         },
         {
           "kind": "function_closure",
@@ -3275,12 +3345,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0D2Ev@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
@@ -3290,12 +3360,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1D2Ev@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
@@ -3305,12 +3375,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2D2Ev@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
@@ -3320,12 +3390,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3D2Ev@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
@@ -3335,12 +3405,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4D2Ev@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
@@ -3350,12 +3420,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_5C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_5D2Ev@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
@@ -3365,12 +3435,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_6C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_6D2Ev@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         }
       ]
     },
@@ -3391,77 +3461,77 @@
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2EOSF_@app/src/save_crash.cpp",
-          "sha256": "2b93495b33b29c180ad3b043aaa35324ad23a834abb325338de3ae174edc2875"
+          "sha256": "ecb0a557b27fc3da8acbdde76e6bb472489b891a792cd852c64d8ff424ed43f9"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "93300e2526d8016fd1dd17afed7b72e4050c214220c0503460d0f8b98ccc3895"
+          "sha256": "a7b9736273afe38c40a263c8ef270dae2eeb0a7864643b4bb7569ea8be6d7da3"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2EOSF_@app/src/save_crash.cpp",
-          "sha256": "5a6181977a5107d2a14fa3652d7d64cd06b69872e43c21dc724094eb09036bb2"
+          "sha256": "6a919518462dbb419e4df0466681a5e9bed2add6ed5881587f97ff967f13c7ee"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "198cf3634de90106f7ab7a4c7fdade280776b8263c1455369cccc9636e1cc398"
+          "sha256": "8207a2780384de3090dbf3cdae17e91400b691202093a927deca5366c471edac"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2EOSF_@app/src/save_crash.cpp",
-          "sha256": "e4aff22b035a0b5683a63a2bb38b0f8fb26041462227de02a31cf1a37407e557"
+          "sha256": "452749bed2e1ce38264330ebee040406ec0e823dd2da1c9912b175b92a1eb470"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "d0067405f87f4e6bac689a117dbe151f97cac637dd17333f4bef52e4f05094a0"
+          "sha256": "c373cceb84be0806563c5a43e3cf8a6064976a80949c3f01c102a362bdcb7000"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2EOSF_@app/src/save_crash.cpp",
-          "sha256": "e1296aa386e71780b7613211f7d01752217d198d278ab881172c39679ad443ca"
+          "sha256": "59cd809ed4f246263fdc74acb8d67935e429ee6ccdd2eac6d8a23a285f36a4e9"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "de5a29ef01f366fc4e690474cdc2e2d77f50b653fd75b86908bf40dfd19a9ca2"
+          "sha256": "b66ecab2d000d900f5ce51f15503a2d3602cec42ce15538c7e81ea7e026f3b8a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4C2EOSF_@app/src/save_crash.cpp",
-          "sha256": "906f906a8e1d054a7d39e2b3a2ac038bd0e0b88b1c8d9824bd9b4bd255f5639d"
+          "sha256": "349b34206b9c8801b653f8ad016546e882c54c61d51e497e724791c39e19f3bb"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "9ac165ba717654262ff7de2e3922b7e8ec6d94ba06fc6c1245850e7edc83ba14"
+          "sha256": "5fb288c8180daf14da987984be8e917e027f635c16f2ad3eb07bdcb88f81585b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_5C2EOSF_@app/src/save_crash.cpp",
-          "sha256": "eb5d94d4c37c15235fc3e24404557921cba5ea30cdaf114b8e58845664bcd6ed"
+          "sha256": "4cc21d23a94badfc23adda6e3ba2db94bddfb39c8ed0710bb500fb968f835d72"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_5C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "dc375a4dec88542e76c1b95095dfd98c39f34151249e618303062e49304ea299"
+          "sha256": "6fc90cacfd42b9f77fbe82cf72d9caa627eb4e400e289db7c36e4c0df3039e52"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_6C2EOSF_@app/src/save_crash.cpp",
-          "sha256": "dd7de5e4ad0f14a75a5b2331f605191a632a6b007d89157c93c2158b552363be"
+          "sha256": "9c2245b4a48d8797b2de7c0bd732ef7458cecaa5579dd1a0d7b60ebe060429b2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_6C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "4698b2666863f7a4c6040f2d80ae6c6245d5b55db78030cf429d09b33fbdc9fa"
+          "sha256": "e0c30492afb4ff66e480b49840e29d847503b7a28441d48049a42ae6533c08f3"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_116optional_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
@@ -3471,7 +3541,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
@@ -3481,7 +3551,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
@@ -3491,7 +3561,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
@@ -3501,7 +3571,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
@@ -3511,7 +3581,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
@@ -3521,7 +3591,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_5C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
@@ -3531,47 +3601,47 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_6C2ERKSF_@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_4clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_5clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_6clESC_RNS0_8ResponseE@app/src/save_crash.cpp",
-          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+          "sha256": "0b8d6e1560c136b1144fd9ba7e2e10c9d0d3aaa493eedbe48af6bf4aff585934"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         }
       ],
       "keepers": {
@@ -3643,7 +3713,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112storage_hostB5cxx11Ev@app/src/save_crash.cpp",
-          "sha256": "d66c008743adbcfcb1fa243cecb9f99f6346e3128da79337a54d0913fe2fbdc0"
+          "sha256": "39f9d73227d281ed898adc8f47e9cc4c0099fd4aaf07203d23909c0eb543e098"
         },
         {
           "kind": "function_closure",
@@ -3713,42 +3783,42 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_110hex_encodeB5cxx11EPKhm@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_110sha256_hexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_110url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_110with_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt8multimapIS5_S5_St4lessIS5_ESaISt4pairIS6_S5_EEE@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_113base64_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_119base64_decode_bytesERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/save_crash.cpp",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN6camera20parse_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN6camera23inspect_minidump_headerERKSt6vectorIhSaIhEE",
-          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
         }
       ]
     },

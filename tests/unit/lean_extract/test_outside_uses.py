@@ -103,12 +103,13 @@ SEND = "i32 (ptr, ptr, ptr, i32)"
         ("void (ptr)", "returns; requires arg1 = null ∨ terminated(arg1)", Uses((Range(0),))),
         ("i64 (ptr)", "returns; ensures result.toInt ≥ 0", Uses()),
         ("void (ptr)", "returns; changes variables", Uses(stores=True)),
+        ("void (ptr)", "returns; changes elsewhere", Uses(stores=True)),
         ("void (ptr, ptr)", "returns; changes arg1, 8; ensures plain(arg1, 8) ∧ ptr(arg1) = arg2",
          Uses((Range(0, 0, 8),), stores=True)),
     ],
     ids=["send", "fill", "twice-and-one", "start-of-the-caller", "product", "size-in-memory", "half-plain", "few-bytes",
          "pointer-in-memory", "either",
-         "text", "nothing", "variables", "stores-a-pointer"],
+         "text", "nothing", "variables", "elsewhere", "stores-a-pointer"],
 )  # fmt: skip
 def test_what_a_description_says_about_memory(compiled: str, text: str, uses: Uses) -> None:
     found = read_uses(statement("f", compiled), text)
