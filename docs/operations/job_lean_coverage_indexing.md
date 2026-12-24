@@ -192,7 +192,7 @@ Two things the evidence cannot show:
 ## Resume and invalidation
 
 An interrupted job starts over as a whole in a new attempt. A finished job is reused while its inputs,
-settings and code stay the same. A new decision or a new build gives a new index. The same inputs give
+settings and [code](recovery-repair.md#lean-jobs-repeat-when-their-code-changes) stay the same. A new decision or a new build gives a new index. The same inputs give
 byte-identical files.
 
 <!-- generated:begin job=job_lean_coverage_indexing -->
@@ -208,7 +208,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `index` | `index.lean_coverage` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L142) |
+| `index` | `index.lean_coverage` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L143) |
 
 ### Accepted input declarations
 

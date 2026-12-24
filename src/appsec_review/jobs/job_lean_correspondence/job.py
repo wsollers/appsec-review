@@ -30,6 +30,7 @@ from appsec_review.jobs.artifacts import (
     LEAN_SNAPSHOT_INVENTORY,
 )
 from appsec_review.jobs.job_lean_model_generation.settings import JOB_ID as MODEL_JOB_ID, ModelGenerationSettings
+from appsec_review.jobs.lean_code import lean_code_identity
 from appsec_review.lean.compare.record import Harness
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.bundle import (
@@ -347,4 +348,5 @@ def build_job() -> Job:
         produces=PRODUCES, consumes=CONSUMES, target_access=TargetAccess.ACCEPTED_EVIDENCE,
         input_validators=(_validate_input,), output_validators=(_validate_output,),
         schema_identity=LEAN_FUNCTION_CORRESPONDENCE.schema,
+        external_input_identity=lean_code_identity(JOB_ID),
     )

@@ -38,6 +38,7 @@ from appsec_review.jobs.artifacts import (
     REVIEW_INTAKE,
 )
 from appsec_review.jobs.cpp_index_scopes import IndexScope, accepted_cpp_scopes, project_prefix
+from appsec_review.jobs.lean_code import lean_code_identity
 from appsec_review.lean.determination._fields import is_source_path, plain
 from appsec_review.lean.determination.answering import ContractChoice, choose_contracts
 from appsec_review.lean.determination.bundle import RoundBundle, load_bundle
@@ -757,5 +758,5 @@ def build_job(*, native_factory: NativeFactory = ContainerTools, lean_factory: L
         JOB_ID, "lean_model_generation", UnitExecutor(units).execute, units=units,
         produces=PRODUCES, consumes=CONSUMES, target_access=TargetAccess.ACCEPTED_EVIDENCE,
         input_validators=(_validate_input,), schema_identity=LEAN_MODEL_ROUND_ITEMS.schema,
-        external_input_identity=contracts_identity,
+        external_input_identity=lean_code_identity(JOB_ID, contracts_identity),
     )

@@ -35,6 +35,7 @@ from appsec_review.jobs.job_lean_determination.stage import (
     unit_work,
 )
 from appsec_review.jobs.job_lean_determination.tools import Workshop
+from appsec_review.jobs.lean_code import lean_code_identity
 from appsec_review.lean.determination.facts import FactProof, FactStatement
 from appsec_review.runtime import DispatchClass, Job, JobContext, TargetAccess, Unit, UnitExecutor
 
@@ -101,4 +102,5 @@ def build_job(*, infer: Infer = default_infer, open_toolbox: OpenToolbox = Works
         input_validators=(configured(JOB_ID, TOPOLOGY, FactProofSettings.from_mapping),),
         output_validators=(_validate_output,), result_transform=job_status,
         schema_identity=LEAN_FACT_ROUND_ITEMS.schema,
+        external_input_identity=lean_code_identity(JOB_ID),
     )

@@ -293,9 +293,12 @@ Apply the [four walk checks](../processes/walk-charter.md#5-accepting-a-job-the-
 
 ## Resume and invalidation
 
-Resuming the run reuses the finished job and doesn't ask failed questions again. The exception is a job
-that got no answer at all because every call failed or timed out, for example without access to the
-model. Its gaps are retryable, so a resume runs it again once the model can be reached.
+Resuming the run reuses the finished job and doesn't ask failed questions again, with two exceptions:
+
+- The [code](recovery-repair.md#lean-jobs-repeat-when-their-code-changes) of the job, its inputs or its settings have
+  changed. It then asks all questions again that no earlier round answers.
+- It got no answer at all because every call failed or timed out, for example without access to the model. Its gaps
+  are retryable, so a resume runs it again once the model can be reached.
 
 An interrupted job starts over and asks its questions again.
 
@@ -364,7 +367,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `check` | `check.statement_questions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_statement_check/job.py#L272) |
+| `check` | `check.statement_questions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_statement_check/job.py#L273) |
 
 ### Accepted input declarations
 
