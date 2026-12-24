@@ -265,197 +265,6 @@
       ]
     },
     {
-      "function_id": "CPacketChunkUnpacker.FeedPacket:008bd2bcd3",
-      "role": "entry",
-      "qualified_name": "CPacketChunkUnpacker::FeedPacket",
-      "linkage_name": "_ZN20CPacketChunkUnpacker10FeedPacketERK7NETADDRRK19CNetPacketConstructP14CNetConnectioni",
-      "unit": null,
-      "source_path": "src/engine/shared/network.cpp",
-      "start_line": 43,
-      "end_line": 55,
-      "preconditions": [
-        {
-          "precondition_id": "object",
-          "statement": "`this` points to 1472 live bytes, aligned to 8.",
-          "lean_expr": "writable(this_, 1472) ∧ aligned(this_, 8)",
-          "assumption_ids": [
-            "OBJECT-CPacketChunkUnpacker"
-          ],
-          "confirms_only": false
-        },
-        {
-          "precondition_id": "reference-Addr",
-          "statement": "`Addr` refers to 24 live bytes, aligned to 4.",
-          "lean_expr": "readable(Addr, 24) ∧ aligned(Addr, 4)",
-          "assumption_ids": [
-            "REFERENCE-Addr-24"
-          ],
-          "confirms_only": false
-        },
-        {
-          "precondition_id": "reference-Packet",
-          "statement": "`Packet` refers to 1420 live bytes, aligned to 4.",
-          "lean_expr": "readable(Packet, 1420) ∧ aligned(Packet, 4)",
-          "assumption_ids": [
-            "REFERENCE-Packet-1420"
-          ],
-          "confirms_only": false
-        },
-        {
-          "precondition_id": "empty",
-          "statement": "The unpacker holds no packet.",
-          "lean_expr": "initialized(this_ + 0, 1) ∧ u8(this_) = 0",
-          "assumption_ids": [
-            "UNPACKER-EMPTY",
-            "FEED-ORDER"
-          ],
-          "confirms_only": false
-        },
-        {
-          "precondition_id": "packet",
-          "statement": "`Packet` belongs to a connection, is not a control packet and has at least one chunk. It has 1 to 1397 initialized bytes of data with any values and is not part of the unpacker.",
-          "lean_expr": "plain(Packet + 16, i32(Packet + 12)) ∧ i32(Packet + 12) ≤ 1397 ∧ 0 ≤ i32(Packet + 4) ∧ i32(Packet + 4) ≤ 1023 ∧ 0 ≤ i32(Packet + 8) ∧ i32(Packet + 8) ≤ 255 ∧ ((i32(Packet) = 4 ∨ i32(Packet) = 20) ∧ i32(Packet + 8) = 0 ∧ 0 < i32(Packet + 12) ∨ (i32(Packet) = 0 ∨ i32(Packet) = 32) ∧ 0 < i32(Packet + 8) ∨ i32(Packet) = 16 ∨ i32(Packet) = 48) ∧ i32(Packet) ≠ 4 ∧ i32(Packet) ≠ 20 ∧ 0 < i32(Packet + 8) ∧ 0 < i32(Packet + 12) ∧ separate(this_, 1472, Packet, 1420)",
-          "assumption_ids": [
-            "FEED-PACKET"
-          ],
-          "confirms_only": false
-        },
-        {
-          "precondition_id": "connection",
-          "statement": "`pConnection` points to a live, writable, aligned connection that is not part of the unpacker.",
-          "lean_expr": "writable(pConnection, 35152) ∧ aligned(pConnection, 8) ∧ separate(this_, 1472, pConnection, 35152)",
-          "assumption_ids": [
-            "FEED-CONNECTION"
-          ],
-          "confirms_only": false
-        },
-        {
-          "precondition_id": "address",
-          "statement": "The type, the IP address and the port of `Addr` are initialized. `Addr` is not part of the unpacker.",
-          "lean_expr": "plain(Addr, 20 + 2) ∧ separate(this_, 1472, Addr, 24)",
-          "assumption_ids": [
-            "FEED-ADDRESS"
-          ],
-          "confirms_only": false
-        },
-        {
-          "precondition_id": "client",
-          "statement": "`ClientId` is from 0 to 127.",
-          "lean_expr": "0 ≤ ClientId.toInt ∧ ClientId.toInt ≤ 127",
-          "assumption_ids": [
-            "FEED-CLIENT"
-          ],
-          "confirms_only": false
-        }
-      ]
-    },
-    {
-      "function_id": "CPacketChunkUnpacker.UnpackNextChunk:48dca21b34",
-      "role": "entry",
-      "qualified_name": "CPacketChunkUnpacker::UnpackNextChunk",
-      "linkage_name": "_ZN20CPacketChunkUnpacker15UnpackNextChunkEP9CNetChunk",
-      "unit": null,
-      "source_path": "src/engine/shared/network.cpp",
-      "start_line": 57,
-      "end_line": 127,
-      "preconditions": [
-        {
-          "precondition_id": "object",
-          "statement": "`this` points to 1472 live bytes, aligned to 8.",
-          "lean_expr": "writable(this_, 1472) ∧ aligned(this_, 8)",
-          "assumption_ids": [
-            "OBJECT-CPacketChunkUnpacker"
-          ],
-          "confirms_only": false
-        },
-        {
-          "precondition_id": "stored",
-          "statement": "The unpacker holds no packet, or it holds one that belongs to a connection, is not a control packet and has 1 to 255 chunks and 1 to 1397 initialized bytes with any values. The number of chunks taken is between 0 and the number in the packet, the offset is between 0 and the size of the data, the address is set, and the client ID is from 0 to 127.",
-          "lean_expr": "initialized(this_ + 0, 1) ∧ u8(this_) ≤ 1 ∧ (u8(this_) = 1 → plain(this_ + 68, i32(this_ + 64)) ∧ 0 < i32(this_ + 64) ∧ i32(this_ + 64) ≤ 1397 ∧ 0 < i32(this_ + 60) ∧ i32(this_ + 60) ≤ 255 ∧ (i32(this_ + 52) = 0 ∨ i32(this_ + 52) = 16 ∨ i32(this_ + 52) = 32 ∨ i32(this_ + 52) = 48) ∧ 0 ≤ i32(this_ + 40) ∧ i32(this_ + 40) ≤ i32(this_ + 60) ∧ 0 ≤ i32(this_ + 44) ∧ i32(this_ + 44) ≤ i32(this_ + 64) ∧ plain(this_ + 4, 20 + 2) ∧ 0 ≤ i32(this_ + 48) ∧ i32(this_ + 48) ≤ 127)",
-          "assumption_ids": [
-            "UNPACKER-PACKET"
-          ],
-          "confirms_only": false
-        },
-        {
-          "precondition_id": "connection",
-          "statement": "If the unpacker holds a packet, its connection is alive, writable, aligned and not part of the unpacker.",
-          "lean_expr": "u8(this_) = 1 → writable(ptr(this_ + 32), 35152) ∧ aligned(ptr(this_ + 32), 8) ∧ separate(this_, 1472, ptr(this_ + 32), 35152)",
-          "assumption_ids": [
-            "UNPACKER-CONNECTION",
-            "CONNECTION-USE"
-          ],
-          "confirms_only": false
-        },
-        {
-          "precondition_id": "values",
-          "statement": "If the unpacker was given a connection, every number and address that the connection's methods read has a value, and every flag is 0 or 1.",
-          "lean_expr": "initialized(this_ + 32, 8) ∧ ptr(this_ + 32) ≠ null → plain(ptr(this_ + 32), 10) ∧ plain(ptr(this_ + 32) + 12, 8) ∧ u8(ptr(this_ + 32) + 20) ≤ 1 ∧ u8(ptr(this_ + 32) + 21) ≤ 1 ∧ plain(ptr(this_ + 32) + 32872, 32) ∧ u8(ptr(this_ + 32) + 32904) ≤ 1 ∧ plain(ptr(this_ + 32) + 33164, 16) ∧ plain(ptr(this_ + 32) + 34968, 4) ∧ plain(ptr(this_ + 32) + 34972, 22) ∧ initialized(ptr(this_ + 32) + 35000, 8) ∧ u8(ptr(this_ + 32) + 35144) ≤ 1 ∧ u8(ptr(this_ + 32) + 35145) ≤ 1 ∧ u8(ptr(this_ + 32) + 35146) ≤ 1 ∧ plain(ptr(this_ + 32) + 35148, 4)",
-          "assumption_ids": [
-            "CONNECTION-VALUES"
-          ],
-          "confirms_only": false
-        },
-        {
-          "precondition_id": "in-use",
-          "statement": "If the unpacker was given a connection that is in use, the values that the end of a connection reads are set.",
-          "lean_expr": "initialized(this_ + 32, 8) ∧ ptr(this_ + 32) ≠ null → i32(ptr(this_ + 32) + 12) = 0 ∨ plain(ptr(this_ + 32), 10) ∧ plain(ptr(this_ + 32) + 12, 8) ∧ u16(ptr(this_ + 32) + 6) ≤ 1023 ∧ u8(ptr(this_ + 32) + 35145) ≤ 1 ∧ u8(ptr(this_ + 32) + 35146) ≤ 1",
-          "assumption_ids": [
-            "CONNECTION-IN-USE"
-          ],
-          "confirms_only": false
-        },
-        {
-          "precondition_id": "numbers",
-          "statement": "If the unpacker was given a connection, the three sequence numbers of that connection are at most 1023.",
-          "lean_expr": "initialized(this_ + 32, 8) ∧ ptr(this_ + 32) ≠ null → u16(ptr(this_ + 32) + 4) ≤ 1023 ∧ u16(ptr(this_ + 32) + 6) ≤ 1023 ∧ u16(ptr(this_ + 32) + 8) ≤ 1023",
-          "assumption_ids": [
-            "CONNECTION-NUMBERS"
-          ],
-          "confirms_only": false
-        },
-        {
-          "precondition_id": "not-in-variable",
-          "statement": "Neither the unpacker nor the connection that it was given is part of a global or static variable.",
-          "lean_expr": "not_in_variable(this_) ∧ (initialized(this_ + 32, 8) ∧ ptr(this_ + 32) ≠ null → not_in_variable(ptr(this_ + 32)))",
-          "assumption_ids": [
-            "UNPACKER-NOT-IN-VARIABLE"
-          ],
-          "confirms_only": false
-        },
-        {
-          "precondition_id": "result",
-          "statement": "`pChunk` points to a writable, aligned chunk object that is not part of the unpacker or of its connection.",
-          "lean_expr": "writable(pChunk, 56) ∧ aligned(pChunk, 8) ∧ separate(this_, 1472, pChunk, 56) ∧ (u8(this_) = 1 → separate(ptr(this_ + 32), 35152, pChunk, 56))",
-          "assumption_ids": [
-            "CHUNK-RESULT"
-          ],
-          "confirms_only": false
-        }
-      ]
-    },
-    {
-      "function_id": "CPacketChunkUnpacker.Reset:c14b50a24e",
-      "role": "internal",
-      "qualified_name": "CPacketChunkUnpacker::Reset",
-      "linkage_name": "_ZN20CPacketChunkUnpacker5ResetEv",
-      "unit": null,
-      "source_path": "src/engine/shared/network.cpp",
-      "start_line": 129,
-      "end_line": 132,
-      "preconditions": [
-        {
-          "precondition_id": "object",
-          "statement": "`this` points to 1472 live bytes, aligned to 8.",
-          "lean_expr": "writable(this_, 1472) ∧ aligned(this_, 8)",
-          "assumption_ids": [
-            "OBJECT-CPacketChunkUnpacker"
-          ],
-          "confirms_only": false
-        }
-      ]
-    },
-    {
       "function_id": "CNetBase.IsValidConnectionOrientedPacket:66725b1484",
       "role": "internal",
       "qualified_name": "CNetBase::IsValidConnectionOrientedPacket",
@@ -603,6 +412,33 @@
             "NO-ANTIBOT-PACKETS"
           ],
           "confirms_only": false
+        },
+        {
+          "precondition_id": "sent-log",
+          "statement": "The log of sent packets has no file or an open one.",
+          "lean_expr": "ptr(variable(_ZN8CNetBase14ms_DataLogSentE)) = null ∨ from_heap(ptr(variable(_ZN8CNetBase14ms_DataLogSentE))) ∧ writable(ptr(variable(_ZN8CNetBase14ms_DataLogSentE)), 216) ∧ 4222418944 ≤ u32(ptr(variable(_ZN8CNetBase14ms_DataLogSentE))) ∧ u32(ptr(variable(_ZN8CNetBase14ms_DataLogSentE))) ≤ 4222484479",
+          "assumption_ids": [
+            "SENT-LOG-FILE"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "arguments-apart-from-log",
+          "statement": "The address and the socket object are no part of the file for the log of sent packets.",
+          "lean_expr": "different_objects(pAddr, ptr(variable(_ZN8CNetBase14ms_DataLogSentE))) ∧ different_objects(Socket, ptr(variable(_ZN8CNetBase14ms_DataLogSentE)))",
+          "assumption_ids": [
+            "SEND-APART-FROM-LOG"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "packet-apart-from-log",
+          "statement": "The packet is no part of the file for the log of sent packets.",
+          "lean_expr": "different_objects(pPacket, ptr(variable(_ZN8CNetBase14ms_DataLogSentE)))",
+          "assumption_ids": [
+            "SENT-PACKET-APART"
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -681,6 +517,24 @@
             "UNPACK-APART"
           ],
           "confirms_only": false
+        },
+        {
+          "precondition_id": "received-log",
+          "statement": "The log of received packets has no file or an open one.",
+          "lean_expr": "ptr(variable(_ZN8CNetBase14ms_DataLogRecvE)) = null ∨ from_heap(ptr(variable(_ZN8CNetBase14ms_DataLogRecvE))) ∧ writable(ptr(variable(_ZN8CNetBase14ms_DataLogRecvE)), 216) ∧ 4222418944 ≤ u32(ptr(variable(_ZN8CNetBase14ms_DataLogRecvE))) ∧ u32(ptr(variable(_ZN8CNetBase14ms_DataLogRecvE))) ≤ 4222484479",
+          "assumption_ids": [
+            "RECEIVED-LOG-FILE"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "unpack-apart-from-log",
+          "statement": "The datagram, the packet object and the results are no part of the file for the log of received packets.",
+          "lean_expr": "different_objects(pBuffer, ptr(variable(_ZN8CNetBase14ms_DataLogRecvE))) ∧ different_objects(pPacket, ptr(variable(_ZN8CNetBase14ms_DataLogRecvE))) ∧ different_objects(Sixup, ptr(variable(_ZN8CNetBase14ms_DataLogRecvE))) ∧ different_objects(pSecurityToken, ptr(variable(_ZN8CNetBase14ms_DataLogRecvE))) ∧ different_objects(pResponseToken, ptr(variable(_ZN8CNetBase14ms_DataLogRecvE))) ∧ different_objects(pDecompressed, ptr(variable(_ZN8CNetBase14ms_DataLogRecvE)))",
+          "assumption_ids": [
+            "UNPACK-APART-FROM-LOG"
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -731,6 +585,24 @@
             "CONTROL-NUMBERS"
           ],
           "confirms_only": false
+        },
+        {
+          "precondition_id": "sent-log",
+          "statement": "The log of sent packets has no file or an open one.",
+          "lean_expr": "ptr(variable(_ZN8CNetBase14ms_DataLogSentE)) = null ∨ from_heap(ptr(variable(_ZN8CNetBase14ms_DataLogSentE))) ∧ writable(ptr(variable(_ZN8CNetBase14ms_DataLogSentE)), 216) ∧ 4222418944 ≤ u32(ptr(variable(_ZN8CNetBase14ms_DataLogSentE))) ∧ u32(ptr(variable(_ZN8CNetBase14ms_DataLogSentE))) ≤ 4222484479",
+          "assumption_ids": [
+            "SENT-LOG-FILE"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "arguments-apart-from-log",
+          "statement": "The address and the socket object are no part of the file for the log of sent packets.",
+          "lean_expr": "different_objects(pAddr, ptr(variable(_ZN8CNetBase14ms_DataLogSentE))) ∧ different_objects(Socket, ptr(variable(_ZN8CNetBase14ms_DataLogSentE)))",
+          "assumption_ids": [
+            "SEND-APART-FROM-LOG"
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -769,6 +641,24 @@
           "lean_expr": "0 ≤ Ack.toInt ∧ Ack.toInt ≤ 1023 ∧ 0 ≤ ControlMsg.toInt ∧ ControlMsg.toInt ≤ 5",
           "assumption_ids": [
             "CONTROL-NUMBERS"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "sent-log",
+          "statement": "The log of sent packets has no file or an open one.",
+          "lean_expr": "ptr(variable(_ZN8CNetBase14ms_DataLogSentE)) = null ∨ from_heap(ptr(variable(_ZN8CNetBase14ms_DataLogSentE))) ∧ writable(ptr(variable(_ZN8CNetBase14ms_DataLogSentE)), 216) ∧ 4222418944 ≤ u32(ptr(variable(_ZN8CNetBase14ms_DataLogSentE))) ∧ u32(ptr(variable(_ZN8CNetBase14ms_DataLogSentE))) ≤ 4222484479",
+          "assumption_ids": [
+            "SENT-LOG-FILE"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "arguments-apart-from-log",
+          "statement": "The address and the socket object are no part of the file for the log of sent packets.",
+          "lean_expr": "different_objects(pAddr, ptr(variable(_ZN8CNetBase14ms_DataLogSentE))) ∧ different_objects(Socket, ptr(variable(_ZN8CNetBase14ms_DataLogSentE)))",
+          "assumption_ids": [
+            "SEND-APART-FROM-LOG"
           ],
           "confirms_only": false
         }
@@ -877,10 +767,19 @@
       "preconditions": [
         {
           "precondition_id": "files",
-          "statement": "`DataLogSent` and `DataLogRecv` are each null or point to a live file object.",
-          "lean_expr": "(DataLogSent = null ∨ writable(DataLogSent, 1)) ∧ (DataLogRecv = null ∨ writable(DataLogRecv, 1))",
+          "statement": "`DataLogSent` and `DataLogRecv` are each null or an open file. Neither is a file that is stored now, and they are not the same file.",
+          "lean_expr": "(DataLogSent = null ∨ from_heap(DataLogSent) ∧ writable(DataLogSent, 216) ∧ 4222418944 ≤ u32(DataLogSent) ∧ u32(DataLogSent) ≤ 4222484479) ∧ (DataLogRecv = null ∨ from_heap(DataLogRecv) ∧ writable(DataLogRecv, 216) ∧ 4222418944 ≤ u32(DataLogRecv) ∧ u32(DataLogRecv) ≤ 4222484479) ∧ different_objects(DataLogSent, ptr(variable(_ZN8CNetBase14ms_DataLogSentE))) ∧ different_objects(DataLogSent, ptr(variable(_ZN8CNetBase14ms_DataLogRecvE))) ∧ different_objects(DataLogRecv, ptr(variable(_ZN8CNetBase14ms_DataLogSentE))) ∧ different_objects(DataLogRecv, ptr(variable(_ZN8CNetBase14ms_DataLogRecvE))) ∧ different_objects(DataLogSent, DataLogRecv)",
           "assumption_ids": [
             "LOG-FILES"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "sent-log",
+          "statement": "The log of sent packets has no file or an open one.",
+          "lean_expr": "ptr(variable(_ZN8CNetBase14ms_DataLogSentE)) = null ∨ from_heap(ptr(variable(_ZN8CNetBase14ms_DataLogSentE))) ∧ writable(ptr(variable(_ZN8CNetBase14ms_DataLogSentE)), 216) ∧ 4222418944 ≤ u32(ptr(variable(_ZN8CNetBase14ms_DataLogSentE))) ∧ u32(ptr(variable(_ZN8CNetBase14ms_DataLogSentE))) ≤ 4222484479",
+          "assumption_ids": [
+            "SENT-LOG-FILE"
           ],
           "confirms_only": false
         }
@@ -895,7 +794,35 @@
       "source_path": "src/engine/shared/network.cpp",
       "start_line": 517,
       "end_line": 532,
-      "preconditions": []
+      "preconditions": [
+        {
+          "precondition_id": "sent-log",
+          "statement": "The log of sent packets has no file or an open one.",
+          "lean_expr": "ptr(variable(_ZN8CNetBase14ms_DataLogSentE)) = null ∨ from_heap(ptr(variable(_ZN8CNetBase14ms_DataLogSentE))) ∧ writable(ptr(variable(_ZN8CNetBase14ms_DataLogSentE)), 216) ∧ 4222418944 ≤ u32(ptr(variable(_ZN8CNetBase14ms_DataLogSentE))) ∧ u32(ptr(variable(_ZN8CNetBase14ms_DataLogSentE))) ≤ 4222484479",
+          "assumption_ids": [
+            "SENT-LOG-FILE"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "received-log",
+          "statement": "The log of received packets has no file or an open one.",
+          "lean_expr": "ptr(variable(_ZN8CNetBase14ms_DataLogRecvE)) = null ∨ from_heap(ptr(variable(_ZN8CNetBase14ms_DataLogRecvE))) ∧ writable(ptr(variable(_ZN8CNetBase14ms_DataLogRecvE)), 216) ∧ 4222418944 ≤ u32(ptr(variable(_ZN8CNetBase14ms_DataLogRecvE))) ∧ u32(ptr(variable(_ZN8CNetBase14ms_DataLogRecvE))) ≤ 4222484479",
+          "assumption_ids": [
+            "RECEIVED-LOG-FILE"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "log-files-different",
+          "statement": "The two logs do not use the same file.",
+          "lean_expr": "different_objects(ptr(variable(_ZN8CNetBase14ms_DataLogSentE)), ptr(variable(_ZN8CNetBase14ms_DataLogRecvE)))",
+          "assumption_ids": [
+            "LOG-FILES-DIFFERENT"
+          ],
+          "confirms_only": false
+        }
+      ]
     },
     {
       "function_id": "CNetBase.Compress:0b161baf34",
@@ -971,8 +898,8 @@
         },
         {
           "precondition_id": "socket",
-          "statement": "`Socket` points to a live socket object from malloc that is not part of the cache.",
-          "lean_expr": "from_malloc(Socket) ∧ writable(Socket, 205856) ∧ separate(this_, 56, Socket, 205856)",
+          "statement": "`Socket` points to a live socket object from malloc that is not part of the cache. Its first field is at most 15.",
+          "lean_expr": "from_malloc(Socket) ∧ u32(Socket) ≤ 15 ∧ writable(Socket, 205856) ∧ separate(this_, 56, Socket, 205856)",
           "assumption_ids": [
             "TOKEN-CACHE-OPEN"
           ],
@@ -1000,9 +927,27 @@
           "confirms_only": false
         },
         {
+          "precondition_id": "sent-log",
+          "statement": "The log of sent packets has no file or an open one.",
+          "lean_expr": "ptr(variable(_ZN8CNetBase14ms_DataLogSentE)) = null ∨ from_heap(ptr(variable(_ZN8CNetBase14ms_DataLogSentE))) ∧ writable(ptr(variable(_ZN8CNetBase14ms_DataLogSentE)), 216) ∧ 4222418944 ≤ u32(ptr(variable(_ZN8CNetBase14ms_DataLogSentE))) ∧ u32(ptr(variable(_ZN8CNetBase14ms_DataLogSentE))) ≤ 4222484479",
+          "assumption_ids": [
+            "SENT-LOG-FILE"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "sent-log-apart",
+          "statement": "The cache is no part of the file for the log of sent packets.",
+          "lean_expr": "different_objects(this_, ptr(variable(_ZN8CNetBase14ms_DataLogSentE)))",
+          "assumption_ids": [
+            "SENT-LOG-FILE-APART"
+          ],
+          "confirms_only": false
+        },
+        {
           "precondition_id": "socket",
-          "statement": "The cache holds a pointer to a live socket object from malloc that is not part of the cache.",
-          "lean_expr": "initialized(this_ + 0, 8) ∧ from_malloc(ptr(this_)) ∧ writable(ptr(this_), 205856) ∧ separate(this_, 56, ptr(this_), 205856)",
+          "statement": "The cache holds a pointer to a live socket object from malloc that is not part of the cache. Its first field is at most 15.",
+          "lean_expr": "initialized(this_ + 0, 8) ∧ from_malloc(ptr(this_)) ∧ u32(ptr(this_)) ≤ 15 ∧ writable(ptr(this_), 205856) ∧ separate(this_, 56, ptr(this_), 205856)",
           "assumption_ids": [
             "TOKEN-CACHE-SOCKET",
             "TOKEN-CACHE-USE"
@@ -1015,6 +960,15 @@
           "lean_expr": "not_in_variable(pChunk) ∧ not_in_variable(ptr(pChunk + 40)) ∧ readable(pChunk, 56) ∧ aligned(pChunk, 8) ∧ separate(this_, 56, pChunk, 56) ∧ plain(pChunk + 4, 20 + 2) ∧ initialized(pChunk + 32, 4) ∧ i32(pChunk + 32) ≤ 1391 ∧ plain(ptr(pChunk + 40), i32(pChunk + 32)) ∧ separate(pChunk, 56, ptr(this_), 205856) ∧ separate(ptr(pChunk + 40), i32(pChunk + 32), this_, 56) ∧ separate(ptr(pChunk + 40), i32(pChunk + 32), ptr(this_), 205856)",
           "assumption_ids": [
             "TOKEN-CACHE-CHUNK"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "chunk-apart-from-log",
+          "statement": "The chunk and its data are no part of the file for the log of sent packets.",
+          "lean_expr": "different_objects(pChunk, ptr(variable(_ZN8CNetBase14ms_DataLogSentE))) ∧ different_objects(ptr(pChunk + 40), ptr(variable(_ZN8CNetBase14ms_DataLogSentE)))",
+          "assumption_ids": [
+            "TOKEN-CACHE-CHUNK-APART"
           ],
           "confirms_only": false
         },
@@ -1133,12 +1087,39 @@
           "confirms_only": false
         },
         {
+          "precondition_id": "sent-log",
+          "statement": "The log of sent packets has no file or an open one.",
+          "lean_expr": "ptr(variable(_ZN8CNetBase14ms_DataLogSentE)) = null ∨ from_heap(ptr(variable(_ZN8CNetBase14ms_DataLogSentE))) ∧ writable(ptr(variable(_ZN8CNetBase14ms_DataLogSentE)), 216) ∧ 4222418944 ≤ u32(ptr(variable(_ZN8CNetBase14ms_DataLogSentE))) ∧ u32(ptr(variable(_ZN8CNetBase14ms_DataLogSentE))) ≤ 4222484479",
+          "assumption_ids": [
+            "SENT-LOG-FILE"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "sent-log-apart",
+          "statement": "The cache is no part of the file for the log of sent packets.",
+          "lean_expr": "different_objects(this_, ptr(variable(_ZN8CNetBase14ms_DataLogSentE)))",
+          "assumption_ids": [
+            "SENT-LOG-FILE-APART"
+          ],
+          "confirms_only": false
+        },
+        {
           "precondition_id": "socket",
-          "statement": "The cache holds a pointer to a live socket object from malloc that is not part of the cache.",
-          "lean_expr": "initialized(this_ + 0, 8) ∧ from_malloc(ptr(this_)) ∧ writable(ptr(this_), 205856) ∧ separate(this_, 56, ptr(this_), 205856)",
+          "statement": "The cache holds a pointer to a live socket object from malloc that is not part of the cache. Its first field is at most 15.",
+          "lean_expr": "initialized(this_ + 0, 8) ∧ from_malloc(ptr(this_)) ∧ u32(ptr(this_)) ≤ 15 ∧ writable(ptr(this_), 205856) ∧ separate(this_, 56, ptr(this_), 205856)",
           "assumption_ids": [
             "TOKEN-CACHE-SOCKET",
             "TOKEN-CACHE-USE"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "address-apart-from-log",
+          "statement": "The address is no part of the file for the log of sent packets.",
+          "lean_expr": "different_objects(pAddr, ptr(variable(_ZN8CNetBase14ms_DataLogSentE)))",
+          "assumption_ids": [
+            "TOKEN-CACHE-ADDRESS-APART"
           ],
           "confirms_only": false
         },
@@ -1183,8 +1164,8 @@
         },
         {
           "precondition_id": "socket",
-          "statement": "The cache holds a pointer to a live socket object from malloc that is not part of the cache.",
-          "lean_expr": "initialized(this_ + 0, 8) ∧ from_malloc(ptr(this_)) ∧ writable(ptr(this_), 205856) ∧ separate(this_, 56, ptr(this_), 205856)",
+          "statement": "The cache holds a pointer to a live socket object from malloc that is not part of the cache. Its first field is at most 15.",
+          "lean_expr": "initialized(this_ + 0, 8) ∧ from_malloc(ptr(this_)) ∧ u32(ptr(this_)) ≤ 15 ∧ writable(ptr(this_), 205856) ∧ separate(this_, 56, ptr(this_), 205856)",
           "assumption_ids": [
             "TOKEN-CACHE-SOCKET",
             "TOKEN-CACHE-USE"
@@ -1446,27 +1427,6 @@
           "lean_expr": "plain(ptr(this_), 8) ∧ aligned(ptr(this_), 8) ∧ initialized(Packet + 1424, 8)",
           "assumption_ids": [
             "PACKET-EXPIRY"
-          ],
-          "confirms_only": false
-        }
-      ]
-    },
-    {
-      "function_id": "CPacketChunkUnpacker.CPacketChunkUnpacker:6a5c91f850",
-      "role": "internal",
-      "qualified_name": "CPacketChunkUnpacker::CPacketChunkUnpacker",
-      "linkage_name": "_ZN20CPacketChunkUnpackerC2Ev",
-      "unit": null,
-      "source_path": "src/engine/shared/network.h",
-      "start_line": 407,
-      "end_line": 407,
-      "preconditions": [
-        {
-          "precondition_id": "object",
-          "statement": "`this` points to 1472 live bytes, aligned to 8.",
-          "lean_expr": "writable(this_, 1472) ∧ aligned(this_, 8)",
-          "assumption_ids": [
-            "OBJECT-CPacketChunkUnpacker"
           ],
           "confirms_only": false
         }
@@ -1745,12 +1705,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase12UnpackPacketEPhiP19CNetPacketConstructRbbPiS4_Pb",
-          "sha256": "cde66047a140165fde21b6d1e69005379a88f66331240b3e8f3c9d173b414364"
+          "sha256": "0790771fe16631a0cd19cc7fe2f6abab0f07b4171efabb64e13c037bc5a46d93"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase17UnpackPacketFlagsEPhi",
-          "sha256": "7fcd278d47aef05d453cdf145c8fcb09e3cc28b77522955dadf70864da66d56c"
+          "sha256": "f43719f8c0d1c39349c5639c569db2893f1afb555a1a4e8059f1b4d716511b84"
         }
       ],
       "keepers": null
@@ -1772,7 +1732,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase12UnpackPacketEPhiP19CNetPacketConstructRbbPiS4_Pb",
-          "sha256": "cde66047a140165fde21b6d1e69005379a88f66331240b3e8f3c9d173b414364"
+          "sha256": "0790771fe16631a0cd19cc7fe2f6abab0f07b4171efabb64e13c037bc5a46d93"
         }
       ],
       "keepers": null
@@ -1797,17 +1757,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient4RecvEP9CNetChunkPib",
-          "sha256": "4ac8a1fd47a66484866f41f06d7ef609955821e7f3a6ee49072da7f3d1d14f8a"
+          "sha256": "b9d1fc22d6129e57d200f15ac784ad32569d0350663cb9e160e0a07decd3b5a5"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetServer4RecvEP9CNetChunkPi",
-          "sha256": "a3874a48d31e5beba3733243326c6e820204242bc7d4591529ac63e6a9711d00"
+          "sha256": "9d8f94b9ae3c2dc0181ff52f2efb6271f20b9786619ff6d907c92d3c93872353"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase12UnpackPacketEPhiP19CNetPacketConstructRbbPiS4_Pb",
-          "sha256": "cde66047a140165fde21b6d1e69005379a88f66331240b3e8f3c9d173b414364"
+          "sha256": "0790771fe16631a0cd19cc7fe2f6abab0f07b4171efabb64e13c037bc5a46d93"
         }
       ],
       "keepers": null
@@ -1833,593 +1793,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient4RecvEP9CNetChunkPib",
-          "sha256": "4ac8a1fd47a66484866f41f06d7ef609955821e7f3a6ee49072da7f3d1d14f8a"
+          "sha256": "b9d1fc22d6129e57d200f15ac784ad32569d0350663cb9e160e0a07decd3b5a5"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetServer4RecvEP9CNetChunkPi",
-          "sha256": "a3874a48d31e5beba3733243326c6e820204242bc7d4591529ac63e6a9711d00"
+          "sha256": "9d8f94b9ae3c2dc0181ff52f2efb6271f20b9786619ff6d907c92d3c93872353"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase12UnpackPacketEPhiP19CNetPacketConstructRbbPiS4_Pb",
-          "sha256": "cde66047a140165fde21b6d1e69005379a88f66331240b3e8f3c9d173b414364"
-        }
-      ],
-      "keepers": null
-    },
-    {
-      "assumption_id": "FEED-ORDER",
-      "kind": "caller_obligation",
-      "statement": "FeedPacket is called only after UnpackNextChunk returned false or after Reset, and no other packet is fed in between.",
-      "guarantor": "caller",
-      "guarantor_detail": "Both Recv functions start each round with UnpackNextChunk. If it returns true, they return, or they call Reset (network_server.cpp:621-640, network_client.cpp:79-95). FeedPacket follows at most once in the same round (network_server.cpp:762, network_client.cpp:150). Nothing else calls it.",
-      "formal_role": "ambient",
-      "lean_expr": null,
-      "origin": "model",
-      "source_refs": [
-        "src/engine/shared/network_server.cpp:619-768",
-        "src/engine/shared/network_client.cpp:77-157"
-      ],
-      "describes": [
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN20CPacketChunkUnpacker10FeedPacketERK7NETADDRRK19CNetPacketConstructP14CNetConnectioni",
-          "sha256": "33b39c10f72129ea1b68223252ee940138ec51d67f0da20906d794d3baaddaed"
-        }
-      ],
-      "keepers": null
-    },
-    {
-      "assumption_id": "UNPACKER-EMPTY",
-      "kind": "data_invariant",
-      "statement": "The class keeps this fact: the unpacker holds no packet. It holds after construction, after Reset, and when UnpackNextChunk returned false. FeedPacket ends it. In this build, only these functions write CPacketChunkUnpacker.m_Valid through a pointer, reference or object of the class: CPacketChunkUnpacker::FeedPacket (network.cpp:43), CPacketChunkUnpacker::UnpackNextChunk (network.cpp:57), CPacketChunkUnpacker::Reset (network.cpp:129), CPacketChunkUnpacker::CPacketChunkUnpacker (network.h:407), CNetClient::operator= (network.h:612), CNetClient::Open (network_client.cpp:13), CNetServer::Open (network_server.cpp:45).",
-      "guarantor": "component_owner",
-      "guarantor_detail": "The flag starts as false (network.h:415), and Reset clears it (network.cpp:129-132). UnpackNextChunk returns false only if the flag was clear or after it cleared it (59-92). FeedPacket sets it (46). It is private (network.h:414-415).",
-      "formal_role": "hypothesis",
-      "lean_expr": "initialized(this_ + 0, 1) ∧ u8(this_) = 0",
-      "origin": "model",
-      "source_refs": [
-        "src/engine/shared/network.h:400-424",
-        "src/engine/shared/network.cpp:43-132"
-      ],
-      "describes": [
-        {
-          "kind": "program",
-          "subject": "program",
-          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
-        }
-      ],
-      "keepers": {
-        "classes": [
-          "CPacketChunkUnpacker"
-        ],
-        "established_by": [
-          "CPacketChunkUnpacker.UnpackNextChunk:48dca21b34",
-          "CPacketChunkUnpacker.Reset:c14b50a24e",
-          "CPacketChunkUnpacker.CPacketChunkUnpacker:6a5c91f850"
-        ],
-        "kept_by": [],
-        "ended_by": [
-          "CPacketChunkUnpacker.FeedPacket:008bd2bcd3"
-        ],
-        "wordings": [
-          {
-            "function_id": "CPacketChunkUnpacker.UnpackNextChunk:48dca21b34",
-            "lean_expr": "initialized(this_ + 0, 1) ∧ (result ∨ u8(this_) = 0)",
-            "object": null,
-            "apart_by": null
-          }
-        ],
-        "contracts": [],
-        "starts_by": null
-      }
-    },
-    {
-      "assumption_id": "FEED-PACKET",
-      "kind": "caller_obligation",
-      "statement": "FeedPacket gets a packet that UnpackPacket filled in. It belongs to a connection, is not a control packet and has at least one chunk and one byte of data. It is not part of the unpacker. The values of the data are not limited in any way.",
-      "guarantor": "caller",
-      "guarantor_detail": "Recv unpacks into m_RecvBuffer and feeds it only if it is no control packet and both numbers are positive (network_server.cpp:708, 758-762, network_client.cpp:112, 134-151). In between, CNetConnection::Feed may take four bytes off the end (network_conn.cpp:365-377).",
-      "formal_role": "hypothesis",
-      "lean_expr": "plain(Packet + 16, i32(Packet + 12)) ∧ i32(Packet + 12) ≤ 1397 ∧ 0 ≤ i32(Packet + 4) ∧ i32(Packet + 4) ≤ 1023 ∧ 0 ≤ i32(Packet + 8) ∧ i32(Packet + 8) ≤ 255 ∧ ((i32(Packet) = 4 ∨ i32(Packet) = 20) ∧ i32(Packet + 8) = 0 ∧ 0 < i32(Packet + 12) ∨ (i32(Packet) = 0 ∨ i32(Packet) = 32) ∧ 0 < i32(Packet + 8) ∨ i32(Packet) = 16 ∨ i32(Packet) = 48) ∧ i32(Packet) ≠ 4 ∧ i32(Packet) ≠ 20 ∧ 0 < i32(Packet + 8) ∧ 0 < i32(Packet + 12) ∧ separate(this_, 1472, Packet, 1420)",
-      "origin": "model",
-      "source_refs": [
-        "src/engine/shared/network_server.cpp:705-768",
-        "src/engine/shared/network_client.cpp:111-151",
-        "src/engine/shared/network_conn.cpp:356-380",
-        "src/engine/shared/network.cpp:282-413"
-      ],
-      "describes": [
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN20CPacketChunkUnpacker10FeedPacketERK7NETADDRRK19CNetPacketConstructP14CNetConnectioni",
-          "sha256": "33b39c10f72129ea1b68223252ee940138ec51d67f0da20906d794d3baaddaed"
-        }
-      ],
-      "keepers": null
-    },
-    {
-      "assumption_id": "FEED-CONNECTION",
-      "kind": "caller_obligation",
-      "statement": "FeedPacket gets a live, aligned connection that is not part of the unpacker.",
-      "guarantor": "caller",
-      "guarantor_detail": "CNetServer::Recv passes the connection of a slot, CNetClient::Recv its only connection (network_server.cpp:762, network_client.cpp:150). The connections and the unpacker are different members of the same object (network.h:612-617).",
-      "formal_role": "hypothesis",
-      "lean_expr": "writable(pConnection, 35152) ∧ aligned(pConnection, 8) ∧ separate(this_, 1472, pConnection, 35152)",
-      "origin": "model",
-      "source_refs": [
-        "src/engine/shared/network_server.cpp:755-768",
-        "src/engine/shared/network_client.cpp:142-152",
-        "src/engine/shared/network.h:440-476",
-        "src/engine/shared/network.h:612-620"
-      ],
-      "describes": [
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN20CPacketChunkUnpacker10FeedPacketERK7NETADDRRK19CNetPacketConstructP14CNetConnectioni",
-          "sha256": "33b39c10f72129ea1b68223252ee940138ec51d67f0da20906d794d3baaddaed"
-        }
-      ],
-      "keepers": null
-    },
-    {
-      "assumption_id": "FEED-ADDRESS",
-      "kind": "caller_obligation",
-      "statement": "The type, the IP address and the port of the address given to FeedPacket are set. The address is not part of the unpacker.",
-      "guarantor": "caller",
-      "guarantor_detail": "Both Recv functions pass a local variable that net_udp_recv filled in (network_server.cpp:645-649, 762, network_client.cpp:98-100, 116, 150).",
-      "formal_role": "hypothesis",
-      "lean_expr": "plain(Addr, 20 + 2) ∧ separate(this_, 1472, Addr, 24)",
-      "origin": "model",
-      "source_refs": [
-        "src/engine/shared/network_server.cpp:645-655",
-        "src/engine/shared/network_server.cpp:755-768",
-        "src/engine/shared/network_client.cpp:97-117",
-        "src/engine/shared/network_client.cpp:142-152"
-      ],
-      "describes": [
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN20CPacketChunkUnpacker10FeedPacketERK7NETADDRRK19CNetPacketConstructP14CNetConnectioni",
-          "sha256": "33b39c10f72129ea1b68223252ee940138ec51d67f0da20906d794d3baaddaed"
-        }
-      ],
-      "keepers": null
-    },
-    {
-      "assumption_id": "FEED-CLIENT",
-      "kind": "caller_obligation",
-      "statement": "The client ID given to FeedPacket is from 0 to 127.",
-      "guarantor": "caller",
-      "guarantor_detail": "CNetServer::Recv passes the slot that GetClientSlot found and leaves out -1 (network_server.cpp:758-762). GetClientSlot returns -1 or the index of a slot (583-595), and there are 128 slots. CNetClient::Recv passes 0 (network_client.cpp:150).",
-      "formal_role": "hypothesis",
-      "lean_expr": "0 ≤ ClientId.toInt ∧ ClientId.toInt ≤ 127",
-      "origin": "model",
-      "source_refs": [
-        "src/engine/shared/network_server.cpp:755-768",
-        "src/engine/shared/network_server.cpp:583-595",
-        "src/engine/shared/network_client.cpp:142-152"
-      ],
-      "describes": [
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN20CPacketChunkUnpacker10FeedPacketERK7NETADDRRK19CNetPacketConstructP14CNetConnectioni",
-          "sha256": "33b39c10f72129ea1b68223252ee940138ec51d67f0da20906d794d3baaddaed"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN10CNetServer13GetClientSlotERK7NETADDR",
-          "sha256": "2279d11e957a832a18227e077e48abd204ffd6f021cd7a393c21e23d98a77f78"
-        }
-      ],
-      "keepers": null
-    },
-    {
-      "assumption_id": "UNPACKER-PACKET",
-      "kind": "data_invariant",
-      "statement": "The class keeps this fact: the unpacker holds no packet, or it holds a complete one. Then the stored packet has chunks and no control flag, its data is initialized, the number of chunks taken is between 0 and the number in the packet, and the offset is between 0 and the size of the data. Address and client ID are set. It holds after construction and after Reset. If it holds before a call of FeedPacket or UnpackNextChunk, it holds after that call, if the caller met the other conditions. In this build, only these functions write CPacketChunkUnpacker.m_Valid, CPacketChunkUnpacker.m_CurrentChunk, CPacketChunkUnpacker.m_CurrentOffset, CPacketChunkUnpacker.m_ClientId, CPacketChunkUnpacker.m_Data, CPacketChunkUnpacker.m_Addr through a pointer, reference or object of the class: CPacketChunkUnpacker::FeedPacket (network.cpp:43), CPacketChunkUnpacker::UnpackNextChunk (network.cpp:57), CPacketChunkUnpacker::Reset (network.cpp:129), CPacketChunkUnpacker::CPacketChunkUnpacker (network.h:407), CNetClient::operator= (network.h:612), CNetClient::Open (network_client.cpp:13), CNetServer::Open (network_server.cpp:45).",
-      "guarantor": "component_owner",
-      "guarantor_detail": "The constructor and Reset only clear the flag (network.h:407-423, network.cpp:129-132). FeedPacket copies everything and starts at 0 (43-55). UnpackNextChunk moves the offset only after it checked that the chunk ends inside the data (75-92), and takes at most as many chunks as there are (68). All members are private.",
-      "formal_role": "hypothesis",
-      "lean_expr": "initialized(this_ + 0, 1) ∧ u8(this_) ≤ 1 ∧ (u8(this_) = 1 → plain(this_ + 68, i32(this_ + 64)) ∧ 0 < i32(this_ + 64) ∧ i32(this_ + 64) ≤ 1397 ∧ 0 < i32(this_ + 60) ∧ i32(this_ + 60) ≤ 255 ∧ (i32(this_ + 52) = 0 ∨ i32(this_ + 52) = 16 ∨ i32(this_ + 52) = 32 ∨ i32(this_ + 52) = 48) ∧ 0 ≤ i32(this_ + 40) ∧ i32(this_ + 40) ≤ i32(this_ + 60) ∧ 0 ≤ i32(this_ + 44) ∧ i32(this_ + 44) ≤ i32(this_ + 64) ∧ plain(this_ + 4, 20 + 2) ∧ 0 ≤ i32(this_ + 48) ∧ i32(this_ + 48) ≤ 127)",
-      "origin": "model",
-      "source_refs": [
-        "src/engine/shared/network.h:400-424",
-        "src/engine/shared/network.cpp:43-132"
-      ],
-      "describes": [
-        {
-          "kind": "program",
-          "subject": "program",
-          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
-        }
-      ],
-      "keepers": {
-        "classes": [
-          "CPacketChunkUnpacker"
-        ],
-        "established_by": [
-          "CPacketChunkUnpacker.Reset:c14b50a24e",
-          "CPacketChunkUnpacker.CPacketChunkUnpacker:6a5c91f850"
-        ],
-        "kept_by": [
-          "CPacketChunkUnpacker.FeedPacket:008bd2bcd3",
-          "CPacketChunkUnpacker.UnpackNextChunk:48dca21b34"
-        ],
-        "ended_by": [],
-        "wordings": [],
-        "contracts": [],
-        "starts_by": null
-      }
-    },
-    {
-      "assumption_id": "UNPACKER-CONNECTION",
-      "kind": "data_invariant",
-      "statement": "The class keeps this fact: while the unpacker holds a packet, its connection pointer leads to a live, writable, aligned connection that is not part of the unpacker. It holds after construction and after Reset. If it holds before a call of FeedPacket or UnpackNextChunk, it holds after that call, if the caller met the other conditions. In this build, only these functions write CPacketChunkUnpacker.m_pConnection, CPacketChunkUnpacker.m_Valid through a pointer, reference or object of the class: CPacketChunkUnpacker::FeedPacket (network.cpp:43), CPacketChunkUnpacker::UnpackNextChunk (network.cpp:57), CPacketChunkUnpacker::Reset (network.cpp:129), CPacketChunkUnpacker::CPacketChunkUnpacker (network.h:407), CNetClient::operator= (network.h:612), CNetClient::Open (network_client.cpp:13), CNetServer::Open (network_server.cpp:45).",
-      "guarantor": "component_owner",
-      "guarantor_detail": "The constructor and Reset only clear the flag (network.h:415, network.cpp:129-132). FeedPacket stores the pointer that it gets (48). UnpackNextChunk changes what the pointer leads to, but not the pointer. Both members are private.",
-      "formal_role": "hypothesis",
-      "lean_expr": "u8(this_) = 1 → writable(ptr(this_ + 32), 35152) ∧ aligned(ptr(this_ + 32), 8) ∧ separate(this_, 1472, ptr(this_ + 32), 35152)",
-      "origin": "model",
-      "source_refs": [
-        "src/engine/shared/network.h:400-424",
-        "src/engine/shared/network.cpp:43-132"
-      ],
-      "describes": [
-        {
-          "kind": "program",
-          "subject": "program",
-          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
-        }
-      ],
-      "keepers": {
-        "classes": [
-          "CPacketChunkUnpacker"
-        ],
-        "established_by": [
-          "CPacketChunkUnpacker.Reset:c14b50a24e",
-          "CPacketChunkUnpacker.CPacketChunkUnpacker:6a5c91f850"
-        ],
-        "kept_by": [
-          "CPacketChunkUnpacker.FeedPacket:008bd2bcd3",
-          "CPacketChunkUnpacker.UnpackNextChunk:48dca21b34"
-        ],
-        "ended_by": [],
-        "wordings": [],
-        "contracts": [],
-        "starts_by": null
-      }
-    },
-    {
-      "assumption_id": "CONNECTION-USE",
-      "kind": "caller_obligation",
-      "statement": "The connection given to FeedPacket stays alive as long as the unpacker is used.",
-      "guarantor": "caller",
-      "guarantor_detail": "The unpacker and its connections are members of the same CNetServer or the same CNetClient (network.h:440-476, 612-617), and only the Recv functions of these two classes use the unpacker (network_server.cpp:619-768, network_client.cpp:77-157).",
-      "formal_role": "ambient",
-      "lean_expr": null,
-      "origin": "model",
-      "source_refs": [
-        "src/engine/shared/network.h:440-476",
-        "src/engine/shared/network.h:612-620",
-        "src/engine/shared/network_server.cpp:619-768",
-        "src/engine/shared/network_client.cpp:77-157"
-      ],
-      "describes": [
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN20CPacketChunkUnpacker15UnpackNextChunkEP9CNetChunk",
-          "sha256": "33faa23b06141c306b1a990f7fef73d4a56bc39430858853f232e950f1351491"
-        }
-      ],
-      "keepers": null
-    },
-    {
-      "assumption_id": "CONNECTION-VALUES",
-      "kind": "data_invariant",
-      "statement": "Every number and address that the methods of a connection read has a value, and every flag is 0 or 1. This holds when CNetConnection::Init returns. CNetServer::Open makes it true for all 128 slots, also when it returns false. Every other method of a connection but the assignment keeps it. UnpackNextChunk of CPacketChunkUnpacker and OnPreConnMsg and IgnoreTimeouts of CNetServer store some of these values too, and keep it. The fact says nothing about the unused parts of the texts, of the packet and of the resend buffer, about padding, or about m_pNetBase, which no method reads. CNetServer::Open and CNetClient::Open write to a connection only while they create it. In this build, only these functions write CNetConnection.m_SecurityToken, CNetConnection.m_RemoteClosed, CNetConnection.m_BlockCloseMsg, CNetConnection.m_UnknownSeq, CNetConnection.m_ResendRequested, CNetConnection.m_TimeoutProtected, CNetConnection.m_TimeoutSituation, CNetConnection.m_Sixup, CNetConnection.m_Token through a pointer, reference or object of the class: CPacketChunkUnpacker::UnpackNextChunk (network.cpp:57), CNetConnection::operator= (network.h:233), CNetConnection::SetUnknownSeq (network.h:351), CNetClient::Open (network_client.cpp:13), CNetConnection::Reset (network_conn.cpp:52), CNetConnection::Init (network_conn.cpp:91), CNetConnection::AnswerResendRequest (network_conn.cpp:233), CNetConnection::Connect7 (network_conn.cpp:274), CNetConnection::SetToken7 (network_conn.cpp:296), CNetConnection::DirectInit (network_conn.cpp:337), CNetConnection::Feed (network_conn.cpp:356), CNetConnection::Update (network_conn.cpp:504), CNetConnection::ResumeConnection (network_conn.cpp:579), CNetServer::Open (network_server.cpp:45), CNetServer::OnPreConnMsg (network_server.cpp:342), CNetServer::IgnoreTimeouts (network_server.cpp:829).",
-      "guarantor": "component_owner",
-      "guarantor_detail": "Init sets all of them through Reset and ResetStats or itself (network_conn.cpp:38-99), and the other methods only store other values. CNetServer::Open replaces all slots by zeros and calls Init for each (network_server.cpp:47-49, 67-68). CNetClient::Open calls Init right after replacing the object (network_client.cpp:22-27). From outside, only 0, 1 and other whole values are stored (network.cpp:100, network_server.cpp:385, 831).",
-      "formal_role": "hypothesis",
-      "lean_expr": "plain(this_, 10) ∧ plain(this_ + 12, 8) ∧ u8(this_ + 20) ≤ 1 ∧ u8(this_ + 21) ≤ 1 ∧ plain(this_ + 32872, 32) ∧ u8(this_ + 32904) ≤ 1 ∧ plain(this_ + 33164, 16) ∧ plain(this_ + 34968, 4) ∧ plain(this_ + 34972, 22) ∧ initialized(this_ + 35000, 8) ∧ u8(this_ + 35144) ≤ 1 ∧ u8(this_ + 35145) ≤ 1 ∧ u8(this_ + 35146) ≤ 1 ∧ plain(this_ + 35148, 4)",
-      "origin": "model",
-      "source_refs": [
-        "src/engine/shared/network.h:233-356",
-        "src/engine/shared/network_conn.cpp:31-99",
-        "src/engine/shared/network_conn.cpp:337-354",
-        "src/engine/shared/network_conn.cpp:579-608",
-        "src/engine/shared/network.cpp:57-150",
-        "src/engine/shared/network_server.cpp:45-71",
-        "src/engine/shared/network_server.cpp:360-400",
-        "src/engine/shared/network_server.cpp:829-832",
-        "src/engine/shared/network_client.cpp:13-32"
-      ],
-      "describes": [
-        {
-          "kind": "program",
-          "subject": "program",
-          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
-        }
-      ],
-      "keepers": {
-        "classes": [
-          "CNetConnection",
-          "CNetServer",
-          "CPacketChunkUnpacker"
-        ],
-        "established_by": [],
-        "kept_by": [
-          "CPacketChunkUnpacker.FeedPacket:008bd2bcd3",
-          "CPacketChunkUnpacker.UnpackNextChunk:48dca21b34",
-          "CPacketChunkUnpacker.Reset:c14b50a24e",
-          "CPacketChunkUnpacker.CPacketChunkUnpacker:6a5c91f850"
-        ],
-        "ended_by": [],
-        "wordings": [
-          {
-            "function_id": "CPacketChunkUnpacker.FeedPacket:008bd2bcd3",
-            "lean_expr": "plain(pConnection, 10) ∧ plain(pConnection + 12, 8) ∧ u8(pConnection + 20) ≤ 1 ∧ u8(pConnection + 21) ≤ 1 ∧ plain(pConnection + 32872, 32) ∧ u8(pConnection + 32904) ≤ 1 ∧ plain(pConnection + 33164, 16) ∧ plain(pConnection + 34968, 4) ∧ plain(pConnection + 34972, 22) ∧ initialized(pConnection + 35000, 8) ∧ u8(pConnection + 35144) ≤ 1 ∧ u8(pConnection + 35145) ≤ 1 ∧ u8(pConnection + 35146) ≤ 1 ∧ plain(pConnection + 35148, 4)",
-            "object": null,
-            "apart_by": null
-          },
-          {
-            "function_id": "CPacketChunkUnpacker.UnpackNextChunk:48dca21b34",
-            "lean_expr": "initialized(this_ + 32, 8) ∧ ptr(this_ + 32) ≠ null → plain(ptr(this_ + 32), 10) ∧ plain(ptr(this_ + 32) + 12, 8) ∧ u8(ptr(this_ + 32) + 20) ≤ 1 ∧ u8(ptr(this_ + 32) + 21) ≤ 1 ∧ plain(ptr(this_ + 32) + 32872, 32) ∧ u8(ptr(this_ + 32) + 32904) ≤ 1 ∧ plain(ptr(this_ + 32) + 33164, 16) ∧ plain(ptr(this_ + 32) + 34968, 4) ∧ plain(ptr(this_ + 32) + 34972, 22) ∧ initialized(ptr(this_ + 32) + 35000, 8) ∧ u8(ptr(this_ + 32) + 35144) ≤ 1 ∧ u8(ptr(this_ + 32) + 35145) ≤ 1 ∧ u8(ptr(this_ + 32) + 35146) ≤ 1 ∧ plain(ptr(this_ + 32) + 35148, 4)",
-            "object": null,
-            "apart_by": null
-          },
-          {
-            "function_id": "CPacketChunkUnpacker.Reset:c14b50a24e",
-            "lean_expr": "initialized(this_ + 32, 8) ∧ ptr(this_ + 32) ≠ null → plain(ptr(this_ + 32), 10) ∧ plain(ptr(this_ + 32) + 12, 8) ∧ u8(ptr(this_ + 32) + 20) ≤ 1 ∧ u8(ptr(this_ + 32) + 21) ≤ 1 ∧ plain(ptr(this_ + 32) + 32872, 32) ∧ u8(ptr(this_ + 32) + 32904) ≤ 1 ∧ plain(ptr(this_ + 32) + 33164, 16) ∧ plain(ptr(this_ + 32) + 34968, 4) ∧ plain(ptr(this_ + 32) + 34972, 22) ∧ initialized(ptr(this_ + 32) + 35000, 8) ∧ u8(ptr(this_ + 32) + 35144) ≤ 1 ∧ u8(ptr(this_ + 32) + 35145) ≤ 1 ∧ u8(ptr(this_ + 32) + 35146) ≤ 1 ∧ plain(ptr(this_ + 32) + 35148, 4)",
-            "object": null,
-            "apart_by": null
-          },
-          {
-            "function_id": "CPacketChunkUnpacker.CPacketChunkUnpacker:6a5c91f850",
-            "lean_expr": "initialized(this_ + 32, 8) ∧ ptr(this_ + 32) ≠ null → plain(ptr(this_ + 32), 10) ∧ plain(ptr(this_ + 32) + 12, 8) ∧ u8(ptr(this_ + 32) + 20) ≤ 1 ∧ u8(ptr(this_ + 32) + 21) ≤ 1 ∧ plain(ptr(this_ + 32) + 32872, 32) ∧ u8(ptr(this_ + 32) + 32904) ≤ 1 ∧ plain(ptr(this_ + 32) + 33164, 16) ∧ plain(ptr(this_ + 32) + 34968, 4) ∧ plain(ptr(this_ + 32) + 34972, 22) ∧ initialized(ptr(this_ + 32) + 35000, 8) ∧ u8(ptr(this_ + 32) + 35144) ≤ 1 ∧ u8(ptr(this_ + 32) + 35145) ≤ 1 ∧ u8(ptr(this_ + 32) + 35146) ≤ 1 ∧ plain(ptr(this_ + 32) + 35148, 4)",
-            "object": null,
-            "apart_by": null
-          }
-        ],
-        "contracts": [
-          "ddnet-udp.connection"
-        ],
-        "starts_by": null
-      }
-    },
-    {
-      "assumption_id": "CONNECTION-IN-USE",
-      "kind": "data_invariant",
-      "statement": "While the state of a connection is not OFFLINE (0), its security token, its three sequence numbers, m_RemoteClosed, m_TimeoutSituation and m_Sixup have values. m_Ack is at most 1023, and the last two are 0 or 1. This holds when the constructor or Init returns, and every other method but the assignment keeps it. UnpackNextChunk of CPacketChunkUnpacker and OnPreConnMsg of CNetServer store some of these values too, and keep it. CNetServer::Open and CNetClient::Open write to a connection only while they create it. In this build, only these functions write CNetConnection.m_SecurityToken, CNetConnection.m_Sequence, CNetConnection.m_Ack, CNetConnection.m_PeerAck, CNetConnection.m_State, CNetConnection.m_RemoteClosed, CNetConnection.m_TimeoutSituation, CNetConnection.m_Sixup through a pointer, reference or object of the class: CPacketChunkUnpacker::UnpackNextChunk (network.cpp:57), CNetConnection::CNetConnection (network.h:233), CNetConnection::operator= (network.h:233), CNetConnection::SetSequence (network.h:352), CNetClient::Open (network_client.cpp:13), CNetConnection::Reset (network_conn.cpp:52), CNetConnection::QueueChunk (network_conn.cpp:197), CNetConnection::Connect (network_conn.cpp:247), CNetConnection::Connect7 (network_conn.cpp:274), CNetConnection::DirectInit (network_conn.cpp:337), CNetConnection::Feed (network_conn.cpp:356), CNetConnection::Update (network_conn.cpp:504), CNetConnection::ResumeConnection (network_conn.cpp:579), CNetServer::Open (network_server.cpp:45), CNetServer::OnPreConnMsg (network_server.cpp:342).",
-      "guarantor": "component_owner",
-      "guarantor_detail": "The constructor and Reset store OFFLINE (network.h:257, network_conn.cpp:62). Only Connect, Connect7, DirectInit, Feed, Update and ResumeConnection store another state (network_conn.cpp:247-608). They run only after Init, which sets the other values, and leave them set. Disconnect does nothing in the state OFFLINE (313-314), and the game client can call it before Init (client.cpp:735-767, 865-867).",
-      "formal_role": "hypothesis",
-      "lean_expr": "i32(this_ + 12) = 0 ∨ plain(this_, 10) ∧ plain(this_ + 12, 8) ∧ u16(this_ + 6) ≤ 1023 ∧ u8(this_ + 35145) ≤ 1 ∧ u8(this_ + 35146) ≤ 1",
-      "origin": "model",
-      "source_refs": [
-        "src/engine/shared/network.h:241-283",
-        "src/engine/shared/network_conn.cpp:31-99",
-        "src/engine/shared/network_conn.cpp:247-354",
-        "src/engine/shared/network_conn.cpp:356-608",
-        "src/engine/shared/network.cpp:57-150",
-        "src/engine/shared/network_server.cpp:45-71",
-        "src/engine/shared/network_server.cpp:360-400",
-        "src/engine/client/client.cpp:735-768",
-        "src/engine/client/client.cpp:865-868"
-      ],
-      "describes": [
-        {
-          "kind": "program",
-          "subject": "program",
-          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
-        }
-      ],
-      "keepers": {
-        "classes": [
-          "CNetConnection",
-          "CNetServer",
-          "CPacketChunkUnpacker"
-        ],
-        "established_by": [],
-        "kept_by": [
-          "CPacketChunkUnpacker.FeedPacket:008bd2bcd3",
-          "CPacketChunkUnpacker.UnpackNextChunk:48dca21b34",
-          "CPacketChunkUnpacker.Reset:c14b50a24e",
-          "CPacketChunkUnpacker.CPacketChunkUnpacker:6a5c91f850"
-        ],
-        "ended_by": [],
-        "wordings": [
-          {
-            "function_id": "CPacketChunkUnpacker.FeedPacket:008bd2bcd3",
-            "lean_expr": "i32(pConnection + 12) = 0 ∨ plain(pConnection, 10) ∧ plain(pConnection + 12, 8) ∧ u16(pConnection + 6) ≤ 1023 ∧ u8(pConnection + 35145) ≤ 1 ∧ u8(pConnection + 35146) ≤ 1",
-            "object": null,
-            "apart_by": null
-          },
-          {
-            "function_id": "CPacketChunkUnpacker.UnpackNextChunk:48dca21b34",
-            "lean_expr": "initialized(this_ + 32, 8) ∧ ptr(this_ + 32) ≠ null → i32(ptr(this_ + 32) + 12) = 0 ∨ plain(ptr(this_ + 32), 10) ∧ plain(ptr(this_ + 32) + 12, 8) ∧ u16(ptr(this_ + 32) + 6) ≤ 1023 ∧ u8(ptr(this_ + 32) + 35145) ≤ 1 ∧ u8(ptr(this_ + 32) + 35146) ≤ 1",
-            "object": null,
-            "apart_by": null
-          },
-          {
-            "function_id": "CPacketChunkUnpacker.Reset:c14b50a24e",
-            "lean_expr": "initialized(this_ + 32, 8) ∧ ptr(this_ + 32) ≠ null → i32(ptr(this_ + 32) + 12) = 0 ∨ plain(ptr(this_ + 32), 10) ∧ plain(ptr(this_ + 32) + 12, 8) ∧ u16(ptr(this_ + 32) + 6) ≤ 1023 ∧ u8(ptr(this_ + 32) + 35145) ≤ 1 ∧ u8(ptr(this_ + 32) + 35146) ≤ 1",
-            "object": null,
-            "apart_by": null
-          },
-          {
-            "function_id": "CPacketChunkUnpacker.CPacketChunkUnpacker:6a5c91f850",
-            "lean_expr": "initialized(this_ + 32, 8) ∧ ptr(this_ + 32) ≠ null → i32(ptr(this_ + 32) + 12) = 0 ∨ plain(ptr(this_ + 32), 10) ∧ plain(ptr(this_ + 32) + 12, 8) ∧ u16(ptr(this_ + 32) + 6) ≤ 1023 ∧ u8(ptr(this_ + 32) + 35145) ≤ 1 ∧ u8(ptr(this_ + 32) + 35146) ≤ 1",
-            "object": null,
-            "apart_by": null
-          }
-        ],
-        "contracts": [
-          "ddnet-udp.connection"
-        ],
-        "starts_by": null
-      }
-    },
-    {
-      "assumption_id": "CONNECTION-NUMBERS",
-      "kind": "data_invariant",
-      "statement": "m_Sequence, m_Ack and m_PeerAck of a connection are at most 1023. This holds when CNetConnection::Init returns, and every other method of the class but the assignment keeps it. CPacketChunkUnpacker::UnpackNextChunk, which writes m_Ack too, also keeps it. CNetConnection::ResumeConnection gets the numbers of another connection as `Sequence` and `Ack`. CNetServer::Open and CNetClient::Open write to a connection only while they create it. In this build, only these functions write CNetConnection.m_Sequence, CNetConnection.m_Ack, CNetConnection.m_PeerAck through a pointer, reference or object of the class: CPacketChunkUnpacker::UnpackNextChunk (network.cpp:57), CNetConnection::operator= (network.h:233), CNetConnection::SetSequence (network.h:352), CNetClient::Open (network_client.cpp:13), CNetConnection::Reset (network_conn.cpp:52), CNetConnection::QueueChunk (network_conn.cpp:197), CNetConnection::Feed (network_conn.cpp:356), CNetConnection::ResumeConnection (network_conn.cpp:579), CNetServer::Open (network_server.cpp:45).",
-      "guarantor": "component_owner",
-      "guarantor_detail": "Reset stores 0 (network_conn.cpp:54-56). QueueChunk counts modulo 1024 (200), and UnpackNextChunk stores the number in a chunk header, which has 10 bits (network.cpp:103, 465). Feed stores the acknowledgement of an unpacked packet, at most 1023 (network_conn.cpp:393). SetSequence gets 6 (network_server.cpp:298). ResumeConnection copies two numbers of another connection (network_server.cpp:825).",
-      "formal_role": "hypothesis",
-      "lean_expr": "u16(this_ + 4) ≤ 1023 ∧ u16(this_ + 6) ≤ 1023 ∧ u16(this_ + 8) ≤ 1023",
-      "origin": "model",
-      "source_refs": [
-        "src/engine/shared/network_conn.cpp:52-79",
-        "src/engine/shared/network_conn.cpp:197-202",
-        "src/engine/shared/network_conn.cpp:382-393",
-        "src/engine/shared/network.cpp:57-150",
-        "src/engine/shared/network.cpp:458-470",
-        "src/engine/shared/network_server.cpp:289-299",
-        "src/engine/shared/network_server.cpp:823-827"
-      ],
-      "describes": [
-        {
-          "kind": "program",
-          "subject": "program",
-          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
-        }
-      ],
-      "keepers": {
-        "classes": [
-          "CNetConnection",
-          "CPacketChunkUnpacker"
-        ],
-        "established_by": [],
-        "kept_by": [
-          "CPacketChunkUnpacker.FeedPacket:008bd2bcd3",
-          "CPacketChunkUnpacker.UnpackNextChunk:48dca21b34",
-          "CPacketChunkUnpacker.Reset:c14b50a24e",
-          "CPacketChunkUnpacker.CPacketChunkUnpacker:6a5c91f850"
-        ],
-        "ended_by": [],
-        "wordings": [
-          {
-            "function_id": "CPacketChunkUnpacker.FeedPacket:008bd2bcd3",
-            "lean_expr": "u16(pConnection + 4) ≤ 1023 ∧ u16(pConnection + 6) ≤ 1023 ∧ u16(pConnection + 8) ≤ 1023",
-            "object": null,
-            "apart_by": null
-          },
-          {
-            "function_id": "CPacketChunkUnpacker.UnpackNextChunk:48dca21b34",
-            "lean_expr": "initialized(this_ + 32, 8) ∧ ptr(this_ + 32) ≠ null → u16(ptr(this_ + 32) + 4) ≤ 1023 ∧ u16(ptr(this_ + 32) + 6) ≤ 1023 ∧ u16(ptr(this_ + 32) + 8) ≤ 1023",
-            "object": null,
-            "apart_by": null
-          },
-          {
-            "function_id": "CPacketChunkUnpacker.Reset:c14b50a24e",
-            "lean_expr": "initialized(this_ + 32, 8) ∧ ptr(this_ + 32) ≠ null → u16(ptr(this_ + 32) + 4) ≤ 1023 ∧ u16(ptr(this_ + 32) + 6) ≤ 1023 ∧ u16(ptr(this_ + 32) + 8) ≤ 1023",
-            "object": null,
-            "apart_by": null
-          },
-          {
-            "function_id": "CPacketChunkUnpacker.CPacketChunkUnpacker:6a5c91f850",
-            "lean_expr": "initialized(this_ + 32, 8) ∧ ptr(this_ + 32) ≠ null → u16(ptr(this_ + 32) + 4) ≤ 1023 ∧ u16(ptr(this_ + 32) + 6) ≤ 1023 ∧ u16(ptr(this_ + 32) + 8) ≤ 1023",
-            "object": null,
-            "apart_by": null
-          }
-        ],
-        "contracts": [
-          "ddnet-udp.connection"
-        ],
-        "starts_by": null
-      }
-    },
-    {
-      "assumption_id": "CHUNK-RESULT",
-      "kind": "caller_obligation",
-      "statement": "UnpackNextChunk gets a writable, aligned chunk object that is not part of the unpacker or of the connection.",
-      "guarantor": "caller",
-      "guarantor_detail": "Both Recv functions pass on the pointer they get. It leads to a local variable of the caller (network_server.cpp:624, server.cpp:3041-3056, network_client.cpp:82, client.cpp:2734-2738, twping.cpp:51-69).",
-      "formal_role": "hypothesis",
-      "lean_expr": "writable(pChunk, 56) ∧ aligned(pChunk, 8) ∧ separate(this_, 1472, pChunk, 56) ∧ (u8(this_) = 1 → separate(ptr(this_ + 32), 35152, pChunk, 56))",
-      "origin": "model",
-      "source_refs": [
-        "src/engine/shared/network_server.cpp:619-640",
-        "src/engine/shared/network_client.cpp:77-95",
-        "src/engine/server/server.cpp:3039-3060",
-        "src/engine/client/client.cpp:2733-2740",
-        "src/tools/twping.cpp:51-70"
-      ],
-      "describes": [
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN10CNetClient4RecvEP9CNetChunkPib",
-          "sha256": "4ac8a1fd47a66484866f41f06d7ef609955821e7f3a6ee49072da7f3d1d14f8a"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN10CNetServer4RecvEP9CNetChunkPi",
-          "sha256": "a3874a48d31e5beba3733243326c6e820204242bc7d4591529ac63e6a9711d00"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN20CPacketChunkUnpacker15UnpackNextChunkEP9CNetChunk",
-          "sha256": "33faa23b06141c306b1a990f7fef73d4a56bc39430858853f232e950f1351491"
-        }
-      ],
-      "keepers": null
-    },
-    {
-      "assumption_id": "UNPACKER-NOT-IN-VARIABLE",
-      "kind": "caller_obligation",
-      "statement": "No unpacker, and no connection that an unpacker was given, is part of a global or static variable.",
-      "guarantor": "caller",
-      "guarantor_detail": "Both are members of CNetServer and CNetClient (network.h:426-476, 612-617). These are members of CServer and CClient, which are made with `new` (server.cpp:4841, client.cpp:4729-4732). twping has a CNetClient of its own, a local variable of main (twping.cpp:27), and CNetClient::Open uses a temporary one (network_client.cpp:22).",
-      "formal_role": "hypothesis",
-      "lean_expr": "not_in_variable(this_) ∧ (initialized(this_ + 32, 8) ∧ ptr(this_ + 32) ≠ null → not_in_variable(ptr(this_ + 32)))",
-      "origin": "model",
-      "source_refs": [
-        "src/engine/shared/network.h:426-476",
-        "src/engine/shared/network.h:612-620",
-        "src/engine/server/server.h:232",
-        "src/engine/client/client.h:80",
-        "src/engine/server/server.cpp:4841",
-        "src/engine/client/client.cpp:4729-4732",
-        "src/tools/twping.cpp:18-30",
-        "src/engine/shared/network_client.cpp:10-30"
-      ],
-      "describes": [
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN10CNetClientC2Ev",
-          "sha256": "4a212ea84f8fbbcc55ec4bc6ea35f2ca008a66ee847ce505cd54e272e9f76c80"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN10CNetServerC2Ev",
-          "sha256": "7f5f84811f7ace56778e9a0c31377c8a25c4042b8b2161334c3e31e2d78611e9"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN14CNetConnectionC2Ev",
-          "sha256": "5dafb17a5f1c7804bc7555c97ec7a18076cb8a3a4769acd013073fc1ba6277b7"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN20CPacketChunkUnpacker10FeedPacketERK7NETADDRRK19CNetPacketConstructP14CNetConnectioni",
-          "sha256": "33b39c10f72129ea1b68223252ee940138ec51d67f0da20906d794d3baaddaed"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN20CPacketChunkUnpackerC2Ev",
-          "sha256": "dcfff3a5adf190009bf9bc3a6d94d6ff22d83f282b0de047aca8fe2f63886f8f"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN7CClientC2Ev",
-          "sha256": "e5e93dcbd40005c346fcc8f1393dc6d677382f6d488701144a27110aff96d878"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN7CServerC2Ev",
-          "sha256": "d6140affbd79b8be9442f5283ded174b6751a5e04fcefcad31e1ea5ed2d6d7ca"
+          "sha256": "0790771fe16631a0cd19cc7fe2f6abab0f07b4171efabb64e13c037bc5a46d93"
         }
       ],
       "keepers": null
@@ -2442,7 +1826,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15CNetChunkHeader6UnpackEPhi",
-          "sha256": "edda796ce4d722e06b8d589e620cdd52914ffee339ec8826bcda39b45f7bf0ad"
+          "sha256": "2127c54fdf64b7ec7aefe3e8eef6d0fe92ff019c052cc4e79c329fc0367fe8fd"
         }
       ],
       "keepers": null
@@ -2470,12 +1854,12 @@
         {
           "kind": "direct_callers",
           "subject": "_Z15ToSecurityTokenPKh",
-          "sha256": "ba264de828b29fe215bd0fdabfe26b9619ae8025a968ae2ff8ecc501dd6e3ec2"
+          "sha256": "5a0c0acbfdfced2dd96df86f56391816228ca29f97e1fedbb41d405a835b3b22"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetServer14OnTokenCtrlMsgER7NETADDRiRK19CNetPacketConstructi",
-          "sha256": "77a8904e5b220d7612daf80ffd98213aaddd6a51f3a253e734a1e8c940e54ee7"
+          "sha256": "295a79bc3a187569d6b6c67f80ea8d0675ec5c62fdfffe9db770394b9040d24d"
         }
       ],
       "keepers": null
@@ -2501,22 +1885,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase10SendPacketEP18NETSOCKET_INTERNALP7NETADDRP19CNetPacketConstructib",
-          "sha256": "d1fb823570d1fd52efea59d18fd7de432a69167b3a9a76d2157f0e0681f38a7a"
+          "sha256": "78b8e1ddcc7437ae87b194f22d623578d344b1b31c9c00829672e3520f825931"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase14SendControlMsgEP18NETSOCKET_INTERNALP7NETADDRiiPKviib",
-          "sha256": "a855c1a9d8d060823e5789a93ef35516e455c05ca8500c231fd82ae0da077852"
+          "sha256": "cadef43ca02b39acb891a4911c759f35a704dcb83ccb2f50bd81f013a48ce1ce"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase24SendControlMsgWithToken7EP18NETSOCKET_INTERNALP7NETADDRjiijb",
-          "sha256": "f028ea8d16b75f4d55bb699092f30073eef9b109d45f00e7609a60b2f3c6f545"
+          "sha256": "f8238d3a1998630dae87697cc00803d49b27f6d6060b9cd3de611e6974712a5b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase28SendPacketConnlessWithToken7EP18NETSOCKET_INTERNALP7NETADDRPKviii",
-          "sha256": "b9c8467ce5c88aadb564c94bdc23e906cfe64c4702a03dcdd2742cdbc0e31639"
+          "sha256": "454db14817e818c8f5606d438a093a6add8efe4ce956fea17372f3081532994e"
         },
         {
           "kind": "function_closure",
@@ -2551,7 +1935,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase18SendPacketConnlessEP18NETSOCKET_INTERNALP7NETADDRPKvibPh",
-          "sha256": "707566acef5c6ddc7882db5a1458bff199203ed5d94ea32347ed2889208281b9"
+          "sha256": "18dd5571b5120fe8119faead5e6a3ab66ebd538303623570710380eb4d6dbcfd"
         },
         {
           "kind": "function_closure",
@@ -2589,37 +1973,37 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient4SendEP9CNetChunk",
-          "sha256": "862cb043255c0fe021a92f79bfcbb9055962f468797a00c4bdc88f9541938f6a"
+          "sha256": "d361aaca8359ddce95e316b5d21b8929565d15df600a92ceb3c73fe4c8608313"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetServer4SendEP9CNetChunk",
-          "sha256": "bb6a208a545dd15108ec7d7c1290d7815e5aa714ea9f1340c9ed8d999ca3da59"
+          "sha256": "87ee969bc05e0e1d3e52a7a70674aa7839d607179e64abefbeb03dce0fb72483"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase10SendPacketEP18NETSOCKET_INTERNALP7NETADDRP19CNetPacketConstructib",
-          "sha256": "d1fb823570d1fd52efea59d18fd7de432a69167b3a9a76d2157f0e0681f38a7a"
+          "sha256": "78b8e1ddcc7437ae87b194f22d623578d344b1b31c9c00829672e3520f825931"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase14SendControlMsgEP18NETSOCKET_INTERNALP7NETADDRiiPKviib",
-          "sha256": "a855c1a9d8d060823e5789a93ef35516e455c05ca8500c231fd82ae0da077852"
+          "sha256": "cadef43ca02b39acb891a4911c759f35a704dcb83ccb2f50bd81f013a48ce1ce"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase18SendPacketConnlessEP18NETSOCKET_INTERNALP7NETADDRPKvibPh",
-          "sha256": "707566acef5c6ddc7882db5a1458bff199203ed5d94ea32347ed2889208281b9"
+          "sha256": "18dd5571b5120fe8119faead5e6a3ab66ebd538303623570710380eb4d6dbcfd"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase24SendControlMsgWithToken7EP18NETSOCKET_INTERNALP7NETADDRjiijb",
-          "sha256": "f028ea8d16b75f4d55bb699092f30073eef9b109d45f00e7609a60b2f3c6f545"
+          "sha256": "f8238d3a1998630dae87697cc00803d49b27f6d6060b9cd3de611e6974712a5b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase28SendPacketConnlessWithToken7EP18NETSOCKET_INTERNALP7NETADDRPKviii",
-          "sha256": "b9c8467ce5c88aadb564c94bdc23e906cfe64c4702a03dcdd2742cdbc0e31639"
+          "sha256": "454db14817e818c8f5606d438a093a6add8efe4ce956fea17372f3081532994e"
         }
       ],
       "keepers": null
@@ -2651,32 +2035,32 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetServer4SendEP9CNetChunk",
-          "sha256": "bb6a208a545dd15108ec7d7c1290d7815e5aa714ea9f1340c9ed8d999ca3da59"
+          "sha256": "87ee969bc05e0e1d3e52a7a70674aa7839d607179e64abefbeb03dce0fb72483"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase10SendPacketEP18NETSOCKET_INTERNALP7NETADDRP19CNetPacketConstructib",
-          "sha256": "d1fb823570d1fd52efea59d18fd7de432a69167b3a9a76d2157f0e0681f38a7a"
+          "sha256": "78b8e1ddcc7437ae87b194f22d623578d344b1b31c9c00829672e3520f825931"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase14SendControlMsgEP18NETSOCKET_INTERNALP7NETADDRiiPKviib",
-          "sha256": "a855c1a9d8d060823e5789a93ef35516e455c05ca8500c231fd82ae0da077852"
+          "sha256": "cadef43ca02b39acb891a4911c759f35a704dcb83ccb2f50bd81f013a48ce1ce"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase18SendPacketConnlessEP18NETSOCKET_INTERNALP7NETADDRPKvibPh",
-          "sha256": "707566acef5c6ddc7882db5a1458bff199203ed5d94ea32347ed2889208281b9"
+          "sha256": "18dd5571b5120fe8119faead5e6a3ab66ebd538303623570710380eb4d6dbcfd"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase24SendControlMsgWithToken7EP18NETSOCKET_INTERNALP7NETADDRjiijb",
-          "sha256": "f028ea8d16b75f4d55bb699092f30073eef9b109d45f00e7609a60b2f3c6f545"
+          "sha256": "f8238d3a1998630dae87697cc00803d49b27f6d6060b9cd3de611e6974712a5b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase28SendPacketConnlessWithToken7EP18NETSOCKET_INTERNALP7NETADDRPKviii",
-          "sha256": "b9c8467ce5c88aadb564c94bdc23e906cfe64c4702a03dcdd2742cdbc0e31639"
+          "sha256": "454db14817e818c8f5606d438a093a6add8efe4ce956fea17372f3081532994e"
         }
       ],
       "keepers": null
@@ -2703,7 +2087,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
+          "sha256": "c6fbd1793587e747ac341c3c819f626f3e0fcd156ce59b9741f23dd596cc0b41"
         }
       ],
       "keepers": null
@@ -2730,17 +2114,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient4SendEP9CNetChunk",
-          "sha256": "862cb043255c0fe021a92f79bfcbb9055962f468797a00c4bdc88f9541938f6a"
+          "sha256": "d361aaca8359ddce95e316b5d21b8929565d15df600a92ceb3c73fe4c8608313"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetServer4SendEP9CNetChunk",
-          "sha256": "bb6a208a545dd15108ec7d7c1290d7815e5aa714ea9f1340c9ed8d999ca3da59"
+          "sha256": "87ee969bc05e0e1d3e52a7a70674aa7839d607179e64abefbeb03dce0fb72483"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase18SendPacketConnlessEP18NETSOCKET_INTERNALP7NETADDRPKvibPh",
-          "sha256": "707566acef5c6ddc7882db5a1458bff199203ed5d94ea32347ed2889208281b9"
+          "sha256": "18dd5571b5120fe8119faead5e6a3ab66ebd538303623570710380eb4d6dbcfd"
         }
       ],
       "keepers": null
@@ -2766,17 +2150,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient4SendEP9CNetChunk",
-          "sha256": "862cb043255c0fe021a92f79bfcbb9055962f468797a00c4bdc88f9541938f6a"
+          "sha256": "d361aaca8359ddce95e316b5d21b8929565d15df600a92ceb3c73fe4c8608313"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetServer4SendEP9CNetChunk",
-          "sha256": "bb6a208a545dd15108ec7d7c1290d7815e5aa714ea9f1340c9ed8d999ca3da59"
+          "sha256": "87ee969bc05e0e1d3e52a7a70674aa7839d607179e64abefbeb03dce0fb72483"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase18SendPacketConnlessEP18NETSOCKET_INTERNALP7NETADDRPKvibPh",
-          "sha256": "707566acef5c6ddc7882db5a1458bff199203ed5d94ea32347ed2889208281b9"
+          "sha256": "18dd5571b5120fe8119faead5e6a3ab66ebd538303623570710380eb4d6dbcfd"
         }
       ],
       "keepers": null
@@ -2802,12 +2186,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache18SendPacketConnlessEP9CNetChunk",
-          "sha256": "e85b833a4406a329ef2345d7123bdafe9bea4a77bb456c61a7816cdc602e0b9a"
+          "sha256": "97957d7e331029c7b0b87f2237baaae936a708a8721039efc638ff4a91af8026"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase28SendPacketConnlessWithToken7EP18NETSOCKET_INTERNALP7NETADDRPKviii",
-          "sha256": "b9c8467ce5c88aadb564c94bdc23e906cfe64c4702a03dcdd2742cdbc0e31639"
+          "sha256": "454db14817e818c8f5606d438a093a6add8efe4ce956fea17372f3081532994e"
         },
         {
           "kind": "function_closure",
@@ -2837,12 +2221,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetServer8SendMsgsER7NETADDRPPK7CPackeri",
-          "sha256": "051c28fda7b52d360f9ad8fada8c903f2967064868690220a5137abfe411b838"
+          "sha256": "dbf55c6f9245fbe76abed28f47b700c31ce6ceb718bb25da7057052f192ec90f"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase10SendPacketEP18NETSOCKET_INTERNALP7NETADDRP19CNetPacketConstructib",
-          "sha256": "d1fb823570d1fd52efea59d18fd7de432a69167b3a9a76d2157f0e0681f38a7a"
+          "sha256": "78b8e1ddcc7437ae87b194f22d623578d344b1b31c9c00829672e3520f825931"
         },
         {
           "kind": "function_closure",
@@ -2882,47 +2266,47 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient10DisconnectEPKc",
-          "sha256": "f97aca22f03dc9069a220c4c0bb5d6f45890eb48d345e6ec1af79d2b51531369"
+          "sha256": "44da892beef4af10803c5e7c1adbd0c1e55245a9e725f170faeb50d13b4a8e05"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetServer11SendControlER7NETADDRiPKvii",
-          "sha256": "98478789dff1455e41208fddea1ef6cf1d5a558b85b88f90fb4fa9a09367ccda"
+          "sha256": "a6d469a6a72d828d0c318269ae457c5c0f7eb9807bdd448bc8d1725af7df9101"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetServer4DropEiPKc",
-          "sha256": "d5ea0125c5ed2f38ef2a23fc04ad6f8a477a92da2c9fe790361210ac3ac74146"
+          "sha256": "5c580f5a5670be4a117a33fcc857f0e3ba5ed6ad12adca4586a5b43502aed5d1"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetConnection10DisconnectEPKc",
-          "sha256": "26828e6df5221bfd63aff1971fb8fb7139e69cb019455cabc44b572e41288512"
+          "sha256": "7a1b6c5555f65307f7453dee5bf8459aacc0291756282f8c5b2be10862d8aeeb"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetConnection11SendControlEiPKvi",
-          "sha256": "45ea14314a910ab596ee85dae9855fee0c76f0ba899e9bfaa29cc6a04f69a06a"
+          "sha256": "298e11d0cdf88cf1aad2d4ef3a868c49353575e37b0db6db3714776cba4027c5"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN7CClient15DummyDisconnectEPKc",
-          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
+          "sha256": "c6fbd1793587e747ac341c3c819f626f3e0fcd156ce59b9741f23dd596cc0b41"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN7CClient20DisconnectWithReasonEPKc",
-          "sha256": "b4a62bd30c4d0c30b9b3d2c724a2eca6e58607d2886a5ae86905b36f59a3c27c"
+          "sha256": "e6c32ab1954e5a0ee0a1e249333cf37d1706334c4b1889b68b1b89fb6e97e090"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN7CServer4KickEiPKc",
-          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
+          "sha256": "c6fbd1793587e747ac341c3c819f626f3e0fcd156ce59b9741f23dd596cc0b41"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase14SendControlMsgEP18NETSOCKET_INTERNALP7NETADDRiiPKviib",
-          "sha256": "a855c1a9d8d060823e5789a93ef35516e455c05ca8500c231fd82ae0da077852"
+          "sha256": "cadef43ca02b39acb891a4911c759f35a704dcb83ccb2f50bd81f013a48ce1ce"
         }
       ],
       "keepers": null
@@ -2948,27 +2332,27 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetServer11SendControlER7NETADDRiPKvii",
-          "sha256": "98478789dff1455e41208fddea1ef6cf1d5a558b85b88f90fb4fa9a09367ccda"
+          "sha256": "a6d469a6a72d828d0c318269ae457c5c0f7eb9807bdd448bc8d1725af7df9101"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetConnection11SendControlEiPKvi",
-          "sha256": "45ea14314a910ab596ee85dae9855fee0c76f0ba899e9bfaa29cc6a04f69a06a"
+          "sha256": "298e11d0cdf88cf1aad2d4ef3a868c49353575e37b0db6db3714776cba4027c5"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetConnection21SendControlWithToken7Eii",
-          "sha256": "dfd2435ee8f6440f125f354f716f7ecc945d9a8a6eb460ac944c6f4e66e9a4ea"
+          "sha256": "835214ac3d5accd0c8306289e5df76d0d532b5d03360ed5298550c5c56ad24ca"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase14SendControlMsgEP18NETSOCKET_INTERNALP7NETADDRiiPKviib",
-          "sha256": "a855c1a9d8d060823e5789a93ef35516e455c05ca8500c231fd82ae0da077852"
+          "sha256": "cadef43ca02b39acb891a4911c759f35a704dcb83ccb2f50bd81f013a48ce1ce"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase24SendControlMsgWithToken7EP18NETSOCKET_INTERNALP7NETADDRjiijb",
-          "sha256": "f028ea8d16b75f4d55bb699092f30073eef9b109d45f00e7609a60b2f3c6f545"
+          "sha256": "f8238d3a1998630dae87697cc00803d49b27f6d6060b9cd3de611e6974712a5b"
         }
       ],
       "keepers": null
@@ -2991,12 +2375,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetServer8SendMsgsER7NETADDRPPK7CPackeri",
-          "sha256": "051c28fda7b52d360f9ad8fada8c903f2967064868690220a5137abfe411b838"
+          "sha256": "dbf55c6f9245fbe76abed28f47b700c31ce6ceb718bb25da7057052f192ec90f"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK15CNetChunkHeader4PackEPhi",
-          "sha256": "0fd1705cdecd11da4c07b54afe4fe029f3761bb28e5c760f96c9b384437cf520"
+          "sha256": "425d5a36daf89a6d18b9f9cd96b5843ee21e537b7cb771b09f691d1092bdb909"
         }
       ],
       "keepers": null
@@ -3022,12 +2406,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK15CNetChunkHeader4PackEPhi",
-          "sha256": "0fd1705cdecd11da4c07b54afe4fe029f3761bb28e5c760f96c9b384437cf520"
+          "sha256": "425d5a36daf89a6d18b9f9cd96b5843ee21e537b7cb771b09f691d1092bdb909"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN14CNetConnection12QueueChunkExEiiPKvi",
-          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
+          "sha256": "c6fbd1793587e747ac341c3c819f626f3e0fcd156ce59b9741f23dd596cc0b41"
         }
       ],
       "keepers": null
@@ -3055,17 +2439,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient4SendEP9CNetChunk",
-          "sha256": "862cb043255c0fe021a92f79bfcbb9055962f468797a00c4bdc88f9541938f6a"
+          "sha256": "d361aaca8359ddce95e316b5d21b8929565d15df600a92ceb3c73fe4c8608313"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetServer4SendEP9CNetChunk",
-          "sha256": "bb6a208a545dd15108ec7d7c1290d7815e5aa714ea9f1340c9ed8d999ca3da59"
+          "sha256": "87ee969bc05e0e1d3e52a7a70674aa7839d607179e64abefbeb03dce0fb72483"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CNetChunk16AssertSizeSanityEv",
-          "sha256": "1b7baf0cbaf290d7c773d116f8e0fe60e01a05cd563bae815c7e4a7900be664d"
+          "sha256": "894f291baf1c58107452718a3f490df476bb1e7a2667490c85f1daf24cc56bc3"
         }
       ],
       "keepers": null
@@ -3179,12 +2563,12 @@
         {
           "kind": "direct_callers",
           "subject": "_Z18WriteSecurityTokenPhi",
-          "sha256": "239dd313f70661ec588c5f3a9e31fc07033cd9b6b26f4082fc17ab3521608ed2"
+          "sha256": "58d3e174bdddd5e0869b78ac066c72399bb4c1bb5ed2d7fb31c57d26678eeb87"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase10SendPacketEP18NETSOCKET_INTERNALP7NETADDRP19CNetPacketConstructib",
-          "sha256": "d1fb823570d1fd52efea59d18fd7de432a69167b3a9a76d2157f0e0681f38a7a"
+          "sha256": "78b8e1ddcc7437ae87b194f22d623578d344b1b31c9c00829672e3520f825931"
         }
       ],
       "keepers": null
@@ -3207,12 +2591,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase10SendPacketEP18NETSOCKET_INTERNALP7NETADDRP19CNetPacketConstructib",
-          "sha256": "d1fb823570d1fd52efea59d18fd7de432a69167b3a9a76d2157f0e0681f38a7a"
+          "sha256": "78b8e1ddcc7437ae87b194f22d623578d344b1b31c9c00829672e3520f825931"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase31IsValidConnectionOrientedPacketEPK19CNetPacketConstruct",
-          "sha256": "986dd944cda02719f8f9cdffff022cec89e698a2e0dde7e213655d29727e2a11"
+          "sha256": "c13f0f18bc3cbf077dcc6a3f79e00eef17b530a25a94a0bd30399b8f9c76ad27"
         }
       ],
       "keepers": null
@@ -3237,12 +2621,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetConnection9AckChunksEi",
-          "sha256": "a7d318020f4617dbd9ad0c84b3c03e017eea1d6b91e8f0d9b530879b03f63ce9"
+          "sha256": "4a016fed4e375aee2278dd01f802b2e4408a5efbf8807d685aaf1d1a7e12dff3"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase15IsSeqInBackroomEii",
-          "sha256": "4914416c3c07fd117a9914ea02a064c603880068b75fdc9c36157b187a0ca0e6"
+          "sha256": "ae391ff75f045fa6f4bab64407bded432b58b04f82eb9e75f359fe2326af1c6a"
         }
       ],
       "keepers": null
@@ -3268,12 +2652,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase10DecompressEPKviPvi",
-          "sha256": "c28606cd4bc68f9191a7a740e7b087acfe758921c20cd5f3e6dfd05f85431962"
+          "sha256": "6e596f1162f426d63e1138fcc150d70cee42e73e25f7f6557a8cfc963530f56d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase8CompressEPKviPvi",
-          "sha256": "96b58c9ab17469085f4dcb135c0b7a40a305b3f74a8e320631927afd490e1533"
+          "sha256": "7b00e69f2954be246fa2616f9ed7f62e492f2ae5a1786b84bf1635d82bcc0783"
         }
       ],
       "keepers": null
@@ -3297,22 +2681,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase10DecompressEPKviPvi",
-          "sha256": "c28606cd4bc68f9191a7a740e7b087acfe758921c20cd5f3e6dfd05f85431962"
+          "sha256": "6e596f1162f426d63e1138fcc150d70cee42e73e25f7f6557a8cfc963530f56d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase8CompressEPKviPvi",
-          "sha256": "96b58c9ab17469085f4dcb135c0b7a40a305b3f74a8e320631927afd490e1533"
+          "sha256": "7b00e69f2954be246fa2616f9ed7f62e492f2ae5a1786b84bf1635d82bcc0783"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK8CHuffman10DecompressEPKviPvi",
-          "sha256": "224ca637f3066377a24a60d43682de9caf28662baeb0f6c95506bebe44e205c7"
+          "sha256": "b016e3ecd40b59b9e3a90c4333c0ddb6961529fff9b01f05268bf7c101899c97"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK8CHuffman8CompressEPKviPvi",
-          "sha256": "eccb46367295a12d7e6e1484caa76c62f0c5b673a7c2f0efa43a1c98efbed8ae"
+          "sha256": "1adc392a27aa47ef43289355534204b738ba6cdd3a4f1f46c86ac77dfd308201"
         }
       ],
       "keepers": null
@@ -3336,7 +2720,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
+          "sha256": "c6fbd1793587e747ac341c3c819f626f3e0fcd156ce59b9741f23dd596cc0b41"
         }
       ],
       "keepers": {
@@ -3376,7 +2760,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
+          "sha256": "c6fbd1793587e747ac341c3c819f626f3e0fcd156ce59b9741f23dd596cc0b41"
         }
       ],
       "keepers": null
@@ -3398,7 +2782,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN8CHuffman16SetBitsRecursiveEPNS_5CNodeEij",
-          "sha256": "d436a02e220a90008ff6fbba20abc1fc7132812beef9a856cab025090b8db1c3"
+          "sha256": "d34adfa83c8af31392929335045bc91a564a1d0938f4067f1a87e4132d33a2ba"
         }
       ],
       "keepers": null
@@ -3420,7 +2804,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN8CHuffman13ConstructTreeEPKj",
-          "sha256": "3013f8dfc34c6210a7cc0cc484e3adc7bd328ec5eb0b9ac38ceafc8f398659f9"
+          "sha256": "092671ac02010e2790a8f3922c30b33081e6d0f543c39f17ae24b30a99385807"
         }
       ],
       "keepers": null
@@ -3428,9 +2812,9 @@
     {
       "assumption_id": "SORTED-NODES",
       "kind": "caller_obligation",
-      "statement": "CompareNodesByFrequencyDesc gets two live, aligned nodes whose frequencies are set.",
+      "statement": "ConstructTree is the only function that uses CompareNodesByFrequencyDesc. It hands it to std::stable_sort together with an array of pointers to live, aligned nodes whose frequencies are set, so each call gets two of these nodes.",
       "guarantor": "caller",
-      "guarantor_detail": "ConstructTree sorts pointers to the first nodes of a local array, and it set the frequency of each of them before (huffman.cpp:52-80).",
+      "guarantor_detail": "The comparison is static, and its file uses it once (huffman.cpp:33-36, 76). ConstructTree makes the nodes itself: they are a local array, and it sets the frequency of each one before the first sort (huffman.cpp:54-69). Between two sorts it only replaces frequencies by other set ones and leaves out the last pointer (huffman.cpp:78-85). The sort compares elements of the array only.",
       "formal_role": "hypothesis",
       "lean_expr": "readable(pNode1, 8) ∧ aligned(pNode1, 4) ∧ initialized(pNode1 + 4, 4) ∧ readable(pNode2, 8) ∧ aligned(pNode2, 4) ∧ initialized(pNode2 + 4, 4)",
       "origin": "model",
@@ -3440,14 +2824,14 @@
       ],
       "describes": [
         {
+          "kind": "direct_callers",
+          "subject": "_ZN8CHuffman13ConstructTreeEPKj",
+          "sha256": "092671ac02010e2790a8f3922c30b33081e6d0f543c39f17ae24b30a99385807"
+        },
+        {
           "kind": "function_closure",
           "subject": "_ZN8CHuffman13ConstructTreeEPKj",
           "sha256": "6ef3992c929c23d7bbb1df09f50715d045ef2647220051087306589085b112fd"
-        },
-        {
-          "kind": "program",
-          "subject": "program",
-          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": null
@@ -3455,21 +2839,411 @@
     {
       "assumption_id": "LOG-FILES",
       "kind": "caller_obligation",
-      "statement": "Each of the two files given to OpenLog is null or was opened and not closed yet.",
+      "statement": "Each of the two files given to OpenLog is null, or a file that fopen opened and that was not closed yet. Neither is one of the two files that are stored at that moment, and the two are different files if both are set.",
       "guarantor": "caller",
-      "guarantor_detail": "Con_DbgLognetwork opens both right before. The storage returns null if a file cannot be opened (engine.cpp:33-53).",
+      "guarantor_detail": "Con_DbgLognetwork opens both right before the call (engine.cpp:33-53). The storage returns what fopen returns: a new FILE for each file, or null (storage.cpp:515-560, io.cpp:22-79). In this version of glibc a FILE takes 216 bytes, and while it is open the upper half of its first 4 bytes holds the number 0xFBAD.",
       "formal_role": "hypothesis",
-      "lean_expr": "(DataLogSent = null ∨ writable(DataLogSent, 1)) ∧ (DataLogRecv = null ∨ writable(DataLogRecv, 1))",
+      "lean_expr": "(DataLogSent = null ∨ from_heap(DataLogSent) ∧ writable(DataLogSent, 216) ∧ 4222418944 ≤ u32(DataLogSent) ∧ u32(DataLogSent) ≤ 4222484479) ∧ (DataLogRecv = null ∨ from_heap(DataLogRecv) ∧ writable(DataLogRecv, 216) ∧ 4222418944 ≤ u32(DataLogRecv) ∧ u32(DataLogRecv) ≤ 4222484479) ∧ different_objects(DataLogSent, ptr(variable(_ZN8CNetBase14ms_DataLogSentE))) ∧ different_objects(DataLogSent, ptr(variable(_ZN8CNetBase14ms_DataLogRecvE))) ∧ different_objects(DataLogRecv, ptr(variable(_ZN8CNetBase14ms_DataLogSentE))) ∧ different_objects(DataLogRecv, ptr(variable(_ZN8CNetBase14ms_DataLogRecvE))) ∧ different_objects(DataLogSent, DataLogRecv)",
       "origin": "model",
       "source_refs": [
         "src/engine/shared/engine.cpp:33-53",
-        "src/engine/shared/network.cpp:494-532"
+        "src/engine/shared/network.cpp:494-532",
+        "src/engine/shared/storage.cpp:515-560",
+        "src/base/io.cpp:22-79"
       ],
       "describes": [
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase7OpenLogEPvS0_",
-          "sha256": "634f0439f3a952f8ec503d4e75e69c4aa3e1a0d4f264b71aeccc6c758108dbc2"
+          "sha256": "f55da8d8b9259ef95bfaf89354a9ec8507eb573f356786927e390f899c4e9674"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "OPENED-LOG-APART",
+      "kind": "caller_obligation",
+      "statement": "Neither file given to OpenLog is part of an object of the UDP code: a connection, a server or a token cache. `owner` stands for each such object that exists.",
+      "guarantor": "caller",
+      "guarantor_detail": "Con_DbgLognetwork opens both files right before the call (engine.cpp:33-53). fopen allocates a new FILE for each, so no object that already exists is part of it.",
+      "formal_role": "hypothesis",
+      "lean_expr": "different_objects(owner, DataLogSent) ∧ different_objects(owner, DataLogRecv)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/engine.cpp:33-53",
+        "src/engine/shared/network.cpp:494-532",
+        "src/base/io.cpp:22-79"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase7OpenLogEPvS0_",
+          "sha256": "f55da8d8b9259ef95bfaf89354a9ec8507eb573f356786927e390f899c4e9674"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "SENT-LOG-FILE",
+      "kind": "data_invariant",
+      "statement": "CNetBase::ms_DataLogSent, the file for the network log of sent packets, is null or an open file. This holds when the program starts (LOG-FILES-START). OpenLog stores a file that was just opened, CloseLog closes the stored file and then stores null, and SendPacket writes to it. In this build, only these functions write CNetBase::ms_DataLogSent or pass on its address: CNetBase::OpenLog (network.cpp:494), CNetBase::CloseLog (network.cpp:517).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member is private, and only OpenLog and CloseLog store it (network.cpp:494-532). SendPacket uses it with io_write and io_flush (202-210, 261-267), which leave the file open. fopen allocates a FILE, which takes 216 bytes in this version of glibc. While it is open, the upper half of its first 4 bytes holds the number 0xFBAD.",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(variable(_ZN8CNetBase14ms_DataLogSentE)) = null ∨ from_heap(ptr(variable(_ZN8CNetBase14ms_DataLogSentE))) ∧ writable(ptr(variable(_ZN8CNetBase14ms_DataLogSentE)), 216) ∧ 4222418944 ≤ u32(ptr(variable(_ZN8CNetBase14ms_DataLogSentE))) ∧ u32(ptr(variable(_ZN8CNetBase14ms_DataLogSentE))) ≤ 4222484479",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network.h:655-670",
+        "src/engine/shared/network.cpp:193-270",
+        "src/engine/shared/network.cpp:490-532",
+        "src/base/io.cpp:22-79",
+        "src/base/io.cpp:212-234"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "c6fbd1793587e747ac341c3c819f626f3e0fcd156ce59b9741f23dd596cc0b41"
+        }
+      ],
+      "keepers": {
+        "classes": [],
+        "established_by": [],
+        "kept_by": [
+          "CNetBase.SendPacket:828bfabf1f",
+          "CNetBase.SendControlMsg:b16210ba00",
+          "CNetBase.SendControlMsgWithToken7:c62d41aac8",
+          "CNetBase.OpenLog:96c0b9f337",
+          "CNetBase.CloseLog:a9d5953afb",
+          "CNetTokenCache.SendPacketConnless:42844c5a33",
+          "CNetTokenCache.FetchToken:d527c3ff33"
+        ],
+        "ended_by": [],
+        "wordings": [],
+        "contracts": [
+          "ddnet-udp.connection"
+        ],
+        "starts_by": "LOG-FILES-START"
+      }
+    },
+    {
+      "assumption_id": "RECEIVED-LOG-FILE",
+      "kind": "data_invariant",
+      "statement": "CNetBase::ms_DataLogRecv, the file for the network log of received packets, is null or an open file. This holds when the program starts (LOG-FILES-START). OpenLog stores a file that was just opened, CloseLog closes the stored file and then stores null, and UnpackPacket writes to it. In this build, only these functions write CNetBase::ms_DataLogRecv or pass on its address: CNetBase::OpenLog (network.cpp:494), CNetBase::CloseLog (network.cpp:517).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member is private, and only OpenLog and CloseLog store it (network.cpp:494-532). UnpackPacket uses it with io_write and io_flush (301-308, 402-409), which leave the file open. fopen allocates a FILE, which takes 216 bytes in this version of glibc. While it is open, the upper half of its first 4 bytes holds the number 0xFBAD.",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(variable(_ZN8CNetBase14ms_DataLogRecvE)) = null ∨ from_heap(ptr(variable(_ZN8CNetBase14ms_DataLogRecvE))) ∧ writable(ptr(variable(_ZN8CNetBase14ms_DataLogRecvE)), 216) ∧ 4222418944 ≤ u32(ptr(variable(_ZN8CNetBase14ms_DataLogRecvE))) ∧ u32(ptr(variable(_ZN8CNetBase14ms_DataLogRecvE))) ≤ 4222484479",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network.h:655-670",
+        "src/engine/shared/network.cpp:272-413",
+        "src/engine/shared/network.cpp:490-532",
+        "src/base/io.cpp:22-79",
+        "src/base/io.cpp:212-234"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "c6fbd1793587e747ac341c3c819f626f3e0fcd156ce59b9741f23dd596cc0b41"
+        }
+      ],
+      "keepers": {
+        "classes": [],
+        "established_by": [],
+        "kept_by": [
+          "CNetBase.UnpackPacket:6011705016",
+          "CNetBase.OpenLog:96c0b9f337",
+          "CNetBase.CloseLog:a9d5953afb"
+        ],
+        "ended_by": [],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": "LOG-FILES-START"
+      }
+    },
+    {
+      "assumption_id": "LOG-FILES-DIFFERENT",
+      "kind": "data_invariant",
+      "statement": "The two files of the network log are different files, or at least one of them is null. This holds when the program starts (LOG-FILES-START), and OpenLog and CloseLog keep it. In this build, only these functions write CNetBase::ms_DataLogSent, CNetBase::ms_DataLogRecv or pass on its address: CNetBase::OpenLog (network.cpp:494), CNetBase::CloseLog (network.cpp:517).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "Only OpenLog and CloseLog store them (network.cpp:494-532). OpenLog stores files that were just opened, and CloseLog stores null.",
+      "formal_role": "hypothesis",
+      "lean_expr": "different_objects(ptr(variable(_ZN8CNetBase14ms_DataLogSentE)), ptr(variable(_ZN8CNetBase14ms_DataLogRecvE)))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network.cpp:490-532",
+        "src/engine/shared/network.h:655-670",
+        "src/engine/shared/engine.cpp:33-53"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "c6fbd1793587e747ac341c3c819f626f3e0fcd156ce59b9741f23dd596cc0b41"
+        }
+      ],
+      "keepers": {
+        "classes": [],
+        "established_by": [],
+        "kept_by": [
+          "CNetBase.OpenLog:96c0b9f337",
+          "CNetBase.CloseLog:a9d5953afb"
+        ],
+        "ended_by": [],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": "LOG-FILES-START"
+      }
+    },
+    {
+      "assumption_id": "SENT-LOG-FILE-APART",
+      "kind": "data_invariant",
+      "statement": "The file for the network log of sent packets is no part of the object that a method runs on, or there is no such file. This is about every connection, server and token cache. It holds for a new object (NEW-OBJECT-APART), and for every object when CloseLog returns. OpenLog keeps it, because it stores a file that was just opened. In this build, only these functions write CNetBase::ms_DataLogSent or pass on its address: CNetBase::OpenLog (network.cpp:494), CNetBase::CloseLog (network.cpp:517).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "fopen allocates a FILE for each file it opens (io.cpp:78). None of these objects is ever put into it. Only OpenLog stores a file, and CloseLog stores null (network.cpp:494-532).",
+      "formal_role": "hypothesis",
+      "lean_expr": "different_objects(this_, ptr(variable(_ZN8CNetBase14ms_DataLogSentE)))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network.cpp:490-532",
+        "src/engine/shared/engine.cpp:33-53",
+        "src/base/io.cpp:22-79"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "c6fbd1793587e747ac341c3c819f626f3e0fcd156ce59b9741f23dd596cc0b41"
+        }
+      ],
+      "keepers": {
+        "classes": [],
+        "established_by": [
+          "CNetBase.CloseLog:a9d5953afb"
+        ],
+        "kept_by": [
+          "CNetBase.OpenLog:96c0b9f337",
+          "CNetTokenCache.SendPacketConnless:42844c5a33",
+          "CNetTokenCache.FetchToken:d527c3ff33"
+        ],
+        "ended_by": [],
+        "wordings": [
+          {
+            "function_id": "CNetBase.OpenLog:96c0b9f337",
+            "lean_expr": "different_objects(owner, ptr(variable(_ZN8CNetBase14ms_DataLogSentE)))",
+            "object": "owner",
+            "apart_by": "OPENED-LOG-APART"
+          },
+          {
+            "function_id": "CNetBase.CloseLog:a9d5953afb",
+            "lean_expr": "ptr(variable(_ZN8CNetBase14ms_DataLogSentE)) = null",
+            "object": null,
+            "apart_by": null
+          }
+        ],
+        "contracts": [
+          "ddnet-udp.connection"
+        ],
+        "starts_by": "NEW-OBJECT-APART"
+      }
+    },
+    {
+      "assumption_id": "RECEIVED-LOG-FILE-APART",
+      "kind": "data_invariant",
+      "statement": "The file for the network log of received packets is no part of the object that a method runs on, or there is no such file. This is about every server. It holds for a new object (NEW-OBJECT-APART), and for every object when CloseLog returns. OpenLog keeps it, because it stores a file that was just opened. In this build, only these functions write CNetBase::ms_DataLogRecv or pass on its address: CNetBase::OpenLog (network.cpp:494), CNetBase::CloseLog (network.cpp:517).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "fopen allocates a FILE for each file it opens (io.cpp:78). None of these objects is ever put into it. Only OpenLog stores a file, and CloseLog stores null (network.cpp:494-532).",
+      "formal_role": "hypothesis",
+      "lean_expr": "different_objects(this_, ptr(variable(_ZN8CNetBase14ms_DataLogRecvE)))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network.cpp:490-532",
+        "src/engine/shared/engine.cpp:33-53",
+        "src/base/io.cpp:22-79"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "c6fbd1793587e747ac341c3c819f626f3e0fcd156ce59b9741f23dd596cc0b41"
+        }
+      ],
+      "keepers": {
+        "classes": [],
+        "established_by": [
+          "CNetBase.CloseLog:a9d5953afb"
+        ],
+        "kept_by": [
+          "CNetBase.OpenLog:96c0b9f337"
+        ],
+        "ended_by": [],
+        "wordings": [
+          {
+            "function_id": "CNetBase.OpenLog:96c0b9f337",
+            "lean_expr": "different_objects(owner, ptr(variable(_ZN8CNetBase14ms_DataLogRecvE)))",
+            "object": "owner",
+            "apart_by": "OPENED-LOG-APART"
+          },
+          {
+            "function_id": "CNetBase.CloseLog:a9d5953afb",
+            "lean_expr": "ptr(variable(_ZN8CNetBase14ms_DataLogRecvE)) = null",
+            "object": null,
+            "apart_by": null
+          }
+        ],
+        "contracts": [],
+        "starts_by": "NEW-OBJECT-APART"
+      }
+    },
+    {
+      "assumption_id": "LOG-FILES-START",
+      "kind": "caller_obligation",
+      "statement": "When the program starts, both files of the network log are null.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "Both are static members that start as null (network.cpp:490-491).",
+      "formal_role": "ambient",
+      "lean_expr": null,
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network.cpp:490-491",
+        "src/engine/shared/network.h:655-670"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "c6fbd1793587e747ac341c3c819f626f3e0fcd156ce59b9741f23dd596cc0b41"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "NEW-OBJECT-APART",
+      "kind": "caller_obligation",
+      "statement": "A new connection, server or token cache gets memory that no open file uses. It can be a variable, memory from `new`, or a member of another such object.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "No two live objects share memory in C++ unless one is part of the other. A FILE that fopen returned stays allocated until fclose, and no code of these programs creates an object in it.",
+      "formal_role": "ambient",
+      "lean_expr": null,
+      "origin": "model",
+      "source_refs": [
+        "src/engine/server/server.h:225-240",
+        "src/engine/shared/network.h:426-445",
+        "src/engine/shared/network.h:612-620",
+        "src/base/io.cpp:22-79"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "c6fbd1793587e747ac341c3c819f626f3e0fcd156ce59b9741f23dd596cc0b41"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "SEND-APART-FROM-LOG",
+      "kind": "caller_obligation",
+      "statement": "The address and the socket object given to SendPacket, SendControlMsg and SendControlMsgWithToken7 are no part of the file for the network log of sent packets.",
+      "guarantor": "caller",
+      "guarantor_detail": "fopen allocates the file. The address is a variable of the caller, a member of a connection, or part of a chunk (network_server.cpp:645-655, network_conn.cpp:121-141, 233-311, network_client.cpp:77-141, serverbrowser.cpp:1031-1060). The socket is a block of its own from malloc (net.cpp:929).",
+      "formal_role": "hypothesis",
+      "lean_expr": "different_objects(pAddr, ptr(variable(_ZN8CNetBase14ms_DataLogSentE))) ∧ different_objects(Socket, ptr(variable(_ZN8CNetBase14ms_DataLogSentE)))",
+      "origin": "model",
+      "source_refs": [
+        "src/base/io.cpp:22-79",
+        "src/base/net.cpp:927-934",
+        "src/engine/shared/network.cpp:415-441",
+        "src/engine/shared/network.cpp:554-614",
+        "src/engine/shared/network_server.cpp:101-339",
+        "src/engine/shared/network_server.cpp:645-668",
+        "src/engine/shared/network_conn.cpp:121-335",
+        "src/engine/shared/network_client.cpp:77-141",
+        "src/engine/client/serverbrowser.cpp:1031-1060"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN14CNetTokenCache10FetchTokenEP7NETADDR",
+          "sha256": "6a45cdbcdaf9861f84d982afe8fc8317c78e96fe5d89bd7f677f9666317f3d2a"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase10SendPacketEP18NETSOCKET_INTERNALP7NETADDRP19CNetPacketConstructib",
+          "sha256": "78b8e1ddcc7437ae87b194f22d623578d344b1b31c9c00829672e3520f825931"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase14SendControlMsgEP18NETSOCKET_INTERNALP7NETADDRiiPKviib",
+          "sha256": "cadef43ca02b39acb891a4911c759f35a704dcb83ccb2f50bd81f013a48ce1ce"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase24SendControlMsgWithToken7EP18NETSOCKET_INTERNALP7NETADDRjiijb",
+          "sha256": "f8238d3a1998630dae87697cc00803d49b27f6d6060b9cd3de611e6974712a5b"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "SENT-PACKET-APART",
+      "kind": "caller_obligation",
+      "statement": "The packet given to SendPacket is no part of the file for the network log of sent packets.",
+      "guarantor": "caller",
+      "guarantor_detail": "SendControlMsg and CNetServer::SendMsgs pass a variable of their own (network.cpp:415-427, network_server.cpp:316-339), and CNetConnection::Flush passes m_Construct (network_conn.cpp:121-141). fopen allocates the file.",
+      "formal_role": "hypothesis",
+      "lean_expr": "different_objects(pPacket, ptr(variable(_ZN8CNetBase14ms_DataLogSentE)))",
+      "origin": "model",
+      "source_refs": [
+        "src/base/io.cpp:22-79",
+        "src/engine/shared/network.cpp:415-427",
+        "src/engine/shared/network_server.cpp:316-339",
+        "src/engine/shared/network_conn.cpp:121-141"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase10SendPacketEP18NETSOCKET_INTERNALP7NETADDRP19CNetPacketConstructib",
+          "sha256": "78b8e1ddcc7437ae87b194f22d623578d344b1b31c9c00829672e3520f825931"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "UNPACK-APART-FROM-LOG",
+      "kind": "caller_obligation",
+      "statement": "The datagram, the packet object and the four small results of UnpackPacket are no part of the file for the network log of received packets.",
+      "guarantor": "caller",
+      "guarantor_detail": "fopen allocates the file. The datagram is in the socket's receive buffer, the packet object is a member of the server or the client, and the results are local variables or arguments of Recv and local variables of its callers (network_server.cpp:645-712, network_client.cpp:77-112, server.cpp:3042-3056, client.cpp:2734-2738, twping.cpp:68-69).",
+      "formal_role": "hypothesis",
+      "lean_expr": "different_objects(pBuffer, ptr(variable(_ZN8CNetBase14ms_DataLogRecvE))) ∧ different_objects(pPacket, ptr(variable(_ZN8CNetBase14ms_DataLogRecvE))) ∧ different_objects(Sixup, ptr(variable(_ZN8CNetBase14ms_DataLogRecvE))) ∧ different_objects(pSecurityToken, ptr(variable(_ZN8CNetBase14ms_DataLogRecvE))) ∧ different_objects(pResponseToken, ptr(variable(_ZN8CNetBase14ms_DataLogRecvE))) ∧ different_objects(pDecompressed, ptr(variable(_ZN8CNetBase14ms_DataLogRecvE)))",
+      "origin": "model",
+      "source_refs": [
+        "src/base/io.cpp:22-79",
+        "src/engine/shared/network_server.cpp:645-712",
+        "src/engine/shared/network_client.cpp:77-113",
+        "src/engine/server/server.cpp:3039-3060",
+        "src/engine/client/client.cpp:2733-2740",
+        "src/tools/twping.cpp:66-70",
+        "src/base/net.cpp:1163-1240"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10CNetClient4RecvEP9CNetChunkPib",
+          "sha256": "b9d1fc22d6129e57d200f15ac784ad32569d0350663cb9e160e0a07decd3b5a5"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10CNetServer4RecvEP9CNetChunkPi",
+          "sha256": "9d8f94b9ae3c2dc0181ff52f2efb6271f20b9786619ff6d907c92d3c93872353"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase12UnpackPacketEPhiP19CNetPacketConstructRbbPiS4_Pb",
+          "sha256": "0790771fe16631a0cd19cc7fe2f6abab0f07b4171efabb64e13c037bc5a46d93"
         }
       ],
       "keepers": null
@@ -3494,12 +3268,12 @@
         {
           "kind": "direct_callers",
           "subject": "_Z21PickupType_SixToSevenii",
-          "sha256": "f6d23214c2d7512a9f9ba5e2d5d2ae8c280d931c52449bc4877b5e531801f02c"
+          "sha256": "ec62c8f72006e3856c9a1c837521f9a9bf4094f7a991504dfdc8bd6ed25246c6"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CGameContext10SnapPickupERK12CSnapContextiRK12vector2_baseIfEiiii",
-          "sha256": "8de33b6acf98f16f9adf6940858dbdd1ddc9059567934af2c878185bfd590947"
+          "sha256": "9b46e525e0e6cdb113e20f82ef895f9215f2b5a1ba2c1ca63d5a4eaa54ee8c92"
         }
       ],
       "keepers": null
@@ -3507,21 +3281,22 @@
     {
       "assumption_id": "TOKEN-CACHE-SOCKET",
       "kind": "data_invariant",
-      "statement": "The class keeps this fact: the stored socket is the open one that Init got. It is a block of its own from malloc and not part of the cache. This holds when Init returns. If it holds before a call of any other method, it holds after that call. An assignment ends it. In this build, only these functions write CNetTokenCache.m_Socket through a pointer, reference or object of the class: CNetTokenCache::Init (network.cpp:549), CNetTokenCache::operator= (network.h:577), CNetClient::Open (network_client.cpp:13).",
+      "statement": "The class keeps this fact: the stored socket is the open one that Init got. It is a block of its own from malloc and not part of the cache. Its first field holds the kinds of address that it has a socket for, at most 15. This holds when Init returns. If it holds before a call of any other method, it holds after that call. An assignment ends it. In this build, only these functions write CNetTokenCache.m_Socket through a pointer, reference or object of the class: CNetTokenCache::Init (network.cpp:549), CNetTokenCache::operator= (network.h:577), CNetClient::Open (network_client.cpp:13).",
       "guarantor": "component_owner",
-      "guarantor_detail": "Only Init stores the socket (network.cpp:549-552). The member is private and has no value before that (network.h:606). An assignment copies the member of the other cache.",
+      "guarantor_detail": "Only Init stores the socket (network.cpp:549-552). The member is private and has no value before that (network.h:606). An assignment copies the member of the other cache. net_udp_create adds only 1, 2, 4 and 8 to the first field (net.cpp:927-1036).",
       "formal_role": "hypothesis",
-      "lean_expr": "initialized(this_ + 0, 8) ∧ from_malloc(ptr(this_)) ∧ writable(ptr(this_), 205856) ∧ separate(this_, 56, ptr(this_), 205856)",
+      "lean_expr": "initialized(this_ + 0, 8) ∧ from_malloc(ptr(this_)) ∧ u32(ptr(this_)) ≤ 15 ∧ writable(ptr(this_), 205856) ∧ separate(this_, 56, ptr(this_), 205856)",
       "origin": "model",
       "source_refs": [
         "src/engine/shared/network.cpp:549-659",
-        "src/engine/shared/network.h:577-609"
+        "src/engine/shared/network.h:577-609",
+        "src/base/net.cpp:927-1036"
       ],
       "describes": [
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
+          "sha256": "c6fbd1793587e747ac341c3c819f626f3e0fcd156ce59b9741f23dd596cc0b41"
         }
       ],
       "keepers": {
@@ -3552,21 +3327,21 @@
     {
       "assumption_id": "TOKEN-CACHE-OPEN",
       "kind": "caller_obligation",
-      "statement": "CNetTokenCache::Init gets a socket that net_udp_create opened and that was not closed yet. It is not part of the cache.",
+      "statement": "CNetTokenCache::Init gets a socket that net_udp_create opened and that was not closed yet. It is not part of the cache, and its first field is at most 15.",
       "guarantor": "caller",
-      "guarantor_detail": "CNetClient::Open calls Init with a socket that it just opened, and returns before that if there is none (network_client.cpp:13-31). net_udp_create gets the memory from malloc (net.cpp:927-934).",
+      "guarantor_detail": "CNetClient::Open calls Init with a socket that it just opened, and returns before that if there is none (network_client.cpp:13-31). net_udp_create gets the memory from malloc and adds only 1, 2, 4 and 8 to the first field (net.cpp:927-1036).",
       "formal_role": "hypothesis",
-      "lean_expr": "from_malloc(Socket) ∧ writable(Socket, 205856) ∧ separate(this_, 56, Socket, 205856)",
+      "lean_expr": "from_malloc(Socket) ∧ u32(Socket) ≤ 15 ∧ writable(Socket, 205856) ∧ separate(this_, 56, Socket, 205856)",
       "origin": "model",
       "source_refs": [
         "src/engine/shared/network_client.cpp:13-31",
-        "src/base/net.cpp:927-934"
+        "src/base/net.cpp:927-1036"
       ],
       "describes": [
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache4InitEP18NETSOCKET_INTERNAL",
-          "sha256": "642a8a0dafeedfec236943776fe938ae7a5361a893c5743479a8b1c10123f47c"
+          "sha256": "21c6d7cec6ade3d5afbcd583c442a628c23f075bf91517a1356b8e2b6433c59d"
         }
       ],
       "keepers": null
@@ -3591,22 +3366,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache10FetchTokenEP7NETADDR",
-          "sha256": "3e8c4ce74745e1652fc19fe6a32ef77fe54de2b7c8376aea10e9740566e8051b"
+          "sha256": "6a45cdbcdaf9861f84d982afe8fc8317c78e96fe5d89bd7f677f9666317f3d2a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache18SendPacketConnlessEP9CNetChunk",
-          "sha256": "e85b833a4406a329ef2345d7123bdafe9bea4a77bb456c61a7816cdc602e0b9a"
+          "sha256": "97957d7e331029c7b0b87f2237baaae936a708a8721039efc638ff4a91af8026"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache4InitEP18NETSOCKET_INTERNAL",
-          "sha256": "642a8a0dafeedfec236943776fe938ae7a5361a893c5743479a8b1c10123f47c"
+          "sha256": "21c6d7cec6ade3d5afbcd583c442a628c23f075bf91517a1356b8e2b6433c59d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache8AddTokenEPK7NETADDRj",
-          "sha256": "ca6aeb7e4d84495c154dd6f1234ab87133c523ca2380598cce65663d9e673b3d"
+          "sha256": "1303e0925ac28bd9eb8815e48750d6ad589443281213cf6951294a41049f1c04"
         }
       ],
       "keepers": null
@@ -3629,12 +3404,36 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient4SendEP9CNetChunk",
-          "sha256": "862cb043255c0fe021a92f79bfcbb9055962f468797a00c4bdc88f9541938f6a"
+          "sha256": "d361aaca8359ddce95e316b5d21b8929565d15df600a92ceb3c73fe4c8608313"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache18SendPacketConnlessEP9CNetChunk",
-          "sha256": "e85b833a4406a329ef2345d7123bdafe9bea4a77bb456c61a7816cdc602e0b9a"
+          "sha256": "97957d7e331029c7b0b87f2237baaae936a708a8721039efc638ff4a91af8026"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "TOKEN-CACHE-CHUNK-APART",
+      "kind": "caller_obligation",
+      "statement": "Neither the chunk given to CNetTokenCache::SendPacketConnless nor its data is part of the file for the network log of sent packets.",
+      "guarantor": "caller",
+      "guarantor_detail": "CNetClient::Send passes on the chunks of the client's server browser (network_client.cpp:159-170). They are local variables, and so is their data (serverbrowser.cpp:1031-1060, 1125-1151). fopen allocates the file.",
+      "formal_role": "hypothesis",
+      "lean_expr": "different_objects(pChunk, ptr(variable(_ZN8CNetBase14ms_DataLogSentE))) ∧ different_objects(ptr(pChunk + 40), ptr(variable(_ZN8CNetBase14ms_DataLogSentE)))",
+      "origin": "model",
+      "source_refs": [
+        "src/base/io.cpp:22-79",
+        "src/engine/shared/network_client.cpp:159-190",
+        "src/engine/client/serverbrowser.cpp:1031-1060",
+        "src/engine/client/serverbrowser.cpp:1125-1151"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN14CNetTokenCache18SendPacketConnlessEP9CNetChunk",
+          "sha256": "97957d7e331029c7b0b87f2237baaae936a708a8721039efc638ff4a91af8026"
         }
       ],
       "keepers": null
@@ -3658,27 +3457,50 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClient4SendEP9CNetChunk",
-          "sha256": "862cb043255c0fe021a92f79bfcbb9055962f468797a00c4bdc88f9541938f6a"
+          "sha256": "d361aaca8359ddce95e316b5d21b8929565d15df600a92ceb3c73fe4c8608313"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache10FetchTokenEP7NETADDR",
-          "sha256": "3e8c4ce74745e1652fc19fe6a32ef77fe54de2b7c8376aea10e9740566e8051b"
+          "sha256": "6a45cdbcdaf9861f84d982afe8fc8317c78e96fe5d89bd7f677f9666317f3d2a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache18SendPacketConnlessEP9CNetChunk",
-          "sha256": "e85b833a4406a329ef2345d7123bdafe9bea4a77bb456c61a7816cdc602e0b9a"
+          "sha256": "97957d7e331029c7b0b87f2237baaae936a708a8721039efc638ff4a91af8026"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache8AddTokenEPK7NETADDRj",
-          "sha256": "ca6aeb7e4d84495c154dd6f1234ab87133c523ca2380598cce65663d9e673b3d"
+          "sha256": "1303e0925ac28bd9eb8815e48750d6ad589443281213cf6951294a41049f1c04"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache8GetTokenEPK7NETADDR",
-          "sha256": "b5c986df1cec33aae886fa1c8be114fd4000829bc5549cc51bf56842a0ceb31c"
+          "sha256": "4c84462ab465d7d1842c84cae25089aa27d282199acf4d744afeaa9e420ff207"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "TOKEN-CACHE-ADDRESS-APART",
+      "kind": "caller_obligation",
+      "statement": "The address given to CNetTokenCache::FetchToken is no part of the file for the network log of sent packets.",
+      "guarantor": "caller",
+      "guarantor_detail": "SendPacketConnless passes the address in its chunk (network.cpp:564), and CNetClient::Recv a local variable (network_client.cpp:77-141). fopen allocates the file.",
+      "formal_role": "hypothesis",
+      "lean_expr": "different_objects(pAddr, ptr(variable(_ZN8CNetBase14ms_DataLogSentE)))",
+      "origin": "model",
+      "source_refs": [
+        "src/base/io.cpp:22-79",
+        "src/engine/shared/network.cpp:554-586",
+        "src/engine/shared/network_client.cpp:77-141"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN14CNetTokenCache10FetchTokenEP7NETADDR",
+          "sha256": "6a45cdbcdaf9861f84d982afe8fc8317c78e96fe5d89bd7f677f9666317f3d2a"
         }
       ],
       "keepers": null
@@ -3699,7 +3521,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache8AddTokenEPK7NETADDRj",
-          "sha256": "ca6aeb7e4d84495c154dd6f1234ab87133c523ca2380598cce65663d9e673b3d"
+          "sha256": "1303e0925ac28bd9eb8815e48750d6ad589443281213cf6951294a41049f1c04"
         }
       ],
       "keepers": null
@@ -3724,32 +3546,32 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClientC2Ev",
-          "sha256": "4a212ea84f8fbbcc55ec4bc6ea35f2ca008a66ee847ce505cd54e272e9f76c80"
+          "sha256": "23e9d91052f7b26d7bfd4e48722166faae3892850674c22c575ffe1bd2747b5f"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache10FetchTokenEP7NETADDR",
-          "sha256": "3e8c4ce74745e1652fc19fe6a32ef77fe54de2b7c8376aea10e9740566e8051b"
+          "sha256": "6a45cdbcdaf9861f84d982afe8fc8317c78e96fe5d89bd7f677f9666317f3d2a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache18SendPacketConnlessEP9CNetChunk",
-          "sha256": "e85b833a4406a329ef2345d7123bdafe9bea4a77bb456c61a7816cdc602e0b9a"
+          "sha256": "97957d7e331029c7b0b87f2237baaae936a708a8721039efc638ff4a91af8026"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache6UpdateEv",
-          "sha256": "ffda9756325328d9023bd8b94438789d487fcf205785090c82558a9af15326f7"
+          "sha256": "a92fd7b757e76048a912b308cd0268ce8b7acecad9012cbcd214355fa5c5c57d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache8AddTokenEPK7NETADDRj",
-          "sha256": "ca6aeb7e4d84495c154dd6f1234ab87133c523ca2380598cce65663d9e673b3d"
+          "sha256": "1303e0925ac28bd9eb8815e48750d6ad589443281213cf6951294a41049f1c04"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN7CClientC2Ev",
-          "sha256": "e5e93dcbd40005c346fcc8f1393dc6d677382f6d488701144a27110aff96d878"
+          "sha256": "f5df619b1e407167495b362bfeaa7a7232f3315179966ca69ef724c5e5bb1144"
         }
       ],
       "keepers": null
@@ -3771,7 +3593,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
+          "sha256": "c6fbd1793587e747ac341c3c819f626f3e0fcd156ce59b9741f23dd596cc0b41"
         }
       ],
       "keepers": {
@@ -3824,7 +3646,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
+          "sha256": "c6fbd1793587e747ac341c3c819f626f3e0fcd156ce59b9741f23dd596cc0b41"
         }
       ],
       "keepers": {
@@ -3877,7 +3699,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
+          "sha256": "c6fbd1793587e747ac341c3c819f626f3e0fcd156ce59b9741f23dd596cc0b41"
         }
       ],
       "keepers": {
@@ -3929,7 +3751,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCacheaSEOS_",
-          "sha256": "9578ed0bd8058a83acc881e9f73ad9bb7ffc163a47d9f741228ebec46dcb6b4e"
+          "sha256": "8a2fcaa62fb0d01b933ca35d09430e79a3c2439c2c06fb6dc74e9b361bc41419"
         },
         {
           "kind": "function_closure",
@@ -3955,7 +3777,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZZN14CNetTokenCache18SendPacketConnlessEP9CNetChunkENK3$_0clEj@src/engine/shared/network.cpp",
-          "sha256": "1576ef00ac3d01b179be9977cfa2c1b7e04f8cff3195aa13ead73c3ce603e443"
+          "sha256": "420f44911e5e0c8772033b7548fb1fd51e6eba3ae71e7ad6f85baf43c3656817"
         }
       ],
       "keepers": null
@@ -3963,7 +3785,7 @@
     {
       "assumption_id": "TOKEN-EXPIRY",
       "kind": "caller_obligation",
-      "statement": "The function that compares a token's time with the current time runs only inside Update, and both times are set.",
+      "statement": "Update makes the function that compares a token's time with the current time, and hands it only to std::remove_if, together with the entries of the list. So it runs only inside Update, and both times are set.",
       "guarantor": "caller",
       "guarantor_detail": "Update sets the current time, makes this function and gives it to std::remove_if for the entries of the list (network.cpp:644-650). AddToken sets the time of every entry (593-622).",
       "formal_role": "hypothesis",
@@ -3974,14 +3796,14 @@
       ],
       "describes": [
         {
+          "kind": "direct_callers",
+          "subject": "_ZN14CNetTokenCache6UpdateEv",
+          "sha256": "a92fd7b757e76048a912b308cd0268ce8b7acecad9012cbcd214355fa5c5c57d"
+        },
+        {
           "kind": "function_closure",
           "subject": "_ZN14CNetTokenCache6UpdateEv",
           "sha256": "658b02762c93934006b415b7858a1f668ff785ccd163f13ac9bdd6248ec7f017"
-        },
-        {
-          "kind": "program",
-          "subject": "program",
-          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": null
@@ -3989,7 +3811,7 @@
     {
       "assumption_id": "PACKET-EXPIRY",
       "kind": "caller_obligation",
-      "statement": "The function that compares a saved packet's time with the current time runs only inside Update, and both times are set.",
+      "statement": "Update makes the function that compares a saved packet's time with the current time, and hands it only to std::remove_if, together with the entries of the list. So it runs only inside Update, and both times are set.",
       "guarantor": "caller",
       "guarantor_detail": "Update sets the current time, makes this function and gives it to std::remove_if for the entries of the list (network.cpp:644-659). SendPacketConnless sets the time of every entry (566-585).",
       "formal_role": "hypothesis",
@@ -4001,17 +3823,74 @@
       ],
       "describes": [
         {
+          "kind": "direct_callers",
+          "subject": "_ZN14CNetTokenCache6UpdateEv",
+          "sha256": "a92fd7b757e76048a912b308cd0268ce8b7acecad9012cbcd214355fa5c5c57d"
+        },
+        {
           "kind": "function_closure",
           "subject": "_ZN14CNetTokenCache6UpdateEv",
           "sha256": "658b02762c93934006b415b7858a1f668ff785ccd163f13ac9bdd6248ec7f017"
-        },
-        {
-          "kind": "program",
-          "subject": "program",
-          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
         }
       ],
       "keepers": null
+    },
+    {
+      "assumption_id": "LOG-LINE-CHANGES",
+      "kind": "library_behavior",
+      "statement": "The server can send a log line to its administrators before the logging function returns. That ends in SendPacket, which writes the packet to the open file for sent packets. Apart from global variables, this file is the only memory the call changes that OpenLog and CloseLog can reach. The call closes no file, and it releases nothing that the two use. Nothing changes later either, because lines are sent only during such calls on the main thread. The line reaches SendPacket through the connections of the administrators. OpenLog and CloseLog change no connection, so what the connections keep between calls holds then. The other programs send no line, so the file does not change there.",
+      "guarantor": "library",
+      "guarantor_detail": "CServerLogger::Log keeps the lines of other threads until the main thread logs (server_logger.cpp:12-41). CServer sends a line to each administrator with SendMsg (server.cpp:660-670, 1489-1515). It goes through CNetServer::Send, QueueChunk and Flush to SendPacket (network_server.cpp:770-803, network_conn.cpp:121-202, network.cpp:223-270).",
+      "formal_role": "hypothesis",
+      "lean_expr": null,
+      "origin": "model",
+      "source_refs": [
+        "src/engine/server/server_logger.cpp:12-41",
+        "src/engine/server/server.cpp:660-670",
+        "src/engine/server/server.cpp:1489-1515",
+        "src/engine/shared/network_server.cpp:770-803",
+        "src/engine/shared/network_conn.cpp:121-202",
+        "src/engine/shared/network.cpp:223-270",
+        "src/engine/shared/network.cpp:494-532"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN14CConsoleLogger3LogEPK11CLogMessage",
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN16CAssertionLogger3LogEPK11CLogMessage",
+          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
+        },
+        {
+          "kind": "library",
+          "subject": "sendto",
+          "sha256": "f769d2ff6d102a44d965fd01bed6dbcaf990ff194c2ff1dc022b241eb65b347c"
+        }
+      ],
+      "keepers": null,
+      "elsewhere": [
+        {
+          "function_ids": [
+            "CNetBase.OpenLog:96c0b9f337",
+            "CNetBase.CloseLog:a9d5953afb"
+          ],
+          "lean_expr": "with file = ptr(variable(_ZN8CNetBase14ms_DataLogSentE)); changes file, 216 if file ≠ null",
+          "keeps": [
+            "SENT-LOG-FILE"
+          ],
+          "runs": [
+            "CNetBase.SendPacket:828bfabf1f"
+          ]
+        }
+      ]
     },
     {
       "assumption_id": "OBJECT-CHuffman",
@@ -4027,27 +3906,27 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN8CHuffman13ConstructTreeEPKj",
-          "sha256": "3013f8dfc34c6210a7cc0cc484e3adc7bd328ec5eb0b9ac38ceafc8f398659f9"
+          "sha256": "092671ac02010e2790a8f3922c30b33081e6d0f543c39f17ae24b30a99385807"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CHuffman16SetBitsRecursiveEPNS_5CNodeEij",
-          "sha256": "d436a02e220a90008ff6fbba20abc1fc7132812beef9a856cab025090b8db1c3"
+          "sha256": "d34adfa83c8af31392929335045bc91a564a1d0938f4067f1a87e4132d33a2ba"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CHuffman4InitEv",
-          "sha256": "688c5d829f4aec2642479bf6cfbf96fecf6b91fba6d32885be1d3f21697ff0da"
+          "sha256": "2a085d1aa4c2319f8be7fd619b8190149de0714de628651d93b2ee3a82db2921"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK8CHuffman10DecompressEPKviPvi",
-          "sha256": "224ca637f3066377a24a60d43682de9caf28662baeb0f6c95506bebe44e205c7"
+          "sha256": "b016e3ecd40b59b9e3a90c4333c0ddb6961529fff9b01f05268bf7c101899c97"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK8CHuffman8CompressEPKviPvi",
-          "sha256": "eccb46367295a12d7e6e1484caa76c62f0c5b673a7c2f0efa43a1c98efbed8ae"
+          "sha256": "1adc392a27aa47ef43289355534204b738ba6cdd3a4f1f46c86ac77dfd308201"
         }
       ],
       "keepers": null
@@ -4066,79 +3945,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CNetChunk16AssertSizeSanityEv",
-          "sha256": "1b7baf0cbaf290d7c773d116f8e0fe60e01a05cd563bae815c7e4a7900be664d"
-        }
-      ],
-      "keepers": null
-    },
-    {
-      "assumption_id": "OBJECT-CPacketChunkUnpacker",
-      "kind": "caller_obligation",
-      "statement": "A CPacketChunkUnpacker method is only called on a live object of that class. The object has 1472 live bytes, aligned to 8, and it stays alive until the method returns. It may be written unless the method is const.",
-      "guarantor": "caller",
-      "guarantor_detail": "C++ requires it of every call. The callers use members of longer-lived objects or their own local variables.",
-      "formal_role": "hypothesis",
-      "lean_expr": "writable(this_, 1472) ∧ aligned(this_, 8)",
-      "origin": "model",
-      "source_refs": [],
-      "describes": [
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN20CPacketChunkUnpacker10FeedPacketERK7NETADDRRK19CNetPacketConstructP14CNetConnectioni",
-          "sha256": "33b39c10f72129ea1b68223252ee940138ec51d67f0da20906d794d3baaddaed"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN20CPacketChunkUnpacker15UnpackNextChunkEP9CNetChunk",
-          "sha256": "33faa23b06141c306b1a990f7fef73d4a56bc39430858853f232e950f1351491"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN20CPacketChunkUnpacker5ResetEv",
-          "sha256": "2a5284eb009b29190ae286f49cf31a345489f466e0a164ded848877404a534f1"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN20CPacketChunkUnpackerC2Ev",
-          "sha256": "dcfff3a5adf190009bf9bc3a6d94d6ff22d83f282b0de047aca8fe2f63886f8f"
-        }
-      ],
-      "keepers": null
-    },
-    {
-      "assumption_id": "REFERENCE-Addr-24",
-      "kind": "caller_obligation",
-      "statement": "The reference argument `Addr` always refers to a live object. The object has 24 live bytes, aligned to 4, and it stays alive until the function returns. It may be written unless the reference is to const.",
-      "guarantor": "caller",
-      "guarantor_detail": "C++ requires it of every call. The callers use members of longer-lived objects or their own local variables.",
-      "formal_role": "hypothesis",
-      "lean_expr": "readable(Addr, 24) ∧ aligned(Addr, 4)",
-      "origin": "model",
-      "source_refs": [],
-      "describes": [
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN20CPacketChunkUnpacker10FeedPacketERK7NETADDRRK19CNetPacketConstructP14CNetConnectioni",
-          "sha256": "33b39c10f72129ea1b68223252ee940138ec51d67f0da20906d794d3baaddaed"
-        }
-      ],
-      "keepers": null
-    },
-    {
-      "assumption_id": "REFERENCE-Packet-1420",
-      "kind": "caller_obligation",
-      "statement": "The reference argument `Packet` always refers to a live object. The object has 1420 live bytes, aligned to 4, and it stays alive until the function returns. It may be written unless the reference is to const.",
-      "guarantor": "caller",
-      "guarantor_detail": "C++ requires it of every call. The callers use members of longer-lived objects or their own local variables.",
-      "formal_role": "hypothesis",
-      "lean_expr": "readable(Packet, 1420) ∧ aligned(Packet, 4)",
-      "origin": "model",
-      "source_refs": [],
-      "describes": [
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN20CPacketChunkUnpacker10FeedPacketERK7NETADDRRK19CNetPacketConstructP14CNetConnectioni",
-          "sha256": "33b39c10f72129ea1b68223252ee940138ec51d67f0da20906d794d3baaddaed"
+          "sha256": "894f291baf1c58107452718a3f490df476bb1e7a2667490c85f1daf24cc56bc3"
         }
       ],
       "keepers": null
@@ -4157,7 +3964,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase12UnpackPacketEPhiP19CNetPacketConstructRbbPiS4_Pb",
-          "sha256": "cde66047a140165fde21b6d1e69005379a88f66331240b3e8f3c9d173b414364"
+          "sha256": "0790771fe16631a0cd19cc7fe2f6abab0f07b4171efabb64e13c037bc5a46d93"
         }
       ],
       "keepers": null
@@ -4176,12 +3983,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15CNetChunkHeader6UnpackEPhi",
-          "sha256": "edda796ce4d722e06b8d589e620cdd52914ffee339ec8826bcda39b45f7bf0ad"
+          "sha256": "2127c54fdf64b7ec7aefe3e8eef6d0fe92ff019c052cc4e79c329fc0367fe8fd"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK15CNetChunkHeader4PackEPhi",
-          "sha256": "0fd1705cdecd11da4c07b54afe4fe029f3761bb28e5c760f96c9b384437cf520"
+          "sha256": "425d5a36daf89a6d18b9f9cd96b5843ee21e537b7cb771b09f691d1092bdb909"
         }
       ],
       "keepers": null
@@ -4200,37 +4007,37 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache10FetchTokenEP7NETADDR",
-          "sha256": "3e8c4ce74745e1652fc19fe6a32ef77fe54de2b7c8376aea10e9740566e8051b"
+          "sha256": "6a45cdbcdaf9861f84d982afe8fc8317c78e96fe5d89bd7f677f9666317f3d2a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache13GenerateTokenEv",
-          "sha256": "a969b6ac9d709242b4df158f00201d50dfe7d0320c714ae5bd6f3d3ec82ed905"
+          "sha256": "3f2a98f1b5e740d5fdbbd001af12f51d5207fcf74550e8daf456c27c8d364181"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache18SendPacketConnlessEP9CNetChunk",
-          "sha256": "e85b833a4406a329ef2345d7123bdafe9bea4a77bb456c61a7816cdc602e0b9a"
+          "sha256": "97957d7e331029c7b0b87f2237baaae936a708a8721039efc638ff4a91af8026"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache4InitEP18NETSOCKET_INTERNAL",
-          "sha256": "642a8a0dafeedfec236943776fe938ae7a5361a893c5743479a8b1c10123f47c"
+          "sha256": "21c6d7cec6ade3d5afbcd583c442a628c23f075bf91517a1356b8e2b6433c59d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache6UpdateEv",
-          "sha256": "ffda9756325328d9023bd8b94438789d487fcf205785090c82558a9af15326f7"
+          "sha256": "a92fd7b757e76048a912b308cd0268ce8b7acecad9012cbcd214355fa5c5c57d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache8AddTokenEPK7NETADDRj",
-          "sha256": "ca6aeb7e4d84495c154dd6f1234ab87133c523ca2380598cce65663d9e673b3d"
+          "sha256": "1303e0925ac28bd9eb8815e48750d6ad589443281213cf6951294a41049f1c04"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache8GetTokenEPK7NETADDR",
-          "sha256": "b5c986df1cec33aae886fa1c8be114fd4000829bc5549cc51bf56842a0ceb31c"
+          "sha256": "4c84462ab465d7d1842c84cae25089aa27d282199acf4d744afeaa9e420ff207"
         },
         {
           "kind": "direct_callers",
@@ -4240,12 +4047,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCacheD2Ev",
-          "sha256": "ad826520dc366e74cb2261be0396959cb19cbc932dcaadfa6ce8dcb197003a88"
+          "sha256": "2df9ef41d98ca05a8fe52bd2ca34e23b838269b59750f7459e5ccc974a7e2993"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCacheaSEOS_",
-          "sha256": "9578ed0bd8058a83acc881e9f73ad9bb7ffc163a47d9f741228ebec46dcb6b4e"
+          "sha256": "8a2fcaa62fb0d01b933ca35d09430e79a3c2439c2c06fb6dc74e9b361bc41419"
         }
       ],
       "keepers": null
@@ -4264,7 +4071,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZZN14CNetTokenCache18SendPacketConnlessEP9CNetChunkENK3$_0clEj@src/engine/shared/network.cpp",
-          "sha256": "1576ef00ac3d01b179be9977cfa2c1b7e04f8cff3195aa13ead73c3ce603e443"
+          "sha256": "420f44911e5e0c8772033b7548fb1fd51e6eba3ae71e7ad6f85baf43c3656817"
         }
       ],
       "keepers": null
@@ -4345,7 +4152,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCacheaSEOS_",
-          "sha256": "9578ed0bd8058a83acc881e9f73ad9bb7ffc163a47d9f741228ebec46dcb6b4e"
+          "sha256": "8a2fcaa62fb0d01b933ca35d09430e79a3c2439c2c06fb6dc74e9b361bc41419"
         }
       ],
       "keepers": null
@@ -4364,7 +4171,7 @@
         {
           "kind": "direct_callers",
           "subject": "_Z21PickupType_SevenToSixiRiS_",
-          "sha256": "637354600cd1bed5cafa755e73a7826b7793898f0741b872c665614d16611490"
+          "sha256": "152086367e3eaf2b9ddae5334e82f3155747fcea973045ba8fc65e56cb51c79e"
         }
       ],
       "keepers": null
@@ -4383,7 +4190,7 @@
         {
           "kind": "direct_callers",
           "subject": "_Z21PickupType_SevenToSixiRiS_",
-          "sha256": "637354600cd1bed5cafa755e73a7826b7793898f0741b872c665614d16611490"
+          "sha256": "152086367e3eaf2b9ddae5334e82f3155747fcea973045ba8fc65e56cb51c79e"
         }
       ],
       "keepers": null
@@ -4467,11 +4274,11 @@
     {
       "assumption_id": "external:_Z7dbg_msgPKcS0_z",
       "kind": "library_behavior",
-      "statement": "`dbg_msg` returns nothing. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. The function hands the line to the installed logger. No memory of the UDP code changes except through that logger. In the game client, two loggers store the line in their own ring buffers. On the server, the logger sends the line to administrators, to a client whose command is running, and to console clients during the call. That can change m_Construct, m_Sequence, m_LastSendTime and m_Buffer with its blocks in a client's CNetConnection, m_State and m_aErrorString of a console connection, the socket's flag `broken`, and what the open files of the network log hold. Which files are open stays the same, and so do g_UuidManager and the Huffman coder CNetBase::ms_Huffman. A formal text can only name memory that an argument or a variable leads to, so this one treats the rest as unchanged. This makes no difference to a function whose result and memory use do not depend on it after the call. No statement may claim that this memory stays the same. The functions of this contract read none of that memory after a log line, with two exceptions. `CPacketChunkUnpacker::UnpackNextChunk` sets one bit in the flags of the packet that its connection is building. Everything else that it reads from the connection stays the same. `CNetBase::CloseLog` closes a file of the network log, which stays open until then. Neither the result of these two functions nor the memory they use depends on what a log line changes.",
+      "statement": "`dbg_msg` returns nothing. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. The function hands the line to the installed logger. No memory of the UDP code changes except through that logger. In the game client, two loggers store the line in their own ring buffers. On the server, the logger sends the line to administrators, to a client whose command is running, and to console clients during the call. That can change m_Construct, m_Sequence, m_LastSendTime and m_Buffer with its blocks in a client's CNetConnection, m_State and m_aErrorString of a console connection, the socket's flag `broken`, and what the open files of the network log hold. Which files are open stays the same, and so do g_UuidManager and the Huffman coder CNetBase::ms_Huffman. Here only OpenLog and CloseLog call it. OpenLog stores a file before it logs and reads nothing of it afterwards. CloseLog logs while the file is still open and closes it then. LOG-LINE-CHANGES says which memory a line can change for them.",
       "guarantor": "library",
       "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing. No logger writes the four variables that the formal text names.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1); format arg2; ensures unchanged(variable(_ZN8CNetBase14ms_DataLogSentE), 8) ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogRecvE), 8) ∧ unchanged(variable(_ZN8CNetBase10ms_HuffmanE), 16416) ∧ unchanged(variable(g_UuidManager), 48)",
+      "lean_expr": "returns; requires terminated(arg1); format arg2; ensures unchanged(variable(_ZN8CNetBase14ms_DataLogSentE), 8) ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogRecvE), 8) ∧ unchanged(variable(_ZN8CNetBase10ms_HuffmanE), 16416) ∧ unchanged(variable(g_UuidManager), 48); changes elsewhere",
       "origin": "model",
       "source_refs": [
         "src/base/dbg.cpp:57-63",
@@ -4492,9 +4299,7 @@
         "src/engine/shared/network_console_conn.cpp:171-203",
         "src/engine/server/server.cpp:214-221",
         "src/game/server/gamecontext.cpp:68-82",
-        "src/engine/shared/network.cpp:98-131",
-        "src/engine/shared/network.cpp:494-532",
-        "src/engine/shared/network_conn.cpp:116-119"
+        "src/engine/shared/network.cpp:494-532"
       ],
       "describes": [
         {
@@ -4523,7 +4328,10 @@
           "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
-      "keepers": null
+      "keepers": null,
+      "limits": [
+        "LOG-LINE-CHANGES"
+      ]
     },
     {
       "assumption_id": "external:_Z8time_getv",
@@ -4597,94 +4405,6 @@
           "kind": "library",
           "subject": "fflush",
           "sha256": "f769d2ff6d102a44d965fd01bed6dbcaf990ff194c2ff1dc022b241eb65b347c"
-        }
-      ],
-      "keepers": null
-    },
-    {
-      "assumption_id": "external:_Z7dbg_msgPKcS0_z/d40dee984f",
-      "kind": "library_behavior",
-      "statement": "`dbg_msg` returns nothing. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. The function hands the line to the installed logger. No memory of the UDP code changes except through that logger. In the game client, two loggers store the line in their own ring buffers. On the server, the logger sends the line to administrators, to a client whose command is running, and to console clients during the call. That can change m_Construct, m_Sequence, m_LastSendTime and m_Buffer with its blocks in a client's CNetConnection, m_State and m_aErrorString of a console connection, the socket's flag `broken`, and what the open files of the network log hold. Which files are open stays the same, and so do g_UuidManager and the Huffman coder CNetBase::ms_Huffman. A formal text can only name memory that an argument or a variable leads to, so this one treats the rest as unchanged. This makes no difference to a function whose result and memory use do not depend on it after the call. No statement may claim that this memory stays the same. The functions of this contract read none of that memory after a log line, with two exceptions. `CPacketChunkUnpacker::UnpackNextChunk` sets one bit in the flags of the packet that its connection is building. Everything else that it reads from the connection stays the same. `CNetBase::CloseLog` closes a file of the network log, which stays open until then. Neither the result of these two functions nor the memory they use depends on what a log line changes.",
-      "guarantor": "library",
-      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing. No logger writes the four variables that the formal text names.",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1); format arg2; ensures unchanged(variable(_ZN8CNetBase14ms_DataLogSentE), 8) ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogRecvE), 8) ∧ unchanged(variable(_ZN8CNetBase10ms_HuffmanE), 16416) ∧ unchanged(variable(g_UuidManager), 48)",
-      "origin": "model",
-      "source_refs": [
-        "src/base/dbg.cpp:57-63",
-        "src/base/log.cpp:76-140",
-        "src/engine/shared/network.cpp:490-547",
-        "src/engine/shared/global_uuid_manager.cpp:7-16",
-        "src/engine/server/server_logger.cpp:14-42",
-        "src/engine/server/server.cpp:660-670",
-        "src/engine/server/server.cpp:1496-1515",
-        "src/engine/shared/network_server.cpp:770-803",
-        "src/engine/shared/network_conn.cpp:121-212",
-        "src/game/client/components/console.cpp:54-72",
-        "src/game/client/components/console.cpp:767-778",
-        "src/engine/shared/assertion_logger.cpp:35-44",
-        "src/engine/shared/engine.cpp:33-53",
-        "src/engine/shared/engine.cpp:72-93",
-        "src/engine/shared/econ.cpp:152-169",
-        "src/engine/shared/network_console_conn.cpp:171-203",
-        "src/engine/server/server.cpp:214-221",
-        "src/game/server/gamecontext.cpp:68-82",
-        "src/engine/shared/network.cpp:98-131",
-        "src/engine/shared/network.cpp:494-532",
-        "src/engine/shared/network_conn.cpp:116-119"
-      ],
-      "describes": [
-        {
-          "kind": "function_closure",
-          "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
-          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN14CConsoleLogger3LogEPK11CLogMessage",
-          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN16CAssertionLogger3LogEPK11CLogMessage",
-          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
-        },
-        {
-          "kind": "library",
-          "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
-        }
-      ],
-      "keepers": null
-    },
-    {
-      "assumption_id": "external:dbg_assert_imp/23d5f1ba2f",
-      "kind": "library_behavior",
-      "statement": "It logs the failed condition and stops the process. In between, it calls the registered handler if there is one and no assertion has failed before. It never returns.",
-      "guarantor": "library",
-      "guarantor_detail": "src/base/dbg.cpp:21-50 ends with `__builtin_trap`. `dbg_assert` is active in every build type (src/base/dbg.h:27), so a failed check is an intended stop. Only an exception from the logger or from the handler could leave the function before that (dbg.cpp:32-39).",
-      "formal_role": "ambient",
-      "lean_expr": null,
-      "origin": "model",
-      "source_refs": [
-        "src/base/dbg.cpp:21-50",
-        "src/base/dbg.h:27-34"
-      ],
-      "describes": [
-        {
-          "kind": "function_closure",
-          "subject": "dbg_assert_imp",
-          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
-        },
-        {
-          "kind": "library",
-          "subject": "dbg_assert_imp",
-          "sha256": "1c1ae9e28ddd4026e401f8590c827402b83579a9ed8e85193007158fd9e6fff2"
         }
       ],
       "keepers": null
@@ -4782,7 +4502,7 @@
     },
     {
       "subject": "What the global variables hold that these functions read",
-      "reason": "No condition says yet which values the configuration (g_Config) has or whether the two files of the network log are open. What depends on them stays undecided."
+      "reason": "No condition says yet which values the configuration (g_Config) has or whether the network log is on. What depends on them stays undecided."
     },
     {
       "subject": "Inline functions of the UDP headers that no compiled file calls",
@@ -4791,10 +4511,6 @@
     {
       "subject": "Windows, macOS, 32-bit and websocket builds",
       "reason": "The compiled code comes from one x86-64 Linux build without websockets."
-    },
-    {
-      "subject": "What a connection holds after a function has logged something",
-      "reason": "On a server, the logger sends each line to administrators, to a client whose command is running, and to console clients during the call. In a client's connection, that can change m_Construct, m_Sequence, m_LastSendTime and m_Buffer with its blocks, and in a console connection m_State and m_aErrorString. No condition can name those connections yet, so what they hold after a log line is not described here."
     },
     {
       "subject": "What the Huffman tree and the lookup table contain",

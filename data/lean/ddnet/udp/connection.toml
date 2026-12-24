@@ -1,8 +1,9 @@
 title = "DDNet 20.2.1 UDP stack: one peer's connection, resending and the ring buffer"
-code = '/(network_conn|ringbuffer)\.|/network\.h (CNetConnection|CStaticRingBuffer|CDynamicRingBuffer|CNetConn)'
+code = '/(network_conn|ringbuffer)\.|/network\.h (CNetConnection|CStaticRingBuffer|CDynamicRingBuffer|CNetConn)|/network\.(cpp|h) CPacketChunkUnpacker\b'
 entry = [
   "CNetConnection::Feed", "CNetConnection::QueueChunk", "CNetConnection::Flush", "CNetConnection::Update",
-  "CNetConnection::Disconnect", "CNetConnection::ResumeConnection",
+  "CNetConnection::Disconnect", "CNetConnection::ResumeConnection", "CPacketChunkUnpacker::FeedPacket",
+  "CPacketChunkUnpacker::UnpackNextChunk",
 ]
 every_program = true
 
@@ -15,6 +16,11 @@ own_socket = "ptr(this_ + {CNetConnection.m_Socket})"
 apart_from_socket = "separate($1, $2, {own_socket:}, {NETSOCKET_INTERNAL})"
 # $1 is the address. 1 is IPv4, 2 is IPv6, and 32 is added for Teeworlds 0.7.
 address = "readable($1, {NETADDR}) ∧ aligned($1, 4) ∧ plain($1, {address_bytes:})"
+# The text for a failed map in the game client is in one of these arrays. $1 leads into one of them, or into no variable
+# that can change.
+load_error = "variable(_ZZN7CClient7LoadMapEPKcS1_RKSt8optionalI13SHA256_DIGESTEjE11s_aErrorMsg@src/engine/client/client.cpp)"
+search_error = "variable(_ZZN7CClient13LoadMapSearchEPKcRKSt8optionalI13SHA256_DIGESTEiE11s_aErrorMsg@src/engine/client/client.cpp)"
+lasting_text = "(not_in_variable($1) ∨ in_variable($1, {load_error:}) ∨ in_variable($1, {search_error:}))"
 udp_type = "(u32($1) = 1 ∨ u32($1) = 2)"
 any_type = "(u32($1) = 1 ∨ u32($1) = 2 ∨ u32($1) = 33 ∨ u32($1) = 34)"
 # The socket object has an open socket for the kind of the address $1.
@@ -44,33 +50,38 @@ writable({ring_buffer:$1}, {ring_size:$1}) ∧ aligned({ring_buffer:$1}, 8)
 ∧ {CRingBufferBase::CItem} ≤ {ring_size:$1} ∧ {ring_size:$1} ≤ 1048560
 ∧ separate($1, {CRingBufferBase}, {ring_buffer:$1}, {ring_size:$1})
 ∧ ({ring_flags:$1} = 0 ∨ {ring_flags:$1} = 1)"""
-# $1 is the header of a block, $2 the ring buffer it lies in.
+# The resend buffer of this connection, its memory, and the block that starts j bytes into the memory.
+resend_ring = "this_ + {CNetConnection.m_Buffer}"
+resend_memory = "{resend_ring:} + {CRingBufferBase}"
+resend_block = "this_ + j + {CNetConnection.m_Buffer} + {CRingBufferBase}"
+# $1 is the header of a block that lies in the $3 bytes of memory at $2.
 block_size = "i32($1 + {CRingBufferBase::CItem.m_Size})"
 block_header = """
-writable($1, {CRingBufferBase::CItem}) ∧ initialized($1, {CRingBufferBase::CItem}) ∧ aligned($1, 8) ∧ u32($1 + {CRingBufferBase::CItem.m_Free}) ≤ 1
+initialized($1, {CRingBufferBase::CItem}) ∧ aligned($1, 8) ∧ u32($1 + {CRingBufferBase::CItem.m_Free}) ≤ 1
 ∧ {CRingBufferBase::CItem} ≤ {block_size:$1}"""
-block = """
-{block_header:$1} ∧ 0 ≤ distance({ring_buffer:$2}, $1)
-∧ distance({ring_buffer:$2}, $1) + {block_size:$1} ≤ {ring_size:$2}"""
-# The block $3 before block $1, and the block $3 after block $1.
-joined_before = """
-($3 = null → $1 = {ring_first:$2})
-∧ ($3 ≠ null → {block:$3|$2} ∧ ptr($3 + {CRingBufferBase::CItem.m_pNext}) = $1 ∧ $3 + {block_size:$3} = $1)"""
-joined_after = """
-($3 = null → $1 = {ring_last:$2})
-∧ ($3 ≠ null → {block:$3|$2} ∧ ptr($3 + {CRingBufferBase::CItem.m_pPrev}) = $1 ∧ $1 + {block_size:$1} = $3)"""
-before_block = "{joined_before:$1|$2|ptr($1 + {CRingBufferBase::CItem.m_pPrev})}"
-after_block = "{joined_after:$1|$2|ptr($1 + {CRingBufferBase::CItem.m_pNext})}"
+block = "{block_header:$1} ∧ 0 ≤ distance($2, $1) ∧ distance($2, $1) + {block_size:$1} ≤ $3"
+# In these, $1 is the CRingBufferBase, and its memory has $3 bytes at $2.
 ring_ends = """
-{ring_first:$1} = {ring_buffer:$1} ∧ {block:{ring_first:$1}|$1} ∧ ptr({ring_first:$1} + {CRingBufferBase::CItem.m_pPrev}) = null
-∧ {block_header:{ring_last:$1}} ∧ 0 ≤ distance({ring_buffer:$1}, {ring_last:$1}) ∧ ptr({ring_last:$1} + {CRingBufferBase::CItem.m_pNext}) = null
-∧ {ring_last:$1} + {block_size:{ring_last:$1}} = {ring_buffer:$1} + {ring_size:$1}"""
-ring_positions = "{block:{ring_produce:$1}|$1} ∧ {block:{ring_consume:$1}|$1}"
-first_link = "{after_block:{ring_first:$1}|$1}"
+{ring_first:$1} = $2 ∧ {block_header:$2} ∧ {block_size:$2} ≤ $3 ∧ ptr($2 + {CRingBufferBase::CItem.m_pPrev}) = null
+∧ {block_header:{ring_last:$1}} ∧ 0 ≤ distance($2, {ring_last:$1}) ∧ ptr({ring_last:$1} + {CRingBufferBase::CItem.m_pNext}) = null
+∧ {ring_last:$1} + {block_size:{ring_last:$1}} = $2 + $3"""
+ring_positions = "{block:{ring_produce:$1}|$2|$3} ∧ {block:{ring_consume:$1}|$2|$3}"
 ring_filling = """
 (u32({ring_consume:$1} + {CRingBufferBase::CItem.m_Free}) = 1
-  → {ring_consume:$1} = {ring_first:$1} ∧ {ring_produce:$1} = {ring_first:$1} ∧ {ring_last:$1} = {ring_first:$1})
+  → {ring_consume:$1} = $2 ∧ {ring_produce:$1} = $2 ∧ {ring_last:$1} = $2)
 ∧ (u32({ring_produce:$1} + {CRingBufferBase::CItem.m_Free}) = 0 → {ring_produce:$1} = {ring_consume:$1})"""
+# Blocks that lie one directly behind the other and fill $2 bytes. j is where a block starts, and $1 is its address.
+blocks_until = "chained(j, $2, {CRingBufferBase::CItem}, {block_size:$1})"
+all_blocks = "chained(j, $2, {CRingBufferBase::CItem}, {block_size:$1}, {block_header:$1})"
+all_links = """
+chained(j, $2, {CRingBufferBase::CItem}, {block_size:$1},
+  (j + {block_size:$1} = $2 ∧ ptr($1 + {CRingBufferBase::CItem.m_pNext}) = null)
+  ∨ (j + {block_size:$1} < $2 ∧ ptr($1 + {CRingBufferBase::CItem.m_pNext}) = $1 + {block_size:$1}
+    ∧ ptr($1 + {block_size:$1} + {CRingBufferBase::CItem.m_pPrev}) = $1))"""
+# $1 is the CRingBufferBase, $2 the address of its memory and $3 the address of the block at j.
+positions_at_blocks = """
+{blocks_until:$3|distance($2, {ring_produce:$1})} ∧ {blocks_until:$3|distance($2, {ring_consume:$1})}
+∧ {blocks_until:$3|distance($2, {ring_last:$1})}"""
 # The packet that a connection is building. $1 is the CNetPacketConstruct.
 built_packet = """
 (i32($1) = 0 ∨ i32($1) = 16) ∧ 0 ≤ i32($1 + {CNetPacketConstruct.m_NumChunks}) ∧ i32($1 + {CNetPacketConstruct.m_NumChunks}) ≤ 255
@@ -80,19 +91,39 @@ built_packet = """
 ∧ plain($1 + {CNetPacketConstruct.m_aChunkData}, i32($1 + {CNetPacketConstruct.m_DataSize}))"""
 # libstdc++ marks an empty std::function by a null pointer to its manager.
 no_callback = "ptr($1 + {CRingBufferBase.m_PopCallback} + 16) = null"
+# The one function that any program stores with SetPopCallback (console.cpp:250). $1 is the function object: the compiler
+# puts the function that copies and destroys it at 16 and the one that calls it at 24.
+console_callback = """
+is_function(ptr($1 + 16), "_ZNSt17_Function_handlerIFvPvEZN16CTypedRingBufferIN12CGameConsole9CInstance13CBacklogEntryEE14SetPopCallbackERKSt8functionIFvPS5_EEEUlS0_E_E10_M_managerERSt9_Any_dataRKSF_St18_Manager_operation") ∧
+is_function(ptr($1 + 24), "_ZNSt17_Function_handlerIFvPvEZN16CTypedRingBufferIN12CGameConsole9CInstance13CBacklogEntryEE14SetPopCallbackERKSt8functionIFvPS5_EEEUlS0_E_E9_M_invokeERKSt9_Any_dataOS0_")"""
 # A chunk that is kept for resending. $1 is the CNetChunkResend, $2 the size of its block. Its data follows it.
 chunk_size = "i32($1 + {CNetChunkResend.m_DataSize})"
-saved_chunk = """
-(i32($1 + {CNetChunkResend.m_Flags}) = 1 ∧ 0 ≤ {chunk_size:$1} ∧ {chunk_size:$1} ≤ 1023
-∧ {CRingBufferBase::CItem} + {CNetChunkResend} + {chunk_size:$1} ≤ $2 ∧ ptr($1 + {CNetChunkResend.m_pData}) = $1 + {CNetChunkResend}
+saved_data = """
+(0 ≤ {chunk_size:$1} ∧ {chunk_size:$1} ≤ 1023
+∧ {chunk_size:$1} + {CRingBufferBase::CItem} + {CNetChunkResend} ≤ $2 ∧ ptr($1 + {CNetChunkResend.m_pData}) = $1 + {CNetChunkResend}
 ∧ plain($1 + {CNetChunkResend}, {chunk_size:$1}))"""
 saved_numbers = """
 (0 ≤ i32($1 + {CNetChunkResend.m_Sequence}) ∧ i32($1 + {CNetChunkResend.m_Sequence}) ≤ 1023
 ∧ 0 ≤ i64($1 + {CNetChunkResend.m_LastSendTime}) ∧ 0 ≤ i64($1 + {CNetChunkResend.m_FirstSendTime}))"""
-first_chunk = """
-u32({ring_consume:$1} + {CRingBufferBase::CItem.m_Free}) = 0
-→ {saved_chunk:{ring_consume:$1} + {CRingBufferBase::CItem}|{block_size:{ring_consume:$1}}}"""
-first_numbers = "u32({ring_consume:$1} + {CRingBufferBase::CItem.m_Free}) = 0 → {saved_numbers:{ring_consume:$1} + {CRingBufferBase::CItem}}"
+# Every block in use holds a chunk that is kept for resending. The buffer of a connection has 32760 bytes for blocks, and
+# $1 is the address of the block at j.
+saved_chunks = """
+chained(j, 32760, {CRingBufferBase::CItem}, {block_size:$1},
+  u32($1 + {CRingBufferBase::CItem.m_Free}) = 0 → {saved_data:$1 + {CRingBufferBase::CItem}|{block_size:$1}})"""
+saved_chunk_numbers = """
+chained(j, 32760, {CRingBufferBase::CItem}, {block_size:$1},
+  u32($1 + {CRingBufferBase::CItem.m_Free}) = 0
+    → i32($1 + {CRingBufferBase::CItem} + {CNetChunkResend.m_Flags}) = 1 ∧ {saved_numbers:$1 + {CRingBufferBase::CItem}})"""
+# The connection that FeedPacket stored in the unpacker, and whether it stored one. A new unpacker has no value there.
+fed = "ptr(this_ + {CPacketChunkUnpacker.m_pConnection})"
+is_fed = "(initialized(this_ + {CPacketChunkUnpacker.m_pConnection}, 8) ∧ {fed:} ≠ null)"
+# The state, the socket and the peer's address of that connection, its resend buffer and the memory of the buffer.
+fed_state = "i32({fed:} + {CNetConnection.m_State})"
+fed_socket = "ptr({fed:} + {CNetConnection.m_Socket})"
+fed_peer = "u32({fed:} + {CNetConnection.m_PeerAddr})"
+fed_ring = "{fed:} + {CNetConnection.m_Buffer}"
+fed_memory = "{fed_ring:} + {CRingBufferBase}"
+fed_block = "{fed:} + j + {CNetConnection.m_Buffer} + {CRingBufferBase}"
 
 [[interface]]
 id = "datagrams"
@@ -106,6 +137,11 @@ resending."""
 id = "CONNECTION-VALUES"
 established = ["CNetConnection::Init"]
 ended = ["CNetConnection::operator="]
+kept = ["CPacketChunkUnpacker::CPacketChunkUnpacker"]
+wordings = [
+  ["CPacketChunkUnpacker::FeedPacket", "{connection_values:pConnection}"],
+  ["CPacketChunkUnpacker::(CPacketChunkUnpacker|Reset)", "{is_fed:} → {connection_values:{fed:}}"],
+]
 
 [[assumption]]
 id = "CONNECTION-STATE"
@@ -120,6 +156,7 @@ and Feed and Update ERROR (408, 525, 538)."""
 refs = ["src/engine/shared/network.h:241-257", "src/engine/shared/network_conn.cpp:52-79", "src/engine/shared/network_conn.cpp:247-294", "src/engine/shared/network_conn.cpp:337-608"]
 state = ["CNetConnection.m_State"]
 established = ["CNetConnection::CNetConnection", "CNetConnection::Init"]
+kept = ["CPacketChunkUnpacker::UnpackNextChunk"]
 ended = ["CNetConnection::operator="]
 pins = ["program"]
 
@@ -127,16 +164,21 @@ pins = ["program"]
 id = "CONNECTION-IN-USE"
 established = ["CNetConnection::CNetConnection", "CNetConnection::Init"]
 ended = ["CNetConnection::operator="]
+kept = ["CPacketChunkUnpacker::CPacketChunkUnpacker"]
+wordings = [
+  ["CPacketChunkUnpacker::FeedPacket", "{connection_in_use:pConnection}"],
+  ["CPacketChunkUnpacker::(CPacketChunkUnpacker|Reset)", "{is_fed:} → {connection_in_use:{fed:}}"],
+]
 
 [[assumption]]
 id = "PEER-IN-USE"
 kind = "data_invariant"
 guarantor = "component_owner"
 statement = """While the state is not OFFLINE (0), m_PeerAddr holds an address with values. Its type is 0, IPv4 (1) or
-IPv6 (2), with 32 added to 1 or 2 for Teeworlds 0.7. m_Socket is an open socket outside the connection. If m_BlockCloseMsg
-is set, that object has an open socket for the kind of the address. m_aErrorString is a zero-terminated text of at most 255
-bytes. This holds when the constructor or Init returns, and every other method but the assignment keeps it.
-{new_object:}"""
+IPv6 (2), with 32 added to 1 or 2 for Teeworlds 0.7. m_Socket is an open socket, an object of its own outside the
+connection, whose first field is at most 15. If m_BlockCloseMsg is set, that object has an open socket for the kind of the
+address. m_aErrorString is a zero-terminated text of at most 255 bytes. This holds when the constructor or Init returns, and
+every other method but the assignment keeps it. {new_object:}"""
 why = """The constructor and Reset store OFFLINE (network.h:257, network_conn.cpp:62). Only Connect, Connect7, DirectInit,
 Feed, Update and ResumeConnection store another state (247-608). They run only after Init, which clears the address through
 ResetStats (94) and stores the socket (96) and an empty text (98). Disconnect does nothing in the state OFFLINE
@@ -151,6 +193,11 @@ pins = ["program"]
 id = "CONNECTION-NUMBERS"
 established = ["CNetConnection::Init"]
 ended = ["CNetConnection::operator="]
+kept = ["CPacketChunkUnpacker::CPacketChunkUnpacker"]
+wordings = [
+  ["CPacketChunkUnpacker::FeedPacket", "{sequence_numbers:pConnection}"],
+  ["CPacketChunkUnpacker::(CPacketChunkUnpacker|Reset)", "{is_fed:} → {sequence_numbers:{fed:}}"],
+]
 
 [[assumption]]
 id = "PACKET-BEING-BUILT"
@@ -166,6 +213,7 @@ bytes (151-155). Then it adds one chunk whose header has 2 or 3 bytes."""
 refs = ["src/engine/shared/network.h:67-117", "src/engine/shared/network.h:179-188", "src/engine/shared/network_conn.cpp:116-195", "src/engine/shared/network.cpp:443-456"]
 state = ["CNetConnection.m_Construct"]
 established = ["CNetConnection::Init"]
+kept = ["CPacketChunkUnpacker::UnpackNextChunk"]
 ended = ["CNetConnection::operator="]
 pins = ["program"]
 
@@ -196,6 +244,7 @@ PEER-ADDRESS-TO-STORE says which types that can have."""
 refs = ["src/engine/shared/network_conn.cpp:31-43", "src/base/types.h:110-176"]
 state = ["CNetConnection.m_PeerAddr"]
 established = ["CNetConnection::Init"]
+kept = ["CPacketChunkUnpacker::UnpackNextChunk"]
 ended = ["CNetConnection::operator="]
 pins = ["program"]
 
@@ -218,16 +267,34 @@ pins = ["program"]
 id = "CONNECTION-SOCKET"
 kind = "data_invariant"
 guarantor = "component_owner"
-statement = """m_Socket is the open socket that Init was given, an object outside the connection. This holds when Init
+statement = """m_Socket is the open socket that Init was given, an object of its own outside the connection. Its first field
+holds the kinds of address that it has a socket for, at most 15. This holds when Init
 returns, and every other method but the assignment keeps it. SOCKET-OPEN states what the owner of the connection adds.
 {new_object:}"""
 why = """Init is the only method that writes it (network_conn.cpp:96). net_udp_create allocates an object of its own for
-each socket (net.cpp:929)."""
+each socket and adds only 1, 2, 4 and 8 to its first field (net.cpp:927-1036)."""
 refs = ["src/engine/shared/network_conn.cpp:91-99", "src/base/net.cpp:927-1036"]
 state = ["CNetConnection.m_Socket"]
 established = ["CNetConnection::Init"]
+kept = ["CPacketChunkUnpacker::UnpackNextChunk"]
 ended = ["CNetConnection::operator="]
 pins = ["program"]
+
+[[assumption]]
+id = "SENT-LOG-FILE"
+kept = ["CNetConnection::Flush", "CNetConnection::QueueChunk", "CNetConnection::QueueChunkEx", "CNetConnection::SendConnect", "CNetConnection::SendControl", "CNetConnection::ResendChunk", "CNetConnection::Resend", "CNetConnection::AnswerResendRequest", "CNetConnection::Connect", "CNetConnection::Connect7", "CNetConnection::SendControlWithToken7", "CNetConnection::Disconnect", "CNetConnection::Feed", "CNetConnection::Update", "CPacketChunkUnpacker::UnpackNextChunk"]
+starts_by = "LOG-FILES-START"
+
+[[assumption]]
+id = "SENT-LOG-FILE-APART"
+kept = ["CNetConnection::Flush", "CNetConnection::QueueChunk", "CNetConnection::QueueChunkEx", "CNetConnection::SendConnect", "CNetConnection::SendControl", "CNetConnection::ResendChunk", "CNetConnection::Resend", "CNetConnection::AnswerResendRequest", "CNetConnection::Connect", "CNetConnection::Connect7", "CNetConnection::SendControlWithToken7", "CNetConnection::Disconnect", "CNetConnection::Feed", "CNetConnection::Update", "CPacketChunkUnpacker::UnpackNextChunk"]
+starts_by = "NEW-OBJECT-APART"
+
+[[assumption]]
+id = "LOG-FILES-START"
+
+[[assumption]]
+id = "NEW-OBJECT-APART"
 
 [[assumption]]
 id = "SOCKET-OPEN"
@@ -288,6 +355,7 @@ refs = ["src/engine/shared/ringbuffer.h:9-88", "src/engine/shared/ringbuffer.cpp
 state = ["CRingBufferBase.m_pBuffer", "CRingBufferBase.m_Size", "CRingBufferBase.m_Flags"]
 classes = ["CNetConnection"]
 established = ["CNetConnection::CNetConnection", "CNetConnection::Init"]
+kept = ["CPacketChunkUnpacker::UnpackNextChunk"]
 ended = ["CNetConnection::operator="]
 pins = ["program"]
 
@@ -306,6 +374,7 @@ refs = ["src/engine/shared/ringbuffer.cpp:19-136", "src/engine/shared/network_co
 state = ["CRingBufferBase.m_pFirst", "CRingBufferBase.m_pLast", "CRingBufferBase::CItem.m_pPrev", "CRingBufferBase::CItem.m_pNext", "CRingBufferBase::CItem.m_Size"]
 classes = ["CNetConnection"]
 established = ["CNetConnection::CNetConnection", "CNetConnection::Init"]
+kept = ["CPacketChunkUnpacker::UnpackNextChunk"]
 ended = ["CNetConnection::operator="]
 pins = ["program"]
 
@@ -323,96 +392,60 @@ refs = ["src/engine/shared/ringbuffer.cpp:19-171", "src/engine/shared/network_co
 state = ["CRingBufferBase.m_pProduce", "CRingBufferBase.m_pConsume", "CRingBufferBase::CItem.m_Free", "CRingBufferBase::CItem.m_Size"]
 classes = ["CNetConnection"]
 established = ["CNetConnection::CNetConnection", "CNetConnection::Init"]
+kept = ["CPacketChunkUnpacker::UnpackNextChunk"]
 ended = ["CNetConnection::operator="]
 pins = ["program"]
 
 [[assumption]]
-id = "RESEND-BUFFER-BEFORE-PRODUCE"
+id = "RESEND-BUFFER-ALL-BLOCKS"
 kind = "data_invariant"
 guarantor = "component_owner"
-statement = """The block before the one at m_pProduce of m_Buffer lies directly next to it and points back to it with
-m_pNext. There is none only if the block at m_pProduce is the first one. This holds when the constructor or Init returns,
-and every other method but the assignment keeps it.
-{own_ring:} {new_object:}"""
-why = """Init empties the buffer through Reset (network_conn.cpp:76, 93). Allocate links both parts when it splits a block
-(ringbuffer.cpp:112-128), and MergeBack links the neighbours when it joins two (25-33). No other code writes the links
-after Clear."""
+statement = """Blocks fill the whole of m_Buffer, one directly behind the other. Each has a complete header. This holds when
+the constructor or Init returns, and every other method but the assignment keeps it. {own_ring:} {new_object:}"""
+why = """Init empties the buffer through Reset (network_conn.cpp:76, 93). Clear makes one block of the whole buffer
+(ringbuffer.cpp:53-63). Allocate splits a block into two that touch (112-128). MergeBack adds a block's size to the one
+before it (25-26). No other code writes a size."""
 refs = ["src/engine/shared/ringbuffer.cpp:19-136", "src/engine/shared/network_conn.cpp:52-99"]
-state = ["CRingBufferBase.m_pProduce", "CRingBufferBase::CItem.m_pPrev", "CRingBufferBase::CItem.m_pNext", "CRingBufferBase::CItem.m_Size"]
+state = ["CRingBufferBase::CItem.m_Free", "CRingBufferBase::CItem.m_Size"]
 classes = ["CNetConnection"]
 established = ["CNetConnection::CNetConnection", "CNetConnection::Init"]
+kept = ["CPacketChunkUnpacker::UnpackNextChunk"]
 ended = ["CNetConnection::operator="]
 pins = ["program"]
 
 [[assumption]]
-id = "RESEND-BUFFER-AFTER-PRODUCE"
+id = "RESEND-BUFFER-ALL-LINKS"
 kind = "data_invariant"
 guarantor = "component_owner"
-statement = """The block after the one at m_pProduce of m_Buffer lies directly next to it and points back to it with
-m_pPrev. There is none only if the block at m_pProduce is the last one. This holds when the constructor or Init returns,
-and every other method but the assignment keeps it.
-{own_ring:} {new_object:}"""
-why = """Init empties the buffer through Reset (network_conn.cpp:76, 93). Allocate links both parts when it splits a block
-(ringbuffer.cpp:112-128), and MergeBack links the neighbours when it joins two (25-33). No other code writes the links
-after Clear."""
+statement = """Each of the blocks that fill m_Buffer points with m_pNext to the block directly behind it, and that one
+points back with m_pPrev. The last block has no next one. This holds when the constructor or Init returns, and every other
+method but the assignment keeps it. {own_ring:} {new_object:}"""
+why = """Init empties the buffer through Reset (network_conn.cpp:76, 93). Clear makes one block of the whole buffer
+(ringbuffer.cpp:53-63). Allocate links both parts of a block that it splits (112-128). MergeBack links the neighbours when
+it joins two (25-33). No other code writes a link."""
 refs = ["src/engine/shared/ringbuffer.cpp:19-136", "src/engine/shared/network_conn.cpp:52-99"]
-state = ["CRingBufferBase.m_pProduce", "CRingBufferBase::CItem.m_pPrev", "CRingBufferBase::CItem.m_pNext", "CRingBufferBase::CItem.m_Size"]
+state = ["CRingBufferBase::CItem.m_pPrev", "CRingBufferBase::CItem.m_pNext", "CRingBufferBase::CItem.m_Size"]
 classes = ["CNetConnection"]
 established = ["CNetConnection::CNetConnection", "CNetConnection::Init"]
+kept = ["CPacketChunkUnpacker::UnpackNextChunk"]
 ended = ["CNetConnection::operator="]
 pins = ["program"]
 
 [[assumption]]
-id = "RESEND-BUFFER-BEFORE-CONSUME"
+id = "RESEND-BUFFER-POSITIONS-AT-BLOCKS"
 kind = "data_invariant"
 guarantor = "component_owner"
-statement = """The block before the one at m_pConsume of m_Buffer lies directly next to it and points back to it with
-m_pNext. There is none only if the block at m_pConsume is the first one. This holds when the constructor or Init returns,
-and every other method but the assignment keeps it.
-{own_ring:} {new_object:}"""
-why = """Init empties the buffer through Reset (network_conn.cpp:76, 93). Allocate links both parts when it splits a block
-(ringbuffer.cpp:112-128), and MergeBack links the neighbours when it joins two (25-33). No other code writes the links
-after Clear."""
+statement = """m_pProduce, m_pConsume and m_pLast of m_Buffer each point to where one of the blocks starts that fill it.
+This holds when the constructor or Init returns, and every other method but the assignment keeps it. {own_ring:}
+{new_object:}"""
+why = """Init empties the buffer through Reset (network_conn.cpp:76, 93). They start at the first block
+(ringbuffer.cpp:59-62) and move only to a neighbour of a block, to the new part of a split block or to the first one
+(127-131, 159-165). MergeBack moves each one whose block joins the one before it (30-39)."""
 refs = ["src/engine/shared/ringbuffer.cpp:19-171", "src/engine/shared/network_conn.cpp:52-99"]
-state = ["CRingBufferBase.m_pConsume", "CRingBufferBase::CItem.m_pPrev", "CRingBufferBase::CItem.m_pNext", "CRingBufferBase::CItem.m_Size"]
+state = ["CRingBufferBase.m_pProduce", "CRingBufferBase.m_pConsume", "CRingBufferBase.m_pLast", "CRingBufferBase::CItem.m_Size"]
 classes = ["CNetConnection"]
 established = ["CNetConnection::CNetConnection", "CNetConnection::Init"]
-ended = ["CNetConnection::operator="]
-pins = ["program"]
-
-[[assumption]]
-id = "RESEND-BUFFER-AFTER-CONSUME"
-kind = "data_invariant"
-guarantor = "component_owner"
-statement = """The block after the one at m_pConsume of m_Buffer lies directly next to it and points back to it with
-m_pPrev. There is none only if the block at m_pConsume is the last one. This holds when the constructor or Init returns,
-and every other method but the assignment keeps it.
-{own_ring:} {new_object:}"""
-why = """Init empties the buffer through Reset (network_conn.cpp:76, 93). Allocate links both parts when it splits a block
-(ringbuffer.cpp:112-128), and MergeBack links the neighbours when it joins two (25-33). No other code writes the links
-after Clear."""
-refs = ["src/engine/shared/ringbuffer.cpp:19-171", "src/engine/shared/network_conn.cpp:52-99"]
-state = ["CRingBufferBase.m_pConsume", "CRingBufferBase::CItem.m_pPrev", "CRingBufferBase::CItem.m_pNext", "CRingBufferBase::CItem.m_Size"]
-classes = ["CNetConnection"]
-established = ["CNetConnection::CNetConnection", "CNetConnection::Init"]
-ended = ["CNetConnection::operator="]
-pins = ["program"]
-
-[[assumption]]
-id = "RESEND-BUFFER-FIRST-LINK"
-kind = "data_invariant"
-guarantor = "component_owner"
-statement = """The block after the first block of m_Buffer lies directly behind it and points back to it. There is none
-only if the first block is also the last. This holds when the constructor or Init returns, and every other method but the
-assignment keeps it.
-{own_ring:} {new_object:}"""
-why = """Init empties the buffer through Reset (network_conn.cpp:76, 93). Allocate links both parts when it splits a block
-(ringbuffer.cpp:112-128), and MergeBack links the neighbours when it joins two (25-33). No other code writes the links
-after Clear."""
-refs = ["src/engine/shared/ringbuffer.cpp:19-136", "src/engine/shared/network_conn.cpp:52-99"]
-state = ["CRingBufferBase.m_pFirst", "CRingBufferBase::CItem.m_pPrev", "CRingBufferBase::CItem.m_pNext", "CRingBufferBase::CItem.m_Size"]
-classes = ["CNetConnection"]
-established = ["CNetConnection::CNetConnection", "CNetConnection::Init"]
+kept = ["CPacketChunkUnpacker::UnpackNextChunk"]
 ended = ["CNetConnection::operator="]
 pins = ["program"]
 
@@ -431,6 +464,7 @@ refs = ["src/engine/shared/ringbuffer.cpp:19-171", "src/engine/shared/network_co
 state = ["CRingBufferBase.m_pProduce", "CRingBufferBase.m_pConsume", "CRingBufferBase::CItem.m_Free"]
 classes = ["CNetConnection"]
 established = ["CNetConnection::CNetConnection", "CNetConnection::Init"]
+kept = ["CPacketChunkUnpacker::UnpackNextChunk"]
 ended = ["CNetConnection::operator="]
 pins = ["program"]
 
@@ -451,41 +485,53 @@ established = ["CNetConnection::CNetConnection"]
 pins = ["program"]
 
 [[assumption]]
-id = "OLDEST-CHUNK"
+id = "SAVED-CHUNKS"
 kind = "data_invariant"
 guarantor = "component_owner"
-statement = """If the block at m_pConsume of m_Buffer is in use, it holds a complete chunk: a CNetChunkResend, directly
-followed by its 0 to 1023 bytes of data. m_pData points to this data, and the only flag is NET_CHUNKFLAG_VITAL (1). This
-holds when the constructor or Init returns, and every other method but the assignment keeps it.
-{own_ring:}"""
+statement = """Every block of m_Buffer that is in use holds a complete chunk: a CNetChunkResend, directly followed by its 0
+to 1023 bytes of data. m_pData points to this data. This holds when the constructor or Init returns, and every other method
+but the assignment keeps it. {own_ring:}"""
 why = """Init empties the buffer through Reset (network_conn.cpp:76, 93). QueueChunkEx fills a whole chunk right after
-Allocate (network_conn.cpp:176-186), and ResumeConnection copies whole chunks and points m_pData to the copy (602-604)."""
+Allocate (network_conn.cpp:176-186), and ResumeConnection copies whole chunks and points m_pData to the copy (602-604).
+Nothing changes these members later. Allocate and MergeBack write only headers, at the edges of free blocks."""
 refs = ["src/engine/shared/network.h:167-177", "src/engine/shared/network_conn.cpp:143-225", "src/engine/shared/network_conn.cpp:594-607", "src/engine/shared/network_conn.cpp:52-99"]
-state = ["CNetChunkResend.m_Flags", "CNetChunkResend.m_DataSize", "CNetChunkResend.m_pData"]
+state = ["CNetChunkResend.m_DataSize", "CNetChunkResend.m_pData", "CRingBufferBase::CItem.m_Free"]
 classes = ["CNetConnection"]
 established = ["CNetConnection::CNetConnection", "CNetConnection::Init"]
 ended = ["CNetConnection::operator="]
 pins = ["program"]
 
 [[assumption]]
-id = "OLDEST-CHUNK-NUMBERS"
+id = "SAVED-CHUNK-NUMBERS"
 kind = "data_invariant"
 guarantor = "component_owner"
-statement = """If the block at m_pConsume of m_Buffer is in use, it holds a chunk whose sequence number is 0 to 1023 and
-whose times are not negative. This holds when the constructor or Init returns, and every other method but the assignment
-keeps it.
-{own_ring:}"""
-why = """Init empties the buffer through Reset (network_conn.cpp:76, 93). QueueChunkEx stores its sequence number and the
-current time right after Allocate (network_conn.cpp:176-186), and ResumeConnection copies whole chunks (602-603). Only
-m_LastSendTime changes later, to the current time (224)."""
+statement = """Every block of m_Buffer that is in use holds a chunk whose only flag is NET_CHUNKFLAG_VITAL (1), whose
+sequence number is 0 to 1023 and whose times are not negative. This holds when the constructor or Init returns, and every
+other method but the assignment keeps it. {own_ring:}"""
+why = """Init empties the buffer through Reset (network_conn.cpp:76, 93). QueueChunkEx stores this flag, its sequence number
+and the current time right after Allocate (network_conn.cpp:176-186), and ResumeConnection copies whole chunks (602-603).
+Later only m_LastSendTime changes, to the current time (224). Allocate and MergeBack write only headers, at the edges of
+free blocks."""
 refs = ["src/engine/shared/network.h:167-177", "src/engine/shared/network_conn.cpp:143-225", "src/engine/shared/network_conn.cpp:594-607", "src/engine/shared/network_conn.cpp:52-99"]
-state = ["CNetChunkResend.m_Sequence", "CNetChunkResend.m_LastSendTime", "CNetChunkResend.m_FirstSendTime"]
+state = ["CNetChunkResend.m_Flags", "CNetChunkResend.m_Sequence", "CNetChunkResend.m_LastSendTime", "CNetChunkResend.m_FirstSendTime", "CRingBufferBase::CItem.m_Free"]
 classes = ["CNetConnection"]
 established = ["CNetConnection::CNetConnection", "CNetConnection::Init"]
 ended = ["CNetConnection::operator="]
 pins = ["program"]
 
 # What the callers of a connection's methods guarantee.
+
+[[assumption]]
+id = "CONNECTION-NOT-IN-VARIABLE"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """The connection lies in no global or static variable. This is about the functions that send, set the peer's
+address, read the time or write to the log."""
+why = """Every connection is a member of a CNetServer, one in each slot, or of a CNetClient (network.h:431, 614). These are
+members of CServer and CClient (server.h:232, client.h:80), which are created with new (server.cpp:4841, client.cpp:4731).
+twping has its CNetClient in a local variable (twping.cpp:27)."""
+refs = ["src/engine/shared/network.h:427-435", "src/engine/shared/network.h:609-618", "src/engine/server/server.h:225-240", "src/engine/server/server.cpp:4836-4845", "src/engine/client/client.h:76-84", "src/engine/client/client.cpp:4725-4735", "src/tools/twping.cpp:20-32"]
+pins = ["transitive_callers:_ZN10CNetServerC2Ev", "transitive_callers:_ZN7CClientC2Ev"]
 
 [[assumption]]
 id = "FED-PACKET"
@@ -508,6 +554,19 @@ stored outside the connection, its socket and the packet."""
 why = """Both callers pass a local variable that net_udp_recv filled (network_server.cpp:647-649, network_client.cpp:100).
 Only CNetClient::Recv adds the 0.7 flag (network_client.cpp:116)."""
 refs = ["src/engine/shared/network_server.cpp:619-768", "src/engine/shared/network_client.cpp:77-157", "src/base/net.cpp:1163-1225"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "FED-APART"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """The packet and the address given to Feed lie in no global or static variable. They are no part of the file for
+the network log of sent packets either."""
+why = """CNetServer::Recv and CNetClient::Recv pass their member m_RecvBuffer and a local variable
+(network_server.cpp:645-758, network_client.cpp:77-157). CServer and CClient, which hold these objects, are created with
+new (server.cpp:4841, client.cpp:4731), and twping has its CNetClient in a local variable (twping.cpp:27). fopen allocates
+the file."""
+refs = ["src/base/io.cpp:22-79", "src/engine/shared/network_server.cpp:619-768", "src/engine/shared/network_client.cpp:77-157", "src/engine/server/server.cpp:4836-4845", "src/engine/client/client.cpp:4725-4735", "src/tools/twping.cpp:20-32"]
 pins = ["direct_callers"]
 
 [[assumption]]
@@ -570,12 +629,27 @@ refs = ["src/engine/shared/network_server.cpp:101-133", "src/engine/shared/netwo
 pins = ["transitive_callers"]
 
 [[assumption]]
+id = "REASON-APART"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """The text given to Disconnect is null or no part of the file for the network log of sent packets. The only global or
+static variables that it can lie in are constants and the two arrays s_aErrorMsg of the game client, in CClient::LoadMap and
+CClient::LoadMapSearch."""
+why = """REASON-TEXT names the texts: literals, local arrays, and arrays in a connection, CServer and CClient. main creates CServer
+and CClient with new (server.cpp:4841, client.cpp:4731). fopen allocates the file. Only the game client passes on what LoadMap
+and LoadMapSearch return, one of the two static arrays or null (client.cpp:1229-1284, 1317-1364, 2536-2538, 4104-4114)."""
+refs = ["src/base/io.cpp:22-79", "src/engine/shared/network_conn.cpp:311-335", "src/engine/shared/network_server.cpp:101-133", "src/engine/shared/network_client.cpp:34-60", "src/engine/server/server.cpp:4839-4843", "src/engine/client/client.cpp:1229-1284", "src/engine/client/client.cpp:1317-1364", "src/engine/client/client.cpp:2514-2540", "src/engine/client/client.cpp:4085-4115", "src/engine/client/client.cpp:4729-4732"]
+pins = ["transitive_callers"]
+
+[[assumption]]
 id = "GIVEN-SOCKET"
 kind = "caller_obligation"
 guarantor = "caller"
-statement = "Init gets an open socket, an object outside the connection."
+statement = """Init gets an open socket, an object of its own outside the connection. Its first field holds the kinds of
+address that it has a socket for, at most 15."""
 why = """CNetServer::Open and CNetClient::Open return early if net_udp_create gives them a null pointer
-(network_server.cpp:52-54, network_client.cpp:17-19). It allocates an object of its own for each socket (net.cpp:929)."""
+(network_server.cpp:52-54, network_client.cpp:17-19). It allocates an object of its own for each socket and
+adds only 1, 2, 4 and 8 to its first field (net.cpp:927-1036)."""
 refs = ["src/engine/shared/network_server.cpp:45-71", "src/engine/shared/network_client.cpp:13-32", "src/base/net.cpp:927-1036"]
 pins = ["direct_callers"]
 
@@ -618,9 +692,10 @@ id = "PEER-ADDRESS-TO-STORE"
 kind = "caller_obligation"
 guarantor = "caller"
 statement = """SetPeerAddr gets an IPv4 (1) or IPv6 (2) address, with 32 added for Teeworlds 0.7. It is stored outside the
-connection."""
+connection and in no global or static variable."""
 why = """Connect7 passes its first address (network_conn.cpp:287), DirectInit, Feed and ResumeConnection the address they
-were given (343, 460, 588)."""
+were given (343, 460, 588). FIRST-ADDRESS-TO-CONNECT, NEW-PEER-ADDRESS, FED-APART and RESUMED-ADDRESS-APART say where these
+are stored."""
 refs = ["src/engine/shared/network_conn.cpp:274-294", "src/engine/shared/network_conn.cpp:337-354", "src/engine/shared/network_conn.cpp:456-461", "src/engine/shared/network_conn.cpp:579-589"]
 pins = ["direct_callers"]
 
@@ -628,20 +703,22 @@ pins = ["direct_callers"]
 id = "FIRST-ADDRESS-TO-CONNECT"
 kind = "caller_obligation"
 guarantor = "caller"
-statement = "The first address that Connect7 gets is IPv4 (1) or IPv6 (2), with 32 added for Teeworlds 0.7."
+statement = """The first address that Connect7 gets is IPv4 (1) or IPv6 (2), with 32 added for Teeworlds 0.7. It is stored in
+no global or static variable."""
 why = """Nothing in the server calls CNetClient, which passes on the array it is given. In the game client, CClient::Connect
-fills it from an address lookup (client.cpp:640-723), and DummyConnect passes the address of a connection that is online
-(client.cpp:818, 856-857)."""
-refs = ["src/engine/shared/network_client.cpp:62-70", "src/engine/client/client.cpp:640-723", "src/engine/client/client.cpp:816-863"]
+passes a local array that it fills from an address lookup (client.cpp:640-723). DummyConnect passes the address of a
+connection that is online (client.cpp:818, 856-857). It lies in the CClient, which is created with new (4731)."""
+refs = ["src/engine/shared/network_client.cpp:62-70", "src/engine/client/client.cpp:640-723", "src/engine/client/client.cpp:816-863", "src/engine/client/client.cpp:4725-4735"]
 pins = ["direct_callers", "direct_callers:_ZN10CNetClient8Connect7EPK7NETADDRi"]
 
 [[assumption]]
 id = "NEW-PEER-ADDRESS"
 kind = "caller_obligation"
 guarantor = "caller"
-statement = "DirectInit gets the IPv4 (1) or IPv6 (2) address of the sender of a packet, stored outside the connection."
-why = """CNetServer::TryAcceptClient is the only caller. It passes on the address that Recv got from net_udp_recv
-(network_server.cpp:233-314, 619-768)."""
+statement = """DirectInit gets the IPv4 (1) or IPv6 (2) address of the sender of a packet, stored outside the connection and
+in no global or static variable."""
+why = """CNetServer::TryAcceptClient is the only caller. It passes on the address that Recv got from net_udp_recv in a local
+variable (network_server.cpp:233-314, 619-768)."""
 refs = ["src/engine/shared/network_server.cpp:233-314", "src/engine/shared/network_server.cpp:619-768"]
 pins = ["transitive_callers"]
 
@@ -649,18 +726,18 @@ pins = ["transitive_callers"]
 id = "SERVER-CONNECTION"
 kind = "data_invariant"
 guarantor = "component_owner"
-statement = """If m_BlockCloseMsg is set, the state is OFFLINE (0), ONLINE (4) or ERROR (5), the connection has no addresses to
-connect to, and the socket object has an open socket for the kind of m_PeerAddr, IPv4 or IPv6. An empty address has no kind.
-This holds when Init returns, and every other method but the assignment keeps it. SOCKET-OPEN states what the owner of the
-connection adds.
-{new_object:}"""
-why = """Only Init writes the flag (network_conn.cpp:97), and only CNetServer::Open gives it true (network_server.cpp:68). Init
-leaves the state OFFLINE and no address. CONNECTING-SIDE rules out Connect and Connect7. From these states, Feed and Update
-store only ERROR. DirectInit and ResumeConnection store ONLINE and an address with an open socket (NEW-PEER-SOCKET,
+statement = """If m_BlockCloseMsg is set, the state is OFFLINE (0), ONLINE (4) or ERROR (5), the connection has no addresses
+to connect to, and the socket object has an open socket for the kind of m_PeerAddr, IPv4 or IPv6. An empty address has no
+kind. This holds when Init returns, and every other method but the assignment keeps it. SOCKET-OPEN states what the owner of
+the connection adds. {new_object:}"""
+why = """Only Init writes the flag (network_conn.cpp:97), and only CNetServer::Open gives it true (network_server.cpp:68).
+Init leaves the state OFFLINE and no address. CONNECTING-SIDE rules out Connect and Connect7. From these states, Feed and
+Update store only ERROR. DirectInit and ResumeConnection store ONLINE and an address with an open socket (NEW-PEER-SOCKET,
 RESUMED-ADDRESS-SOCKET). Sockets close only together with the object (net.cpp:814-849)."""
 refs = ["src/engine/shared/network_conn.cpp:31-99", "src/engine/shared/network_conn.cpp:247-294", "src/engine/shared/network_conn.cpp:337-608", "src/engine/shared/network_server.cpp:45-72", "src/engine/shared/network_client.cpp:13-31", "src/base/net.cpp:805-849"]
 state = ["CNetConnection.m_BlockCloseMsg", "CNetConnection.m_State", "CNetConnection.m_NumConnectAddrs", "CNetConnection.m_PeerAddr", "CNetConnection.m_Socket"]
 established = ["CNetConnection::Init"]
+kept = ["CPacketChunkUnpacker::UnpackNextChunk"]
 ended = ["CNetConnection::operator="]
 pins = ["program"]
 
@@ -668,9 +745,8 @@ pins = ["program"]
 id = "CONNECTING-SIDE"
 kind = "data_invariant"
 guarantor = "component_owner"
-statement = """m_BlockCloseMsg is 0 in every connection on which Connect or Connect7 is called. This holds when Init returns, if it
-was given false, and every other method but the assignment keeps it.
-{new_object:}"""
+statement = """m_BlockCloseMsg is 0 in every connection on which Connect or Connect7 is called. This holds when Init
+returns, if it was given false, and every other method but the assignment keeps it. {new_object:}"""
 why = """Only Init writes the member (network_conn.cpp:97). Only CNetClient::Connect and CNetClient::Connect7 call the two
 methods, on the connection for which CNetClient::Open gave Init false (network_client.cpp:27)."""
 refs = ["src/engine/shared/network_conn.cpp:91-99", "src/engine/shared/network_conn.cpp:247-294", "src/engine/shared/network_client.cpp:13-31", "src/engine/shared/network_client.cpp:59-75", "src/engine/shared/network_server.cpp:66-69"]
@@ -684,11 +760,11 @@ pins = ["program"]
 id = "STORED-ADDRESS-SOCKET"
 kind = "caller_obligation"
 guarantor = "caller"
-statement = """If m_BlockCloseMsg is set, SetPeerAddr gets an address for whose kind, IPv4 or IPv6, the socket object given to Init
-has an open socket."""
-why = """Four methods of the class call it. DirectInit and ResumeConnection pass on their own argument (network_conn.cpp:343,
-588), for which NEW-PEER-SOCKET and RESUMED-ADDRESS-SOCKET say this. Connect7 runs only if the flag is 0 (287). Feed calls it
-only in the state CONNECT (455-460), which a connection with the flag never has."""
+statement = """If m_BlockCloseMsg is set, SetPeerAddr gets an address for whose kind, IPv4 or IPv6, the socket object given
+to Init has an open socket."""
+why = """Four methods of the class call it. DirectInit and ResumeConnection pass on their own argument
+(network_conn.cpp:343, 588), for which NEW-PEER-SOCKET and RESUMED-ADDRESS-SOCKET say this. Connect7 runs only if the flag
+is 0 (287). Feed calls it only in the state CONNECT (455-460), which a connection with the flag never has."""
 refs = ["src/engine/shared/network_conn.cpp:31-36", "src/engine/shared/network_conn.cpp:275-294", "src/engine/shared/network_conn.cpp:337-354", "src/engine/shared/network_conn.cpp:453-478", "src/engine/shared/network_conn.cpp:579-589"]
 pins = ["transitive_callers"]
 
@@ -696,8 +772,8 @@ pins = ["transitive_callers"]
 id = "NEW-PEER-SOCKET"
 kind = "caller_obligation"
 guarantor = "caller"
-statement = """DirectInit gets an address for whose kind, IPv4 or IPv6, the socket object given to Init has an open socket. No
-other program than the server calls it."""
+statement = """DirectInit gets an address for whose kind, IPv4 or IPv6, the socket object given to Init has an open socket.
+No other program than the server calls it."""
 why = """CNetServer::TryAcceptClient passes on the address that Recv got from net_udp_recv for the same socket object
 (network_server.cpp:290, 619-655). Its kind is that of the socket that received the datagram (net.cpp:144-167, 1163-1204).
 Open gives the object to every connection (52-72), and its sockets stay open until Close."""
@@ -726,18 +802,20 @@ pins = ["program"]
 id = "RESUMED-ADDRESS-APART"
 kind = "caller_obligation"
 guarantor = "caller"
-statement = "The address that ResumeConnection gets is stored outside the connection."
+statement = """The address that ResumeConnection gets is stored outside the connection and in no global or static
+variable."""
 why = """CNetServer::ResumeOldConnection passes the PeerAddress of the slot OrigId (network_server.cpp:823-827). ConTimeout
-skips its own client number when it searches for the other slot (ddracechat.cpp:531-561)."""
-refs = ["src/engine/shared/network_server.cpp:823-827", "src/engine/server/server.cpp:4970-4990", "src/game/server/ddracechat.cpp:525-565"]
+skips its own client number when it searches for the other slot (ddracechat.cpp:531-561). The slots lie in the CServer,
+which is created with new (server.cpp:4841)."""
+refs = ["src/engine/shared/network_server.cpp:823-827", "src/engine/server/server.cpp:4836-4845", "src/engine/server/server.cpp:4970-4990", "src/game/server/ddracechat.cpp:525-565"]
 pins = ["transitive_callers"]
 
 [[assumption]]
 id = "RESUMED-ADDRESS-SOCKET"
 kind = "caller_obligation"
 guarantor = "caller"
-statement = """ResumeConnection gets an address for whose kind, IPv4 or IPv6, the socket object given to Init has an open socket.
-No other program than the server calls it."""
+statement = """ResumeConnection gets an address for whose kind, IPv4 or IPv6, the socket object given to Init has an open
+socket. No other program than the server calls it."""
 why = """CNetServer::ResumeOldConnection passes the address of another slot (network_server.cpp:823-827). Open gives all
 slots the same socket object (52-72). A slot has its address from DirectInit, which got it from net_udp_recv for that
 object, or from an earlier ResumeConnection."""
@@ -766,10 +844,11 @@ pins = ["direct_callers"]
 id = "RESUMED-BUFFER"
 kind = "caller_obligation"
 guarantor = "caller"
-statement = "ResumeConnection gets the resend buffer of another connection."
+statement = "ResumeConnection gets the resend buffer of another connection. It lies in no global or static variable."
 why = """CNetServer::ResumeOldConnection passes ResendBuffer of the slot OrigId (network_server.cpp:823-827). ConTimeout
-skips its own client number when it searches for that slot (ddracechat.cpp:531-561)."""
-refs = ["src/engine/shared/network_server.cpp:823-827", "src/engine/server/server.cpp:4970-4990", "src/game/server/ddracechat.cpp:525-565"]
+skips its own client number when it searches for that slot (ddracechat.cpp:531-561). The slots lie in the CServer, which is
+created with new (server.cpp:4841)."""
+refs = ["src/engine/shared/network_server.cpp:823-827", "src/engine/server/server.cpp:4836-4845", "src/engine/server/server.cpp:4970-4990", "src/game/server/ddracechat.cpp:525-565"]
 pins = ["transitive_callers"]
 
 # What the connection's own methods guarantee each other.
@@ -787,21 +866,28 @@ refs = ["src/engine/shared/network_conn.cpp:143-231"]
 pins = ["direct_callers"]
 
 [[assumption]]
+id = "QUEUED-DATA-APART"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """The data given to QueueChunk and QueueChunkEx lies in no global or static variable. It is no part of the file
+for the network log of sent packets either."""
+why = """CNetServer::Send and CNetClient::Send pass the data of a packer to QueueChunk, which passes it on
+(network_server.cpp:770-803, network_client.cpp:159-190, network_conn.cpp:197-202). Each packer is a local variable
+(server.cpp:930-1005, client.cpp:194-229). ResendChunk passes data in the resend buffer (223), and CONNECTION-NOT-IN-VARIABLE
+says where a connection lies. fopen allocates the file."""
+refs = ["src/base/io.cpp:22-79", "src/engine/shared/network_conn.cpp:143-231", "src/engine/shared/network_server.cpp:770-803", "src/engine/shared/network_client.cpp:159-190", "src/engine/server/server.cpp:879-1005", "src/engine/client/client.cpp:139-233"]
+pins = ["direct_callers", "direct_callers:_ZN10CNetServer4SendEP9CNetChunk"]
+
+[[assumption]]
 id = "CHUNK-TO-RESEND"
-kind = "data_invariant"
-guarantor = "component_owner"
-statement = """ResendChunk gets a chunk that First or Next of this connection's resend buffer returned. It lies in a block
-of the buffer that is in use, and it is complete, with its data directly behind it. QueueChunkEx and ResumeConnection make
-this true for every chunk they add, and ResendChunk keeps it. It ends when PopFirst or Init frees the block."""
-why = """Resend and Update are the callers (network_conn.cpp:230, 548). QueueChunkEx fills a whole chunk right after
-Allocate (176-186), and ResumeConnection copies whole chunks (602-604)."""
-refs = ["src/engine/shared/network_conn.cpp:143-231", "src/engine/shared/network_conn.cpp:528-553", "src/engine/shared/network_conn.cpp:594-607", "src/engine/shared/ringbuffer.cpp:143-206"]
-state = ["CNetChunkResend.m_Flags", "CNetChunkResend.m_DataSize", "CNetChunkResend.m_pData", "CNetChunkResend.m_Sequence", "CNetChunkResend.m_LastSendTime", "CNetChunkResend.m_FirstSendTime", "CRingBufferBase::CItem.m_Free", "CRingBufferBase::CItem.m_Size"]
-# No condition can say that a function makes this true for every chunk.
-classes = []
-established = []
-kept = ["CNetConnection::ResendChunk"]
-pins = ["program"]
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """ResendChunk gets what First or Next of this connection's resend buffer returned: the memory behind the
+header of one of the blocks that fill the buffer. That block is in use."""
+why = """Resend and Update are the callers (network_conn.cpp:229-230, 530, 548). First and Next return only blocks that are in
+use (ringbuffer.cpp:187-206). ResendChunk sends the chunk again and frees no block (network_conn.cpp:221-225, 176)."""
+refs = ["src/engine/shared/network_conn.cpp:143-231", "src/engine/shared/network_conn.cpp:528-553", "src/engine/shared/ringbuffer.cpp:187-206"]
+pins = ["direct_callers"]
 
 [[assumption]]
 id = "ACKNOWLEDGED-NUMBER"
@@ -832,6 +918,17 @@ Disconnect CLOSE with nothing or with a text of at most 639 bytes and its termin
 573)."""
 refs = ["src/engine/shared/network_conn.cpp:214-219", "src/engine/shared/network_conn.cpp:311-335", "src/engine/shared/network_conn.cpp:470-476", "src/engine/shared/network_conn.cpp:555-576", "src/engine/shared/network.h:67-117"]
 pins = ["direct_callers"]
+
+[[assumption]]
+id = "CONTROL-DATA-APART"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """The only global or static variables that the data given to SendControl can lie in are constants and the two arrays
+s_aErrorMsg of the game client, in CClient::LoadMap and CClient::LoadMapSearch."""
+why = """Feed and Update pass a null pointer or the constant SECURITY_TOKEN_MAGIC (network_conn.cpp:474, 563, 573). Disconnect
+passes a null pointer or the reason it was given, and REASON-APART says where that lies (321-323)."""
+refs = ["src/engine/shared/network_conn.cpp:311-335", "src/engine/shared/network_conn.cpp:470-476", "src/engine/shared/network_conn.cpp:555-576"]
+pins = ["transitive_callers"]
 
 [[assumption]]
 id = "CONTROL-MESSAGE-7"
@@ -876,12 +973,13 @@ id = "RING-MEMORY-ALIVE"
 kind = "caller_obligation"
 guarantor = "caller"
 ambient = true
-statement = """The memory given to CRingBufferBase::Init stays allocated until the last call of a method of the ring buffer,
-or until Init gets other memory."""
-why = """CStaticRingBuffer passes its own member array (ringbuffer.h:79-88). CDynamicRingBuffer frees its memory only in its
-destructor and right before it gives Init new memory (90-109)."""
-refs = ["src/engine/shared/ringbuffer.h:79-109"]
-pins = ["program"]
+statement = """The memory that a ring buffer gets from CRingBufferBase::Init stays allocated until this ring buffer is
+destroyed, or until Init gives it other memory."""
+why = """The direct callers of Init see to this themselves. CStaticRingBuffer passes its own member array
+(ringbuffer.h:79-88). CDynamicRingBuffer passes memory from malloc and frees it only in its destructor and right before it
+passes new memory (90-109). m_pBuffer of that class is private, and no program has a function that copies such an object."""
+refs = ["src/engine/shared/ringbuffer.h:79-109", "src/engine/client/graph.h:16-50"]
+pins = ["direct_callers:_ZN15CRingBufferBase4InitEPvii"]
 
 [[assumption]]
 id = "RING-ENDS"
@@ -919,17 +1017,15 @@ ended = ["CRingBufferBase::operator=", "CTypedRingBuffer::operator=", "CStaticRi
 pins = ["program"]
 
 [[assumption]]
-id = "RING-BEFORE-PRODUCE"
+id = "RING-ALL-BLOCKS"
 kind = "data_invariant"
 guarantor = "component_owner"
-statement = """The block before the one at m_pProduce lies directly next to it and points back to it with m_pNext. There is
-none only if the block at m_pProduce is the first one. This holds when Init returns, and every other method but the
-assignment keeps it.
-{new_object:}"""
-why = """Allocate links both parts when it splits a block (ringbuffer.cpp:112-128), and MergeBack links the neighbours when
-it joins two (25-33). No other code writes the links after Clear."""
+statement = """Blocks fill the whole buffer, one directly behind the other. Each has a complete header. This holds when Init
+returns, and every other method but the assignment keeps it. {new_object:}"""
+why = """Clear makes one block of the whole buffer (ringbuffer.cpp:53-63). Allocate splits a block into two that touch
+(112-128). MergeBack adds a block's size to the one before it (25-26). No other code writes a size."""
 refs = ["src/engine/shared/ringbuffer.cpp:19-136"]
-state = ["CRingBufferBase.m_pProduce", "CRingBufferBase::CItem.m_pPrev", "CRingBufferBase::CItem.m_pNext", "CRingBufferBase::CItem.m_Size"]
+state = ["CRingBufferBase::CItem.m_Free", "CRingBufferBase::CItem.m_Size"]
 classes = ["CRingBufferBase", "CTypedRingBuffer", "CStaticRingBuffer"]
 established = ["CRingBufferBase::Init", "CStaticRingBuffer::Init", "CStaticRingBuffer::CStaticRingBuffer"]
 kept = ["CNetConnection::ResumeConnection"]
@@ -937,17 +1033,16 @@ ended = ["CRingBufferBase::operator=", "CTypedRingBuffer::operator=", "CStaticRi
 pins = ["program"]
 
 [[assumption]]
-id = "RING-AFTER-PRODUCE"
+id = "RING-ALL-LINKS"
 kind = "data_invariant"
 guarantor = "component_owner"
-statement = """The block after the one at m_pProduce lies directly next to it and points back to it with m_pPrev. There is
-none only if the block at m_pProduce is the last one. This holds when Init returns, and every other method but the
-assignment keeps it.
-{new_object:}"""
-why = """Allocate links both parts when it splits a block (ringbuffer.cpp:112-128), and MergeBack links the neighbours when
-it joins two (25-33). No other code writes the links after Clear."""
+statement = """Each of the blocks that fill the buffer points with m_pNext to the block directly behind it, and that one
+points back with m_pPrev. The last block has no next one. This holds when Init returns, and every other method but the
+assignment keeps it. {new_object:}"""
+why = """Clear makes one block of the whole buffer (ringbuffer.cpp:53-63). Allocate links both parts of a block that it
+splits (112-128). MergeBack links the neighbours when it joins two (25-33). No other code writes a link."""
 refs = ["src/engine/shared/ringbuffer.cpp:19-136"]
-state = ["CRingBufferBase.m_pProduce", "CRingBufferBase::CItem.m_pPrev", "CRingBufferBase::CItem.m_pNext", "CRingBufferBase::CItem.m_Size"]
+state = ["CRingBufferBase::CItem.m_pPrev", "CRingBufferBase::CItem.m_pNext", "CRingBufferBase::CItem.m_Size"]
 classes = ["CRingBufferBase", "CTypedRingBuffer", "CStaticRingBuffer"]
 established = ["CRingBufferBase::Init", "CStaticRingBuffer::Init", "CStaticRingBuffer::CStaticRingBuffer"]
 kept = ["CNetConnection::ResumeConnection"]
@@ -955,52 +1050,16 @@ ended = ["CRingBufferBase::operator=", "CTypedRingBuffer::operator=", "CStaticRi
 pins = ["program"]
 
 [[assumption]]
-id = "RING-BEFORE-CONSUME"
+id = "RING-POSITIONS-AT-BLOCKS"
 kind = "data_invariant"
 guarantor = "component_owner"
-statement = """The block before the one at m_pConsume lies directly next to it and points back to it with m_pNext. There is
-none only if the block at m_pConsume is the first one. This holds when Init returns, and every other method but the
-assignment keeps it.
+statement = """m_pProduce, m_pConsume and m_pLast each point to where one of the blocks starts that fill
+the buffer. This holds when Init returns, and every other method but the assignment keeps it.
 {new_object:}"""
-why = """Allocate links both parts when it splits a block (ringbuffer.cpp:112-128), and MergeBack links the neighbours when
-it joins two (25-33). No other code writes the links after Clear."""
+why = """They start at the first block (ringbuffer.cpp:59-62) and move only to a neighbour of a block, to the new part of a
+split block or to the first one (127-131, 159-165). MergeBack moves each one whose block joins the one before it (30-39)."""
 refs = ["src/engine/shared/ringbuffer.cpp:19-171"]
-state = ["CRingBufferBase.m_pConsume", "CRingBufferBase::CItem.m_pPrev", "CRingBufferBase::CItem.m_pNext", "CRingBufferBase::CItem.m_Size"]
-classes = ["CRingBufferBase", "CTypedRingBuffer", "CStaticRingBuffer"]
-established = ["CRingBufferBase::Init", "CStaticRingBuffer::Init", "CStaticRingBuffer::CStaticRingBuffer"]
-kept = ["CNetConnection::ResumeConnection"]
-ended = ["CRingBufferBase::operator=", "CTypedRingBuffer::operator=", "CStaticRingBuffer::operator="]
-pins = ["program"]
-
-[[assumption]]
-id = "RING-AFTER-CONSUME"
-kind = "data_invariant"
-guarantor = "component_owner"
-statement = """The block after the one at m_pConsume lies directly next to it and points back to it with m_pPrev. There is
-none only if the block at m_pConsume is the last one. This holds when Init returns, and every other method but the
-assignment keeps it.
-{new_object:}"""
-why = """Allocate links both parts when it splits a block (ringbuffer.cpp:112-128), and MergeBack links the neighbours when
-it joins two (25-33). No other code writes the links after Clear."""
-refs = ["src/engine/shared/ringbuffer.cpp:19-171"]
-state = ["CRingBufferBase.m_pConsume", "CRingBufferBase::CItem.m_pPrev", "CRingBufferBase::CItem.m_pNext", "CRingBufferBase::CItem.m_Size"]
-classes = ["CRingBufferBase", "CTypedRingBuffer", "CStaticRingBuffer"]
-established = ["CRingBufferBase::Init", "CStaticRingBuffer::Init", "CStaticRingBuffer::CStaticRingBuffer"]
-kept = ["CNetConnection::ResumeConnection"]
-ended = ["CRingBufferBase::operator=", "CTypedRingBuffer::operator=", "CStaticRingBuffer::operator="]
-pins = ["program"]
-
-[[assumption]]
-id = "RING-FIRST-LINK"
-kind = "data_invariant"
-guarantor = "component_owner"
-statement = """The block after the first block lies directly behind it and points back to it. There is none only if the
-first block is also the last. This holds when Init returns, and every other method but the assignment keeps it.
-{new_object:}"""
-why = """Allocate links both parts when it splits a block (ringbuffer.cpp:112-128), and MergeBack links the neighbours when
-it joins two (25-33). No other code writes the links after Clear."""
-refs = ["src/engine/shared/ringbuffer.cpp:19-136"]
-state = ["CRingBufferBase.m_pFirst", "CRingBufferBase::CItem.m_pPrev", "CRingBufferBase::CItem.m_pNext", "CRingBufferBase::CItem.m_Size"]
+state = ["CRingBufferBase.m_pProduce", "CRingBufferBase.m_pConsume", "CRingBufferBase.m_pLast", "CRingBufferBase::CItem.m_Size"]
 classes = ["CRingBufferBase", "CTypedRingBuffer", "CStaticRingBuffer"]
 established = ["CRingBufferBase::Init", "CStaticRingBuffer::Init", "CStaticRingBuffer::CStaticRingBuffer"]
 kept = ["CNetConnection::ResumeConnection"]
@@ -1044,6 +1103,25 @@ ended = ["CRingBufferBase::SetPopCallback"]
 pins = ["program"]
 
 [[assumption]]
+id = "RING-CALLBACK"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The function object m_PopCallback of a ring buffer is empty, or it holds the lambda of
+CTypedRingBuffer::SetPopCallback for the entries of the game client's console. The condition names the two functions that
+the compiler made for this lambda: one copies or destroys it, the other calls it.
+{new_object:}"""
+why = """CRingBufferBase::SetPopCallback alone stores a function (ringbuffer.cpp:138-141). CTypedRingBuffer::SetPopCallback
+alone calls it (ringbuffer.h:66-71), and only the constructor of CGameConsole::CInstance calls that one
+(console.cpp:250)."""
+refs = ["src/engine/shared/ringbuffer.h:31-71", "src/engine/shared/ringbuffer.cpp:138-155", "src/game/client/components/console.cpp:250-262"]
+state = ["CRingBufferBase.m_PopCallback"]
+# The derived classes change the function only through methods of this class. Naming them here would give the console's
+# code to every method of a resend buffer, which has no such function.
+classes = ["CRingBufferBase"]
+established = ["CRingBufferBase::CRingBufferBase", "CRingBufferBase::SetPopCallback"]
+pins = ["program"]
+
+[[assumption]]
 id = "RING-MEMORY"
 kind = "caller_obligation"
 guarantor = "caller"
@@ -1080,66 +1158,35 @@ refs = ["src/engine/shared/ringbuffer.h:58-77", "src/game/client/components/cons
 pins = ["transitive_callers"]
 
 [[assumption]]
-id = "RING-BLOCK"
-kind = "data_invariant"
-guarantor = "component_owner"
-statement = """MergeBack gets a block of this ring buffer. Next of the resend buffer and of the assertion logger's ring
-buffer gets the memory behind the header of one. Every block lies inside the buffer and has a complete header. This holds
-for all blocks when Init returns, and Allocate and PopFirst keep it. MergeBack can join the block to the one before it."""
-why = """PopFirst passes m_pConsume to MergeBack (ringbuffer.cpp:157-169). Resend and CAssertionLogger::Dump pass Next what
-First or Next returned (network_conn.cpp:229, assertion_logger.cpp:64-70)."""
-refs = ["src/engine/shared/ringbuffer.cpp:19-43", "src/engine/shared/ringbuffer.cpp:143-206", "src/engine/shared/network_conn.cpp:227-231", "src/engine/shared/assertion_logger.cpp:54-75"]
-state = ["CRingBufferBase::CItem.m_Size", "CRingBufferBase::CItem.m_Free"]
-# No condition can say that a function makes this true for every block.
-classes = []
-established = []
-kept = ["CTypedRingBuffer::Next"]
-ended = ["CRingBufferBase::MergeBack"]
-pins = ["program"]
+id = "RING-MERGED-BLOCK"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "MergeBack gets the block that m_pConsume points to."
+why = "PopFirst is the only caller and passes m_pConsume each time (ringbuffer.cpp:157, 163, 169)."
+refs = ["src/engine/shared/ringbuffer.cpp:19-43", "src/engine/shared/ringbuffer.cpp:143-171"]
+pins = ["direct_callers"]
 
 [[assumption]]
-id = "RING-BLOCK-BEFORE"
-kind = "data_invariant"
-guarantor = "component_owner"
-statement = """The block that RING-BLOCK is about touches the block before it, which points to it with m_pNext. There is
-none before it only if it is the first one. This holds for all blocks when Init returns, and Allocate and PopFirst keep it.
-MergeBack can join the block to the one before it."""
-why = """The callers that RING-BLOCK names pass only blocks that Clear, Allocate and MergeBack have linked in this way
-(ringbuffer.cpp:19-63, 112-128), or the memory behind their headers."""
-refs = ["src/engine/shared/ringbuffer.cpp:19-63", "src/engine/shared/ringbuffer.cpp:104-206"]
-state = ["CRingBufferBase::CItem.m_pPrev", "CRingBufferBase::CItem.m_pNext", "CRingBufferBase::CItem.m_Size"]
-classes = []
-established = []
-kept = ["CTypedRingBuffer::Next"]
-ended = ["CRingBufferBase::MergeBack"]
-pins = ["program"]
-
-[[assumption]]
-id = "RING-BLOCK-AFTER"
-kind = "data_invariant"
-guarantor = "component_owner"
-statement = """The block that RING-BLOCK is about touches the block after it, which points to it with m_pPrev. There is none
-after it only if it is the last one. This holds for all blocks when Init returns, and Allocate and PopFirst keep it.
-MergeBack can join the block to the one before it."""
-why = """The callers that RING-BLOCK names pass only blocks that Clear, Allocate and MergeBack have linked in this way
-(ringbuffer.cpp:19-63, 112-128), or the memory behind their headers."""
-refs = ["src/engine/shared/ringbuffer.cpp:19-63", "src/engine/shared/ringbuffer.cpp:104-206"]
-state = ["CRingBufferBase::CItem.m_pPrev", "CRingBufferBase::CItem.m_pNext", "CRingBufferBase::CItem.m_Size"]
-classes = []
-established = []
-kept = ["CTypedRingBuffer::Next"]
-ended = ["CRingBufferBase::MergeBack"]
-pins = ["program"]
+id = "RING-ENTRY"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """Next of the resend buffer and of the assertion logger's ring buffer gets what First or Next of the same ring
+returned: the memory behind the header of one of the blocks that fill the buffer. That block is in use."""
+why = """Resend and CAssertionLogger::Dump are the callers (network_conn.cpp:229, assertion_logger.cpp:64-70). First and Next
+return only blocks that are in use (ringbuffer.cpp:187-206), and neither loop frees one."""
+refs = ["src/engine/shared/ringbuffer.cpp:187-206", "src/engine/shared/network_conn.cpp:221-231", "src/engine/shared/assertion_logger.cpp:54-75"]
+pins = ["direct_callers"]
 
 [[assumption]]
 id = "RING-NEW-CALLBACK"
 kind = "caller_obligation"
 guarantor = "caller"
-statement = "SetPopCallback gets a live function object of its own, which it may move from."
+statement = """SetPopCallback gets a live function object of its own, which it may move from. It holds the lambda of
+CTypedRingBuffer::SetPopCallback for the entries of the game client's console."""
 why = """C++ passes the parameter by value, so the caller creates the object. CTypedRingBuffer::SetPopCallback is the only
-caller, and only the console of the game client uses it (console.cpp:250)."""
+caller and always passes its lambda (ringbuffer.h:66-71). Only the console of the game client uses it (console.cpp:250)."""
 refs = ["src/engine/shared/ringbuffer.h:66-71", "src/engine/shared/ringbuffer.cpp:138-141", "src/game/client/components/console.cpp:250-262"]
-pins = ["program"]
+pins = ["direct_callers"]
 
 # Assigning a whole connection. CNetClient::Open does this to clear itself.
 
@@ -1175,6 +1222,171 @@ why = """Only the assignment of a CStaticRingBuffer uses this, and CNetClient::O
 refs = ["src/engine/shared/network_client.cpp:13-32", "src/engine/shared/ringbuffer.h:9-77"]
 pins = ["transitive_callers"]
 
+# The unpacker, which takes the chunks out of a packet that belongs to a connection.
+
+[[assumption]]
+id = "UNPACKER-ORDER"
+kind = "caller_obligation"
+guarantor = "caller"
+ambient = true
+statement = """FeedPacket is called only after UnpackNextChunk returned false or after Reset, and no other packet is fed in between."""
+why = """Both Recv functions start each round with UnpackNextChunk. If it returns true, they return, or they call Reset
+(network_server.cpp:621-640, network_client.cpp:79-95). FeedPacket follows at most once in the same round
+(network_server.cpp:762, network_client.cpp:150). Nothing else calls it."""
+refs = ["src/engine/shared/network_server.cpp:619-768", "src/engine/shared/network_client.cpp:77-157"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "UNPACKER-EMPTY"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class keeps this fact: the unpacker holds no packet. It holds after construction, after Reset, and when
+UnpackNextChunk returned false. FeedPacket ends it."""
+why = """The flag starts as false (network.h:415), and Reset clears it (network.cpp:129-132). UnpackNextChunk returns false only if
+the flag was clear or after it cleared it (59-92). FeedPacket sets it (46). It is private (network.h:414-415)."""
+refs = ["src/engine/shared/network.h:400-424", "src/engine/shared/network.cpp:43-132"]
+state = ["CPacketChunkUnpacker.m_Valid"]
+established = ["CPacketChunkUnpacker::CPacketChunkUnpacker", "CPacketChunkUnpacker::Reset", "CPacketChunkUnpacker::UnpackNextChunk"]
+ended = ["CPacketChunkUnpacker::FeedPacket"]
+wordings = [["CPacketChunkUnpacker::UnpackNextChunk", """
+initialized(this_ + {CPacketChunkUnpacker.m_Valid}, 1) ∧ (result ∨ u8(this_ + {CPacketChunkUnpacker.m_Valid}) = 0)"""]]
+pins = ["program"]
+
+[[assumption]]
+id = "UNPACKER-NEW-PACKET"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """FeedPacket gets a packet that UnpackPacket filled in. It belongs to a connection, is not a control packet and has at
+least one chunk and one byte of data. It is not part of the unpacker. The values of the data are not limited in any way."""
+why = """Recv unpacks into m_RecvBuffer and feeds it only if it is no control packet and both numbers are positive
+(network_server.cpp:708, 758-762, network_client.cpp:112, 134-151). In between, CNetConnection::Feed may take four bytes off
+the end (network_conn.cpp:365-377)."""
+refs = ["src/engine/shared/network_server.cpp:705-768", "src/engine/shared/network_client.cpp:111-151", "src/engine/shared/network_conn.cpp:356-380", "src/engine/shared/network.cpp:282-413"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "UNPACKER-NEW-CONNECTION"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "FeedPacket gets a live, aligned connection that is not part of the unpacker."
+why = """CNetServer::Recv passes the connection of a slot, CNetClient::Recv its only connection (network_server.cpp:762,
+network_client.cpp:150). The connections and the unpacker are different members of the same object (network.h:612-617)."""
+refs = ["src/engine/shared/network_server.cpp:755-768", "src/engine/shared/network_client.cpp:142-152", "src/engine/shared/network.h:440-476", "src/engine/shared/network.h:612-620"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "UNPACKER-NEW-ADDRESS"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "The type, the IP address and the port of the address given to FeedPacket are set. The address is not part of the unpacker."
+why = """Both Recv functions pass a local variable that net_udp_recv filled in (network_server.cpp:645-649, 762,
+network_client.cpp:98-100, 116, 150)."""
+refs = ["src/engine/shared/network_server.cpp:645-655", "src/engine/shared/network_server.cpp:755-768", "src/engine/shared/network_client.cpp:97-117", "src/engine/shared/network_client.cpp:142-152"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "UNPACKER-NEW-CLIENT"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "The client ID given to FeedPacket is from 0 to 127."
+why = """CNetServer::Recv passes the slot that GetClientSlot found and leaves out -1 (network_server.cpp:758-762). GetClientSlot
+returns -1 or the index of a slot (583-595), and there are 128 slots. CNetClient::Recv passes 0 (network_client.cpp:150)."""
+refs = ["src/engine/shared/network_server.cpp:755-768", "src/engine/shared/network_server.cpp:583-595", "src/engine/shared/network_client.cpp:142-152"]
+pins = ["direct_callers", "function_closure:_ZN10CNetServer13GetClientSlotERK7NETADDR"]
+
+[[assumption]]
+id = "UNPACKER-PACKET"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class keeps this fact: the unpacker holds no packet, or it holds a complete one. Then the stored packet has chunks
+and no control flag, its data is initialized, the number of chunks taken is between 0 and the number in the packet, and the
+offset is between 0 and the size of the data. Address and client ID are set. It holds after construction and after Reset. If
+it holds before a call of FeedPacket or UnpackNextChunk, it holds after that call, if the caller met the other conditions."""
+why = """The constructor and Reset only clear the flag (network.h:407-423, network.cpp:129-132). FeedPacket copies everything and
+starts at 0 (43-55). UnpackNextChunk moves the offset only after it checked that the chunk ends inside the data (75-92), and
+takes at most as many chunks as there are (68). All members are private."""
+refs = ["src/engine/shared/network.h:400-424", "src/engine/shared/network.cpp:43-132"]
+established = ["CPacketChunkUnpacker::CPacketChunkUnpacker", "CPacketChunkUnpacker::Reset"]
+state = [
+  "CPacketChunkUnpacker.m_Valid", "CPacketChunkUnpacker.m_CurrentChunk", "CPacketChunkUnpacker.m_CurrentOffset",
+  "CPacketChunkUnpacker.m_ClientId", "CPacketChunkUnpacker.m_Data", "CPacketChunkUnpacker.m_Addr",
+]
+pins = ["program"]
+
+[[assumption]]
+id = "UNPACKER-CONNECTION"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class keeps this fact: while the unpacker holds a packet, its connection pointer leads to a live, writable, aligned
+connection that is not part of the unpacker. It holds after construction and after Reset. If it holds before a call of
+FeedPacket or UnpackNextChunk, it holds after that call, if the caller met the other conditions."""
+why = """The constructor and Reset only clear the flag (network.h:415, network.cpp:129-132). FeedPacket stores the pointer that it
+gets (48). UnpackNextChunk changes what the pointer leads to, but not the pointer. Both members are private."""
+refs = ["src/engine/shared/network.h:400-424", "src/engine/shared/network.cpp:43-132"]
+state = ["CPacketChunkUnpacker.m_pConnection", "CPacketChunkUnpacker.m_Valid"]
+established = ["CPacketChunkUnpacker::CPacketChunkUnpacker", "CPacketChunkUnpacker::Reset"]
+pins = ["program"]
+
+[[assumption]]
+id = "UNPACKER-CONNECTION-LIVES"
+kind = "caller_obligation"
+guarantor = "caller"
+ambient = true
+statement = "The connection given to FeedPacket stays alive as long as the unpacker is used."
+why = """The unpacker and its connections are members of the same CNetServer or the same CNetClient (network.h:440-476, 612-617), and
+only the Recv functions of these two classes use the unpacker (network_server.cpp:619-768, network_client.cpp:77-157)."""
+refs = ["src/engine/shared/network.h:440-476", "src/engine/shared/network.h:612-620", "src/engine/shared/network_server.cpp:619-768", "src/engine/shared/network_client.cpp:77-157"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "CHUNK-RESULT"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "UnpackNextChunk gets a writable, aligned chunk object that is not part of the unpacker or of the connection."
+why = """Both Recv functions pass on the pointer they get. It leads to a local variable of the caller (network_server.cpp:624,
+server.cpp:3041-3056, network_client.cpp:82, client.cpp:2734-2738, twping.cpp:51-69)."""
+refs = ["src/engine/shared/network_server.cpp:619-640", "src/engine/shared/network_client.cpp:77-95", "src/engine/server/server.cpp:3039-3060", "src/engine/client/client.cpp:2733-2740", "src/tools/twping.cpp:51-70"]
+pins = ["direct_callers", "direct_callers:_ZN10CNetServer4RecvEP9CNetChunkPi", "direct_callers:_ZN10CNetClient4RecvEP9CNetChunkPib"]
+
+[[assumption]]
+id = "UNPACKER-NOT-IN-VARIABLE"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "No unpacker, and no connection that an unpacker was given, is part of a global or static variable."
+why = """Both are members of CNetServer and CNetClient (network.h:426-476, 612-617). These are members of CServer and CClient, which
+are made with `new` (server.cpp:4841, client.cpp:4729-4732). twping has a CNetClient of its own, a local variable of main
+(twping.cpp:27), and CNetClient::Open uses a temporary one (network_client.cpp:22)."""
+refs = [
+  "src/engine/shared/network.h:426-476", "src/engine/shared/network.h:612-620", "src/engine/server/server.h:232",
+  "src/engine/client/client.h:80", "src/engine/server/server.cpp:4841", "src/engine/client/client.cpp:4729-4732",
+  "src/tools/twping.cpp:18-30", "src/engine/shared/network_client.cpp:10-30",
+]
+pins = [
+  "direct_callers:_ZN20CPacketChunkUnpackerC2Ev", "direct_callers:_ZN14CNetConnectionC2Ev",
+  "direct_callers:_ZN20CPacketChunkUnpacker10FeedPacketERK7NETADDRRK19CNetPacketConstructP14CNetConnectioni",
+  "direct_callers:_ZN10CNetServerC2Ev", "direct_callers:_ZN7CServerC2Ev",
+  "direct_callers:_ZN10CNetClientC2Ev", "direct_callers:_ZN7CClientC2Ev",
+]
+
+[[assumption]]
+id = "CHUNK-RESULT-APART"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """The chunk object given to UnpackNextChunk is no part of the file for the network log of sent packets, nor of the
+socket object of the unpacker's connection."""
+why = """fopen allocates the file, and net_udp_create the socket object (net.cpp:929). Both Recv functions pass on
+their argument (network_server.cpp:624, network_client.cpp:82), a local variable of their callers (server.cpp:3041-3056,
+client.cpp:2734-2738, twping.cpp:51-69)."""
+refs = ["src/base/io.cpp:22-79", "src/base/net.cpp:927-934", "src/engine/shared/network_server.cpp:619-642", "src/engine/shared/network_client.cpp:77-97", "src/engine/server/server.cpp:3039-3060", "src/engine/client/client.cpp:2733-2740", "src/tools/twping.cpp:66-70"]
+pins = ["direct_callers", "direct_callers:_ZN10CNetServer4RecvEP9CNetChunkPi", "direct_callers:_ZN10CNetClient4RecvEP9CNetChunkPib"]
+
+[[require]]
+id = "not-in-variable"
+of = 'CNetConnection::(SetPeerAddr|Flush|QueueChunk|QueueChunkEx|SendConnect|SendControl|ResendChunk|Resend|AnswerResendRequest|Connect|SendControlWithToken7|Connect7|Disconnect|DirectInit|Feed|Update|ResumeConnection)'
+text = "The connection lies in no global or static variable."
+lean = "not_in_variable(this_)"
+assumption = "CONNECTION-NOT-IN-VARIABLE"
+
 [[require]]
 id = "initialized"
 of = 'CNetConnection::(IsSixup|LastRecvTime|AckSequence|SeqSequence|SecurityToken|IsPeerAddress|SignalResend|AckChunks|Flush|QueueChunk|QueueChunkEx|SendConnect|SendControl|ResendChunk|Resend|AnswerResendRequest|Connect|Connect7|SendControlWithToken7|SetToken7|Feed|Update|ResumeConnection)'
@@ -1184,7 +1396,7 @@ assumption = "CONNECTION-VALUES"
 
 [[require]]
 id = "state"
-of = 'CNetConnection::(State|IsPeerAddress|QueueChunk|QueueChunkEx|ResendChunk|Resend|AnswerResendRequest|Connect|Connect7|SetToken7|Disconnect|Update)'
+of = 'CNetConnection::(State|IsPeerAddress|QueueChunk|QueueChunkEx|ResendChunk|Resend|AnswerResendRequest|Connect|Connect7|SetToken7|Disconnect|Feed|Update)'
 text = "The state is OFFLINE (0), WANT_TOKEN (1), CONNECT (2), ONLINE (4) or ERROR (5)."
 lean = "{state:} ≤ 5 ∧ 0 ≤ {state:} ∧ {state:} ≠ 3"
 assumption = "CONNECTION-STATE"
@@ -1201,16 +1413,13 @@ assumption = "CONNECTION-IN-USE"
 id = "peer-in-use"
 of = 'CNetConnection::Disconnect'
 text = """The state is OFFLINE (0), or the connection has the address of the peer or an empty one, an open socket of its
-own, and a terminated error text of at most 255 bytes. In that case, if m_BlockCloseMsg is set, the socket object has an
-open socket for the kind of the address."""
+own with at most 15 in its first field, and a terminated error text of at most 255 bytes. In that case, if m_BlockCloseMsg
+is set, the socket object has an open socket for the kind of the address."""
 lean = """
-i32(this_ + {CNetConnection.m_State}) = 0 ∨ (plain(this_ + {CNetConnection.m_PeerAddr}, {address_bytes:})
-∧ (u32(this_ + {CNetConnection.m_PeerAddr}) = 0 ∨ u32(this_ + {CNetConnection.m_PeerAddr}) = 1
-  ∨ u32(this_ + {CNetConnection.m_PeerAddr}) = 2 ∨ u32(this_ + {CNetConnection.m_PeerAddr}) = 33
-  ∨ u32(this_ + {CNetConnection.m_PeerAddr}) = 34)
-∧ initialized(this_ + {CNetConnection.m_Socket}, 8)
-∧ writable(ptr(this_ + {CNetConnection.m_Socket}), {NETSOCKET_INTERNAL})
-∧ separate(ptr(this_ + {CNetConnection.m_Socket}), {NETSOCKET_INTERNAL}, this_, {CNetConnection})
+{state:} = 0 ∨ (plain({peer_address:}, {address_bytes:})
+∧ (u32({peer_address:}) ≤ 2 ∨ u32({peer_address:}) = 33 ∨ u32({peer_address:}) = 34)
+∧ writable({own_socket:}, {NETSOCKET_INTERNAL}) ∧ {socket_block:{own_socket:}}
+∧ separate({own_socket:}, {NETSOCKET_INTERNAL}, this_, {CNetConnection})
 ∧ ({of_client:} ∨ ({socket_for:{peer_address:}}))
 ∧ terminated(this_ + {CNetConnection.m_aErrorString}) ∧ strlen(this_ + {CNetConnection.m_aErrorString}) ≤ 255)"""
 assumption = ["PEER-IN-USE", "SOCKET-OPEN"]
@@ -1272,18 +1481,34 @@ assumption = "CONNECTION-TIMES"
 [[require]]
 id = "socket"
 of = 'CNetConnection::(Flush|QueueChunk|QueueChunkEx|SendConnect|SendControl|ResendChunk|Resend|AnswerResendRequest|Connect|Connect7|SendControlWithToken7|DirectInit|ResumeConnection|Feed|Update)'
-text = "The stored socket is open and is an object of its own."
+text = "The stored socket is open and is an object of its own. Its first field is at most 15."
 lean = """
-writable({own_socket:}, {NETSOCKET_INTERNAL})
+writable({own_socket:}, {NETSOCKET_INTERNAL}) ∧ {socket_block:{own_socket:}}
 ∧ separate({own_socket:}, {NETSOCKET_INTERNAL}, this_, {CNetConnection})"""
 assumption = ["CONNECTION-SOCKET", "SOCKET-OPEN"]
 
 [[require]]
 id = "given-socket"
 of = 'CNetConnection::Init'
-text = "`Socket` is an open socket that is separate from the connection."
-lean = "writable(Socket, {NETSOCKET_INTERNAL}) ∧ separate(Socket, {NETSOCKET_INTERNAL}, this_, {CNetConnection})"
+text = "`Socket` is an open socket, an object of its own that is separate from the connection. Its first field is at most 15."
+lean = """
+writable(Socket, {NETSOCKET_INTERNAL}) ∧ {socket_block:Socket}
+∧ separate(Socket, {NETSOCKET_INTERNAL}, this_, {CNetConnection})"""
 assumption = "GIVEN-SOCKET"
+
+[[require]]
+id = "sent-log"
+of = 'CNetConnection::(Flush|QueueChunk|QueueChunkEx|SendConnect|SendControl|ResendChunk|Resend|AnswerResendRequest|Connect|Connect7|SendControlWithToken7|Disconnect|Feed|Update)'
+text = "The log of sent packets has no file or an open one."
+lean = "{sent_log:} = null ∨ ({open_file:{sent_log:}})"
+assumption = "SENT-LOG-FILE"
+
+[[require]]
+id = "sent-log-apart"
+of = 'CNetConnection::(Flush|QueueChunk|QueueChunkEx|SendConnect|SendControl|ResendChunk|Resend|AnswerResendRequest|Connect|Connect7|SendControlWithToken7|Disconnect|Feed|Update)'
+text = "The connection is no part of the file for the log of sent packets."
+lean = "different_objects(this_, {sent_log:})"
+assumption = "SENT-LOG-FILE-APART"
 
 [[require]]
 id = "error-text"
@@ -1308,90 +1533,73 @@ id = "resend-buffer"
 of = 'CNetConnection::(AckChunks|QueueChunk|QueueChunkEx|ResendChunk|Resend|AnswerResendRequest|Feed|Update)'
 text = """The resend buffer uses the 32768 bytes behind its own fields, 32760 of them for blocks, and does not recycle
 blocks."""
-lean = "{connection_ring:this_ + {CNetConnection.m_Buffer}}"
+lean = "{connection_ring:{resend_ring:}}"
 assumption = "RESEND-BUFFER"
 
 [[require]]
 id = "resend-buffer-ends"
 of = 'CNetConnection::(AckChunks|QueueChunk|QueueChunkEx|Resend|AnswerResendRequest|Feed|Update)'
 text = "The first block of the resend buffer starts where the buffer starts, and the last block ends where the buffer ends."
-lean = "{ring_ends:this_ + {CNetConnection.m_Buffer}}"
+lean = "{ring_ends:{resend_ring:}|{resend_memory:}|32760}"
 assumption = "RESEND-BUFFER-ENDS"
 
 [[require]]
 id = "resend-buffer-positions"
 of = 'CNetConnection::(AckChunks|QueueChunk|QueueChunkEx|ResendChunk|Resend|AnswerResendRequest|Feed|Update)'
 text = "Both positions of the resend buffer point to a block inside the buffer."
-lean = "{ring_positions:this_ + {CNetConnection.m_Buffer}}"
+lean = "{ring_positions:{resend_ring:}|{resend_memory:}|32760}"
 assumption = "RESEND-BUFFER-POSITIONS"
 
 [[require]]
-id = "resend-buffer-before-produce"
-of = 'CNetConnection::(AckChunks|QueueChunk|QueueChunkEx|Feed)'
-text = """The block before the one at m_pProduce lies directly next to it and points back to it, or the
-one at m_pProduce is the first block."""
-lean = "{before_block:{ring_produce:this_ + {CNetConnection.m_Buffer}}|this_ + {CNetConnection.m_Buffer}}"
-assumption = "RESEND-BUFFER-BEFORE-PRODUCE"
+id = "resend-buffer-all-blocks"
+of = 'CNetConnection::(AckChunks|QueueChunk|QueueChunkEx|ResendChunk|Resend|AnswerResendRequest|Feed|Update)'
+text = """Blocks fill the resend buffer, one directly behind the other."""
+lean = "{all_blocks:{resend_block:}|32760}"
+assumption = "RESEND-BUFFER-ALL-BLOCKS"
 
 [[require]]
-id = "resend-buffer-after-produce"
-of = 'CNetConnection::(AckChunks|QueueChunk|QueueChunkEx|Feed)'
-text = """The block after the one at m_pProduce lies directly next to it and points back to it, or the
-one at m_pProduce is the last block."""
-lean = "{after_block:{ring_produce:this_ + {CNetConnection.m_Buffer}}|this_ + {CNetConnection.m_Buffer}}"
-assumption = "RESEND-BUFFER-AFTER-PRODUCE"
+id = "resend-buffer-all-links"
+of = 'CNetConnection::(AckChunks|QueueChunk|QueueChunkEx|Resend|AnswerResendRequest|Feed|Update)'
+text = "Blocks that lie side by side in the resend buffer point to each other, and the last one has no next block."
+lean = "{all_links:{resend_block:}|32760}"
+assumption = "RESEND-BUFFER-ALL-LINKS"
 
 [[require]]
-id = "resend-buffer-before-consume"
-of = 'CNetConnection::(AckChunks|Resend|AnswerResendRequest|Feed|Update)'
-text = """The block before the one at m_pConsume lies directly next to it and points back to it, or the
-one at m_pConsume is the first block."""
-lean = "{before_block:{ring_consume:this_ + {CNetConnection.m_Buffer}}|this_ + {CNetConnection.m_Buffer}}"
-assumption = "RESEND-BUFFER-BEFORE-CONSUME"
-
-[[require]]
-id = "resend-buffer-after-consume"
-of = 'CNetConnection::(AckChunks|Resend|AnswerResendRequest|Feed|Update)'
-text = """The block after the one at m_pConsume lies directly next to it and points back to it, or the
-one at m_pConsume is the last block."""
-lean = "{after_block:{ring_consume:this_ + {CNetConnection.m_Buffer}}|this_ + {CNetConnection.m_Buffer}}"
-assumption = "RESEND-BUFFER-AFTER-CONSUME"
-
-[[require]]
-id = "resend-buffer-first-link"
-of = 'CNetConnection::(AckChunks|QueueChunk|QueueChunkEx|Feed)'
-text = "The block after the first one lies directly behind it and points back to it."
-lean = "{first_link:this_ + {CNetConnection.m_Buffer}}"
-assumption = "RESEND-BUFFER-FIRST-LINK"
+id = "resend-buffer-positions-at-blocks"
+of = 'CNetConnection::(AckChunks|QueueChunk|QueueChunkEx|Resend|AnswerResendRequest|Feed|Update)'
+text = """Both positions of the resend buffer and m_pLast point to where one of its blocks starts."""
+lean = "{positions_at_blocks:{resend_ring:}|{resend_memory:}|{resend_block:}}"
+assumption = "RESEND-BUFFER-POSITIONS-AT-BLOCKS"
 
 [[require]]
 id = "resend-buffer-filling"
 of = 'CNetConnection::(AckChunks|QueueChunk|QueueChunkEx|Resend|AnswerResendRequest|Feed|Update)'
 text = """If the block at m_pConsume is free, the resend buffer is empty and is one single block. If the block at m_pProduce
 is in use, both positions are equal."""
-lean = "{ring_filling:this_ + {CNetConnection.m_Buffer}}"
+lean = "{ring_filling:{resend_ring:}|{resend_memory:}}"
 assumption = "RESEND-BUFFER-FILLING"
 
 [[require]]
 id = "resend-buffer-no-callback"
-of = 'CNetConnection::(AckChunks|Feed|~CNetConnection)'
+of = 'CNetConnection::(AckChunks|Feed|Update|~CNetConnection)'
 text = "The resend buffer has no function to call when a chunk is removed."
-lean = "{no_callback:this_ + {CNetConnection.m_Buffer}}"
+lean = "{no_callback:{resend_ring:}}"
 assumption = "RESEND-BUFFER-NO-CALLBACK"
 
 [[require]]
-id = "oldest-chunk"
-of = 'CNetConnection::(AckChunks|Resend|AnswerResendRequest|Feed|Update)'
-text = "If the block at m_pConsume is in use, it holds a complete chunk of 0 to 1023 bytes with flag 1."
-lean = "{first_chunk:this_ + {CNetConnection.m_Buffer}}"
-assumption = "OLDEST-CHUNK"
+id = "saved-chunks"
+of = 'CNetConnection::(AckChunks|ResendChunk|Resend|AnswerResendRequest|Feed|Update)'
+text = """Every block of the resend buffer that is in use holds a complete chunk of 0 to 1023 bytes."""
+lean = "{saved_chunks:{resend_block:}}"
+assumption = "SAVED-CHUNKS"
 
 [[require]]
-id = "oldest-chunk-numbers"
-of = 'CNetConnection::(AckChunks|Resend|AnswerResendRequest|Feed|Update)'
-text = "If the block at m_pConsume is in use, its chunk has a sequence number of 0 to 1023 and times that are not negative."
-lean = "{first_numbers:this_ + {CNetConnection.m_Buffer}}"
-assumption = "OLDEST-CHUNK-NUMBERS"
+id = "saved-chunk-numbers"
+of = 'CNetConnection::(AckChunks|ResendChunk|Resend|AnswerResendRequest|Feed|Update)'
+text = """Every block of the resend buffer that is in use holds a chunk with flag 1, a sequence number of 0 to 1023 and
+times that are not negative."""
+lean = "{saved_chunk_numbers:{resend_block:}}"
+assumption = "SAVED-CHUNK-NUMBERS"
 
 # Arguments of a connection's methods.
 
@@ -1413,6 +1621,16 @@ lean = """
 {address:pAddr} ∧ {any_type:pAddr} ∧ separate(pAddr, {NETADDR}, this_, {CNetConnection})
 ∧ {apart_from_socket:pAddr|{NETADDR}} ∧ separate(pAddr, {NETADDR}, pPacket, {CNetPacketConstruct})"""
 assumption = "FED-ADDRESS"
+
+[[require]]
+id = "arguments-apart-from-log"
+of = 'CNetConnection::Feed'
+text = """The packet and the address lie in no global or static variable and are no part of the file for the log of sent
+packets."""
+lean = """
+different_objects(pPacket, {sent_log:}) ∧ different_objects(pAddr, {sent_log:}) ∧ not_in_variable(pPacket)
+∧ not_in_variable(pAddr)"""
+assumption = "FED-APART"
 
 [[require]]
 id = "active"
@@ -1447,13 +1665,20 @@ lean = """
 assumption = "CHUNK-TO-ADD"
 
 [[require]]
+id = "data-apart-from-log"
+of = 'CNetConnection::(QueueChunk|QueueChunkEx)'
+text = "The data lies in no global or static variable and is no part of the file for the log of sent packets."
+lean = "different_objects(pData, {sent_log:}) ∧ not_in_variable(pData)"
+assumption = ["QUEUED-DATA-APART", "NO-ANTIBOT-MESSAGES"]
+
+[[require]]
 id = "chunk-to-resend"
 of = 'CNetConnection::ResendChunk'
-text = "`pResend` points to a complete chunk in a block of the resend buffer that is in use."
+text = "`pResend` points behind the header of one of the blocks that fill the resend buffer. That block is in use."
 lean = """
-{block:pResend - {CRingBufferBase::CItem}|this_ + {CNetConnection.m_Buffer}} ∧ u32(pResend - {CRingBufferBase::CItem} + {CRingBufferBase::CItem.m_Free}) = 0
-∧ {saved_chunk:pResend|{block_size:pResend - {CRingBufferBase::CItem}}}
-∧ {saved_numbers:pResend}"""
+u32(pResend - {CRingBufferBase::CItem} + {CRingBufferBase::CItem.m_Free}) = 0
+∧ distance({resend_memory:}, pResend) ≤ 32760
+∧ {blocks_until:{resend_block:}|distance({resend_memory:}, pResend - {CRingBufferBase::CItem})}"""
 assumption = "CHUNK-TO-RESEND"
 
 [[require]]
@@ -1489,6 +1714,13 @@ lean = """
 assumption = "CONTROL-MESSAGE"
 
 [[require]]
+id = "control-data-apart"
+of = 'CNetConnection::SendControl'
+text = "`pExtra` leads into no variable that can change, or into one of the two arrays s_aErrorMsg."
+lean = "{lasting_text:pExtra}"
+assumption = ["CONTROL-DATA-APART", "NO-ANTIBOT-KICKS"]
+
+[[require]]
 id = "control-message-7"
 of = 'CNetConnection::SendControlWithToken7'
 text = "`ControlMsg` is 1 or 5."
@@ -1505,6 +1737,14 @@ pReason = null ∨ pReason = this_ + {CNetConnection.m_aErrorString} ∨ (termin
 ∧ separate(pReason, strlen(pReason) + 1, this_, {CNetConnection})
 ∧ ({state:} = 0 ∨ {apart_from_socket:pReason|strlen(pReason) + 1}))"""
 assumption = ["REASON-TEXT", "NO-ANTIBOT-KICKS"]
+
+[[require]]
+id = "reason-apart"
+of = 'CNetConnection::Disconnect'
+text = """The reason is null or no part of the file for the log of sent packets. It leads into no variable that can change, or
+into one of the two arrays s_aErrorMsg."""
+lean = "different_objects(pReason, {sent_log:}) ∧ {lasting_text:pReason}"
+assumption = ["REASON-APART", "NO-ANTIBOT-KICKS"]
 
 [[require]]
 id = "addresses"
@@ -1529,29 +1769,34 @@ assumption = "VALUES-OF-ADDRESSES"
 [[require]]
 id = "peer-address-to-store"
 of = 'CNetConnection::SetPeerAddr'
-text = "`pAddr` points to an IPv4 or IPv6 address that is separate from the connection."
-lean = "{address:pAddr} ∧ {any_type:pAddr} ∧ separate(pAddr, {NETADDR}, this_, {CNetConnection})"
+text = """`pAddr` points to an IPv4 or IPv6 address that is separate from the connection and lies in no global or static
+variable."""
+lean = """
+{address:pAddr} ∧ {any_type:pAddr} ∧ separate(pAddr, {NETADDR}, this_, {CNetConnection}) ∧ not_in_variable(pAddr)"""
 assumption = "PEER-ADDRESS-TO-STORE"
 
 [[require]]
 id = "first-address-to-connect"
 of = 'CNetConnection::Connect7'
-text = "The first address at `pAddr` is an IPv4 or IPv6 address."
-lean = "{address:pAddr} ∧ {any_type:pAddr}"
+text = "The first address at `pAddr` is an IPv4 or IPv6 address and lies in no global or static variable."
+lean = "{address:pAddr} ∧ {any_type:pAddr} ∧ not_in_variable(pAddr)"
 assumption = "FIRST-ADDRESS-TO-CONNECT"
 
 [[require]]
 id = "new-peer-address"
 of = 'CNetConnection::DirectInit'
-text = "`Addr` is an IPv4 or IPv6 address that is separate from the connection."
-lean = "plain(Addr, {address_bytes:}) ∧ {udp_type:Addr} ∧ separate(Addr, {NETADDR}, this_, {CNetConnection})"
+text = """`Addr` is an IPv4 or IPv6 address that is separate from the connection and lies in no global or static
+variable."""
+lean = """
+plain(Addr, {address_bytes:}) ∧ {udp_type:Addr} ∧ separate(Addr, {NETADDR}, this_, {CNetConnection})
+∧ not_in_variable(Addr)"""
 assumption = "NEW-PEER-ADDRESS"
 
 [[require]]
 id = "server-connection"
 of = 'CNetConnection::(Flush|QueueChunk|QueueChunkEx|SendConnect|SendControl|ResendChunk|Resend|AnswerResendRequest|SendControlWithToken7|Feed|Update)'
-text = """If m_BlockCloseMsg is set, the state is OFFLINE (0), ONLINE (4) or ERROR (5), there are no addresses to connect to, and
-the socket object has an open socket for the kind of the peer's address."""
+text = """If m_BlockCloseMsg is set, the state is OFFLINE (0), ONLINE (4) or ERROR (5), there are no addresses to connect
+to, and the socket object has an open socket for the kind of the peer's address."""
 lean = """
 {of_client:} ∨ (({state:} = 0 ∨ {state:} = 4 ∨ {state:} = 5) ∧ i32(this_ + {CNetConnection.m_NumConnectAddrs}) = 0
 ∧ {socket_for:{peer_address:}})"""
@@ -1567,8 +1812,8 @@ assumption = "CONNECTING-SIDE"
 [[require]]
 id = "stored-address-socket"
 of = 'CNetConnection::SetPeerAddr'
-text = """If m_BlockCloseMsg is set, the connection's socket object has an open socket for the kind of the address at `pAddr`,
-IPv4 or IPv6."""
+text = """If m_BlockCloseMsg is set, the connection's socket object has an open socket for the kind of the address at
+`pAddr`, IPv4 or IPv6."""
 lean = "{of_client:} ∨ ({socket_for:pAddr})"
 assumption = "STORED-ADDRESS-SOCKET"
 
@@ -1608,8 +1853,8 @@ wording = true
 [[require]]
 id = "resumed-address-apart"
 of = 'CNetConnection::ResumeConnection'
-text = "The address at `pAddr` is separate from this connection."
-lean = "separate(pAddr, {NETADDR}, this_, {CNetConnection})"
+text = "The address at `pAddr` is separate from this connection and lies in no global or static variable."
+lean = "separate(pAddr, {NETADDR}, this_, {CNetConnection}) ∧ not_in_variable(pAddr)"
 assumption = "RESUMED-ADDRESS-APART"
 
 [[require]]
@@ -1630,10 +1875,11 @@ wording = true
 [[require]]
 id = "resumed-buffer"
 of = 'CNetConnection::ResumeConnection'
-text = "`pResendBuffer` points to a resend buffer that is separate from this connection."
+text = """`pResendBuffer` points to a resend buffer that is separate from this connection and lies in no global or static
+variable."""
 lean = """
 writable(pResendBuffer, {CRingBufferBase} + 32768) ∧ aligned(pResendBuffer, 8)
-∧ separate(pResendBuffer, {CRingBufferBase} + 32768, this_, {CNetConnection})"""
+∧ separate(pResendBuffer, {CRingBufferBase} + 32768, this_, {CNetConnection}) ∧ not_in_variable(pResendBuffer)"""
 assumption = "RESUMED-BUFFER"
 
 [[require]]
@@ -1642,7 +1888,7 @@ of = 'CNetConnection::ResumeConnection'
 text = """Both resend buffers use the 32768 bytes behind their own fields, 32760 of them for blocks, and do not recycle
 blocks."""
 lean = """
-{connection_ring:this_ + {CNetConnection.m_Buffer}}
+{connection_ring:{resend_ring:}}
 ∧ {connection_ring:pResendBuffer}"""
 assumption = "RESEND-BUFFER"
 wording = true
@@ -1659,7 +1905,7 @@ wording = true
 id = "resumed-buffer-ends"
 of = 'CNetConnection::ResumeConnection'
 text = "The first block of `pResendBuffer` starts where the buffer starts, and the last block ends where the buffer ends."
-lean = "{ring_ends:pResendBuffer}"
+lean = "{ring_ends:pResendBuffer|{ring_buffer:pResendBuffer}|{ring_size:pResendBuffer}}"
 assumption = "RING-ENDS"
 wording = true
 
@@ -1667,52 +1913,33 @@ wording = true
 id = "resumed-buffer-positions"
 of = 'CNetConnection::ResumeConnection'
 text = "Both positions of `pResendBuffer` point to a block inside the buffer."
-lean = "{ring_positions:pResendBuffer}"
+lean = "{ring_positions:pResendBuffer|{ring_buffer:pResendBuffer}|{ring_size:pResendBuffer}}"
 assumption = "RING-POSITIONS"
 wording = true
 
 [[require]]
-id = "resumed-buffer-before-produce"
+id = "resumed-buffer-all-blocks"
 of = 'CNetConnection::ResumeConnection'
-text = """The block before the one at m_pProduce of `pResendBuffer` lies directly next to it and points back to it, or the
-one at m_pProduce is the first block."""
-lean = "{before_block:{ring_produce:pResendBuffer}|pResendBuffer}"
-assumption = "RING-BEFORE-PRODUCE"
+text = """Blocks fill the buffer of `pResendBuffer`, one directly behind the other."""
+lean = "{all_blocks:{ring_buffer:pResendBuffer} + j|{ring_size:pResendBuffer}}"
+assumption = "RING-ALL-BLOCKS"
 wording = true
 
 [[require]]
-id = "resumed-buffer-after-produce"
+id = "resumed-buffer-all-links"
 of = 'CNetConnection::ResumeConnection'
-text = """The block after the one at m_pProduce of `pResendBuffer` lies directly next to it and points back to it, or the
-one at m_pProduce is the last block."""
-lean = "{after_block:{ring_produce:pResendBuffer}|pResendBuffer}"
-assumption = "RING-AFTER-PRODUCE"
+text = """Blocks that lie side by side in the buffer of `pResendBuffer` point to each other,
+and the last one has no next block."""
+lean = "{all_links:{ring_buffer:pResendBuffer} + j|{ring_size:pResendBuffer}}"
+assumption = "RING-ALL-LINKS"
 wording = true
 
 [[require]]
-id = "resumed-buffer-before-consume"
+id = "resumed-buffer-positions-at-blocks"
 of = 'CNetConnection::ResumeConnection'
-text = """The block before the one at m_pConsume of `pResendBuffer` lies directly next to it and points back to it, or the
-one at m_pConsume is the first block."""
-lean = "{before_block:{ring_consume:pResendBuffer}|pResendBuffer}"
-assumption = "RING-BEFORE-CONSUME"
-wording = true
-
-[[require]]
-id = "resumed-buffer-after-consume"
-of = 'CNetConnection::ResumeConnection'
-text = """The block after the one at m_pConsume of `pResendBuffer` lies directly next to it and points back to it, or the
-one at m_pConsume is the last block."""
-lean = "{after_block:{ring_consume:pResendBuffer}|pResendBuffer}"
-assumption = "RING-AFTER-CONSUME"
-wording = true
-
-[[require]]
-id = "resumed-buffer-first-link"
-of = 'CNetConnection::ResumeConnection'
-text = "The block after the first one of `pResendBuffer` lies directly behind it and points back to it."
-lean = "{first_link:pResendBuffer}"
-assumption = "RING-FIRST-LINK"
+text = """Both positions and m_pLast of `pResendBuffer` point to where one of its blocks starts."""
+lean = "{positions_at_blocks:pResendBuffer|{ring_buffer:pResendBuffer}|{ring_buffer:pResendBuffer} + j}"
+assumption = "RING-POSITIONS-AT-BLOCKS"
 wording = true
 
 [[require]]
@@ -1720,29 +1947,25 @@ id = "resumed-buffer-filling"
 of = 'CNetConnection::ResumeConnection'
 text = """If the block at m_pConsume of `pResendBuffer` is free, the buffer is empty and is one single block. If the block
 at m_pProduce is in use, both positions are equal."""
-lean = "{ring_filling:pResendBuffer}"
+lean = "{ring_filling:pResendBuffer|{ring_buffer:pResendBuffer}}"
 assumption = "RING-FILLING"
 wording = true
 
 [[require]]
-id = "resumed-oldest-chunk"
+id = "resumed-saved-chunks"
 of = 'CNetConnection::ResumeConnection'
-text = """In both resend buffers, a block in use at m_pConsume holds a complete chunk of 0 to 1023 bytes with flag 1."""
-lean = """
-({first_chunk:this_ + {CNetConnection.m_Buffer}})
-∧ ({first_chunk:pResendBuffer})"""
-assumption = "OLDEST-CHUNK"
+text = """In both resend buffers, every block in use holds a complete chunk of 0 to 1023 bytes."""
+lean = "{saved_chunks:{resend_block:}} ∧ {saved_chunks:{ring_buffer:pResendBuffer} + j}"
+assumption = "SAVED-CHUNKS"
 wording = true
 
 [[require]]
-id = "resumed-oldest-chunk-numbers"
+id = "resumed-saved-chunk-numbers"
 of = 'CNetConnection::ResumeConnection'
-text = """In both resend buffers, a block in use at m_pConsume holds a chunk with a sequence number of 0 to 1023 and times
+text = """In both resend buffers, every block in use holds a chunk with flag 1, a sequence number of 0 to 1023 and times
 that are not negative."""
-lean = """
-({first_numbers:this_ + {CNetConnection.m_Buffer}})
-∧ ({first_numbers:pResendBuffer})"""
-assumption = "OLDEST-CHUNK-NUMBERS"
+lean = "{saved_chunk_numbers:{resend_block:}} ∧ {saved_chunk_numbers:{ring_buffer:pResendBuffer} + j}"
+assumption = "SAVED-CHUNK-NUMBERS"
 wording = true
 
 # The ring buffer on its own.
@@ -1769,61 +1992,43 @@ assumption = ["RING-BUFFER", "RING-MEMORY-ALIVE"]
 id = "ring-ends"
 of = 'C(RingBufferBase|TypedRingBuffer)::(Last|Next|Prev|NextBlock|PrevBlock|MergeBack|Allocate|PopFirst)'
 text = "The first block starts where the buffer starts, and the last block ends where the buffer ends."
-lean = "{ring_ends:this_}"
+lean = "{ring_ends:this_|{ring_buffer:this_}|{ring_size:this_}}"
 assumption = "RING-ENDS"
 
 [[require]]
 id = "ring-positions"
 of = 'C(RingBufferBase|TypedRingBuffer)::(First|Last|Next|Prev|NextBlock|PrevBlock|MergeBack|Allocate|PopFirst)'
 text = "Both positions point to a block inside the buffer."
-lean = "{ring_positions:this_}"
+lean = "{ring_positions:this_|{ring_buffer:this_}|{ring_size:this_}}"
 assumption = "RING-POSITIONS"
 
 [[require]]
-id = "ring-before-produce"
-of = 'C(RingBufferBase|TypedRingBuffer)::(Last|Allocate|PopFirst)'
-text = """The block before the one at m_pProduce lies directly next to it and points back to it, or the
-one at m_pProduce is the first block."""
-lean = "{before_block:{ring_produce:this_}|this_}"
-assumption = "RING-BEFORE-PRODUCE"
+id = "ring-all-blocks"
+of = 'C(RingBufferBase|TypedRingBuffer)::(Last|Next|Prev|MergeBack|Allocate|PopFirst)'
+text = """Blocks fill the buffer, one directly behind the other."""
+lean = "{all_blocks:{ring_buffer:this_} + j|{ring_size:this_}}"
+assumption = "RING-ALL-BLOCKS"
 
 [[require]]
-id = "ring-after-produce"
-of = 'C(RingBufferBase|TypedRingBuffer)::(Last|Allocate|PopFirst)'
-text = """The block after the one at m_pProduce lies directly next to it and points back to it, or the
-one at m_pProduce is the last block."""
-lean = "{after_block:{ring_produce:this_}|this_}"
-assumption = "RING-AFTER-PRODUCE"
+id = "ring-all-links"
+of = 'C(RingBufferBase|TypedRingBuffer)::(Last|Next|Prev|MergeBack|Allocate|PopFirst)'
+text = "Blocks that lie side by side in the buffer point to each other, and the last one has no next block."
+lean = "{all_links:{ring_buffer:this_} + j|{ring_size:this_}}"
+assumption = "RING-ALL-LINKS"
 
 [[require]]
-id = "ring-before-consume"
-of = 'C(RingBufferBase|TypedRingBuffer)::(Allocate|PopFirst)'
-text = """The block before the one at m_pConsume lies directly next to it and points back to it, or the
-one at m_pConsume is the first block."""
-lean = "{before_block:{ring_consume:this_}|this_}"
-assumption = "RING-BEFORE-CONSUME"
-
-[[require]]
-id = "ring-after-consume"
-of = 'C(RingBufferBase|TypedRingBuffer)::(Allocate|PopFirst)'
-text = """The block after the one at m_pConsume lies directly next to it and points back to it, or the
-one at m_pConsume is the last block."""
-lean = "{after_block:{ring_consume:this_}|this_}"
-assumption = "RING-AFTER-CONSUME"
-
-[[require]]
-id = "ring-first-link"
-of = 'C(RingBufferBase|TypedRingBuffer)::(Allocate|PopFirst)'
-text = "The block after the first one lies directly behind it and points back to it."
-lean = "{first_link:this_}"
-assumption = "RING-FIRST-LINK"
+id = "ring-positions-at-blocks"
+of = 'C(RingBufferBase|TypedRingBuffer)::(Last|Next|Prev|MergeBack|Allocate|PopFirst)'
+text = """Both positions and m_pLast point to where one of the blocks starts."""
+lean = "{positions_at_blocks:this_|{ring_buffer:this_}|{ring_buffer:this_} + j}"
+assumption = "RING-POSITIONS-AT-BLOCKS"
 
 [[require]]
 id = "ring-filling"
 of = 'C(RingBufferBase|TypedRingBuffer)::(First|Last|Next|Prev|Allocate|PopFirst)'
 text = """If the block at m_pConsume is free, the buffer is empty and is one single block. If the block at m_pProduce is in
 use, both positions are equal."""
-lean = "{ring_filling:this_}"
+lean = "{ring_filling:this_|{ring_buffer:this_}}"
 assumption = "RING-FILLING"
 
 [[require]]
@@ -1832,6 +2037,21 @@ of = 'C(TypedRingBuffer|StaticRingBuffer)::(Allocate|PopFirst|~C\w+)'
 text = "The ring has no function to call when an entry is removed."
 lean = "{no_callback:this_}"
 assumption = "RING-NO-CALLBACK"
+
+[[require]]
+id = "ring-no-callback-yet"
+of = 'CRingBufferBase::SetPopCallback'
+text = "The ring has no function to call when an entry is removed."
+lean = "{no_callback:this_}"
+assumption = "RING-NO-CALLBACK"
+
+[[require]]
+id = "ring-callback"
+of = 'CRingBufferBase::(Allocate|PopFirst|~CRingBufferBase)'
+text = """The ring has no function to call when an entry is removed, or it has the one that the game client's console
+stores."""
+lean = "{no_callback:this_} ∨ ({console_callback:this_ + {CRingBufferBase.m_PopCallback}})"
+assumption = "RING-CALLBACK"
 
 [[require]]
 id = "ring-request"
@@ -1848,55 +2068,30 @@ lean = "1 ≤ Size.toNat ∧ Size.toNat ≤ 4135"
 assumption = "RING-ENTRY-SIZE"
 
 [[require]]
-id = "ring-block"
+id = "ring-merged-block"
 of = 'CRingBufferBase::MergeBack'
-text = "`pItem` points to a block of this ring."
-lean = "{block:pItem|this_}"
-assumption = "RING-BLOCK"
-
-[[require]]
-id = "ring-block-before"
-of = 'CRingBufferBase::MergeBack'
-text = "The block before `pItem` lies directly next to it and points back to it, or it is the first block."
-lean = "{before_block:pItem|this_}"
-assumption = "RING-BLOCK-BEFORE"
-
-[[require]]
-id = "ring-block-after"
-of = 'CRingBufferBase::MergeBack'
-text = "The block after `pItem` lies directly next to it and points back to it, or it is the last block."
-lean = "{after_block:pItem|this_}"
-assumption = "RING-BLOCK-AFTER"
+text = "`pItem` is the block that m_pConsume points to."
+lean = "pItem = {ring_consume:this_}"
+assumption = "RING-MERGED-BLOCK"
 
 [[require]]
 id = "ring-entry"
 of = 'CTypedRingBuffer::Next'
-text = "`pCurrent` points behind the header of a block of this ring."
-lean = "{block:pCurrent - {CRingBufferBase::CItem}|this_}"
-assumption = "RING-BLOCK"
-wording = true
-
-[[require]]
-id = "ring-entry-before"
-of = 'CTypedRingBuffer::Next'
-text = "The block before the block of `pCurrent` lies directly next to it and points back to it, or it is the first block."
-lean = "{before_block:pCurrent - {CRingBufferBase::CItem}|this_}"
-assumption = "RING-BLOCK-BEFORE"
-wording = true
-
-[[require]]
-id = "ring-entry-after"
-of = 'CTypedRingBuffer::Next'
-text = "The block after the block of `pCurrent` lies directly next to it and points back to it, or it is the last block."
-lean = "{after_block:pCurrent - {CRingBufferBase::CItem}|this_}"
-assumption = "RING-BLOCK-AFTER"
-wording = true
+text = "`pCurrent` points behind the header of one of the blocks that fill this ring. That block is in use."
+lean = """
+u32(pCurrent - {CRingBufferBase::CItem} + {CRingBufferBase::CItem.m_Free}) = 0
+∧ distance({ring_buffer:this_}, pCurrent) ≤ {ring_size:this_}
+∧ {blocks_until:{ring_buffer:this_} + j|distance({ring_buffer:this_}, pCurrent - {CRingBufferBase::CItem})}"""
+assumption = "RING-ENTRY"
 
 [[require]]
 id = "ring-new-callback"
 of = 'CRingBufferBase::SetPopCallback'
-text = "`PopCallback` is a live function object of 32 bytes, separate from the ring."
-lean = "writable(PopCallback, 32) ∧ aligned(PopCallback, 8) ∧ separate(PopCallback, 32, this_, {CRingBufferBase})"
+text = """`PopCallback` is a live function object of 32 bytes, separate from the ring. It holds the function that the game
+client's console stores."""
+lean = """
+writable(PopCallback, 32) ∧ aligned(PopCallback, 8) ∧ separate(PopCallback, 32, this_, {CRingBufferBase})
+∧ {console_callback:PopCallback}"""
 assumption = "RING-NEW-CALLBACK"
 
 [[require]]
@@ -1910,7 +2105,7 @@ assumption = "COPIED-CONNECTION"
 id = "copied-connection-callback"
 of = 'CNetConnection::operator='
 text = "Neither resend buffer has a function to call when a chunk is removed."
-lean = "{no_callback:this_ + {CNetConnection.m_Buffer}} ∧ {no_callback:x0 + {CNetConnection.m_Buffer}}"
+lean = "{no_callback:{resend_ring:}} ∧ {no_callback:x0 + {CNetConnection.m_Buffer}}"
 assumption = "RESEND-BUFFER-NO-CALLBACK"
 wording = true
 
@@ -1945,38 +2140,364 @@ lean = "{no_callback:this_} ∧ {no_callback:x0}"
 assumption = "RING-NO-CALLBACK"
 wording = true
 
+# The unpacker.
+
+[[require]]
+id = "empty"
+of = 'CPacketChunkUnpacker::FeedPacket'
+text = "The unpacker holds no packet."
+lean = "initialized(this_ + {CPacketChunkUnpacker.m_Valid}, 1) ∧ u8(this_ + {CPacketChunkUnpacker.m_Valid}) = 0"
+assumption = ["UNPACKER-EMPTY", "UNPACKER-ORDER"]
+
+[[require]]
+id = "packet"
+of = 'CPacketChunkUnpacker::FeedPacket'
+text = """`Packet` belongs to a connection, is not a control packet and has at least one chunk. It has 1 to 1397 initialized bytes of
+data with any values and is not part of the unpacker."""
+lean = """
+{connected_packet:Packet} ∧ {packet_flags:Packet} ≠ 4 ∧ {packet_flags:Packet} ≠ 20
+∧ 0 < {packet_chunks:Packet} ∧ 0 < {packet_size:Packet}
+∧ separate(this_, {CPacketChunkUnpacker}, Packet, {CNetPacketConstruct})"""
+assumption = "UNPACKER-NEW-PACKET"
+
+[[require]]
+id = "connection"
+of = 'CPacketChunkUnpacker::FeedPacket'
+text = "`pConnection` points to a live, writable, aligned connection that is not part of the unpacker."
+lean = """
+writable(pConnection, {CNetConnection}) ∧ aligned(pConnection, 8)
+∧ separate(this_, {CPacketChunkUnpacker}, pConnection, {CNetConnection})"""
+assumption = "UNPACKER-NEW-CONNECTION"
+
+[[require]]
+id = "address"
+of = 'CPacketChunkUnpacker::FeedPacket'
+text = "The type, the IP address and the port of `Addr` are initialized. `Addr` is not part of the unpacker."
+lean = "plain(Addr, {NETADDR.port} + 2) ∧ separate(this_, {CPacketChunkUnpacker}, Addr, {NETADDR})"
+assumption = "UNPACKER-NEW-ADDRESS"
+
+[[require]]
+id = "client"
+of = 'CPacketChunkUnpacker::FeedPacket'
+text = "`ClientId` is from 0 to 127."
+lean = "0 ≤ ClientId.toInt ∧ ClientId.toInt ≤ 127"
+assumption = "UNPACKER-NEW-CLIENT"
+
+[[require]]
+id = "stored"
+of = 'CPacketChunkUnpacker::UnpackNextChunk'
+text = """The unpacker holds no packet, or it holds one that belongs to a connection, is not a control packet and has 1 to 255
+chunks and 1 to 1397 initialized bytes with any values. The number of chunks taken is between 0 and the number in the
+packet, the offset is between 0 and the size of the data, the address is set, and the client ID is from 0 to 127."""
+lean = """
+initialized(this_ + {CPacketChunkUnpacker.m_Valid}, 1) ∧ u8(this_ + {CPacketChunkUnpacker.m_Valid}) ≤ 1
+∧ (u8(this_ + {CPacketChunkUnpacker.m_Valid}) = 1
+→ {packet_data:this_ + {CPacketChunkUnpacker.m_Data}}
+∧ 0 < {packet_size:this_ + {CPacketChunkUnpacker.m_Data}} ∧ {packet_size:this_ + {CPacketChunkUnpacker.m_Data}} ≤ 1397
+∧ 0 < {packet_chunks:this_ + {CPacketChunkUnpacker.m_Data}} ∧ {packet_chunks:this_ + {CPacketChunkUnpacker.m_Data}} ≤ 255
+∧ ({packet_flags:this_ + {CPacketChunkUnpacker.m_Data}} = 0 ∨ {packet_flags:this_ + {CPacketChunkUnpacker.m_Data}} = 16
+  ∨ {packet_flags:this_ + {CPacketChunkUnpacker.m_Data}} = 32 ∨ {packet_flags:this_ + {CPacketChunkUnpacker.m_Data}} = 48)
+∧ 0 ≤ i32(this_ + {CPacketChunkUnpacker.m_CurrentChunk})
+∧ i32(this_ + {CPacketChunkUnpacker.m_CurrentChunk}) ≤ {packet_chunks:this_ + {CPacketChunkUnpacker.m_Data}}
+∧ 0 ≤ i32(this_ + {CPacketChunkUnpacker.m_CurrentOffset})
+∧ i32(this_ + {CPacketChunkUnpacker.m_CurrentOffset}) ≤ {packet_size:this_ + {CPacketChunkUnpacker.m_Data}}
+∧ plain(this_ + {CPacketChunkUnpacker.m_Addr}, {NETADDR.port} + 2)
+∧ 0 ≤ i32(this_ + {CPacketChunkUnpacker.m_ClientId}) ∧ i32(this_ + {CPacketChunkUnpacker.m_ClientId}) ≤ 127)"""
+assumption = "UNPACKER-PACKET"
+
+[[require]]
+id = "connection"
+of = 'CPacketChunkUnpacker::UnpackNextChunk'
+text = "If the unpacker holds a packet, its connection is alive, writable, aligned and not part of the unpacker."
+lean = """
+u8(this_ + {CPacketChunkUnpacker.m_Valid}) = 1
+→ writable(ptr(this_ + {CPacketChunkUnpacker.m_pConnection}), {CNetConnection})
+∧ aligned(ptr(this_ + {CPacketChunkUnpacker.m_pConnection}), 8)
+∧ separate(this_, {CPacketChunkUnpacker}, ptr(this_ + {CPacketChunkUnpacker.m_pConnection}), {CNetConnection})"""
+assumption = ["UNPACKER-CONNECTION", "UNPACKER-CONNECTION-LIVES"]
+
+[[require]]
+id = "values"
+of = 'CPacketChunkUnpacker::UnpackNextChunk'
+text = """If the unpacker was given a connection, every number and address that the connection's methods read has a value, and every
+flag is 0 or 1."""
+lean = "{is_fed:} → {connection_values:{fed:}}"
+assumption = "CONNECTION-VALUES"
+wording = true
+
+[[require]]
+id = "in-use"
+of = 'CPacketChunkUnpacker::UnpackNextChunk'
+text = "If the unpacker was given a connection that is in use, the values that the end of a connection reads are set."
+lean = "{is_fed:} → {connection_in_use:{fed:}}"
+assumption = "CONNECTION-IN-USE"
+wording = true
+
+[[require]]
+id = "numbers"
+of = 'CPacketChunkUnpacker::UnpackNextChunk'
+text = "If the unpacker was given a connection, the three sequence numbers of that connection are at most 1023."
+lean = "{is_fed:} → {sequence_numbers:{fed:}}"
+assumption = "CONNECTION-NUMBERS"
+wording = true
+
+[[require]]
+id = "not-in-variable"
+of = 'CPacketChunkUnpacker::UnpackNextChunk'
+text = "Neither the unpacker nor the connection that it was given is part of a global or static variable."
+lean = "not_in_variable(this_) ∧ ({is_fed:} → not_in_variable({fed:}))"
+assumption = "UNPACKER-NOT-IN-VARIABLE"
+
+[[require]]
+id = "result"
+of = 'CPacketChunkUnpacker::UnpackNextChunk'
+text = "`pChunk` points to a writable, aligned chunk object that is not part of the unpacker or of its connection."
+lean = """
+writable(pChunk, {CNetChunk}) ∧ aligned(pChunk, 8) ∧ separate(this_, {CPacketChunkUnpacker}, pChunk, {CNetChunk})
+∧ (u8(this_ + {CPacketChunkUnpacker.m_Valid}) = 1
+→ separate(ptr(this_ + {CPacketChunkUnpacker.m_pConnection}), {CNetConnection}, pChunk, {CNetChunk}))"""
+assumption = "CHUNK-RESULT"
+
+[[require]]
+id = "state"
+of = 'CPacketChunkUnpacker::UnpackNextChunk'
+text = """If the unpacker was given a connection, its state is OFFLINE (0), WANT_TOKEN (1), CONNECT (2), ONLINE (4) or ERROR (5)."""
+lean = """
+{is_fed:} → ({fed_state:} ≤ 5 ∧ 0 ≤ {fed_state:} ∧ {fed_state:} ≠ 3)"""
+assumption = "CONNECTION-STATE"
+wording = true
+
+[[require]]
+id = "packet-being-built"
+of = 'CPacketChunkUnpacker::UnpackNextChunk'
+text = """If the unpacker was given a connection, the packet that the connection is building has 0 to 255 chunks, 0 to 1393
+bytes of data that are all set, and no flag but the one that asks for a resend. Each chunk takes at least two bytes."""
+lean = """
+{is_fed:} → ({built_packet:{fed:} + {CNetConnection.m_Construct}})"""
+assumption = "PACKET-BEING-BUILT"
+wording = true
+
+[[require]]
+id = "peer-address-type"
+of = 'CPacketChunkUnpacker::UnpackNextChunk'
+text = """If the unpacker was given a connection, the stored address of the peer is empty (0), or it is an IPv4 (1) or
+IPv6 (2) address, with 32 added for Teeworlds 0.7."""
+lean = """
+{is_fed:} → ({fed_peer:} = 0 ∨ {any_type:{fed:} + {CNetConnection.m_PeerAddr}})"""
+assumption = "PEER-ADDRESS-TYPE"
+wording = true
+
+[[require]]
+id = "socket"
+of = 'CPacketChunkUnpacker::UnpackNextChunk'
+text = """If the unpacker was given a connection, the socket of that connection is open and is an object of its own. Its first
+field is at most 15."""
+lean = """
+{is_fed:} → (writable({fed_socket:}, {NETSOCKET_INTERNAL}) ∧ {socket_block:{fed_socket:}}
+∧ separate({fed_socket:}, {NETSOCKET_INTERNAL}, {fed:}, {CNetConnection})
+∧ separate({fed_socket:}, {NETSOCKET_INTERNAL}, this_, {CPacketChunkUnpacker}))"""
+assumption = ["CONNECTION-SOCKET", "SOCKET-OPEN"]
+wording = true
+
+[[require]]
+id = "resend-buffer"
+of = 'CPacketChunkUnpacker::UnpackNextChunk'
+text = """If the unpacker was given a connection, its resend buffer uses the 32768 bytes behind its own fields, 32760 of
+them for blocks, and does not recycle blocks."""
+lean = """
+{is_fed:} → ({connection_ring:{fed_ring:}})"""
+assumption = "RESEND-BUFFER"
+wording = true
+
+[[require]]
+id = "resend-buffer-ends"
+of = 'CPacketChunkUnpacker::UnpackNextChunk'
+text = """The first block of that resend buffer starts where the buffer starts, and the last block ends where it ends."""
+lean = """
+{is_fed:} → ({ring_ends:{fed_ring:}|{fed_memory:}|32760})"""
+assumption = "RESEND-BUFFER-ENDS"
+wording = true
+
+[[require]]
+id = "resend-buffer-positions"
+of = 'CPacketChunkUnpacker::UnpackNextChunk'
+text = """Both positions of that resend buffer point to a block inside the buffer."""
+lean = """
+{is_fed:} → ({ring_positions:{fed_ring:}|{fed_memory:}|32760})"""
+assumption = "RESEND-BUFFER-POSITIONS"
+wording = true
+
+[[require]]
+id = "resend-buffer-all-blocks"
+of = 'CPacketChunkUnpacker::UnpackNextChunk'
+text = """Blocks fill that resend buffer, one directly behind the other."""
+lean = """
+{is_fed:} → ({all_blocks:{fed_block:}|32760})"""
+assumption = "RESEND-BUFFER-ALL-BLOCKS"
+wording = true
+
+[[require]]
+id = "resend-buffer-all-links"
+of = 'CPacketChunkUnpacker::UnpackNextChunk'
+text = """Blocks that lie side by side in that resend buffer point to each other, and the last one has no next block."""
+lean = """
+{is_fed:} → ({all_links:{fed_block:}|32760})"""
+assumption = "RESEND-BUFFER-ALL-LINKS"
+wording = true
+
+[[require]]
+id = "resend-buffer-positions-at-blocks"
+of = 'CPacketChunkUnpacker::UnpackNextChunk'
+text = """Both positions of that resend buffer and m_pLast point to where one of its blocks starts."""
+lean = """
+{is_fed:} → ({positions_at_blocks:{fed_ring:}|{fed_memory:}|{fed_block:}})"""
+assumption = "RESEND-BUFFER-POSITIONS-AT-BLOCKS"
+wording = true
+
+[[require]]
+id = "resend-buffer-filling"
+of = 'CPacketChunkUnpacker::UnpackNextChunk'
+text = """If the block at m_pConsume of that resend buffer is free, the buffer is empty and is one single block. If the
+block at m_pProduce is in use, both positions are equal."""
+lean = """
+{is_fed:} → ({ring_filling:{fed_ring:}|{fed_memory:}})"""
+assumption = "RESEND-BUFFER-FILLING"
+wording = true
+
+[[require]]
+id = "server-connection"
+of = 'CPacketChunkUnpacker::UnpackNextChunk'
+text = """If the unpacker was given a connection with m_BlockCloseMsg set, the state of that connection is OFFLINE (0),
+ONLINE (4) or ERROR (5), it has no addresses to connect to, and its socket object has an open socket for the kind of the
+peer's address."""
+lean = """
+{is_fed:} → (u8({fed:} + {CNetConnection.m_BlockCloseMsg}) = 0
+∨ (({fed_state:} = 0 ∨ {fed_state:} = 4 ∨ {fed_state:} = 5) ∧ i32({fed:} + {CNetConnection.m_NumConnectAddrs}) = 0
+∧ (({fed_peer:} = 1 ∨ {fed_peer:} = 33) → 0 ≤ i32({fed_socket:} + {NETSOCKET_INTERNAL.ipv4sock}))
+∧ (({fed_peer:} = 2 ∨ {fed_peer:} = 34) → 0 ≤ i32({fed_socket:} + {NETSOCKET_INTERNAL.ipv6sock}))))"""
+assumption = ["SERVER-CONNECTION", "SOCKET-OPEN"]
+wording = true
+
+[[require]]
+id = "sent-log"
+of = 'CPacketChunkUnpacker::UnpackNextChunk'
+text = "The log of sent packets has no file or an open one."
+lean = "{sent_log:} = null ∨ ({open_file:{sent_log:}})"
+assumption = "SENT-LOG-FILE"
+
+[[require]]
+id = "sent-log-apart"
+of = 'CPacketChunkUnpacker::UnpackNextChunk'
+text = "Neither the unpacker nor the connection that it was given is part of the file for the log of sent packets."
+lean = "different_objects(this_, {sent_log:}) ∧ ({is_fed:} → different_objects({fed:}, {sent_log:}))"
+assumption = "SENT-LOG-FILE-APART"
+wording = true
+
+[[require]]
+id = "result-apart-from-log"
+of = 'CPacketChunkUnpacker::UnpackNextChunk'
+text = """The chunk object is no part of the file for the log of sent packets. If the unpacker was given a connection, it is no
+part of the socket object of that connection either."""
+lean = "different_objects(pChunk, {sent_log:}) ∧ ({is_fed:} → separate({fed_socket:}, {NETSOCKET_INTERNAL}, pChunk, {CNetChunk}))"
+assumption = "CHUNK-RESULT-APART"
+
 # What a log line can change for the functions here. The shared rows describe the calls themselves.
 
 [[assumption]]
 id = "SEND-BROKEN-PIPE"
 
+[[assumption]]
+id = "LOG-LINE-CHANGES"
+kind = "library_behavior"
+guarantor = "library"
+statement = """The server can send a log line to its administrators before the logging function returns. CNetServer::Send
+then gives the line to QueueChunk of their connections, which may call Flush. If Feed or Update works on such a connection, or
+UnpackNextChunk unpacks one of its packets, this can change m_Sequence, m_LastSendTime, m_Construct and m_Buffer with its
+blocks in it, the flag `broken` of its socket object, and what the open file for sent packets holds. Apart from global
+variables, the call changes nothing else that these three functions can reach, and it releases nothing that they use.
+Nothing changes later either, because lines are sent only during such calls on the main thread. The server works on one
+connection at a time, so the other connections that get the line are not in the middle of a change. The other programs send
+no line through a connection, so none of this changes there."""
+why = """CServerLogger::Log keeps the lines of other threads until the main thread logs (server_logger.cpp:12-41). CServer
+sends a line to each administrator with SendMsg (server.cpp:660-670, 1489-1515), and that ends in Send
+(network_server.cpp:770-803). QueueChunk and Flush write only these members (network_conn.cpp:121-202). The loggers of the
+client store the line in their own ring buffers (console.cpp:54-72, 767-778)."""
+refs = ["src/engine/server/server_logger.cpp:12-41", "src/engine/server/server.cpp:660-670", "src/engine/server/server.cpp:1489-1515", "src/engine/shared/network_server.cpp:770-803", "src/engine/shared/network_conn.cpp:121-202", "src/game/client/components/console.cpp:54-72", "src/game/client/components/console.cpp:767-778", "src/engine/shared/assertion_logger.cpp:35-44"]
+pins = ["function_closure:_ZN13CServerLogger3LogEPK11CLogMessage", "function_closure:_ZN14CConsoleLogger3LogEPK11CLogMessage", "function_closure:_ZN16CAssertionLogger3LogEPK11CLogMessage", "library:sendto"]
+[[assumption.elsewhere]]
+of = ["CNetConnection::Feed", "CNetConnection::Update"]
+runs = ["CNetConnection::QueueChunk"]
+keeps = [
+    "CONNECTION-VALUES", "CONNECTION-STATE", "CONNECTION-NUMBERS", "CONNECTION-TIMES", "PACKET-BEING-BUILT",
+    "PEER-ADDRESS-TYPE", "CONNECTION-SOCKET", "SERVER-CONNECTION", "SENT-LOG-FILE", "SENT-LOG-FILE-APART",
+    "RESEND-BUFFER", "RESEND-BUFFER-ENDS", "RESEND-BUFFER-POSITIONS", "RESEND-BUFFER-FILLING",
+    "RESEND-BUFFER-NO-CALLBACK", "RESEND-BUFFER-ALL-BLOCKS", "RESEND-BUFFER-ALL-LINKS",
+    "RESEND-BUFFER-POSITIONS-AT-BLOCKS", "SAVED-CHUNKS", "SAVED-CHUNK-NUMBERS",
+]
+# 32840 bytes are the fields of the ring buffer and the 32760 bytes after them that it uses.
+lean = """
+with socket = ptr(this_ + {CNetConnection.m_Socket}); with file = {sent_log:};
+changes this_ + {CNetConnection.m_Sequence}, 2; changes this_ + {CNetConnection.m_LastSendTime}, 8;
+changes this_ + {CNetConnection.m_Construct}, {CNetPacketConstruct}; changes this_ + {CNetConnection.m_Buffer}, 32840;
+changes socket + {NETSOCKET_INTERNAL.broken}, 1; changes file, 216 if file ≠ null"""
+
+[[assumption.elsewhere]]
+of = ["CPacketChunkUnpacker::UnpackNextChunk"]
+runs = ["CNetConnection::QueueChunk"]
+keeps = [
+    "CONNECTION-VALUES", "CONNECTION-STATE", "CONNECTION-NUMBERS", "PACKET-BEING-BUILT", "PEER-ADDRESS-TYPE",
+    "CONNECTION-SOCKET", "SERVER-CONNECTION", "SENT-LOG-FILE", "SENT-LOG-FILE-APART", "RESEND-BUFFER",
+    "RESEND-BUFFER-ENDS", "RESEND-BUFFER-POSITIONS", "RESEND-BUFFER-FILLING", "RESEND-BUFFER-ALL-BLOCKS",
+    "RESEND-BUFFER-ALL-LINKS", "RESEND-BUFFER-POSITIONS-AT-BLOCKS",
+]
+lean = """
+with connection = {fed:}; with socket = ptr(connection + {CNetConnection.m_Socket}); with file = {sent_log:};
+changes connection + {CNetConnection.m_Sequence}, 2 if connection ≠ null;
+changes connection + {CNetConnection.m_LastSendTime}, 8 if connection ≠ null;
+changes connection + {CNetConnection.m_Construct}, {CNetPacketConstruct} if connection ≠ null;
+changes connection + {CNetConnection.m_Buffer}, 32840 if connection ≠ null;
+changes socket + {NETSOCKET_INTERNAL.broken}, 1 if connection ≠ null; changes file, 216 if file ≠ null"""
+
+[[outside_use]]
+symbol = "_Z8time_getv"
+statement = """After the call, SendControl reads the data at pExtra, and Disconnect reads its reason. In the game client,
+both can lie in a static array of CClient::LoadMap or LoadMapSearch. time_get writes only the static variables new_tick and
+last of time.cpp."""
+refs = ["src/base/time.cpp:12-45", "src/engine/shared/network_conn.cpp:214-219", "src/engine/shared/network_conn.cpp:311-335", "src/engine/client/client.cpp:1229-1284", "src/engine/client/client.cpp:1317-1364"]
+lean = "keeps {load_error:}; keeps {search_error:}"
+
 [[outside_use]]
 symbol = "_Z7dbg_msgPKcS0_z"
-statement = """Here only Feed and Update call it. In the server, Feed returns right after each call that it can reach (374, 430):
-the other four need the state CONNECT or PENDING, which SERVER-CONNECTION and CONNECTION-STATE rule out. After its call, Update reads
-m_LastSendTime (559-563) and may send. If the connection belongs to a logged-in administrator, the line can have changed
-that member. The arguments cannot name it, so the formal text treats it as unchanged, and what Update does with it stays
-open in the server. No statement may claim that it stays the same."""
-refs = ["src/engine/shared/network_conn.cpp:365-377", "src/engine/shared/network_conn.cpp:401-493", "src/engine/shared/network_conn.cpp:552-576"]
+statement = """Here only Feed, Update and UnpackNextChunk call it. In the server, Feed returns right after each call that it
+can reach (374, 430): the other four need the state CONNECT or PENDING, which SERVER-CONNECTION and CONNECTION-STATE rule
+out. After its call (559), Update reads m_LastSendTime and may send. If the connection belongs to a logged-in
+administrator, the line can have changed that member. UnpackNextChunk then sets a flag in m_Construct, which the line can
+have changed too. LOG-LINE-CHANGES says which memory of the connection a line can change."""
+refs = ["src/engine/shared/network.cpp:98-114", "src/engine/shared/network_conn.cpp:116-119", "src/engine/shared/network_conn.cpp:365-377", "src/engine/shared/network_conn.cpp:401-493", "src/engine/shared/network_conn.cpp:552-576"]
+lean = "changes elsewhere"
+limits = ["LOG-LINE-CHANGES"]
 
 [[outside_use]]
 symbol = "_Z7log_log5LEVELPKcS1_z"
-statement = """Here only Feed calls it. Of its two calls, the server can reach only the second (450), because the first needs the
-state WANT_TOKEN, which SERVER-CONNECTION rules out. After it, AckChunks reads the
-resend buffer m_Buffer (101-114, 495-499). If the connection belongs to a logged-in administrator, the line can have
-changed that buffer. The arguments cannot name it, so the formal text treats it as unchanged, and what Feed does with it
-stays open in the server. No statement may claim that it stays the same."""
+statement = """Here only Feed calls it. Of its two calls, the server can reach only the second (450), because the first
+needs the state WANT_TOKEN, which SERVER-CONNECTION rules out. After it, AckChunks reads the resend buffer m_Buffer
+(101-114, 495-499). If the connection belongs to a logged-in administrator, the line can have changed that buffer.
+LOG-LINE-CHANGES says which memory of the connection a line can change."""
 refs = ["src/engine/shared/network_conn.cpp:101-114", "src/engine/shared/network_conn.cpp:433-452", "src/engine/shared/network_conn.cpp:495-499"]
+lean = "changes elsewhere"
+limits = ["LOG-LINE-CHANGES"]
 
 [[outside_use]]
 symbol = "_Z12net_udp_sendP18NETSOCKET_INTERNALPK7NETADDRPKvi"
-statement = """The functions here call it through CNetBase. In the server, neither case can occur. SEND-BROKEN-PIPE rules out the
-first. For the second, SERVER-CONNECTION, and PEER-IN-USE for Disconnect, say that the object has an open socket for the kind
-of m_PeerAddr. An empty address has no kind, so nothing is sent or logged for it. The server sends to no other address here:
-it has none in m_aConnectAddrs, and CONNECTING-SIDE rules out Connect and Connect7. In the game client that socket can be
-missing, but its loggers change nothing of a connection. The tools have no logger that does. QueueChunkEx, Resend, Feed,
-Update and the functions that call them read m_Buffer or m_LastSendTime after sending, so a line would matter to them."""
-refs = ["src/base/net.cpp:927-1036", "src/engine/shared/network_conn.cpp:31-52", "src/engine/shared/network_conn.cpp:121-335", "src/engine/shared/network_conn.cpp:337-354", "src/engine/shared/network_conn.cpp:579-589", "src/engine/shared/network_server.cpp:45-99", "src/engine/shared/network_server.cpp:289-290", "src/engine/shared/network_server.cpp:823-827"]
+statement = """The functions here call it through CNetBase. In the server, neither case can occur. SEND-BROKEN-PIPE rules
+out the first. For the second, SERVER-CONNECTION, and PEER-IN-USE for Disconnect, say that the object has an open socket for
+the kind of m_PeerAddr. An empty address has no kind, so nothing is sent for it. The server has no address in
+m_aConnectAddrs, and CONNECTING-SIDE rules out Connect and Connect7. In the game client that socket can be missing, but its
+loggers and those of the tools change nothing of a connection. QueueChunkEx, Resend, Feed, Update and their callers read
+m_Buffer or m_LastSendTime after sending, Disconnect its reason. Only CClient::LoadMap and LoadMapSearch write its two
+static arrays."""
+lean = "keeps {load_error:}; keeps {search_error:}"
+refs = ["src/base/net.cpp:927-1036", "src/engine/shared/network_conn.cpp:31-52", "src/engine/shared/network_conn.cpp:121-335", "src/engine/shared/network_conn.cpp:337-354", "src/engine/shared/network_conn.cpp:579-589", "src/engine/shared/network_server.cpp:45-99", "src/engine/shared/network_server.cpp:289-290", "src/engine/shared/network_server.cpp:823-827", "src/engine/client/client.cpp:1229-1284", "src/engine/client/client.cpp:1317-1364"]
 
 [[difference]]
 difference_id = "websockets"
@@ -1997,11 +2518,7 @@ assumptions = ["NO-ANTIBOT-MESSAGES", "NO-ANTIBOT-KICKS"]
 source_paths = []
 
 [[exclusion]]
-subject = "Blocks of a ring buffer beyond those at its ends and positions, and chunks kept for resending after the oldest one"
-reason = """A condition cannot speak about every element of a list. To reach such a block, a proof has to start from an
-empty buffer and fill it with the class's own functions."""
-
-[[exclusion]]
-subject = "What a function does that SetPopCallback stored"
-reason = """Allocate and PopFirst of a ring buffer call this function for every entry they remove. A condition cannot say
-what it does. The resend buffer of a connection has none."""
+subject = "What the lambda of the game client's console holds and changes when a ring buffer calls it"
+reason = """Allocate and PopFirst of CRingBufferBase call a stored function for every entry they remove. RING-CALLBACK names
+it. No condition describes the second function object that this lambda holds, or what the console's own function reads and
+changes (console.cpp:250-262). The resend buffer of a connection stores no function."""

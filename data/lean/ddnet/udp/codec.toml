@@ -79,12 +79,13 @@ id = "UNPACKER-INPUT"
 kind = "caller_obligation"
 guarantor = "caller"
 statement = """CUnpacker::Reset gets a pointer into one live buffer, and `Size` leads to a place in the same buffer or just past its end.
-If `Size` is positive, the unpacker is not part of these bytes, and they are initialized and may be written, although the
-parameter is a pointer to const. The values of the bytes are not limited in any way."""
-why = """Messages and connectionless packets lie in the receive buffer or a copy of it, within the size that UnpackPacket or
+The pointer is never null, not even if `Size` is 0. If `Size` is positive, the unpacker is not part of these bytes, and they
+are initialized and may be written, although the parameter is a pointer to const. The values of the bytes are not limited in
+any way."""
+why = """Every pointer leads into an array. Packets lie in the receive buffer or a copy, within the size that UnpackPacket or
 FetchChunk found: server.cpp:1760, 3087; register.cpp:704; network_server.cpp:473-485; client.cpp:1418, 1641;
-sixup_translate_connless.cpp:12; twping.cpp:75. Others are messages that the program packed itself (client.cpp:1669), recorded
-messages (client.cpp:2797) or items of a checked snapshot (client.cpp:2445)."""
+sixup_translate_connless.cpp:12; twping.cpp:75; teehistorian.cpp:504. Others are messages the program packed itself
+(client.cpp:1669), recorded ones (client.cpp:2797) or items of a checked snapshot (client.cpp:2445)."""
 refs = ["src/engine/server/server.cpp:1756-1760", "src/engine/server/server.cpp:3060-3089", "src/engine/server/register.cpp:694-712", "src/engine/shared/network_server.cpp:470-486", "src/engine/client/client.cpp:1370-1418", "src/engine/client/client.cpp:2433-2447", "src/engine/client/client.cpp:2794-2797", "src/game/client/sixup_translate_connless.cpp:7-12", "src/game/client/sixup_translate_snapshot.cpp:43-44", "src/game/server/teehistorian.cpp:490-505"]
 pins = ["direct_callers", "function_closure:_ZN10CNetServer4RecvEP9CNetChunkPi", "function_closure:_ZN10CNetClient4RecvEP9CNetChunkPib"]
 
@@ -217,7 +218,8 @@ assumption = "DECOMPRESS-BUFFERS"
 id = "buffer"
 of = "CUnpacker::Reset"
 text = """`pData` and `pData + Size` point into one live buffer or just past its end. If `Size` is positive, the bytes between them
-are initialized, have any values and may be written, and the unpacker itself is not part of them."""
+are initialized, have any values and may be written, and the unpacker itself is not part of them. `pData` is not null, not
+even if `Size` is 0, because every caller passes a place in an array."""
 lean = """(0 ≤ Size.toInt → plain(pData, Size.toInt) ∧ writable(pData, Size.toInt) ∧ separate(this_, {CUnpacker}, pData, Size.toInt))
 ∧ (Size.toInt < 0 → readable(pData + Size.toInt, 0 - Size.toInt))"""
 assumption = ["UNPACKER-INPUT", "NO-ANTIBOT-MODULE"]
@@ -226,7 +228,8 @@ assumption = ["UNPACKER-INPUT", "NO-ANTIBOT-MODULE"]
 id = "state"
 of = 'CUnpacker::(Get\w+|CompleteSize|CompleteData|Error)'
 text = """Reset was called, and its buffer is still alive and unchanged. So all four fields are set, and the bytes from the current
-position to the end can be unpacked. They have any values."""
+position to the end can be unpacked. They have any values. The start, the current position and the end are not null, because
+Reset is the first call on every unpacker and never gets a null pointer."""
 lean = "{unpacker_state:this_}"
 assumption = ["UNPACKER-STATE", "UNPACKER-USE"]
 
@@ -248,7 +251,8 @@ assumption = ["PACKER-MEMORY", "PACKER-USE"]
 id = "position"
 of = 'CAbstractPacker::(AddInt|AddString|AddRaw|Size|Error)'
 text = """Reset was called, so the current position, the end and the error flag are set. The end is the buffer plus its size, and the
-current position is in the buffer or at its end. The error flag is 0 or 1."""
+current position is in the buffer or at its end. The error flag is 0 or 1. None of the three pointers is null, because the
+buffer is a member of the packer in both subclasses and Reset sets the other two from it."""
 lean = "{packer_state:this_}"
 assumption = ["PACKER-STATE", "PACKER-USE"]
 

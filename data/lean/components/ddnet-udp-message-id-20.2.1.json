@@ -53,7 +53,7 @@
         },
         {
           "precondition_id": "unpacker",
-          "statement": "`pUnpacker` was just reset: its position is the start of its data and its error flag is 0. The data is at most 64 KiB of initialized, writable bytes with any values. None of the five objects is part of it.",
+          "statement": "`pUnpacker` was just reset: its position is the start of its data and its error flag is 0. The data is at most 64 KiB of initialized, writable bytes with any values. None of the five objects is part of it. The start, the position and the end are not null, not even if there is no data, because every caller resets the unpacker with a place in an array.",
           "lean_expr": "writable(pUnpacker, 32) ∧ aligned(pUnpacker, 8) ∧ u8(pUnpacker + 24) = 0 ∧ ptr(pUnpacker) = ptr(pUnpacker + 8) ∧ 0 ≤ distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)) ∧ distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)) ≤ 65536 ∧ plain(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ writable(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pUnpacker, 32, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pId, 4, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pSys, 1, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pUuid, 16, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pPacker, 2096, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)))",
           "assumption_ids": [
             "MESSAGE-UNPACKER",
@@ -692,7 +692,7 @@
         },
         {
           "precondition_id": "unpacker-state",
-          "statement": "`pUnpacker` was reset, and its buffer is still alive and unchanged. So all four fields are set, and the bytes from the current position to the end can be unpacked. They have any values.",
+          "statement": "`pUnpacker` was reset, and its buffer is still alive and unchanged. So all four fields are set, and the bytes from the current position to the end can be unpacked. They have any values. The start, the current position and the end are not null, because the unpacker is the one that UnpackMessageId got, and that was reset with a place in an array.",
           "lean_expr": "initialized(pUnpacker, 24 + 1) ∧ u8(pUnpacker + 24) ≤ 1 ∧ 0 ≤ distance(ptr(pUnpacker), ptr(pUnpacker + 8)) ∧ 0 - 2147483648 ≤ distance(ptr(pUnpacker), ptr(pUnpacker + 16)) ∧ distance(ptr(pUnpacker), ptr(pUnpacker + 16)) ≤ 2147483647 ∧ (0 ≤ distance(ptr(pUnpacker), ptr(pUnpacker + 16)) → 0 ≤ distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ (distance(ptr(pUnpacker), ptr(pUnpacker + 16)) < 0 → ptr(pUnpacker + 8) = ptr(pUnpacker)) ∧ (0 < distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)) → plain(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ writable(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pUnpacker, 32, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))))",
           "assumption_ids": [
             "UNPACKER-STATE",
@@ -759,7 +759,7 @@
         },
         {
           "precondition_id": "unpacker-state",
-          "statement": "`pUnpacker` was reset, and its buffer is still alive and unchanged. So all four fields are set, and the bytes from the current position to the end can be unpacked. They have any values.",
+          "statement": "`pUnpacker` was reset, and its buffer is still alive and unchanged. So all four fields are set, and the bytes from the current position to the end can be unpacked. They have any values. The start, the current position and the end are not null, because the unpacker is the one that UnpackMessageId got, and that was reset with a place in an array.",
           "lean_expr": "initialized(pUnpacker, 24 + 1) ∧ u8(pUnpacker + 24) ≤ 1 ∧ 0 ≤ distance(ptr(pUnpacker), ptr(pUnpacker + 8)) ∧ 0 - 2147483648 ≤ distance(ptr(pUnpacker), ptr(pUnpacker + 16)) ∧ distance(ptr(pUnpacker), ptr(pUnpacker + 16)) ≤ 2147483647 ∧ (0 ≤ distance(ptr(pUnpacker), ptr(pUnpacker + 16)) → 0 ≤ distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ (distance(ptr(pUnpacker), ptr(pUnpacker + 16)) < 0 → ptr(pUnpacker + 8) = ptr(pUnpacker)) ∧ (0 < distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)) → plain(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ writable(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pUnpacker, 32, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))))",
           "assumption_ids": [
             "UNPACKER-STATE",
@@ -769,7 +769,7 @@
         },
         {
           "precondition_id": "result",
-          "statement": "`pOut` points to 16 writable bytes that are not part of the unpacker or of its remaining data.",
+          "statement": "`pOut` points to 16 writable bytes that are not part of the unpacker or of its remaining data. The unpacker's position and end are not null, as in the condition about its state.",
           "lean_expr": "writable(pOut, 16) ∧ separate(pOut, 16, pUnpacker, 32) ∧ separate(pOut, 16, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)))",
           "assumption_ids": [
             "UUID-RESULT"
@@ -845,7 +845,7 @@
         },
         {
           "precondition_id": "packer-position",
-          "statement": "`pPacker` was reset, so its current position, its end and its error flag are set. The end is the buffer plus its size, and the current position is in the buffer or at its end. The error flag is 0 or 1.",
+          "statement": "`pPacker` was reset, so its current position, its end and its error flag are set. The end is the buffer plus its size, and the current position is in the buffer or at its end. The error flag is 0 or 1. None of the three pointers is null, because the buffer is a member of the CPacker and Reset sets the other two from it.",
           "lean_expr": "initialized(pPacker + 16, 32 + 1 - 16) ∧ u8(pPacker + 32) ≤ 1 ∧ ptr(pPacker + 24) = ptr(pPacker) + u64(pPacker + 8) ∧ 0 ≤ distance(ptr(pPacker), ptr(pPacker + 16)) ∧ 0 ≤ distance(ptr(pPacker + 16), ptr(pPacker + 24))",
           "assumption_ids": [
             "PACKER-STATE",
@@ -1078,7 +1078,7 @@
     {
       "assumption_id": "MESSAGE-UNPACKER",
       "kind": "caller_obligation",
-      "statement": "UnpackMessageId gets an unpacker that was just reset with the data of one message and not used since. The data is at most 64 KiB of initialized bytes that may be written. The unpacker, the packer and the three results are not part of it. The values of the bytes are not limited in any way, and there may be none.",
+      "statement": "UnpackMessageId gets an unpacker that was just reset with the data of one message and not used since. The data is at most 64 KiB of initialized bytes that may be written. The unpacker, the packer and the three results are not part of it. The values of the bytes are not limited in any way, and there may be none. Even then the pointer to them is not null.",
       "guarantor": "caller",
       "guarantor_detail": "All four callers reset a local unpacker right before. The data is a chunk of a received packet, at most 1395 bytes in m_aChunkData (server.cpp:1759-1767, client.cpp:1640-1649, network.h:186), or a message from a demo file. That one lies in a member of 64 KiB and has the size that CVariableInt::Decompress returned (demo.cpp:675-682, demo.h:133).",
       "formal_role": "hypothesis",
@@ -1098,7 +1098,7 @@
         {
           "kind": "direct_callers",
           "subject": "_Z15UnpackMessageIdPiPbP5CUuidP9CUnpackerP10CMsgPacker",
-          "sha256": "7f395fedf93457e94ee9daef13822d0ef866e7ea0f67ed6de16e1329d7b8bb0f"
+          "sha256": "ac72c1a87d5ef260ab814905dbdf4b1e81c47a7ff876721bc31af2ee6888f1e3"
         },
         {
           "kind": "function_closure",
@@ -1160,7 +1160,7 @@
         {
           "kind": "direct_callers",
           "subject": "_Z15UnpackMessageIdPiPbP5CUuidP9CUnpackerP10CMsgPacker",
-          "sha256": "7f395fedf93457e94ee9daef13822d0ef866e7ea0f67ed6de16e1329d7b8bb0f"
+          "sha256": "ac72c1a87d5ef260ab814905dbdf4b1e81c47a7ff876721bc31af2ee6888f1e3"
         }
       ],
       "keepers": null
@@ -1186,7 +1186,7 @@
         {
           "kind": "direct_callers",
           "subject": "_Z15UnpackMessageIdPiPbP5CUuidP9CUnpackerP10CMsgPacker",
-          "sha256": "7f395fedf93457e94ee9daef13822d0ef866e7ea0f67ed6de16e1329d7b8bb0f"
+          "sha256": "ac72c1a87d5ef260ab814905dbdf4b1e81c47a7ff876721bc31af2ee6888f1e3"
         }
       ],
       "keepers": null
@@ -1216,37 +1216,37 @@
         {
           "kind": "direct_callers",
           "subject": "_Z15UnpackMessageIdPiPbP5CUuidP9CUnpackerP10CMsgPacker",
-          "sha256": "7f395fedf93457e94ee9daef13822d0ef866e7ea0f67ed6de16e1329d7b8bb0f"
+          "sha256": "ac72c1a87d5ef260ab814905dbdf4b1e81c47a7ff876721bc31af2ee6888f1e3"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetClientC2Ev",
-          "sha256": "4a212ea84f8fbbcc55ec4bc6ea35f2ca008a66ee847ce505cd54e272e9f76c80"
+          "sha256": "23e9d91052f7b26d7bfd4e48722166faae3892850674c22c575ffe1bd2747b5f"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetServerC2Ev",
-          "sha256": "7f5f84811f7ace56778e9a0c31377c8a25c4042b8b2161334c3e31e2d78611e9"
+          "sha256": "31c78eba0d90cb6fab572a62087695378db78fdebf596bb0c60a2bfd7288bbc6"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN11CDemoPlayerC2EP14CSnapshotDeltaS1_b",
-          "sha256": "b8cadca70ff88859d82a48c4275d301dfeeb57a5cb316282872d1952d3380d8c"
+          "sha256": "76fc252e5e7ea35ac2be1db982262c7bbba1060422cf71896f4efb105b0db759"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN11CDemoPlayerC2EP14CSnapshotDeltaS1_bOSt8functionIFvvEE",
-          "sha256": "1f2ae6cb276776d07976e194ec3acacf84b7794c57ad844b585e4492b9e4b56f"
+          "sha256": "8f4b156f0e49e0ac40c05ddd463596649962801c6074f26e25db3671e899236e"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN7CClientC2Ev",
-          "sha256": "e5e93dcbd40005c346fcc8f1393dc6d677382f6d488701144a27110aff96d878"
+          "sha256": "f5df619b1e407167495b362bfeaa7a7232f3315179966ca69ef724c5e5bb1144"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN7CServerC2Ev",
-          "sha256": "d6140affbd79b8be9442f5283ded174b6751a5e04fcefcad31e1ea5ed2d6d7ca"
+          "sha256": "96a308e4a40f3496ade7c684d7cd91ad5abff92a014c0d3677feda4e8b910bd3"
         },
         {
           "kind": "function_closure",
@@ -1284,7 +1284,7 @@
         {
           "kind": "direct_callers",
           "subject": "_Z15UnpackMessageIdPiPbP5CUuidP9CUnpackerP10CMsgPacker",
-          "sha256": "7f395fedf93457e94ee9daef13822d0ef866e7ea0f67ed6de16e1329d7b8bb0f"
+          "sha256": "ac72c1a87d5ef260ab814905dbdf4b1e81c47a7ff876721bc31af2ee6888f1e3"
         },
         {
           "kind": "direct_callers",
@@ -1294,7 +1294,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager10UnpackUuidEP9CUnpackerP5CUuid",
-          "sha256": "ce69549396377af5a73450efb599ee222a371cf87de41588bd50cf04f7b9ed45"
+          "sha256": "900363ff948dd59a10c67fe0edb4b679aa56507ccd32d9adb5b571b5f467ad29"
         }
       ],
       "keepers": null
@@ -1302,7 +1302,7 @@
     {
       "assumption_id": "UNPACKER-USE",
       "kind": "caller_obligation",
-      "statement": "The unpacker given to UnpackUuid was reset before. The buffer given to Reset is still alive, and nobody but the unpacker's methods changed it since.",
+      "statement": "The unpacker given to UnpackUuid was reset before, and not with a null pointer. The buffer given to Reset is still alive, and nobody but the unpacker's methods changed it since.",
       "guarantor": "caller",
       "guarantor_detail": "The four callers of UnpackMessageId reset the unpacker right before (server.cpp:1759, client.cpp:1640 and 2797, demo_extract_chat.cpp:150). UnpackMessageId then only calls GetInt, UnpackUuid and Error on it (protocol_ex.cpp:20-106).",
       "formal_role": "ambient",
@@ -1319,7 +1319,7 @@
         {
           "kind": "direct_callers",
           "subject": "_Z15UnpackMessageIdPiPbP5CUuidP9CUnpackerP10CMsgPacker",
-          "sha256": "7f395fedf93457e94ee9daef13822d0ef866e7ea0f67ed6de16e1329d7b8bb0f"
+          "sha256": "ac72c1a87d5ef260ab814905dbdf4b1e81c47a7ff876721bc31af2ee6888f1e3"
         },
         {
           "kind": "direct_callers",
@@ -1329,7 +1329,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager10UnpackUuidEP9CUnpackerP5CUuid",
-          "sha256": "ce69549396377af5a73450efb599ee222a371cf87de41588bd50cf04f7b9ed45"
+          "sha256": "900363ff948dd59a10c67fe0edb4b679aa56507ccd32d9adb5b571b5f467ad29"
         }
       ],
       "keepers": null
@@ -1337,7 +1337,7 @@
     {
       "assumption_id": "UNPACKER-STATE",
       "kind": "data_invariant",
-      "statement": "The class keeps this fact: all four fields are set, and the error flag is 0 or 1. The start, the current position and the end point into one live buffer or just past its end, and the current position is not before the start. If the end is not before the start, the current position is not behind the end. Otherwise it is still at the start. The bytes from the current position to the end are initialized, may be written and are not part of the unpacker. This holds when Reset returns. Every other method keeps it, and so does `CUuidManager::UnpackUuid`, which reads a UUID with GetRaw. In this build, only these functions write CUnpacker.m_pStart, CUnpacker.m_pCurrent, CUnpacker.m_pEnd, CUnpacker.m_Error through a pointer, reference or object of the class: CUnpacker::Reset (packer.cpp:96), CUnpacker::GetInt (packer.cpp:104), CUnpacker::GetUncompressedInt (packer.cpp:139), CUnpacker::GetString (packer.cpp:169), CUnpacker::GetRaw (packer.cpp:206).",
+      "statement": "The class keeps this fact: all four fields are set, and the error flag is 0 or 1. The start, the current position and the end point into one live buffer or just past its end, so none of them is null, and the current position is not before the start. If the end is not before the start, the current position is not behind the end. Otherwise it is still at the start. The bytes from the current position to the end are initialized, may be written and are not part of the unpacker. This holds when Reset returns, because Reset never gets a null pointer. Every other method keeps it, and so does `CUuidManager::UnpackUuid`, which reads a UUID with GetRaw. In this build, only these functions write CUnpacker.m_pStart, CUnpacker.m_pCurrent, CUnpacker.m_pEnd, CUnpacker.m_Error through a pointer, reference or object of the class: CUnpacker::Reset (packer.cpp:96), CUnpacker::GetInt (packer.cpp:104), CUnpacker::GetUncompressedInt (packer.cpp:139), CUnpacker::GetString (packer.cpp:169), CUnpacker::GetRaw (packer.cpp:206).",
       "guarantor": "component_owner",
       "guarantor_detail": "Reset stores the buffer's start, the start plus an `int`, and a cleared flag (packer.cpp:96-102). The getters only move the current position, forward and no further than the end, and only set the flag (packer.cpp:104-222). The four fields are private, and the class has no friend and no subclass (packer.h:53-79).",
       "formal_role": "hypothesis",
@@ -1352,7 +1352,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
+          "sha256": "c6fbd1793587e747ac341c3c819f626f3e0fcd156ce59b9741f23dd596cc0b41"
         }
       ],
       "keepers": {
@@ -1402,12 +1402,12 @@
         {
           "kind": "direct_callers",
           "subject": "_Z15UnpackMessageIdPiPbP5CUuidP9CUnpackerP10CMsgPacker",
-          "sha256": "7f395fedf93457e94ee9daef13822d0ef866e7ea0f67ed6de16e1329d7b8bb0f"
+          "sha256": "ac72c1a87d5ef260ab814905dbdf4b1e81c47a7ff876721bc31af2ee6888f1e3"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager10UnpackUuidEP9CUnpackerP5CUuid",
-          "sha256": "ce69549396377af5a73450efb599ee222a371cf87de41588bd50cf04f7b9ed45"
+          "sha256": "900363ff948dd59a10c67fe0edb4b679aa56507ccd32d9adb5b571b5f467ad29"
         }
       ],
       "keepers": null
@@ -1429,7 +1429,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager8PackUuidEiP7CPacker",
-          "sha256": "bce8ccc28e9a0be42c0781d8012914624ed48a1ab39b2b2793d236f84c82c671"
+          "sha256": "5addcced6e677b0a611a1143c1d338d8afc41c25b74961c0300193c076b3c003"
         }
       ],
       "keepers": null
@@ -1452,7 +1452,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager8PackUuidEiP7CPacker",
-          "sha256": "bce8ccc28e9a0be42c0781d8012914624ed48a1ab39b2b2793d236f84c82c671"
+          "sha256": "5addcced6e677b0a611a1143c1d338d8afc41c25b74961c0300193c076b3c003"
         }
       ],
       "keepers": null
@@ -1474,7 +1474,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
+          "sha256": "c6fbd1793587e747ac341c3c819f626f3e0fcd156ce59b9741f23dd596cc0b41"
         }
       ],
       "keepers": {
@@ -1504,7 +1504,7 @@
     {
       "assumption_id": "PACKER-STATE",
       "kind": "data_invariant",
-      "statement": "The class keeps this fact: the current position, the end and the error flag are set, buffer ≤ current ≤ end, the end is the buffer plus its size, and the error flag is 0 or 1. It holds when Reset returns, and AddInt keeps it. AddRaw keeps it if `Size` is not negative, and so does `CUuidManager::PackUuid`, which adds 16 bytes with AddRaw. AddString keeps it if at least one byte of the buffer is free when it is called. In this build, only these functions write CAbstractPacker.m_pCurrent, CAbstractPacker.m_pEnd, CAbstractPacker.m_Error through a pointer, reference or object of the class: CAbstractPacker::Reset (packer.cpp:16), CAbstractPacker::AddInt (packer.cpp:23), CAbstractPacker::AddString (packer.cpp:37), CAbstractPacker::AddRaw (packer.cpp:81).",
+      "statement": "The class keeps this fact: the current position, the end and the error flag are set, buffer ≤ current ≤ end, the end is the buffer plus its size, and the error flag is 0 or 1. None of the three pointers is null, because the buffer is a member of the packer in both subclasses. The fact holds when Reset returns, and AddInt keeps it. AddRaw keeps it if `Size` is not negative, and so does `CUuidManager::PackUuid`, which adds 16 bytes with AddRaw. AddString keeps it if at least one byte of the buffer is free when it is called. In this build, only these functions write CAbstractPacker.m_pCurrent, CAbstractPacker.m_pEnd, CAbstractPacker.m_Error through a pointer, reference or object of the class: CAbstractPacker::Reset (packer.cpp:16), CAbstractPacker::AddInt (packer.cpp:23), CAbstractPacker::AddString (packer.cpp:37), CAbstractPacker::AddRaw (packer.cpp:81).",
       "guarantor": "component_owner",
       "guarantor_detail": "Reset sets the three fields (packer.cpp:16-21). The Add methods compare with the end before they move the position forward (packer.cpp:23-94). All fields are private, so the two subclasses cannot write them either (packer.h:11-32).",
       "formal_role": "hypothesis",
@@ -1518,7 +1518,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
+          "sha256": "c6fbd1793587e747ac341c3c819f626f3e0fcd156ce59b9741f23dd596cc0b41"
         }
       ],
       "keepers": {
@@ -1572,32 +1572,32 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15CDataFileWriter24GetExtendedItemTypeIndexEiPK5CUuid",
-          "sha256": "2946fe282251ff06eed455da758407aa8e2d24ab67789fe1064402eef41064a9"
+          "sha256": "62a25b429f4a2f676ad8eddd05d92b5bb25490cbae96b985d11bea3b7adc47d9"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN16CSnapshotBuilder24GetExtendedItemTypeIndexEi",
-          "sha256": "55c90f9866f876df5d8dd5e13cca989c0decf70e5f645e34ca940be6164b266f"
+          "sha256": "57ff1d31a0a1db83f6e683321dcad6458cc3d97443d48669c9d58d944ba08fec"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager7GetNameEi",
-          "sha256": "df9c197c0eb29052402f9f2da98c7119928a467aa1a2937704116b1e4b3c4741"
+          "sha256": "75cb3bcd5eebc4d39b0da9e0676742427e982ef41f2d9bd1697585e931f38429"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager7GetUuidEi",
-          "sha256": "b336b4953173500babb5ca65f7cc666a41b6bcc5872f415376a57f33254020b6"
+          "sha256": "6efd618516112ef185d42a1f6ea3f0c7a3eca8a3441148556aa3030643632e99"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager8PackUuidEiP7CPacker",
-          "sha256": "bce8ccc28e9a0be42c0781d8012914624ed48a1ab39b2b2793d236f84c82c671"
+          "sha256": "5addcced6e677b0a611a1143c1d338d8afc41c25b74961c0300193c076b3c003"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK7CClient12SnapFindItemEiii",
-          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
+          "sha256": "c6fbd1793587e747ac341c3c819f626f3e0fcd156ce59b9741f23dd596cc0b41"
         }
       ],
       "keepers": null
@@ -1620,12 +1620,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZL8GetIndexi@src/engine/shared/uuid_manager.cpp",
-          "sha256": "5eb7a4465409b547c02ff72d04b16e6d9d745730c4596d59cfc2775ee0806402"
+          "sha256": "7623538303d637904d2e47ace345b8cb817ebb5cbc8859b42f06416c5a8ade94"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN12CUuidManager12RegisterNameEiPKc",
-          "sha256": "f65294a8e00e1b0443cf530e0b683262ddeb418647c5e9be9fe016255b8d6006"
+          "sha256": "a2053cd0db994457e567cbc845c52b8547e689c96bcc1bd8c3181b8ecf431d6a"
         }
       ],
       "keepers": null
@@ -1678,7 +1678,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN12CUuidManager12RegisterNameEiPKc",
-          "sha256": "f65294a8e00e1b0443cf530e0b683262ddeb418647c5e9be9fe016255b8d6006"
+          "sha256": "a2053cd0db994457e567cbc845c52b8547e689c96bcc1bd8c3181b8ecf431d6a"
         }
       ],
       "keepers": null
@@ -1699,7 +1699,7 @@
         {
           "kind": "direct_callers",
           "subject": "_Z13RegisterUuidsP12CUuidManager",
-          "sha256": "e1c878a605b8fe9a187a8c5e2cefc306f684c381d669f8013587efc25776e805"
+          "sha256": "19a6d9ddc4e9a5f1e5089fb90547e0a01de679ec32708abd0def150e06eb38b3"
         },
         {
           "kind": "function_closure",
@@ -1730,12 +1730,12 @@
         {
           "kind": "direct_callers",
           "subject": "_Z13CalculateUuidPKc",
-          "sha256": "469d0cfdfac17dcd0b3d76a8f89ec525a3b36666f9cb141bd6a81e6ec8fb0f83"
+          "sha256": "bf471adba759d249a67b0002ab405e7e7ae4eaa4279aad16a7dee83aae8f34c2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12CUuidManager12RegisterNameEiPKc",
-          "sha256": "efbb21d6e439e2a3facc08b83266e359388606ea77123f1305c7337e8948e534"
+          "sha256": "3a8dafb90f9ffa2cd052c9e4a6120e509062f99f7146c6745490ba96ca9992a4"
         }
       ],
       "keepers": null
@@ -1763,7 +1763,7 @@
         {
           "kind": "direct_callers",
           "subject": "_Z10FormatUuid5CUuidPcj",
-          "sha256": "53b366ef0b3dde01f8e68dd6df8c032a7712d2d6b2b8dfb2128361589a6abc96"
+          "sha256": "f7799957f4beb0388b7c6e10e396b973b77a04f807c86b572df94d37c6a04747"
         }
       ],
       "keepers": null
@@ -1786,7 +1786,7 @@
         {
           "kind": "direct_callers",
           "subject": "_Z9ParseUuidP5CUuidPKc",
-          "sha256": "c7f03821a4f980f5cab03aefa51035ce24436635e80dbac8c9a2796920c17f42"
+          "sha256": "ad076b4dc74f2744cfae4a13626fb95eea22f8e909139ceb6c3fe86582bae7e1"
         }
       ],
       "keepers": null
@@ -1807,7 +1807,7 @@
         {
           "kind": "direct_callers",
           "subject": "_Z9ParseUuidP5CUuidPKc",
-          "sha256": "c7f03821a4f980f5cab03aefa51035ce24436635e80dbac8c9a2796920c17f42"
+          "sha256": "ad076b4dc74f2744cfae4a13626fb95eea22f8e909139ceb6c3fe86582bae7e1"
         }
       ],
       "keepers": null
@@ -1832,12 +1832,12 @@
         {
           "kind": "direct_callers",
           "subject": "_Z12UuidFromIntsPKi",
-          "sha256": "e7dd678ac8dda4dcd12c5482373d8ed941156cb4afd1f568298de682137988b7"
+          "sha256": "d2265cfca3e3e1c55e1f3cd2f9500a63b7f02867c8a1c760459497e139ca9f30"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK7CItemEx6ToUuidEv",
-          "sha256": "1ac2eccc90ac351bc892e36b76d7ba3d735fff4b59a9f4ed3b54afba85bbe011"
+          "sha256": "cfec45a98e91f156140e94ac5e4c7db83c5f38db81e09731eb38d6c9347fa84d"
         }
       ],
       "keepers": null
@@ -1861,12 +1861,12 @@
         {
           "kind": "direct_callers",
           "subject": "_Z10UuidToIntsRK5CUuidPi",
-          "sha256": "7a006c92b58a2032f682b27b50d0178d03918eb9aa076c4bb2d09f60e3252844"
+          "sha256": "bb9adf1c754bc1e4d76082bcfae0c15a27f6fce436a6385f3d21cf3d37e65d75"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN7CItemEx8FromUuidE5CUuid",
-          "sha256": "2e737a74e6335be0e6164b0aae994d000243dc37a281adfff52ad51cd8e813c9"
+          "sha256": "554e9962ffe392ce76b9f5527443b5959ebb5e1015d34b0a9d4baa14c4d332cb"
         }
       ],
       "keepers": null
@@ -1898,7 +1898,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK5CUuideqERKS_",
-          "sha256": "66dfa22f5188240f16c1276da4ae264f5fc4290fa477c56024d3f1eb88734d01"
+          "sha256": "ede2bfea4145cd06500403384d98711c740484c326b3ebdb05ea631ac9489ccf"
         },
         {
           "kind": "direct_callers",
@@ -1908,7 +1908,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK5CUuidneERKS_",
-          "sha256": "9d2c912d877d56926eb36d8b5c64c5c1e6d5c6d1f1148e3460d804900fe64428"
+          "sha256": "0bbedabffa753a937ec812c278f65df20aca9f29413d906fb60c773db50ccb5f"
         }
       ],
       "keepers": null
@@ -1931,7 +1931,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK5CUuideqERKS_",
-          "sha256": "66dfa22f5188240f16c1276da4ae264f5fc4290fa477c56024d3f1eb88734d01"
+          "sha256": "ede2bfea4145cd06500403384d98711c740484c326b3ebdb05ea631ac9489ccf"
         },
         {
           "kind": "direct_callers",
@@ -1941,7 +1941,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK5CUuidneERKS_",
-          "sha256": "9d2c912d877d56926eb36d8b5c64c5c1e6d5c6d1f1148e3460d804900fe64428"
+          "sha256": "0bbedabffa753a937ec812c278f65df20aca9f29413d906fb60c773db50ccb5f"
         }
       ],
       "keepers": null
@@ -1963,7 +1963,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
+          "sha256": "c6fbd1793587e747ac341c3c819f626f3e0fcd156ce59b9741f23dd596cc0b41"
         }
       ],
       "keepers": {
@@ -2009,7 +2009,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
+          "sha256": "c6fbd1793587e747ac341c3c819f626f3e0fcd156ce59b9741f23dd596cc0b41"
         }
       ],
       "keepers": {
@@ -2055,7 +2055,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
+          "sha256": "c6fbd1793587e747ac341c3c819f626f3e0fcd156ce59b9741f23dd596cc0b41"
         }
       ],
       "keepers": {
@@ -2101,7 +2101,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
+          "sha256": "c6fbd1793587e747ac341c3c819f626f3e0fcd156ce59b9741f23dd596cc0b41"
         }
       ],
       "keepers": {
@@ -2144,7 +2144,7 @@
         {
           "kind": "direct_callers",
           "subject": "_Z10UuidToIntsRK5CUuidPi",
-          "sha256": "7a006c92b58a2032f682b27b50d0178d03918eb9aa076c4bb2d09f60e3252844"
+          "sha256": "bb9adf1c754bc1e4d76082bcfae0c15a27f6fce436a6385f3d21cf3d37e65d75"
         }
       ],
       "keepers": null
@@ -2163,7 +2163,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK5CUuideqERKS_",
-          "sha256": "66dfa22f5188240f16c1276da4ae264f5fc4290fa477c56024d3f1eb88734d01"
+          "sha256": "ede2bfea4145cd06500403384d98711c740484c326b3ebdb05ea631ac9489ccf"
         },
         {
           "kind": "direct_callers",
@@ -2173,7 +2173,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK5CUuidneERKS_",
-          "sha256": "9d2c912d877d56926eb36d8b5c64c5c1e6d5c6d1f1148e3460d804900fe64428"
+          "sha256": "0bbedabffa753a937ec812c278f65df20aca9f29413d906fb60c773db50ccb5f"
         }
       ],
       "keepers": null
@@ -2192,7 +2192,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK5CUuideqERKS_",
-          "sha256": "66dfa22f5188240f16c1276da4ae264f5fc4290fa477c56024d3f1eb88734d01"
+          "sha256": "ede2bfea4145cd06500403384d98711c740484c326b3ebdb05ea631ac9489ccf"
         },
         {
           "kind": "direct_callers",
@@ -2202,7 +2202,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK5CUuidneERKS_",
-          "sha256": "9d2c912d877d56926eb36d8b5c64c5c1e6d5c6d1f1148e3460d804900fe64428"
+          "sha256": "0bbedabffa753a937ec812c278f65df20aca9f29413d906fb60c773db50ccb5f"
         }
       ],
       "keepers": null
@@ -2221,22 +2221,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12CUuidManager12RegisterNameEiPKc",
-          "sha256": "efbb21d6e439e2a3facc08b83266e359388606ea77123f1305c7337e8948e534"
+          "sha256": "3a8dafb90f9ffa2cd052c9e4a6120e509062f99f7146c6745490ba96ca9992a4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12CUuidManagerC2Ev",
-          "sha256": "46c1e661401375c12e6c5f3419d5c037f77b2f89e69f4120a74d7bccb429aee4"
+          "sha256": "99968e0de8fd67e9d37afc7f7a25e8457d104a305762ab52b89c6e563dc9b02e"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12CUuidManagerD2Ev",
-          "sha256": "f4488e4a94aee4473cc5b57df3298bd8876461c9701d7b38be73d3ab334cfa3b"
+          "sha256": "c6fbd1793587e747ac341c3c819f626f3e0fcd156ce59b9741f23dd596cc0b41"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager10LookupUuidE5CUuid",
-          "sha256": "e8d899fb5cf520a4155efaff7f8f143b130f4dc4b742cf715f85d4a3afdfe952"
+          "sha256": "acec95aa4d054432c1b642f5ee1eca0c9c189d7b09dac0dc8c8e19dab7c3a6f7"
         },
         {
           "kind": "direct_callers",
@@ -2246,32 +2246,32 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager10UnpackUuidEP9CUnpackerP5CUuid",
-          "sha256": "ce69549396377af5a73450efb599ee222a371cf87de41588bd50cf04f7b9ed45"
+          "sha256": "900363ff948dd59a10c67fe0edb4b679aa56507ccd32d9adb5b571b5f467ad29"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager7GetNameEi",
-          "sha256": "df9c197c0eb29052402f9f2da98c7119928a467aa1a2937704116b1e4b3c4741"
+          "sha256": "75cb3bcd5eebc4d39b0da9e0676742427e982ef41f2d9bd1697585e931f38429"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager7GetUuidEi",
-          "sha256": "b336b4953173500babb5ca65f7cc666a41b6bcc5872f415376a57f33254020b6"
+          "sha256": "6efd618516112ef185d42a1f6ea3f0c7a3eca8a3441148556aa3030643632e99"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager8NumUuidsEv",
-          "sha256": "7f500c01692f16fb27169ba435d7fb72944e9d2891445878769714d5cd928fe1"
+          "sha256": "52c5d4b5265b5533ef9e7829d3f94a55264dfa9bf7f503cf9560df17b6719696"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager8PackUuidEiP7CPacker",
-          "sha256": "bce8ccc28e9a0be42c0781d8012914624ed48a1ab39b2b2793d236f84c82c671"
+          "sha256": "5addcced6e677b0a611a1143c1d338d8afc41c25b74961c0300193c076b3c003"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CUuidManager9DebugDumpEv",
-          "sha256": "f2d53e420bb2358301181a6854b3262977aa06b50f7a15145b4b0bf112c7f659"
+          "sha256": "9593c7fe4dfb5598c9d175e6a53418524e27bdc08e2ecfdf650b28e30583fbe3"
         }
       ],
       "keepers": null
@@ -2615,7 +2615,7 @@
     },
     {
       "subject": "What the global variables hold that these functions read",
-      "reason": "No condition says yet which values the configuration (g_Config) has or whether the two files of the network log are open. What depends on them stays undecided."
+      "reason": "No condition says yet which values the configuration (g_Config) has or whether the network log is on. What depends on them stays undecided."
     },
     {
       "subject": "Inline functions of the UDP headers that no compiled file calls",
