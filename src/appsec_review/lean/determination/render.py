@@ -714,15 +714,19 @@ def render_statement(question: Question, *others: Question) -> LeanStatement:
     imports = tuple(dict.fromkeys((
         "CxxModel", *(row for row, _ in shared), *(row.module for row in questions),
         *own, *(row.name for item in questions for row in item.libraries))))
-    text = _source(questions, "@", imports)
-    if named := len(text) > _NAME_READS_FROM:
-        text = _source(questions, "@", imports, named)
     last = re.sub(r"[^A-Za-z0-9_]", "_", question.function.qualified_name.split("::")[-1])[:40]
-    name = f"Determination.of_{last}_{hashlib.sha256(text.encode()).hexdigest()[:16]}"
-    try:
-        statement = LeanStatement(name, f"{name}.statement", imports, _source(questions, name, imports, named), (
+
+    def written(named: int) -> LeanStatement:
+        text = _source(questions, "@", imports, named)
+        name = f"Determination.of_{last}_{hashlib.sha256(text.encode()).hexdigest()[:16]}"
+        return LeanStatement(name, f"{name}.statement", imports, _source(questions, name, imports, named), (
             *(StatementModule(*row) for row in shared),
             *lean_modules(_libraries(questions), shared=_only_shared(questions), maps=MAPS in own)))
+
+    try:
+        statement = written(int(len(_source(questions, "@", imports)) > _NAME_READS_FROM))
+        if len(with_definitions(statement)) > LONGEST:
+            statement = written(2)
         if len(with_definitions(statement)) > LONGEST:
             raise ValueError("it is too long to be read by the independent check")
         return statement
@@ -752,7 +756,7 @@ def _conditions(question: Question) -> tuple[Term, ...]:
             *(term for row in question.outside for term in row.terms))
 
 
-def _source(questions: tuple[Question, ...], name: str, imports: Iterable[str], named: bool = False) -> str:
+def _source(questions: tuple[Question, ...], name: str, imports: Iterable[str], named: int = 0) -> str:
     return "\n\n".join((
         "\n".join(f"import {row}" for row in imports),
         "/-! Written by code from a chosen property and the component contract. Do not edit. -/",
@@ -761,7 +765,7 @@ def _source(questions: tuple[Question, ...], name: str, imports: Iterable[str], 
         f"namespace {name}", *_blocks(questions, name, named), f"end {name}")) + "\n"
 
 
-def _blocks(questions: tuple[Question, ...], name: str, named: bool = False) -> tuple[str, ...]:
+def _blocks(questions: tuple[Question, ...], name: str, named: int = 0) -> tuple[str, ...]:
     """Everything between the start and the end of the namespace."""
     if len(questions) == 1:
         return (_constants(questions[0]), *_definitions(questions[0], name, named))
@@ -777,16 +781,17 @@ def _constants(question: Question) -> str:
     return "\n\n".join(text.format(module=question.module) for text in texts)
 
 
-def _definitions(question: Question, name: str, named: bool = False) -> tuple[str, ...]:
+def _definitions(question: Question, name: str, named: int = 0) -> tuple[str, ...]:
     """Everything about one compiled version, for the namespace ``name``.
 
-    ``named`` gives names to the reads that a condition repeats, if Lean is led through its parts anyway.
+    ``named`` gives names to the reads that a condition repeats, if Lean is led through its parts anyway: 1 to those
+    that mean the same in the whole condition, 2 also to those that use an index.
     """
     limits, terms = [term for _, term in question.limits], _terms(question)
     long = is_long(terms)
 
     def write(term: Term) -> str:
-        return with_names(lean_condition(term)) if named and long else lean_condition(term)
+        return with_names(lean_condition(term), named > 1) if named and long else lean_condition(term)
 
     names = [row for row, _ in question.variables]
     args = "".join(f" {row}" for row in names)

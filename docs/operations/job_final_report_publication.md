@@ -315,6 +315,9 @@ it was.
 - Whether the run is incomplete, and why. An incomplete run says nothing about the findings it missed.
 - Counts by outcome, source, component and reason, and what the run cost. Refutations that rest on a
   judged assumption are counted apart from the others.
+- For each build profile, how many files the build has and how many did not compile. No finding of a build
+  can be refuted while a file is missing, so the final and the detailed report say this too. Runs saved
+  before the files were counted have no numbers.
 - Findings undecided for the same reason, in one group with the text of the reason once.
 - For each refuted finding, the statement and what it rests on, in separate groups: proved, judged by an
   agent, described functions of the target, and libraries that are assumed to work as documented.

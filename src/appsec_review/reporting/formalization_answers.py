@@ -26,10 +26,11 @@ from appsec_review.lean.determination.claims import Claim, ClaimSet
 from appsec_review.lean.determination.component import ExternalAssumption
 from appsec_review.lean.determination.dependencies import DecisionState
 from appsec_review.lean.determination.description_tests import DescriptionRecord
+from appsec_review.lean.determination.disagreements import KnownDisagreements, ModeledPart
 from appsec_review.lean.determination.facts import NOT_ATTEMPTED, index_facts
 from appsec_review.lean.determination.identity import Agent, Cost, SnapshotRef, Tool
 from appsec_review.lean.determination.inventory import CallGraph, FunctionFingerprint
-from appsec_review.lean.determination.model import ModelDisagreement, assumption_index
+from appsec_review.lean.determination.model import assumption_index
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.result import AssumptionUse, DeterminationResult, SharedPart
 from appsec_review.lean.determination.rounds import RoundItem
@@ -293,7 +294,7 @@ class _Run:
     checks: Mapping[str, Mapping[str, StatementCheck]]
     failures: Mapping[str, Mapping[str, tuple[StatementCheck, ...]]]
     tested: Mapping[str, DescriptionRecord]
-    disagreements: tuple[ModelDisagreement, ...]
+    disagreements: KnownDisagreements
     problems: tuple[str, ...]
 
     @classmethod
@@ -309,10 +310,13 @@ class _Run:
                 raise ValueError(f"{parts[0].round_id} and its run mix the answers of {len(found)} checking agents")
         checkers = {subject: agent for subject in CheckSubject for agent in agents[
             subject is CheckSubject.FAILURE_CLASS]} or None
-        return cls(tuple(parts), bundles, {name: CallGraph(part.inventory) for name, part in bundles.items()},
+        graphs = {name: CallGraph(part.inventory) for name, part in bundles.items()}
+        return cls(tuple(parts), bundles, graphs,
                    {name: index_checks(part.statement_checks, checkers) for name, part in bundles.items()},
                    {name: index_failures(part.statement_checks, checkers) for name, part in bundles.items()},
-                   recorded_tests(bundles.values()), recorded_disagreements(bundles.values()),
+                   recorded_tests(bundles.values()), KnownDisagreements.of(
+                       recorded_disagreements(bundles.values()), (ModeledPart(
+                           part.manifest, graphs[name], part.correspondences) for name, part in bundles.items())),
                    shared_problems(bundles.values()))
 
     def state(self, contract_id: str, result: DeterminationResult) -> DecisionState:

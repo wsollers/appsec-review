@@ -11,10 +11,10 @@
     "snapshot",
     "kind",
     "contract_id",
-    "function_id",
-    "function_key",
     "code_sha256",
-    "model_sha256",
+    "test_sha256",
+    "functions",
+    "traced",
     "claim",
     "case",
     "seen",
@@ -42,30 +42,39 @@
       "type": "string",
       "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
     },
-    "function_id": {
-      "type": "string",
-      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
-    },
-    "function_key": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 5000,
-      "pattern": "\\S",
-      "description": "The name by which the same function is found in other contracts and rounds."
-    },
     "code_sha256": {
       "type": "string",
       "pattern": "^[0-9a-f]{64}$",
-      "description": "Digest of the compiled code of the function and of everything it calls. The record applies while it stays the same."
+      "description": "Digest of the compiled code of the function that was run and of everything it calls."
     },
-    "model_sha256": {
+    "test_sha256": {
       "type": "string",
       "pattern": "^[0-9a-f]{64}$",
-      "description": "The model that was wrong."
+      "description": "The test program around the native code, as the comparisons name it."
+    },
+    "functions": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32768,
+      "items": {
+        "$ref": "#/$defs/ran_function"
+      },
+      "description": "The function that was run comes first. Each has a model."
+    },
+    "traced": {
+      "type": "boolean",
+      "description": "True when the other functions are the modeled ones that ran for the input. Otherwise nobody recorded them, and they are all modeled ones that the first can reach."
     },
     "claim": {
-      "$ref": "#/$defs/reference",
-      "description": "The claim whose search found it."
+      "anyOf": [
+        {
+          "$ref": "#/$defs/reference"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The claim whose search found it. Null when a comparison found it."
     },
     "case": {
       "anyOf": [
@@ -155,6 +164,48 @@
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
         },
         "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "ran_function": {
+      "type": "object",
+      "description": "A modeled function, with what its code and its model were then.",
+      "additionalProperties": false,
+      "required": [
+        "function_id",
+        "linkage_name",
+        "unit",
+        "body_sha256",
+        "model_sha256"
+      ],
+      "properties": {
+        "function_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "linkage_name": {
+          "type": "string",
+          "maxLength": 4096,
+          "pattern": "^[A-Za-z_$.?][A-Za-z0-9_$.@?]*$"
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Set only for a function that is not exported: the file that can call it. Models and assumptions then name it symbol@unit. Nothing can take its place when the native code is linked, so a comparison cannot run the model's assumption in place of its code.",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+        },
+        "body_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "Digest of its own compiled code."
+        },
+        "model_sha256": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
         }

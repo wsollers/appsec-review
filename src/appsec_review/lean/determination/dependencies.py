@@ -10,7 +10,7 @@ from ._fields import Fields, plain
 from .claims import Claim
 from .component import ComponentContract, ExternalAssumption, Program
 from .description_tests import DescriptionRecord, checkable_descriptions, description_sha256
-from .disagreements import against
+from .disagreements import NATIVE_HARNESS, KnownDisagreements
 from .facts import (
     NOT_ATTEMPTED,
     ContractNeeds,
@@ -108,8 +108,8 @@ class DecisionState:
     ``failures`` holds what ``index_failures`` found: every standing answer about the words of a finding.
     ``description_tests`` holds what ``index_tests`` found in the comparisons of all contracts. While it is
     None, nobody looked whether a real call contradicts a description, and no refutation may rest on one.
-    ``disagreements`` holds the inputs on which a search of this or an earlier round saw the compiled code
-    do what no run of a model did. While it is None, nobody looked, and no refutation may rest on a model.
+    ``disagreements`` holds the inputs on which this or an earlier round saw the compiled code do what no run
+    of a model did. While it is None, nobody looked, and no refutation may rest on a model.
     """
 
     contract: ComponentContract
@@ -125,7 +125,7 @@ class DecisionState:
     proof_library_sha256: str | None = None
     failures: Mapping[str, tuple[StatementCheck, ...]] = field(default_factory=dict)
     description_tests: Mapping[str, DescriptionRecord] | None = None
-    disagreements: tuple[ModelDisagreement, ...] | None = None
+    disagreements: KnownDisagreements | None = None
     _needs: dict[tuple[str, str], tuple[FactNeed, ...]] = field(
         default_factory=dict, init=False, repr=False, compare=False)
 
@@ -253,14 +253,31 @@ def model_dependencies(key: str, assumption_ids: tuple[str, ...], contract: Comp
     return _sorted(rows)
 
 
+def _callbacks(function_id: str, state: DecisionState) -> Dependency:
+    """What pointers in the inputs of a comparison can lead to.
+
+    These are the functions that the contract names, with their code. Where it names none that fits, the inputs use
+    functions of the build that have a model. A record does not say whether its inputs had such a pointer, so the
+    functions without a model count for every record.
+    """
+    known = {row.name: row.keys for row in state.manifest.named_functions}
+    named = [[name, [[key, state.graph.digest(K.FUNCTION_CLOSURE, key)] for key in known.get(name, ())]]
+             for name in state.contract.callback_names(function_id)]
+    return Dependency(K.CALLBACKS, function_id, canonical_json_sha256(
+        {"named": named, "without_model": sorted(row.key for row in state.manifest.boundary_functions)}))
+
+
 def correspondence_dependencies(function_id: str, state: DecisionState) -> tuple[Dependency, ...]:
+    """For a comparison of the model with the compiled code. What the contract says about outside functions is not
+    part of it: ``DescriptionTests`` have the result for each description."""
     row = state.manifest.function(function_id)
     if row is None:
         raise ValueError(f"{function_id} is not in the manifest")
     return _sorted([
         state.graph.dependency(K.FUNCTION_CLOSURE, row.key), Dependency(K.MODEL, function_id, row.model_sha256),
         _tool(K.LEAN_TOOLCHAIN, state.manifest.lean_toolchain),
-        Dependency(K.ENVIRONMENT, "native-harness", state.native_environment_sha256),
+        Dependency(K.ENVIRONMENT, NATIVE_HARNESS, state.native_environment_sha256),
+        _callbacks(function_id, state),
     ])
 
 
@@ -516,8 +533,9 @@ def recorded_calls(ground: Grounds, state: DecisionState) -> tuple[tuple[str, De
 def contradicted_models(ground: Grounds,
                         state: DecisionState) -> tuple[tuple[str, tuple[ModelDisagreement, ...] | None], ...]:
     """Each modeled function used here, with the inputs that show its model wrong. None if nobody looked."""
-    return tuple((name, None if state.disagreements is None else against(
-        state.manifest.function(name), state.graph, state.disagreements)) for name in ground.functions)
+    known = state.disagreements
+    return tuple((name, None if known is None else known.against(state.manifest.function(name), state.graph))
+                 for name in ground.functions)
 
 
 def _tested_dependencies(ground: Grounds, state: DecisionState) -> list[Dependency]:

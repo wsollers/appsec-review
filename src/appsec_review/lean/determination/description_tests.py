@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from appsec_review.storage.atomic import canonical_json_sha256
 
 from .component import ComponentContract, ExternalAssumption
+from .libraries import without_type
 from .model import (
     Contradiction,
     DescriptionBasis,
@@ -32,8 +33,14 @@ _REASONS = 20
 
 
 def description_sha256(assumption: ExternalAssumption) -> str:
-    """The digest of what a real call can contradict."""
-    return canonical_json_sha256([assumption.assumption_id, assumption.lean_expr, assumption.ends_by_exception])
+    """The digest of what a real call can contradict: which function, and what the Lean text says about it.
+
+    The ending of the ID stays out. It tells two compiled types of one function apart, and which of them has none
+    depends on the order of the code. A contradiction so counts for every type that has the same text.
+    """
+    text = assumption.lean_expr
+    return canonical_json_sha256([without_type(assumption.assumption_id), text and " ".join(text.split()),
+                                  assumption.ends_by_exception])
 
 
 def checkable_descriptions(contract: ComponentContract, manifest: ModelManifest) -> dict[str, ExternalAssumption]:
