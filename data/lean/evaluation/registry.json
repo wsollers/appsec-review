@@ -295,6 +295,12 @@
       "commit": "c2ae8a4923385994bf4217e5ad1fa9bd25332e9b"
     },
     {
+      "commit": "862195e277d5c8b5454b74c91ecec2a9b405a33a"
+    },
+    {
+      "commit": "33ea2255be305a71843d57b76c4791390af55424"
+    },
+    {
       "commit": "fd89b5e7387bb9f1f19a900f71da7ea06f22deb6",
       "target": "ddnet"
     },
@@ -359,6 +365,10 @@
       "continued_only": true
     },
     {
+      "commit": "28850e0f2a2c99eaac8aa5b8f920a5960614aa87",
+      "continued_only": true
+    },
+    {
       "commit": "7b5b2ff234eecfdf8b344395d1e60d258f3713b5",
       "target": "appsec-review-smoke-cpp"
     },
@@ -404,6 +414,10 @@
     },
     {
       "commit": null,
+      "still_missing": "the fix so that the search never starts with a variable of another library type (such as unordered_map, list or deque) as it is before its constructor ran, and a check that a std::string in a variable is valid before its input may confirm anything"
+    },
+    {
+      "commit": null,
       "continued_only": true,
       "still_missing": "the fix so that the input that broke a description runs again with the corrected text"
     },
@@ -415,7 +429,7 @@
     {
       "commit": null,
       "continued_only": true,
-      "still_missing": "the fix so that a value that is set before main (an initializer that calls a function, the constructor of a global object, a constructor function) asks the questions about every caller again"
+      "still_missing": "a passed repeated test of 28850e0f2, so that a change of a value that is set before main (an initializer that calls a function, the constructor of a global object, a constructor function) asks the questions about every caller again"
     },
     {
       "commit": null,
@@ -435,7 +449,7 @@
     {
       "commit": null,
       "target": "ddnet",
-      "still_missing": "the fix so that the search for a counterexample can place variables that only a condition of the contract names (in_variable, from bee15604e)"
+      "still_missing": "a passed repeated test of 862195e27 and 33ea2255b, so that the search for a counterexample can place variables that only a condition of the contract names (in_variable, from bee15604e)"
     },
     {
       "commit": null,
