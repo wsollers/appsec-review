@@ -60,6 +60,7 @@ from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
     AuthorKind,
     BoundarySource,
+    ContainerCheck,
     DependencyKind,
     FormalRole,
     FunctionModelStatus,
@@ -1118,6 +1119,7 @@ def build_manifest(
         variable_starts=starts,
         named_functions=named,
         named_variables=pointed,
+        container_checks=(ContainerCheck.TREE_END,),
         searches=make.searches(uses or NamesUsed(exceptions, "nobody looked at them"), rows, used),
     )
     return ModelPackage(manifest, dict(sorted(modules.items())), start_modules,

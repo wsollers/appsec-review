@@ -146,7 +146,7 @@ MODEL_KINDS: dict[str, frozenset[ModelErrorKind]] = {
         ("divByZero", {K.DIVISION_BY_ZERO}),
         ("shiftAmount shiftBase", {K.INVALID_SHIFT}),
         ("badBool badEnum floatCast", {K.INVALID_CONVERSION}),
-        ("nullArith ptrArith ptrCompare inexactDiv unsignedWrapAssumed", {K.INVALID_POINTER_ARITHMETIC}),
+        ("nullArith noElement ptrArith ptrCompare inexactDiv unsignedWrapAssumed", {K.INVALID_POINTER_ARITHMETIC}),
         ("missingReturn unreachable trap", {K.UNREACHABLE_EXECUTED}),
         ("overlap nonnullArg libPrecondition", {K.CALLEE_PRECONDITION}),
     )
@@ -158,7 +158,8 @@ MODEL_KINDS: dict[str, frozenset[ModelErrorKind]] = {
 NATIVE_KINDS: tuple[tuple[str, frozenset[ModelErrorKind]], ...] = tuple(
     (pattern, frozenset(kinds))
     for pattern, kinds in (
-        (r"^applying .*offset|pointer index expression|unsigned offset", {K.INVALID_POINTER_ARITHMETIC}),
+        (r"^applying .*offset|pointer index expression|unsigned offset|no element at this end of a tree",
+         {K.INVALID_POINTER_ARITHMETIC}),
         (r"null pointer (passed as argument|returned)|param-overlap", {K.CALLEE_PRECONDITION}),
         (r"null pointer", {K.NULL_DEREFERENCE}),
         (r"use-after-(free|scope|return)", {K.DANGLING_POINTER}),

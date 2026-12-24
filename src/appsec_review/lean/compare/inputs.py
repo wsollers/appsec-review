@@ -796,6 +796,8 @@ class Generator:
             return to
 
         root = grow(size, head)
+        if root is not None:
+            self.write(root, 0, 1, 4)  # The root is black in every tree of the library. Its red header is known by that.
         self.write(b, off + 8, 0, 8)
         self.point(b, off + 16, root)
         self.point(b, off + 24, *((nodes[0],) if nodes else head))

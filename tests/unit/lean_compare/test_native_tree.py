@@ -42,6 +42,9 @@ static void loaded(const void *, size_t, void *) {
   if (++g_loads > 20000 && g_guarded) stop(SIGVTALRM);
 }
 static void __sanitizer_print_stack_trace() {}
+static void *__asan_region_is_poisoned(void *, size_t) { return nullptr; }
+static intptr_t __msan_test_shadow(const void *, size_t) { return -1; }
+static const void *__sanitizer_get_allocated_begin(const void *) { return nullptr; }
 [[noreturn]] static void lx_bad(const char *why) { puts(why); exit(3); }
 #include "native_tree.h"
 
@@ -68,8 +71,17 @@ static void add(int k) {
   std::_Rb_tree_insert_and_rebalance(left, &nodes[k], p, header);
 }
 
+/// Whether the two checks at the ends of a tree hold for this node, of which `first` is the first one.
+static bool ends(const Node *x, const Node *first) {
+  const char *p = reinterpret_cast<const char *>(x);
+  return tree::is_header(p) == (x == &header) && tree::is_first(p) == (x == first && x != &header);
+}
+
 static bool walks() {
   Node *at = header._M_left;
+  for (int k = 0; k < N; k++)
+    if (in[k] && !ends(&nodes[k], at)) return false;
+  if (!ends(&header, at)) return false;
   for (int k = 0; k < N; k++) {
     if (!in[k]) continue;
     if (at != &nodes[k]) return false;
@@ -153,6 +165,14 @@ static int links() {
 
 int main(int argc, char **argv) {
   if (argc > 1 && *argv[1] == 'a') return links();
+  if (argc > 2) {  // a step past an end of a tree with so many nodes
+    reset();
+    for (int k = 0; k < atoi(argv[2]); k++) add(k);
+    if (*argv[1] == 'e') return std::_Rb_tree_increment(&header) != nullptr;
+    if (*argv[1] == 'r') return std::_Rb_tree_rebalance_for_erase(&header, header) != nullptr;
+    if (*argv[1] == 'u') return tree::lx_tree_element(&header) != 0;
+    return std::_Rb_tree_decrement(header._M_left) != nullptr;
+  }
   if (argc > 1) {  // a node with a bad link
     reset();
     add(0);
@@ -211,4 +231,12 @@ def test_wrong_links_lead_both_to_the_same_nodes(tmp_path: Path) -> None:
 @pytest.mark.parametrize(("link", "text"), [("null", "null pointer"), ("odd", "misaligned address")])
 def test_a_bad_link_is_reported(program: Path, link: str, text: str) -> None:
     done = subprocess.run([program, link], capture_output=True, text=True, check=False)
+    assert done.returncode == 77 and done.stderr.startswith(f"==1==ERROR: AddressSanitizer: {text}")
+
+
+@pytest.mark.parametrize("nodes", [0, 1, 2, 7])
+@pytest.mark.parametrize("use", ["element", "remove", "use", "before"])
+def test_the_end_of_a_tree_is_no_node(program: Path, use: str, nodes: int) -> None:
+    done = subprocess.run([program, use, str(nodes)], capture_output=True, text=True, check=False)
+    text = "null pointer used as a tree node" if (use, nodes) == ("before", 0) else "no element at this end of a tree"
     assert done.returncode == 77 and done.stderr.startswith(f"==1==ERROR: AddressSanitizer: {text}")

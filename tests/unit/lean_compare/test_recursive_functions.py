@@ -56,6 +56,8 @@ def test_a_map_holds_a_tree_with_correct_links() -> None:
         head = (tree, 8)
         visit(links.get(16), head)
         assert (links[24], links[32]) == ((order[0], order[-1]) if order else (head, head))
+        if root := links.get(16):
+            assert case.buffers[root[0]].data[:4] == [1, 0, 0, 0]  # black
         count = bytes(b or 0 for b in case.buffers[tree].data[40:48])
         assert int.from_bytes(count, "little") == len(order)
         sizes.add(len(order))

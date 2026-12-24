@@ -38,6 +38,7 @@ REPORTS: dict[str, tuple[str, ...]] = {
     "oobWrite": WILD,
     "indexOob": ("out of bounds", *WRAPS),
     "subobjectOob": ("out of bounds", "-buffer-overflow"),
+    "noElement": ("no element at this end of a tree",),
     "ptrArith": WRAPS,
     "misaligned": ("misaligned address",),
     "useAfterFree": ("heap-use-after-free",),

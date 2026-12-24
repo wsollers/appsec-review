@@ -146,12 +146,13 @@ def run (this_ : Ptr) (position : Ptr) : M Unit :=
     storePtr position_2 position 8 (site 0)
     let x0 : Ptr ← loadPtr position_2 8 (site 1)
     let add_ptr : Ptr ← ptrAdd this_ 8 (site 2)
-    let call : Ptr ← StdTree.rebalanceForErase x0 add_ptr (site 3)
+    StdTree.checkElement x0 (site 3)
+    let call : Ptr ← StdTree.rebalanceForErase x0 add_ptr (site 4)
     Model.src_t_cpp.M_drop_node_4871331e.run this_ call
-    let add_ptr3 : Ptr ← ptrIndex this_ 8 (site 4)
-    let M_node_count : Ptr ← ptrField add_ptr3 32 (site 5)
-    let x2 : BitVec 64 ← loadInt 8 M_node_count 8 (site 6)
-    storeInt 8 M_node_count (x2 + 0xffffffffffffffff#64) 8 (site 7)
+    let add_ptr3 : Ptr ← ptrIndex this_ 8 (site 5)
+    let M_node_count : Ptr ← ptrField add_ptr3 32 (site 6)
+    let x2 : BitVec 64 ← loadInt 8 M_node_count 8 (site 7)
+    storeInt 8 M_node_count (x2 + 0xffffffffffffffff#64) 8 (site 8)
     pure ()
 
 def globals : List (String × Block) := [
@@ -325,7 +326,8 @@ open CxxModel
 @[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.M_valptr_01c30cdf", i⟩
 
 def run (this_ : Ptr) : M Ptr := do
-  let M_storage : Ptr ← ptrAdd this_ 32 (site 0)
+  StdTree.checkElement this_ (site 0)
+  let M_storage : Ptr ← ptrAdd this_ 32 (site 1)
   let call : Ptr ← Model.src_t_cpp.M_ptr_42747b6c.run M_storage
   pure call
 
@@ -347,7 +349,8 @@ open CxxModel
 @[reducible] def site (i : Nat) : Site := ⟨"src_t_cpp.M_valptr_24642a60", i⟩
 
 def run (this_ : Ptr) : M Ptr := do
-  let M_storage : Ptr ← ptrAdd this_ 32 (site 0)
+  StdTree.checkElement this_ (site 0)
+  let M_storage : Ptr ← ptrAdd this_ 32 (site 1)
   let call : Ptr ← Model.src_t_cpp.M_ptr_5ec2a852.run M_storage
   pure call
 
@@ -827,8 +830,9 @@ open CxxModel
 
 def run (this_ : Ptr) : M Ptr := do
   let x0 : Ptr ← loadPtr this_ 8 (site 0)
-  let call : Ptr ← StdTree.increment x0 (site 1)
-  storePtr this_ call 8 (site 2)
+  StdTree.checkElement x0 (site 1)
+  let call : Ptr ← StdTree.increment x0 (site 2)
+  storePtr this_ call 8 (site 3)
   pure this_
 
 def globals : List (String × Block) := [

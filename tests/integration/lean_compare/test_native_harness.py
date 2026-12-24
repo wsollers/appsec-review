@@ -6,12 +6,14 @@ Only the sanitizer builds can show these: the unit tests cannot compile the harn
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
 from appsec_review.lean.compare.inputs import Buffer, Case
 from appsec_review.lean.compare.judge import ANOTHER_ERROR, OTHER_PATH, UNOBSERVED, Run, same_path
 from appsec_review.lean.compare.run import Comparer, Comparison
+from appsec_review.lean.extract import leanprint
 from tests.integration.lean_compare.containers import comparer_for
 
 UNIT = "a.cpp"
@@ -274,7 +276,7 @@ extern "C" void grow_tree(const Moves &moves, Shape &out) {
   for (Node *at = header._M_left; at != &header; at = std::_Rb_tree_increment(at)) out.up[count++] = at - nodes;
   while (count < 8) out.up[count++] = -1;
   const Node *back = &header;
-  for (count = 0; count < 8 && (back = std::_Rb_tree_decrement(back)) != &header; count++) out.down[count] = back - nodes;
+  for (count = 0; back != header._M_left; count++) out.down[count] = (back = std::_Rb_tree_decrement(back)) - nodes;
   while (count < 8) out.down[count++] = -1;
 }
 extern "C" int key_after(const std::map<int, int> &m, unsigned char n) {
@@ -286,6 +288,13 @@ extern "C" int key_before(std::map<int, int> &m, unsigned char n) {
   auto at = m.end();
   for (int i = 0; i < n % 4; i++) --at;
   return at == m.end() ? -1 : at->first;
+}
+extern "C" int value_at(const std::map<int, int> &m, int key) { return m.find(key)->second; }
+extern "C" void set_first(std::map<int, int> &m, int to) { m.begin()->second = to; }
+extern "C" int take_out(std::map<int, int> &m, int key) {
+  auto at = key & 1 ? m.begin() : m.find(key);
+  auto next = m.erase(at);
+  return next == m.end() ? -1 : next->second;
 }
 extern "C" bool leads_on(const std::_Rb_tree_node_base *x) { return std::_Rb_tree_increment(x) != x; }
 struct Counted { int n; };
@@ -343,8 +352,6 @@ UNDECIDED = {
     # A null text of one character. A string that needs new storage for it copies nothing.
     "append_one": UNOBSERVED["libPrecondition"],
     "extend": "the model does not describe this step: strncat from the text that it extends",
-    # A step from the end of an empty map never finishes.
-    "key_after": "neither side finished within its limit",
     # With the length of a string that nobody set, the build that checks addresses reads on and stops later.
     "ends_with": ANOTHER_ERROR,
 }
@@ -358,12 +365,14 @@ MEMBERS = ("step_once",)
 TEXTS = ("lower", "copy_text", "extend", "parsed", "ends_with")
 #: The functions of the shared library that walk and change the tree under std::map.
 TREE = ("grow_tree", "key_after", "key_before", "leads_on")
+#: Those that can reach the end of a map where only an element is allowed.
+TREE_ENDS = ("key_after", "key_before", "value_at", "set_first", "take_out")
 #: The three functions that end the program without running its handlers.
 ENDS = ("leave",)
 NAMES = ("by_malloc", "by_new", "too_much", "first_of_new", "far_read", "far_write", *SIGNS, *OPEN, "traps", "refuse", MIN, NEXT,
-         "append_one", *HELD, *SMALL, *TEXTS, *TREE, *MEMBERS, *CAUGHT, *ENDS)
+         "append_one", *HELD, *SMALL, *TEXTS, *TREE, *TREE_ENDS[2:], *MEMBERS, *CAUGHT, *ENDS)
 IDS = ("malloc", "new", "refused", "access", "read", "write", *SIGNS, *OPEN, "traps", "refuse", "min", "inline", "append",
-       *HELD, *SMALL, *TEXTS, *TREE, *MEMBERS, *CAUGHT, *ENDS)
+       *HELD, *SMALL, *TEXTS, *TREE, *TREE_ENDS[2:], *MEMBERS, *CAUGHT, *ENDS)
 
 
 @pytest.fixture(scope="module")
@@ -547,6 +556,22 @@ def test_a_wrong_step_in_a_tree_is_caught(comparer: Comparer) -> None:
         "a removed node leaves its tree with a wrong last node",
     } <= caught
     assert loose.mismatches == [] and loose.errors
+
+
+@pytest.mark.parametrize("name", TREE_ENDS)
+def test_the_end_of_a_map_used_as_an_element_is_an_error_on_both_sides(results: dict[str, Comparison], name: str) -> None:
+    """Without the check, most of these read or write the map itself and go on."""
+    assert results[name].tested and results[name].errors["noElement"] > 0 and results[name].values > 0
+
+
+def test_a_model_that_takes_the_end_of_a_map_for_an_element_is_caught(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The checks stand in the models of library functions that the code calls, where no wrong model replaces them."""
+    for rule in ("checkElement", "checkPrevious"):
+        monkeypatch.setitem(leanprint.OPS, f"StdTree.{rule}", "(fun (_ : Ptr) (_ : Site) => (pure () : M Unit))")
+    found = comparer_for(tmp_path, {UNIT: SOURCE}).compare(UNIT, TREE_ENDS, count=60, seed=1, controls=0)
+    assert [r.key[1] for r in found if not any("no element at this end" in why for _, why in r.mismatches)] == []
 
 
 def test_a_pointer_to_a_member_function_names_the_function_and_moves_the_object(comparer: Comparer) -> None:

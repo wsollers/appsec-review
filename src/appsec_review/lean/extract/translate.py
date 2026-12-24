@@ -446,6 +446,8 @@ class _Translator:
                 exn[n] = self.fresh("exn")
         for n in graph.order:
             self.stmts = bodies[n] = []
+            if n == graph.order[0] and (check := contracts.element_check(fn.name)):
+                self.emit(check, "u", self.env[fn.params[0].name or ""], dbg=graph.blocks[n].instrs[-1].dbg)
             terms[n] = ("tail", S("ub", None, "never", (raw(".unreachable"),)))
             for ins in graph.blocks[n].instrs:
                 try:
@@ -1309,6 +1311,8 @@ class _Translator:
                 limits.append(self.limit(v))
         if c.ret not in ("u", "never") and self.result_type(ins.ty) != c.ret:
             raise Refuse("declaration that disagrees with its contract", detail=name)
+        if c.op in contracts.CHECKS:
+            self.emit(contracts.CHECKS[c.op], "u", out[0], dbg=ins.dbg)
         return self.result(ins, S(c.op, None, c.ret, (*out, *limits), ins.dbg))
 
     def is_text(self, v: Value) -> bool:

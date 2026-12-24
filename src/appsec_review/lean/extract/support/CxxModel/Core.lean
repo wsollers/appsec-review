@@ -16,6 +16,8 @@ inductive UB where
   | signedOverflow | unsignedWrapAssumed | divByZero | divOverflow | inexactDiv
   | shiftAmount | shiftBase
   | nullDeref | nullArith | oobRead | oobWrite | indexOob | subobjectOob
+  /-- An iterator without an element is used as if it had one, or moved beyond the end it is at. -/
+  | noElement
   | ptrArith | ptrCompare | misaligned | writeConst
   | uninitRead | useAfterFree | useAfterScope
   | badFree | doubleFree | freeMismatch | overlap | nonnullArg

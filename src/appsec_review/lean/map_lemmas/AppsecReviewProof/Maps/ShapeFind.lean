@@ -95,13 +95,15 @@ theorem buffer_ptr.ok (site : Nat → Site) {addr} (h1 : Itself addr) : Itself (
   exact ⟨rfl, rfl⟩
 
 def valptr.run (site : Nat → Site) (ptr : Ptr → M Ptr) (this_ : Ptr) : M Ptr := do
-  let M_storage : Ptr ← ptrAdd this_ 32 (site 0)
+  StdTree.checkElement this_ (site 0)
+  let M_storage : Ptr ← ptrAdd this_ 32 (site 1)
   let call : Ptr ← ptr M_storage
   pure call
 
 theorem valptr.ok (site : Nat → Site) {ptr} (h1 : Itself ptr) : Entry (valptr.run site ptr) := by
   intro m E b n hn hs
   unfold valptr.run
+  cxx_step wp_checkElement
   cxx_step wp_ptrAdd hn
   cxx_step wp_imp (@h1 _ _ _) with y _ ⟨rfl, rfl⟩
   exact ⟨rfl, .refl _ _⟩

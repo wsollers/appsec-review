@@ -34,6 +34,7 @@ from .outside import ends_program
 from .searching import ProgramSearch
 from .vocabulary import (
     BoundarySource,
+    ContainerCheck,
     CorrespondenceLevel,
     DisagreementKind,
     FunctionModelStatus,
@@ -772,6 +773,8 @@ class ModelManifest(LargeDocument):
     a file of these functions. It is empty if there is none, and None if nothing looked for other projects.
     ``fact_access`` has the row of ``lean_object_access`` for each fact of the contract about an object, with
     every function that can change the object. It is None if nobody looked.
+    ``container_checks`` are the wrong uses of standard containers that these models report. A model without a check
+    can let such a use pass, because the memory that it reads is there.
     """
 
     SCHEMA: ClassVar[str] = MODEL_MANIFEST_SCHEMA
@@ -799,6 +802,7 @@ class ModelManifest(LargeDocument):
     other_builds: tuple[OtherBuild, ...] | None = optional_field(None)
     fact_access: tuple[FactAccess, ...] | None = optional_field(None)
     named_variables: tuple[ModelVariable, ...] = optional_field(())
+    container_checks: tuple[ContainerCheck, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> ModelManifest:
@@ -822,6 +826,7 @@ class ModelManifest(LargeDocument):
             read.optional("other_builds", lambda name: read.items(name, OtherBuild.from_mapping, limit=100_000)),
             read.optional("fact_access", lambda name: read.items(name, FactAccess.from_mapping, limit=MODEL_LIST_LIMIT)),
             read.optional("named_variables", lambda name: read.items(name, ModelVariable.from_mapping)) or (),
+            read.optional("container_checks", lambda name: read.enums(name, ContainerCheck)) or (),
         )
         read.done()
         unique_by(result.modules, lambda row: row.module, "manifest.modules")
