@@ -45,6 +45,10 @@ _TOKEN = re.compile(r'"[^"]*"' r"|[()¬∀]|[^\s()¬]+")
 _DEFINITION = re.compile(r"^def (Allowed|Limits)(\d*) .*?\(mem' : \S+\)(.*) : Prop :=\n((?:  .*(?:\n|\Z))+)", re.M)
 _BINDER = re.compile(r"\((\S+) : ([^()]*)\)")
 _AFTERWARDS = re.compile(r"^def (?:Claimed|Thrown|Stopped) .* : Prop :=\n((?:  .*(?:\n|\Z))+)", re.M)
+# A definition of an earlier version that a later one uses, and any name.
+_EARLIER = re.compile(r"(?<![\w'.])(Version\d+)\.([\w']+)")
+_DEFINED = re.compile(r"^def ([\w']+)", re.M)
+_WORD = re.compile(r"(?<![\w'.])[A-Za-z_][\w']*")
 _INFIX = (("→",), ("∨",), ("∧",), COMPARISONS, ("+", "-"), ("*",))
 
 
@@ -134,12 +138,27 @@ class Stated:
 def text_of(statement: LeanStatement, space: str) -> str:
     """The part of a statement's file that defines a namespace of one compiled version, or else all of it.
 
+    After a version's own definitions come those of earlier versions that it uses, directly or through another one.
     Reads that a long statement gives a name are written out again.
     """
     _, inside, version = space.removeprefix(statement.constant.rpartition(".")[0]).rpartition(".")
     if not inside:
         return written_out(statement.source)
-    return written_out(statement.source.partition(f"\nnamespace {version}\n")[2].partition(f"\nend {version}\n")[0])
+    parts = [_part(statement.source, version)]
+    done, pending = set(), set(_EARLIER.findall(parts[0]))
+    while pending:
+        there, name = at = min(pending)
+        done.add(at)
+        definitions = {found[1]: block for block in _part(statement.source, there).split("\n\n")
+                       if (found := _DEFINED.search(block))}
+        parts.append(definitions[name])
+        pending |= {*_EARLIER.findall(parts[-1]), *((there, word) for word in _WORD.findall(parts[-1]) if word in definitions)}
+        pending -= done
+    return written_out("\n\n".join(parts))
+
+
+def _part(source: str, version: str) -> str:
+    return source.partition(f"\nnamespace {version}\n")[2].partition(f"\nend {version}\n")[0]
 
 
 @lru_cache(maxsize=64)

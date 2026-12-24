@@ -35,7 +35,10 @@ assertions are compiled out, ``may_abort`` is refused, and the statement is abou
 without them.
 
 A statement about several compiled versions of a function has all of these for each version, in the
-namespaces ``Version0``, ``Version1`` and so on. The outer ``statement`` is then every version's own one.
+namespaces ``Version0``, ``Version1`` and so on. The outer ``statement`` is then every version's own one. In a long
+statement, a version uses for example ``Version0.Allowed7`` instead of writing the same definition again.
+
+A long statement is written in the first form of ``Form`` that is short enough. All forms mean the same.
 
 A model that calls functions outside itself takes their behaviour as ``ext'``, which is then the
 first argument of ``outcome`` and ``Holds`` and follows ``n`` in ``Occurs``. ``Outside ext'`` is
@@ -56,6 +59,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
+from enum import IntEnum
 import hashlib
 import re
 
@@ -91,6 +95,7 @@ from .expressions import (
     implies,
     indices,
     is_long,
+    joined_condition,
     lean_condition,
     member_reads,
     mentioned_variables,
@@ -123,6 +128,7 @@ from .model import ModelFunction, ModelManifest, ModelParameter, ModelVariable, 
 from .named_reads import with_names
 from .outside import EXAMPLE, EXT, PREFIX, TERMINATE, Outside, Signature, ends_program, stop_name
 from .proposition import LONGEST, FrozenProposition, LeanStatement, Property, StatementModule, used_assumptions
+from .said_once import once_for_all_versions, one_proof, spaces
 from .unmodeled import never_ends
 from .vocabulary import (
     AssumptionKind,
@@ -155,6 +161,19 @@ _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _NAME_READS_FROM = LONGEST // 2
 _FUEL, _EXT, _BY, _ALL = "fuel'", "ext'", "by'", "Outside"
 Called = Outside | LibraryCall
+
+
+class Form(IntEnum):
+    """How a statement is written. Each form also has what the earlier ones have, and only a long statement needs them."""
+
+    PLAIN = 0
+    NAMED = 1
+    """Names for the reads that a condition repeats and that mean the same everywhere in it. What several compiled
+    versions have in common is written once, and so is the way in which Lean decides a condition."""
+    NAMED_BY_INDEX = 2
+    """Also names for the reads that use an index."""
+    JOINED = 3
+    """Each part of a condition says for itself that what it reads is there (``joined_condition``)."""
 
 
 class NotRendered(ValueError):
@@ -867,23 +886,24 @@ def render_statement(question: Question, *others: Question) -> LeanStatement:
         *own, *(row.name for item in questions for row in item.libraries))))
     last = re.sub(r"[^A-Za-z0-9_]", "_", question.function.qualified_name.split("::")[-1])[:40]
 
-    def written(named: int) -> LeanStatement:
-        text = _source(questions, "@", imports, named)
+    def written(form: Form) -> LeanStatement:
+        text = _source(questions, "@", imports, form)
         name = f"Determination.of_{last}_{hashlib.sha256(text.encode()).hexdigest()[:16]}"
-        return LeanStatement(name, f"{name}.statement", imports, _source(questions, name, imports, named), (
+        statement = LeanStatement(name, f"{name}.statement", imports, _source(questions, name, imports, form), (
             *(StatementModule(*row) for row in shared),
             *lean_modules(_libraries(questions), shared=_only_shared(questions), maps=MAPS in own)))
-
-    try:
-        statement = written(int(len(_source(questions, "@", imports)) > _NAME_READS_FROM))
-        if len(with_definitions(statement)) > LONGEST:
-            statement = written(2)
         if len(with_definitions(statement)) > LONGEST:
             raise ValueError("it is too long to be read by the independent check")
         return statement
-    except ValueError as error:
-        raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
-                          f"the statement cannot be written down; use a shorter property ({error})") from error
+
+    long = len(_source(questions, "@", imports)) > _NAME_READS_FROM
+    for form in list(Form)[1:] if long else (Form.PLAIN, *list(Form)[2:]):
+        try:
+            return written(form)
+        except ValueError as error:
+            reason = error
+    raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+                      f"the statement cannot be written down; use a shorter property ({reason})") from reason
 
 
 def _libraries(questions: Iterable[Question]) -> tuple[LibraryModule, ...]:
@@ -908,24 +928,27 @@ def _conditions(question: Question) -> tuple[Term, ...]:
             *(term for row in question.elsewhere for term in row.terms))
 
 
-def _source(questions: tuple[Question, ...], name: str, imports: Iterable[str], named: int = 0) -> str:
+def _source(questions: tuple[Question, ...], name: str, imports: Iterable[str], form: Form = Form.PLAIN) -> str:
     return "\n\n".join((
         "\n".join(f"import {row}" for row in imports),
         "/-! Written by code from a chosen property and the component contract. Do not edit. -/",
         "set_option autoImplicit false\nset_option linter.unusedVariables false\nset_option maxRecDepth 10000\n"
         "set_option synthInstance.maxSize 10000\nset_option synthInstance.maxHeartbeats 200000",
-        f"namespace {name}", *_blocks(questions, name, named), f"end {name}")) + "\n"
+        f"namespace {name}", *_blocks(questions, name, form), f"end {name}")) + "\n"
 
 
-def _blocks(questions: tuple[Question, ...], name: str, named: int = 0) -> tuple[str, ...]:
+def _blocks(questions: tuple[Question, ...], name: str, form: Form = Form.PLAIN) -> tuple[str, ...]:
     """Everything between the start and the end of the namespace."""
     if len(questions) == 1:
-        return (_constants(questions[0]), *_definitions(questions[0], name, named))
-    parts = [f"Version{number}" for number, _ in enumerate(questions)]
-    return (*(block for part, row in zip(parts, questions) for block in (
-        f"namespace {part}", _constants(row), *_definitions(row, f"{name}.{part}", named), f"end {part}")),
-        "/-- The statement to decide, for every compiled version. -/\ndef statement : Prop :=\n  "
-        + " ∧ ".join(f"{part}.statement" for part in parts))
+        blocks = (_constants(questions[0]), *_definitions(questions[0], name, form))
+        return one_proof(blocks) if form is Form.JOINED else blocks
+    parts = spaces(len(questions))
+    versions = [(_constants(row), *_definitions(row, f"{name}.{part}", form)) for part, row in zip(parts, questions)]
+    blocks = (*(block for part, rows in zip(parts, once_for_all_versions(versions) if form else versions)
+                for block in (f"namespace {part}", *rows, f"end {part}")),
+              "/-- The statement to decide, for every compiled version. -/\ndef statement : Prop :=\n  "
+              + " ∧ ".join(f"{part}.statement" for part in parts))
+    return one_proof(blocks) if form else blocks
 
 
 def _constants(question: Question) -> str:
@@ -933,17 +956,18 @@ def _constants(question: Question) -> str:
     return "\n\n".join(text.format(module=question.module) for text in texts)
 
 
-def _definitions(question: Question, name: str, named: int = 0) -> tuple[str, ...]:
+def _definitions(question: Question, name: str, form: Form = Form.PLAIN) -> tuple[str, ...]:
     """Everything about one compiled version, for the namespace ``name``.
 
-    ``named`` gives names to the reads that a condition repeats, if Lean is led through its parts anyway: 1 to those
-    that mean the same in the whole condition, 2 also to those that use an index.
+    A form other than the plain one changes a condition only if Lean is led through its parts anyway.
     """
     limits, terms = [term for _, term in question.limits], _terms(question)
     long = is_long(terms)
 
     def write(term: Term) -> str:
-        return with_names(lean_condition(term), named > 1) if named and long else lean_condition(term)
+        if not (form and long):
+            return lean_condition(term)
+        return with_names((joined_condition if form is Form.JOINED else lean_condition)(term), form > Form.NAMED)
 
     names = [row for row, _ in question.variables]
     args = "".join(f" {row}" for row in names)

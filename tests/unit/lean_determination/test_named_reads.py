@@ -98,9 +98,6 @@ def test_reads_with_an_index_get_names_only_if_the_statement_is_too_long_without
     assert "i'' < 9 → (let read1' := pointer' mem' (moved' p " in short.source
     assert len(short.source) < len(named.source)
     assert stated.read(short, short.module) == stated.read(plain, plain.module)
-    monkeypatch.setattr(render, "LONGEST", len(with_definitions(short)) - 1)
-    with pytest.raises(render.NotRendered, match="too long to be read"):
-        scene.statement(NO_UB)
 
 
 @pytest.mark.parametrize("scene", [Scene.of(LIST, LIST, parameters=COPY), calling(OUTSIDE)], ids=["needs", "outside"])
