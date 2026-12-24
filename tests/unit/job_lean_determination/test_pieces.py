@@ -278,8 +278,9 @@ def test_a_lemma_with_a_hole_is_left_out_although_lean_only_warns() -> None:
     assert [row.name for row in left.lemmas] == ["b"]
 
 
-def test_the_example_proof_for_the_writer_is_one_that_lean_checked() -> None:
+def test_the_example_proofs_for_the_writer_are_ones_that_lean_checked() -> None:
     skill = (ROOT / "pipeline" / "skills" / "lean-proof-search" / "SKILL.md").read_text("utf-8")
     checked = (ROOT / "tests" / "integration" / "lean_proof_library" / "test_proof_library.py").read_text("utf-8")
-    (example,) = re.findall(r"```lean\n(.*?)\n```", skill, re.S)
-    assert all(part in checked for part in example.split("\n\n"))
+    examples = re.findall(r"```lean\n(.*?)\n```", skill, re.S)
+    parts = [part.strip("\n") for example in examples for part in re.split(r"\n\n|^ *--.*$", example, flags=re.M)]
+    assert len(examples) == 2 and [part for part in parts if part not in checked] == []

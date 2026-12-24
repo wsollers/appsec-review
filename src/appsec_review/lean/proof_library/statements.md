@@ -96,3 +96,29 @@ wp_string_size (hb) (h : Str m b o p N) (q : Q N m) [ha] : StdString.size (.loc 
 wp_string_index (hb) (h : Str m b o (.loc c i) N) (hc : Blk m c K' A' n') (q : Q (.loc c (i + x.toNat)) m) [hx hi ha] : StdString.index (.loc b o) x s -- `operator[]` and `end()` of a `std::string`. The position may be the size. Also wp_string_end.
 wp_string_isLocal (hb) (h : Str m b o p N) (y : p = .loc b (o + 16) → Q true m) (f : p ≠ .loc b (o + 16) → Q false m) [hN ha] : StdString.isLocal (.loc b o) p s -- Whether the characters are inside the object. Then there are at most 15.
 wp_string_dtor_heap (hb) (h : Str m b o (.loc c i) N) (hC : Has m b (o + 16) (leBytes 8 (C : BitVec (8 * 8)))) (hc : Blk m c .new A' n') (q : ∀ m', Same (fun b' _ => b' ≠ c) m m' → Q () m') [ne hi hn ha] : StdString.dtor (.loc b o) s -- The destructor, with the characters on the heap and the capacity `C`, or for `_local` inside the object. Also wp_string_dtor_local.
+# CxxProof.Statements
+returned_of (h : wp x Q {} m) : returned' (x m) Q -- From `wp` to what a statement claims. Also returnedOrThrew_of, returnedOrStopped_of, ended_of.
+of_readable (h : readable' m p l = true) : ∃ b o K A n, p = .loc b o ∧ Blk m b K A n ∧ 0 ≤ l ∧ 0 ≤ o ∧ o + l ≤ n -- `l` readable bytes at `p`: names the block and the offset. `of_writable` also gives `K.writable = true`. Also of_writable.
+readable_of_length (h : (length' m p).isSome = true) : readable' m p 1 = true -- For `of_readable`, from another condition on `p`. Also readable_of_plain, readable_of_initialized, readable_of_number, readable_of_pointer.
+of_owned (h : owned' K m p = true) : ∃ b A n, p = .loc b 0 ∧ Blk m b K A n -- `p` is the start of a live object of the kind `K`. Also of_heap.
+of_created (h : created' m m' p = true) : ∃ b K A n, p = .loc b 0 ∧ Blk m' b K A n ∧ m.dyn.size ≤ rank b -- An object that is new in `m'`.
+readable_iff (hb) : readable' m (.loc b o) l = true ↔ 0 ≤ l ∧ 0 ≤ o ∧ o + l ≤ n -- What a statement says about a pointer into a known block, as facts for `omega`. Also writable_iff, aligned_iff, owned_iff, separate_iff.
+of_distance (h : (distance' m p q).isSome = true) : ∃ b i j K A n, p = .loc b i ∧ q = .loc b j ∧ Blk m b K A n ∧ (0 ≤ i ∧ i ≤ n ∧ 0 ≤ j ∧ j ≤ n) ∧ distance' m p q = some (j - i) -- Both pointers lead into one object.
+plain_iff (hb) : plain' m (.loc b o) l = true ↔ (0 ≤ l ∧ 0 ≤ o ∧ o + l ≤ n) ∧ Nums m b o l.toNat -- The bytes are numbers.
+initialized_iff (hb) : initialized' m (.loc b o) l = true ↔ (0 ≤ l ∧ 0 ≤ o ∧ o + l ≤ n) ∧ ∀ i, o ≤ i → i < o + l → byteAt m b i ≠ .undef -- The bytes are numbers or parts of a pointer.
+of_number (hb) (h : (number' m (.loc b o) l).isSome = true) : ∃ v : BitVec (8 * l), Has m b o (leBytes l v) ∧ number' m (.loc b o) l = some v.toNat -- Names the number in `l` bytes. The second part is for `simp only`, where the statement uses it.
+number_eq (h : Has m b o (leBytes l v)) (hb) [hn] : number' m (.loc b o) l = some (v.toNat % 2 ^ (8 * l)) -- The other way, for a claim or for the conditions of an outside function. Also pointer_eq, length_eq.
+of_pointer (hb) (h : (pointer' m (.loc b o)).isSome = true) : ∃ q, Has m b o (ptrBytes q) ∧ pointer' m (.loc b o) = some q -- Names the stored pointer.
+of_length (hb) (h : (length' m (.loc b o)).isSome = true) : ∃ r, Text m b o r ∧ (0 ≤ o ∧ o + (r.length + 1 : Nat) ≤ n) ∧ length' m (.loc b o) = some r.length -- Names the text.
+lacks_iff (h : Text m b o r) (hb) : lacks' m (.loc b o) c = true ↔ ∀ x ∈ r, (x.toNat : Int) ≠ c -- The text has no character `c`.
+constant_at (h : (l.all fun (name, block) => m.glob.lookup name == some block) = true) (i : Nat) [hx] : m.block? (.glob x.1) = some x.2 -- Entry `i` of the constants, from the assumption about them. Then `blk_ofNats` and the like.
+same_taken [ho hk] : Same (outside b o n) m (taken' m m' (.loc b o) l) -- What an outside function leaves unchanged, for each operation in its answer. Also same_takenIf, same_errno, same_grown, same_released.
+same_answer (e : m' = { x with calls := a }) (s : Same P m x) : Same P m { m' with calls := a' } -- The same for the whole call: `e` comes from the answer that `wp_ext_int` and the like give, and `s` from `same_taken` and so on.
+taken_eq (h : Has a b o xs) (hb : Blk a b K A n) [ho hn] : taken' m a (.loc b o) l = m.write b o.toNat xs -- To show that an outside function can answer, take `a := m.write b o.toNat xs`.
+written (hb) (xs : List Byte) [h] : Has (m.write b o.toNat xs) b o xs ∧ Same (outside b o xs.length) m (m.write b o.toNat xs) -- What that memory holds.
+def Chain n low size each i := ∃ f, walk' n low size each false f i = true -- From the entry at `i` on, whole entries fill the first `n` bytes. `low` is the smallest size of an entry.
+Chain.of (h : chained' n low size each = true) : Chain n.toNat low size each 0 -- What holds before the first round over the entries.
+Chain.step (h : Chain n low size each i) (hi : i ≠ n) : (i + low ≤ n ∧ each i = true ∧ low ≤ size i ∧ i + size i ≤ n) ∧ Chain n low size each (i + (size i).toNat) -- One round: the entry at `i` fits, and the rest is a chain again.
+chained_push (h : chained' n low size each = true) (hs : size n.toNat = s) (he : each n.toNat = true) [h0 hl] : chained' (n + s) low size each = true -- Appends an entry of `s` bytes.
+chained_congr (h : chained' n low size each = true) (hc : ∀ i : Nat, i + low ≤ n → size' i = size i ∧ each' i = each i) : chained' n low size' each' = true -- Carries a chain over the step that wrote the new entry.
+unchanged_of (hb) (hb' : Blk m' b K A n) (s : Same P m m') [hr hp] : unchanged' m m' (.loc b o) l = true -- Bytes that a step leaves alone, for a claim. Also compared_of.

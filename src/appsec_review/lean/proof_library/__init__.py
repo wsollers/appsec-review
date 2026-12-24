@@ -11,8 +11,11 @@ import re
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 
+from ..determination.helper_module import every_module
+
 PROOF_LIBRARY_ROOT = "CxxProof"
-PROOF_LIBRARY_STATEMENTS_LIMIT = 16_000
+PROOF_LIBRARY_HELPERS = f"{PROOF_LIBRARY_ROOT}.Helpers"
+PROOF_LIBRARY_STATEMENTS_LIMIT = 21_000
 """Every question to a proof writer comes with ``proof_library_statements``, so its length is limited.
 
 The writer gets it as ``statements.md``, a part of its fixed text. A test compares that file with the lemmas.
@@ -22,9 +25,15 @@ _HERE = Path(__file__).resolve().parent
 
 
 def proof_library_modules() -> dict[str, str]:
-    """The text of every module of the library, by module name."""
-    return {".".join(path.relative_to(_HERE).with_suffix("").parts): path.read_text(encoding="utf-8")
-            for path in sorted(_HERE.rglob("*.lean"))}
+    """The text of every module of the library, by module name.
+
+    With them come the definitions that statements share, and ``CxxProof.Helpers``, which imports those. Their
+    names change with their text, so the library's own files name only that module.
+    """
+    helpers = dict(every_module())
+    files = {".".join(path.relative_to(_HERE).with_suffix("").parts): path.read_text(encoding="utf-8")
+             for path in sorted(_HERE.rglob("*.lean"))}
+    return {**helpers, **files, PROOF_LIBRARY_HELPERS: "".join(f"import {name}\n" for name in helpers)}
 
 
 def proof_library_digest(modules: Mapping[str, str] | None = None) -> str:
@@ -155,5 +164,5 @@ def offered_statements(modules: Mapping[str, str], root: str, introduction: str)
     return "\n".join(lines) + "\n"
 
 
-__all__ = ["PROOF_LIBRARY_ROOT", "PROOF_LIBRARY_STATEMENTS_LIMIT", "offered_statements", "proof_library_digest",
-           "proof_library_modules", "proof_library_statements"]
+__all__ = ["PROOF_LIBRARY_HELPERS", "PROOF_LIBRARY_ROOT", "PROOF_LIBRARY_STATEMENTS_LIMIT", "offered_statements",
+           "proof_library_digest", "proof_library_modules", "proof_library_statements"]

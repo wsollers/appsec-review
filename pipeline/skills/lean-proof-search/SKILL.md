@@ -166,6 +166,38 @@ theorem returns {n : BitVec 32} (hb : Blk m b K A k) (h : Nums m b o n.toNat) :
   · exact ⟨rfl, by cxx_num, q, hc, h3.nums_fill⟩
 ```
 
+### From the statement to the memory rules and back
+
+`of_readable`, `of_writable`, `of_length`, `of_pointer`, `of_number`, `plain_iff` and `separate_iff` turn what `Allowed` says into blocks and bytes for the rules `wp_…`. `returned_of` turns the goal into a `wp`. `compared_of` and `unchanged_of` prove the words of the conclusion. The order is the same for most statements. In this one, `row` points to a pointer and a number. The parts marked `…` are left out.
+
+```lean
+  intro ext hext m row name out ⟨_, _, ha, hr, hi, ⟨⟨hp, hn⟩, hd⟩, hl, hw, hs, _, hs'⟩
+  refine ⟨0, ?_⟩
+  -- 1. A block for each range of memory, then what is stored there.
+  obtain ⟨b, o, K, A, k, rfl, hb, _, h0, h1⟩ := of_readable hr
+  simp only [aligned_iff hb, moved_loc] at ha hn hd hs'
+  obtain ⟨p, Hp, ep⟩ := of_pointer hb hp
+  obtain ⟨n, Hn, en⟩ := of_number hb hn
+  simp only [ep, en, Option.getD_some] at hd hs'
+  -- …
+  obtain ⟨d, od, Kd, Ad, kd, rfl, hD, _, h4, h5⟩ := of_readable (readable_of_plain hd)
+  -- …
+  have hd := ((plain_iff hD).mp hd).2
+  -- …
+  -- 2. The function, step by step. An early end proves the words of the conclusion.
+  apply returned_of
+  unfold Model.x0_cpp.last.run
+  cxx_step wp_ptrIndex
+  cxx_step wp_loadInt hb Hn
+  refine wp_if (fun h => ?_) (fun h => ?_)
+  · exact ⟨fun _ => compared_of hb hb (.refl _ _), by decide, unchanged_of hb hb (.refl _ _)⟩
+  -- … `s : Same (outside c oc 4) m m2` says what a write or an outside call left as it was.
+  have hb0 := hb
+  cxx_keep s at hb Hp Hn hD hd hc
+  -- …
+  exact ⟨fun _ => compared_of hb0 hb s, by cxx_num, unchanged_of hb0 hb s⟩
+```
+
 ### Answers
 
 The proof of a statement about a function with one checked addition, in one piece:

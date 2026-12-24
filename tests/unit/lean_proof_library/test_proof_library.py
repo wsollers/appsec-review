@@ -8,12 +8,14 @@ import pytest
 
 from appsec_review.lean import proof_library
 from appsec_review.lean.contracts import FORBIDDEN_SAFETY_PROOF_TACTICS
+from appsec_review.lean.determination.helper_module import every_module
 from appsec_review.lean.map_lemmas import MAP_LEMMAS, map_lemma_statements, map_lemmas
 from appsec_review.lean.proof_library import (
-    PROOF_LIBRARY_ROOT, PROOF_LIBRARY_STATEMENTS_LIMIT, proof_library_digest, proof_library_modules,
-    proof_library_statements,
+    PROOF_LIBRARY_HELPERS, PROOF_LIBRARY_ROOT, PROOF_LIBRARY_STATEMENTS_LIMIT, proof_library_digest,
+    proof_library_modules, proof_library_statements,
 )
 
+OWN = sorted(name for name in proof_library_modules() if name.split(".")[0] == PROOF_LIBRARY_ROOT and name != PROOF_LIBRARY_HELPERS)
 MAP_TEXTS = {row.name: row.text for row in map_lemmas()}
 PROOF_LIBRARY_FOLDER = Path(proof_library.__file__).parent
 ROOT_TEXT = "import CxxProof.Made\n"
@@ -86,7 +88,7 @@ def test_every_module_is_listed_within_the_limit_and_every_name_once() -> None:
     text = proof_library_statements()
 
     assert len(text) <= PROOF_LIBRARY_STATEMENTS_LIMIT
-    assert set(re.findall(r"^# (\S+)", text, re.MULTILINE)) == set(proof_library_modules()) - {PROOF_LIBRARY_ROOT}
+    assert set(re.findall(r"^# (\S+)", text, re.MULTILINE)) == set(OWN) - {PROOF_LIBRARY_ROOT}
     names = re.findall(r"^(?:def |structure |tactic )?([\w.]+).* -- ", text, re.MULTILINE)
     names += [name for row in re.findall(r" Also ((?:[\w.]+, )*[\w.]+)\.$", text, re.MULTILINE) for name in row.split(", ")]
     assert len(names) == len(set(names))
@@ -97,6 +99,14 @@ def test_the_file_for_the_fixed_text_of_the_writer_is_up_to_date() -> None:
     assert path.read_text(encoding="utf-8") == proof_library_statements(), (
         "Write it again: python -c 'import pathlib, appsec_review.lean.proof_library as p; "
         "pathlib.Path(p.__file__).with_name(\"statements.md\").write_text(p.proof_library_statements(), encoding=\"utf-8\")'")
+
+
+def test_the_definitions_that_statements_share_come_with_the_library_under_one_fixed_name() -> None:
+    modules = proof_library_modules()
+
+    assert re.findall(r"^import (\S+)", modules[PROOF_LIBRARY_HELPERS], re.MULTILINE) == [name for name, _ in every_module()]
+    assert {name: text for name, text in modules.items() if name not in (*OWN, PROOF_LIBRARY_HELPERS)} == dict(every_module())
+    assert [name for name in OWN if re.search(r"\bof_[0-9a-f]{16}\b", modules[name])] == []
 
 
 def test_the_lemmas_about_maps_are_listed_and_come_in_the_order_of_their_imports() -> None:
@@ -111,7 +121,7 @@ def test_the_lemmas_about_maps_are_listed_and_come_in_the_order_of_their_imports
         assert {row for row in re.findall(r"^import (\S+)", MAP_TEXTS[name], re.MULTILINE) if row in names} <= set(names[:place])
 
 
-@pytest.mark.parametrize("name", [*sorted(proof_library_modules()), *sorted(MAP_TEXTS)])
+@pytest.mark.parametrize("name", [*OWN, *sorted(MAP_TEXTS)])
 def test_a_module_adds_nothing_to_a_proof_but_its_lemmas(name: str) -> None:
     text = (proof_library_modules() | MAP_TEXTS)[name]
     code = re.sub(r"/-.*?-/|--[^\n]*", "", text, flags=re.DOTALL)

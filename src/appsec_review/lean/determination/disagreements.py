@@ -119,8 +119,9 @@ def to_run_again(row: ModelFunction, graph: CallGraph, items: Iterable[ModelDisa
     done = {again.disagreement for again in record.tested.rechecked} if (
         record is not None and record.tested is not None
         and (record.model_sha256, _test_program(record)) == same) else set()
-    return tuple(item for item in items if item.case is not None and item.ref.sha256 not in done
-                 and (item.model_sha256, item.test_sha256) != same and _is_first(item, row, graph))
+    # A digest covers the whole input, so it is made only for the function's own disagreements.
+    return tuple(item for item in items if item.case is not None and (item.model_sha256, item.test_sha256) != same
+                 and _is_first(item, row, graph) and item.ref.sha256 not in done)
 
 
 @dataclass(frozen=True, slots=True)

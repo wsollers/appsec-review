@@ -49,7 +49,7 @@ from .library_module import libraries_behind
 from .member_bounds import MEMBER_ASSUMPTION, only_past_the_end, unseen, why_out_of_bounds
 from .model import FunctionCorrespondence, assumption_index
 from .proposition import FrozenProposition, check_coverage, check_proposition
-from .render import SAY_SET, describe, stated_questions, unset_can_leave
+from .render import SAY_SET, describe, not_as_frozen, stated_questions, unset_can_leave
 from .result import (
     AssumptionUse,
     BuildUse,
@@ -893,7 +893,9 @@ def check_determination(result: DeterminationResult, claim: Claim, proposition: 
         found = check_proposition(proposition, claim, state.contract, state.manifest)
         problems.extend(found or _reading_problems(proposition, claim, state))
     else:
-        problems.extend(check_coverage(proposition, state.contract, state.manifest))
+        # The reading may name lines that have moved since, but the Lean text has to be the same.
+        found = check_coverage(proposition, state.contract, state.manifest)
+        problems.extend(found or filter(None, [not_as_frozen(proposition, state.contract, state.manifest)]))
     expected = derived(claim, proposition, state, result.outcome, result.run_use)
     problems.extend(_DERIVED[name] for name, value in expected.items() if getattr(result, name) != value)
     problems.extend(_undecided_problems(result, claim, proposition, state))
