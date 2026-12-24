@@ -491,6 +491,12 @@ def _reliance_line(item: Reliance) -> Line:
         out.append(" Calls that throw are left out, because an exception that nothing catches ends the program.")
     if item.ground is Ground.SEARCHED and item.use.support is not AssumptionSupport.SEARCHED:
         out.append(" The search of the programs did not confirm this.")
+    if item.use.third_party:
+        out.append(" Only third-party code does this, and it is assumed to work as documented: "
+                   if item.use.support is AssumptionSupport.SEARCHED else " Third-party code does this too: ")
+        for row in item.use.third_party:
+            out += [f"{row.title} (", *codes(row.names), "), "]
+        out[-1] = ")."
     if item.use.calls is not None:
         out.append(" " + _calls_line(item.use.calls))
         if item.use.calls.unchecked:
@@ -532,7 +538,7 @@ def _assumptions(row: FindingDecision, places: Places) -> Iterator[Block]:
         ground = _GROUND_WORDS[item.ground]
         if item.judged and item.ground is not Ground.JUDGED:
             ground += ", judged by an agent"
-        if item.copies:
+        if item.copies and item.ground is Ground.LIBRARY:
             ground += f": {', '.join(copy.title for copy in item.copies)}"
         if item.documented:
             ground += f". Described from the documentation of {item.documented}."

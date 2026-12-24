@@ -23,6 +23,9 @@ from .pointers import ELSEWHERE, INLINE, STRING, ZERO, Address, Effect, Shift
 Node = tuple[str, str]
 #: What a copy of a function does in one line.
 User = tuple[Node, int | None]
+Rows = dict[Access, set[User]]
+#: Stands for all code outside the build, which calls every function that it knows. No function has this name.
+OUTSIDE: Node = ("", "")
 
 ENDS_THE_PROGRAM = {"exit", "quick_exit"}
 
@@ -47,11 +50,11 @@ class Used:
 
     thing: Thing
     #: Only filled if another writes some of it.
-    uses: dict[Access, set[User]] = field(default_factory=dict)
+    uses: Rows = field(default_factory=dict)
     #: Why no other thread writes it: ``own`` (one thread has it), ``constant``, ``thread`` (``thread_local``) or
     #: ``quiet`` (nobody writes these bytes). Empty if ``writes`` has something.
     why: str = ""
-    writes: dict[Access, set[User]] = field(default_factory=dict)
+    writes: Rows = field(default_factory=dict)
 
 
 @dataclass
@@ -86,20 +89,21 @@ class Threads:
         self.objects = objects
         self.calls: dict[Node, set[Node]] = defaultdict(set)
         special: dict[int, set[Node]] = {}
-        outside = {(key, key) for thing in objects.things.values() if thing.escaped and thing.kind in CODE
-                   for key in (thing.key or "").split("\0") if key}
+        self.given = objects.known_outside()
+        given = {(key, key) for key in self.given}
         for site, i in enumerate(objects.calling):
             what = objects.calls[site][1].what
             to = {self._node(site, i, key) for key in objects.targets.get(site, ()) if key != "library"}
             if what in ELSEWHERE:
-                special[site] = to
+                special[site] = to | given if site in objects.open else to
             else:
                 self.calls[i.owner, i.key] |= to
         self.nodes = dict.fromkeys((i.owner, i.key) for i in (*objects.instances.values(), *objects.calling))
         #: Copies of functions that call code outside the build, which can call back.
         self.leaves = {node for node in self.nodes if node[0] in objects.lost}
         for node in self.leaves:
-            self.calls[node] |= outside
+            self.calls[node].add(OUTSIDE)
+        self.calls[OUTSIDE] = given
         self.starts = self._starts(special)
         self.shared = self._shared(special)
         self.writes = _Touched()
@@ -210,7 +214,8 @@ class Threads:
         o, pointers = self.objects, False
         for site in self._sites()[node]:
             named = isinstance(o.calls[site][1].callee, Address)
-            mine = {key for key in o.targets.get(site, ()) if key in o.homes and o.in_target(key)}
+            mine = {key for key in (*o.targets.get(site, ()), *(self.given if site in o.open else ()))
+                    if key in o.homes and o.in_target(key)}
             if mine and named:
                 return False
             pointers |= bool(mine)
@@ -315,10 +320,13 @@ class Threads:
                     lost_reads.add(node[0])
         things: dict[Thing, None] = {}
         for thing in uses.direct:
-            for t in thing.members if isinstance(thing, Group) else (thing,):
-                things[t if t.parent is None else t.parent] = None
+            for t in thing.whole() if isinstance(thing, Group) else (thing,):
+                if t.kind not in ("constant", *CODE):
+                    things[t if t.parent is None else t.parent] = None
         meanwhile, writes = self._meanwhile(found.others)
         reached = {}
+        #: What is used and written of the objects that are used and written through the same things.
+        same: dict[object, tuple[Rows, Rows]] = {}
         for thing in things:
             row = Used(thing)
             found.used.append(row)
@@ -327,10 +335,17 @@ class Threads:
             elif thing not in self.shared:
                 row.why = "thread" if thing.kind == "variable" or thing is o.own else "own"
             else:
-                if any(t in writes.direct for part in (thing, *thing.texts.values()) for t in (part, *part.groups)):
-                    met = uses[thing]
-                    row.writes = {a: users for a, users in writes[thing].items() if any(_meet(thing, use, a) for use in met)}
-                    row.uses = met if row.writes else {}
+                behind = tuple((start, t) for start, part in ((None, thing), *thing.texts.items()) for t in (part, *part.groups)
+                               if t in uses.direct or t in writes.direct)
+                o.spend(1 + len(behind))
+                if any(t in writes.direct for _, t in behind):
+                    key_ = thing.kind == "heap", behind
+                    if key_ not in same:
+                        met, written = uses[thing], writes[thing]
+                        o.spend(len(met) * len(written))
+                        hit = {a: users for a, users in written.items() if any(_meet(thing, use, a) for use in met)}
+                        same[key_] = met if hit else {}, hit
+                    row.uses, row.writes = same[key_]
                 row.why = "" if row.writes else "quiet"
                 reached[thing] = thing.escaped or any(t.escaped for t in thing.texts.values())
         inside = {owner for owner, _ in own}

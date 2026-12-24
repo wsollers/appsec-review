@@ -27,6 +27,7 @@ from .identity import (
     symbol_key,
 )
 from .expressions import function_names
+from .libraries import Package
 from .object_access import FactAccess
 from .other_builds import OtherBuild
 from .outside import ends_program
@@ -565,20 +566,6 @@ class BoundaryFunction:
                 for (reason, _), place in zip(found, places, strict=True)]
         more = [f"And {len(text) - 5} more reasons."] * (len(text) > 5)
         return " ".join([start, *text[:5], *more])
-
-
-@dataclass(frozen=True, slots=True)
-class Package:
-    name: str
-    version: str
-    purl: str
-
-    @classmethod
-    def from_mapping(cls, raw: object, where: str) -> Package:
-        read = Fields(raw, where)
-        result = cls(read.text("name", 200), read.text("version", 200), read.text("purl", 1000))
-        read.done()
-        return result
 
 
 @dataclass(frozen=True, slots=True)
