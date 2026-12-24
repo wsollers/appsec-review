@@ -9,16 +9,23 @@ from pathlib import Path
 import pytest
 
 from appsec_review.interchange import ProducerStatus
-from appsec_review.jobs.artifacts import LEAN_CLAIM_INTAKE, LEAN_COVERAGE_INDEX, LEAN_RUN_RECORD
+from appsec_review.jobs import job_dependency_intelligence, job_lean_claim_intake, job_lean_round_record
+from appsec_review.jobs.artifacts import (
+    LEAN_CLAIM_INTAKE,
+    LEAN_COVERAGE_INDEX,
+    LEAN_RUN_RECORD,
+)
 from appsec_review.jobs.job_final_report_publication import build_job
 from appsec_review.jobs.job_final_report_publication import job as report_job
-from appsec_review.jobs.lean_decisions import PAGE_INPUTS, read_decisions
+from appsec_review.jobs.lean_decisions import PAGE_INPUTS, NoDecisions, read_decisions
 from appsec_review.orchestration.topology import wave1_dependencies
 from appsec_review.reporting.lean_marks import LABEL, PAGE_HTML, PAGE_MARKDOWN, SECTION, LeanReportError
+from appsec_review.runtime import Job
 from appsec_review.runtime.registry import builtin_registry
 from tests.unit.lean_determination.published import (
     full_run,
     publish,
+    publish_failed_twice,
     publish_without_decisions,
     run_before,
     small_run,
@@ -130,6 +137,49 @@ def test_a_run_without_a_run_record_says_why(tmp_path: Path, monkeypatch: pytest
         return
     found = read_decisions(run.job_ctx, move_refuted=False)
     assert found is not None and reason in " ".join(found.shown["notice"])
+
+
+@pytest.mark.parametrize("saving", [job_lean_round_record.build_job(), None], ids=["failed too", "unfinished"])
+def test_a_run_whose_findings_could_not_be_read_still_has_its_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                     saving: Job | None) -> None:
+    def publishing(root: Path) -> None:
+        publish_failed_twice(root, job_lean_claim_intake.build_job(), f"{root}/source.json is not JSON.")
+        if saving:
+            publish_failed_twice(root, saving, "The intake published no claims.")
+
+    off = written(tmp_path / "off", monkeypatch, lean=False)
+    none = written(tmp_path / "none", monkeypatch, publishing=publishing)
+    assert set(none) - set(off) == PAGES
+    assert {name for name in off if none[name] != off[name]} == READ_BY_PEOPLE
+    then = "The intake published no claims." if saving else "did not run or did not finish"
+    for name in (*READ_BY_PEOPLE, *PAGES):
+        text = none[name].replace(r"\allowbreak{}", "").replace(r"\_", "_").replace("`", "")
+        assert "The Lean jobs were on, but they judged no finding." in text
+        assert "There is no record of the findings that Lean was given. job_lean_claim_intake failed twice: " in text
+        assert text.index("source.json is not JSON.") < text.index(then)
+        assert str(tmp_path) not in text
+
+
+def test_a_failed_job_that_saves_the_run_keeps_the_findings_in_the_report(tmp_path: Path,
+                                                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    run = _setup_run(tmp_path, monkeypatch)
+    publish_without_decisions(run.root, small_run(), None)
+    publish_failed_twice(run.root, job_lean_round_record.build_job(), "The rounds do not belong together.")
+    found = read_decisions(run.job_ctx, move_refuted=False)
+    assert isinstance(found, NoDecisions) and found.found.supplied
+    assert any(row.startswith("Reason: job_lean_round_record failed twice: ") and "The rounds do not belong together." in row
+               for row in found.shown["notice"])
+
+
+def test_failed_dependency_records_count_as_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def publishing(root: Path) -> None:
+        publish(root, full_run(), {}, run_before())
+        if root.is_relative_to(tmp_path / "failed"):
+            publish_failed_twice(root, job_dependency_intelligence.build_job(), "The lookup stopped.")
+
+    missing = written(tmp_path / "missing", monkeypatch, publishing=publishing)[PAGE_MARKDOWN]
+    assert "Not looked up: this run published no advisory lookup." in missing
+    assert written(tmp_path / "failed", monkeypatch, publishing=publishing)[PAGE_MARKDOWN] == missing
 
 
 def test_no_page_names_a_path_outside_the_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
