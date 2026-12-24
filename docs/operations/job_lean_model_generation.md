@@ -332,7 +332,8 @@ of variables that are passed on or stored.
 - `changed_variables` in its row of `boundary_functions` lists those of the model's variables that it can
   write. A statement takes the model's other variables to stay the same, but not a variable that the model
   doesn't name: a pointer that the function gets can lead into one. A contract rules that out with
-  `not_in_variable(p)`.
+  `not_in_variable(p)`, or [names the variable](#naming-variables-that-a-model-does-not-use). A variable that the
+  contract names is on the list too if the function can write it.
 - If that cannot be told, `changed_variables` is null and `changed_reason` says why, for example because the
   function calls through a pointer or a file did not compile. A statement then lets every variable change
   that is not constant.
@@ -344,6 +345,29 @@ such a text.
 Such a text is often needed for functions that write a log line. DDNet's logger calls through a pointer, so
 `dbg_msg`, `net_udp_send` and every other function that can log may change every variable. A proof that needs
 the value of a variable after such a call fails unless the description says that the variable stays.
+
+### Naming variables that a model does not use
+
+A model has the variables that its code uses by name. A contract sometimes has to talk about others. A caller may
+pass a pointer into a static buffer, or a log function may depend on whether a file is open. Any condition of the
+contract can name such a variable with its linker name:
+
+```text
+not_in_variable(pReason) ∨ in_variable(pReason, variable(<name>))
+ptr(variable(<name>)) = null
+```
+
+The description of an outside function can also say `keeps variable(<name>)`: the call does not change this variable.
+
+- **Name:** the linker name. A variable that only one source file can use (`static`, or inside an unnamed namespace) is
+  written as `<name>@<path of the source file>`, as in the model's own list. In that path `%` is written `%25` and a
+  space `%20`.
+- **What the job does:** it looks the variable up in the compiled program and lists it under `named_variables` in
+  the manifest with its type and size. No model gets it. The job also finds out which of the described functions can
+  change it.
+- **What is refused:** `in_variable` and `keeps` stop the component if the program has no writable variable of this name
+  that a source file defines, for example a constant or a thread-local variable. Any other condition with an
+  unknown name is left alone here, and the statement that uses it is refused later.
 
 ### What variables hold when the program starts
 

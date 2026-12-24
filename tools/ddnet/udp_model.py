@@ -898,7 +898,7 @@ class ContractWriter:
                     self.sizes.setdefault(class_name(f), set()).add(parameter.attrs["dereferenceable"])
         for row in own:  # a fact about `this` that no method needs in its own words
             if "lean" in row:
-                term = expressions.condition(self.fill(row["lean"]), expressions.Scope((("this_", "Ptr"),)))
+                term = expressions.condition(self.fill(row["lean"]), expressions.Scope((("this_", "Ptr"),), named=None))
                 self.formal[row["id"]] = {expressions.show(term)}
 
     def condition(self, function: Function, key: str, text: str, lean: str,
@@ -909,7 +909,8 @@ class ContractWriter:
         """
         name, names = function.row.qualified_name, [assumptions] if isinstance(assumptions, str) else assumptions
         try:
-            term = expressions.condition(self.fill(lean), expressions.Scope(tuple(row[:2] for row in function.parameters)))
+            term = expressions.condition(self.fill(lean), expressions.Scope(tuple(row[:2] for row in function.parameters),
+                                                                            named=None))
         except expressions.ExpressionError as error:
             raise SystemExit(f"{name}, {key}: {error}\n  {self.fill(lean)}") from error
         for item in names:
@@ -1103,7 +1104,8 @@ class ContractWriter:
 
     def wording(self, function: Function, key: str, text: str, established: bool) -> str:
         """A fact in the words of one function, which may name its result if it makes the fact true."""
-        scope = expressions.Scope(tuple(row[:2] for row in function.parameters), function.returns if established else None)
+        scope = expressions.Scope(tuple(row[:2] for row in function.parameters), function.returns if established else None,
+                                  named=None)
         try:
             return expressions.show(expressions.condition(self.fill(text), scope), not established)
         except expressions.ExpressionError as error:

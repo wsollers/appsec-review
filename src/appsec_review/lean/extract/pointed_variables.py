@@ -3,6 +3,10 @@
 ``in_variable(p, variable(X))`` says that a pointer leads into X, and ``keeps variable(X)`` that a described call
 leaves X as it is. A name that nothing in the build has would make such a condition false for every caller, without
 anybody noticing. So each name is looked up here, and the manifest lists it with the size of the variable.
+
+A condition can also say what is stored in a variable, as a fact about an open log file does. Functions that never use
+the variable can depend on it through a call, so the manifest lists these as well. If one cannot be used, a condition
+with it is refused for those functions, and nothing changes for all others.
 """
 
 from __future__ import annotations
@@ -17,13 +21,15 @@ from .statics import Statics, Storage, file_local
 
 def named_variables(contract: ComponentContract, statics: Statics,
                     row: Callable[[Storage], ModelVariable]) -> tuple[ModelVariable, ...]:
-    """The manifest rows. Raises ``ValueError`` for a name that does not mean one variable that can change."""
-    rows = []
-    for name in contract.variable_names:
+    """The manifest rows. Raises ``ValueError`` if a name in one of the two forms does not mean one variable that can
+    change."""
+    rows, needed = [], contract.variable_names
+    for name in (*needed, *(name for name in contract.mentioned_variables if name not in needed)):
         found = storage(statics, name)
-        if isinstance(found, str):
+        if not isinstance(found, str):
+            rows.append(row(found))
+        elif name in needed:
             raise ValueError(f"variable({name}) in the contract cannot be used: {found}")
-        rows.append(row(found))
     return tuple(rows)
 
 

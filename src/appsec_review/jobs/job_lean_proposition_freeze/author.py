@@ -131,6 +131,8 @@ def memory_facts(functions: tuple[str, ...] = (), doubles: Iterable[str] = ()) -
                 rows.append({"write": 'is_function(p, "name", ...)', "gives": fact.gives.value, "means": fact.means,
                              "names": list(functions)})
             continue
+        if name == "in_variable":  # It needs a name, and only a contract's owner knows which one is meant.
+            continue
         if Sort.REAL in fact.takes:
             if doubles:
                 rows.append({"write": f"{name}(x)", "gives": fact.gives.value, "means": fact.means, "x": doubles})

@@ -37,6 +37,11 @@ It says nothing about what the functions do, or about other pointers that they n
 both of its functions and what its data has to be, with one alternative for each callable:
 ``(is_function(ptr(f + 16), "manager1") ∧ is_function(ptr(f + 24), "invoker1") ∧ readable(ptr(f), 8)) ∨ ...``.
 
+``in_variable(p, variable(X))`` says that p leads into this one variable of the program. The function need not use it
+itself: X is one of the names that the model's manifest lists under ``named_variables``. It does not say which byte p
+leads to, so it needs a ``readable(p, n)`` beside it. It is for a text that callers keep in a variable, together with a
+description of outside code that ``keeps variable(X)``: ``not_in_variable(p) ∨ in_variable(p, variable(X))``.
+
 ``is_set(x.pos.y)`` says that every byte of such a member has a value, and ``is_set(x)`` says it for each member of x
 that is not a part of a union. A member can also hold a part of a pointer. ``x.pos.y.toNat ≥ 0`` rules that out as well.
 Bytes between the members never have a value, and nothing can be said about them.
@@ -122,6 +127,7 @@ class Term:
 
     ``variable`` is the address of the variable in ``name``, and of ``errno`` if that is ``ERRNO``.
     ``function`` is the address of the function in ``name``. Only the fact ``is_function`` has such arguments.
+    ``named`` is the variable in ``name`` with its size in ``value``. Only the fact ``in_variable`` has such an argument.
     ``every`` has its index in ``name`` and the count in ``value``. Inside it, the index is a term of its own.
     So has ``total``, whose ``args`` are the number to add up and, if there is one, the condition for it.
     ``each`` is the same with a count that is not written as a number. It has the count as its first argument,
@@ -274,6 +280,13 @@ def notInVariable' (m : {MEM}) (p : {POINTER}) : Bool :=
     | some b => b.kind != .global
     | none => true
   | _ => true""",
+    "inVariable'": f"""\
+/-- `p` leads into this variable of the program, which is there with its size. -/
+def inVariable' (m : {MEM}) (p : {POINTER}) (name : String) (size : Nat) : Bool :=
+  match p with
+  | .loc (.glob g) _ => g == name && (m.glob.lookup name).any fun b => b.kind == .global && b.live && b.data.size == size
+  | _ => false
+""",
     "dangling'": f"""\
 /-- Whether `p` points into an object that is gone: it was released, or its scope has ended. -/
 def dangling' (m : {MEM}) (p : {POINTER}) : Bool :=
@@ -597,6 +610,9 @@ FACTS = MappingProxyType({
                             "constant or a function. A variable is any object that exists as long as the program runs and can "
                             "be changed, also one that the function does not name itself. So writing to a variable leaves what "
                             "p leads to as it is. Pointers stored at p can still lead into one."),
+    "in_variable": Fact((P,), C, "(inVariable' {m} {0} {1} = true)", "{0} points into {1}",
+                        "p points into this variable of the program: an object that exists as long as the program runs and "
+                        "can be changed. The function need not name it itself. Which byte of it p leads to stays open."),
     "unchanged": Fact((P, N), C, "(unchanged' {before} {m} {0} {1} = true)",
                       "the {1} bytes at {0} are the same after the call as before it",
                       "readable(p, n) both before and after the call, with the same n bytes. The exact bits of a NaN that "
@@ -689,6 +705,7 @@ class Scope:
 
     ``variables`` are the names for ``variable(...)``. None takes any name, and the caller has to check them.
     ``functions`` are the names for ``is_function(...)``.
+    ``named`` are the names for ``in_variable(...)`` with their sizes. None takes any name and says 1 byte for each.
     ``registers`` has the members of each parameter, and of the result, that is a structure in a register.
     ``unnamed`` are parameters that only the error for them knows.
     Each of ``words`` reads what follows ``word(``, up to and with the closing bracket.
@@ -701,6 +718,7 @@ class Scope:
     functions: tuple[str, ...] = ()
     registers: tuple[RegisterLayout, ...] = ()
     unnamed: tuple[str, ...] = ()
+    named: tuple[tuple[str, int], ...] | None = ()
 
     @property
     def after(self) -> bool:
@@ -730,6 +748,11 @@ def variable_names(text: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(name for _, name in sorted(found)))
 
 
+def mentioned_variables(text: str) -> tuple[str, ...]:
+    """Every variable that a text names with ``variable(X)`` in any way, without reading it any further."""
+    return tuple(dict.fromkeys(row[1].strip() for row in _MENTIONED.finditer(text)))
+
+
 def value_types(lean_type: str) -> tuple[str, ...]:
     """The scalar types of a Lean type the generator can produce: none, one or two of them."""
     text = re.sub(r"\bCxxModel\.", "", lean_type).strip()
@@ -756,6 +779,7 @@ _TOKEN = re.compile(r"\s*(?:(0[xX][0-9a-fA-F]+|[0-9]+)(?![A-Za-z0-9_])|([A-Za-z_
 _NAMED = re.compile(r'"([^"\\\s]+)"')
 # A name with ``@``, ``/`` or ``-`` in it would otherwise fall apart into several tokens.
 _VARIABLE = re.compile(r"\s*variable\s*\(([^()]*)\)")
+_MENTIONED = re.compile(r"\bvariable\s*\(([^()]*)\)")
 _IN_VARIABLE = re.compile(r"\bin_variable\s*\(")
 _LAST_VARIABLE = re.compile(r",\s*variable\s*\(([^()]*)\)\s*\)$")
 _KEPT = re.compile(r"(?:^|;)\s*keeps\s+variable\s*\(([^()]*)\)")
@@ -1116,6 +1140,8 @@ class Parser:
             args.append(self.want(self.implication(), sort))
         if name == "is_function":
             args.extend(self.functions(args[0]))
+        elif name == "in_variable":
+            args.append(self.named_variable(args[0]))
         self.need(")")
         if name == "aligned" and not (args[1].op == "number" and args[1].value in (1, 2, 4, 8, 16, 32, 64)):
             raise ExpressionError("the alignment has to be 1, 2, 4, 8, 16, 32 or 64")
@@ -1150,6 +1176,21 @@ class Parser:
         if not 0 < len(found) <= _MAX_FUNCTIONS:
             raise ExpressionError(f"{_FUNCTIONS}, and at most {_MAX_FUNCTIONS} of them; {len(found)} are given")
         return found
+
+    def named_variable(self, pointer: Term) -> Term:
+        """The variable after the pointer in ``in_variable``."""
+        if pointer_start(pointer).op in ("null", "variable"):
+            raise ExpressionError(f"which variable {show(pointer, self.before)} leads into is known without any condition")
+        self.need(",")
+        kind, name = self.rows[self.at]
+        self.at += 1
+        if kind != "variable":
+            raise ExpressionError(f"in_variable(p, variable(X)) needs a variable after the pointer, not {name!r}")
+        sizes = None if self.scope.named is None else dict(self.scope.named)
+        if sizes is not None and name not in sizes:
+            raise ExpressionError(f"{name} is not listed under named_variables in the model's manifest, so nothing "
+                                  "shows that the program has a variable of this name")
+        return self.make("named", Sort.TEXT, name=name, value=1 if sizes is None else sizes[name])
 
     def informative(self, p: Term, q: Term) -> None:
         """Refuse a distance whose value is known without looking at what the function does."""
@@ -1706,7 +1747,7 @@ def pins_output(term: Term) -> Term | None:
     if _is_some(term):
         return term if has_input(term) and pins_output(negated(term.args[0].args[0])) else None
     pinned = (pins_output(term.args[-1]) is not None if term.op in ("→", "every", "chained", "linked") else
-              has_output(term) and (term.op == "=" or term.op == "fact" and term.name in ("same", "is_function")))
+              has_output(term) and (term.op == "=" or term.op == "fact" and term.name in ("same", "is_function", "in_variable")))
     return term if pinned else None
 
 
@@ -1888,6 +1929,8 @@ def show(term: Term, before: bool = True) -> str:
         return "errno" if term.name == ERRNO else f"variable({term.name})"
     if term.op == "function":
         return f'"{term.name}"'
+    if term.op == "named":
+        return f"variable({term.name})"
     if term.op in ("parameter", "index"):
         return term.name
     if term.op == "every":
@@ -1935,6 +1978,8 @@ def lean(term: Term) -> str:
         return f'({POINTER}.loc (.glob "{term.name}") 0)'
     if term.op == "function":
         return f'({POINTER}.loc (.code "{term.name}") 0)'
+    if term.op == "named":
+        return f'"{term.name}" {term.value}'
     if term.op in ("parameter", "result"):
         text = term.name if term.op == "parameter" else f"{RESULT}.{term.name}" if term.name else RESULT
         return f"({text} = true)" if term.sort is C else text
@@ -2142,6 +2187,8 @@ def say(term: Term, before: bool = True) -> str:
         return "errno" if term.name == ERRNO else f"the variable {term.name}"
     if term.op == "function":
         return term.name
+    if term.op == "named":
+        return f"the variable {term.name}"
     if term.op == "parameter":
         return f"{term.name} is true" if term.sort is C else term.name
     if term.op == "index":
@@ -2210,7 +2257,7 @@ def glossary(terms: Iterable[Term]) -> tuple[str, ...]:
     letters = {name: {4: "p, n, q, k", 3: "p, q, n", 
         2: {"aligned": "p, k", "distance": "p, q", "different_objects": "p, q", "scan": "p, q"}.get(name, "p, n"),
         1: "x" if fact.takes == (Sort.REAL,) else "p", 0: ""}[
-        len(fact.takes)] for name, fact in _ALL_FACTS.items()} | {"is_function": 'p, "f", "g"'}
+        len(fact.takes)] for name, fact in _ALL_FACTS.items()} | {"is_function": 'p, "f", "g"', "in_variable": "p, variable(x)"}
     repeats = {row.op for term in terms for row in term.walk()} & _INDEXED.keys()
     named = {name for term in terms for name in variables_of(term)}
     return (*(f"{name}({letters[name]}): {fact.means}" for name, fact in _ALL_FACTS.items() if name in used),

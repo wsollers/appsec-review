@@ -133,7 +133,7 @@ def untried(d: Description, pointers: Collection[str] = ()) -> tuple[str, ...]:
         terms = [*start.walk()]
         if sum(t.op == "fact" and t.name == "ptr" for t in terms) > 1 or any(t.op == "variable" for t in terms):
             rows.append(f"changes {show(start)}, {show(size)}")
-    own = {v.name for v in d.frame.own}
+    own = {v.name for v in (*d.frame.own, *d.frame.kept)}
     named = {v.name for v in d.frame.changed}
     if kept := sorted(x for x in pointers if x not in own and (d.frame.others or x in named)):
         rows.append(f"changes variables (the pointers in {', '.join(kept)})")

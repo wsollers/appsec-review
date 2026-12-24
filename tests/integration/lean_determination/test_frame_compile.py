@@ -66,10 +66,17 @@ def handed(*needs: str) -> Scene:
                     variables=(ModelVariable("retries", "retries", "int", 4, False),))
 
 
-def aside(*needs: str) -> Scene:
+def aside(*needs: str, text: str = "returns", written: tuple[str, ...] = ()) -> Scene:
     """The code of ``log`` is known, but the model names no variable, so nothing is known about others."""
     return in_project(Scene.of("plain(p, 1)", *needs, parameters=POINTER, result="Bool", model="Model.t.aside",
-                               outside={"log": ("void ()", "returns")}), "log")
+                               outside={"log": ("void ()", text)}), "log", *written)
+
+
+def naming(text: str) -> Scene:
+    """The pointer may also lead into one variable, which only the conditions and the description name. The code can write it."""
+    scene = aside("not_in_variable(p) ∨ in_variable(p, variable(retries))", text=text, written=("retries",))
+    row = ModelVariable("retries", "retries", "int", 4, False)
+    return replace(scene, manifest=replace(scene.manifest, named_variables=(row,)))
 
 
 def failing(text: str) -> Scene:
@@ -84,6 +91,8 @@ STATEMENTS = {
     "HANDED": handed().statement(ALWAYS),
     "LED": aside().statement(ALWAYS),
     "ASIDE": aside("not_in_variable(p)").statement(ALWAYS),
+    "NAMED": naming("returns").statement(ALWAYS),
+    "SPARED": naming("returns; keeps variable(retries)").statement(ALWAYS),
     "ERRED": failing("returns").statement(ALWAYS),
     "QUIET": failing("returns; ensures unchanged(errno, 4)").statement(ALWAYS),
 }
@@ -379,8 +388,8 @@ theorem byte {m : Mem} {p : Ptr} (h : plain' m p 1 = true) : ∃ b i o v, p = .l
             rw [hv]
           simp only [loadInt, readBytes, M.bind_apply, ha, hr, leNat, liftFault, M.pure_apply]
 
-theorem stays {m a x : Mem} {b : BlockId} {i : Int} (h : notInVariable' m (.loc b i) = true)
-    (hd : x.dyn = m.dyn) (hg : x.glob = (variedBut' m a []).glob) : x.block? b = m.block? b := by
+theorem stays {m a x : Mem} {b : BlockId} {i : Int} {kept : List String} (h : notInVariable' m (.loc b i) = true)
+    (hd : x.dyn = m.dyn) (hg : x.glob = (variedBut' m a kept).glob) : x.block? b = m.block? b := by
   cases b with
   | dyn n => simp only [Mem.block?, hd]
   | code f => rfl
@@ -410,6 +419,55 @@ theorem aside : ASIDE.statement := by
   simp only [M.pure_apply, load _ ha]
   show (v == v) = true
   simp
+
+-- The same if it leads into the variable that the description names, but not without the description.
+theorem spares {m a x : Mem} {b : BlockId} {i : Int} {g : String} {n : Nat} {kept : List String}
+    (h : inVariable' m (.loc b i) g n = true) (hk : kept.contains g = true)
+    (hg : x.glob = (variedBut' m a kept).glob) : x.block? b = m.block? b := by
+  cases b with
+  | dyn k => exact absurd h (by simp [inVariable'])
+  | code f => exact absurd h (by simp [inVariable'])
+  | glob k =>
+    simp only [inVariable', Bool.and_eq_true, beq_iff_eq] at h
+    obtain ⟨rfl, -⟩ := h
+    simp only [Mem.block?, hg, lookup_but]
+    cases hb : m.glob.lookup k with
+    | none => rfl
+    | some o => simp only [Option.map_some, left, hk, Bool.or_true, ite_true]
+
+theorem spared : SPARED.statement := by
+  intro e he m p ⟨_, _, hp, hn⟩
+  obtain ⟨b, i, o, v, rfl, hb, load⟩ := byte hp
+  have h := he m trivial
+  refine ⟨0, ?_⟩
+  simp only [SPARED.Holds, SPARED.outcome, Model.t.aside.run, Ext.unit, M.bind_apply, load m hb, Ext.call]
+  revert h
+  cases e "log" [] m <;> intro h <;> try exact h.elim
+  next _ a =>
+  have hm : a = { variedBut' m a ["retries"] with calls := a.calls } := h.1
+  have hd : a.dyn = m.dyn := by have h := congrArg Mem.dyn hm; exact h
+  have hg : a.glob = (variedBut' m a ["retries"]).glob := by have h := congrArg Mem.glob hm; exact h
+  have there : a.block? b = m.block? b :=
+    Or.elim hn (fun h => stays h hd hg) (fun h => spares (kept := ["retries"]) h (by decide) hg)
+  have ha : ({ a with calls := m.calls + 1 } : Mem).block? b = some o := there.trans hb
+  simp only [M.pure_apply, load _ ha]
+  show (v == v) = true
+  simp
+
+theorem named : NAMED.Outside (raising "retries" fun m => variedBut' m m []) := by
+  intro m _
+  simp only [raising, show ("log" = "__errno_location") = False from by decide, ite_false]
+  split
+  · next h => obtain ⟨d, g, c, s, p, k⟩ := m; simp only at h; subst h; exact ⟨rfl, trivial⟩
+  · exact ⟨but_possible m _, trivial⟩
+example : ¬ NAMED.statement := fun h =>
+  have ⟨_, h⟩ := h _ named (start "retries") (at' "retries") (by decide)
+  absurd h (show ¬ NAMED.Holds _ 0 _ _ by decide)
+example : SPARED.Allowed (start "retries") (at' "retries") ∧ ¬ SPARED.Allowed (start "others") (at' "others") := by decide
+example : inVariable' (start "retries") (at' "retries") "retries" 8 = false ∧
+    inVariable' (start "retries") (at' "retries") "others" 4 = false ∧
+    inVariable' (start "retries") .null "retries" 4 = false ∧
+    inVariable' constant (at' "k") "k" 1 = false := by decide
 
 theorem erred : ERRED.Outside (raising errno fun m => errnoFrom' m m) := by
   refine ⟨fun m _ h => ?_, fun m _ => ?_⟩

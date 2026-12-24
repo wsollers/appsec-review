@@ -742,8 +742,9 @@ class ModelManifest(LargeDocument):
     ``uncaught_exceptions`` has a row for each program of the contract. ``variable_starts`` has one for each
     variable of a model that is not constant, and for those that the contents of another row lead to.
     ``named_functions`` are the only functions whose address a condition or statement may name.
-    ``named_variables`` are the only variables that ``in_variable(p, variable(X))`` and ``keeps variable(X)`` in the
-    contract may name. No model has to use them, and none is constant.
+    ``named_variables`` are variables that the contract names although no model has to use them. None is constant. A
+    condition about a function can name these and the variables of the function's own model, and in ``in_variable``
+    only these.
     ``searches`` has a row for each program when some condition of the contract is about names that no
     program uses. ``other_builds`` has a row for each function that another project of the target compiles from
     a file of these functions. It is empty if there is none, and None if nothing looked for other projects.
@@ -842,6 +843,16 @@ class ModelManifest(LargeDocument):
     def variable_sizes(self) -> tuple[tuple[str, int], ...]:
         """The variables that ``in_variable(...)`` can name, with their sizes."""
         return tuple((row.name, row.size) for row in self.named_variables)
+
+    @property
+    def variables(self) -> tuple[ModelVariable, ...]:
+        """Every variable that a model uses or the contract names."""
+        used = (row for function in self.functions for row in function.variables)
+        return tuple({row.name: row for row in (*used, *self.named_variables)}.values())
+
+    def nameable(self, function: ModelFunction) -> tuple[str, ...]:
+        """What ``variable(...)`` can name in a condition on this function, also where its model does not use it."""
+        return tuple(dict.fromkeys(row.name for row in (*function.variables, *self.named_variables)))
 
     def function(self, function_id: str) -> ModelFunction | None:
         return next((row for row in self.functions if row.function_id == function_id), None)

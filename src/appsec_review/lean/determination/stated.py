@@ -366,6 +366,8 @@ class _Reader:
             return Node(head.rpartition(".")[2], tuple(self.read(t, known) for t in rest[1:]), int(rest[0]))
         if head == TEXT and len(rest) == 1:
             return Node("text", (self.read(rest[0], known),))
+        if head == "inVariable'" and len(rest) == 3:  # inVariable' mem' p "name" 256
+            return Node("inVariable", (self.read(rest[0], known),), rest[1].strip('"'))
         if isinstance(head, str) and HELPERS.get(head) == len(rest):
             return Node(RENAMED.get(head, head[:-1]), tuple(self.read(t, known) for t in rest))
         raise Unreadable(str(row))
