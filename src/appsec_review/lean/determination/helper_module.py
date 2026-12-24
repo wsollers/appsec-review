@@ -28,7 +28,8 @@ NAMESPACE = "Determination"
 _LATER = (("differentObjects'",), ("dangling'",), ("usedGone'",), ("walk'", "chained'", "chainThere'"), ("varied'",),
           ("function'",), ("errno'", "hasErrno'", "errnoFrom'"),
           ("stores'", "places'", "disjoint'", "scan'", "takenFirst'", "assigned'"), ("notInVariable'",),
-          ("variedBut'",), ("calledBack'",), ("follow'", "linked'", "linkThere'"), ("releasedList'",))
+          ("variedBut'",), ("calledBack'",), ("follow'", "linked'", "linkThere'"), ("releasedList'",),
+          ("takenEach'",))
 _OUTCOME = "CxxModel.Outcome"
 _ENDINGS = MappingProxyType({
     (False, False): "returned'", (True, False): "returnedOrThrew'", (False, True): "returnedOrStopped'",

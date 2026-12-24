@@ -22,6 +22,7 @@ from appsec_review.lean.determination.named_reads import with_names
 from appsec_review.lean.determination.proposition import LeanStatement, Property
 from appsec_review.lean.determination.render import fact_question, render_statement
 from appsec_review.lean.extract.library import LeanBuild
+from appsec_review.lean.proof_library import proof_library_modules
 from appsec_review.lean.runner import LeanContainerRunner
 from tests.unit.lean_determination.examples import FACT, ROOT
 from tests.unit.lean_determination.scenes import COPY, NO_UB, SCALE, Scene, T, ensures
@@ -784,6 +785,8 @@ def compiled(tmp_path: Path, models: Mapping[str, tuple[str, str]], statements: 
              **{name: f"import Verdicts\n{text}" for name, text in more.items()}}
     for name, row in statements.items():
         parts = {part: re.sub(rf"\b{name}\.", f"{row.module}.", text) for part, text in parts.items()}
+    if any("import CxxProof" in text for text in parts.values()):
+        build.add(proof_library_modules())
     build.add(parts)
     return build.compile([*(row.module for row in statements.values()), *parts])
 

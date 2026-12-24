@@ -400,7 +400,8 @@ def test_a_description_is_recognized_whichever_type_of_the_function_comes_first(
 
     def seen(name: str, *entries: str) -> dict[str, str]:
         code = Code(tmp_path / name, files, entries)
-        return {row.statement: description_sha256(row) for row in code.manifest(code.contract()).generated_assumptions
+        contract = code.contract()
+        return {row.statement: description_sha256(row, contract) for row in code.manifest(contract).generated_assumptions
                 if row.assumption_id.startswith("external:log")}
 
     both, alone = seen("both", "above", "below"), seen("alone", "below")
