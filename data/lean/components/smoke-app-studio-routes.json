@@ -1603,7 +1603,7 @@
       "origin": "model",
       "source_refs": [
         "app/src/studio_routes.cpp: register_studio_routes",
-        "app/src/api.cpp: main",
+        "app/src/api.cpp: main, subject",
         "The C++ library header bits/std_function.h: _Function_base, _Function_handler"
       ],
       "describes": [
