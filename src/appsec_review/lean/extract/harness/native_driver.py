@@ -313,14 +313,15 @@ def compare(request: dict) -> dict:
         else:
             taken[rest[0]] = int(rest[1])
     functions, reports = layout("address")
-    interesting = {a for a, names in functions.items() if names & set(request["coverage_functions"])}
-    named = {a: min(functions[a] & set(request["coverage_functions"])) for a in interesting}
+    rank = {name: i for i, name in enumerate(request["coverage_functions"])}
+    named = {a: min(names & rank.keys(), key=rank.__getitem__)
+             for a, names in functions.items() if names & rank.keys()}
     kept, current = {}, 0
     starts = [int(pc, 16) for pc, _ in guards]
     for i, (pc, flags) in enumerate(guards):
         if int(flags, 16) & 1:
             current = starts[i]
-        if current not in interesting:
+        if current not in named:
             continue
         # A block that ends in a sanitizer report is not part of the function under test.
         end = min((x for x in starts[i + 1 : i + 2]), default=starts[i] + 4096)
