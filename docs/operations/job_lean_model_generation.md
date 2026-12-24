@@ -100,7 +100,7 @@ file of the manifest:
 | `project`, `build_unit_id` | the other project |
 | `source_path`, `start_line`, `end_line`, `qualified_name` | the function there. Without lines and name, the row is about the whole file |
 | `code_elsewhere` | more lines that the function runs, such as the default value of a member |
-| `function_ids` | the functions of the manifest it was compared with. Empty if only the other project has code there |
+| `function_ids` | the functions of the manifest it was compared with. Empty if the row is only about its lines, for example because only the other project has code there |
 | `result` | `same`, `different` or `not_compared` |
 | `reason` | the nearest difference, or why there was no comparison. Null for `same` |
 | `main_paths` | the project's files with a `main`. Empty if they are not known |
@@ -108,6 +108,8 @@ file of the manifest:
 - **`different` or `not_compared`:** a finding at this place, or one whose proof uses one of these functions, cannot
   be refuted. It stays undecided with `other_build_not_covered`. It can still be confirmed, and the decision then names
   the project whose code failed.
+- **More than one version:** the main build can have several versions of a function, for example from a header that two
+  files compile with other macros. If the other project has one that is not in the manifest, that counts as `different`.
 - **`same`:** the refutation holds for both. If it rests on the callers, every file in `main_paths` also has to be a
   program of the contract. Otherwise the finding is undecided with `callers_not_covered`.
 - **An empty list** means that no other project compiles these files. A manifest without the list, such as one from an
@@ -115,7 +117,8 @@ file of the manifest:
 
 **If a project can't be configured,** for example because a package is missing, every manifest file that it may
 compile gets a row for the whole file with the error. To find these files, the job follows `#include` lines and
-compares only the last part of the path. It finds too many files rather than too few. A single file that does not
+compares only the last part of the path. It finds too many files rather than too few. A file that only the build writes counts as one that can
+include every header. A single file that does not
 compile, or was built with another compiler than Clang, is treated the same way.
 
 **The image.** Projects are configured in the compiler image, or in the image that the setting
@@ -649,7 +652,13 @@ assumption. Two changes don't show in these pins:
 A contract can state a fact about an object that several functions share, for example that a counter never
 goes above 4. Such an assumption has `keepers`, the functions that keep it true. This job follows the pointers of
 each program that the contract names and lists every compiled function that can write, release or create such an
-object. The [statement check](job_lean_statement_check.md) needs that list.
+object. The [statement check](job_lean_statement_check.md) needs that list. Each manifest repeats the answers about
+its own contract in `fact_access` (null if nobody looked), because a member of the object's class that cannot change
+the object then needs no proof.
+
+Code outside the build is not followed. What such a function does with memory comes from a hand-written rule in
+`lean/extract/pointers.py`, also for memory it keeps and uses in a later call, such as the buffer given to `setvbuf`
+or a value that SQLite releases later. A function without a rule counts as able to change everything it can reach.
 
 It is worked out once for all contracts of a build profile, and only if one of them has such a fact. An answer
 belongs to the exact text of the fact. It has `obstacles` where something could not be followed, for example a file
@@ -1100,7 +1109,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L691) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L693) |
 
 ### Accepted input declarations
 

@@ -257,6 +257,11 @@ declare i32 @curl_easy_setopt(ptr, i32, ...)
 declare i32 @curl_easy_getinfo(ptr, i32, ...)
 declare i32 @curl_easy_perform(ptr)
 declare i32 @sqlite3_bind_text(ptr, i32, ptr, i32, ptr)
+declare i32 @sqlite3_finalize(ptr)
+declare i32 @setvbuf(ptr, ptr, i32, i64)
+declare i32 @fputc(i32, ptr)
+declare void @_ZNSoC1EPSt15basic_streambufIcSt11char_traitsIcEE(ptr, ptr)
+declare ptr @_ZNSolsEi(ptr, i32)
 declare i32 @recvmmsg(i32, ptr, i32, i32, ptr)
 declare void @_ZNSt8__detail15_List_node_base7_M_hookEPS0_(ptr, ptr)
 define void @kept(ptr %object) {
@@ -289,6 +294,12 @@ WRITES = "%at = getelementptr i8, ptr %given, i64 8\n  store i32 1, ptr %at, ali
     ("call i32 (ptr, i32, ...) @curl_easy_setopt(ptr %library, i32 10001, ptr %object)\n"
      "  call i32 (ptr, i32, ...) @curl_easy_setopt(ptr %library, i32 20011, ptr @may)", WRITES, {"may"}, set()),
     ("call i32 @sqlite3_bind_text(ptr %library, i32 1, ptr %object, i32 3, ptr @may)", WRITES, {"may"}, set()),
+    ("call i32 @sqlite3_bind_text(ptr %library, i32 1, ptr %object, i32 3, ptr @free)\n  call void @may(ptr %library)",
+     "call i32 @sqlite3_finalize(ptr %given)", {"main", "may"}, set()),
+    ("call i32 @setvbuf(ptr %library, ptr %object, i32 0, i64 64)\n  call void @may(ptr %library)",
+     "call i32 @fputc(i32 7, ptr %given)", {"may"}, set()),
+    ("call void @_ZNSoC1EPSt15basic_streambufIcSt11char_traitsIcEE(ptr %own, ptr %object)\n  call void @may(ptr %own)",
+     "call ptr @_ZNSolsEi(ptr %given, i32 7)", {"may"}, {"main"}),
     ("%parts = getelementptr i8, ptr %own, i64 16\n  store ptr %own, ptr %parts\n"
      "  %second = getelementptr i8, ptr %own, i64 80\n  %buffers = call ptr @malloc(i64 32)\n  store ptr %buffers, ptr %second\n"
      "  %buffer = getelementptr i8, ptr %buffers, i64 16\n  store ptr %object, ptr %buffer\n  call void @may(ptr %own)",
@@ -296,13 +307,14 @@ WRITES = "%at = getelementptr i8, ptr %given, i64 8\n  store i32 1, ptr %at, ali
     ("call void @may(ptr %object)",
      "%node = call ptr @malloc(i64 64)\n"
      "  call void @_ZNSt8__detail15_List_node_base7_M_hookEPS0_(ptr %node, ptr %given)", {"may"}, set()),
-], ids=["library-memory", "asked-back", "while-it-works", "callback", "release", "messages", "list"])
+], ids=["library-memory", "asked-back", "while-it-works", "callback", "release", "later-release", "buffer",
+        "stream-buffer", "messages", "list"])
 def test_what_a_library_was_given_can_change_later(
     tmp_path: Path, main: str, may: str, changes: set[str], unclear: set[str],
 ) -> None:
     text = of_the_target(TARGET + GIVEN.replace("MAIN", main).replace("MAY", may))
     found = Changes(objects(tmp_path, text, ["kept"])).about([Listed("kept", "initialized(object + 8, 4)")])
-    assert {name for name, ways in found.changes.items() if "write" in ways} == changes
+    assert {name for name, ways in found.changes.items() if {"write", "release"} & set(ways)} == changes
     assert set(found.unclear) == unclear
 
 

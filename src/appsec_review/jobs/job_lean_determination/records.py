@@ -105,6 +105,7 @@ class ProofTry:
     the answer that compile, which can be some of a refused one.
     ``usage_reported`` is false when the provider gave no token counts; the counts are then zero.
     ``folder`` holds the request, the answer and the checker's output in ``lean_determination_tool_io``.
+    ``refused_by`` has the models that refused the question, so ``model`` was asked instead of them.
     """
 
     number: int
@@ -120,6 +121,7 @@ class ProofTry:
     provider: str
     model: str
     folder: str
+    refused_by: tuple[str, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> ProofTry:
@@ -128,10 +130,13 @@ class ProofTry:
             read.integer("number", 1), read.lean_name("function"), read.enum("result", TryResult),
             read.optional("refusal", lambda name: read.enum(name, Refusal)), read.text("explanation", 20_000),
             read.optional("proof_source_sha256", read.sha256), read.integer("compiled_lemmas"), read_cost(read),
-            _read_use(read), read.boolean("usage_reported"), read.text("provider"), read.text("model"), read.text("folder"))
+            _read_use(read), read.boolean("usage_reported"), read.text("provider"), read.text("model"), read.text("folder"),
+            tuple(read.optional("refused_by", lambda name: read.scalars(name, "text")) or ()))
         read.done()
         if (result.refusal is not None) != (result.result is TryResult.REFUSED):
             raise ValueError(f"{where} requires refusal exactly when the checker refused the proof")
+        if result.cost.model_calls != 1 and not (result.cost.model_calls and result.refused_by):
+            raise ValueError(f"{where} requires one model call, or more when a model refused")
         if result.proof_source_sha256 is None and result.result in (
                 TryResult.ACCEPTED, TryResult.KEPT, TryResult.REFUSED):
             raise ValueError(f"{where} was checked and must name the proof")
@@ -157,8 +162,9 @@ class Step:
             read.enum("kind", StepKind), read.enum("result", StepResult), read.text("detail", 20_000), read_cost(read),
             _read_use(read), read.optional("folder", read.text), read.items("tries", ProofTry.from_mapping))
         read.done()
-        if result.cost.model_calls != len(result.tries):
-            raise ValueError(f"{where} counts {result.cost.model_calls} model calls but lists {len(result.tries)}")
+        calls = sum(row.cost.model_calls for row in result.tries)
+        if result.cost.model_calls != calls:
+            raise ValueError(f"{where} counts {result.cost.model_calls} model calls but lists {calls}")
         if result.result is StepResult.NOT_RUN and (result.tries or result.cost.ran):
             raise ValueError(f"{where} did not run and must have no cost")
         return result

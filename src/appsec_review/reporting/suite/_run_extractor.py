@@ -2366,7 +2366,11 @@ def extract_single_run(
             mname: _aggregate_invocations(m_invs, include_by_job=True, include_models_used=False)
             for mname, m_invs in sorted(invs_by_model.items())
         },
-        "failover_analysis": _build_failover_analysis(invocations),
+        "failover_analysis": {
+            **_build_failover_analysis(invocations),
+            "refusal_fallback": summary_doc.get("refusal_fallback")
+            if isinstance(summary_doc.get("refusal_fallback"), Mapping) else {},
+        },
     }
 
     t_sum = trackers.get("summary") if isinstance(trackers.get("summary"), Mapping) else {}

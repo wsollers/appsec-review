@@ -526,6 +526,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5292 | [Build a CMake project whose directories come from add_subdirectory](#t-5292-build-a-cmake-project-whose-directories-come-from-add_subdirectory) | topology | open |
 | T-5293 | [Model the code of app that its own Dockerfile builds](#t-5293-model-the-code-of-app-that-its-own-dockerfile-builds) | native | open |
 | T-5294 | [Let a repaired comparison end a contradiction it checked again](#t-5294-let-a-repaired-comparison-end-a-contradiction-it-checked-again) | native | open |
+| T-5295 | [Finish the fallback for refused model calls](#t-5295-finish-the-fallback-for-refused-model-calls) | review | open |
 
 ## Active entries
 
@@ -6954,6 +6955,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** record the digest of the full input text with each contradiction, and let `DescriptionTests` name the earlier contradictions whose call was made again. A contradiction ends only if the same call of the same code was checked again and fits. A document that lists as many contradictions as it may hold never ends one.
 - **Done when:** unit tests show that a contradiction ends for such a call, and stays if the call was not made, could not be checked, or got another answer from the real function.
 - **Refs:** `src/appsec_review/lean/determination/description_tests.py`, `src/appsec_review/jobs/job_lean_correspondence/described.py`, `docs/operations/job_lean_determination.md`
+
+### T-5295 — Finish the fallback for refused model calls
+
+- **State:** open
+- **Area:** review
+- **Why:** when a Copilot model refuses a request, the models of `inference.refusal_fallback_models` get it in turn. `job_lean_statement_check` doesn't use that list yet, so a refusal there leaves a claim undecided. No live review has used the list.
+- **Scope:** use `RefusalFallback` in the question loop of `job_lean_statement_check`, with its own rule for a yes from another model than the configured one. `index_checks` counts only the answers of the configured checker, so it must learn about those models too. Add a unit test for the bridge of the independent review club, whose own second model must not get a request that a Copilot model refused. Read the counts per job after the next review that meets a refusal.
+- **Done when:** a unit test shows a refused question of the statement check answered by the next model under that rule, the bridge has its test, and the metrics of a live review show which models refused and which answered.
+- **Refs:** `src/appsec_review/inference/refusal_fallback.py`, `src/appsec_review/jobs/job_lean_statement_check/asking.py`, `src/appsec_review/lean/determination/statement_check.py`, `src/appsec_review/jobs/job_independent_review_club/manager.py`, `docs/operations/model-profiles.md`
 
 ## Legacy backlog
 

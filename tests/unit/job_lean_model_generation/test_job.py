@@ -558,6 +558,8 @@ def test_who_can_change_what_a_fact_speaks_of_is_worked_out_once_for_all_contrac
         fact = next(item for item in published.assumptions if item.assumption_id == row.assumption_id)
         assert row.answers(fact.content_sha256, row.listed) and row.listed == (row.contract_id,), "it is about the fact as the later jobs read it"
         assert {item.key: item.ways for item in row.functions} == {"set": (AccessWay.WRITE,), "bump": (AccessWay.WRITE,)}
+        assert manifest_of(got, row.contract_id).fact_access == (row,)
+    assert manifest_of(got, "plain").fact_access == (), "somebody looked, and this contract has no such fact"
     assert got.result["object_facts"] == {fakes.PROFILE: {"facts": 2, "answered": 2, "obstacles": {}}}
 
 

@@ -11,6 +11,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 import pytest
 
+from appsec_review.inference import ModelResult
 from appsec_review.jobs.artifacts import (
     LEAN_FREEZE_ROUND_ITEMS,
     LEAN_FROZEN_PROPOSITION,
@@ -36,7 +37,10 @@ from appsec_review.lean.determination.vocabulary import (
     PropertyTemplate,
     RunEnding,
 )
+from appsec_review.observability.events import PipelineLog
+from appsec_review.observability.telemetry import refusal_fallback_metrics
 from tests.unit.lean_determination.examples import FACT, FUNCTIONS, PATH, claim, lead, sha
+from tests.unit.lean_determination.refusing import OPUS, ORDER, SETTINGS, Models
 
 from .run import NOTHING_FITS, Bench, Lean, Model, Outcome, answer, said
 
@@ -51,6 +55,44 @@ def ensures(text: str, **changes: Any) -> dict[str, Any]:
 
 def rejecting(reason: str, *names: str) -> Callable[[], Lean]:
     return lambda: Lean(refuse=lambda name, text: reason if name.startswith(names) else None)
+
+
+def _chooses() -> ModelResult:
+    return ModelResult(answer(), input_tokens=900, output_tokens=60)
+
+
+def test_a_statement_from_a_fallback_model_names_that_model_as_its_author(repository: Bench) -> None:
+    target, models = repository.target(), Models(_chooses, (OPUS["model"], ORDER[0]))
+    outcome = repository.freeze(target, [claim(target)], models, **SETTINGS)
+    assert models.asked == [OPUS["model"], *ORDER[:2]]
+    assert all(replace(sent, model=OPUS["model"]) == models.requests[0] for sent in models.requests)
+    (tried,) = outcome.row().tries
+    assert (tried.result.value, tried.model, tried.refused_by) == ("frozen", ORDER[1], (OPUS["model"], ORDER[0]))
+    assert tried.cost.model_calls == 3
+    author = outcome.frozen["V-1"].mapping.author
+    assert (author.provider, author.model) == ("copilot-sdk", ORDER[1])
+    records, _ = PipelineLog(next((repository.root / "runs").iterdir())).read()
+    assert refusal_fallback_metrics(records)["by_job"]["job_lean_proposition_freeze"]["answered_by"] == {ORDER[1]: 1}
+
+
+def test_a_statement_that_every_model_refuses_ends_with_all_of_them_named(repository: Bench) -> None:
+    target, models = repository.target(), Models(_chooses, (OPUS["model"], *ORDER))
+    outcome = repository.freeze(target, [claim(target)], models, **SETTINGS)
+    assert models.asked == [OPUS["model"], *ORDER]
+    result = outcome.unfrozen["V-1"]
+    assert (result.undecided_reason, outcome.status["terminal_status"]) == ("tool_failure", "COMPLETED_WITH_GAPS")
+    assert f"refused by {', '.join(models.asked)}" in result.explanation
+    assert [row.refused_by for row in outcome.row().tries] == [tuple(models.asked)]
+
+
+def test_an_empty_list_keeps_the_refusal_of_the_chosen_model(
+        repository: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("appsec_review.lean.asking.resolve_refusal_fallback_models", lambda **_: ())
+    target, models = repository.target(), Models(_chooses, (OPUS["model"],))
+    outcome = repository.freeze(target, [claim(target)], models, **SETTINGS)
+    assert set(models.asked) == {OPUS["model"]} and outcome.frozen == {}
+    assert "blocked by content filtering" in outcome.unfrozen["V-1"].explanation
+    assert all(not row.refused_by for row in outcome.row().tries)
 
 
 def test_code_writes_the_statement_from_the_choice_and_every_step_is_stored(repository: Bench) -> None:

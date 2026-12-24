@@ -43,6 +43,7 @@ from appsec_review.retrieval import (
 from appsec_review.review.capability import CellCapability
 from appsec_review.review.cells import (
     TURN_SCHEMA,
+    CellOutcome,
     CellSpec,
     _load_receipt,
     cell_fingerprint,
@@ -510,11 +511,11 @@ def test_isr_review_lane_closes_core_before_error_logging_on_emfile_and_on_compl
 
 
 @pytest.mark.parametrize(
-    "source_model",
-    ["gpt-6.3-astra", "claude-sonnet-5.5", "gemini-4-neon"],
+    "source_model,next_model",
+    [("gpt-6.3-astra", "gemini-4-neon"), ("claude-sonnet-5.5", "gemini-4-neon"), ("gemini-4-neon", "gemini-helium")],
 )
-def test_is_json_embedded_cyber_refusal_and_run_cell_hydrogen_rescue(
-    tmp_path: Path, source_model: str
+def test_is_json_embedded_cyber_refusal_and_run_cell_moves_to_the_next_model(
+    tmp_path: Path, source_model: str, next_model: str
 ) -> None:
     assert is_json_embedded_cyber_refusal(
         {"per_predicate": {"x": {"why": "I can’t independently validate reachability or exploitability."}}}
@@ -532,7 +533,7 @@ def test_is_json_embedded_cyber_refusal_and_run_cell_hydrogen_rescue(
         {"summary": "Unauthenticated caller cannot select a target tenant without signed JWT."}
     ) is False
 
-    # 1. JSON-embedded refusal on Attempt 1 -> Hydrogen high rescue on Attempt 2
+    # 1. JSON-embedded refusal -> the next refusal fallback model, in the same attempt
     spec, cap = _cell_spec_and_cap(model=source_model, claim_id=f"claim-json-{source_model}")
     seen_json: list[tuple[str, str]] = []
 
@@ -569,25 +570,38 @@ def test_is_json_embedded_cyber_refusal_and_run_cell_hydrogen_rescue(
             served_model=req.model,
         )
 
-    out_json = run_cell(
-        spec,
-        infer=_infer_json_refusal,
-        core=_DummyCore(),
-        capability=cap,
-        receipts_root=tmp_path / f"json-{source_model}",
-        validate_final=lambda _r: (),
-        max_attempts=2,
-        retry_on_provider_error=True,
-        retry_on_invalid_output=False,
-        sleep=lambda _s: None,
-    )
-    assert out_json.record.status is CellStatus.SUCCEEDED
-    assert seen_json == [(source_model, "high"), ("gemini-4-hydrogen", "high")]
-    r1 = _load_receipt(out_json.receipt_paths[0], cell_fingerprint(spec, cap), 1)
-    assert (r1["status"], r1["gap_class"], r1["reason"]) == ("invalid", "worker_gap", "cyber_policy_refusal")
-    assert r1["compact_result"] is not None
+    def _run_json_cell() -> CellOutcome:
+        return run_cell(
+            spec,
+            infer=_infer_json_refusal,
+            core=_DummyCore(),
+            capability=cap,
+            receipts_root=tmp_path / f"json-{source_model}",
+            validate_final=lambda _r: (),
+            max_attempts=2,
+            retry_on_provider_error=True,
+            retry_on_invalid_output=False,
+            sleep=lambda _s: None,
+        )
 
-    # 2. API-level ProviderError(code="content_filter", retryable=False) -> Hydrogen high rescue on Attempt 2
+    out_json = _run_json_cell()
+    assert out_json.record.status is CellStatus.SUCCEEDED
+    assert seen_json == [(source_model, "high"), (next_model, "high")]
+    receipt, = (_load_receipt(path, cell_fingerprint(spec, cap), 1) for path in out_json.receipt_paths)
+    assert (receipt["status"], receipt["model"], receipt["effective_model"]) == ("succeeded", source_model, next_model)
+    assert receipt["refusal_fallback"] == {
+        "requested_model": source_model, "answered_model": next_model, "refused_models": [source_model],
+        "failed_models": []}
+    # The refused call is in the turn's record and in the attempt's totals.
+    earlier, = receipt["turns"][0]["refusal_fallback"]["earlier_calls"]
+    assert (earlier["model"], earlier["input_tokens"]) == (source_model, 100)
+    assert receipt["counts"]["input_tokens"] == 220
+    # A later run that reuses the stored answer still names the model that gave it.
+    again = _run_json_cell()
+    assert (again.reused, len(seen_json)) == (True, 2)
+    assert (again.answered_model, again.refusal_fallback) == (next_model, receipt["refusal_fallback"])
+
+    # 2. API-level ProviderError(code="content_filter", retryable=False) -> the next refusal fallback model
     spec_api, cap_api = _cell_spec_and_cap(model=source_model, claim_id=f"claim-api-{source_model}")
     seen_api: list[tuple[str, str]] = []
 
@@ -624,7 +638,7 @@ def test_is_json_embedded_cyber_refusal_and_run_cell_hydrogen_rescue(
         sleep=lambda _s: None,
     )
     assert out_api.record.status is CellStatus.SUCCEEDED
-    assert seen_api == [(source_model, "high"), ("gemini-4-hydrogen", "high")]
+    assert seen_api == [(source_model, "high"), (next_model, "high")]
 
 
 def test_independent_club_bridge_model_distinct_excludes_blue_challenger() -> None:

@@ -93,6 +93,8 @@ _RAW_MODEL_RATES: dict[str, dict[str, float]] = {
     "gemini-4-carbon": {"input": 1.25, "output": 5.00, "cache": 0.3125},
     "gemini-4-neon": {"input": 2.50, "output": 10.00, "cache": 0.625},
     "gemini-4-hydrogen": {"input": 0.30, "output": 1.20, "cache": 0.075},
+    # The Copilot catalog lists the same price as for Hydrogen.
+    "gemini-helium": {"input": 0.30, "output": 1.20, "cache": 0.075},
     "gpt-6.3-astra": {"input": 2.50, "output": 10.00, "cache": 0.625},
     "gpt-6.2-astra": {"input": 2.50, "output": 10.00, "cache": 0.625},
     "gpt-6.2-sol": {"input": 2.00, "output": 8.00, "cache": 0.50},
