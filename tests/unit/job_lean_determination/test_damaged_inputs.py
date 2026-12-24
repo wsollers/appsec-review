@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -91,6 +92,19 @@ def test_a_lost_difference_may_be_about_any_model(
     assert set(done.decided.values()) == {decided} and not done.writer.requests
     (_, reason), = gaps(done)
     assert said in reason and "no claim of any contract can be refuted" in reason
+
+
+def test_a_damaged_list_of_differences_stops_every_contract(tmp_path: Path) -> None:
+    """A model of another contract differed while ``parse`` ran. Its record is gone, and so is the list that names it."""
+    place = target()
+    place = replace(place, beside=(replace(place, component="serving", scope=("serve",), called=("serve",)),))
+    given = Given.of(place, finding(place))
+    assert run(tmp_path, given).decided == {"V-1": REFUTED}
+    lists = given.files[A.LEAN_CORRESPONDENCE_ROUND_ITEMS]
+    done = run(tmp_path, given, name="run-2", files={A.LEAN_CORRESPONDENCE_ROUND_ITEMS: {
+        name: CUT if name.startswith("serving/") else row for name, row in lists.items()}})
+    assert done.decided == {"V-1": ("undecided", "correspondence_missing")}
+    assert any(scope == "serving" and "no claim of any contract can be refuted" in reason for scope, reason in gaps(done))
 
 
 @pytest.mark.parametrize("wrong", [7, None, ["x"], "x"])

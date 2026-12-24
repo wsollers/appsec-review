@@ -129,7 +129,7 @@ def test_a_copy_of_a_called_function_ends_with_it(
             function("parse", 11, parse, (INT,)), function("check", 40, "check", (UINT,)),
             *([function(callee, 50, callee)] if callee else ()), SERVE), **more)
     item = seen(both("one", "parse"))
-    now = both("two", "parse 2", rewritten=(INT, UINT), **NEW_TRANSLATOR)
+    now = both("two", "parse", rewritten=(INT, UINT), **NEW_TRANSLATOR, **HARNESS)
     assert against(now, of(now, item), INT, UINT, "parse") == [INT, UINT, "parse"]
     now = answering(now, item, functions=ran)
     assert against(now, of(now, item), INT, UINT, "parse") == left
@@ -240,15 +240,15 @@ def test_a_copy_whose_own_model_was_never_run() -> None:
     ids=["nobody-recorded", "not-run", "ran"])
 def test_changed_code_where_a_called_function_no_longer_runs(answer: dict[str, Any], left: list[str]) -> None:
     item = seen(Target())
-    changed = Target(name="next", rewritten=("read_u16",), **NEW_TRANSLATOR, functions=(
-        READ, function("parse", 11, "parse 2", ("read_u16",)), SERVE))
+    changed = Target(name="next", functions=(
+        function("read_u16", 1, "read 2"), function("parse", 11, "parse 2", ("read_u16",)), SERVE))
     assert held(answering(changed, item, **answer), item) == left
 
 
 @pytest.mark.parametrize("read, parse, left", [
     ("read", "parse 2", ["read_u16"]), ("read 2", "parse", ["parse"]), ("read 2", "parse 2", [])],
     ids=["the-caller-changed", "the-called-one-changed", "both-changed"])
-def test_a_function_that_was_not_translated_anew_stays_wrong(read: str, parse: str, left: list[str]) -> None:
+def test_a_function_whose_own_code_is_unchanged_stays_wrong(read: str, parse: str, left: list[str]) -> None:
     """read_u16 was wrong for a value that parse passed on. parse passes another one now, so the input agrees.
 
     The digest of a model also covers what it calls. So parse has a new one after a change in read_u16, although it
@@ -259,12 +259,16 @@ def test_a_function_that_was_not_translated_anew_stays_wrong(read: str, parse: s
     ran = {"functions": ("parse", "read_u16")}
     now = answering(Target(name="next", functions=rows), item, **ran)
     assert held(now, item) == left
-    assert all("the translator have not" in KnownDisagreements.of((item,), parts(now)).explain(
+    assert all("is as recorded" in KnownDisagreements.of((item,), parts(now)).explain(
         item, now.manifest.function(name), now.graph) for name in left)
-    fixed = Target(name="next", functions=rows, rewritten=("parse", "read_u16"), **NEW_TRANSLATOR)
-    assert held(answering(fixed, item, **ran), item) == []
-    older = replace(item, translator_sha256=None)
-    assert held(answering(fixed, older, **ran), older) == left
+
+
+def test_a_lambda_with_another_number_and_new_code_ends_when_it_ran_again() -> None:
+    item = seen(calling(L0, "old"), L0)
+    now = calling(L1, "new", "two", parse="parse 2")
+    assert held(now, item) == [L1] and gaps(now, item) == [([L0], (L1,))]
+    again = answering(now, item, L1)
+    assert held(again, item) == [] and gaps(again, item) == []
 
 
 def test_a_function_that_only_got_another_name_stays_wrong() -> None:

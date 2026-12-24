@@ -35,6 +35,25 @@ def test_a_row_lists_what_the_function_and_its_callees_leave_unchecked(tmp_path:
     assert not rows["wait"].modeled and rows["wait"].unchecked_limits is None
 
 
+def test_a_row_lists_what_only_leaves_an_element_of_an_array_apart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source, compiled = ((FOLDER / name).read_text("utf-8") for name in ("elements.cpp", "elements.ll"))
+    monkeypatch.setattr(fakes, "compiled_form", lambda path, text: compiled.replace('directory: "/w"', 'directory: "/target"'))
+    names = {"right_one_row": "_Z13right_one_rowP4RowsmPK3Row", "wrong_length_in_a_call": "_Z22wrong_length_in_a_callP4Rowsmm",
+             "wrong_rows_of_two_sizes": "_Z23wrong_rows_of_two_sizesbP4RowsP4Namemm"}
+    code = Code(tmp_path, {"elements.cpp": source}, tuple(names.values()))
+    manifest = closed(code.manifest(code.contract()))
+    rows = {row.linkage_name: row for row in manifest.functions}
+    found = {name: rows[symbol] for name, symbol in names.items()}
+    assert {name: (len(row.unchecked_limits or ()), len(row.unchecked_elements or ())) for name, row in found.items()} == {
+        "right_one_row": (0, 0), "wrong_length_in_a_call": (0, 1), "wrong_rows_of_two_sizes": (1, 0)}
+    lines = source.splitlines()
+    (place,) = found["wrong_length_in_a_call"].unchecked_elements or ()
+    assert place.line and place.called_from and place.called_from.line
+    assert (lines[place.line - 1].strip(), place.access) == ("memset(p, 0, n); // unchecked", LimitAccess.LIBRARY_CALL)
+    assert lines[place.called_from.line - 1].strip() == "fill(&v->begin[i], n);"
+    assert all(row.unchecked_elements is not None for row in manifest.functions if row.modeled)
+
+
 #: Reads a number through a pointer that a variable holds.
 FOLLOW = ("%b = alloca i32, align 4; store i32 %x, ptr %b, align 4; %s = alloca {i32, ptr}, align 8; "
           "%f = getelementptr inbounds {i32, ptr}, ptr %s, i64 0, i32 1; store ptr %b, ptr %f, align 8; "

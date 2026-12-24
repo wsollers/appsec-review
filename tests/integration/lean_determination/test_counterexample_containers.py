@@ -113,11 +113,13 @@ def items(tmp_path: Path) -> Question:
 
 def about(asked: Question, need: str, limit: str = "", said: Property = NO_UB, *,
           parameters: tuple[tuple[str, str, str], ...] = ROW, result: str = "BitVec 8",
-          registers: tuple[RegisterLayout, ...] = (), outside: dict[str, tuple[str, str]] | None = None) -> Question:
+          registers: tuple[RegisterLayout, ...] = (), outside: dict[str, tuple[str, str]] | None = None,
+          named: tuple[ModelVariable, ...] = ()) -> Question:
     """The question with a rendered statement: ``said`` is true when ``need`` holds.
 
     ``limit`` is what else the contract says about an input that confirms a finding, and ``outside`` has the
-    compiled type and the description of each function outside the model.
+    compiled type and the description of each function outside the model. ``named`` are variables that only the
+    contract uses.
     """
     library = asked.comparer.library
     model = library.entry(asked.key)
@@ -125,6 +127,8 @@ def about(asked: Question, need: str, limit: str = "", said: Property = NO_UB, *
                  for row in library.state(asked.key).values())
     scene = Scene.of(need, *([limit] if limit else []), parameters=(*((FUEL,) if model.needs_fuel else ()), *parameters),
                      result=result, model=model.name, variables=held, registers=registers, outside=outside)
+    if named:
+        scene = replace(scene, manifest=replace(scene.manifest, named_variables=named))
     parse = scene.contract.function("parse")
     assert parse is not None
     needs = tuple(replace(row, confirms_only=row.lean_expr == limit) for row in parse.preconditions)
@@ -433,6 +437,37 @@ def test_a_failure_that_needs_a_variable_is_confirmed(tmp_path: Path) -> None:
     example = result.counterexample
     assert not result.reason and not result.disagreements and result.as_claimed and example is not None
     assert next(v.value for v in example.inputs if v.name == "variables").startswith("skip")
+
+
+@pytest.mark.parametrize("own", (True, False), ids=("of its file", "of another file"))
+def test_a_function_that_really_runs_reads_the_variable_that_only_the_contract_names(tmp_path: Path, own: bool) -> None:
+    """``peer`` is outside the model. With ``count`` = 0, as the program starts, the bound would be enough."""
+    peer = f"{'static ' if own else ''}unsigned count; unsigned peer(unsigned n) {{ return n + count; }}\n"
+    text = SOURCE.replace("char item", f"{peer.strip() if own else 'unsigned peer(unsigned);'} char item").replace(
+        "row[n]", "row[peer(n)]")
+    assert text.count("peer(n)") == 1
+    files = {UNIT: text} if own else {UNIT: text, "src/count.c": peer}
+    comparer = compile_and_model(tmp_path, files, *((name, ()) for name in files))
+    comparer.library.project.boundary = frozenset({"peer"})
+    count = ModelVariable(f"count@{UNIT}" if own else "count", "count", "unsigned int", 4, False)
+    holds = f"u32(variable({count.name})) = 1"
+    said = f"returns; requires {holds}; ensures arg1.toNat < 99 → result.toNat = arg1.toNat + 1"
+    comparer.descriptions = (Outside.read("external:peer", Signature.of("peer", "i32 (i32)"), (), said, (count,)),)
+    asked = about(replace(question(tmp_path / "records"), comparer=comparer), f"{holds} /\\ plain(row, n.toNat + 1)",
+                  outside={"peer": ("i32 (i32)", said)}, named=(count,))
+    result = search(asked, FEW)
+    example = result.counterexample
+    assert not result.reason and not result.disagreements and not result.unmatched and not result.not_compared, result
+    assert result.as_claimed and example is not None and example.native is not None and example.native.reproduced
+    assert next(v.value for v in example.inputs if v.name == "variables").endswith("= bytes 01 00 00 00")
+
+
+def test_a_pointer_into_a_variable_that_only_the_contract_names_reads_past_its_end(tmp_path: Path) -> None:
+    comparer = compile_and_model(tmp_path, {UNIT: SOURCE, "src/text.c": "char text[8];\n"}, (UNIT, ()), ("src/text.c", ()))
+    asked = about(replace(question(tmp_path / "records"), comparer=comparer),
+                  "in_variable(row, variable(text)) /\\ readable(row, n.toNat)", named=(ModelVariable("text", "text", "char[8]", 8, False),))
+    result = search(asked, FEW)
+    assert not result.reason and not result.disagreements and not result.not_compared and result.as_claimed, result
 
 
 def test_a_statement_about_code_with_a_variable_fails_on_a_variant(tmp_path: Path) -> None:

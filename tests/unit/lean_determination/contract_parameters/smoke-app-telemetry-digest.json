@@ -29,7 +29,6 @@
     "(anonymous namespace)::place_marks::(unnamed)::operator()<std::pair<int, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > >, std::pair<int, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > > >": "this_:Ptr a:Ptr b:Ptr"
   },
   "outside": {
-    "_ZNK8nlohmann4json3getIlEET_v": "i64 (ptr)",
-    "_ZnwmRKSt9nothrow_t": "ptr (i64, ptr)"
+    "_ZNK8nlohmann4json3getIlEET_v": "i64 (ptr)"
   }
 }

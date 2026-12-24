@@ -1,9 +1,10 @@
 """What recorded calls of real functions say about the descriptions that decisions rest on.
 
 The comparison of a model with its C++ code calls the real functions outside the model and checks
-each answer against the description. A description that such a call contradicts is wrong, wherever it
-is used. So a contradiction counts for every decision whose contract says the same about that function,
-in every contract of the run, and until the description changes.
+each answer against the description. The search for an input that breaks a statement does the same.
+A description that such a call contradicts is wrong, wherever it is used. So a contradiction counts for
+every decision whose contract says the same about that function, in every contract of the run, and until
+the description changes.
 
 What a call can contradict is the Lean text of a description, not its English words. Two assumptions
 about the same function with the same Lean text are the same description here.
@@ -11,7 +12,7 @@ about the same function with the same Lean text are the same description here.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from appsec_review.storage.atomic import canonical_json_sha256
 
@@ -158,4 +159,19 @@ def index_tests(parts: Iterable[ComparedPart],
                 basis = basis_of(fact, part.contract, compared)
                 if tests is None or tests.basis != basis or tests.assumption.sha256 != fact.content_sha256:
                     of(basis, name).missing.append((part.contract.contract_id, function_id))
+    return found
+
+
+def and_found(known: Mapping[str, DescriptionRecord], later: Iterable[DescriptionTests]) -> dict[str, DescriptionRecord]:
+    """What is known about each description after more calls of this run. ``known`` stays as it is."""
+    found = dict(known)
+    for tests in later:
+        if tests.basis is None:
+            continue
+        key = tests.basis.description_sha256
+        before = found.get(key) or DescriptionRecord(tests.assumption.id)
+        found[key] = replace(
+            before, checked=before.checked + tests.checked, undecided=before.undecided + tests.undecided,
+            contradictions=[*before.contradictions,
+                            *(FoundContradiction(tests.basis.contract_id, item) for item in tests.contradictions)])
     return found

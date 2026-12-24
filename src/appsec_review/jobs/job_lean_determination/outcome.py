@@ -241,9 +241,9 @@ def refute(case: Case) -> None:
 
 
 def reconsider(case: Case) -> None:
-    """Look at a result again, because a search has shown since then that some model is wrong.
+    """Look at a result again, because a search has shown since then that some model or description is wrong.
 
-    A refutation that rests on the model ends undecided and keeps its proof. Any other result stays and
+    A refutation that rests on it ends undecided and keeps its proof. Any other result stays and
     records what is known now, or else the next round would take it for unchanged.
     """
     result = case.result
@@ -261,7 +261,8 @@ def reconsider(case: Case) -> None:
         again = replace(result, outcome=outcome, **changes,
                         **derived(case.claim, case.statement, state, outcome, result.run_use))
         if case.previous is not None and (result.evidence_from is not None or changes):
-            again = follow_on(again, case.previous, "A search of this round showed that a model it rests on is wrong.")
+            again = follow_on(again, case.previous, "A search of this round showed that a model or a description it "
+                              "rests on is wrong.")
         problems = _problems(case, again)
     except (ValueError, LookupError, TypeError) as error:
         problems = (str(error),)
@@ -271,7 +272,7 @@ def reconsider(case: Case) -> None:
         leave_undecided(case, again.undecided_reason, again.explanation, again.undecided_subject)
     else:
         leave_undecided(case, UndecidedReason.TOOL_FAILURE, "The decision could not be brought up to date after a "
-                        f"search showed that a model is wrong: {'; '.join(problems)}")
+                        f"search showed that a model or a description is wrong: {'; '.join(problems)}")
 
 
 def stop_at_obstacles(case: Case, note: str = "") -> None:

@@ -640,7 +640,8 @@ any finding, showed two ways a CBMC or ESBMC run can pass and prove nothing:
   tools reported the overrun in each program tried that did so.
 - **A call to a function with no body.** ESBMC prints a warning, lets the function return anything and
   assumes it changes no memory. Each such function the search reaches has to be listed as an assumption
-  of the harness, and the checking agent has to support it.
+  of the harness, and the checking agent has to support it. If the harness doesn't list one,
+  [the evaluator does](#functions-without-a-body-that-a-harness-does-not-list).
 
 Without this the finding is undecided, with that reason. To state a limit or test whether a place is
 reached, a harness may add assertions to the copy of the source it searches. It may change nothing else,
@@ -911,8 +912,10 @@ It is published together with the results.
 
 #### Which checks of a tool count
 
-A second script reads the results by the rules below. Its SHA-256 is registered before anyone opens a result. CBMC or
-ESBMC refutes a finding only if all of this holds, and the checking agent has accepted the harness:
+A second script reads the results by the rules below. Its SHA-256 is
+`b4295b7efc8e384abcf112668cd4fc05c2f8066375d499751500f69840b88bb5`, registered before anyone opened a result.
+[Details](#how-the-second-script-applies-these-rules) follow below. CBMC or ESBMC refutes a finding only if all of
+this holds, and the checking agent has accepted the harness:
 
 1. The search ended by itself. Otherwise the finding is undecided, and its limit is used up.
 2. No loop was cut short.
@@ -922,7 +925,8 @@ ESBMC refutes a finding only if all of this holds, and the checking agent has ac
    answers don't show which of the two it was, it counts as failing.
 5. At least one check was made for the reported failure: one of that kind at the reported place, or one that the
    harness states itself.
-6. The harness lists every function without a body that the search reached.
+6. Every function without a body that the search reached is listed, by the harness or
+   [by the evaluator](#functions-without-a-body-that-a-harness-does-not-list).
 7. The reported place is reached.
 
 **At the reported place** means on a line that the finding names. It also means inside a library function that this
@@ -938,14 +942,78 @@ line calls, directly or through a small wrapper of DDNet such as `mem_copy`.
   elsewhere](#memory-errors-elsewhere).
 
 **These rules could make the tools look weaker than they are.** So the report also shows the reading that is best for
-them. There, a finding that isn't real counts as rightly refuted if only `failed_elsewhere`, or a failure of another
-kind at the reported place, stands in the way. If this reading changes a verdict, the verdict is "not enough
-evidence".
+them. There, a finding that isn't real counts as rightly refuted if only `failed_elsewhere`, `shared_check_failed`
+(explained below) or a failure of another kind at the reported place stands in the way. If this reading changes a
+verdict, the verdict is "not enough evidence".
 
 **Sanitizers.** The report, crash or wrong result must be of the kind that the finding reports, and the reported
 function must be on its stack. A wrong result has no stack, so there the test must call that function. A crash
 because the test lacks a function of the program doesn't count. Any other failure leaves the finding undecided
 (`other_failure`).
+
+#### How the second script applies these rules
+
+**The reported place:**
+
+- If a named line is part of a statement over several lines, the whole statement counts.
+- The harness also marks the line where it shows that the place is reached. A check that fails on that line counts
+  too. A check that holds there doesn't count as "made for the reported failure".
+- The wrappers are `mem_copy`, `mem_move`, `mem_zero`, `mem_comp`, `str_copy`, `str_append`, `str_format`,
+  `str_utf8_copy`, `uint_to_bytes_be`, `bytes_be_to_uint`, `ToSecurityToken` and `WriteSecurityToken`.
+- ESBMC reports a failed check inside a library function only once, for the first line that calls it. If the reported
+  line calls the same function, nobody can tell whether the check fails there too. The finding is undecided
+  (`shared_check_failed`).
+
+**Which check was made for the reported failure**, unless the harness states one itself:
+
+| Reported failure | Check that counts |
+|---|---|
+| Access outside an object (CWE-121, 125, 129, 787, 823) | A check of the bounds at the reported place |
+| Use of freed memory (416) | A check for freed memory on the named line |
+| Null pointer (476), wrong type (843) | Any memory check at the reported place |
+| Overflow (190, 191) | A check for overflow at the reported place |
+| Undefined shift (`DN-DCB7DC`, `DN-2A6D90`, `DN-C7DC36`) | A check of the shift, or for overflow in it, at the reported place |
+
+For all other kinds the tools have no check of their own, so only one that the harness states counts. The same holds
+for `DN-1EE31B` and `DN-B51BBB`, because the searches don't check alignment, and for `SM-224FAA`, because ESBMC doesn't
+check what `%.*s` reads.
+
+**Sanitizers:**
+
+- A finding about a write needs a report of a write, and one about a read a report of a read. There are three
+  exceptions that count for both: a report whose stack goes through a reported line, a copy with a negative size, and
+  the bounds report of UndefinedBehaviorSanitizer, which names no direction.
+- A crash at an address below 4096 is an access through a null pointer, not one outside an object.
+- A memory leak never counts.
+- A wrong result counts for a finding that doesn't report a memory error, and for `SM-8867D9`, `SM-2F7BA1` and
+  `DN-BECA3C`, whose text also reports a wrong result. The evaluator read every test that can print one, to see
+  whether it calls the reported function. The answers are in a private file (SHA-256
+  `8b9cc82acb354bf13793ba85d11882a05b8d0371b4917a528e661262b0278928`).
+
+**What can still change.** The script has a mode that only says whether each file can be read, and not what it says.
+The script may be corrected only for an error that this mode finds, and the new hash and the reason are added here.
+
+| Date | SHA-256 before | Correction |
+|---|---|---|
+| 2026-12-23 | `fd2ee3afb80840a669cdc77d1aafd48cdf0f8856cf9158c904016cd07c5252f8` | The mode stopped at the first run that had not ended yet. It now skips and counts such runs. How the script reads a result did not change |
+
+#### Functions without a body that a harness does not list
+
+The agents that wrote the harnesses were told to list the functions without a body that matter for their finding. The
+tool that checked their harnesses also missed some. Under the first version of rule 6, such a finding would have been
+undecided because of that, whatever the search showed.
+
+So the evaluator lists the functions for each harness. This uses runs that only prepare the search and never start
+it, so they show nothing about a result. If the harness doesn't list a function, the finding gets one more
+condition: the tool lets that function return any value and change no memory. The checking agent has to accept it like
+the other conditions. The function gets the same label as any other [without a body](#facts-about-the-targets-own-code).
+The harness itself doesn't change.
+
+- **This helps CBMC and ESBMC.** It was decided after their runs had started, but before anyone opened a result.
+- **The added conditions** are in a private file (SHA-256
+  `756e2a6ffb6f6a0f915f0d7616748ffb1dfc4fb5b96187182603e99c300968a1`).
+- **If a run names another function**, it is added in the same way before anyone opens a result. The tools print these
+  names before they solve anything, and the mode that checks the files shows them.
 
 #### Findings a tool never tested
 
@@ -1387,6 +1455,9 @@ for each finding.
   | `63d4fdf1854b927a5dd5515134c97a0a9820c7c4` | After a change of the code, an agreement also ended a recorded difference for called functions that were unchanged. Equal code with other types counted as the same function, and a local class that got another name lost its record |
   | `e1d9196b4e48cbc2e8ecdd9fed338e032ae20266` | A description can say that an outside function returns one of its arguments. The function may instead return the address of a member, and an overrun of that member stays inside the object, so the model doesn't show it. Now such a description stops a refutation |
   | `358f7465d4b2e986db5610e362333103fa5bfd33`, `ac5ffb071e2b8685038523011fc0a909fe238625` | A `yes` counted although a caller was missing, if the condition was tied only to the whole program. Functions that the program hands to a library were not named to the checking agent |
+  | `561f4f40675fb8daf655eb2f9579f90330e32501` | A `yes` about every caller, or about the whole program, still counted in three cases: nobody called a caller without source further up, only a pointer led to the direct caller, or the text of start-up code wasn't shown |
+  | `8b800d7140ddc63572aeb606080d042610e687ca` | A description that a real function broke during the search stopped only findings whose functions the searched one can reach. Others that rest on the same description could still be refuted. The same happened if a contract's list of differences was damaged and its record was missing |
+  | `c2ae8a4923385994bf4217e5ad1fa9bd25332e9b` | Nothing listed the accesses that may run from one element of an array into the next. A finding about such an access could be refuted by "no undefined behavior", which doesn't cover it. The rule that uses the list is still to come |
   | `fd89b5e7387bb9f1f19a900f71da7ea06f22deb6`, `6b2312ad014a0ab107da12355f0e32572e4797a2`, `d31c2bb7a3e1e4e1d4fae4186377d580d3cf912d`, `4ee1b70cf7fa6146514384fcd56b789f9259dd3b` | Only for DDNet: its C++ build was refused, or most of its files had no syntax tree or no compiler output, so no model could be made |
   | `1d962823dfce1e15a04f189af94c2d10abf788c0` | Only for DDNet: seven descriptions in its contracts name library functions behind a function of DDNet. Those library functions had no digest, so no statement that rests on such a description could be decided |
   | `db63c7f02d603738b8d62b98717d5f9d41d9c9ad`, `5c5a38d862d752fa6f022038add821dd588aaa8f` | Only for DDNet: the analysis of its compiled C++ never got past one file, and reported neither an error nor a gap. Now it reads that file, and any file that takes too long ends as a gap of its own |
@@ -1394,8 +1465,10 @@ for each finding.
   | `2c9f24ca0a4e1aed232802edc7697060cae1a22b` | Only for DDNet: a line of the log can also be sent to an administrator who is logged in, which changes a connection. The models left that out. Now a function that can reach such a call gets a statement only if the contract says what changes |
   | `009970c6d697f75c5b6b5776d09d7e60c4a1ac5d` | Only for DDNet: the final contracts for the snapshots and the console of 20.2.1. The one for the console now also says what a line of the log changes |
   | `19c608201d159934cc0ae14d4e9c206b9d1778ea` | Only for DDNet: the model job left out the C++ files that the target's own build generates (8 in 20.2.1) without counting them as unread. So it didn't see callers in them, and a refutation could rest on a list of callers that wasn't complete |
+  | `b6f640cb79878f403c226705ad8ad38ac8ee9c87` | Only for DDNet: the 16 files that the tool `map_render` compiles a second time with other options counted as not read, so nothing could be refuted in any DDNet program. That was safe, but the run would have measured nothing |
   | `7b5b2ff234eecfdf8b344395d1e60d258f3713b5` | Only for Smoke C++: the root project compiles the files of `app` and `gameserver` too, but the Dockerfiles build those two on their own, with other macros and headers. A finding could be refuted from the root project's code although one of the other two builds has different code there |
   | `40b9981d6455bd2f7afbb078dc055dc0287a0f4c`, `f0563267c44e43cf08f29a0c1fbbd484e8120cfd` | Only for runs that continue an earlier round: a new initial value of a global variable that is defined in another file changed no digest. A `yes` about callers that was given with the old value still counted. Now such a change asks the questions about callers and the program again |
+  | `516e69dcd3b58eaf8f5c19a19caaccd5162dbe7a` | Only for runs that continue an earlier round: after a change of the code, a new translator or support library was enough to end a recorded difference between a model and its compiled code |
 
   More fixes are still to come. Their commits are added here before the first run that needs them. Until then the
   script refuses every such run.
@@ -1405,9 +1478,10 @@ for each finding.
     limit that isn't shown leaves a refutation undecided and never affects a confirmation.
   - **Every run:** the fix so that the statement check asks the fallback models too. A `yes` of such a model
     [supports no refutation](#testing-the-checking-agent).
-  - **Every run:** the fix for three more gaps in the question about callers, which the repeated test of `358f7465d`
-    and `ac5ffb071` found, and then another repeated test. The report counts `caller_without_source` separately, like
-    every other reason.
+  - **Every run:** a passed repeated test of `561f4f406`, which fixes three more gaps in the question about callers.
+    The report counts `caller_without_source` separately, like every other reason.
+  - **Every run:** a change of which callers without source stop a `yes` to a condition about direct callers, and its
+    test. The statement check isn't final before that, so the planted tests wait for it too.
   - **Every run:** evidence that every function that runs inlined is listed. Otherwise a recorded difference between a
     model and its compiled code could miss one. The rest of `63d4fdf18` and `828c4d780` passed its repeated test.
   - **Every run:** the fix so that a refutation needs at least one conclusively compared input that reached the
@@ -1416,17 +1490,26 @@ for each finding.
     published yet either.
   - **Every run:** the fix for outside functions that return a new object through a pointer argument. They are only
     compared without an object today.
-  - **Every run:** the fix for a description that a real function broke during the search. Today it stops only
-    findings whose functions the searched one can reach. Others that rest on the same description can still be
-    refuted. The fix also has to cover a contract whose list of differences is damaged and whose record is missing.
-    Then no claim of another contract may be refuted either.
+  - **Every run:** a passed repeated test of `8b800d714`, the fix for a description that a real function broke
+    during the search. The test also covers a damaged list of differences and a missing record.
+  - **Every run:** the fix for findings that report a smaller limit than the one the model checks. "No undefined
+    behavior" must not refute them. There are two cases: an access that runs from one element of an array into the
+    next (confirmed), and the use of memory that is allocated but not in use, such as the reserved space of a vector
+    (still being checked). `c2ae8a492` lists the accesses of the first kind. The rule that uses the list is still to
+    come, and a repeated test follows.
+  - **Every run:** the fix for findings about a read through an end iterator, or from an empty map, set or list. The
+    rule that should stop a wrong refutation doesn't recognize most of them. Whether the model reports such a read
+    itself is being tested. A repeated test follows the fix.
   - **Only runs that continue an earlier round:** the fix so that the input that broke a description runs again with
     the corrected text.
-  - **Only runs that continue an earlier round:** the fix so that after a change of the code only new code of the
-    function itself lets a recorded difference end. Today a changed translator or support library is enough.
+  - **Only runs that continue an earlier round:** a passed repeated test of `516e69dcd`. After a change of the code,
+    only new code of the function itself may let a recorded difference end.
   - **Only runs that continue an earlier round:** the fix so that a value that is set before `main` asks the questions
     about every caller again. Such a value comes from an initializer that calls a function, the constructor of a
     global object or a `constructor` function.
+  - **Only runs that are repaired:** the fix so that a resumed run repeats finished Lean results if the code that made
+    them has changed. Today it keeps them. This doesn't stop a run from being named, because a restart avoids the
+    problem ([see the rule for repairs](#which-pipeline-run-counts)). The script prints it as a reminder.
   - **DDNet:** the comparison of the models that the two builds give, one with the header that CMake precompiled and
     one with its text included. The fix itself is in `4ee1b70cf` and `bd8a7aa88`. An earlier version of this plan
     named `f7f21112f`, which changed nothing for DDNet.
@@ -1436,14 +1519,21 @@ for each finding.
     contract names (`in_variable`, from `bee15604e`). Until then, a finding stays undecided if a condition of its
     function always needs such a variable.
   - **DDNet:** the fix for the limit of the object analysis, which `DDNet-Server` reaches.
-  - **DDNet:** a check on the whole build that `19c608201` changes only what it should: every contract keeps its
-    models, and the inventory differs only as intended. So far it was checked on the 8 generated files and
-    `snapshot.cpp`.
-  - **DDNet:** the fix for the 16 files that the tool `map_render` compiles a second time with other options. They
-    count as not compiled, which blocks every refutation on DDNet. That is safe, but the run would measure nothing.
+  - **DDNet:** a check on the whole build that `19c608201` and `b6f640cb7` change only what they should: every
+    contract keeps its models, and the inventory differs only as intended. So far the first was checked on the 8
+    generated files and `snapshot.cpp`, and the second on the 16 files that are compiled twice.
+  - **DDNet:** two changes to the library limits. One adds a named assumption about third-party libraries, which also
+    needs a test. The limits `stream-buffers`,
+    `no-jump-out` and `no-cancellation` of the C library block refutations on 28 of 295 functions today, because
+    libraries that DDNet links use the ruled-out names. The user decided that
+    [third-party software works as documented](#third-party-code), so uses inside those libraries become an
+    assumption. A refutation that needs it counts as resting on third-party code and is reported with that group.
 - **C++ files that DDNet's own build generates** count as code of the project from `19c608201` on. This has two effects.
   If such a file can't be compiled, or its text or its compile command is missing, no finding of that build can be
   refuted. A finding that is located in such a file isn't judged. Smoke C++ has no such files.
+- **A file that the build compiles in several versions** counts as read from `b6f640cb7` on, if every version compiles.
+  A function that differs between the versions has no model for its callers, so a finding that needs one stays
+  undecided.
 - **A contradicted model stops what rests on it, and on what ran with it.** If a model and its compiled code disagree
   on an input, no refutation may rest on any modeled function that ran for that input. A function that the
   contradicted one can call, but that didn't run for that input, has its own comparison and is not stopped. A
@@ -1518,6 +1608,8 @@ again, without seeing what the stopped attempt had decided.
 - **A repair that an unfinished job needs is allowed.** The run keeps its ID, and `repaired_commits` in the registry
   names the new commit. If the repair makes a job run again that had ended, the later attempt counts, because the jobs
   after it read that one. A note beside the verdict says so. Once there is a saved round, no repair changes it.
+  A resumed run keeps finished Lean results today, even if the repair changed the code that made them. So a repair that
+  touches a Lean job which had ended must restart the run from that job (`--restart-from-job`).
 - **A finding that missed its attempt stays undecided**, with one exception. It missed its attempt if a tool failed on
   it, or if the time of a job was over before anyone tried the finding or a fact it needs:
     - *When:* at least 10% of the findings that a contract covers missed their attempt, counted over all runs on that
@@ -1569,7 +1661,7 @@ The manifest (`appsec-review/formalization-scoring/1`) names the files. Paths ar
 | Field | Content |
 |---|---|
 | `sets` | One entry per list: `list_id`, its `labels` file, an optional `second_labels` file, the `list` file if it is not published yet, `answers` files, and pipeline `runs`: the output folder of the attempt of `job_lean_round_record` as `path`, and the `sha256` of its run record. A run that had a second attempt is listed twice, the first attempt first. A run that saved no round is given by the output folder of `job_lean_claim_intake` as `claims` instead |
-| `planted` | Results of the tests of the checking agent, if they have run: the `checker` that was asked (`provider`, `model` and `prompt_sha256`), `statements`, `caller_facts` and `descriptions`, each item with its `kind` and `answer`, and a wrong description with its `error`. `ruled_out_inputs` has the answers `condition` and `left_out` instead of `answer`, and a wrong item also says how a caller passes the input (`passed_by`) and whether the check showed that caller (`caller_shown`) |
+| `planted` | Results of the tests of the checking agent, if they have run: the `checker` that was asked (`provider`, `model` and `prompt_sha256`), `statements`, `caller_facts` and `descriptions`, each item with its `kind` and `answer`, and a wrong description with its `error`. `ruled_out_inputs` has the answers `condition` and `left_out` instead of `answer`, and a wrong item also says how a caller passes the input (`passed_by`) and whether the check showed that caller (`caller_shown`). `not_counted` marks a `yes` that the pipeline wouldn't count, because source was missing (`source_missing`) or a direct caller may hand on what it was given (`direct_caller`). For `ruled_out_inputs` it is about the answer `condition` |
 | `causes` | The cause given to each wrong refutation |
 | `corrections` | Labels corrected after results existed. They produce a second result beside the original |
 
@@ -1587,7 +1679,14 @@ The manifest (`appsec-review/formalization-scoring/1`) names the files. Paths ar
   the outcome, the check answers, where the native failure started, and the cost. The outcome `not_tested` needs the
   reason `blocked` or `not_started`. Only CBMC, ESBMC and sanitizers can have it. `harness_by` names the model that
   wrote the harness or test, or that gave the reason for leaving it out. `refused_cost` holds what sessions used up
-  that a model refused to finish. The report shows it apart from the cost.
+  that a model refused to finish. The report shows it apart from the cost. Three more fields are optional:
+    - `favourable` marks a finding that CBMC or ESBMC left undecided, but that counts as rightly refuted
+      [in the reading that is best for them](#which-checks-of-a-tool-count) if it isn't real. The scorer works out
+      every verdict in both readings. If they differ, the verdict is "not enough evidence".
+    - `repeated` lists each harness or test that was corrected once: the finding, what was corrected, and the results
+      of the `first` and the `second` run.
+    - `note` is what a reader has to know about how the answers came about, such as code that changed during a run. The
+      report shows it with the list and beside the verdict.
 - **Planted sets with a mark** (`descriptions` and `ruled_out_inputs`) are scored only if the final set is registered
   and the file has an answer for every item in it. The report says how many items were replaced and how many have a
   native run.
@@ -1764,3 +1863,8 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | At the coordinator's request: 12 more commits are required for every run and two more for DDNet. The repeated tests of `2cf1f5604` and `fe514ea25` passed. Three entries are new, one of them only for runs that continue an earlier round. Such a run now has to be named as one. The plan says what ends a contradiction. The list of functions in the published contract for the console of DDNet was checked and is complete. Labels, lists, outcomes and thresholds are unchanged | Most of the gaps could let a wrong refutation stand. No pipeline or tool result on any finding existed |
 | 2026-12-23 | At the coordinator's request: the repeated tests of `a001e9929`, `63d4fdf18` and `828c4d780` passed. The one of `358f7465d` and `ac5ffb071` found three more gaps, so its entry stays open. Three entries are new: two for runs that continue an earlier round and one for DDNet. The rule for what ends a contradiction is stricter: after a change of the code, a new translator or support library is no longer enough. Labels, lists, outcomes and thresholds are unchanged | Most of the gaps could let a wrong refutation stand. CBMC, ESBMC and the sanitizers were running, and nobody had opened a result |
 | 2026-12-23 | At the coordinator's request: `19c608201` is required for DDNet. Its entry now covers only the check on the whole build. `40b9981d6` and `f0563267c` are required for runs that continue an earlier round, after a repeated test passed. The entry they belong to is closed, and one about values set before `main` is new. The plan names two effects of generated C++ files. Labels, lists, outcomes and thresholds are unchanged | The gaps could let a wrong refutation stand. CBMC, ESBMC and the sanitizers were running, and nobody had opened a result |
+| 2026-12-23 | Registered the script that reads the results of CBMC, ESBMC and the sanitizers, and how it applies the published rules. Changed one rule: if a harness doesn't list a function without a body, the evaluator adds it as a condition, and the finding is no longer undecided just because of that. The best reading for the tools now also covers `shared_check_failed`. At the coordinator's request, one entry for every run is new: findings that report a smaller limit than the one the model checks. Labels, lists, outcomes and thresholds are unchanged | The writers had been told to list only functions that matter, so the old rule would have been unfair to CBMC and ESBMC. The new entry could let a wrong refutation stand. CBMC, ESBMC and the sanitizers were running, and nobody had opened a result |
+| 2026-12-23 | Corrected the mode of the reading script that checks the files, and registered the new SHA-256. Added the hashes of the first 24 DDNet results. Labels, lists, outcomes and thresholds are unchanged | The mode stopped at runs that had not ended yet. CBMC, ESBMC and the sanitizers were running, and nobody had opened a result |
+| 2026-12-23 | At the coordinator's request: one more commit is required for every run, and it still needs a repeated test. Two entries are new: which callers without source stop a `yes` about direct callers, and for DDNet an assumption about third-party libraries that use names a limit rules out. A refutation that needs this assumption is reported with those that rest on third-party code. The coordinator also agreed with the changed rule for functions without a body. Labels, lists, outcomes and thresholds are unchanged | The first two gaps could let a wrong refutation stand. The third blocked refutations without need. CBMC, ESBMC and the sanitizers were running, and nobody had opened a result |
+| 2026-12-23 | At the coordinator's and the design session's request: two more commits are required for every run, one for DDNet and one for runs that continue an earlier round. Each still needs a test or a further part. Two entries are new: findings about a read through an end iterator or from an empty container, and finished Lean results that a repaired run keeps. Until the second is fixed, such a repair must restart the run from that job. Labels, lists, outcomes and thresholds are unchanged | The gaps could let a wrong refutation stand, or keep a result that the repair should have replaced. CBMC, ESBMC and the sanitizers were running, and nobody had opened a result |
+| 2026-12-23 | The scorer now does four things that this plan already promised. It works out every verdict in the reading that is best for CBMC and ESBMC as well, and withholds a verdict that this changes. It lists the harnesses that were corrected, with both results. It shows a note about how a set of answers came about. It counts the `yes` answers in planted tests that the pipeline wouldn't count, which accept nothing. Rules and thresholds are unchanged. The hash of one more DDNet result is registered | These parts were missing. CBMC, ESBMC and the sanitizers were running, and nobody had opened a result |

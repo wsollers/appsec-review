@@ -155,6 +155,12 @@ def test_a_lost_difference_of_the_comparison_is_refused(tmp_path: Path) -> None:
     refused(tmp_path, replace(up, real=lambda _: {A.LEAN_COMPARISON_DISAGREEMENT: {}}), "a record of a wrong model is missing")
 
 
+def test_a_lost_record_of_a_wrong_description_is_refused(tmp_path: Path) -> None:
+    found = called_by(ONE, "parse")
+    row = (A.LEAN_BROKEN_DESCRIPTION, f"{found.ref.sha256}.json", json.dumps(found.to_dict()).encode())
+    refused(tmp_path, first_run(extra=(row,)), "a record of a wrong description is missing")
+
+
 def test_a_setting_may_name_the_saved_file_instead_of_its_folder(tmp_path: Path) -> None:
     before = saved(tmp_path, first_run())
     written = before.settings

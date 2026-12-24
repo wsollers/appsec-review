@@ -440,9 +440,7 @@ def refutation_obstacles(claim: Claim, proposition: FrozenProposition, state: De
                  and (row := state.contract.assumption(item)) is not None and row.internal)
     found.extend(Obstacle(R.OBJECT_STATE_ASSUMED, name, f"{name} is filed as somebody's duty: {text}")
                  for name, text in misfiled_state(ground.stated, state.contract, state.manifest))
-    for used, where in ((ground, state), *((part.ground, part.state) for part in ground.parts)):
-        found.extend(_against_descriptions(used, where, "" if used is ground else
-                                           f"contract {where.contract.contract_id}: "))
+    found.extend(_against_descriptions(ground, state))
     found.extend(_against_models(ground, state, DisagreementKind.DIFFERS))
     found.extend(Obstacle(R.INTERNAL_FACT_NOT_PROVED, name, text) for name, text in _unproved(ground))
     found.extend(Obstacle(R.INTERNAL_FACT_NOT_PROVED, name, text) for name, text in entry_problems(
@@ -479,7 +477,8 @@ def refutation_obstacles(claim: Claim, proposition: FrozenProposition, state: De
 def model_obstacles(proposition: FrozenProposition, state: DecisionState) -> tuple[Obstacle, ...]:
     """Those of ``refutation_obstacles`` that a search for some claim can add while others are decided."""
     ground = Grounds.of(proposition, state)
-    return tuple(row for kind in DisagreementKind for row in _against_models(ground, state, kind))
+    return (*_against_descriptions(ground, state),
+            *(row for kind in DisagreementKind for row in _against_models(ground, state, kind)))
 
 
 def _reported_kinds(claim: Claim, proposition: FrozenProposition, state: DecisionState) -> tuple[ModelErrorKind, ...]:
@@ -560,8 +559,14 @@ def _not_shown_possible(proposition: FrozenProposition, ground: Grounds,
             yield name, f"nothing shows that a library can behave as everything said about {name} requires"
 
 
-def _against_descriptions(ground: Grounds, state: DecisionState, prefix: str) -> Iterable[Obstacle]:
+def _against_descriptions(ground: Grounds, state: DecisionState) -> Iterable[Obstacle]:
     """Descriptions that the code or a real call contradicts, or that nothing confirms. Unknown counts against them."""
+    yield from _against_described(ground, state, "")
+    for part in ground.parts:
+        yield from _against_described(part.ground, part.state, f"contract {part.state.contract.contract_id}: ")
+
+
+def _against_described(ground: Grounds, state: DecisionState, prefix: str) -> Iterable[Obstacle]:
     for body in state.manifest.boundary_functions:
         reason = UndecidedReason.DESCRIPTION_CONTRADICTED if body.contradicted else UndecidedReason.ASSUMPTION_UNCONFIRMED
         for name in sorted(set(body.said_to_end).intersection(ground.assumption_ids)):
@@ -574,7 +579,8 @@ def _against_descriptions(ground: Grounds, state: DecisionState, prefix: str) ->
         elif row.contradictions:
             more = f", and {len(row.contradictions) - 1} more" if len(row.contradictions) > 1 else ""
             yield Obstacle(UndecidedReason.DESCRIPTION_CONTRADICTED, name,
-                           f"{prefix}a real call contradicts {name}: {_contradiction(row.contradictions[0])}{more}")
+                           f"{prefix}a real call contradicts {name}: {_contradiction(row.contradictions[0])}{more}. "
+                           "This ends when the contract describes the function differently")
         elif row.missing:
             contract_id, function_id = row.missing[0]
             more = f" and {len(row.missing) - 1} more" if len(row.missing) > 1 else ""
