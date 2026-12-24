@@ -211,6 +211,25 @@ This also applies to functions that the claimed function calls and to facts abou
 of another contract. A function without compiled code in the build, such as `abort` from the C library, has no
 such check. The independent check judges its assumption.
 
+### Compiled models
+
+A proof needs the compiled model of every function in its component. The [model generation
+job](job_lean_model_generation.md) already compiled them, so this job and `job_lean_fact_proof` take its files over
+instead of compiling them again.
+
+- **Why this is checked so strictly:** The two kernels check a proof against the compiled model. They never see
+  the source of the model, so they would accept a proof about a wrong compiled file.
+- **What has to match:** First each source text is compared with the manifest. A compiled file is then used
+  only if it was made from this text and the same imports, by the same Lean image with the same options, and its
+  SHA-256 is the one in `compiled-models.json`. The digest of that list comes from `summary.json`, not from the list
+  as it lies there.
+- **Anything else is compiled:** A missing or different file costs its own module and those that import it. If the
+  list itself does not fit, Lean compiles everything. That is not a gap.
+- **Where to see it:** `compiled_models` in the job's `result.json` counts the modules that were `compiled` and
+  `reused`. `previous_unusable` has the reason if the list did not fit. `<component>/taken-over-models.json` in
+  the tool files names each module that was taken over, with the SHA-256 of its file. The log of each proof check has the
+  digest of the list and of these names under `taken_over`, or null if nothing was taken over.
+
 ### How a proof is made
 
 A proof consists of groups of lemmas. Each group is about one function and is a Lean module of its own.
@@ -445,7 +464,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `publish` | `publish.decisions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/stage.py#L166) |
+| `publish` | `publish.decisions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/stage.py#L167) |
 
 ### Accepted input declarations
 

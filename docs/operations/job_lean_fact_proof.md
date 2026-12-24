@@ -102,6 +102,8 @@ key here is refused.
 | `lean_fact_round_items` | One file for the run: every fact with its steps, time and model use |
 | `lean_fact_tool_io` | Model requests and answers, every compiled group of lemmas, checker output, container receipts. Protected |
 
+The models are not compiled again, see [Compiled models](job_lean_determination.md#compiled-models).
+
 The steps and costs in `lean-fact-round-items.json` have the same form as those of the determination job, see
 [Reading time and cost](job_lean_determination.md#reading-time-and-cost). A fact belongs to no single
 component, so its row says which contract it was worked on for.
@@ -156,7 +158,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `publish` | `publish.facts` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/stage.py#L166) |
+| `publish` | `publish.facts` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/stage.py#L167) |
 
 ### Accepted input declarations
 
