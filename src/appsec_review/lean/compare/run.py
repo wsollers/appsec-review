@@ -1173,7 +1173,8 @@ class Comparer:
                         answers[a.symbol, a.arguments, a.results].add(a, before, names)
                         before += len(a.new)
             for k in [k for k in range(1, len(p.variants) + 1) if k not in detected and not out_of_time(there)]:
-                shown = [visible(model.get(cid, missing), model.get(cid + "~")) for cid in (f"{n}.{i}.0", f"{n}.{i}.{k}")]
+                shown = [visible(model.get(cid, missing), model.get(cid + "~"), context.buffers)
+                         for cid in (f"{n}.{i}.0", f"{n}.{i}.{k}")]
                 # Two models can stop at bad pointers on one line and still differ in what follows.
                 apparent = not same_outcome(*shown, locate)
                 other = apparent or not same_outcome(here, model.get(f"{n}.{i}.{k}", missing), locate)

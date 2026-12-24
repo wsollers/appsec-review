@@ -86,6 +86,7 @@ OTHER_PATH = "the run that looks for indeterminate values ended or answered diff
 OUTSIDE_READ = "the check for indeterminate values reports a function outside the model"
 
 UNREADABLE = "the program ended in a way that left no memory to read"
+LEFT_UNKNOWN = "nothing shows whether storage was freed that nothing leads to any more"
 
 ANOTHER_ERROR = "the address check stopped at another error, which may come before the read of an indeterminate value"
 
@@ -497,6 +498,8 @@ def same_memory(
             if b != held_byte:
                 return f"block {name} byte {k} is {b} in the model, {held_byte} in native"
     if model.left is None or native.left is None:
+        if model.status in ("ok", "threw") and any(x.isdigit() and x not in pair and x not in own for x in model.regions):
+            doubts.append(LEFT_UNKNOWN)
         if doubts:
             raise Unclear(doubts[0])
         return None
@@ -525,13 +528,22 @@ def _asked(call: Run) -> tuple:
     return call.detail, call.values, call.regions
 
 
-def visible(model: Run, relaxed: Run | None) -> Run:
-    """The part of a model run that a native run can show.
+def visible(model: Run, relaxed: Run | None, buffers: int) -> Run:
+    """The part of a model run that a native run can show. ``buffers`` is the number of buffers of the case.
 
     The model stops where a bad pointer is formed. No sanitizer checks that, so natively only what
-    follows counts. The memory build does check reads of indeterminate values."""
+    follows counts. The memory build does check reads of indeterminate values.
+
+    A program that ended itself does not say natively which heap blocks are left, so those that nothing
+    leads to any more are left out."""
     hidden = model.status == "ub" and model.kind in UNOBSERVED and model.kind != "uninitRead"
-    return relaxed if hidden and relaxed is not None else model
+    run = relaxed if hidden and relaxed is not None else model
+    if run.status != "aborted":
+        return run
+    seen = [name for name in run.regions if not name.isdigit() or int(name) < buffers]
+    for name in seen:
+        seen += dict.fromkeys(x for x, _ in run.regions[name].links.values() if x in run.regions and x not in seen)
+    return replace(run, regions={name: run.regions[name] for name in seen})
 
 
 _ADDRESS = re.compile(r"0x[0-9a-f]+")

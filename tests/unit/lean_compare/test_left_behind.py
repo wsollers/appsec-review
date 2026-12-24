@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from appsec_review.lean.compare.judge import Case, judge, parse, same_outcome
+from appsec_review.lean.compare.judge import LEFT_UNKNOWN, Case, judge, parse, same_outcome, visible
 
 CASE = Case(1, frozenset(), frozenset(), lambda site: None)
 OK = "ok u R 0 b 2 1 0102 ]"
@@ -45,6 +45,19 @@ def test_an_exception_must_be_handled_to_its_end_by_both() -> None:
 @pytest.mark.parametrize(("native", "model"), [(OK, OK + " L 1 24 5"), (OK + " L 0 24 -1", OK)], ids=["native", "model"])
 def test_a_side_that_cannot_tell_what_is_left_says_nothing(native: str, model: str) -> None:
     assert verdict(native, model)[0] == "value"
+    # The model has a block that nothing leads to, freed or not, and nothing can check that.
+    for block in (" R 5 b 4 0 - ]", " R 5 b 4 1 01020304 ]"):
+        shown = model.replace(OK, OK + block)
+        assert verdict(native, shown) == ("inconclusive", LEFT_UNKNOWN)
+
+
+@pytest.mark.parametrize(
+    ("argument", "same"), [("0102", True), ("pp" * 8 + " 0 5 0", False)], ids=["unreachable", "in-an-argument"])
+def test_a_program_that_ended_itself_shows_only_the_blocks_that_something_leads_to(argument: str, same: bool) -> None:
+    size = 2 if same else 8
+    freed, live = (parse(f"1 aborted abort R 0 b {size} 1 {argument} ] R 5 b 4 {end} ]")[1] for end in ("0 -", "1 01020304"))
+    assert not same_outcome(freed, live, lambda site: site)
+    assert same_outcome(visible(freed, None, 1), visible(live, None, 1), lambda site: site) is same
 
 
 @pytest.mark.parametrize(

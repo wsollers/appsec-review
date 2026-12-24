@@ -94,6 +94,14 @@ int resolved(const char *host) {
   return n;
 }
 
+void stopped(int x) {
+  int *p = static_cast<int *>(malloc(4));
+  if (!p) return;
+  *p = pay(x);
+  free(p);
+  abort();
+}
+
 int *latest;
 void refresh();
 int current() {
@@ -164,6 +172,23 @@ def test_a_wrong_use_of_a_new_object_is_noticed(comparer: Comparer, name: str) -
     assert r.agreed > sum(r.inconclusive.values())
     assert r.untried.get(called, ()) == () and r.covered == r.regions
     assert [(c.name, c.detected) for c in r.wrong_models] == [(wrong, True)]
+
+
+def test_a_right_model_that_frees_a_new_object_is_tested(comparer: Comparer) -> None:
+    (r,) = comparer.compare(UNIT, ["opened"], count=300, seed=1)
+    assert (r.reason, r.mismatches, dict(r.failed)) == ("", [], {})
+    assert FREE in [c.name for c in r.wrong_models if c.detected]
+    assert r.tested and FREE not in r.unjudged
+
+
+def test_a_lost_free_before_the_program_ends_is_not_judged(comparer: Comparer) -> None:
+    """Natively nothing shows what a program that ended itself had freed."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(run, "choose", with_wrong(FREE))
+        (r,) = comparer.compare(UNIT, ["stopped"], count=40, seed=1)
+    assert (r.reason, r.mismatches, dict(r.failed)) == ("", [], {})
+    assert r.agreed > sum(r.inconclusive.values())
+    assert (r.unjudged, r.unexercised, r.wrong_models) == ([FREE], [], [])
 
 
 @pytest.mark.parametrize("name", ["resolved", "current"])

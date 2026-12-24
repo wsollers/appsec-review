@@ -35,8 +35,8 @@ the inputs that were tried. Three lists of wrong models show how strong that evi
 - `undetected_controls`: they behaved differently on an input that could be judged, and the comparison did not
   notice. One of these is enough for `none`.
 - `unexercised_controls`: they behaved the same on every input.
-- `unjudged_controls`: they behaved differently, but only on inputs that could not be judged. Nobody knows
-  whether the comparison would notice such an error.
+- `unjudged_controls`: they behaved differently, but only on inputs that could not be judged or in a way that
+  no input could show. Nobody knows whether the comparison would notice such an error.
 
 A wrong model usually replaces one rule of the function's model, such as an addition that subtracts. Where
 no rule fits, as in a function that returns its argument, the wrong models run the right one and then
@@ -59,8 +59,11 @@ could not start. Such a record says nothing about the function, and the next rou
   here. Storage counts if the function requested it with `new`, `malloc`, `calloc` or `realloc`, or if an outside
   function handed it over. What an outside function allocates and keeps for itself is on neither side.
 
-The last part is left out when the function makes more than 4,096 allocations, or when it ends with an exception
-whose destructor is the project's own.
+The last part can't be compared when the function makes more than 4,096 allocations, or when it ends with an
+exception whose destructor is the project's own. If the model has storage that nothing reaches any more, freed or
+not, such an input is inconclusive.
+A program that ended itself doesn't show what it had freed. A wrong model that only forgets a `free` before that
+point is therefore listed under `unjudged_controls`, unless something still leads to the storage.
 
 ### Which lines the inputs reached
 
