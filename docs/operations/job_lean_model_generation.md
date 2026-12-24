@@ -911,7 +911,8 @@ the caller and gives only results that the standard or the named version of the 
 
 A model checks every access against the whole object. It checks the end of a member only where it knows for which
 member the pointer was made. `unchecked_limits` in the manifest lists the other accesses of a function and of what
-it calls. While the list is not empty, no out-of-bounds finding about the function can be refuted.
+it calls. While the list is not empty, no out-of-bounds finding about the function can be refuted. Accesses that
+only leave an element of an array have [a list of their own](#accesses-that-may-run-into-the-next-element-of-an-array).
 
 | Access | Not in the list if |
 | --- | --- |
@@ -942,6 +943,43 @@ These stay in the list even if they are fine:
   behind a pointer that it reads from memory, such as `ptr(arg1 + 8)`, while a pointer into a member may be there
 - an access through a pointer that an outside function returned or stored, if the function could reach a member. Memory
   that it changes may hold such a pointer unless the description says `plain` about it or it is shorter than a pointer
+
+### Accesses that may run into the next element of an array
+
+`unchecked_elements` lists each access that starts in one element of an array and may run into the next one, for
+example `memset(&rows[i], 0, n)`. The model reports no error there while the access stays in the array, so a finding
+such as "writes past row `i`" can only be refuted if this list is empty too. Other out-of-bounds findings don't need
+it. The rows look like those of `unchecked_limits`, and a place that is on that list isn't repeated. If the function
+has `own_objects`, both lists hold only under the condition described above. A manifest from
+before this list has no such field, which means that nobody looked.
+
+Only elements that are objects or arrays count, not single numbers, characters or pointers. A pointer declared as
+`Row *` can always lead to one of many rows.
+
+| Access | In the list |
+| --- | --- |
+| Library function with a length, also in a called function, such as `memcpy(&rows[i], from, n)` | Unless the length is constant or bounded, and fits into the rest of the element |
+| Access through a pointer of another type that was made from the element, such as `((char *)&rows[i])[j]` | Unless the distance is constant or bounded, and fits |
+| Call of a function outside the model that gets a pointer to an element | Unless the contract describes the function, and each range it names fits into the element |
+| Moving by whole elements, such as `(&rows[i])[1]`, or a loop with `++p` | No, the code means the other element |
+| Library function that starts at the array itself and has exactly its size, such as `memset(rows, 0, sizeof rows)` | No, the code means the whole array |
+| Access through a named part of the element, such as `rows[i].name[j]` | No. It can only leave the element by leaving that part, which the model reports or `unchecked_limits` lists. |
+| An object that is certainly alone in its memory, such as a single variable | No, the model reports what leaves it |
+
+These are in the list even if they are fine:
+
+- several elements at once if the code doesn't name an array, such as `memset(rows, 0, n * sizeof(Row))` with `Row *rows`
+- an access through a pointer in memory after a call of an outside function that may have stored a pointer to an element
+- a conversion to a derived class that has no variable and no method in the file
+
+The list can't show these, so they need the reader's attention:
+
+- **Rows without a type:** in `long cells[64]` used as 8 rows of 8, nothing in the compiled code says where a row ends.
+- **A plain pointer from outside:** a `char *` or `void *` that the function receives may lead into an element of
+  its caller. Only a claim about the caller shows that place.
+- **A conversion to a derived class** is taken at its word: `static_cast<RowNode *>(node)` counts as a whole `RowNode`.
+
+### Pointers that come from memory
 
 `uses_stored_pointers` says whether the function, or anything it calls, uses memory through a pointer that it reads
 from memory, makes from a number, or gets from outside the model. It is `false` only when every access goes through a

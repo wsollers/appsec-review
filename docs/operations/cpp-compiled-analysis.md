@@ -242,6 +242,10 @@ executor, capture, and handoff identities. An Infer image or adapter change affe
 fingerprints only; a compile identity invalidates the dependent compiled, AST, IR, Infer, and binary
 branches, and, through the accepted scope identity, the independent clangd and Joern jobs. Cross-language CodeQL has its own database and query checkpoints.
 
+The job runs the checkout's `containers/tools/native-cpp/native.py`, not the copy in the image, so that file's
+SHA-256 is the job's input identity. A change to it alone makes the resume plan show `RUN` with the reason
+`input identity changed`, also for a run whose accepted attempt was recorded without this identity.
+
 
 ## Tuning and whole-job recovery: `job_cpp_compiled_analysis`
 

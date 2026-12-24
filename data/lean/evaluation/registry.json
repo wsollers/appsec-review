@@ -28,7 +28,33 @@
         "model_reading": "23b792d09762f573eecc000935371f099c3201fa15550d3561a6ffec49c18afa"
       },
       "baseline_files_sha256": "e6d87f9518c273c968efbdda220132bc49e9fb9efdd01600d51be20a8f510f1a",
-      "sorted_conditions_sha256": "7bc6d8be2e73cf4a4efb9e107894ca7d9a168c3fe29beaf83cdf264159bc7784"
+      "sorted_conditions_sha256": "7bc6d8be2e73cf4a4efb9e107894ca7d9a168c3fe29beaf83cdf264159bc7784",
+      "tool_results_sha256": {
+        "DN-054E66": "598669d2d85406f5da168260066ea4bb75727e6d4593d8f323d056dba6f3a56c",
+        "DN-0A8BE9": "be2fc49da610c1df7aed7d450f3e029984fdc432f24fecffc445f322a6d488f4",
+        "DN-0AEB48": "dd2aaf201b795d0c03efd6b9cf1110f6ca1c594bc3b91ce940b583c503e8447d",
+        "DN-0F8E41": "3444bc722aa547b138a3f2269b35d8581952bc3eac8277970d1f485bdbd60422",
+        "DN-1E66AC": "d21cd269cec46511ef54bf6d83dca46b7f6bf5a9ba5bf42096d384c6636219cf",
+        "DN-1EE31B": "071ffca006822d4ac8a72b515b4eb7adbde1395be21163984306de098d208da6",
+        "DN-2414A0": "3873b52cb8a49bd0f7eca615bfb3556b68d8f8dd4ca71ffd0d9665a51362b79a",
+        "DN-2A6D90": "1c6d6c3d15eeb2097ee5e14da8dae5b39bc986d7d7e6c949330cf3a54514f854",
+        "DN-5869BB": "52c9ae5b47b482dcb807240a2eb5fe02d8c6daa98d0d9be1a4edb947e55e51aa",
+        "DN-73A56D": "3aa75d6b2dffffdeadc5b77eeb5d0402fc5422a6e8e18770176d185ff7bbd841",
+        "DN-75A81A": "2ed731a3434c6410ba541aae8739349feee00d953a525b36293fd9098118678d",
+        "DN-7FAA89": "4b620afa8f96b868b136917660b06001d70c2038c61936cf8429a27c273a779e",
+        "DN-84ED6B": "cf52e26396c35b30544d171177979792d0abb3c102024271829a8deae508b2be",
+        "DN-8C2C92": "a930780df8f43fd4c48ec28730f19fc7e0d9db101e38a9dd4637cdcb6f76dcbf",
+        "DN-975F28": "547052469ac05ecaf69f29bc16dd4c57ab82e06495c24a4f3dd0bf88871fd49d",
+        "DN-97C5CD": "f7832561ca979d5b74c10a6fb086540c2a0690902ba25cfc3a0db3285b6bd2e4",
+        "DN-AC3534": "7bfd67e805ad0ddc7c37972fe5f60b13e460230e75fa6ba5a2b7482d34c61b61",
+        "DN-B51BBB": "2063f8770e4eee81978df36d2c007e975f42a29434746bbd91030689f25e4a6a",
+        "DN-BC5F71": "1377b3f0d607968f9c157ce96dda6c483601f9e8d0a03f925ca82214c8b73bb2",
+        "DN-C568DE": "bf4899bffe1f6c9cb434643767fcf12d03c68decc99e5f8c71343d32d0ca4b4f",
+        "DN-C7DC36": "d80c03d2868ade2e9a4a01c6e579017dba3f46c5f42c0e2205a81d38f261519b",
+        "DN-EA7BB5": "4a0cb13b872d68a464ce9912addb52bebcc1bb0f10b70beac10f4df488f02f02",
+        "DN-F3E9AB": "ceb2531269d912f371f85ce80502c867b9bf82eac5f0265e76481c9265223d7a",
+        "DN-FB99FC": "bf30f5849dc2f480f352263d2174f3695559682f78d4cffb9a35fe5b65aae10b"
+      }
     },
     {
       "list_id": "smoke-cpp-hard-r0",
@@ -259,6 +285,9 @@
       "commit": "ac5ffb071e2b8685038523011fc0a909fe238625"
     },
     {
+      "commit": "561f4f40675fb8daf655eb2f9579f90330e32501"
+    },
+    {
       "commit": "fd89b5e7387bb9f1f19a900f71da7ea06f22deb6",
       "target": "ddnet"
     },
@@ -328,7 +357,11 @@
     },
     {
       "commit": null,
-      "still_missing": "the fix for three more gaps that the repeated test of 358f7465d and ac5ffb071 found in the question about callers, and another repeated test"
+      "still_missing": "a passed repeated test of 561f4f406, which fixes three more gaps in the question about callers"
+    },
+    {
+      "commit": null,
+      "still_missing": "the change of which callers without source stop a yes to a condition about direct callers, and its test. The statement check isn't final before that"
     },
     {
       "commit": null,
@@ -345,6 +378,10 @@
     {
       "commit": null,
       "still_missing": "the fix so that a description that a real function broke during the search stops every finding that rests on it, not only those whose functions the searched one can reach. If the list of differences of one contract is damaged and its record is missing, no claim of another contract may be refuted either"
+    },
+    {
+      "commit": null,
+      "still_missing": "the fix so that 'no undefined behavior' doesn't refute a finding whose reported limit is smaller than the one the model checks: an access from one array element into the next, or the use of memory that is allocated but not in use. A repeated test follows"
     },
     {
       "commit": null,
@@ -390,6 +427,11 @@
       "commit": null,
       "target": "ddnet",
       "still_missing": "the fix so that files that one tool of DDNet compiles a second time with other options no longer count as not compiled"
+    },
+    {
+      "commit": null,
+      "target": "ddnet",
+      "still_missing": "the change so that uses of the names behind the limits stream-buffers, no-jump-out and no-cancellation inside third-party libraries become a named assumption, and its test"
     }
   ],
   "other_projects_image": {

@@ -239,7 +239,7 @@ class SnapshotInventory(Document):
             raise ValueError("inventory.unit_count is smaller than the number of incomplete units")
         known = unique_by(result.functions, lambda row: row.key, "inventory.functions")
         for row in result.functions:
-            missing = sorted(set(row.callees) - known.keys())
+            missing = sorted(key for key in row.callees if key not in known)
             if missing:
                 raise ValueError(f"inventory function {row.key} calls {missing[0]}, which is not listed; "
                                  "list functions without a body under external_callees")
