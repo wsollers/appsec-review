@@ -8,7 +8,8 @@ a vector or in an empty ``std::optional``.
 A finding about that can sound like almost anything: a null pointer is used, a session was removed, the code assumes
 that a player exists, or an iterator is released twice. So where the code reads such an element without a check,
 every claim counts, except one that is only about a calculation. ``v[0]`` is such a read as much as ``front()`` is,
-and after ``clear()`` or ``pop_back()`` it still finds the removed element.
+and after ``clear()`` or ``pop_back()`` it still finds the removed element. ``v.erase(std::find(...))`` counts too: if
+nothing was found, it removes the last element. Removing a range does not count, because an empty one removes nothing.
 
 This is needed only as long as the generated models do not check these reads themselves.
 """
@@ -34,7 +35,7 @@ _READS_ELEMENTS = re.compile(
     r"__gnu_cxx::__normal_iterator::operator(?:\*|->|\[\])|std::_(?:Deque|Bit)(?:_const)?_iterator::operator(?:\*|->|\[\])"
     r"|std::(?:vector|deque|span|basic_string_view|queue|stack|priority_queue|(?:__cxx11::)?basic_string)::(?:front|back|top|pop\w*)"
     r"|std::(?:vector|deque|span|basic_string_view|valarray)::(?:operator\[\]|data)|std::basic_string_view::c?begin"
-    r"|std::(?:data|c?begin)|std::ranges::\w+::_C?(?:Data|Begin)::operator\(\)"
+    r"|std::(?:vector|deque)::erase|std::(?:data|c?begin)|std::ranges::\w+::_C?(?:Data|Begin)::operator\(\)"
     r"|std::(?:optional|expected)::(?:operator(?:\*|->)|error)")
 _NODES = re.compile(r"std::(?:__cxx11::)?(?:_Rb_tree|_List_|_Fwd_list_|list::|forward_list::)")
 _NODE_HEADERS = frozenset({"stl_tree.h", "stl_list.h", "list.tcc", "forward_list.h", "forward_list.tcc"})
@@ -52,11 +53,16 @@ def is_library(function: ModelFunction) -> bool:
     return function.outside is not None and _LIBRARY.match(function.qualified_name) is not None
 
 
+def _name(function: ModelFunction) -> str:
+    name = without_arguments(function.qualified_name)
+    return f"{name} of a range" if name.endswith("::erase") and any(row.name == "last" for row in function.parameters) else name
+
+
 def called_directly(function: ModelFunction, manifest: ModelManifest) -> tuple[str, ...]:
     """The functions of the standard library that code outside it calls. What the library does inside is not meant."""
-    names = {row.function_id: row.qualified_name for row in manifest.functions}
+    names = {row.function_id: _name(row) for row in manifest.functions}
     callers = [row for row in manifest.closure(function.function_id) if not is_library(row)]
-    found = {without_arguments(names.get(item, "")) for row in callers for item in row.callees}
+    found = {names[item] for row in callers for item in row.callees if item in names}
     found |= {f"std::basic_string::{of[2][:int(of[1])]}" for row in callers for item in row.assumption_ids
               if (of := _OF_STRING.match(item))}
     return tuple(sorted(filter(_LIBRARY.match, found)))
