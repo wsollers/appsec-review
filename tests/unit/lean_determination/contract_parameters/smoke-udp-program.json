@@ -8,19 +8,27 @@
     "main": "argc:32 argv:Ptr"
   },
   "outside": {
+    "_ZNSolsEt": "ptr (ptr, i16)",
     "_ZNSt6chrono3_V212system_clock3nowEv": "i64 ()",
+    "_ZStlsISt11char_traitsIcEERSt13basic_ostreamIcT_ES5_PKc": "ptr (ptr, ptr)",
     "__errno_location": "ptr ()",
     "__isoc23_strtol": "i64 (ptr, ptr, i32)",
     "__isoc23_strtoll": "i64 (ptr, ptr, i32)",
     "__isoc23_strtoull": "i64 (ptr, ptr, i32)",
+    "__isoc99_sscanf": "i32 (ptr, ptr, ptr)",
     "close": "i32 (i32)",
+    "connect": "i32 (i32, ptr, i32)",
     "fcntl": "i32 (i32, i32, i32)",
+    "freeaddrinfo": "void (ptr)",
+    "getaddrinfo": "i32 (ptr, ptr, ptr, ptr)",
     "getenv": "ptr (ptr)",
+    "getsockopt": "i32 (i32, i32, i32, ptr, ptr)",
     "inet_ntop": "ptr (i32, ptr, ptr, i32)",
     "ntohs": "i16 (i16)",
     "poll": "i32 (ptr, i64, i32)",
     "recv": "i64 (i32, ptr, i64, i32)",
     "send": "i64 (i32, ptr, i64, i32)",
+    "socket": "i32 (i32, i32, i32)",
     "strtod": "double (ptr, ptr)"
   }
 }

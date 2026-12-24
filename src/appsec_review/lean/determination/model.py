@@ -983,21 +983,59 @@ class ReplacedCalls:
     ``recorded`` counts answers that the real function had given to the same call. ``chosen`` counts
     answers that were picked because they satisfy the description. Both count agreed inputs only, so a
     function with neither was never part of the evidence.
+
+    ``assumption_id`` is the description of the function. Where several are about it, as when files declare
+    it with different types, ``assumption_ids`` has them all instead. ``untried`` has the clauses that chosen
+    answers may never have used: the evidence doesn't show what the caller does when the function does that.
     """
 
     symbol: str
     assumption_id: str | None
     recorded: int
     chosen: int
+    assumption_ids: tuple[str, ...] = optional_field(())
+    untried: tuple[str, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> ReplacedCalls:
         read = Fields(raw, where)
         result = cls(read.text("symbol", 5000), read.optional("assumption_id", read.identifier),
-                     read.integer("recorded"), read.integer("chosen"))
+                     read.integer("recorded"), read.integer("chosen"),
+                     read.optional("assumption_ids", lambda name: read.scalars(name, "identifier")) or (),
+                     read.optional("untried", lambda name: read.scalars(name, "text")) or ())
         read.done()
-        if result.chosen and result.assumption_id is None:
+        if result.assumption_ids and (result.assumption_id is not None or len(result.assumption_ids) < 2):
+            raise ValueError(f"{where} has to name one assumption about {result.symbol}, or several")
+        if result.chosen and result.assumption_id is None and not result.assumption_ids:
             raise ValueError(f"{where} has chosen answers for {result.symbol}, which no assumption describes")
+        if result.untried and not result.chosen:
+            raise ValueError(f"{where} has no chosen answers for {result.symbol}, so none left anything untried")
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class Rechecked:
+    """What came of running the input of a ``ModelDisagreement`` again, with the digest ``disagreement``.
+
+    Without ``problem`` the model did what the native code does. ``functions`` are then the modeled
+    functions that ran for the input, or None if nobody recorded them. ``problem`` says why there is no
+    answer, for example because the input no longer fits the parameters.
+    """
+
+    disagreement: str
+    functions: tuple[str, ...] | None = optional_field(None)
+    problem: str | None = optional_field(None)
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> Rechecked:
+        read = Fields(raw, where)
+        result = cls(
+            read.sha256("disagreement"),
+            read.optional("functions", lambda name: read.scalars(name, "identifier", limit=MODEL_LIST_LIMIT, minimum=1)),
+            read.optional("problem", read.text))
+        read.done()
+        if None not in (result.functions, result.problem):
+            raise ValueError(f"{where} says which functions ran although there is no answer")
         return result
 
 
@@ -1018,8 +1056,8 @@ class TestedEvidence:
     ``unjudged_controls`` behaved differently only on inputs without a verdict. Neither says anything
     about the comparison, so they are not counted.
 
-    ``rechecked`` has the digest of each ``ModelDisagreement`` whose input was run again, with a model
-    that now does what the native code does. Only that shows that a new model has removed it.
+    ``rechecked`` says for each ``ModelDisagreement`` whose input had to run again what came of it. Only
+    that shows that a new model has removed it. A new difference is a record of its own and not here.
     """
 
     generator: str
@@ -1037,7 +1075,7 @@ class TestedEvidence:
     unexercised_controls: tuple[str, ...]
     transcript_sha256: str
     replaced: tuple[ReplacedCalls, ...] = optional_field(())
-    rechecked: tuple[str, ...] = optional_field(())
+    rechecked: tuple[Rechecked, ...] = optional_field(())
     unjudged_controls: tuple[str, ...] = optional_field(())
 
     @classmethod
@@ -1053,11 +1091,12 @@ class TestedEvidence:
             read.scalars("undetected_controls", "text"), read.scalars("unexercised_controls", "text"),
             read.sha256("transcript_sha256"),
             read.optional("replaced", lambda name: read.items(name, ReplacedCalls.from_mapping, limit=MODEL_LIST_LIMIT)) or (),
-            read.optional("rechecked", lambda name: read.scalars(name, "sha256")) or (),
+            read.optional("rechecked", lambda name: read.items(name, Rechecked.from_mapping, limit=MODEL_LIST_LIMIT)) or (),
             read.optional("unjudged_controls", lambda name: read.scalars(name, "text")) or (),
         )
         read.done()
         unique_by(result.replaced, lambda row: row.symbol, f"{where}.replaced")
+        unique_by(result.rechecked, lambda row: row.disagreement, f"{where}.rechecked")
         unique_by(result.agreed_errors, lambda row: row.error_kind.value, f"{where}.agreed_errors")
         unique_by(result.inconclusive, lambda row: f"{row.error_kind or 'none'}: {row.reason}",
                   f"{where}.inconclusive")
@@ -1183,16 +1222,42 @@ class DescriptionTests(Document):
 
 
 @dataclass(frozen=True, slots=True)
+class RanFunction:
+    """A modeled function that ran for an input, with the digests of its own code and of its model then."""
+
+    function_id: str
+    linkage_name: str
+    unit: str | None
+    body_sha256: str
+    model_sha256: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> RanFunction:
+        read = Fields(raw, where)
+        result = cls(read.identifier("function_id"), read.symbol("linkage_name"), read.optional("unit", read.path),
+                     read.sha256("body_sha256"), read.sha256("model_sha256"))
+        read.done()
+        return result
+
+    @property
+    def key(self) -> str:
+        return symbol_key(self.linkage_name, self.unit)
+
+
+@dataclass(frozen=True, slots=True)
 class ModelDisagreement(Document):
     """An allowed input on which the compiled code did something that its model does not do.
 
-    A search for a counterexample found it, so the comparison of the function had missed it. The model
-    is wrong there, or the test around the native code is. Either way no proof about the model counts.
-    It is about the code with the closure digest ``code_sha256``, in every contract that models it.
+    A search for a counterexample or a comparison found it. A model is wrong there, or the test around the
+    native code is. Either way no proof about the models that ran counts, in any contract that has them.
 
-    ``claim`` is the one whose search found it. ``case`` is the input as the native test program reads
-    it, or null when it was not kept, and then nobody can run it again. ``seen`` says what differed.
-    ``model_sha256`` is the model that was wrong.
+    ``functions`` starts with the function that was run. If ``traced`` is true, the others are the modeled
+    functions that ran for the input. Otherwise nobody recorded them, and they are all that it can reach.
+    ``code_sha256`` is the closure digest of the first one, and ``test_sha256`` the test program.
+
+    ``claim`` is the one whose search found it, or null when a comparison did. ``case`` is the input as the
+    native test program reads it, or null when it was not kept, and then nobody can run it again. ``seen``
+    says what differed.
     """
 
     SCHEMA: ClassVar[str] = MODEL_DISAGREEMENT_SCHEMA
@@ -1201,11 +1266,11 @@ class ModelDisagreement(Document):
     snapshot: SnapshotRef
     kind: DisagreementKind
     contract_id: str
-    function_id: str
-    function_key: str
     code_sha256: str
-    model_sha256: str
-    claim: DocumentRef
+    test_sha256: str
+    functions: tuple[RanFunction, ...]
+    traced: bool
+    claim: DocumentRef | None
     case: str | None
     seen: str
     log_sha256: str | None
@@ -1216,12 +1281,24 @@ class ModelDisagreement(Document):
         read.schema(cls.SCHEMA)
         result = cls(
             read.identifier("disagreement_id"), read_snapshot(read), read.enum("kind", DisagreementKind),
-            read.identifier("contract_id"), read.identifier("function_id"), read.text("function_key", 5000),
-            read.sha256("code_sha256"), read.sha256("model_sha256"), read_ref(read, "claim"),
+            read.identifier("contract_id"), read.sha256("code_sha256"), read.sha256("test_sha256"),
+            read.items("functions", RanFunction.from_mapping, limit=MODEL_LIST_LIMIT, minimum=1), read.boolean("traced"),
+            read.optional("claim", lambda name: DocumentRef.from_mapping(read.take(name), f"disagreement.{name}")),
             read.optional("case", lambda name: read.text(name, CASE_LIMIT)), read.text("seen", 4000),
             read.optional("log_sha256", read.sha256))
         read.done()
+        unique_by(result.functions, lambda row: row.function_id, "disagreement.functions")
+        unique_by(result.functions, lambda row: row.key, "disagreement.functions")
         return result
+
+    @property
+    def function_id(self) -> str:
+        """The function that was run."""
+        return self.functions[0].function_id
+
+    @property
+    def model_sha256(self) -> str:
+        return self.functions[0].model_sha256
 
     @property
     def ref(self) -> DocumentRef:
