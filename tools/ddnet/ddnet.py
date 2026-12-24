@@ -38,7 +38,7 @@ MODEL_JOBS = ("job_target_analysis_plan", "job_project_build", "job_dependency_i
 # The review itself. No run here reaches these jobs, but the connectivity job of a run that is not
 # collection-only asks for the model of every job that is on.
 REVIEW_JOBS = ("job_independent_review_club", "job_poc_generation", "job_lean_finding_verification",
-               "job_remediation_planning", "job_remediation_validation")
+               "job_remediation_planning", "job_remediation_validation", "job_source_only_judgment")
 REVIEW_MODELS = r"(?m)^\[jobs\.job_inference_security_review\.settings\.models\.\w+\]$"
 HISTORY_JOB = "job_source_history_analysis"
 LEAN_JOB = "job_lean_model_generation"

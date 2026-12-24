@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from appsec_review.lean.extract.boundary import bounded_program
+from appsec_review.lean.extract.elements import ElementLimits
 from appsec_review.lean.extract.inventory import Origins
 from appsec_review.lean.extract.library import Key
 from appsec_review.lean.extract.limits import UNDESCRIBED, Limits, Place
@@ -28,11 +29,11 @@ def test_kept_facts_change_nothing_but_the_work(tmp_path: Path, monkeypatch: pyt
             for row in pinned.assumptions]
     pinned = replace(pinned, assumptions=tuple(said))
     program = bounded_program(contract, code.program)
-    asked: Counter[Key] = Counter()
+    asked: Counter[tuple[type[Limits], str]] = Counter()
     places = Limits.places
 
     def counted(self: Limits, key: Key, own: Any = None, described: Any = UNDESCRIBED) -> list[Place]:
-        asked[key] += 1
+        asked[type(self), key[1]] += 1
         return places(self, key, own, described)
 
     monkeypatch.setattr(Limits, "places", counted)
@@ -57,7 +58,8 @@ def test_kept_facts_change_nothing_but_the_work(tmp_path: Path, monkeypatch: pyt
     ]
     kept = [make(c, facts, **given) for c, given, _ in cases]
     # The description of ``puts`` can matter only for the two functions that reach it.
-    assert {key[1]: times for key, times in asked.items()} == dict.fromkeys(everything, 1) | {"next": 2, "last": 2}
+    once = dict.fromkeys(everything, 1) | {"next": 2, "last": 2}
+    assert asked == {(kind, name): times for kind in (Limits, ElementLimits) for name, times in once.items()}
 
     for (c, given, expected), package in zip(cases, kept, strict=True):
         assert modeled(package) == expected

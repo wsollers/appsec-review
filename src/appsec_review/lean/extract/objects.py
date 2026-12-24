@@ -60,6 +60,8 @@ CELLS = 200
 SMALL_CELLS = 24
 #: More objects in one place than this are described by one group.
 MANY = 48
+#: This many are described by groups at once, before other places get a copy of them.
+HUGE = 400
 #: Fewer objects of one size than this are not worth a group.
 FEW = 6
 #: A place holds at most this many groups for objects of one size.
@@ -214,6 +216,7 @@ class Objects:
         #: For these places: the places that they are known to have.
         self.under: dict[int, set[int]] = defaultdict(set)
         self.big: dict[int, None] = {}
+        self.huge: dict[int, None] = {}
         self.instances: dict[tuple[str, str], Instance] = {}
         self.fixed: dict[tuple[Thing, Shift], int] = {}
         self.accesses: list[tuple[str, Effect, int]] = []
@@ -398,13 +401,18 @@ class Objects:
             if waiting is not None:
                 waiting -= covered
             new = {p for p in new if p in tokens or not self.within(p, tokens)}
-        now |= new
-        if waiting is None:
-            self.fresh[n] = new
+        if not now:
+            now = self.points[n] = self.fresh[n] = new  # one set for both until it is passed on
         else:
-            waiting |= new
+            now |= new
+            if waiting is None:
+                self.fresh[n] = new
+            else:
+                waiting |= new
         if len(now) > MANY or tokens:
             self.big[n] = None
+        if len(now) > HUGE:
+            self.huge[n] = None
 
     def edge(self, a: int, b: int) -> None:
         a, b = self.find(a), self.find(b)
@@ -556,10 +564,11 @@ class Objects:
         now = self.points[n]
         gone = {*single, *(q for q in held if self.places[q][0] is not group)}
         tokens -= now
-        fresh = (self.fresh.pop(n, set()) - gone) | tokens
+        waiting = self.fresh.pop(n, None)
+        self.points[n] = (now - gone) | tokens
+        fresh = self.points[n] if waiting is now else ((waiting or set()) - gone) | tokens
         if fresh:
             self.fresh[n] = fresh
-        self.points[n] = (now - gone) | tokens
         self.grouped[n] = (self.grouped.get(n, set()) - gone) | tokens
 
     def chosen(self, sort: object, single: list[int], held: list[int]) -> Group:
@@ -797,6 +806,8 @@ class Objects:
                 new = self.fresh.pop(n, None)
                 if new is None:
                     continue
+                if new is self.points[n]:
+                    new = set(new)
                 self.steps += 1
                 self.spend(len(new) * (1 + len(self.out.get(n, ()))))
                 for b in self.out.get(n, ()):
@@ -813,9 +824,13 @@ class Objects:
 
     def prepare(self) -> None:
         while self.waiting or self.big:
-            while self.waiting:
+            while self.huge:  # before a new link copies all of it again
+                n = self.huge.popitem()[0]
+                self.big.pop(n, None)
+                self.compress(n)
+            if self.waiting:
                 self.link(self.waiting.pop())
-            while self.big and not self.waiting:
+            elif self.big:
                 self.compress(self.big.popitem()[0])
             if len(self.linked) > self.links + MERGE:
                 self.merge()
@@ -880,6 +895,7 @@ class Objects:
             out.update(dict.fromkeys(self.out.pop(n, ())))
             rules.update(self.rules.pop(n, {}))
             self.big.pop(n, None)
+            self.huge.pop(n, None)
             self.same[n] = one
             self.points[n] = set()
         for q in held:
@@ -887,12 +903,14 @@ class Objects:
         now = {p for p in now if not self.within(p, held)}
         self.points[one] = now
         self.out[one] = [b for b in dict.fromkeys(map(self.find, out)) if b != one]
-        if now - passed:
-            self.fresh[one] = now - passed
+        if fresh := now - passed if passed else now:
+            self.fresh[one] = fresh
         if held & now:
             self.grouped[one] = held & now
         if len(now) > MANY or held:
             self.big[one] = None
+        if len(now) > HUGE:
+            self.huge[one] = None
 
     def start(self, key: str) -> None:
         """A function that the system calls."""
@@ -943,7 +961,7 @@ class Objects:
             if e.shift == ZERO:
                 self.edge(first, dst)  # type: ignore[arg-type]
             else:
-                self.rule(first, e.what or "move", dst, e.shift)  # type: ignore[arg-type]
+                self.rule(first, e.what or ("step" if _stays_inside(e) else "move"), dst, e.shift)  # type: ignore[arg-type]
         elif op in ("load", "text"):
             self.rule(first, op, dst, _is_aligned(e))  # type: ignore[arg-type]
         elif op == "store":
@@ -988,13 +1006,17 @@ class Objects:
     def apply(self, rule: tuple, new: set[int]) -> None:
         kind = rule[0]
         places = self.places
-        if kind in ("move", "bucket"):
+        if kind in ("move", "step", "bucket"):
             _, dst, by = rule
             moved = set()
             for p in new:
                 thing, at = places[p]
-                stays = thing.kind in ("constant", "library") or kind == "bucket" and at != ZERO
-                moved.add(p if stays else self.place(thing, at.plus(by)))
+                if thing.kind in ("constant", "library") or kind == "bucket" and at != ZERO:
+                    moved.add(p)
+                    continue
+                at = at.plus(by)
+                if kind == "move" or _reaches(thing, at):
+                    moved.add(self.place(thing, at))
             self.add_few(dst, moved)
         elif kind in ("load", "text"):
             for p in new:
@@ -1288,6 +1310,17 @@ class _Constant(Reader):
 
 def _inside(thing: Thing, at: Shift, size: int | None) -> bool:
     return thing.size is None or at.meets(size, ZERO, thing.size)
+
+
+def _stays_inside(e: Effect) -> bool:
+    """Whether the result of a move is undefined unless it is an address in the object or its end."""
+    return e.ins is not None and e.ins.op == "getelementptr" and "inbounds" in e.ins.flags
+
+
+def _reaches(thing: Thing, at: Shift) -> bool:
+    """Whether the distance can be in the object or at its end."""
+    size = thing.sort[1] if isinstance(thing, Group) and isinstance(thing.sort, tuple) else thing.size
+    return size is None or at.meets(1, ZERO, size + 1)
 
 
 def _is_aligned(e: Effect) -> bool:

@@ -318,17 +318,19 @@ class FactRoundItems(RoundItems):
 
 @dataclass(frozen=True, slots=True)
 class DeterminationRoundItems(RoundItems):
-    """Every claim of this round, and every published record of a wrong model."""
+    """Every claim of this round, and every published record of a wrong model or description."""
 
     SCHEMA: ClassVar[str] = "appsec-review/lean-determination-round-items/1"
 
     claims: tuple[ClaimRow, ...]
     disagreements: tuple[DocumentRef, ...] = optional_field(())
+    contradictions: tuple[DocumentRef, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> DeterminationRoundItems:
         known = dict(raw)
-        found = tuple(DocumentRef.from_mapping(row, "round_items.disagreements") for row in known.pop("disagreements", ()))
-        result = replace(cls._read(known, "claims", ClaimRow), disagreements=found)
+        found = {name: tuple(DocumentRef.from_mapping(row, f"round_items.{name}") for row in known.pop(name, ()))
+                 for name in ("disagreements", "contradictions")}
+        result = replace(cls._read(known, "claims", ClaimRow), **found)
         unique_by(result.claims, lambda row: row.claim.id, "round_items.claims")
         return result
