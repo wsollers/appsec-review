@@ -140,6 +140,32 @@ A record without it, or with another one, is made again.
 The function keeps its level, because its model got the real answers and not those of the assumption. The one
 exception are [chosen answers](#resume-and-invalidation).
 
+### Checking a C function for every input within bounds
+
+The library `src/appsec_review/lean/extract/bounded.py` goes further than single inputs for some C functions. No job
+runs it yet. It prints the form that the Lean model is made from as C, next to the original function, and
+[CBMC](../architecture/cbmc-bounded-analysis.md) searches every input within the bounds for one where the model
+reports no error and the function breaks a rule of C, returns something else or leaves other memory.
+
+| Function of Smoke C++ (`src/util.c`, `944563f`) | Largest object | Result | Wrong rules noticed | Time |
+| --- | --- | --- | --- | --- |
+| `checked_tile_bytes` | 8 bytes | no difference | 8 of 8 | 108 s |
+| `legacy_copy` | 8 bytes | no difference | 2 of 3 | 69 s |
+
+The third wrong rule for `legacy_copy` drops the limit of an array member, and that function has none. The check also
+lists every way through a function that no input within the bounds takes. `checked_tile_bytes` has one, `total == 0`
+after its factors were checked, which can never be true.
+
+- **A copy is expensive.** With 16 bytes `legacy_copy` was not decided in 90 seconds, so 8 to 16 bytes is what this
+  can do for a copy of any length. When time or memory runs out, the result says "not decided" and never "no difference".
+- **It does not check the Lean text or the Lean library.** The C text is a second reading of the same form, so it
+  finds errors made before that form, such as a wrong operator, size or offset.
+- **It does not show that an error the model reports is real.** Those inputs are left out.
+- **Left out as well:** pointers to memory that is gone, read-only memory, alignment, C++ and every function with
+  a statement that has no C version here. The check refuses such a function and names the reason.
+- **One known difference:** the model allows `memcpy` with the same address twice, as LLVM does. The C standard
+  does not, so a finding about that alone cannot be decided with the model.
+
 ### Which build is compared
 
 The native side is an unoptimized test build and never the shipped program. Both sides come from the same
