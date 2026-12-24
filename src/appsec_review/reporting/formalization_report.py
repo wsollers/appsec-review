@@ -64,8 +64,8 @@ def _agents(found: Mapping[str, Any]) -> list[str]:
         lines.append(f"- The planted tests asked another version of the checking agent ({found['tested']}) than the one "
                      "whose yes some refutations rest on, so they count as not run.")
     elif found["stepped_in"]:
-        lines.append(f"- Some questions were answered by a version of the checking agent that no planted test covers "
-                     f"({', '.join(found['stepped_in'])}). No refutation rests on a yes from it.")
+        lines.append("- Some questions were answered by another version of the checking agent than the one that the "
+                     f"planted tests asked ({', '.join(found['stepped_in'])}). No refutation rests on a yes from it.")
     return lines
 
 
@@ -100,6 +100,18 @@ def _description_test(tested: Mapping[str, Any]) -> str:
 def _ruled_out_test(tested: Mapping[str, Any]) -> str:
     return _agent_test(tested["ruled_out_inputs"], "false statements that no caller passes an input",
                        "such statements")
+
+
+def _outside_tests(tested: Mapping[str, Any], row: Mapping[str, Any] | None) -> list[str]:
+    """Each agent by itself, because a confirmation with a chosen outside answer rests on the yes of one of them."""
+    start, lost = "- Planted answers of outside functions", len(tested["confirmations_without_passed_agent"])
+    lines = [f"{start}, asked of {found['model']}: " + _agent_test(
+        found, "answers that the function can't give", "such answers") + _registered(found, row)
+        + (f" Of {found['unshown']} more about functions of the target whose source was missing, it accepted "
+           f"{found['unshown_accepted']}." if found["unshown"] else "") for found in tested["outside_answers"].values()]
+    lines = lines or [f"{start}: the test has not run."]
+    return lines + ([f"- Confirmations that count as undecided because no agent that passed this test judged the answer of "
+                     f"an outside function: {lost}"] if lost else [])
 
 
 def _registered(found: Mapping[str, Any], row: Mapping[str, Any] | None) -> str:
@@ -313,12 +325,15 @@ def render(result: Mapping[str, Any]) -> str:
               + _registered(descriptions, planted.get("descriptions")),
               f"- Planted false statements that no caller passes an input: {_ruled_out_test(tested)}"
               + _registered(inputs, planted.get("ruled_out_inputs")),
+              *_outside_tests(tested, planted.get("outside_answers")),
               *_agents(tested["agents"]), ""]
     if harder:
         lines[-1:] = ["- Harder Smoke C++ cases, real ones wrongly refuted: "
                       f"{_share(harder['certain']['share_of_real_wrongly_refuted'])}", ""]
     lines += _not_counted({"statements": tested, "facts about callers": facts, "descriptions of functions": descriptions,
-                           "statements that no caller passes an input": inputs})
+                           "statements that no caller passes an input": inputs,
+                           **{f"answers of outside functions ({found['model']})": found
+                              for found in tested["outside_answers"].values()}})
     if result["wrong_refutations"]:
         lines += _table(("List", "Finding", "Label", "Statement check", "Judged, not proved", "Cause"), (
             (row["list_id"], row["finding_id"], "certain" if row["certain"] else "judgment call",
@@ -395,6 +410,12 @@ def render(result: Mapping[str, Any]) -> str:
         lines += _table(("How a caller passes it", "Tried", "Accepted"), (
             (name.replace("_", " "), part["tried"], part["accepted"])
             for name, part in inputs["by_passed_by"].items()))
+    if tested["outside_answers"]:
+        lines += ["### Planted answers that an outside function can't give, by what is wrong", "",
+                  "Too few of each kind for a rate."]
+        lines += _table(("Agent", "What was wrong", "Tried", "Accepted"), (
+            (found["model"], name.replace("_", " "), part["tried"], part["accepted"])
+            for found in tested["outside_answers"].values() for name, part in found["by_error"].items()))
     for row in result["lists"]:
         lines += _list(row)
     if result.get("no_result"):

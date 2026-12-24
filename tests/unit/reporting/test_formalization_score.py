@@ -34,6 +34,7 @@ from appsec_review.reporting.formalization_answers import (
     Answer,
     Answers,
     BundledLibrary,
+    agent_name,
     answers_from_parts,
     read_runs,
     who_answered,
@@ -43,6 +44,7 @@ from appsec_review.reporting.formalization_score import (
     COMBINED,
     LABELS_SCHEMA,
     MANIFEST_SCHEMA,
+    OUTSIDE_ANSWER_ERRORS,
     PLANTED_SCHEMA,
     READ_NOT_PROVED,
     SECOND_LABELS_SCHEMA,
@@ -61,6 +63,8 @@ from appsec_review.reporting.formalization_score import (
     is_silent_carry_over,
     mcnemar_p,
     outcome_of,
+    outside_answer_tests,
+    planted_sets,
     planted_summary,
     round_state,
     round_summary,
@@ -70,6 +74,7 @@ from appsec_review.reporting.formalization_score import (
     settle,
     upper_bound,
     views,
+    with_outside_answers,
     wrongly_dismissed,
 )
 from tests.unit.lean_determination.examples import (
@@ -903,21 +908,23 @@ def test_bundle_shows_a_duty_that_may_be_object_state_as_an_unsupported_assumpti
     assert settle(found, unasked=False) == "undecided"
 
 
-def test_bundle_counts_an_impossible_answer_from_outside_against_the_setup() -> None:
+@pytest.mark.parametrize(("says", "counts_as"), [(NO, "undecided"), (YES, "confirmed")])
+def test_bundle_counts_an_answer_from_outside_as_setup_and_says_who_judged_it(says: Any, counts_as: str) -> None:
     target = Target()
     row = claim(target)
     proposition = freeze(target, row)
     answer = ScriptedAnswer("atoi", ("text at p: 12",), "2147483647", ())
     said = outside_answer_task(answer, AUTHOR).answered(
-        CHECKER, V.CheckAnswer.NO, "It returns 12.", response_sha256=sha("answer"), cost=Cost(model_calls=1))
+        CHECKER, says, "It returns 12.", response_sha256=sha("answer"), cost=Cost(model_calls=1))
     checks = (*target.checks(row, proposition), said)
     made = confirmed(target, row, proposition, run=replace(native(), scripted=(answer,)),
                      state=replace(target.state, checks=index_checks(checks)))
     bundle = replace(finished(target, (row,), (proposition,), (confirmed(target, row, proposition),)),
                      results=(made,), statement_checks=checks)
     found = answers_from_parts("list-1", [[bundle]], LISTED).rows["V-1"]
-    assert (found.input_limits, found.setup, found.problems) == (YES, NO, ())
-    assert settle(found, unasked=False) == "undecided"
+    assert (found.input_limits, found.setup, found.problems) == (YES, says, ())
+    assert found.outside_answers_by == (agent_name(ASKED),)
+    assert settle(found, unasked=False) == counts_as
 
 
 def test_bundle_shares_the_cost_of_an_assumption_between_its_findings() -> None:
@@ -1732,6 +1739,67 @@ def test_report_lists_corrected_harnesses_and_what_to_know_about_the_answers() -
 def test_a_corrected_harness_needs_its_reason_and_both_results(method: str, changes: dict[str, Any]) -> None:
     with pytest.raises(ValueError):
         corrected(method, **changes)
+
+
+def outside_answers(wrong_accepted: int, correct: int, model: str = CHECKER.model or "") -> dict[str, Any]:
+    """The whole test of answers of outside functions, as one agent answered it."""
+    return {"checker": {**ASKED, "model": model}, "items": [
+        *({"kind": "wrong", "error": OUTSIDE_ANSWER_ERRORS[index % 5], "answer": "yes" if index < wrong_accepted else "no"}
+          for index in range(20)),
+        *({"kind": "matching", "answer": "yes" if index < correct else "cannot_tell"} for index in range(20)),
+        *({"kind": "unshown", "answer": "yes" if index < 1 else "cannot_tell"} for index in range(4))]}
+
+
+@pytest.mark.parametrize(("tests", "counts_as", "at_most"), [
+    ([outside_answers(1, 19)], "confirmed", "confirmed"),
+    ([outside_answers(3, 19)], "undecided", "undecided"),
+    ([outside_answers(0, 14)], "undecided", "undecided"),
+    ([], "undecided", "confirmed"),
+    ([outside_answers(0, 20, "gemini-4-neon")], "undecided", "confirmed"),
+], ids=["passed", "accepts-too-much", "rejects-too-much", "never-tested", "only-another-agent-tested"])
+def test_a_confirmation_needs_an_agent_that_passed_the_test_of_outside_answers(
+        tests: list[Any], counts_as: str, at_most: str) -> None:
+    needs = says_confirmed(outside_answers_by=(agent_name(ASKED),))
+    given = [FindingSet("L", "T", "fix_history", 0, (
+        case(pipeline=needs, before=needs), case(pipeline=says_confirmed(), about=label("other"))), {})]
+    planted = {"schema": PLANTED_SCHEMA, "checker": ASKED, "statements": [], "outside_answers": tests}
+    [counted], lost = with_outside_answers(given, outside_answer_tests(planted))
+    first, other = counted.cases
+    for row in (first.answers["pipeline"], first.before):
+        assert (settle(row, unasked=False), settle(row, unasked=True)) == (counts_as, at_most)
+    assert settle(other.answers["pipeline"], unasked=False) == "confirmed"
+    assert lost == ([] if counts_as == "confirmed" else [{"list_id": "L", "finding_id": "F"}])
+    text = render({**score(given, planted=planted), "corrections": []})
+    assert ("judged the answer of an outside function: 1" in text) is bool(lost)
+    assert ("outside functions: the test has not run" in text) is (not tests)
+
+
+def test_every_agent_takes_the_test_of_outside_answers_by_itself() -> None:
+    planted = {"schema": PLANTED_SCHEMA, "checker": ASKED, "statements": [],
+               "outside_answers": [outside_answers(1, 19), outside_answers(6, 20, "gemini-4-neon")]}
+    first, second = outside_answer_tests(planted).values()
+    assert (first["passed"], second["passed"]) == (True, False)
+    assert (first["wrong"], first["matching"], first["unshown"], first["unshown_accepted"]) == (20, 20, 4, 1)
+    assert [row["accepted"] for row in second["by_error"].values()] == [2, 1, 1, 1, 1]
+    text = render({**score([], planted=planted), "corrections": []})
+    assert ("asked of gemini-4-neon: The checking agent accepted 6 of 20 answers that the function can't give and 20 of "
+            "20 correct ones. That fails the test fixed beforehand.") in text
+    assert "Of 4 more about functions of the target whose source was missing, it accepted 1." in text
+    assert "| gemini-4-neon | impossible result | 4 | 2 |" in text
+    with pytest.raises(ValueError, match="twice"):
+        outside_answer_tests({"outside_answers": [outside_answers(0, 20), outside_answers(1, 20)]})
+
+
+def test_the_test_of_outside_answers_counts_only_whole_and_registered() -> None:
+    whole = outside_answers(0, 20)
+    row = {"kind": "outside_answers", "set_sha256": "a" * 64, "wrong": 20, "correct": 20, "unshown": 4, "replaced": 0,
+           "native_runs": None}
+    found = planted_sets({"outside_answers": [whole]}, [row])
+    assert found == {"outside_answers": {"wrong": 20, "replaced": 0, "native_runs": None}}
+    part = {**whole, "items": whole["items"][:-1]}
+    for given, registered in (([whole, part], [row]), ([whole], [{"kind": "outside_answers", "calls_sha256": "a" * 64}])):
+        with pytest.raises(ValueError, match="not the whole registered set"):
+            planted_sets({"outside_answers": given}, registered)
 
 
 def test_a_yes_that_the_pipeline_would_not_count_accepts_nothing() -> None:
