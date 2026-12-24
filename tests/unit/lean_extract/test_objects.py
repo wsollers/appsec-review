@@ -346,6 +346,48 @@ def test_what_a_library_was_given_can_change_later(
     assert set(found.unclear) == unclear
 
 
+#: ``main`` has an object and ``may`` gets it from code outside the build.
+UNKNOWN = """declare void @take(ptr)
+declare ptr @give()
+declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
+define void @kept(ptr %object) {
+  ret void
+}
+define void @may() {
+  MAY
+  %at = getelementptr i8, ptr %back, i64 8
+  store i32 1, ptr %at, align 4
+  ret void
+}
+define i32 @main() {
+  %object = alloca [4 x i64], align 8
+  %holder = alloca [2 x ptr], align 8
+  call void @kept(ptr %object)
+  MAIN
+  call void @may()
+  ret i32 0
+}
+"""
+
+
+@pytest.mark.parametrize("many", [solver.MANY, 0], ids=["alone", "in-groups"])
+@pytest.mark.parametrize("main,may", [
+    ("call void @take(ptr %object)", "%back = call ptr @give()"),
+    ("call void @take(ptr %holder)\n  store ptr %object, ptr %holder", "%back = call ptr @give()"),
+    ("%to = call ptr @give()\n  store ptr %object, ptr %holder\n"
+     "  call void @llvm.memcpy.p0.p0.i64(ptr %to, ptr %holder, i64 16, i1 false)", "%from = call ptr @give()\n  %back = load ptr, ptr %from"),
+    ("call void @take(ptr %object)",
+     "%from = call ptr @give()\n  %own = alloca [2 x ptr], align 8\n"
+     "  call void @llvm.memcpy.p0.p0.i64(ptr %own, ptr %from, i64 16, i1 false)\n  %back = load ptr, ptr %own"),
+], ids=["given", "stored-later", "copied-there", "copied-back"])
+def test_code_outside_the_build_can_hand_on_every_object_it_can_reach(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, main: str, may: str, many: int) -> None:
+    monkeypatch.setattr(solver, "MANY", many)
+    text = of_the_target(TARGET + UNKNOWN.replace("MAIN", main).replace("MAY", may))
+    found = Changes(objects(tmp_path, text, ["kept"])).about([Listed("kept", "initialized(object + 8, 4)")])
+    assert "write" in found.changes["may"] and "main" in found.unclear
+
+
 #: ``fill`` makes a condition true, ``drop`` ends it and ``use`` needs it. ``hold`` has the object.
 ORDER = """declare void @outside(ptr, ptr)
 declare ptr @malloc(i64)
@@ -423,6 +465,21 @@ def test_the_order_matters_where_an_object_exists_and_a_listed_function_can_run(
     changes = Changes(objects(tmp_path, TARGET + of_the_target(ORDER.replace(old, new) if old else ORDER), listed))
     found = changes.about([Listed(key, "u32(p) \u2264 4") for key in listed])
     assert changes.order(listed, ("fill", "drop"), found.things) == WITHIN | more
+
+
+def test_the_order_matters_in_a_function_that_calls_what_only_outside_code_returns(tmp_path: Path) -> None:
+    code = "call void @both(ptr %object)"
+    text = ORDER.replace(code, "call void @outside(ptr @both, ptr null)\n  call void @reaches(ptr %object)")
+    text = text.replace("declare ptr @malloc", "declare ptr @give()\ndeclare ptr @malloc") + """define void @reaches(ptr %p) {
+  %f = call ptr @give()
+  call void %f(ptr %p)
+  ret void
+}
+"""
+    listed = ("fill", "drop", "use")
+    changes = Changes(objects(tmp_path, TARGET + of_the_target(text), listed))
+    found = changes.about([Listed(key, "u32(p) \u2264 4") for key in listed])
+    assert changes.order(listed, ("fill", "drop"), found.things) >= WITHIN | {"reaches"}
 
 
 #: ``kept`` has an object with a count, a list behind it and one more field after the list.
