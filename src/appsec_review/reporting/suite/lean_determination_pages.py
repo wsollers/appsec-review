@@ -493,6 +493,12 @@ def _reliance_line(item: Reliance) -> Line:
         out.append(" The search of the programs did not confirm this.")
     if item.use.calls is not None:
         out.append(" " + _calls_line(item.use.calls))
+        if item.use.calls.unchecked:
+            out += [" None of these calls could contradict ", *codes(item.use.calls.unchecked), "."]
+        elif item.use.calls.checked and item.use.calls.unchecked is None:
+            out.append(" Not recorded: which of its clauses these calls could not contradict.")
+    if item.use.untried:
+        out.append(f" Not seen in the comparisons: {'; '.join(item.use.untried)}.")
     if item.callers:
         out += [" Asked about these callers: ", *codes(item.callers), "."]
     if item.contract_id:

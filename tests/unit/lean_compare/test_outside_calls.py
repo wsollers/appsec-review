@@ -223,9 +223,10 @@ def test_a_driver_can_choose_answers_from_the_same_descriptions() -> None:
     t = lib.translated(("a.c", "start"))
     assert isinstance(t, Translated)
     entries = [Entry(t, lib.module(("a.c", "start")), 9)]
-    checks, chooses = (lean_driver(entries, [], 1, ["Described0"], choosing) for choosing in (False, True))
+    checks, chooses = (lean_driver(entries, [], 1, ["Described0"], numbers) for numbers in (None, [(-1, 6)]))
     assert "[Described0.description]" in checks and "Answers.main table" in checks and "Choose" not in checks
     assert "import CxxModel.Choose" in chooses and "[Described0.rule]" in chooses and "Choose.main table" in chooses
+    assert "| 0 => [-1, 6]" in chooses and "described constants 1 compared args" in chooses
 
 
 def test_only_a_driver_with_outside_calls_names_what_answers_them() -> None:

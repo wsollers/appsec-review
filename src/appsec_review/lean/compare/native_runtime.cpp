@@ -32,6 +32,7 @@
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <typeinfo>
 #include <unistd.h>
@@ -344,10 +345,15 @@ extern "C" void __sanitizer_free_hook(const volatile void *) {}
 
 // ---- coverage
 
+// For each guard 0, 1 or 2: a case did not enter the block, entered it once, or more often.
 static uint8_t *g_hits;
+// The guards that a case entered, in the order of the first time. The first element is their number.
+static uint32_t *g_order;
 static size_t g_guards;
 static const uintptr_t *g_pcs, *g_pcs_end;
-static const size_t MAX_GUARDS = 1 << 20;
+static const size_t MAX_GUARDS = 1 << 22;
+// Marks a guard in a path that was entered more than once.
+static const uint32_t REPEATED = 1u << 31;
 
 extern "C" void __sanitizer_cov_trace_pc_guard_init(uint32_t *start, uint32_t *stop) {
   if (start == stop || *start) return;
@@ -358,7 +364,11 @@ extern "C" void __sanitizer_cov_pcs_init(const uintptr_t *beg, const uintptr_t *
   g_pcs_end = end;
 }
 extern "C" RAW void __sanitizer_cov_trace_pc_guard(uint32_t *guard) {
-  if (g_active && *guard && *guard < MAX_GUARDS) g_hits[*guard - 1] = 1;
+  if (!g_active || !*guard) return;
+  uint8_t *hit = &g_hits[*guard - 1];
+  if (*hit == 2) return;
+  if (__atomic_exchange_n(hit, uint8_t(*hit + 1), __ATOMIC_RELAXED)) return;
+  g_order[1 + __atomic_fetch_add(g_order, 1, __ATOMIC_RELAXED)] = *guard;
 }
 
 // ---- where functions are
@@ -466,6 +476,19 @@ RAW static void put_hex(const uint8_t *p, size_t n) {
     t[2 * i + 1] = digit[p[i] & 15];
   }
   g_out->used += 2 * n;
+}
+
+/// The content of a block: 32 or more equal bytes are written as `+<byte><how many>.`
+RAW static void put_content(const uint8_t *p, size_t n) {
+  for (size_t i = 0, end; i < n && !g_out->overflow; i = end) {
+    for (end = i + 1; end < n && p[end] == p[i];) end++;
+    if (end - i >= 32) {
+      put("+%02x%zu.", p[i], end - i);
+      continue;
+    }
+    end = i + 1;
+    put_hex(p + i, 1);
+  }
 }
 
 /// A register that holds a structure. The memory build knows which of its bytes were never set.
@@ -641,7 +664,7 @@ RAW static void dump_state() {
       put("- ]");
       continue;
     }
-    put_hex(r.base, r.size);
+    put_content(r.base, r.size);
     for (size_t k = 0; k + 8 <= r.size && !g_out->overflow; k += 8) {
       uintptr_t v;
       memcpy(&v, r.base + k, 8);
@@ -787,10 +810,22 @@ static void run_case() {
     Buffer &b = g_buf[i];
     b.base = name[i] ? variable(name[i], b.size) : static_cast<uint8_t *>(allocate(b.kind, b.align, b.size));
     if (!b.base) bad("allocation");
-    if (content[i][0] != '-')
-      for (size_t k = 0; k < b.size; k++)
-        if (content[i][2 * k] != '?')
-          b.base[k] = uint8_t(nibble(content[i][2 * k]) << 4 | nibble(content[i][2 * k + 1]));
+    size_t k = 0;
+    for (char *t = content[i]; *t && *t != '-' && k < b.size;) {
+      size_t repeated = 1;
+      const char *pair = t;
+      if (*t == '+') {
+        pair++;
+        repeated = strtoull(t + 3, &t, 10);
+        t++;
+      } else t += 2;
+      if (*pair == '?') {
+        k += repeated;
+        continue;
+      }
+      uint8_t value = uint8_t(nibble(pair[0]) << 4 | nibble(pair[1]));
+      while (repeated-- && k < b.size) b.base[k++] = value;
+    }
     // ASan rounds an empty block up to one readable byte.
     if (!b.size) forbid(b.base, 1);
     g_region[i] = {b.base, b.size, name[i] ? 'v' : 'b', -1, 0};
@@ -890,13 +925,49 @@ static pid_t start_case() {
   return alone ? _Fork() : fork();
 }
 
+// How long a case may take. A function that waits forever or never ends for one input often does so for many, and
+// then every case would take the full time. `late` is how many of its cases were stopped before.
+static void limit_time(unsigned late) {
+  rlimit cpu = {5, 6};  // equal limits would end in SIGKILL
+  itimerval real = {{0, 0}, {10, 0}};
+  if (late >= 10) real.it_value = {0, 500000};
+  else if (late >= 3) real.it_value = {1, 0};
+  setrlimit(RLIMIT_CPU, &cpu);
+  setitimer(ITIMER_REAL, &real, nullptr);
+}
+
+// The blocks that a case entered. Cases with the same path share one line in the output.
+struct Way {
+  uint64_t hash;
+  uint32_t n;
+  uint32_t *guards;
+};
+
+// Turns the record of the last case into a path, in place.
+static Way last_way() {
+  Way way = {14695981039346656037ull, 0, g_order + 1};
+  for (uint32_t i = 1; i <= g_order[0]; i++) {
+    uint32_t guard = g_order[i];
+    if (!guard) continue;  // The case ended before it wrote this one.
+    if (g_hits[guard - 1] == 2) guard |= REPEATED;
+    way.guards[way.n++] = guard;
+    way.hash = (way.hash ^ guard) * 1099511628211ull;
+  }
+  return way;
+}
+
 int main(int argc, char **argv) {
   if (argc != 7 || !read_code(argv[6])) return 2;
-  FILE *in = fopen(argv[1], "r");
+  int in = open(argv[1], O_RDONLY);
   FILE *out = fopen(argv[2], "w");
   FILE *cov = fopen(argv[3], "w");
   int err = open(argv[4], O_RDWR | O_CREAT | O_TRUNC, 0600);
-  if (!in || !out || !cov || err < 0) return 2;
+  if (in < 0 || !out || !cov || err < 0) return 2;
+  // Each case is one line. A line can be longer than what the allocation limit lets `getline` have.
+  off_t whole = lseek(in, 0, SEEK_END);
+  char *next = whole > 0 ? static_cast<char *>(mmap(nullptr, whole, PROT_READ | PROT_WRITE, MAP_PRIVATE, in, 0)) : nullptr;
+  if (next == MAP_FAILED || (next && next[whole - 1] != '\n')) return 2;
+  char *const last = next + whole;
 #if LX_MEMORY
   FILE *copies = fopen(argv[5], "r");
   if (!copies || fscanf(copies, "%zu", &g_ncopies) != 1) return 2;
@@ -908,9 +979,11 @@ int main(int argc, char **argv) {
 #endif
   int prot = PROT_READ | PROT_WRITE, flags = MAP_SHARED | MAP_ANONYMOUS | MAP_NORESERVE;
   g_out = static_cast<Shared *>(mmap(nullptr, sizeof(Shared), prot, flags, -1, 0));
+  if (g_guards > MAX_GUARDS) return 2;
   g_hits = static_cast<uint8_t *>(mmap(nullptr, MAX_GUARDS, prot, flags, -1, 0));
+  g_order = static_cast<uint32_t *>(mmap(nullptr, (MAX_GUARDS + 1) * sizeof *g_order, prot, flags, -1, 0));
   g_calls = static_cast<Shared *>(mmap(nullptr, sizeof(Shared), prot, flags, -1, 0));
-  if (g_out == MAP_FAILED || g_hits == MAP_FAILED || g_calls == MAP_FAILED) return 2;
+  if (g_out == MAP_FAILED || g_hits == MAP_FAILED || g_order == MAP_FAILED || g_calls == MAP_FAILED) return 2;
 #if !LX_MEMORY
   flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE;
   g_arena = static_cast<uint8_t *>(mmap(nullptr, ARENA, prot, flags, -1, 0));
@@ -925,16 +998,23 @@ int main(int argc, char **argv) {
     fprintf(out, " g:%s=%llx", v->name, static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(v->at())));
   fputc('\n', out);
 
-  char *line = nullptr;
-  size_t cap = 0;
   static char report[16384];
-  static uint8_t *paths[1 << 17];
+  static Way paths[1 << 17];
   size_t npaths = 0;
-  while (getline(&line, &cap, in) > 0) {
+  long function = -1;
+  unsigned late = 0;
+  while (next < last) {
     memset(g_hits, 0, g_guards);
-    g_cur = line;
+    memset(g_order, 0, (g_order[0] + size_t{1}) * sizeof *g_order);
+    g_cur = next;
+    next = static_cast<char *>(memchr(next, '\n', last - next));
+    *next++ = 0;
     char *id = word();
     g_id = id;
+    // The number of the function comes first in the name of a case.
+    long number = 0;
+    for (const char *c = id; *c >= '0' && *c <= '9'; c++) number = 10 * number + (*c - '0');
+    if (number != function) function = number, late = 0;
     Shared *const both[] = {g_out, g_calls};
     for (Shared *s : both) {
       s->used = s->done = 0;
@@ -949,13 +1029,12 @@ int main(int argc, char **argv) {
       int null = open("/dev/null", O_RDWR);
       dup2(null, 0);
       dup2(null, 1);
-      rlimit cpu = {5, 6};  // equal limits would end in SIGKILL
-      setrlimit(RLIMIT_CPU, &cpu);
-      alarm(10);
+      limit_time(late);
       run_case();
     }
     int status = 0;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    late += WIFSIGNALED(status) && (WTERMSIG(status) == SIGALRM || WTERMSIG(status) == SIGXCPU);
     fwrite(g_calls->text, 1, g_calls->done, out);
     if (g_calls->stopped) fprintf(out, "%s harness the record of a call failed\n", id);
     else if (g_calls->overflow || (g_out->finished && g_out->overflow)) fprintf(out, "%s harness output limit\n", id);
@@ -975,17 +1054,20 @@ int main(int argc, char **argv) {
       }
       fputc('\n', out);
     }
-    // Cases that took the same blocks share one path line.
     size_t at = 0;
-    while (at < npaths && memcmp(paths[at], g_hits, g_guards)) at++;
+    Way way = last_way();
+    const size_t bytes = way.n * sizeof *way.guards;
+    while (at < npaths && (paths[at].hash != way.hash || paths[at].n != way.n || memcmp(paths[at].guards, way.guards, bytes))) at++;
     if (at == npaths) {
       if (npaths == sizeof paths / sizeof *paths) return 2;
-      uint8_t *path = paths[npaths++] = static_cast<uint8_t *>(malloc(g_guards + 1));
-      if (!path) return 2;
-      memcpy(path, g_hits, g_guards);
+      uint32_t *guards = static_cast<uint32_t *>(malloc(bytes + 1));
+      if (!guards) return 2;
+      memcpy(guards, way.guards, bytes);
+      way.guards = guards;
+      paths[npaths++] = way;
       fprintf(cov, "path");
-      for (size_t i = 0; i < g_guards; i++)
-        if (g_hits[i]) fprintf(cov, " %zu", i);
+      for (uint32_t i = 0; i < way.n; i++)
+        fprintf(cov, guards[i] & REPEATED ? " %u+" : " %u", (guards[i] & ~REPEATED) - 1);
       fputc('\n', cov);
     }
     fprintf(cov, "case %s %zu\n", id, at);
