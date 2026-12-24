@@ -269,9 +269,21 @@ struct Snap {
   int from;
   int64_t lands;  // where in this region that pointer leads
   size_t slot;
+  bool library;  // whether only a pointer that has no value in the answers leads here
 };
 static Snap g_snap[MAX_REGIONS];
 static int g_nsnap;
+
+// Memory of the program that earlier calls found, and could have kept a pointer to. When a later call no longer
+// finds it, an answer has no name for it, so that call may not change it.
+static Region g_known[MAX_REGIONS];
+static int g_nknown;
+struct Kept {
+  Region r;
+  uint8_t *copy;
+};
+static Kept g_kept[MAX_REGIONS];
+static int g_nkept;
 
 RAW static uint8_t *room(size_t n) {
   size_t whole = (n + 15) & ~size_t(15);
@@ -295,8 +307,38 @@ RAW static uint8_t *copied(const uint8_t *from, size_t n) {
   return to;
 }
 
-static void note(int r, char how, int from, int64_t lands, size_t at) {
-  g_snap[g_nsnap++] = {g_region[r], live(g_region[r]), nullptr, nullptr, how, from, lands, at};
+static void note(int r, char how, int from, int64_t lands, size_t at, bool library = false) {
+  g_snap[g_nsnap++] = {g_region[r], live(g_region[r]), nullptr, nullptr, how, from, lands, at, library};
+}
+
+/// Copy what this call no longer finds of the memory that earlier ones did, and remember what it finds.
+RAW static void keep() {
+  int n = 0;
+  g_nkept = 0;
+  for (int i = 0; i < g_nknown; i++) {
+    const Region r = g_known[i];
+    bool found = false;
+    for (int j = 0; j < g_nsnap; j++)
+      found |= !g_snap[j].library && r.base < g_snap[j].r.base + g_snap[j].r.size && g_snap[j].r.base < r.base + r.size;
+    if (found || !live(r)) continue;
+    g_kept[g_nkept++] = {r, copied(r.base, r.size)};
+    g_known[n++] = r;
+  }
+  g_nknown = n;
+  for (int i = 0; i < g_nsnap; i++) {
+    const Snap &s = g_snap[i];
+    if (s.library || !s.live || !s.r.size || s.how == 'p' || s.how == 'o') continue;
+    if (g_nknown == MAX_REGIONS) lose("earlier calls found too many blocks");
+    else g_known[g_nknown++] = s.r;
+  }
+}
+
+/// Note a pointer that the call stored, to memory that the program had none to.
+static void remember(const uint8_t *at, uint64_t value) {
+  for (int i = 0; i < g_nopaque; i++)
+    if (g_opaque[i].at == at && g_opaque[i].value == value) return;
+  if (g_nopaque == MAX_OPAQUE) lose("it stored too many pointers to memory that the program had none to");
+  else g_opaque[g_nopaque++] = {at, value};
 }
 
 static uint64_t cut(uint64_t v, char type) {
@@ -321,14 +363,20 @@ RAW void lx_before(int row, const uint64_t *a) {
     if (f.arguments[i] != 'p') put(" i %llx", static_cast<unsigned long long>(cut(a[i], f.arguments[i])));
     else if (put_pointer(a[i], &off) >= g_nsnap) note(g_nsnap, 'a', i, off, 0);
   }
-  for (int i = 0; i < g_nsnap && !g_out->overflow; i++) {
-    Snap &s = g_snap[i];
-    if (!s.live || !(s.copy = copied(s.r.base, s.r.size))) continue;
-    for (size_t k = 0; k + 8 <= s.r.size && !g_out->overflow; k += 8) {
-      int64_t off = 0;
-      if (region_of(slot(s.copy, k), &off) >= g_nsnap) note(g_nsnap, 'd', i, off, k);
+  // The first pass leaves out pointers without a value. What only they lead to is the library's: the program has
+  // no name for it, so a change there is not part of the answer.
+  for (int library = 0; library <= (g_nopaque > 0); library++)
+    for (int i = 0; i < g_nsnap && !g_out->overflow; i++) {
+      Snap &s = g_snap[i];
+      if (!s.live || !(s.copy || (s.copy = copied(s.r.base, s.r.size)))) continue;
+      for (size_t k = 0; k + 8 <= s.r.size && !g_out->overflow; k += 8) {
+        int64_t off = 0;
+        uint64_t v = slot(s.copy, k);
+        if (!library && opaque(v)) continue;
+        if (region_of(v, &off) >= g_nsnap) note(g_nsnap, 'd', i, off, k, library);
+      }
     }
-  }
+  if (!g_out->overflow) keep();
   dump_state();
   put("\n");
   if (!g_out->overflow) g_calls->done = g_calls->used;
@@ -345,7 +393,7 @@ static int g_new[MAX_REGIONS], g_nnew;
 
 /// Whether an answer can name this region. A block that this call allocated becomes the next object.
 static bool named(int r) {
-  if (r < g_nsnap || g_region[r].object >= 0) return true;
+  if ((r < g_nsnap && !g_snap[r].library) || g_region[r].object >= 0) return true;
   if (g_region[r].kind != 'h' || !live(g_region[r])) return false;
   for (int i = 0; i < g_nlog && i < MAX_LOG; i++)
     if (g_noted[i].at == g_region[r].base) {
@@ -363,6 +411,7 @@ RAW static void mark_slot(const uint8_t *base, uint8_t *mark, size_t k) {
   int r = region_of(slot(base, k), &off);
   if (r < 0) return;
   bool known = named(r);
+  if (!known) remember(base + k, slot(base, k));
   for (size_t i = 0; i < 8; i++) mark[k + i] = !known ? OPAQUE : i ? LINKED : LINK;
 }
 
@@ -384,7 +433,7 @@ RAW static uint8_t *content(const Region &r) {
 }
 
 static void put_place(int r, int64_t off) {
-  if (r >= g_nsnap) {
+  if (r >= g_nsnap || g_snap[r].library) {
     put(" o %d %lld", g_region[r].object, static_cast<long long>(off));
     return;
   }
@@ -426,7 +475,7 @@ RAW static int put_writes(int r, bool print) {
   int count = 0;
   if (!s.mark) return 0;
   auto unset = [&](size_t i) {
-    return strchr("bvhs", s.r.kind) && byte(s.r.base, i) == 0xbe;
+    return strchr("bvhse", s.r.kind) && byte(s.r.base, i) == 0xbe;
   };
   for (size_t i = 0; i < s.r.size;) {
     if (s.mark[i] == SAME) {
@@ -473,8 +522,15 @@ RAW static void answer(int row, const uint64_t *result, const char *thrown) {
     values[count] = r;
   }
   for (int i = 0; i < g_nsnap; i++) {
-    gone[i] = g_snap[i].live && !live(g_snap[i].r);
-    if (g_snap[i].live && !gone[i]) compare(g_snap[i]);
+    bool known = g_snap[i].live && !g_snap[i].library;
+    gone[i] = known && !live(g_snap[i].r);
+    if (known && !gone[i]) compare(g_snap[i]);
+  }
+  for (int i = 0; i < g_nkept; i++) {
+    const Kept &k = g_kept[i];
+    bool same = live(k.r);
+    for (size_t j = 0; j < k.r.size && same && k.copy; j++) same = byte(k.r.base, j) == k.copy[j];
+    if (!same) lose("it changed memory through a pointer that it had kept");
   }
   static uint8_t *marks[MAX_REGIONS];
   for (int i = 0; i < g_nnew; i++) marks[i] = content(g_region[g_new[i]]);

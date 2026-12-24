@@ -39,7 +39,7 @@ from appsec_review.lean.determination.result import (
 )
 from appsec_review.lean.determination.reuse import check_basis, check_reversal, follow_on
 from appsec_review.lean.determination.rounds import total_cost
-from appsec_review.lean.determination.statement_check import map_problem, start_problem
+from appsec_review.lean.determination.statement_check import map_problem, start_problem, state_problem
 from appsec_review.lean.determination.upkeep import ClaimUpkeep
 from appsec_review.lean.determination.vocabulary import (
     CheckAnswer,
@@ -206,6 +206,8 @@ def _why_not_confirmed(case: Case, example: Counterexample, checks: Iterable[Che
         return UndecidedReason.COUNTEREXAMPLE_NOT_FROM_ENTRY, native.started_at
     if map_problem(native, state.contract):
         return UndecidedReason.MAP_ORDER_NOT_CHECKED, native.started_at
+    if state_problem(native):
+        return UndecidedReason.LIBRARY_STATE_NOT_CHECKED, native.started_at
     if why_no_program_ends(example, case.statement, state):
         return UndecidedReason.EXCEPTION_MAY_BE_CAUGHT, native.started_at
     for kind, reason in ((CheckSubject.LEAN_STATEMENT, UndecidedReason.STATEMENT_NOT_ACCEPTED),

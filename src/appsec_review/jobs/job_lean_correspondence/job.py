@@ -37,11 +37,13 @@ from appsec_review.lean.determination.bundle import (
     INDEX_NAME,
     BundleIndex,
     CorrespondencePart,
+    Opened,
     load_correspondence_part,
     open_files,
 )
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.dependencies import DecisionState
+from appsec_review.lean.determination.description_tests import ComparedPart
 from appsec_review.lean.determination.identity import DocumentRef, Tool
 from appsec_review.lean.determination.inventory import CallGraph, SnapshotInventory
 from appsec_review.lean.determination.model import (
@@ -57,7 +59,7 @@ from appsec_review.runtime import Job, JobContext, TargetAccess, Unit, UnitConte
 from appsec_review.runtime.artifacts import Artifact
 from appsec_review.storage.atomic import canonical_json_sha256
 
-from .broken import Checked, open_inputs
+from .broken import open_gaps
 from .comparing import function_ids, names_for_callbacks, start_comparisons
 from .correspond import Budget, ComponentRound, ComponentUpdate, Comparisons, round_gaps
 from .saved import SavedModels
@@ -116,6 +118,7 @@ class _Round:
              for row in context.inputs(LEAN_COMPONENT_CONTRACT)),
             key=lambda row: (modeled.get(row[1].ref, 0), row[1].contract_id))
         self.graphs: dict[DocumentRef, CallGraph] = {}
+        self.opened: Opened = {}
         self.saved = SavedModels(
             {row.relative_path: row.path for row in context.inputs(LEAN_MODEL_GENERATION_TOOL_IO)},
             Path(context.run_root))
@@ -140,7 +143,7 @@ class _Round:
         row = next((row for row in self.shared.previous_rounds if row.contract_id == contract_id), None)
         if row is None:
             return None
-        return load_correspondence_part(Path(self.context.repository_root) / row.path, row.sha256)
+        return load_correspondence_part(Path(self.context.repository_root) / row.path, row.sha256, self.opened)
 
     def _earlier(self) -> tuple[tuple[ModelDisagreement, ...], tuple[DescriptionTests, ...], list[dict[str, Any]]]:
         """Where a model and its code differed in earlier rounds of any contract, their tests with a contradicted
@@ -264,7 +267,7 @@ def _compare(unit: UnitContext) -> Mapping[str, Any]:
     total, gaps, rows = work.settings.total_seconds, list(work.unread), []
     end = started + total
     parts: dict[str, _Part] = {}
-    checked: list[Checked] = []
+    checked: list[ComparedPart] = []
 
     def budget(deadline: float) -> Budget:
         return Budget(deadline, total, work.settings.group_size)
@@ -288,7 +291,7 @@ def _compare(unit: UnitContext) -> Mapping[str, Any]:
         out = part.update.finish(budget(end))
         gaps.extend(_publish(work, part, out))
         rows.append(_summary(part.item.contract.contract_id, out))
-        checked.append(Checked(part.item.contract, part.item.manifest, tuple(out.described.values())))
+        checked.append(ComparedPart(part.item.contract, part.item.manifest, out.records, tuple(out.described.values())))
 
     for index, (folder, contract) in enumerate(work.contracts):
         # Time a component leaves unused passes on to the ones after it.
@@ -312,7 +315,7 @@ def _compare(unit: UnitContext) -> Mapping[str, Any]:
             finish(part)
     if not rows:
         raise RuntimeError(f"no component could be compared: {gaps[0]['reason']}")
-    gaps += open_inputs(work.broken, checked, unit.unit_id)
+    gaps += open_gaps(checked, work.broken, unit.unit_id)
     rows.sort(key=lambda row: row["contract_id"])
     if all(row["unfinished"] == row["functions"] for row in rows):
         # There is no result to keep, and what stops every comparison, such as a missing image, can be fixed.

@@ -1013,6 +1013,20 @@ def keys_problem(ascending: bool | None, started_at: str, contract: ComponentCon
         "are in order")
 
 
+def state_problem(native: NativeReproduction) -> str | None:
+    """Why a native run may have started with a library object in a variable that no program has like that, if it may.
+
+    A run of the whole program sets its variables up itself.
+    """
+    if native.level is ReproductionLevel.PROGRAM:
+        return None
+    if native.unproven_state is None:
+        return "nothing checked the library objects in the variables that the run started with"
+    return None if not native.unproven_state else (
+        "no program is known to have the library objects that the run started with in its variables "
+        f"({'; '.join(native.unproven_state[:3])})")
+
+
 def _entry(reading: HarnessReading, contract: ComponentContract) -> ContractFunction | None:
     """The entry function a harness calls, when the contract has exactly one by that name."""
     found = [row for row in contract.functions if row.role is FunctionRole.ENTRY

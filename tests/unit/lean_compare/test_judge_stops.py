@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -21,6 +22,29 @@ def native(message: str = "ILL on unknown address", state: str | None = "R 0 b 2
 
 def test_the_same_memory_at_the_end_is_an_agreed_error() -> None:
     assert judge(native(), parse(MODEL)[1], None, CASE).result == "error"
+
+
+@pytest.mark.parametrize(
+    ("model", "report", "result"),
+    [
+        ("abort", {"tool": "asan", "message": "ABRT on unknown address"}, "error"),
+        ("std::terminate", {"tool": "signal", "code": 1006}, "error"),
+        ("exit", {"tool": "exit"}, "error"),
+        ("abort", {"tool": "exit"}, "mismatch"),
+        ("_exit", {"tool": "asan", "message": "ABRT on unknown address"}, "mismatch"),
+        ("abort", {"tool": "asan", "message": "ILL on unknown address"}, "mismatch"),
+        ("quick_exit", {"tool": "signal", "code": 1004}, "mismatch"),
+        # How these end is not known.
+        ("fail", {"tool": "exit"}, "error"),
+        ("std::terminate of its own", {"tool": "exit"}, "error"),
+    ],
+)
+def test_both_sides_must_end_in_the_same_way(model: str, report: dict, result: str) -> None:
+    run = parse("1.0 report " + json.dumps({"message": "", "frames": [], "state": "R 0 b 2 1 0102 ]", **report}))[1]
+    ended = replace(parse(MODEL)[1], detail=model)
+    assert judge(run, ended, None, CASE).result == result
+    # A name of the target that is outside the model says nothing about how it ends.
+    assert judge(run, ended, None, replace(CASE, outside=frozenset({model}))).result == "error"
 
 
 def test_different_memory_at_the_end_is_a_mismatch() -> None:

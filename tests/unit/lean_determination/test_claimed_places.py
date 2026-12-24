@@ -56,27 +56,35 @@ def stopped(target: Target, place: SourceLocation, function_id: str = "parse") -
 
 
 NOBODY = "no agreed input of the comparison of parse ran "
+PARTLY = "the agreed inputs of the comparison of parse ran only a part of "
 
 
 @pytest.mark.parametrize("place, recorded, problem", [
     (at(14), ran((11, 13, 14), (15,)), None),
     (at(14), ran((11, 13, 15), (14,)), NOBODY + f"{PATH}:14"),
-    (at(14), ran((11, 13, 14), (14,)), None),
+    (at(14), ran((11, 13, 14), (14,)), PARTLY + f"{PATH}:14"),
+    (at(14), ran((11, 13, 14, 15), (13, 15)), None),
     (at(14), {"places": None}, "nothing shows which lines of parse its comparison ran"),
     (at(14, 18), ran((11, 14, 16), (19,)), None),
     (at(14, 18), ran((11, 14), (16, 18, 19)), NOBODY + f"{PATH}:16-18"),
+    (at(13, 18), ran((11, 13, 14, 16), (13, 14, 18, 19)), NOBODY + f"{PATH}:18, and {PARTLY}{PATH}:13-14"),
+    (at(11, 14), ran((11, 13, 14), (11,)), PARTLY + f"{PATH}:11"),
     (at(14), ran((11, 13, 15)), f"the comparison of parse recorded no code at {PATH}:14"),
     (at(None), ran((11, 13, 14)), None),
     (at(None), ran((11, 13), (14, 17), PATH, ComparedPlaces(HEADER, (), (3,))),
      "the claim is about all of parse, but " + NOBODY + f"{PATH}:14-17, {HEADER}:3"),
+    (at(None), ran((11, 13, 14), (13,)), "the claim is about all of parse, but " + PARTLY + f"{PATH}:13"),
+    (at(None), ran((11, 13), (13, 14)), f"the claim is about all of parse, but {NOBODY}{PATH}:14, and {PARTLY}{PATH}:13"),
     (at(11), ran((11, 13, 14)), None),
+    (at(11), ran((11, 13, 14), (13,)), "the claim is about all of parse, but " + PARTLY + f"{PATH}:13"),
     (at(11), ran((11, 13), (14,)), "the claim is about all of parse, but " + NOBODY + f"{PATH}:14"),
     (at(12), ran((11, 13), (14,)), "the claim is about all of parse, but " + NOBODY + f"{PATH}:14"),
     (at(90), ran((11, 13), (14,)), "the claim is about all of parse, but " + NOBODY + f"{PATH}:14"),
     (at(14), ran((3,), (), HEADER), f"the comparison of parse recorded no code at {PATH}:14"),
     (at(None), {"places": ()}, "the comparison of parse recorded no code that it ran"),
-], ids=["ran", "never-ran", "ran-partly", "nobody-recorded", "range", "range-partly-missed", "no-code", "whole-function",
-        "whole-function-missed", "header", "header-missed", "before-the-code", "found-by-name", "code-elsewhere-only", "no-target-code"])
+], ids=["ran", "never-ran", "ran-partly", "partly-elsewhere", "nobody-recorded", "range", "range-partly-missed", "range-both",
+        "first-line-partly", "no-code", "whole-function", "whole-function-missed", "whole-function-partly", "whole-function-both",
+        "header", "header-partly", "header-missed", "before-the-code", "found-by-name", "code-elsewhere-only", "no-target-code"])
 def test_the_claimed_code_has_to_run_in_the_comparison(place: SourceLocation, recorded: dict[str, Any],
                                                         problem: str | None) -> None:
     assert stopped(Target(reached=(("parse", recorded),)), place) == problem
@@ -84,10 +92,24 @@ def test_the_claimed_code_has_to_run_in_the_comparison(place: SourceLocation, re
 
 def test_a_function_on_one_line_has_to_run_all_its_code() -> None:
     short = function("parse", 11, "parse", ("read_u16",), end_line=11)
-    whole, part = (Target(functions=(*Target().functions[:1], short, *Target().functions[2:]), reached=(("parse", row),))
-                   for row in (ran((11,)), ran((11,), (30,))))
+    whole, part, partly = (
+        Target(functions=(*Target().functions[:1], short, *Target().functions[2:]), reached=(("parse", row),))
+        for row in (ran((11,)), ran((11,), (30,)), ran((11,), (11,))))
     assert stopped(whole, at(11)) is None
     assert stopped(part, at(11)) == f"the claim is about all of parse, but {NOBODY}{PATH}:30"
+    assert stopped(partly, at(11)) == f"the claim is about all of parse, but {PARTLY}{PATH}:11"
+
+
+@pytest.mark.parametrize("recorded, line, never", [
+    (ran((11, 12, 13, 16), (14, 15)), 14, True),
+    (ran((11, 12, 13, 14, 15), (14,)), 14, False),
+], ids=["free(p); on its own line", "if (p) { free(p); r = x > 5 ? 1 : 2; } and if (p && x > 5) r = 1;"])
+def test_a_wrong_model_of_code_that_never_ran_refutes_nothing(recorded: dict[str, Any], line: int, never: bool) -> None:
+    """The lines come from real comparisons, moved to 11. ``p`` was always null, and the models had ``5 <= x``."""
+    target = Target(reached=(("parse", recorded),))
+    for place, about in ((at(line), ""), (at(None), "the claim is about all of parse, but ")):
+        found = stopped(target, place)
+        assert found is not None and found.startswith(about + (NOBODY if never else PARTLY)), found
 
 
 @pytest.mark.parametrize("missed", [None, "parse", "parse_b"])
@@ -140,23 +162,23 @@ def decided(target: Target, *places: SourceLocation) -> tuple[Any, ...]:
 
 
 def test_a_refutation_names_the_code_that_its_comparisons_left_out() -> None:
-    target = Target(reached=(("parse", {**ran((11, 13, 14, 15), (15, 17, 19)), "returned": 40}),
+    target = Target(reached=(("parse", {**ran((11, 13, 14, 15, 18), (17, 18, 19)), "returned": 40}),
                              ("read_u16", {**ran((1, 2), (4, 8)), "returned": 0})))
     row, proposition, state = decided(target, at(13, 16))
     result = closed(refuted(target, row, proposition))
     assert check_determination(result, row, proposition, state) == ()
     assert {item.function_id: item.lines for item in result.correspondence} == {
-        "parse": ComparedLines((lines(17, 19),), (lines(15),), (), 40),
+        "parse": ComparedLines((lines(17), lines(19)), (lines(18),), (), 40),
         "read_u16": ComparedLines((lines(4, 8),), (), (), 0)}
-    assert result.claimed_lines == ClaimedLines((lines(15),), (lines(16),))
+    assert result.claimed_lines == ClaimedLines((lines(16),))
     for changed in ({"claimed_lines": None}, {"correspondence": tuple(replace(item, lines=None) for item in result.correspondence)}):
         assert check_determination(replace(result, **changed), row, proposition, state) != ()
 
     text = page(decisions(make_run(target, (row,), (Decided(target, (result,), (proposition,)),))))
-    for part in (f"Test inputs ran only a part of the claimed code at `{PATH}:15`", f"recorded no code at `{PATH}:16`",
-                 f"`parse`: never run: `{PATH}:17-19`; only partly run: `{PATH}:15`.",
+    for part in (f"recorded no code at `{PATH}:16`",
+                 f"`parse`: never run: `{PATH}:17`, `{PATH}:19`; only partly run: `{PATH}:18`.",
                  f"`read_u16`: never run: `{PATH}:4-8`; it never returned.",
-                 "did not show all of the claimed code to match"):
+                 "recorded no code on some of the claimed lines"):
         assert part in text, part
 
 
@@ -166,7 +188,7 @@ def test_nothing_is_said_about_a_comparison_that_ran_everything() -> None:
     assert result.claimed_lines is None and "claimed_lines" not in result.to_dict()
     assert {item.lines for item in result.correspondence} == {ComparedLines((), (), (), None)}
     text = page(decisions(make_run(target, (row,), (Decided(target, (result,), (proposition,)),))))
-    assert "Code that the comparison did not run" not in text and "did not show all" not in text
+    assert "Code that the comparison did not run" not in text and "recorded no code" not in text
 
 
 def test_code_that_never_ran_can_still_be_confirmed_or_left_undecided() -> None:
@@ -191,7 +213,8 @@ def test_a_proven_model_needs_no_comparison_that_ran_the_code() -> None:
 
 def test_an_earlier_refutation_is_kept_only_if_its_comparison_ran_the_claimed_code() -> None:
     """Records from before the lines were saved don't show it, so what rests on them is decided again."""
-    for reached, kept in (((), True), ((("parse", {"places": None}),), False), ((("parse", ran((11, 13), (14,))),), False)):
+    for reached, kept in (((), True), ((("parse", {"places": None}),), False), ((("parse", ran((11, 13), (14,))),), False),
+                          ((("parse", ran((11, 13, 14), (14,))),), False)):
         one = Target(reached=reached)
         row = planned(decided_round(one), one.changed("two")).claims[0]
         assert (row.decision.action is UpkeepAction.KEEP, row.result is not None) == (kept, kept), reached
@@ -205,13 +228,13 @@ def test_a_refutation_is_kept_when_its_function_only_moved() -> None:
 
 
 @pytest.mark.parametrize("wrong", [
-    {"claimed_lines": ClaimedLines((), ())}, {"claimed_lines": ClaimedLines((lines(15), lines(13)), ())},
-    {"claimed_lines": ClaimedLines((lines(15), lines(15)), ())}])
+    {"claimed_lines": ClaimedLines(())}, {"claimed_lines": ClaimedLines((lines(15), lines(13)))},
+    {"claimed_lines": ClaimedLines((lines(15), lines(15)))}])
 def test_malformed_line_lists_are_refused(wrong: dict[str, Any]) -> None:
     target, row, proposition, _ = case()
     result = refuted(target, row, proposition)
     with pytest.raises(ValueError):
         type(result).from_mapping(replace(result, **wrong).to_dict())
     with pytest.raises(ValueError, match="only a refutation"):
-        lost = replace(confirmed(target, row, proposition), claimed_lines=ClaimedLines((lines(15),), ()))
+        lost = replace(confirmed(target, row, proposition), claimed_lines=ClaimedLines((lines(15),)))
         type(result).from_mapping(lost.to_dict())

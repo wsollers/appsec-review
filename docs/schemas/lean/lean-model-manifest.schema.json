@@ -1554,6 +1554,19 @@
           ],
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$",
           "description": "The caller_obligation that says who outside every contract creates the object with the fact already true."
+        },
+        "needs": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true,
+          "description": "Other facts of this contract that every function in kept_by may use on entry too. Each has to hold whenever this one does. Left out when there are none."
         }
       }
     },

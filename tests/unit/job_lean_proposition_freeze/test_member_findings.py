@@ -62,7 +62,5 @@ def test_the_expected_answer_gets_a_statement_that_dismisses_only_what_the_model
     assert [item.result for item in outcome.row().tries] == ["frozen"], outcome.row().explanation
     frozen = outcome.frozen["V-1"]
     reasons = {item.reason for item in refutation_obstacles(about, frozen, target.checked(about, frozen))}
-    why = wanted["not_dismissed_because"]
-    # ``USED_PART_NOT_CHECKED`` is about the contract: it says how much fits into ``out``, not how much is in it.
-    assert reasons & {Reason.MEMBER_BOUNDS_NOT_CHECKED, Reason.ELEMENT_BOUNDS_NOT_CHECKED,
-                      Reason.UNSET_DATA_NOT_COVERED} == ({why} if why else set())
+    # The second agent has not been asked here, which stands in the way of every one of them.
+    assert reasons - {Reason.FAILURE_CLASS_NOT_CONFIRMED} == set(wanted["not_dismissed_because"])

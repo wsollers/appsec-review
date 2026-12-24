@@ -374,7 +374,7 @@ def test_what_a_wrong_model_shows_includes_its_calls(tmp_path: Path) -> None:
     call = f"0@0 {CALL.format('00')}"
     here = write(tmp_path, call, f"0 {END}")["0"]
     other = write(tmp_path, call, "0 ub ptrArith m 4 1", f"0~ {END}")
-    assert same_outcome(visible(here, None), visible(other["0"], other["0~"]), CASE.locate)
+    assert same_outcome(visible(here, None, 1), visible(other["0"], other["0~"], 1), CASE.locate)
 
 
 @pytest.mark.parametrize(("argument", "result"), [("2", "inconclusive"), ("1", "mismatch"), ("3", "mismatch")])

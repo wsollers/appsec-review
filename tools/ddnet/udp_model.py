@@ -1170,7 +1170,8 @@ class ContractWriter:
         uses, and the duty of the callers that nothing the function writes is part of it. The `lean` of that duty
         uses the same name.
 
-        `starts_by` names the duty of whoever creates the object with the fact already true.
+        `starts_by` names the duty of whoever creates the object with the fact already true. `needs` names the
+        other facts that a function needs to keep this one, mostly one that says where a stored pointer leads.
         """
         if "state" not in item:
             return None
@@ -1207,7 +1208,8 @@ class ContractWriter:
             raise SystemExit(f"{item['id']} has wordings for functions that neither make nor keep it: {sorted(unused)}")
         if item.get("contracts"):
             rows["contracts"] = [contract_id(name) for name in item["contracts"]]
-        return {**rows, **({"starts_by": item["starts_by"]} if "starts_by" in item else {})}
+        return {**rows, **({"starts_by": item["starts_by"]} if "starts_by" in item else {}),
+                **({"needs": list(item["needs"])} if item.get("needs") else {})}
 
     def wording(self, function: Function, key: str, text: str, established: bool, *objects: str) -> str:
         """A fact in the words of one function, which may name its result if it makes the fact true."""

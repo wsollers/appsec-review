@@ -198,7 +198,7 @@ def showMem (m : Mem) (stack : Bool := false) : String := Id.run do
     let b := m.dyn[i]!
     match b.kind with
     | .stack => if stack && b.live then out := out ++ showBlock (toString i) "b" b
-    | .exn _ => pure ()
+    | .exn _ => if stack && b.live then out := out ++ showBlock (toString i) "e" b
     | _ => out := out ++ showBlock (toString i) "b" b
   for (g, b) in m.glob do
     if b.kind matches .global then out := out ++ showBlock s!"g:{g}" "v" b
@@ -256,14 +256,13 @@ def showMessage (m : Mem) (p : Ptr) : String :=
   | .ok bs _ => " w " ++ (if bs.isEmpty then "-" else bs.foldl (fun out b => hex2 b.toNat out) "")
   | _ => ""
 
-/-- What a finished run leaves behind: whether an exception is still being handled, and the live
-storage from `operator new`. After a call to an outside function this is not known. -/
+/-- What a finished run leaves behind: whether an exception is still being handled, and the live heap
+blocks, with those that functions outside the model gave to it. -/
 def showLeft (m : Mem) : String := Id.run do
-  if m.calls != 0 then return ""
   let mut out := s!" L {if m.caught.isEmpty then 0 else 1}"
   for i in [0:m.dyn.size] do
     let b := m.dyn[i]!
-    if b.live && (b.kind == .new || b.kind == .newArray) then out := out ++ s!" {b.data.size} {i}"
+    if b.live && b.kind matches .malloc | .new | .newArray then out := out ++ s!" {b.data.size} {i}"
   return out
 
 /-- An exception that leaves the function is destroyed first, as the caller's handler does in

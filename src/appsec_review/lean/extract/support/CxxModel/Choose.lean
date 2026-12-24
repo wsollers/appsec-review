@@ -35,6 +35,8 @@ structure Rule where
   numbers : List Int
   /-- How large it says that a new object is. -/
   sizes : List Nat
+  /-- The same where it depends on the call. -/
+  asked : List Val → Mem → List Int
   /-- What it may say about the bytes so far into a new object. -/
   inside : List (Nat × Said)
   /-- The numbers that the program compares with. -/
@@ -274,9 +276,10 @@ def make (r : Rule) (c : Call) : (more : Nat) → Making Value
     let kind ← one [.malloc, .malloc, .malloc, .new, .newArray] Kind.malloc
     -- It has its number before those that it leads to.
     modify (·.push { owned := false, block := { kind, align := 16, data := #[] }, links := [] })
-    let named := r.numbers.filter fun v => 0 < v && v ≤ 65536
-    let size ← if ← chance 8 then do pure (1 + (← below 64)) else one (r.sizes ++ named.map (·.toNat)) 16
-    let size ← if r.sizes.isEmpty || (← chance 4) then pure size else one r.sizes size
+    let usable (sizes : List Int) := (sizes.filter fun v => 0 < v && v ≤ 65536).map (·.toNat)
+    let sizes := r.sizes ++ usable (r.asked c.args c.mem)
+    let size ← if ← chance 8 then do pure (1 + (← below 64)) else one (sizes ++ usable r.numbers) 16
+    let size ← if sizes.isEmpty || (← chance 4) then pure size else one sizes size
     let (start, links) ← if ← chance 4 then content r c size [] else do
       pure (← telltale r c (min size 4096), [])
     let rest ← if size > 4096 then pure .undef else one [.undef, .val 0] Byte.undef

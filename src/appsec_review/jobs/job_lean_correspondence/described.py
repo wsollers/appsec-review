@@ -6,8 +6,8 @@ changes back, the document of the version in between must not speak for the reco
 """
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 
 from appsec_review.lean.compare.record import GENERATOR, Harness
@@ -101,18 +101,18 @@ def not_run(state: DecisionState, row: Described, record: FunctionCorrespondence
 
 def from_comparison(state: DecisionState, harness: Harness, row: Described, record: FunctionCorrespondence,
                     result: Comparison, cost: Cost = Cost(),
-                    repeated: Mapping[str, str | None] = MappingProxyType({})) -> DescriptionTests:
+                    repeated: Sequence[RepeatedInput] = ()) -> DescriptionTests:
     """What the calls recorded in one comparison say about one description.
 
-    ``repeated`` has the inputs that broke an earlier text, by digest, with what is wrong with each answer."""
+    ``repeated`` has the answers to the inputs that broke an earlier text."""
     checks = result.described.get(row.assumption.assumption_id)
     why = row.why or result.reason or (checks.not_run if checks else "the comparison did not report on it")
     if checks and not (why or checks.checked or checks.not_covered or checks.undecided):
         why = NEVER_CALLED
     if checks is None or why:
         return not_run(state, row, record, why, cost, tuple(
-            RepeatedInput(digest, printable(problem if problem and why == NEVER_CALLED else why))
-            for digest, problem in sorted(repeated.items())))
+            _printable(one) if one.problem and why == NEVER_CALLED else RepeatedInput(one.input_sha256, printable(why))
+            for one in repeated))
     return DescriptionTests(
         tests_id(row.assumption.assumption_id, record), state.manifest.snapshot, row.ref,
         NativeBuild(harness.compiler, result.arguments, harness.image.name, result.binaries["address"]),
@@ -121,7 +121,11 @@ def from_comparison(state: DecisionState, harness: Harness, row: Described, reco
               for found in checks.contradictions),
         None, result.transcript_sha256, cost, sum(checks.undecided.values()),
         basis_of(row.assumption, state.contract, record), checks.unchecked,
-        tuple(RepeatedInput(digest, problem and printable(problem)) for digest, problem in sorted(repeated.items())))
+        tuple(_printable(one) for one in repeated))
+
+
+def _printable(one: RepeatedInput) -> RepeatedInput:
+    return replace(one, problem=one.problem and printable(one.problem))
 
 
 def outdated_answers(state: DecisionState, record: FunctionCorrespondence, rows: Mapping[str, Described],

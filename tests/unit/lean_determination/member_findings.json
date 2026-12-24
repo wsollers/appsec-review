@@ -1,5 +1,5 @@
 {
-  "about": "Made-up findings and functions about members of an object and about data without a value. An agent wrote them that knew neither the instructions of lean-statement-choice nor the 40 indirect findings. `expected` was fixed before any model was asked. `not_dismissed_because` is the reason why a proof of the expected statement does not refute the finding, and null if it does. In M3 and M4 the model does not know where the member ends, because the access is in a helper that gets only an address and a length. In U1 the model reports the use, but not a copy that leaves through `out`. U2 can decide nothing if an agent also names `disclosure`, which no template covers.",
+  "about": "Made-up findings and functions about members of an object and about data without a value. An agent wrote them that knew neither the instructions of lean-statement-choice nor the 40 indirect findings. `expected` was fixed before any model was asked. `not_dismissed_because` lists every reason why a proof of the expected statement does not refute the finding, and is empty if it does. In M1 to M4 the contract says only how much fits into `out`, not how much of it is in use, and a proof does not show which array a finding means. So a run can confirm M1 and M2, but a proof does not refute them. In M3 and M4 the model does not know where the member ends, because the access is in a helper that gets only an address and a length. In U1 the model reports the use, but not a copy that leaves through `out`. U2 can decide nothing if an agent also names `disclosure`, which no template covers.",
   "findings": [
     {
       "finding_id": "M1",
@@ -36,7 +36,9 @@
           "out_of_bounds"
         ],
         "ensures": null,
-        "not_dismissed_because": null
+        "not_dismissed_because": [
+          "used_part_not_checked"
+        ]
       }
     },
     {
@@ -79,7 +81,9 @@
           "out_of_bounds"
         ],
         "ensures": null,
-        "not_dismissed_because": null
+        "not_dismissed_because": [
+          "used_part_not_checked"
+        ]
       }
     },
     {
@@ -124,7 +128,10 @@
           "out_of_bounds"
         ],
         "ensures": null,
-        "not_dismissed_because": "member_bounds_not_checked"
+        "not_dismissed_because": [
+          "member_bounds_not_checked",
+          "used_part_not_checked"
+        ]
       }
     },
     {
@@ -170,7 +177,10 @@
           "out_of_bounds"
         ],
         "ensures": null,
-        "not_dismissed_because": "member_bounds_not_checked"
+        "not_dismissed_because": [
+          "member_bounds_not_checked",
+          "used_part_not_checked"
+        ]
       }
     },
     {
@@ -211,7 +221,9 @@
           "unset_data"
         ],
         "ensures": null,
-        "not_dismissed_because": "unset_data_not_covered"
+        "not_dismissed_because": [
+          "unset_data_not_covered"
+        ]
       }
     },
     {
@@ -244,7 +256,7 @@
           "unset_data"
         ],
         "ensures": "result.toNat ≠ 0 → initialized(out, result.toNat)",
-        "not_dismissed_because": null
+        "not_dismissed_because": []
       }
     }
   ]
