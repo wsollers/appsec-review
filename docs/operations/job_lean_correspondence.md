@@ -488,7 +488,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `compare` | `compare.function_correspondence` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_correspondence/job.py#L208) |
+| `compare` | `compare.function_correspondence` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_correspondence/job.py#L248) |
 
 ### Accepted input declarations
 
@@ -503,6 +503,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Dataset | Step | Schema | Stage | Indexes | MCP route |
 | --- | --- | --- | --- | --- | --- |
+| `lean_comparison_disagreement` | `publish` | `appsec-review/lean-model-disagreement/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_correspondence_round_items` | `publish` | `appsec-review/lean-correspondence-round-items/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_correspondence_tool_io` | `state` | `appsec-review/container-execution/1` | protected | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_description_tests` | `publish` | `appsec-review/lean-description-tests/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
@@ -554,22 +555,26 @@ flowchart LR
   input_schema3["appsec-review/container-execution/1"]
   producer3 --> input3 --> job
   input3 -. schema .-> input_schema3
-  output0["lean_correspondence_round_items"]
-  output_schema0["appsec-review/lean-correspondence-round-items/1"]
+  output0["lean_comparison_disagreement"]
+  output_schema0["appsec-review/lean-model-disagreement/1"]
   job --> output0
   output0 -. schema .-> output_schema0
-  output1["lean_correspondence_tool_io"]
-  output_schema1["appsec-review/container-execution/1"]
+  output1["lean_correspondence_round_items"]
+  output_schema1["appsec-review/lean-correspondence-round-items/1"]
   job --> output1
   output1 -. schema .-> output_schema1
-  output2["lean_description_tests"]
-  output_schema2["appsec-review/lean-description-tests/1"]
+  output2["lean_correspondence_tool_io"]
+  output_schema2["appsec-review/container-execution/1"]
   job --> output2
   output2 -. schema .-> output_schema2
-  output3["lean_function_correspondence"]
-  output_schema3["appsec-review/lean-function-correspondence/1"]
+  output3["lean_description_tests"]
+  output_schema3["appsec-review/lean-description-tests/1"]
   job --> output3
   output3 -. schema .-> output_schema3
+  output4["lean_function_correspondence"]
+  output_schema4["appsec-review/lean-function-correspondence/1"]
+  job --> output4
+  output4 -. schema .-> output_schema4
 ```
 
 <!-- generated:end -->
