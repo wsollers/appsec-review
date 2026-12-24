@@ -163,7 +163,7 @@ def test_a_line_of_a_header_counts_for_every_function_it_is_compiled_into(jobs: 
     ids=["only the other version", "both versions"])
 def test_a_version_of_our_own_build_that_is_not_modeled_blocks_its_place(
         jobs: Bench, compiled: list[str], rows: set[tuple[str, str, tuple[str, ...]]]) -> None:
-    code = {"srv/a.c": "shared low and 1\nnext call low\n", "lib/b.c": "shared low and 7\nother call low\n"}
+    code = {"srv/a.c": "header low and 1\nnext call low\n", "lib/b.c": "header low and 7\nother call low\n"}
 
     def load(run_root: Path) -> Any:
         scope = fakes.project_in(run_root / "data/case", {**code, "inc/shared.h": "\n"})
