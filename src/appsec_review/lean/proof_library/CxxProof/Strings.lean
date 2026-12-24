@@ -252,4 +252,57 @@ theorem wp_string_dtor_local {Q : Unit → Mem → Prop} (hb : Blk m b K A n) (h
   rw [wp_bind]
   exact wp_string_isLocal hb h (fun _ => q) (fun e => absurd rfl e) (fun _ => hN) ha
 
+/-! ## Comparing two `std::string`s -/
+
+theorem vals_of : ∀ {xs : List Byte}, (∀ x ∈ xs, ∃ v, x = .val v) → ∃ r : List (BitVec 8), xs = r.map .val
+  | [], _ => ⟨[], rfl⟩
+  | x :: xs, h => by
+    obtain ⟨v, rfl⟩ := h x (by simp)
+    obtain ⟨r, rfl⟩ := vals_of fun y hy => h y (List.mem_cons_of_mem _ hy)
+    exact ⟨v :: r, rfl⟩
+
+theorem cmp_vals : ∀ r r' : List (BitVec 8), ∃ w, Libc.cmpBytes (r.map .val) (r'.map .val) = .ok w
+  | [], _ => ⟨.eq, by simp only [List.map_nil, Libc.cmpBytes]⟩
+  | a :: r, [] => ⟨.eq, by simp only [List.map_nil, List.map_cons, Libc.cmpBytes]⟩
+  | a :: r, b :: r' => by
+    obtain ⟨w, hw⟩ := cmp_vals r r'
+    refine ⟨if a == b then w else if a.ult b then .lt else .gt, ?_⟩
+    simp only [List.map_cons, Libc.cmpBytes, hw]
+
+/- The library chooses which number stands for "less" or "greater", and the memory counts these choices. -/
+theorem wp_signed {Q : BitVec 32 → Mem → Prop} {z : Ordering} (q : ∀ v m', Quiet m m' → Q v m') :
+    wp (Libc.signed z) Q E m := by
+  have picked {k : Nat} : Quiet m { m with picks := k } :=
+    ⟨fun b _ bl _ h => ⟨bl, by cases b <;> exact h, rfl, rfl⟩, fun b _ _ _ => by cases b <;> rfl, Nat.le_refl _, rfl, rfl⟩
+  cases z with
+  | lt => exact wp_of_ok rfl (q _ _ picked)
+  | eq => exact wp_of_ok rfl (q _ _ (.refl _ m))
+  | gt => exact wp_of_ok rfl (q _ _ picked)
+
+theorem wp_string_contents {Q : List Byte → Mem → Prop} (hb : Blk m b K A n) (h : Str m b o (.loc c i) N)
+    (hc : Blk m c K' A' n') (hv : Nums m c i N.toNat) (hi : 0 ≤ i ∧ i + N.toNat ≤ n') (ha : A % 8 = 0 ∧ o % 8 = 0)
+    (q : ∀ r : List (BitVec 8), Q (r.map .val) m) : wp (StdString.contents (.loc b o) s) Q E m := by
+  rw [StdString.contents, wp_bind]
+  refine wp_string_size hb h ?_ ha
+  rw [wp_bind]
+  refine wp_string_data hb h ?_ ha
+  obtain ⟨v, hv⟩ := hv.value
+  obtain ⟨r, e⟩ := vals_of (leBytes_val (n := N.toNat) (v := v))
+  exact wp_readBytes hc hv (e ▸ q r) ⟨rfl, length_leBytes⟩ hi (.inl (Nat.le_refl _))
+
+/-- `compare`, `==` or `<` of two `std::string`s. -/
+theorem wp_string_compare {d e : BlockId} {t j : Int} {M : BitVec 64} {Q : BitVec 32 → Mem → Prop} (hb : Blk m b K A n)
+    (h : Str m b o (.loc c i) N) (hc : Blk m c K' A' n') (hv : Nums m c i N.toNat) (hd : Blk m d L B k)
+    (h' : Str m d t (.loc e j) M) (he : Blk m e L' B' k') (hw : Nums m e j M.toNat) (q : ∀ v m', Quiet m m' → Q v m')
+    (hi : 0 ≤ i ∧ i + N.toNat ≤ n' := by cxx_side) (hj : 0 ≤ j ∧ j + M.toNat ≤ k' := by cxx_side)
+    (ha : A % 8 = 0 ∧ o % 8 = 0 := by cxx_side) (ht : B % 8 = 0 ∧ t % 8 = 0 := by cxx_side) :
+    wp (StdString.compareStr (.loc b o) (.loc d t) s) Q E m := by
+  rw [StdString.compareStr, wp_bind]
+  refine wp_string_contents hb h hc hv hi ha fun r => ?_
+  rw [wp_bind]
+  refine wp_string_contents hd h' he hw hj ht fun r' => ?_
+  obtain ⟨w, hw⟩ := cmp_vals r r'
+  rw [StdString.compareBytes, hw, wp_bind]
+  exact wp_of_ok (a := w) rfl (wp_signed q)
+
 end CxxProof

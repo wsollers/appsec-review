@@ -1455,6 +1455,7 @@ for each finding.
   | `63d4fdf1854b927a5dd5515134c97a0a9820c7c4` | After a change of the code, an agreement also ended a recorded difference for called functions that were unchanged. Equal code with other types counted as the same function, and a local class that got another name lost its record |
   | `e1d9196b4e48cbc2e8ecdd9fed338e032ae20266` | A description can say that an outside function returns one of its arguments. The function may instead return the address of a member, and an overrun of that member stays inside the object, so the model doesn't show it. Now such a description stops a refutation |
   | `358f7465d4b2e986db5610e362333103fa5bfd33`, `ac5ffb071e2b8685038523011fc0a909fe238625` | A `yes` counted although a caller was missing, if the condition was tied only to the whole program. Functions that the program hands to a library were not named to the checking agent |
+  | `561f4f40675fb8daf655eb2f9579f90330e32501` | A `yes` about every caller, or about the whole program, still counted in three cases: nobody called a caller without source further up, only a pointer led to the direct caller, or the text of start-up code wasn't shown |
   | `fd89b5e7387bb9f1f19a900f71da7ea06f22deb6`, `6b2312ad014a0ab107da12355f0e32572e4797a2`, `d31c2bb7a3e1e4e1d4fae4186377d580d3cf912d`, `4ee1b70cf7fa6146514384fcd56b789f9259dd3b` | Only for DDNet: its C++ build was refused, or most of its files had no syntax tree or no compiler output, so no model could be made |
   | `1d962823dfce1e15a04f189af94c2d10abf788c0` | Only for DDNet: seven descriptions in its contracts name library functions behind a function of DDNet. Those library functions had no digest, so no statement that rests on such a description could be decided |
   | `db63c7f02d603738b8d62b98717d5f9d41d9c9ad`, `5c5a38d862d752fa6f022038add821dd588aaa8f` | Only for DDNet: the analysis of its compiled C++ never got past one file, and reported neither an error nor a gap. Now it reads that file, and any file that takes too long ends as a gap of its own |
@@ -1473,9 +1474,10 @@ for each finding.
     limit that isn't shown leaves a refutation undecided and never affects a confirmation.
   - **Every run:** the fix so that the statement check asks the fallback models too. A `yes` of such a model
     [supports no refutation](#testing-the-checking-agent).
-  - **Every run:** the fix for three more gaps in the question about callers, which the repeated test of `358f7465d`
-    and `ac5ffb071` found, and then another repeated test. The report counts `caller_without_source` separately, like
-    every other reason.
+  - **Every run:** a passed repeated test of `561f4f406`, which fixes three more gaps in the question about callers.
+    The report counts `caller_without_source` separately, like every other reason.
+  - **Every run:** a change of which callers without source stop a `yes` to a condition about direct callers, and its
+    test. The statement check isn't final before that, so the planted tests wait for it too.
   - **Every run:** evidence that every function that runs inlined is listed. Otherwise a recorded difference between a
     model and its compiled code could miss one. The rest of `63d4fdf18` and `828c4d780` passed its repeated test.
   - **Every run:** the fix so that a refutation needs at least one conclusively compared input that reached the
@@ -1513,6 +1515,11 @@ for each finding.
     `snapshot.cpp`.
   - **DDNet:** the fix for the 16 files that the tool `map_render` compiles a second time with other options. They
     count as not compiled, which blocks every refutation on DDNet. That is safe, but the run would measure nothing.
+  - **DDNet:** a named assumption about third-party libraries, and its test. The limits `stream-buffers`,
+    `no-jump-out` and `no-cancellation` of the C library block refutations on 28 of 295 functions today, because
+    libraries that DDNet links use the ruled-out names. The user decided that
+    [third-party software works as documented](#third-party-code), so uses inside those libraries become an
+    assumption. A refutation that needs it counts as resting on third-party code and is reported with that group.
 - **C++ files that DDNet's own build generates** count as code of the project from `19c608201` on. This has two effects.
   If such a file can't be compiled, or its text or its compile command is missing, no finding of that build can be
   refuted. A finding that is located in such a file isn't judged. Smoke C++ has no such files.
@@ -1838,3 +1845,4 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | At the coordinator's request: `19c608201` is required for DDNet. Its entry now covers only the check on the whole build. `40b9981d6` and `f0563267c` are required for runs that continue an earlier round, after a repeated test passed. The entry they belong to is closed, and one about values set before `main` is new. The plan names two effects of generated C++ files. Labels, lists, outcomes and thresholds are unchanged | The gaps could let a wrong refutation stand. CBMC, ESBMC and the sanitizers were running, and nobody had opened a result |
 | 2026-12-23 | Registered the script that reads the results of CBMC, ESBMC and the sanitizers, and how it applies the published rules. Changed one rule: if a harness doesn't list a function without a body, the evaluator adds it as a condition, and the finding is no longer undecided just because of that. The best reading for the tools now also covers `shared_check_failed`. At the coordinator's request, one entry for every run is new: findings that report a smaller limit than the one the model checks. Labels, lists, outcomes and thresholds are unchanged | The writers had been told to list only functions that matter, so the old rule would have been unfair to CBMC and ESBMC. The new entry could let a wrong refutation stand. CBMC, ESBMC and the sanitizers were running, and nobody had opened a result |
 | 2026-12-23 | Corrected the mode of the reading script that checks the files, and registered the new SHA-256. Added the hashes of the first 24 DDNet results. Labels, lists, outcomes and thresholds are unchanged | The mode stopped at runs that had not ended yet. CBMC, ESBMC and the sanitizers were running, and nobody had opened a result |
+| 2026-12-23 | At the coordinator's request: one more commit is required for every run, and it still needs a repeated test. Two entries are new: which callers without source stop a `yes` about direct callers, and for DDNet an assumption about third-party libraries that use names a limit rules out. A refutation that needs this assumption is reported with those that rest on third-party code. The coordinator also agreed with the changed rule for functions without a body. Labels, lists, outcomes and thresholds are unchanged | The first two gaps could let a wrong refutation stand. The third blocked refutations without need. CBMC, ESBMC and the sanitizers were running, and nobody had opened a result |

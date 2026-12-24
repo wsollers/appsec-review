@@ -28,12 +28,13 @@ from appsec_review.lean.determination.vocabulary import (
 )
 from appsec_review.runtime import Artifact
 from tests.unit.job_lean_determination import run as D5
-from tests.unit.job_lean_determination.test_rounds import WITHOUT_PARSE, gone, without_parse
+from tests.unit.job_lean_determination.test_broken_descriptions import broke
+from tests.unit.job_lean_determination.test_rounds import WITHOUT_PARSE, gone, pinned, without_parse
 from tests.unit.job_lean_determination.test_shared_facts import given as shared_given
 from tests.unit.job_lean_determination.test_shared_facts import place as shared_place
 from tests.unit.job_lean_round_record.bench import Outcome, Upstream, record
 from tests.unit.job_lean_statement_check.scene import BUFFER_SOURCE, checker
-from tests.unit.lean_determination.examples import Target, seen
+from tests.unit.lean_determination.examples import Target, describing, seen
 from tests.unit.lean_determination.runs import no_contract
 
 REFUTED = ("refuted", None)
@@ -128,27 +129,31 @@ def test_a_run_whose_job_for_facts_failed_twice_is_saved(tmp_path: Path) -> None
     assert not any(part.fact_proofs for part in saved.parts.values()) and not saved.run.record.complete
 
 
-def test_a_wrong_model_reopens_a_kept_refutation_and_counts_in_the_next_run(tmp_path: Path) -> None:
-    """The second run keeps the refutation of V-1, until its search for V-2 shows that the model is wrong."""
+@pytest.mark.parametrize("reason", ["model_contradicted", "description_contradicted"])
+def test_what_a_search_found_reopens_a_kept_refutation_and_counts_in_the_next_run(tmp_path: Path, reason: str) -> None:
+    """The second run keeps the refutation of V-1, until its search for V-2 shows a wrong model or description."""
     def searched(row: Any, statement: Any) -> Any:
-        wrong = row.claim_id == "V-2" and ran is first
-        return D5.passes(statement, **({"disagreements": ("n = 3: 0 and 7",)} if wrong else {}))
+        if row.claim_id != "V-2" or ran is not first:
+            return D5.passes(statement)
+        return D5.passes(statement, disagreements=("n = 3: 0 and 7",)) if reason == "model_contradicted" else broke(statement)
 
     def frozen(place: Target, row: Any) -> Any:
         return first.given.statements[0] if row.claim_id == "V-1" else D5.freeze(place, row)
 
-    first, saved = one_run(tmp_path, D5.Given.of(D5.target(), D5.finding(D5.target())))
+    place = pinned(D5.target(**describing("parse")))
+    first, saved = one_run(tmp_path, D5.Given.of(place, D5.finding(place)))
     ran, proof = first, first.results["V-1"].proof
     assert ran.decided == {"V-1": REFUTED}
     for changed, evidence in (("unrelated", proof), ("serve", None)):
         place = D5.edited(ran.given.target, changed)
         given = D5.Given.of(place, D5.finding(place), D5.finding(place, 2), freezes=frozen)
         ran, saved = one_run(tmp_path, given, saved, searched=searched)
-        assert ran.decided["V-1"] == ("undecided", "model_contradicted") and not ran.writer.requests
+        assert ran.decided["V-1"] == ("undecided", reason) and not ran.writer.requests
         assert ran.results["V-1"].proof == evidence and ran.decided["V-2"][0] == "undecided"
         bundle, = saved.rounds
-        found, = (*bundle.disagreements, *bundle.kept_disagreements)
-        assert (found.function_id, found.claim.id) == ("parse", "V-2")
+        models = (*bundle.disagreements, *bundle.kept_disagreements)
+        said = [row for row in (*bundle.description_tests, *bundle.kept_description_tests) if row.contradictions]
+        assert (len(models), len(said)) == ((1, 0) if reason == "model_contradicted" else (0, 1))
 
 
 def test_a_difference_that_the_comparison_found_counts_in_the_next_run(tmp_path: Path) -> None:
