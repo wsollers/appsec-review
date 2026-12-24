@@ -630,10 +630,10 @@ def test_a_program_over_its_limit_is_a_gap_and_the_others_keep_their_answers(ben
                             for path in ("a.c", "b.c")]
     follow = object_access.follow
 
-    def endless(program: Any, inventory: Any, main_path: str | None, *rest: Any, **more: Any) -> Any:
+    def endless(program: Any, main_path: str | None, *rest: Any, **more: Any) -> Any:
         while main_path == "b.c":
             pass
-        return follow(program, inventory, main_path, *rest, **more)
+        return follow(program, main_path, *rest, **more)
 
     bench.monkeypatch.setattr(object_access, "follow", endless)
     got = bench.run({"set": contract}, files, settings="program_seconds = 1")
