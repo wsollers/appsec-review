@@ -136,7 +136,7 @@ def index_tests(parts: Iterable[ComparedPart],
     seen = {}
     for tests in sorted((*current, *still_counting(earlier, current)), key=lambda row: row.ref.sha256):
         for item in tests.contradictions:
-            seen.setdefault((tests.basis.description_sha256, tests.basis.contract_id, item.function_id, item.case,
+            seen.setdefault((tests.basis.description_sha256, tests.basis.contract_id, item.function_id, item.case or "",
                              item.call, item.clause), (tests, item))
     for _, (tests, item) in sorted(seen.items(), key=lambda row: row[0]):
         of(tests.basis, tests.assumption.id).contradictions.append(FoundContradiction(tests.basis.contract_id, item))

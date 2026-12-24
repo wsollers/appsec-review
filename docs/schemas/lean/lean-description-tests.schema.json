@@ -308,11 +308,18 @@
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
         },
         "case": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 10000,
-          "pattern": "\\S",
-          "description": "The input, or where the transcript has it."
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4194304,
+              "pattern": "\\S"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The input of the function, as the native test program reads it. Null if it was too long to keep."
         },
         "call": {
           "type": "integer",

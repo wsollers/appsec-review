@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from itertools import pairwise
 import re
 from typing import Any, ClassVar
 
@@ -1074,6 +1075,35 @@ class Rechecked:
 
 
 @dataclass(frozen=True, slots=True)
+class ComparedPlaces:
+    """Lines of one source file in the code of the compared function, code that the compiler put into it included.
+
+    ``reached`` has the lines that at least one agreed input ran. After an agreed error only the lines up to and
+    including that of the error count. ``not_reached`` has the lines with a part that no agreed input ran, so a line
+    can be in both. A part that only runs while an exception passes through is never in ``not_reached``.
+    """
+
+    source_path: str
+    reached: tuple[int, ...]
+    not_reached: tuple[int, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> ComparedPlaces:
+        read = Fields(raw, where)
+        result = cls(read.path("source_path"), *(
+            read.items(name, lambda item, at: Fields({"line": item}, at).integer("line", 1), limit=MODEL_LIST_LIMIT)
+            for name in ("reached", "not_reached")))
+        read.done()
+        for name in ("reached", "not_reached"):
+            lines = getattr(result, name)
+            if any(a >= b for a, b in pairwise(lines)):
+                raise read.fail(name, "must be sorted, each line once")
+        if not result.reached and not result.not_reached:
+            raise ValueError(f"{where} has no line of {result.source_path}")
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class TestedEvidence:
     """Native code and executable model run on the same generated inputs.
 
@@ -1092,6 +1122,10 @@ class TestedEvidence:
 
     ``rechecked`` says for each ``ModelDisagreement`` whose input had to run again what came of it. Only
     that shows that a new model has removed it. A new difference is a record of its own and not here.
+
+    ``places`` has the lines of the target that agreed inputs reached or didn't reach, and is None if nobody
+    recorded them. ``returned`` counts the agreed inputs on which the function returned: without an error, an
+    exception or the end of the program.
     """
 
     generator: str
@@ -1111,6 +1145,8 @@ class TestedEvidence:
     replaced: tuple[ReplacedCalls, ...] = optional_field(())
     rechecked: tuple[Rechecked, ...] = optional_field(())
     unjudged_controls: tuple[str, ...] = optional_field(())
+    places: tuple[ComparedPlaces, ...] | None = optional_field(None)
+    returned: int | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> TestedEvidence:
@@ -1127,14 +1163,18 @@ class TestedEvidence:
             read.optional("replaced", lambda name: read.items(name, ReplacedCalls.from_mapping, limit=MODEL_LIST_LIMIT)) or (),
             read.optional("rechecked", lambda name: read.items(name, Rechecked.from_mapping, limit=MODEL_LIST_LIMIT)) or (),
             read.optional("unjudged_controls", lambda name: read.scalars(name, "text")) or (),
+            read.optional("places", lambda name: read.items(name, ComparedPlaces.from_mapping, limit=MODEL_LIST_LIMIT)),
+            read.optional("returned", read.integer),
         )
         read.done()
         unique_by(result.replaced, lambda row: row.symbol, f"{where}.replaced")
         unique_by(result.rechecked, lambda row: row.disagreement, f"{where}.rechecked")
+        unique_by(result.places or (), lambda row: row.source_path, f"{where}.places")
         unique_by(result.agreed_errors, lambda row: row.error_kind.value, f"{where}.agreed_errors")
         unique_by(result.inconclusive, lambda row: f"{row.error_kind or 'none'}: {row.reason}",
                   f"{where}.inconclusive")
-        if (result.agreed + result.disagreed != result.compared or result.error_agreements > result.agreed
+        if (result.agreed + result.disagreed != result.compared
+                or result.error_agreements + (result.returned or 0) > result.agreed
                 or result.negative_controls_detected + len(result.undetected_controls) != result.negative_controls):
             raise ValueError(f"{where} has counts that do not add up")
         return result
@@ -1152,10 +1192,14 @@ class TestedEvidence:
 
 @dataclass(frozen=True, slots=True)
 class Contradiction:
-    """A call of the real function that its description allows, with an answer that it rules out."""
+    """A call of the real function that its description allows, with an answer that it rules out.
+
+    ``case`` is the input of ``function_id`` as the native test program reads it, so that a corrected description can
+    be tested with it again. It is None if the input was too long to keep.
+    """
 
     function_id: str
-    case: str
+    case: str | None
     call: int
     clause: str
     seen: str
@@ -1163,7 +1207,8 @@ class Contradiction:
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> Contradiction:
         read = Fields(raw, where)
-        result = cls(read.identifier("function_id"), read.text("case", 10_000), read.integer("call"),
+        result = cls(read.identifier("function_id"), read.optional("case", lambda name: read.text(name, CASE_LIMIT)),
+                     read.integer("call"),
                      read.text("clause"), read.text("seen"))
         read.done()
         return result
