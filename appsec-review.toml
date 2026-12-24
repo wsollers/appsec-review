@@ -2058,10 +2058,11 @@ workers = 1
 # run for each contract: contract_id, path and the SHA-256 of its bundle.json. previous_run names the
 # record of that run: path and the SHA-256 of its run.json. It is needed when the rounds do not have
 # every claim. previous_models names what that run compiled: path and the SHA-256 of its
-# compiled-models.json. It only saves time. boundary_functions is for experiments: the contract's external:<symbol> assumptions
-# already say what gets no model. other_projects_tool_id names the image that configures and compiles
-# the other C++ projects of the target for the comparison, if they need packages that tool-native-cpp
-# lacks. The image has to be built on tool-native-cpp. If it is empty, tool-native-cpp itself is used.
+# compiled-models.json. It only saves time. boundary_functions is for experiments: the contract's
+# external:<symbol> assumptions already say what gets no model. other_projects_tool_id names the
+# image that configures and compiles the other C++ projects of the target for the comparison, if
+# they need packages that tool-native-cpp lacks. The image has to be built on tool-native-cpp. If
+# it is empty, tool-native-cpp itself is used.
 [jobs.job_lean_model_generation]
 name = "lean_model_generation"
 description = "Generate Lean models from compiled C and C++ for contracted components and keep what did not change."
