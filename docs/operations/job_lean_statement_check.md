@@ -143,9 +143,22 @@ Some missing functions are listed by name, because the answer can depend on them
 | --- | --- | --- |
 | `NOT SHOWN, BUT THEY MAY CHANGE IT` | For a fact about an object: functions that can get the object, or for which the source doesn't clearly show that they can't | `yes` is ruled out |
 | `NOT SHOWN, BUT THEY CAN CALL THE FUNCTION` | Callers | `yes` is ruled out |
-| `NO SOURCE HERE, BUT THEY CALL THE FUNCTION DIRECTLY` | Direct callers that the compiler made or that belong to a library, with the target's functions that lead to them | For a condition about the direct callers only: `yes` is ruled out. For one about every caller: information |
+| `NO SOURCE HERE, BUT THEY CALL THE FUNCTION DIRECTLY` | Direct callers that the compiler made or that belong to a library, with the target's functions that lead to them | For a condition about the direct callers only: `yes` is ruled out. For one about every caller or the whole program: only if nothing in the target's source leads to one of them |
 | `NOT SHOWN, BUT SHOWN CODE CALLS THEM` | Functions that shown code calls | `yes` is ruled out if one of them makes or changes the value in question |
 | `NOT SHOWN, BUT THEY CALL ONE OF THE CALLERS` | For a condition about the direct callers only: who calls these. They are named and never shown | `yes` is ruled out unless the model says that no direct caller hands on something the condition depends on |
+
+A condition of callers that is recorded for the whole program gets the same lists, for the functions that rely on it.
+The compiler's start-up code for global objects (`__cxx_global_var_init`, `__cxx_global_array_dtor`, `_GLOBAL__?`)
+is the one kind of caller that nothing has to lead to.
+
+A library can also call a function that the program gave it, such as the comparison for `qsort` or the start function
+of a thread. No list of callers has these calls. If the compiled code takes a function's address, the job therefore
+reads the source for places that name the function without calling it. Functions that do so are shown, are named under
+`THESE NAME THE FUNCTION WITHOUT CALLING IT, ?` and count as callers, so a `yes` is ruled out if one doesn't fit.
+Lines outside every function, such as a table of handlers, are shown and named under `NAMED OUTSIDE EVERY FUNCTION, ?`,
+for the model to judge. If nothing names the function, the request says so. The search goes by the last part of the
+name, so a variable of the same name is found too. That can cost a `yes`, and never gives one. An operator or a name
+that a macro puts together isn't found.
 
 A long list ends in "and N more". An answer that is ruled out is `cannot_tell`, and the refutations that rest on it
 stay undecided. Raising `max_source_characters` shows more.

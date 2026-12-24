@@ -157,6 +157,21 @@ def test_a_run_that_does_not_fit_is_not_named(
     assert said in capsys.readouterr().out and not registered(tmp_path).get("runs")
 
 
+def test_a_fix_for_continued_runs_is_needed_only_by_a_run_that_continues_another(
+        tmp_path: Path, name_run: Callable[..., int], capsys: pytest.CaptureFixture[str]) -> None:
+    def later(raw: dict[str, Any]) -> None:
+        raw["required_commits"] = [{"commit": None, "continued_only": True, "still_missing": "the round fix"}]
+
+    assert name_run("--continues", "run-0", change=later) == 1 and "the round fix" in capsys.readouterr().out
+    assert name_run(change=later) == 0
+    assert "continues" not in registered(tmp_path)["runs"][0]
+
+
+def test_a_run_that_continues_another_is_named_as_such(tmp_path: Path, name_run: Callable[..., int]) -> None:
+    assert name_run("--continues", "run-0") == 0
+    assert registered(tmp_path)["runs"][0]["continues"] == "run-0"
+
+
 def test_only_a_list_copied_from_contracts_needs_one_for_each_function(name_run: Callable[..., int]) -> None:
     listed = {key: [{"source_path": row.source_path, "linkage_name": row.linkage_name, "function": row.qualified_name}
                     for row in Target().contract.functions if row.role is role]

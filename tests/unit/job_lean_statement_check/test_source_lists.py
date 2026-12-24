@@ -73,7 +73,8 @@ def test_who_calls_the_callers_decides_only_for_a_duty_of_every_caller(tmp_path:
     _, omitted, _ = for_assumption(code, scene.contract.assumption("caller-length"))
     assert len([row for row in omitted if "outer (" in row]) == 1
     only_direct = kind is DependencyKind.DIRECT_CALLERS
-    assert any(row.startswith(FURTHER_UP) for row in omitted) == only_direct == (K.CALLER_WITHOUT_SOURCE in lists)
+    assert any(row.startswith(FURTHER_UP) for row in omitted) == only_direct
+    assert K.CALLER_WITHOUT_SOURCE in lists
 
 
 def test_the_list_counts_what_the_sentence_names(tmp_path: Path) -> None:
