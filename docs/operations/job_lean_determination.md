@@ -135,12 +135,16 @@ no claim is refuted (`correspondence_missing`), and a gap names what was lost.
   doesn't end it, because random inputs may not hit the same place twice. `kept_disagreements` of each round keeps the
   record. An agreement counts only for the model that was compared.
 - **After a change of the code:** The same input can then lead to other values in the functions that ran, so an
-  agreement no longer shows that a function whose own code is unchanged is modeled correctly. It counts for such a
-  function only if the translator or the support library is another one than in the record. It also counts once the
-  code of all functions is as recorded again.
-- **What to do about a difference:** Correct the translator, the support library or the function itself, and let the
-  next round's comparison run the same input again. If the test program was wrong, correct it before the code changes.
-  Starting over with a run that continues no earlier round also works. The reason of each undecided claim says this.
+  agreement no longer shows that a function whose own code is unchanged is modeled correctly. It ends the difference
+  only for functions whose own code and model are both new. A new translator or support library alone isn't enough,
+  because the edit may have nothing to do with the mistake. Once the code of all functions is as recorded again, an
+  agreement counts for each of them that ran.
+- **What to do about a difference:** If the translator, the support library or the test program was wrong, correct it
+  before the code changes, and let the next round's comparison run the same input again. The job doesn't remember
+  that this ended the difference. When only some of the functions change later, it counts again for the others.
+  After a change of the code, only new code of the function itself helps. The same goes for another function with the
+  same code as the one that was run. Starting over with a run that continues no earlier round always works. The
+  reason of each undecided claim says this.
 - **How long an unmatched result counts:** The same, but a new model of a function also ends it for that function.
   The compiled code may have been right all along, with a value that wasn't tried.
 - **New names:** A static function is named after a file that contains it. A lambda or a class inside a function is
