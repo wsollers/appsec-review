@@ -87,7 +87,7 @@ from tests.unit.lean_determination.examples import (
     sha,
     shared,
 )
-from tests.unit.lean_determination.runs import DONE, Decided, Run, make_run, no_contract
+from tests.unit.lean_determination.runs import DONE, Decided, Run, after, make_run, no_contract
 
 YES, NO, UNSURE = V.CheckAnswer.YES, V.CheckAnswer.NO, V.CheckAnswer.CANNOT_TELL
 KEPT, REDONE = V.DecisionBasis.CARRIED_OVER, V.DecisionBasis.REDONE
@@ -997,6 +997,21 @@ def test_saved_run_gives_an_answer_for_every_claim_and_its_whole_cost(tmp_path: 
     (tmp_path / "out/lean_round_bundle" / target.component).rename(tmp_path / "elsewhere")
     with pytest.raises((ValueError, OSError)):
         read_runs("list-1", known, entry, tmp_path)
+
+
+def test_run_that_continues_another_must_be_named_as_such(tmp_path: Path) -> None:
+    before, now = Target(), Target("two")
+    first = make_run(before, (claim(before),), (), (no_contract(claim(before)),))
+    second = make_run(now, (claim(now),), (), (after(no_contract(claim(now)), first),), first)
+    ref = save_run(tmp_path / "out/lean_run_record", second.saved, (), first.parts)
+    known = {"list_sha256": sha("list-1"), "runs": [{"run_id": second.saved.record.run_id, "pipeline_commit": "c0ffee123456"}]}
+
+    for named_as in ({}, {"continues": "run-0"}):
+        with pytest.raises(ValueError, match="was not named as such"):
+            read_runs("list-1", {**known, "runs": [{**known["runs"][0], **named_as}]}, [
+                {"path": "out", "sha256": ref.sha256}], tmp_path)
+    known["runs"][0]["continues"] = first.saved.record.run_id
+    assert read_runs("list-1", known, [{"path": "out", "sha256": ref.sha256}], tmp_path).rows
 
 
 CHECK, ROUND = "job_lean_statement_check", "job_lean_round_record"
