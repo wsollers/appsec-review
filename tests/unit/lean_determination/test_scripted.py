@@ -8,7 +8,7 @@ from appsec_review.lean.compare.judge import parse
 from appsec_review.lean.determination.result import ScriptedAnswer
 from appsec_review.lean.determination.scripted import LONGEST, SHOWN, scripted_answers
 
-MEMORY = " R 0 b 6 1 686900??0a07 ] R 1 b 16 1 pppppppppppppppp00000000????**** 0 0 3 ] R 2 b 4 0 - ]"
+MEMORY = " R 0 b 6 1 686900??0a07 ] R 1 b 16 1 pppppppppppppppp00000000????**** 0 0 3 ] R 2 b 4 0 - ] R 3 b 41 1 41+0040. ]"
 
 
 def words(call: str, answer: str, *, buffers: tuple[str, ...] = ("m", "m", "m")) -> ScriptedAnswer:
@@ -36,6 +36,8 @@ def words(call: str, answer: str, *, buffers: tuple[str, ...] = ("m", "m", "m"))
                    "knows, pp is part of an address); from byte 0 on it holds the address of byte 3 of block 0"),
     ("p", "p 2 0", "the address of byte 0 of block 2, which has 4 bytes and is gone"),
     ("p", "p 0 6", "the address of byte 6 of block 0, which has 6 bytes"),
+    ("p", "p 3 0", "the address of byte 0 of block 3, which has 41 bytes. From there on it holds the text 'A' with a "
+                   "zero byte after it and 39 more bytes"),
     ("p", "u", "1 of the arguments have no value"),
 ))
 def test_an_argument_says_what_it_leads_to(types: str, value: str, said: str) -> None:
