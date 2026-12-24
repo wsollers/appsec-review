@@ -67,8 +67,8 @@ class Node:
 
     ``some`` asks whether an optional value is there, and ``get`` is that value. ``stored`` is a number in
     memory. ``signed`` reads the lowest ``value`` bits as a signed number. ``choice`` is a number that
-    counts only on a condition. ``variable`` is the address of the program's variable ``value``. ``member`` is
-    the number in a structure that arrives in a register, and ``isSet`` says that all its bytes have a value.
+    counts only on a condition. ``variable`` and ``function`` are the address of the program's variable or function
+    ``value``. ``member`` is the number in a structure that arrives in a register, and ``isSet`` says that all its bytes have a value.
     ``value`` has the parameter, the offset and the size of both. A chain has its end, the smallest size, and
     the size and condition of the first entry. ``value`` has those of the others. ``each`` has a count and the
     condition for index 0, and ``value`` has it for the others. ``map``, ``entry`` and ``hasEntry`` are about a
@@ -363,6 +363,8 @@ class _Reader:
             return Node("-", (Node("number", value=0), self.read(rest, known)))
         if head == f"{POINTER}.loc" and rest[1:] == ["0"] and rest[0][0] == ".glob" and rest[0][1] != f'"{ERRNO}"':
             return Node("variable", value=rest[0][1].strip('"'))
+        if head == f"{POINTER}.loc" and rest[1:] == ["0"] and rest[0][0] == ".code":
+            return Node("function", value=rest[0][1].strip('"'))
         if isinstance(head, str) and len(rest) == 2:  # at.int 4 2
             name, _, what = head.rpartition(".")
             if what in MEMBERS and name in self.parameters:

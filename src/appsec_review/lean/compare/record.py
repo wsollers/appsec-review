@@ -15,6 +15,7 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from appsec_review.lean.determination._fields import MODEL_LIST_LIMIT, is_source_path
 from appsec_review.lean.determination.dependencies import (
     DecisionState,
     compare_dependencies,
@@ -24,6 +25,7 @@ from appsec_review.lean.determination.disagreements import model_disagreement
 from appsec_review.lean.determination.identity import Cost, OutsideSource, Tool
 from appsec_review.lean.determination.model import (
     AgreedErrors,
+    ComparedPlaces,
     Coverage,
     FunctionCorrespondence,
     InconclusiveCases,
@@ -33,6 +35,7 @@ from appsec_review.lean.determination.model import (
     Rechecked,
     ReplacedCalls,
     TestedEvidence,
+    WrittenAt,
 )
 from appsec_review.lean.determination.vocabulary import (
     CorrespondenceLevel,
@@ -40,7 +43,7 @@ from appsec_review.lean.determination.vocabulary import (
     ModelErrorKind,
     ModelLimitKind,
 )
-from appsec_review.lean.extract.inventory import Program, digest, printable, tool
+from appsec_review.lean.extract.inventory import TARGET, Program, digest, printable, tool
 from appsec_review.lean.extract.library import Key
 from appsec_review.lean.extract.manifest import model_digest
 from appsec_review.lean.extract.outcomes import ERROR_KINDS
@@ -67,7 +70,7 @@ class Harness:
         """The native environment. A record is redone when it changes."""
         here = Path(__file__).resolve().parent
         files = [p for p in here.iterdir() if p.suffix in (".py", ".cpp", ".h") and p.name not in ("__init__.py", "record.py")]
-        files.append(here.parent / "extract" / "harness" / "native_driver.py")
+        files += (here.parent / "extract" / "harness" / name for name in ("blocks.py", "native_driver.py"))
         code = tool("lean-compare", GENERATOR, files)
         settings = (self.cases, self.seed, self.controls)
         return digest(code.sha256, self.compiler.sha256, self.image.sha256, *map(str, settings))
@@ -83,6 +86,27 @@ class Correspondences:
     results: dict[str, Comparison] = field(default_factory=dict)
 
 
+def written_at(state: DecisionState, function_id: str) -> WrittenAt | None:
+    """Where the inventory says that the function is, or None if it does not know its text."""
+    row = state.manifest.function(function_id)
+    code = state.graph.rows.get(row.key) if row is not None else None
+    if code is None or not (code.source_path and code.start_line and code.end_line and code.source_text_sha256):
+        return None
+    return WrittenAt(code.source_path, code.start_line, code.end_line, code.source_text_sha256)
+
+
+def reworded(state: DecisionState, record: FunctionCorrespondence) -> bool:
+    """Whether the text of the function is another one than that whose lines the record names.
+
+    The compiled code can be the same, for example after a new comment. The lines can then mean other places.
+    A function that only moved keeps its record, because its lines all moved by the same number."""
+    old = record.tested.written_at if record.tested else None
+    if old is None:
+        return False
+    new = written_at(state, record.function_id)
+    return new is None or (new.source_path, new.source_text_sha256) != (old.source_path, old.source_text_sha256)
+
+
 def still_valid(
     state: DecisionState, previous: Mapping[str, FunctionCorrespondence]
 ) -> tuple[dict[str, FunctionCorrespondence], tuple[ModelFunction, ...]]:
@@ -93,7 +117,7 @@ def still_valid(
         if not row.modeled:
             continue
         old = previous.get(row.function_id)
-        if old is None or old.unfinished or compare_dependencies(
+        if old is None or old.unfinished or reworded(state, old) or compare_dependencies(
                 old.depends_on, correspondence_dependencies(row.function_id, state)):
             redo.append(row)
         else:
@@ -170,10 +194,9 @@ def _named(keys: Collection[Key] | None, names: Mapping[Key, str]) -> tuple[str,
 
 def differences(state: DecisionState, function_id: str, result: Comparison, harness: Harness,
                 names: Mapping[Key, str]) -> tuple[ModelDisagreement, ...]:
-    """The inputs of this comparison that a later one has to run again: the smallest new one on which the model and
-    the code differ, and every earlier one on which they still do."""
-    found = [*([result.difference] if result.difference else []),
-             *(tried for tried in result.repeated.values() if tried.result == DIFFERS)]
+    """The inputs of this comparison that a later one has to run again: the new ones that it kept because the
+    model and the code differ on them, and every earlier one on which they still do."""
+    found = [*result.differences, *(tried for tried in result.repeated.values() if tried.result == DIFFERS)]
     return tuple(
         model_disagreement(
             DisagreementKind.DIFFERS, function_id, state.manifest, state.graph, test_sha256=harness.sha256,
@@ -182,8 +205,18 @@ def differences(state: DecisionState, function_id: str, result: Comparison, harn
         for tried in found)
 
 
-def tested_evidence(result: Comparison, again: tuple[Rechecked, ...] = ()) -> TestedEvidence:
-    """The evidence of a comparison that ran. ``again`` is what ``rechecked`` found."""
+def _places(result: Comparison) -> tuple[ComparedPlaces, ...] | None:
+    """The lines of the target that the agreed inputs reached or not, or None if a list of them would be incomplete."""
+    rows = [ComparedPlaces(file.removeprefix(f"{TARGET}/"), reached, missed)
+            for file, reached, missed in result.places or () if file.startswith(f"{TARGET}/")]
+    if result.places is None or len(rows) > MODEL_LIST_LIMIT or any(
+            not is_source_path(row.source_path) or max(len(row.reached), len(row.not_reached)) > MODEL_LIST_LIMIT for row in rows):
+        return None
+    return tuple(rows)
+
+
+def tested_evidence(result: Comparison, again: tuple[Rechecked, ...] = (), where: WrittenAt | None = None) -> TestedEvidence:
+    """The evidence of a comparison that ran. ``again`` is what ``rechecked`` found, ``where`` what ``written_at`` did."""
     wrong = result.wrong_models
     missed = result.regions - result.covered
     return TestedEvidence(
@@ -206,6 +239,9 @@ def tested_evidence(result: Comparison, again: tuple[Rechecked, ...] = ()) -> Te
         transcript_sha256=result.transcript_sha256,
         replaced=_replaced(result),
         rechecked=again,
+        places=_places(result),
+        returned=result.returned,
+        written_at=where,
     )
 
 
@@ -255,7 +291,7 @@ def correspondence(
         raise ValueError(f"{function_id} is not modeled")
     evidence = build = None
     if result is not None and not result.reason:
-        evidence = tested_evidence(result, again)
+        evidence = tested_evidence(result, again, written_at(state, function_id))
         reason = shortfall(result, evidence)
         build = NativeBuild(harness.compiler, result.arguments, harness.image.name, result.binaries["address"])
     elif result is not None:

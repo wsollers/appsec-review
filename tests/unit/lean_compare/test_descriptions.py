@@ -7,14 +7,17 @@ from typing import Any, cast
 
 import pytest
 
+from appsec_review.lean.compare.answers import read_answers
 from appsec_review.lean.compare.descriptions import (
     KEPT,
     CallChecks,
+    Used,
     applying,
     check_calls,
     lean_module,
     lean_modules,
     untried,
+    unwatched,
     without_place,
 )
 from appsec_review.lean.compare.judge import Case, Run, parse
@@ -59,6 +62,15 @@ def test_a_description_names_a_variable_that_the_model_does_not_use(text: str, m
     d = Outside.read("external:log", Signature.read("log, compiled as void (), is not modeled."), (), text, [count])
     assert without_place(d, {"count", "(errno)"}) == ""
     assert without_place(d, {"other"}) == (missing and f"it names {missing}, which the model of the function does not use")
+
+
+def test_a_kept_variable_that_the_model_does_not_have_is_unchecked() -> None:
+    count, log = (ModelVariable(name, name, "int", 4, False) for name in ("count", "log"))
+    d = Outside.read("external:note", Signature.read("note, compiled as void (), is not modeled."), (),
+                     "returns; keeps variable(count); keeps variable(log)", [count, log])
+    assert without_place(d, {"count"}) == ""
+    assert unwatched(d, {"count"}) == ("keeps variable(log)",)
+    assert unwatched(d, {"count", "log"}) == ()
 
 
 @pytest.mark.parametrize(
@@ -204,8 +216,8 @@ def test_a_description_that_cannot_be_checked_leaves_the_other_functions_alone(s
          ("releases linked(x, arg1, ptr(x + 8), from_heap(x))",)),
     ],
 )
-def test_what_no_chosen_answer_does_is_listed(text: str, left: tuple[str, ...]) -> None:
-    """The choice looks one pointer deep, never throws, returns every new object and releases one entry of a list."""
+def test_what_no_chosen_answer_did_is_listed(text: str, left: tuple[str, ...]) -> None:
+    """The choice looks one pointer deep and never throws. The rest depends on what the answers did: here nothing."""
     assert untried(described("i32 (ptr)", text)) == left
 
 
@@ -217,7 +229,7 @@ def test_what_no_chosen_answer_does_is_listed(text: str, left: tuple[str, ...]) 
         ("returns; changes arg1, 8; creates; ensures created(result) \u2227 created(ptr(arg1))", ("creates",)),
     ],
 )
-def test_a_new_object_can_only_be_the_result(text: str, left: tuple[str, ...]) -> None:
+def test_a_new_object_that_is_the_result_needs_no_answer_that_shows_it(text: str, left: tuple[str, ...]) -> None:
     assert untried(described("ptr (ptr)", text)) == left
 
 
@@ -234,6 +246,83 @@ def test_a_pointer_in_a_variable_that_the_call_may_change_is_listed() -> None:
     assert left("returns", Code(written=("head",)), "head", "tail") == ("changes variables (the pointers in head)",)
     assert left("returns", Code(library=True), "head", "tail") == ()
     assert left("returns", Code(library=True, outer=("tail",)), "head", "tail") == ("changes variables (the pointers in tail)",)
+
+
+def used(text: str, before: int = 0, variables: dict[int, str] | None = None) -> Used:
+    found = Used()
+    for answer in read_answers(text):
+        found.add(answer, before, variables or {})
+        before += len(answer.new)
+    return found
+
+
+#: ``make(&p)``, which returns 0 and leaves a new object of 4 bytes behind its argument.
+MADE = "make p> r 0 0 1 a 0 {} ???????????????? 1 0 o {} 0 1 m 16 4 05000000 0 0"
+MAKES = "returns; changes arg1, 24; creates; ensures result.toInt = 0 \u2192 created(ptr(arg1 + 8))"
+
+
+@pytest.mark.parametrize(("place", "number", "before", "left"), [
+    (8, 0, 0, ()), (0, 0, 0, ("creates",)), (8, 1, 2, ("creates",)),
+], ids=["there", "elsewhere", "an older object"])
+def test_an_answer_with_a_new_object_where_the_description_wants_it(place: int, number: int, before: int, left: tuple) -> None:
+    d = described("i32 (ptr)", MAKES)
+    assert untried(d, (), used("1 " + MADE.format(place, number), before)) == left
+
+
+def test_a_description_that_does_not_say_where_a_new_object_goes_takes_any_place() -> None:
+    d = described("i32 (ptr)", "returns; changes arg1, 24; creates")
+    assert untried(d) == ("creates",)
+    assert untried(d, (), used("1 " + MADE.format(16, 0))) == ()
+
+
+LIST = ("returns; changes arg1, 8; creates; ensures result.toInt = 0 \u2192 "
+        "linked(x, ptr(arg1), ptr(x + 8), created(x) \u2227 from_heap(x) \u2227 writable(x, 16))")
+
+
+@pytest.mark.parametrize(("entries", "left"), [(1, ("creates",)), (2, ())])
+def test_a_list_needs_an_answer_with_a_second_entry(entries: int, left: tuple[str, ...]) -> None:
+    follows = "m 16 16 ???????????????????????????????? 1 8 o 1 0 " if entries == 2 else ""
+    text = f"1 make p> r 0 0 1 a 0 0 ???????????????? 1 0 o 0 0 {entries} {follows}m 16 16 {'00' * 16} 1 8 n 0"
+    assert untried(described("i32 (ptr)", LIST), (), used(text)) == left
+
+
+@pytest.mark.parametrize(("released", "left"), [("1 p 0 0", 1), ("2 p 0 0 p 1 0", 0)])
+def test_a_list_is_released_when_one_answer_releases_two_entries(released: str, left: int) -> None:
+    d = described("void (ptr)", "returns; requires arg1 \u2260 null; releases linked(x, arg1, ptr(x + 8))")
+    assert len(untried(d, (), used(f"1 fill p> r 0 0 0 0 {released}"))) == left
+
+
+def test_a_variable_that_got_a_pointer_is_not_listed() -> None:
+    rows = [ModelVariable(name, name, "int *", 8, False) for name in ("head", "tail")]
+    d = Outside.read("external:fill", Signature.read("fill, compiled as void (), is not modeled."), (),
+                     "returns; changes variables", rows, Code())
+    found = used("1 fill > r 0 0 1 p 3 0 ???????????????? 1 0 n 0 0", variables={3: "head", 4: "tail"})
+    assert untried(d, ("head", "tail"), found) == ("changes variables (the pointers in tail)",)
+
+
+def rule(text: str, kind: str = "i32 (ptr)") -> str:
+    return lean_module(0, described(kind, text)).partition("def rule")[2]
+
+
+def test_the_choice_learns_where_a_new_object_goes_and_what_is_in_it() -> None:
+    text = rule("returns; changes arg1, 24; creates; ensures result.toInt = 0 \u2192 created(ptr(arg1 + 8)) "
+                "\u2227 writable(ptr(arg1 + 8), 48) \u2227 u32(ptr(arg1 + 8) + 4) = 7 \u2227 u16(arg1) = 2 \u2227 ptr(arg1 + 16) = null")
+    changes, _, news = text.partition("released := ")
+    assert all(x in changes for x in ("(8, .object)", "(0, .number 2 (2))", "(16, .null)"))
+    assert "creates := true" in news and "sizes := [48]" in news and "inside := [(4, .number 4 (7))]" in news
+
+
+def test_the_choice_learns_how_a_list_goes_on() -> None:
+    text = rule(LIST)
+    assert "(0, .object)" in text and "(0, .null)" in text.partition("released := ")[0]
+    assert "inside := [(8, .object), (8, .null)]" in text and "sizes := [16]" in text
+    gone = rule("returns; requires arg1 \u2260 null; releases linked(x, arg1, ptr(x + 8))", "void (ptr)")
+    assert "CxxModel.Choose.entries (" in gone and ".dyn.size (arg1)" in gone
+
+
+def test_a_new_object_that_the_description_puts_nowhere_may_go_into_any_range() -> None:
+    assert "(0, .object)" in rule("returns; changes arg1, 8; creates")
+    assert "(0, .object)" not in rule("returns; changes arg1, 8; creates; ensures created(result)", "ptr (ptr)")
 
 
 def test_a_description_whose_memory_depends_on_the_result_has_its_own_reason() -> None:

@@ -64,6 +64,11 @@ def results(ret: Type, module_expand: Callable[[Type], Type]) -> list[Type]:
     return [ty]
 
 
+def linked(symbol: str) -> str:
+    """The name that the native programs have for a symbol of the compared unit. Their own ``main`` is the harness."""
+    return "lx_target_main_0" if symbol == "main" else symbol
+
+
 def native_shim(n: int, fn: Function, layout: Layout, registers: Registers = Registers()) -> tuple[str, str]:
     """C++ text of shim ``n`` and its table row.
 
@@ -107,7 +112,7 @@ def native_shim(n: int, fn: Function, layout: Layout, registers: Registers = Reg
     else:
         ret = c_type(out[0], False) if out else "void"
     symbol = fn.name.replace("\\", "\\\\").replace('"', '\\"')
-    lines.append(f'extern "C" __attribute__((weak)) {ret} lx_t{n}({", ".join(params) or "void"}) __asm__("{symbol}");')
+    lines.append(f'extern "C" __attribute__((weak)) {ret} lx_t{n}({", ".join(params) or "void"}) __asm__("{linked(symbol)}");')
     lines.append(f"static void lx_c{n}(const LxValue *a, LxValue *r) {{")
     lines.append(f'  if (!&lx_t{n}) lx_bad("the native build has no code for this function");')
     lines += before
@@ -148,19 +153,20 @@ def native_symbols(names: Mapping[str, str], wrapped: Mapping[str, int] = Mappin
         if symbol in wrapped:
             rows.append(f'{{"{name}", reinterpret_cast<const void *>(&lx_out_{wrapped[symbol]})}}')
             continue
-        lines.append(f'extern "C" __attribute__((weak)) const char lx_s{n}[] __asm__("{symbol}");')
+        lines.append(f'extern "C" __attribute__((weak)) const char lx_s{n}[] __asm__("{linked(symbol)}");')
         rows.append(f'{{"{name}", lx_s{n}}}')
     return "\n".join([*lines, "const LxSymbol lx_symbols[] = {", ",\n".join([*rows, "{nullptr, nullptr}"]), "};", ""])
 
 
 def lean_driver(
-    entries: Sequence[Entry], imports: Sequence[str], limit: int, described: Sequence[str] = (), choosing: bool = False
+    entries: Sequence[Entry], imports: Sequence[str], limit: int, described: Sequence[str] = (),
+    choosing: Sequence[Sequence[int]] | None = None,
 ) -> str:
     """A Lean program that runs every entry on the cases of a file. ``described`` names the modules with
-    descriptions of functions outside the models. It checks their calls against them or, when ``choosing``,
-    makes up the answers of these functions and writes only those."""
+    descriptions of functions outside the models. It checks their calls against them. With ``choosing``, the
+    numbers that each entry compares with, it makes up the answers of these functions and writes only those."""
     used = [*sorted(set(imports)), *described]
-    out = [f"import CxxModel.{'Choose' if choosing else 'Answers'}", *(f"import {m}" for m in used), "", "open CxxModel", ""]
+    out = [f"import CxxModel.{'Answers' if choosing is None else 'Choose'}", *(f"import {m}" for m in used), "", "open CxxModel", ""]
     def open_calls(m: LeanModule | None) -> bool:
         return m is not None and m.needs_ext
 
@@ -206,9 +212,14 @@ def lean_driver(
     out.append('  | _, _ => M.stuck "case does not fit the function" default')
     out += ["", "def constants : List (String × Block) :="]
     out.append("  " + (" ++ ".join(f"{m}.globals" for m in sorted(set(imports))) or "[]"))
-    kind, name, start = ("Choose.Rule", "rule", "Choose.main") if choosing else ("Answers.Description", "description", "Answers.main")
+    kind, name, start, more = "Answers.Description", "description", "Answers.main", ""
+    if choosing is not None:
+        kind, name, start, more = "Choose.Rule", "rule", "Choose.main", " compared"
+        out += ["", "def compared : Nat → List Int"]
+        out += [f"  | {n} => [{', '.join(map(str, numbers))}]" for n, numbers in enumerate(choosing) if numbers]
+        out.append("  | _ => []")
     out += ["", f"def described : List {kind} :="]
     out.append(f"  [{', '.join(f'{m}.{name}' for m in described)}]")
     out += ["", "def main (args : List String) : IO UInt32 :="]
-    out += [f"  {start} table described constants {limit} args", ""]
+    out += [f"  {start} table described constants {limit}{more} args", ""]
     return "\n".join(out)

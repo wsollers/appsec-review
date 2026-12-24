@@ -48,6 +48,7 @@ from appsec_review.lean.determination.model import (
     DescriptionTests,
     ModelDisagreement,
     NativeBuild,
+    kept_case,
 )
 from appsec_review.lean.determination.proposition import FrozenProposition, LeanStatement, Property
 from appsec_review.lean.determination.render import NotRendered, read_question, render_statement
@@ -78,8 +79,6 @@ from .records import LeanUse, Route, Step, StepKind, StepResult
 _NO_ANSWER_POSSIBLE = (UndecidedReason.STATEMENT_NOT_ACCEPTED, UndecidedReason.FAILURE_CLASS_NOT_CONFIRMED)
 # How the search makes its inputs, as the record of a wrong description names it.
 _GENERATOR = "counterexample-search/1"
-# The longest input that such a record holds.
-_LONGEST_CASE = 10_000
 T = TypeVar("T")
 
 
@@ -623,14 +622,9 @@ def _seen_to_break(case: Case, found: SearchResult, tools: Tools,
         rows.append(DescriptionTests(
             f"tests:{name}", state.manifest.snapshot, DocumentRef(fact.assumption_id, fact.content_sha256),
             tools.native_build(call), _GENERATOR, call.seed, 1, 0,
-            (Contradiction(call.function_id, _case_text(call.line), call.call, call.clause, printable(call.seen, 2000)),),
+            (Contradiction(call.function_id, kept_case(call.line), call.call, call.clause, printable(call.seen, 2000)),),
             None, call.log_sha256, Cost(cost_microusd=0), basis=basis))
     return tuple(rows)
-
-
-def _case_text(line: str) -> str:
-    """The input as the native test program reads it, so that a later comparison can run it again."""
-    return line if len(line) <= _LONGEST_CASE else f"an input of {len(line)} characters, which is too long to be kept"
 
 
 def _earlier_proofs(case: Case) -> tuple[KnownProof, ...]:

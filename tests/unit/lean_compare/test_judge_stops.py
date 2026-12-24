@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from appsec_review.lean.compare.judge import ELSEWHERE, NOT_BUILT, Case, Run, Verdict, judge, parse
+from appsec_review.lean.compare.judge import ELSEWHERE, NOT_BUILT, NULL_BASE, Case, Run, Verdict, judge, parse
 
 CASE = Case(1, frozenset(), frozenset(), lambda site: None)
 MODEL = "1.0.0 aborted fail R 0 b 2 1 0102 ]"
@@ -167,3 +167,26 @@ def test_an_indeterminate_read_outside_the_program_decides_nothing(place: list, 
         assert verdict.result == ("mismatch" if model.startswith("ok") else "error")
     else:
         assert verdict == Verdict("inconclusive", ELSEWHERE)
+
+
+@pytest.mark.parametrize(
+    ("message", "line", "verdict"),
+    [
+        ("SEGV on unknown address 0x00000000000c (pc 0x5d10 T0)", 3, Verdict("error", "nullArith, reported at its use")),
+        ("SEGV on unknown address 0x00000000000c (pc 0x5d10 T0)", 4, Verdict("inconclusive", NULL_BASE)),
+        ("SEGV on unknown address 0x000000000000 (pc 0x000000000000 T0)", 4, Verdict("failed", NOT_BUILT)),
+        ("SEGV on unknown address 0x7b95982d01c9 (pc 0x5d10 T0)", 3, "mismatch"),
+        ("SEGV on unknown address (pc 0x5d10 T0)", 3, "mismatch"),
+        ("heap-buffer-overflow on address 0x00000000000c", 3, "mismatch"),
+        ("applying non-zero offset 8 to null pointer", 4, "mismatch"),
+    ],
+    ids=["same", "later", "missing", "far", "unknown", "overflow", "checked"],
+)
+def test_a_null_object_turned_into_its_base_crashes_only_at_its_use(message: str, line: int, verdict: Verdict | str) -> None:
+    case = Case(1, frozenset(), frozenset(), lambda site: ("/target/a.c", line))
+    found = judge(native(message, None), parse("1.0.0 ub nullArith f 1")[1], None, case)
+    assert (found.result if isinstance(verdict, str) else found) == verdict
+
+
+def test_a_null_object_that_native_does_not_see_is_a_mismatch() -> None:
+    assert judge(parse("1.0 ok i 5")[1], parse("1.0.0 ub nullArith f 1")[1], None, CASE).result == "mismatch"

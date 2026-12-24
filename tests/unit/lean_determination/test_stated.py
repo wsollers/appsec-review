@@ -14,6 +14,7 @@ from appsec_review.lean.determination.proposition import Property
 from appsec_review.lean.determination.vocabulary import PropertyTemplate
 from tests.unit.lean_determination.boxes import box
 from tests.unit.lean_determination.scenes import NO_UB, Scene, ensures
+from tests.unit.lean_determination.test_named_functions import LOCAL, PLAIN, named
 from tests.unit.lean_determination.test_smoke_contracts import contracts, scope
 
 OUT = (("n", "unsigned int", "BitVec 32"), ("out", "size_t *", "Ptr"))
@@ -59,6 +60,13 @@ def test_an_address_of_a_variable_is_read_but_not_that_of_errno() -> None:
     def leaves(t: stated.Node) -> set[tuple[str, object]]:
         return {(t.op, t.value)} if not t.args else {x for a in t.args for x in leaves(a)}
     assert all(("variable", "tries@src/a-1.cpp") in leaves(t) for t in said.allowed)
+
+
+def test_the_functions_that_a_pointer_can_lead_to_are_read() -> None:
+    scene = named(Scene.of(f'is_function(ptr(out), "{PLAIN}", "{LOCAL}")', parameters=OUT, result="Unit"))
+    statement = scene.statement(NO_UB)
+    said = stated.read(statement, statement.constant.rpartition(".")[0])
+    assert said.unread == () and all(f"op='function', args=(), value='{name}'" in str(said.allowed) for name in (PLAIN, LOCAL))
 
 
 @pytest.mark.parametrize("need, member", (

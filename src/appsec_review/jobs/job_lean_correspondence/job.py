@@ -18,6 +18,7 @@ from typing import Any
 from appsec_review.runtime.configuration import configuration_snapshot
 from appsec_review.interchange import GapCode, ProducerStatus, producer_gap
 from appsec_review.jobs.artifacts import (
+    CPP_CASE_MATERIAL,
     LEAN_COMPARISON_DISAGREEMENT,
     LEAN_COMPONENT_CONTRACT,
     LEAN_CORRESPONDENCE_ROUND_ITEMS,
@@ -29,6 +30,7 @@ from appsec_review.jobs.artifacts import (
     LEAN_SNAPSHOT_INVENTORY,
 )
 from appsec_review.jobs.job_lean_model_generation.settings import JOB_ID as MODEL_JOB_ID, ModelGenerationSettings
+from appsec_review.jobs.lean_code import lean_code_identity
 from appsec_review.lean.compare.record import Harness
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.bundle import (
@@ -63,7 +65,9 @@ from .shared import Origin, SharedComparisons
 
 # The Lean text of ``lean_model_package`` is not read. It is generated again from the saved capture and
 # must have the digest the manifest gives, so the published text would add nothing.
-CONSUMES = (LEAN_COMPONENT_CONTRACT, LEAN_SNAPSHOT_INVENTORY, LEAN_MODEL_MANIFEST, LEAN_MODEL_GENERATION_TOOL_IO)
+#: The capture names the sources and the build of the C++ job, which the native build here compiles again.
+CONSUMES = (LEAN_COMPONENT_CONTRACT, LEAN_SNAPSHOT_INVENTORY, LEAN_MODEL_MANIFEST, LEAN_MODEL_GENERATION_TOOL_IO,
+            CPP_CASE_MATERIAL)
 PRODUCES = (LEAN_FUNCTION_CORRESPONDENCE, LEAN_DESCRIPTION_TESTS, LEAN_COMPARISON_DISAGREEMENT,
             LEAN_CORRESPONDENCE_ROUND_ITEMS, LEAN_CORRESPONDENCE_TOOL_IO)
 TOPOLOGY = {"compare": ("function_correspondence",)}
@@ -344,4 +348,5 @@ def build_job() -> Job:
         produces=PRODUCES, consumes=CONSUMES, target_access=TargetAccess.ACCEPTED_EVIDENCE,
         input_validators=(_validate_input,), output_validators=(_validate_output,),
         schema_identity=LEAN_FUNCTION_CORRESPONDENCE.schema,
+        external_input_identity=lean_code_identity(JOB_ID),
     )

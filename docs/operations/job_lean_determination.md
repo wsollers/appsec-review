@@ -120,6 +120,10 @@ a description that such a call contradicted. The claim is then undecided with `d
 - **A missing record** can hide a contradiction. If a function was compared but has no readable record for a
   description, the claim is undecided with `description_tests_missing`, and a gap gives the number for each
   contract.
+- **What the comparisons didn't show** doesn't stop a refutation, but the result says it for each assumption.
+  `untried` lists what an outside function may do and never did when the functions of the decision were compared,
+  for example `throws (compared: parse)`. `any call` means that no agreed input called it. `calls.unchecked` lists the
+  clauses that none of the checked calls could contradict. It is left out when a comparison didn't record them.
 - **Calls that were not checked** don't stop a refutation. The result shows them.
 - **A confirmation** never depends on these records, because the native code failed as well.
 
@@ -422,8 +426,11 @@ An `undecided` result alone is not a gap. The result names its reasons.
 
 An interrupted job starts over as a whole in a new attempt, like every other job. Nothing is read from
 the old attempt, but its model calls stay in the telemetry. A finished job is reused while its inputs,
-settings and code stay the same. A repeated job does not prove the facts again, because they belong to
-`job_lean_fact_proof`.
+settings and [code](recovery-repair.md#lean-jobs-repeat-when-their-code-changes) stay the same. So after a rule
+is corrected, a resumed run drops the old decisions and decides every finding again.
+
+A repeated job does not prove the facts again, because they belong to `job_lean_fact_proof`. Most changes to the
+Lean code repeat that job too.
 
 If you change the search settings of a run, for example the number of tries, this job uses the new values
 when it is repeated. The runtime does not repeat `job_lean_fact_proof` because of that. To try the unproved
