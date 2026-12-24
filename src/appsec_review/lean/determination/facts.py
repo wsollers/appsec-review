@@ -32,7 +32,7 @@ member that was left out for this reason.
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 import hashlib
 from typing import Any, ClassVar, NamedTuple, Protocol
@@ -258,8 +258,11 @@ def fact_statement(fact: ExternalAssumption, function_id: str, contract: Compone
     if apart is not None:
         extra += (Precondition(apart.assumption_id, apart.statement, apart.lean_expr, (apart.assumption_id,)),)
     question = fact_question(fact, function, contract, manifest, extra)
+    # A call to outside code can keep the fact while the function is still making it true. What the statement takes from
+    # that is shown by the proofs of the functions that such a call runs, not by this one, so the fact doesn't rest on itself.
     used = tuple(sorted({*used_assumptions(function_id, contract, manifest),
-                         *(item for row in extra for item in row.assumption_ids)}))
+                         *(item for row in extra for item in row.assumption_ids)}
+                        - ({fact.assumption_id} if part is FactPart.ESTABLISHED else set())))
     known, covered = assumption_index(contract, manifest), manifest.closure(function_id)
     claimed = question.term("ensures")
     reading = [
@@ -389,6 +392,7 @@ def _needs_of(fact: ExternalAssumption, component: Modeled, components: Mapping[
                              "the object are unknown"))
     if not any(said.established_by or said.starts_by for _, said in keeping):
         rows.append(FactNeed(name, None, None, "the contract names no function that makes it true"))
+    rows += [FactNeed(name, None, None, text) for text in _unpinned(fact, component)]
     if _needs_itself(fact, component, components):
         rows.append(FactNeed(name, None, None, "the functions that make it true need it already, through a fact that "
                              "another contract states"))
@@ -398,6 +402,26 @@ def _needs_of(fact: ExternalAssumption, component: Modeled, components: Mapping[
         except NotRendered as error:
             rows.append(FactNeed(name, item, None, error.explanation))
     return Work(tuple(rows), LeftOut(fact.content_sha256, tuple(sorted(listed)), tuple(unchanging)) if unchanging else None)
+
+
+def _unpinned(fact: ExternalAssumption, component: Modeled) -> Iterator[str]:
+    """The functions through which outside code changes the object and that it doesn't reach in the build.
+
+    The assumption that says so names the code that leads there. Without these functions in it, a change of that code would
+    go unnoticed, or the wrong code is named.
+    """
+    graph = component.graph
+    for table in component.contract.assumptions:
+        runs = sorted({item for row in table.elsewhere if fact.assumption_id in row.keeps for item in row.runs})
+        if not runs or any(row.kind is DependencyKind.PROGRAM for row in table.describes):
+            continue
+        reached = set[str]().union(*(graph.closure(row.subject) for row in table.describes
+                                     if row.kind is DependencyKind.FUNCTION_CLOSURE and row.subject in graph.rows))
+        for item in runs:
+            function = component.manifest.function(item)
+            if function is None or function.key not in reached:
+                yield (f"{table.assumption_id} says that calls to outside code run {function.qualified_name if function else item}"
+                       ", and none of the functions whose code it describes can reach that one")
 
 
 def _needs_itself(fact: ExternalAssumption, component: Modeled, components: Mapping[str, Modeled]) -> bool:

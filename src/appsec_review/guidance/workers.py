@@ -189,8 +189,12 @@ def worker_bundle(repository_root: Path, worker_id: str, *, family: str | None =
 def publish_worker_guidance(repository_root: Path, run_root: Path, worker_id: str, *,
                             family: str | None = None, model: Mapping[str, Any] | None = None,
                             texts: Mapping[str, str] | None = None,
-                            build_system: str | None = None) -> tuple[str, str]:
+                            build_system: str | None = None, given: str = "") -> tuple[str, str]:
+    """The guidance for a request and the digest of the published bundle.
+
+    ``given`` is text that the request has elsewhere. The guidance does not repeat it; the bundle does.
+    """
     bundle = worker_bundle(repository_root, worker_id, family=family, model=model, texts=texts,
                            build_system=build_system)
     pinned = pin_bundle(run_root, bundle)
-    return render_prompt(bundle), pinned["bundle_sha256"]
+    return render_prompt(bundle, given=given), pinned["bundle_sha256"]

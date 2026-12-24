@@ -12,7 +12,7 @@ from appsec_review.lean.compare import record
 from appsec_review.lean.compare.descriptions import CallChecks
 from appsec_review.lean.compare.judge import Run, parse
 from appsec_review.lean.compare.outside_calls import Outside
-from appsec_review.lean.compare.run import Comparer, Comparison, Coverage, _Plan
+from appsec_review.lean.compare.run import AGREED, DIFFERS, OPEN, Comparer, Comparison, Coverage, _Plan
 from appsec_review.lean.determination.outside import Outside as Description
 from appsec_review.lean.determination.outside import Signature
 
@@ -38,16 +38,22 @@ def run_of(text: str) -> Run:
 
 def score(native: list[str], model: list[str], *wrong: list[str], ran: list[int] | None = None,
           outside: tuple[str, ...] = (), unrecorded: frozenset[str] = frozenset(),
-          described: dict[str, CallChecks] | None = None, checks: tuple[str, ...] = ()) -> Comparison:
+          described: dict[str, CallChecks] | None = None, checks: tuple[str, ...] = (),
+          saved: dict[int, str] | None = None, before: dict[int, str] | None = None) -> Comparison:
     """Judge the cases of one function. ``wrong`` are runs of deliberately wrong models. ``checks`` is what Lean says
-    about the first call of each case and the description of ``fill``."""
-    cases = [SimpleNamespace(buffers=[], line=lambda key, n: f"case {key}") for _ in native]
+    about the first call of each case and the description of ``fill``. ``saved`` and ``before`` are the inputs that
+    run again and their old answers. Each case answers with ``now`` and is as long as its number says."""
+    cases = [SimpleNamespace(buffers=[], answers="now", line=lambda key, n, i=i: f"case {key}" + "." * i * (key == "case"))
+             for i in range(len(native))]
     module = SimpleNamespace(name="M")
     result = Comparison(("a.c", "f"), described=described or {})
-    project = SimpleNamespace(registers=lambda unit, symbol: SimpleNamespace(result=None))
-    library = SimpleNamespace(replaced=lambda key: frozenset(), contracts=lambda key: set(), project=project)
+    project = SimpleNamespace(registers=lambda unit, symbol: SimpleNamespace(result=None), units={})
+    library = SimpleNamespace(
+        replaced=lambda key: frozenset(), contracts=lambda key: set(), project=project, canonical=lambda key: key,
+        closure=lambda key: [key, ("a.c", "g")], translated=lambda key: SimpleNamespace(through=()), callees=lambda key: [],
+    )
     plan = _Plan(result, SimpleNamespace(unit="a.c", symbol="f"), module, cases, [(f"wrong {k}", module) for k in range(len(wrong))], library,
-                 outside=tuple(Outside(name, name, "i", "i") for name in outside), unrecorded=unrecorded)
+                 outside=tuple(Outside(name, name, "i", "i") for name in outside), unrecorded=unrecorded, saved=saved or {}, answered_before=before or {})
     comparer = Comparer(library, None, None, None, Path(), (FILL,))  # type: ignore[arg-type]
     here = {f"0.{i}.{k}": run_of(line) for k, runs in enumerate((model, *wrong)) for i, line in enumerate(runs)}
     there = {f"0.{i}": run_of(line) for i, line in enumerate(native)}
@@ -115,6 +121,36 @@ def test_one_mismatch_blocks_the_function() -> None:
     evidence = record.tested_evidence(result)
     assert (evidence.agreed, evidence.disagreed, evidence.passed) == (1, 1, False)
     assert record.shortfall(result, evidence).startswith("1 of 2 inputs disagree")
+
+
+@pytest.mark.parametrize(("native", "model", "before", "result", "why"), [
+    (RETURNS_1, RETURNS_1, "now", AGREED, ""),
+    (RETURNS_1, RETURNS_2, "now", DIFFERS, "result"),
+    (RETURNS_1, RETURNS_1, "then", OPEN, "functions outside the model answered differently"),
+    (RETURNS_1, RETURNS_2, "then", DIFFERS, "result"),
+    (RETURNS_1, UNDECIDED, "now", OPEN, "indeterminate"),
+], ids=["agrees", "differs", "other answers", "differs with other answers", "undecided"])
+def test_a_saved_input_says_how_it_came_out(native: str, model: str, before: str, result: str, why: str) -> None:
+    found = score([RETURNS_1, native], [RETURNS_1, model], saved={1: "old"}, before={1: before}, ran=[0, 2])
+    tried = found.repeated["old"]
+    assert (tried.case, tried.result) == ("old", result)
+    assert why in tried.why
+    assert tried.sure == tried.possible == {("a.c", "f"), ("a.c", "g")}
+    assert found.cases == 2 and json.loads(found.transcript.split("\n")[2])["again"]
+
+
+def test_the_smallest_input_that_differs_is_kept_with_the_functions_that_ran() -> None:
+    result = score([RETURNS_1] * 4, [RETURNS_1, RETURNS_2, RETURNS_2, RETURNS_2], ran=[0, 2, 1, 0])
+    assert result.difference is not None
+    assert (result.difference.case, result.difference.result) == ("case case.", DIFFERS)
+    assert result.difference.sure == {("a.c", "f"), ("a.c", "g")}
+    assert score([RETURNS_1], [RETURNS_1]).difference is None
+
+
+def test_a_saved_input_that_differs_again_is_no_second_difference() -> None:
+    assert score([RETURNS_1], [RETURNS_2], saved={0: "case case"}).difference is None
+    # With other answers from outside the model, it is another input than the saved one.
+    assert score([RETURNS_1], [RETURNS_2], saved={0: "old"}).difference is not None
 
 
 def test_agreement_without_a_wrong_model_is_no_evidence() -> None:

@@ -25,7 +25,11 @@ def _usage(reported: Any, *, replay: bool) -> dict[str, Any]:
     usage = {name: value if type(value) is int and value >= 0 else None for name, value in raw.items()}
     if replay:
         return {**dict.fromkeys(usage), "usage_unavailable_reason": "recorded_replay"}
-    return {**usage, "usage_unavailable_reason": "invalid_provider_usage" if usage != raw else None}
+    written = read("cache_write_tokens")
+    if type(written) is int and written >= 0:
+        usage["cache_write_tokens"] = written
+    valid = all(usage[name] == value for name, value in raw.items())
+    return {**usage, "usage_unavailable_reason": None if valid else "invalid_provider_usage"}
 
 
 def _over_limit(request: ModelRequest | ReviewModelRequest, usage: dict[str, Any]) -> dict[str, Any]:
