@@ -18,7 +18,7 @@ from appsec_review.lean.determination import counterexample as C
 from appsec_review.lean.determination import stated
 from appsec_review.lean.determination.component import Precondition
 from appsec_review.lean.determination.counterexample import Entry
-from appsec_review.lean.determination.model import ModelVariable, RegisterLayout, RegisterMember
+from appsec_review.lean.determination.model import ModelVariable, NamedFunction, RegisterLayout, RegisterMember
 from tests.unit.lean_determination.scenes import NO_UB, Scene
 from tests.unit.lean_determination.test_counterexample import CARRIES, UNIT, comparer
 
@@ -115,6 +115,7 @@ def cases(tmp: Path, *needs: str, limit: str = "", count: int = 200, ir: str = I
     """The cases that are changed for a statement with these conditions, and those that are not."""
     scene = Scene.of(*needs, parameters=parameters, result="Unit", registers=registers, variables=tuple(
         ModelVariable(name, name, "", size, False) for name, size in (variables or {}).items()))
+    scene = replace(scene, manifest=replace(scene.manifest, named_functions=(NamedFunction("hook", ()),)))
     if limit:
         row = scene.contract.functions[0]
         assert row.function_id == "parse"
@@ -303,6 +304,12 @@ def test_pointers_to_functions_and_virtual_tables_stay_what_they_are(tmp_path: P
     def met(case: Case) -> bool:
         return case.args[TEXT][0] == "n" and link(case, F, 64) is None and number(case, F, 64) == 0
     assert sum(map(met, cleared)) > 60 > sum(map(met, before))
+
+
+def test_an_input_whose_pointer_leads_to_the_named_function_meets_the_condition(tmp_path: Path) -> None:
+    changed, _ = cases(tmp_path, 'is_function(text, "hook") -> n.toNat = 4242', ir=HOOKED)
+    assert {(case.args[TEXT][0], case.args[N][1] == 4242) for case in changed} >= {("p", True), ("n", False)}
+    assert all(case.args[N][1] == 4242 for case in changed if case.args[TEXT] == ("p", "f:hook", 0))
 
 
 def test_variables_meet_conditions_and_keep_their_size_and_kind(tmp_path: Path) -> None:
