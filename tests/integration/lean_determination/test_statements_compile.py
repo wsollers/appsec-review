@@ -11,16 +11,13 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-from unittest.mock import patch
 
 import pytest
 
 from appsec_review.lean.contracts import LEAN_IMAGE_TAG_DEFAULT
-from appsec_review.lean.determination import render
 from appsec_review.lean.determination.component import FactWording, Precondition
-from appsec_review.lean.determination.named_reads import with_names
 from appsec_review.lean.determination.proposition import LeanStatement, Property
-from appsec_review.lean.determination.render import fact_question, render_statement
+from appsec_review.lean.determination.render import Form, fact_question, render_statement
 from appsec_review.lean.extract.library import LeanBuild
 from appsec_review.lean.proof_library import proof_library_modules
 from appsec_review.lean.runner import LeanContainerRunner
@@ -231,12 +228,6 @@ def listed() -> Scene:
         "ptr(r) = null ∨ writable(ptr(r), 96)", "ptr(r) ≠ null", model="Model.t.marked")
 
 
-def named(scene: Scene) -> LeanStatement:
-    """The statement as it is written when it is too long to be read easily."""
-    with patch.object(render, "_NAME_READS_FROM", 0):
-        return scene.statement(NO_UB)
-
-
 def rows() -> Scene:
     """Up to 9 objects like that one, in a row."""
     parts = " ∧ ".join(f"u32(ptr(r + 8 * i) + {4 * number}) ≤ 99" for number in range(12))
@@ -244,10 +235,11 @@ def rows() -> Scene:
                   "disjoint(every(i, 9, every(k, 2, (ptr(r + 8 * i) + 24 * k, 24) if ptr(r + 8 * i) ≠ null)))")
 
 
-def shortest(scene: Scene) -> LeanStatement:
-    """The statement as it is written when it would be too long otherwise."""
-    with patch.object(render, "with_names", lambda text, indexed: with_names(text, True)):
-        return named(scene)
+def again() -> Scene:
+    """The first of them, in a program that is compiled twice. The second version needs one condition more."""
+    scene = listed()
+    needs = tuple(str(row.lean_expr) for row in scene.contract.function("parse").preconditions)
+    return scene.compiled_twice(needs=("u32(ptr(r) + 96) = 7", *needs), model_symbol="Model.t.emptied.run")
 
 
 def row(start: int, more: int) -> str:
@@ -349,9 +341,14 @@ STATEMENTS = {
     "NESTED": NESTS.statement(ensures(" ∧ ".join(APART).replace("(r", "(result"))),
     "NESTEDTOO": NESTS.statement(ensures(" ∧ ".join(BUFFER).replace("(r", "(result"))),
     "LISTED": listed().statement(NO_UB),
-    "NAMED": named(listed()),
+    "NAMED": listed().in_form(Form.NAMED),
+    "JOINED": listed().in_form(Form.JOINED),
     "ROWS": rows().statement(NO_UB),
-    "SHORTEST": shortest(rows()),
+    "SHORTEST": rows().in_form(Form.NAMED_BY_INDEX),
+    "JOINEDROWS": rows().in_form(Form.JOINED),
+    "TWICE": again().statement(NO_UB),
+    "TWICENAMED": again().in_form(Form.NAMED),
+    "TWICEJOINED": again().in_form(Form.JOINED),
     "MIXED": ASSERTS.compiled_twice(needs=NEEDS, model_symbol="Model.t.checked.run", assumption_ids=()).statement(STOPS),
 }
 VERDICTS = """
@@ -396,6 +393,23 @@ example (m : Mem) (r : Ptr) (h : NAMED.Allowed1 m r) : (pointer' m r).isSome = t
   simp only [NAMED.Allowed1] at h
   exact h.1.1.1
 
+-- Joined conditions decide the same, and what a proof takes apart comes in another order.
+example : JOINED.Allowed (table 99) (P 0) := by decide
+example : ¬ JOINED.Allowed (table 100) (P 0) := by decide
+example : ¬ JOINED.Allowed (mem [bytes (List.replicate 8 0)]) (P 0) := by decide
+
+-- A version that says something by the name it has in an earlier one says the same.
+example : @TWICENAMED.Version1.Allowed = @TWICE.Version1.Allowed := rfl
+example : @TWICENAMED.statement = @TWICE.statement := rfl
+example : TWICEJOINED.Version0.Allowed (table 99) (P 0) := by decide
+example : ¬ TWICEJOINED.Version0.Allowed (table 100) (P 0) := by decide
+def longer (x y : Nat) : Mem :=
+  mem [{ kind := .malloc, data := (ptrBytes (P 1)).toArray }, bytes ((List.range 25).flatMap fun i => [if i = 23 then x else if i = 24 then y else i, 0, 0, 0])]
+example : TWICE.Version1.Allowed (longer 99 7) (P 0) := by decide
+example : TWICEJOINED.Version1.Allowed (longer 99 7) (P 0) := by decide
+example : ¬ TWICEJOINED.Version1.Allowed (longer 100 7) (P 0) := by decide
+example : ¬ TWICEJOINED.Version1.Allowed (longer 99 8) (P 0) := by decide
+
 -- The same for names inside a repeated condition.
 example : @SHORTEST.Allowed = @ROWS.Allowed := rfl
 example : @SHORTEST.statement = @ROWS.statement := rfl
@@ -405,6 +419,9 @@ def two (second : Ptr) (x : Nat) : Mem := mem [
 example : SHORTEST.Allowed (two (P 2) 99) (P 0) := by decide +kernel
 example : ¬ SHORTEST.Allowed (two (P 2) 100) (P 0) := by decide +kernel
 example : ¬ SHORTEST.Allowed (two (P 1 24) 99) (P 0) := by decide +kernel
+example : JOINEDROWS.Allowed (two (P 2) 99) (P 0) := by decide +kernel
+example : ¬ JOINEDROWS.Allowed (two (P 2) 100) (P 0) := by decide +kernel
+example : ¬ JOINEDROWS.Allowed (two (P 1 24) 99) (P 0) := by decide +kernel
 example (m : Mem) (r : Ptr) (h : SHORTEST.Allowed1 m r) (i : Nat) (small : i < 9) : (pointer' m (moved' r (8 * i))).isSome = true :=
   (h.1 i small).1
 

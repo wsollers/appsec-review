@@ -260,8 +260,6 @@ Every function in the table has a model. Some things can still leave a finding u
   configuration and the Huffman coder hold or whether the files of the network log are open.
 - **What a connection holds after a log line:** On the server, a line can change a connection that the calling function
   uses afterwards. No argument of the call leads there, so no condition can say what it holds then.
-- **One statement that is too long:** The statement that `CNetClient::Recv` has no undefined behavior is longer than the
-  200,000 characters that the independent check reads.
 
 ## Using the contracts in a run
 
