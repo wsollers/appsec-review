@@ -1,7 +1,7 @@
 """A refused Copilot request goes unchanged to the next configured model, and only then."""
 from __future__ import annotations
 
-from dataclasses import asdict, replace
+from dataclasses import asdict, fields, replace
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,7 +18,7 @@ from appsec_review.inference.execution import CallContext, Execution, RetryPolic
 from appsec_review.inference.refusal_fallback import (
     fallback_request, refusal_fallback_of, resolve_refusal_fallback_models, with_refusals,
 )
-from appsec_review.inference.request import ModelRequest, ModelResult
+from appsec_review.inference.request import FixedTextRequest, ModelRequest, ModelResult, plan_prompt
 from appsec_review.observability.events import PipelineLog
 from appsec_review.observability.telemetry import refusal_fallback_metrics
 
@@ -102,6 +102,22 @@ def test_each_model_gets_the_same_request_until_one_answers(refusing: int, tmp_p
     assert execution.calls - execution.fallback_calls == execution.max_calls - execution.fallback_calls == 1
     record = execution.last_call_fallback
     assert record is not None and [item["model"] for item in record["earlier_calls"]] == [OPUS, *ORDER[:refusing]]
+
+
+def test_the_next_model_gets_the_same_fixed_text_and_message() -> None:
+    values = {item.name: getattr(_request(), item.name) for item in fields(ModelRequest) if item.init} | {
+        "schema": "appsec-review/lean-proof-answer/2", "role": "lean_proof_writer"}
+    asked, models = FixedTextRequest(**values, fixed_text_name="lean-proof-writer"), _Models(**_refusing(1))
+
+    _execution().call(models, asked, timeout_seconds=30)
+
+    first, second, third = models.seen
+    assert asked.fixed_text and (first.fixed_text, first.model) == (asked.fixed_text, OPUS)
+    for sent, model in ((second, NEON), (third, HELIUM)):
+        assert isinstance(sent, FixedTextRequest) and sent.model == model
+        assert sent.fixed_text == first.fixed_text and replace(sent, model=OPUS) == first
+        assert recording.request_key(sent) != recording.request_key(first)
+        assert plan_prompt(sent) == plan_prompt(first)
 
 
 def test_when_every_model_refuses_the_error_names_them_all_and_is_final(tmp_path: Path) -> None:

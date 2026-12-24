@@ -216,7 +216,7 @@ refusal_fallback_models = ["gemini-4-neon", "gemini-helium", "gemini-4-hydrogen"
 
 | Question | Answer |
 | --- | --- |
-| Which calls | Every model call of a review job that uses `copilot-sdk`. Other providers keep their behavior, and nothing is sent to a provider that the run doesn't use. |
+| Which calls | Every model call of a review job that uses `copilot-sdk`, except those of `job_lean_statement_check` ([T-5295](../TODO.md#t-5295-finish-the-fallback-for-refused-model-calls)). Other providers keep their behavior, and nothing is sent to a provider that the run doesn't use. |
 | What starts it | Only a refusal: a content-filter error, a reply that says the model won't answer, or such a sentence inside the JSON answer. Timeouts, invalid answers and other errors take their usual path, including the Gemini steps after a timeout. |
 | What is sent | The same request. Only the model changes. A reasoning level that the next model doesn't have becomes its next lower one, and its token limits can only make the request's limits smaller. |
 | How often | One call per model, without the model that refused. These calls don't use up the job's own attempts (`max_attempts`). They do count in its token budget, its cost and its deadline, so either can end the list early. |
@@ -229,6 +229,11 @@ model and the models that refused. The event `MODEL_REFUSAL_FALLBACK` and the me
 ([telemetry](../architecture/telemetry.md)). Stored answers and recordings stay separate per model.
 Rules that need two different models compare the models that answered. The order is fixed, so a verifier
 can end up on the author's model. Its result then doesn't count as confirmed by a different model.
+
+**Lean jobs:** the author of the statements and the writer of the proofs use the list too. Each try in their
+records names the model that answered and, in `refused_by`, those that refused. An answer counts the same
+from any model: Lean checks each proof, and another agent checks each statement. A proof search that found
+nothing runs again once the list changes.
 
 **Before a run:** `job_review_intake` checks that the account can use the listed models. A missing one is
 a gap, not a reason to block the review; at a refusal it is skipped.
