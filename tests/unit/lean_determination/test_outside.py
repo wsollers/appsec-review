@@ -142,6 +142,7 @@ def test_compiled_code_that_can_return_contradicts_a_call_that_always_throws() -
     refusal = why(built("throws"))
     assert refusal.explanation == ("assumption external:recv: throws: the compiled code of recv can return. "
                                    "It returns. (src/net.cpp:7)")
+    assert why(built("throws; requires arg3.toNat ≥ 0")).explanation == refusal.explanation, "this is always true"
     row, limited = claim(Target()), built("throws; requires arg3.toNat > 0")
     assert any("Its compiled code can return: It returns. (src/net.cpp:7)" in line
                for line in limited.reading(row, limited.frozen(row)).warnings)

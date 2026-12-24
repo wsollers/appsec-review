@@ -740,8 +740,11 @@ class _Builder:
             never, first = code.declared(bodies[name]), bodies[name][0]
             compiled = code.bodies(bodies[name])
             throws = all(row.exceptions and {why.kind for why in row.reasons} == {ReturnKind.THROWS} for row in compiled)
+            # ``Outside`` refuses to say 'throws' of code that can be seen to return, but not of code that is unclear.
+            unclear = any(why.kind is not ReturnKind.THROWS and not why.can_return for row in compiled for why in row.reasons)
             stops = {x for x in ids if x in self.assumptions and ends_program(self.assumptions[x].statement)}
-            ending = (x for x in ids if x in stops or never and not (throws and x in throwing))
+            ending = (x for x in ids if x in stops or (
+                (never or unclear) and not throws if x in throwing else never))
             symbol, unit = (first[1], self.program.canonical(first)[0]) if first in local else (name, None)
             changed = writing.changed(bodies[name])
             rows.append(BoundaryFunction.of(symbol, source, ids, compiled, tuple(ending), unit,

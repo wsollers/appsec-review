@@ -36,6 +36,7 @@ from tests.unit.lean_determination.examples import (
     freeze,
     refuted,
     removed,
+    seen,
     sha,
     shared,
 )
@@ -147,6 +148,11 @@ def test_what_was_found_about_a_description_reaches_the_next_comparison(tmp_path
     made = saved(tmp_path, first_run(extra=((A.LEAN_DESCRIPTION_TESTS, name, json.dumps(found.to_dict()).encode()),)))
     assert {row["contract_id"]: load_correspondence_part(tmp_path / row["path"], row["sha256"]).description_tests
             for row in made.settings["previous_rounds"]} == {"packet": (found,), "serving": ()}
+
+
+def test_a_lost_difference_of_the_comparison_is_refused(tmp_path: Path) -> None:
+    up = first_run(differing=(seen(ONE, claim=None),))
+    refused(tmp_path, replace(up, real=lambda _: {A.LEAN_COMPARISON_DISAGREEMENT: {}}), "a record of a wrong model is missing")
 
 
 def test_a_setting_may_name_the_saved_file_instead_of_its_folder(tmp_path: Path) -> None:
