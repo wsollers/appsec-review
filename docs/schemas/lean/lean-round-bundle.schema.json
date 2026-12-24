@@ -152,6 +152,20 @@
       "items": {
         "$ref": "#/$defs/reference"
       }
+    },
+    "clearances": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/clearance"
+      },
+      "description": "Disagreements that comparisons of this round ended while the code was as recorded. Without the key there are none."
+    },
+    "kept_clearances": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/clearance"
+      },
+      "description": "Those of earlier rounds, of any contract. Without the key there are none."
     }
   },
   "$defs": {
@@ -286,6 +300,62 @@
               "type": "null"
             }
           ]
+        }
+      }
+    },
+    "clearance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "disagreement",
+        "round_id",
+        "record",
+        "test_sha256",
+        "functions"
+      ],
+      "description": "In round_id, the compiled code and the models agreed on the input of disagreement, whose digest is given. record is that comparison and test_sha256 its test program. functions are those that ran, each with the digest of its own model text.",
+      "properties": {
+        "disagreement": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "round_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "record": {
+          "$ref": "#/$defs/reference"
+        },
+        "test_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "functions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/own_model"
+          }
+        }
+      }
+    },
+    "own_model": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "model_text_sha256"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S"
+        },
+        "model_text_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
         }
       }
     }

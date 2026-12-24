@@ -544,7 +544,8 @@ class Program:
     """A program built from the target that contains functions of the component. Test programs are left out.
 
     ``callers_checked`` says that every C and C++ source file of the program is in the analysed build,
-    so that nothing in it calls the component unseen. ``main_path`` is the file with its ``main``.
+    so that nothing in it calls the component unseen. ``main_path`` is the compiled file that gives
+    its ``main``, even if the text of ``main`` is in a header.
     ``function_ids`` names the functions whose compiled code is linked into it, whether it calls them
     or not. Null stands for every function of the contract.
     """
