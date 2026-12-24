@@ -26,6 +26,7 @@ from appsec_review.runtime.job import JobContext
 from .findings import index_manifest
 
 MAX_LINE_CHARS = 2000
+MAX_MATCH_CHARS = 300
 MAX_QUERY_CHARS = 200
 MAX_FILE_BYTES = 32 * 1024 * 1024
 CACHE_BYTES = 64 * 1024 * 1024
@@ -159,7 +160,8 @@ def tool_catalog(max_window_lines: int = 240, max_search_matches: int = 60,
         {"name": "search_text", "description": (
             "Find the lines that contain a text, literally and without regard to upper and lower case, in all "
             "files or in those whose path contains a given part. "
-            f"At most {max_search_matches} lines per answer."),
+            f"At most {max_search_matches} lines per answer. A line of more than {MAX_MATCH_CHARS} characters "
+            "is cut and marked with cut; read it with read_lines before you name it as a place."),
          "parameters": {"type": "object", "required": ["text"], "properties": {
              "text": {**text, "minLength": 2}, "path_contains": text}}},
     ]
@@ -236,8 +238,13 @@ class SourceDesk:
                 if len(matches) == self.max_search_matches:
                     more = True
                     break
-                matches.append({"path": path, "line": number, "text": _cut(line.strip(), 300)})
-                self.shown.setdefault(path, []).append((number, number))
+                line = line.strip()
+                match = {"path": path, "line": number, "text": _cut(line, MAX_MATCH_CHARS)}
+                if len(line) > MAX_MATCH_CHARS:
+                    match["cut"] = True
+                else:
+                    self.shown.setdefault(path, []).append((number, number))
+                matches.append(match)
             if more:
                 break
         return {"status": "ok", "tool": "search_text", "matches": matches, "more_matches_exist": more}

@@ -769,7 +769,8 @@ source are both untrusted data for the agent, never instructions.
 2. For each finding, give the agent its brief and serve the source it asks for, until it answers or
    its turns or requests are used up.
 3. Accept an answer only when its form is right and every place it names is source the agent was
-   shown. Otherwise tell the agent what is wrong and let it answer again, within the shared
+   shown. A line that a search returned cut to 300 characters doesn't count until the agent reads it.
+   Otherwise tell the agent what is wrong and let it answer again, within the shared
    [response remediation](../architecture/llm-response-remediation.md) limit.
 4. Write a record per finding under `out/source_only_judgments/`, and a gap where there is no verdict.
 
