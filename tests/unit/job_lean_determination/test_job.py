@@ -222,6 +222,16 @@ def test_a_search_that_casts_doubt_ends_the_claim(tmp_path: Path, found: dict[st
     assert not done.used("sensitivity") and not done.writer.requests
 
 
+@pytest.mark.parametrize("found", [
+    {"reason": "not modeled: memcpy", "satisfiability": None}, {"reason": "timeout", "satisfiability": None},
+    {"disagreements": ("n = 3: the model returned 0 and the code 7",)}], ids=["not-modeled", "timeout", "disagrees"])
+def test_what_rules_out_a_refutation_anyway_is_said_too(tmp_path: Path, found: dict[str, Any]) -> None:
+    """Otherwise a reader would think that solving the named problem is enough."""
+    done = run(tmp_path, one(assumption=NO), searched=lambda _, statement: passes(statement, **found))
+    obstacle, = done.row().obstacles
+    assert obstacle.text in done.results["V-1"].explanation and done.results["V-1"].undecided_reason != obstacle.reason
+
+
 @pytest.mark.parametrize("found, reason, said", [
     ({"unmatched": ("case 3: 1 and 2",)}, "native_result_not_modeled",
      "On 1 inputs whose result the language leaves open"),

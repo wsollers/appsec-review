@@ -34,6 +34,7 @@ from appsec_review.jobs.artifacts import (
     LEAN_MODEL_GENERATION_TOOL_IO,
     LEAN_MODEL_MANIFEST,
     LEAN_MODEL_ROUND_ITEMS,
+    LEAN_OUTSIDE_ANSWER_CHECK,
     LEAN_PROOF_SOURCE,
     LEAN_SNAPSHOT_INVENTORY,
     LEAN_STATEMENT_CHECK,
@@ -85,8 +86,8 @@ CONSUMES = (
     LEAN_FROZEN_PROPOSITION, LEAN_UNFROZEN_RESULT, LEAN_FREEZE_ROUND_ITEMS,
     LEAN_STATEMENT_CHECK, LEAN_STATEMENT_CHECK_ROUND_ITEMS,
     LEAN_FACT_STATEMENT, LEAN_FACT_PROOF, LEAN_FACT_PROOF_SOURCE, LEAN_FACT_ROUND_ITEMS,
-    LEAN_DETERMINATION_RESULT, LEAN_MODEL_DISAGREEMENT, LEAN_BROKEN_DESCRIPTION, LEAN_PROOF_SOURCE,
-    LEAN_DETERMINATION_ROUND_ITEMS)
+    LEAN_DETERMINATION_RESULT, LEAN_MODEL_DISAGREEMENT, LEAN_BROKEN_DESCRIPTION,
+    LEAN_OUTSIDE_ANSWER_CHECK, LEAN_PROOF_SOURCE, LEAN_DETERMINATION_ROUND_ITEMS)
 FREE = Cost(cost_microusd=0)
 SUMMARY_NAME = "summary.json"
 # The documents in which each job says what it did.
@@ -210,8 +211,12 @@ def _checks_of(document: StatementCheckRoundItems | None,
 
 
 def _components(context: JobContext, asked: tuple[StatementCheckRoundItems, ...],
-                broken: Iterable[DescriptionTests]) -> dict[str, Component]:
-    """Every contract that got a model, by its ID. ``broken`` has the wrong descriptions that searches found."""
+                broken: Iterable[DescriptionTests], answers: Iterable[StatementCheck]) -> dict[str, Component]:
+    """Every contract that got a model, by its ID. ``broken`` has the wrong descriptions that searches found.
+
+    ``answers`` about outside functions belong to no contract, so each one gets all of them. A later round
+    then still knows a "no" that no result names.
+    """
     def folders(artifact: Artifact) -> dict[str, list[ResolvedInput]]:
         found: dict[str, list[ResolvedInput]] = {}
         for row in context.inputs(artifact):
@@ -247,7 +252,7 @@ def _components(context: JobContext, asked: tuple[StatementCheckRoundItems, ...]
             contract, manifest, inventories[manifest.inventory],
             tuple(FunctionCorrespondence.from_mapping(item.read_json()) for item in records.get(folder, ())),
             (*tests.get(folder, ()), *seen.pop(name, ())),
-            _checks_of(document, checks),
+            (*_checks_of(document, checks), *answers),
             (*(item for rows in (model_items, compare_items)
                for item in _component_items(next(iter(rows.get(folder, ())), None), contract)),
              *(document.items if document else ())))
@@ -353,7 +358,10 @@ def load_published(context: JobContext, summary: Mapping[str, Any]) -> Published
     broken = _read(context, LEAN_BROKEN_DESCRIPTION, DescriptionTests.from_mapping)
     if {row.ref for row in broken} != {*(determination.contradictions if determination else ())}:
         raise ValueError("a record of a wrong description is missing, so a later run could trust it again")
-    components = _components(context, asked, broken)
+    answers = _read(context, LEAN_OUTSIDE_ANSWER_CHECK, StatementCheck.from_mapping)
+    if {row.ref for row in answers} != {*(determination.outside_answers if determination else ())}:
+        raise ValueError("an answer about an outside function is missing, so a later run could ask again and get another")
+    components = _components(context, asked, broken, answers)
     earlier, previous_run = _earlier(context, claims)
     sources = {hashlib.sha256(row.read_bytes()).hexdigest(): row.read_bytes()
                for artifact in (LEAN_FACT_PROOF_SOURCE, LEAN_PROOF_SOURCE) for row in context.inputs(artifact)}

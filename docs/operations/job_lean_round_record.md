@@ -232,6 +232,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_lean_determination` | `lean_determination_result` | `appsec-review/lean-determination-result/1` | current_out | optional | gap |
 | `job_lean_determination` | `lean_model_disagreement` | `appsec-review/lean-model-disagreement/1` | current_out | optional | gap |
 | `job_lean_determination` | `lean_broken_description` | `appsec-review/lean-description-tests/1` | current_out | optional | gap |
+| `job_lean_determination` | `lean_outside_answer_check` | `appsec-review/lean-statement-check/1` | current_out | optional | gap |
 | `job_lean_determination` | `lean_proof_source` | `appsec-review/lean-proof-source/1` | current_out | optional | gap |
 | `job_lean_determination` | `lean_determination_round_items` | `appsec-review/lean-determination-round-items/1` | current_out | optional | gap |
 
@@ -386,15 +387,20 @@ flowchart LR
   producer22 --> input22 --> job
   input22 -. schema .-> input_schema22
   producer23["job_lean_determination"]
-  input23["lean_proof_source"]
-  input_schema23["appsec-review/lean-proof-source/1"]
+  input23["lean_outside_answer_check"]
+  input_schema23["appsec-review/lean-statement-check/1"]
   producer23 --> input23 --> job
   input23 -. schema .-> input_schema23
   producer24["job_lean_determination"]
-  input24["lean_determination_round_items"]
-  input_schema24["appsec-review/lean-determination-round-items/1"]
+  input24["lean_proof_source"]
+  input_schema24["appsec-review/lean-proof-source/1"]
   producer24 --> input24 --> job
   input24 -. schema .-> input_schema24
+  producer25["job_lean_determination"]
+  input25["lean_determination_round_items"]
+  input_schema25["appsec-review/lean-determination-round-items/1"]
+  producer25 --> input25 --> job
+  input25 -. schema .-> input_schema25
   output0["lean_maintenance_round"]
   output_schema0["appsec-review/lean-maintenance-round/1"]
   job --> output0
