@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
+import hashlib
+import os
 from pathlib import Path
 import re
 from typing import Any
@@ -26,7 +28,7 @@ from typing import Any
 import appsec_review
 from appsec_review.application_paths import application_root
 from appsec_review.guidance.fixed_text import FIXED_TEXTS_PATH, fixed_text_records, load_fixed_text
-from appsec_review.guidance.workers import SPECIALIZED_WORKERS, worker_bundle
+from appsec_review.guidance.workers import SPECIALIZED_WORKERS, worker_bundle, worker_root
 from appsec_review.inference.response_contract import compile_response_contract
 from appsec_review.storage.atomic import canonical_json_sha256, platform_file_sha256
 
@@ -49,6 +51,7 @@ _SCHEMA = re.compile(r"[\w./-]+\.schema\.json")
 
 @dataclass(frozen=True, slots=True)
 class _Module:
+    sha256: str
     imports: frozenset[str]
     strings: frozenset[str]
 
@@ -65,11 +68,11 @@ def _read(package: Path, name: str) -> _Module:
 
     Searching the text takes a small part of the time that parsing it does, and a key needs hundreds of files.
     """
-    path = package / name
-    key = name, platform_file_sha256(path)
+    data = (package / name).read_bytes()
+    key = name, hashlib.sha256(data).hexdigest()
     if key not in _modules:
         parents = ("appsec_review", *Path(name).parent.parts)
-        text = path.read_text(encoding="utf-8")
+        text = data.decode("utf-8")
         imports: set[str] = set()
         for found in _IMPORT.finditer(text):
             if found["modules"] is not None:
@@ -78,7 +81,7 @@ def _read(package: Path, name: str) -> _Module:
             start = parents[:len(parents) - len(found["dots"]) + 1] if found["dots"] else ()
             module = ".".join((*start, *filter(None, (found["module"],))))
             imports.update((module, *(f"{module}.{row}" for row in _names(found["names"]))))
-        _modules[key] = _Module(frozenset(imports), frozenset(_TEXT.findall(text)))
+        _modules[key] = _Module(key[1], frozenset(imports), frozenset(_TEXT.findall(text)))
     return _modules[key]
 
 
@@ -124,7 +127,8 @@ def _workers(job_id: str, strings: frozenset[str], repository_root: Path) -> dic
 
 def _used_modules(job_id: str, package: Path) -> dict[str, _Module]:
     """The modules in the folder of this job and all that they import, without the general code."""
-    existing = frozenset(path.relative_to(package).as_posix() for path in package.rglob("*.py"))
+    existing = frozenset(os.path.relpath(os.path.join(folder, name), package).replace(os.sep, "/")
+                         for folder, _folders, names in os.walk(package) for name in names if name.endswith(".py"))
     waiting = [path.relative_to(package).as_posix() for path in (package / "jobs" / job_id).glob("*.py")]
     used: dict[str, _Module] = {}
     while waiting:
@@ -136,13 +140,48 @@ def _used_modules(job_id: str, package: Path) -> dict[str, _Module]:
     return used
 
 
+_State = frozenset[tuple[str, int, int, int]]
+
+
+def _state(folders: set[Path]) -> _State:
+    """The files below these folders with their sizes and times: enough to see that nothing was changed."""
+    files: set[tuple[str, int, int, int]] = set()
+    waiting = [str(folder) for folder in folders if folder.is_dir()]
+    while waiting:
+        with os.scandir(waiting.pop()) as entries:
+            for entry in entries:
+                if entry.is_dir():
+                    if entry.name != "__pycache__":
+                        waiting.append(entry.path)
+                elif entry.is_file():
+                    found = entry.stat()
+                    files.add((entry.path, found.st_size, found.st_mtime_ns, found.st_ctime_ns))
+    return frozenset(files)
+
+
+_remembered: dict[tuple[str, Path], tuple[_State, Mapping[str, Any]]] = {}
+
+
 def lean_code(job_id: str, repository_root: Path) -> Mapping[str, Any]:
-    """The files that decide what this job publishes, with their digests, and what its workers are told."""
+    """The files that decide what this job publishes, with their digests, and what its workers are told.
+
+    A run asks for this several times, so the last answer is kept until one of the files changes.
+    """
     package = _package(job_id, repository_root)
+    guidance = {worker_root(repository_root), application_root(FIXED_TEXTS_PATH)}
+    state = _state({package, repository_root / "data" / "lean", repository_root / SCHEMAS_DIR,
+                    *(root / name for root in guidance for name in ("pipeline", "docs/schemas"))})
+    known = _remembered.get((job_id, repository_root))
+    if known is None or known[0] != state:
+        known = state, _lean_code(job_id, repository_root, package)
+        _remembered[job_id, repository_root] = known
+    return known[1]
+
+
+def _lean_code(job_id: str, repository_root: Path, package: Path) -> Mapping[str, Any]:
     used = _used_modules(job_id, package)
     lean = [name for name in used if name.startswith(LEAN_CODE)]
-    files = {f"src/appsec_review/{name}": package / name for name in used}
-    files |= {f"src/appsec_review/{path.relative_to(package).as_posix()}": path
+    others = {f"src/appsec_review/{path.relative_to(package).as_posix()}": path
               for folder in {Path(name).parent for name in lean} - {Path("jobs")} for path in _beside(package / folder)}
     strings = frozenset().union(*(used[name].strings for name in lean))
     places = {text for text in strings if _DATA.fullmatch(text)}
@@ -151,8 +190,9 @@ def lean_code(job_id: str, repository_root: Path) -> Mapping[str, Any]:
     named: list[Path] = []
     for place in (repository_root / text for text in places):
         named += _files_below(place) if place.is_dir() else [place]
-    files |= {path.relative_to(repository_root).as_posix(): path for path in named if path.is_file()}
-    return {"files": {name: platform_file_sha256(path) for name, path in files.items()},
+    others |= {path.relative_to(repository_root).as_posix(): path for path in named if path.is_file()}
+    return {"files": {f"src/appsec_review/{name}": module.sha256 for name, module in used.items()}
+            | {name: platform_file_sha256(path) for name, path in others.items()},
             "workers": _workers(job_id, strings, repository_root)}
 
 

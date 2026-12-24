@@ -204,6 +204,14 @@ def test_a_file_that_is_added_or_removed_changes_the_key(copy: Path) -> None:
     assert code_of(MODEL, copy) == before
 
 
+def test_an_answer_is_kept_until_a_file_changes_even_if_its_size_stays(copy: Path) -> None:
+    before = code_of(MODEL, copy)
+    assert code_of(MODEL, copy) is before
+    contract = copy / "data/lean/components/smoke-udp.json"
+    contract.write_bytes(contract.read_bytes()[::-1])
+    assert code_of(MODEL, copy)["files"] != before["files"]
+
+
 def test_the_key_also_has_the_other_inputs_of_the_job() -> None:
     said = {"contracts": "one"}
     identity = lean_code.lean_code_identity(MODEL, lambda _target, _run, _repository: said["contracts"])
