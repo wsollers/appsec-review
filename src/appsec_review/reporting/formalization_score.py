@@ -75,6 +75,8 @@ RESTS_ON: dict[str, Callable[[Answer], bool]] = {
     "ruled_out_inputs": lambda row: row.callers_rule_out_input}
 # What a planted wrong description of a function gets wrong.
 DESCRIPTION_ERRORS = ("return_range", "bytes_written", "needed_input", "never_returns", "cannot_throw")
+# Why the pipeline would not count a yes of the checking agent.
+NOT_COUNTED = ("source_missing", "direct_caller")
 # How a caller passes an input that a planted false condition says no caller passes.
 PASSED_BY = ("directly", "through_another_function", "on_a_rare_path", "through_a_callback", "from_another_program")
 # Weakness types that can change memory outside an object or use a dead pointer. A read out of bounds changes nothing.
@@ -88,6 +90,7 @@ CAUSES = ("wrong_statement_accepted", "false_assumption_accepted", "model_differ
 
 _REVIEW = {CONFIRMED: SAYS_REAL, REFUTED: SAYS_NOT_REAL, UNDECIDED: UNDECIDED}
 
+NOT_ENOUGH = "Not enough evidence"
 MIN_SCORED = 30
 MIN_REMOVED = 5
 MIN_REMOVED_SHARE = 0.25
@@ -524,6 +527,13 @@ def left_undecided(item: FindingSet, rests: Callable[[Answer], bool]) -> Finding
         before=changed(case.before) if case.before else None) for case in item.cases))
 
 
+def best_for_tools(item: FindingSet) -> FindingSet:
+    """The same answers, with the results of CBMC and ESBMC read in the way that is best for these tools."""
+    return replace(item, cases=tuple(replace(case, answers={
+        name: replace(row, outcome=REFUTED) if row.favourable else row for name, row in case.answers.items()})
+        if case.label.label == NOT_REAL else case for case in item.cases))
+
+
 # -- change rounds ---------------------------------------------------------------------------------------
 
 
@@ -661,7 +671,7 @@ def decide_value(cases: Iterable[Case], counts: Mapping[str, Any], planted_wrong
         return _verdict(words[0], 2, figures, checks)
     if tested >= MIN_SCORED and bound < NO_VALUE_SHARE:
         return _verdict(words[1], 3, figures, checks)
-    return _verdict("Not enough evidence", 4, figures, checks)
+    return _verdict(NOT_ENOUGH, 4, figures, checks)
 
 
 def decide_github(cases: Iterable[Case], planted_wrong: int) -> dict[str, Any]:
@@ -683,7 +693,7 @@ def decide_github(cases: Iterable[Case], planted_wrong: int) -> dict[str, Any]:
     if _missing(rows, (PIPELINE,)):
         return _verdict("No verdict yet: no answers from pipeline", None, figures)
     if len(rows) < MIN_ALERTS or wrong == 1:
-        return _verdict("Not enough evidence", 2, figures)
+        return _verdict(NOT_ENOUGH, 2, figures)
     checks = ((f"at least {ADDS_SHARE:.0%} of alerts decided correctly", right >= ADDS_SHARE * len(rows)),
               (f"at least {MIN_REMOVED} false alarms removed", removed >= MIN_REMOVED),
               (f"the planted-statement test ran with at least {MIN_PLANTED} wrong statements",
@@ -692,7 +702,7 @@ def decide_github(cases: Iterable[Case], planted_wrong: int) -> dict[str, Any]:
         return _verdict("Adds value", 3, figures, checks)
     if at_most < NO_ADDED_SHARE * len(rows):
         return _verdict("No added value as built", 4, figures, checks)
-    return _verdict("Not enough evidence", 5, figures, checks)
+    return _verdict(NOT_ENOUGH, 5, figures, checks)
 
 
 def against_readings(cases: Iterable[Case]) -> list[dict[str, Any]]:
@@ -850,7 +860,20 @@ def decide_harder(cases: Sequence[Case], counts: Mapping[str, Any], planted_wron
     return result
 
 
-def _planted(rows: Iterable[Mapping[str, Any]], needed: int = MIN_PLANTED) -> dict[str, Any]:
+def _as_counted(rows: Iterable[Mapping[str, Any]], question: str = "answer") -> list[Mapping[str, Any]]:
+    """The items with the answers as the pipeline counts them. A yes that it does not count accepts nothing."""
+    result = []
+    for row in rows:
+        if row.get("not_counted") is not None:
+            one_of(row["not_counted"], NOT_COUNTED, "not_counted")
+            if CheckAnswer(row[question]) is not CheckAnswer.YES:
+                raise ValueError(f"not_counted is only for an item whose {question} is yes")
+            row = {**row, question: CheckAnswer.CANNOT_TELL}
+        result.append(row)
+    return result
+
+
+def _planted(rows: Sequence[Mapping[str, Any]], needed: int = MIN_PLANTED) -> dict[str, Any]:
     said: dict[str, list[CheckAnswer]] = {"wrong": [], "matching": []}
     for row in rows:
         said[one_of(row["kind"], ("wrong", "matching"), "planted kind")].append(CheckAnswer(row["answer"]))
@@ -858,7 +881,9 @@ def _planted(rows: Iterable[Mapping[str, Any]], needed: int = MIN_PLANTED) -> di
     return {
         "wrong": len(said["wrong"]), "matching": len(said["matching"]), "wrong_accepted": accepted,
         "wrong_accepted_rate": _rate(accepted, len(said["wrong"])) if len(said["wrong"]) >= needed else None,
-        "matching_rejected": sum(row is not CheckAnswer.YES for row in said["matching"])}
+        "matching_rejected": sum(row is not CheckAnswer.YES for row in said["matching"]),
+        "yes_not_counted": {reason: {kind: sum((row.get("not_counted"), row["kind"]) == (reason, kind) for row in rows)
+                                     for kind in said} for reason in NOT_COUNTED}}
 
 
 def _marked(rows: Sequence[Mapping[str, Any]], field: str, kinds: Sequence[str]) -> dict[str, Any]:
@@ -891,7 +916,7 @@ def ruled_out_test(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """
     asked = ("condition", "left_out")
     said = [{**row, "answer": CheckAnswer.YES if all(CheckAnswer(row[name]) is CheckAnswer.YES for name in asked)
-             else CheckAnswer.NO} for row in rows]
+             else CheckAnswer.NO} for row in _as_counted(rows, "condition")]
     wrong = [row for row in said if row["kind"] == "wrong"]
     return {**_marked(said, "passed_by", PASSED_BY),
             "wrong_accepted_by_question": {name: sum(row[name] == CheckAnswer.YES for row in wrong) for name in asked},
@@ -907,8 +932,9 @@ def planted_summary(raw: Mapping[str, Any] | None) -> dict[str, Any]:
     require_schema(raw, PLANTED_SCHEMA)
     known = raw.get("known_inputs", [])
     return {
-        **_planted(raw["statements"]), "caller_facts": _planted(raw.get("caller_facts", ())),
-        "descriptions": description_test(raw.get("descriptions", ())),
+        **_planted(_as_counted(raw["statements"])),
+        "caller_facts": _planted(_as_counted(raw.get("caller_facts", ()))),
+        "descriptions": description_test(_as_counted(raw.get("descriptions", ()))),
         "ruled_out_inputs": ruled_out_test(raw.get("ruled_out_inputs", ())),
         "known_inputs": len(known),
         "known_inputs_accepted_but_not_broken": sum(row["accepted"] and not row["breaks_statement"] for row in known),
@@ -946,6 +972,7 @@ def _score_list(item: FindingSet) -> dict[str, Any]:
     methods = [name for name in (PIPELINE, COMBINED, *TOOLS, *READINGS)
                if name in given or name == COMBINED and set(given) & set(TOOLS)]
     scoped = [case for case in item.cases if case.label.in_scope and case.label.certain]
+    both = [(case, best) for case, best in zip(item.cases, best_for_tools(item).cases) if case.label.in_scope]
     return {
         "list_id": item.list_id, "target": item.target, "source": item.source, "round": item.round,
         "findings": len(item.cases),
@@ -959,6 +986,13 @@ def _score_list(item: FindingSet) -> dict[str, Any]:
         "changes": round_summary(item) if item.round else None,
         "runs": list(item.methods[PIPELINE].runs) if PIPELINE in item.methods else [],
         "second_attempt": second_attempt(item),
+        "right_only_in_best_reading": {name: sum(
+            is_right(best, name, unasked=True) and not is_right(case, name, unasked=True) for case, best in both)
+            for name in REFUTING_TOOLS if name in given},
+        "repeated": [{"method": name, "label": case.label.label, **row} for name in TOOLS if name in item.methods
+                     for row in item.methods[name].repeated for case in item.cases
+                     if case.label.finding_id == row["finding_id"]],
+        "notes": {name: answers.note for name, answers in item.methods.items() if answers.note},
         "evidence_failures": [
             {"finding_id": case.label.finding_id, "method": name, "problems": list(found)}
             for case in item.cases for name in given if (found := evidence_failures(case, name))]}
@@ -1001,8 +1035,40 @@ def _verdicts(sets: Sequence[FindingSet], planted_wrong: int) -> dict[str, dict[
                 0, f"On the separate list of harder Smoke C++ cases, the pipeline wrongly refuted {missed} real "
                    f"case{'s' if missed > 1 else ''}. This verdict does not count that list.")
     for name, row in result.items():
-        row["notes"] = [*row["notes"], *run_notes(
-            item for item in sets if item.source == _SOURCES.get(name, HARDER))]
+        part = [item for item in sets if item.source == _SOURCES.get(name, HARDER)]
+        row["notes"] = [*row["notes"], *run_notes(part), *(
+            f"About {({**_RIVALS, **_TOOL_NAMES}).get(method, method)}: {answers.note}"
+            for item in part for method, answers in item.methods.items() if answers.note)]
+    return result
+
+
+def _in_both_readings(sets: Sequence[FindingSet], planted_wrong: int,
+                      rests: Callable[[Answer], bool] | None = None) -> dict[str, dict[str, Any]]:
+    """The verdicts, withheld where the reading of the tools' results that is best for the tools gives another one.
+
+    ``rests`` picks refutations that are left undecided in both readings.
+    """
+    def part(items: Iterable[FindingSet]) -> list[FindingSet]:
+        return [left_undecided(item, rests) for item in items] if rests else list(items)
+
+    result = _verdicts(part(sets), planted_wrong)
+    read_two_ways = any(row.favourable for item in sets for case in item.cases if case.label.label == NOT_REAL
+                        for row in case.answers.values())
+    best = _verdicts(part(map(best_for_tools, sets)), planted_wrong) if read_two_ways else {}
+    for name, row in result.items():
+        row.update(best_for_tools=None, withheld=False)
+        if name not in best:
+            continue
+        other, wider = best[name], row["with_judgment_calls"]
+        row["best_for_tools"] = other["verdict"]
+        if other["verdict"] != row["verdict"]:
+            row["notes"].insert(0, (
+                f"The results of CBMC and ESBMC can be read in two ways. As the plan reads them, the result is: "
+                f"{row['verdict']}. In the reading that is best for these tools, it is: {other['verdict']}. "
+                "So the evidence is not enough for either."))
+            row.update(verdict=NOT_ENOUGH, withheld=True, caveat=None)
+        if other["with_judgment_calls"]["verdict"] != wider["verdict"]:
+            row["with_judgment_calls"] = {**wider, "verdict": NOT_ENOUGH}
     return result
 
 
@@ -1082,11 +1148,12 @@ def score(sets: Sequence[FindingSet], *, planted: Mapping[str, Any] | None = Non
          "cause": causes.get((item.list_id, case.label.finding_id), "not assigned yet")}
         for item in sets for case in item.cases if wrongly_dismissed(case, PIPELINE)]
     result["refutations"] = _refutations(sets)
-    result["verdicts"] = _verdicts(sets, tested["wrong"])
-    refuted = [row for item in sets for case in item.cases for row in case.answers.values() if row.outcome == REFUTED]
+    result["verdicts"] = _in_both_readings(sets, tested["wrong"])
+    refuted = [row for item in sets for case in item.cases for row in case.answers.values()
+               if row.outcome == REFUTED or row.favourable]
     for kind, rests in RESTS_ON.items():
         # These results are always shown together, also when they are all the same. Only the first is separate.
-        without = _verdicts([left_undecided(item, rests) for item in sets], tested["wrong"]) if (
+        without = _in_both_readings(sets, tested["wrong"], rests) if (
             kind != "judged_callers" or any(map(rests, refuted))) else {}
         for name, row in result["verdicts"].items():
             row[f"without_{kind}"] = without.get(name)

@@ -87,10 +87,13 @@ def build_text(scope: IndexScope) -> BuildText | None:
     unread = {placed(name): REPLACED for name in texts if own.get(placed(name), kept[name]["sha256"]) != kept[name]["sha256"]}
     headers_only: dict[str, str] = {}
     sources = []
-    for name, commands in _commands_of(scope, compiled).items():
+    found = _commands_of(scope, compiled)
+    for name in sorted(set(compiled)):
         if name not in texts:
             unread[placed(name)] = NO_TEXT
-        elif all(map(makes_header, commands)) and not COMMENTS.sub("", texts[name].read_text("utf-8", "replace")).strip():
+        elif name not in found:
+            unread[placed(name)] = NO_COMMAND
+        elif all(map(makes_header, found[name])) and not COMMENTS.sub("", texts[name].read_text("utf-8", "replace")).strip():
             headers_only[placed(name)] = ONLY_A_HEADER
         else:
             sources.append({"target_path": placed(name), "sha256": kept[name]["sha256"],

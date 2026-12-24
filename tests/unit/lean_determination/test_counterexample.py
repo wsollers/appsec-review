@@ -33,7 +33,7 @@ from appsec_review.lean.determination.counterexample import (
 )
 from appsec_review.lean.determination.facts import FactStatement
 from appsec_review.lean.determination.identity import SourceLocation
-from appsec_review.lean.determination.model import ModelFunction
+from appsec_review.lean.determination.model import ModelFunction, ModelVariable
 from appsec_review.lean.determination.outside import Outside, Signature
 from appsec_review.lean.determination.proposition import LeanStatement, Property
 from appsec_review.lean.determination.render import fact_question, render_statement
@@ -561,6 +561,159 @@ def test_the_inputs_say_what_the_variables_held(tmp_path: Path) -> None:
     given = {v.name: v.value for v in example.inputs}
     held = re.search(r" g:skip 4 4 (\w{8}) ", given["case"])
     assert held is not None and given["variables"] == f"skip = bytes {bytes.fromhex(held[1]).hex(' ')}"
+
+
+#: Variables that ``item`` does not use. ``limit`` belongs to its file, and ``large`` is too large for a case.
+AROUND = """@limit = internal global i32 0, align 4, !dbg !80
+@large = dso_local global [9000 x i8] zeroinitializer, align 16
+
+define"""
+DESCRIBED = """
+!80 = !DIGlobalVariableExpression(var: !81, expr: !DIExpression())
+!81 = distinct !DIGlobalVariable(name: "%s", scope: !0, file: !1, line: 3, type: !%d, isLocal: %s, isDefinition: true)
+"""
+#: A second file with variables that the first one never mentions: ``char text[8];``, about which it says no more,
+#: and ``state``, which is ``unsigned count; bool on; mode kind; state *next;``.
+AWAY = IR.partition("define")[0] + """@text = dso_local global [8 x i8] zeroinitializer, align 1
+@state = dso_local global { i32, i8, i32, ptr } zeroinitializer, align 8, !dbg !80
+
+!llvm.dbg.cu""" + IR.partition("!llvm.dbg.cu")[2] + DESCRIBED % ("state", 60, "false") + """
+!60 = distinct !DICompositeType(tag: DW_TAG_structure_type, name: "state", file: !1, line: 9, size: 192, elements: !61)
+!61 = !{!62, !63, !64, !65}
+!62 = !DIDerivedType(tag: DW_TAG_member, name: "count", scope: !60, file: !1, line: 9, baseType: !17, size: 32)
+!63 = !DIDerivedType(tag: DW_TAG_member, name: "on", scope: !60, file: !1, line: 9, baseType: !66, size: 8, offset: 32)
+!64 = !DIDerivedType(tag: DW_TAG_member, name: "kind", scope: !60, file: !1, line: 9, baseType: !67, size: 32, offset: 64)
+!65 = !DIDerivedType(tag: DW_TAG_member, name: "next", scope: !60, file: !1, line: 9, baseType: !71, size: 64, offset: 128)
+!66 = !DIBasicType(name: "bool", size: 8, encoding: DW_ATE_boolean)
+!67 = distinct !DICompositeType(tag: DW_TAG_enumeration_type, name: "mode", file: !1, line: 8, baseType: !17, size: 32, elements: !68)
+!68 = !{!69, !70}
+!69 = !DIEnumerator(name: "plain", value: 3)
+!70 = !DIEnumerator(name: "packed", value: 9)
+!71 = !DIDerivedType(tag: DW_TAG_pointer_type, baseType: !60, size: 64)
+"""
+STATE = ModelVariable("state", "state", "struct state", 24, False)
+LIMIT = ModelVariable(f"limit@{UNIT}", "limit", "unsigned int", 4, False)
+TEXT = ModelVariable("text", "text", "char[8]", 8, False)
+LARGE = ModelVariable("large", "large", "char[9000]", 9000, False)
+
+
+def naming(tmp_path: Path, *needs: str, ir: str = IR, confirms: str = "", away: str = AWAY, **settings: Any) -> Question:
+    """``item(row, n)`` with a statement that can name variables which its model does not use.
+
+    ``confirms`` is a condition that only a confirmation has to keep."""
+    scene = Scene.of(*needs, *filter(None, (confirms,)), parameters=(("row", "row", "Ptr"), ("n", "n", "BitVec 32")),
+                     result="BitVec 8")
+    row = scene.contract.functions[0]
+    contract = replace(scene.contract, functions=(replace(row, preconditions=tuple(
+        replace(p, confirms_only=p.lean_expr == confirms) for p in row.preconditions)), *scene.contract.functions[1:]))
+    scene = replace(scene, contract=contract, manifest=replace(
+        scene.manifest, named_variables=(LIMIT, LARGE, STATE, TEXT), contract=contract.ref))
+    asked = question(tmp_path, ir=ir.replace("define", AROUND, 1) + DESCRIBED % ("limit", 17, "true"), **settings)
+    asked.comparer.library.project.add_unit("src/text.c", away)
+    return replace(asked, proposition=replace(asked.proposition, statement=scene.statement(NO_UB)))
+
+
+def test_a_variable_that_only_the_statement_names_is_in_every_input(tmp_path: Path) -> None:
+    asked = naming(tmp_path, f"u32(variable({LIMIT.name})) = 4242", "in_variable(row, variable(text)) /\\ readable(row, n.toNat)")
+    rows = C.beside(asked.comparer, asked.start)
+    assert {name: (row.unit, row.symbol) for name, row in rows.items()} == {
+        LIMIT.name: (UNIT, "limit"), "text": ("src/text.c", "text")}
+    plan = C.planned(asked.comparer, asked.start, 200, 1)
+    held = [{b.kind: b.data for b in case.buffers if b.kind.startswith("g:")} for case in plan.cases]
+    assert all({name: len(data) for name, data in row.items()} == {f"g:{LIMIT.name}": 4, "g:text": 8} for row in held)
+
+    def meets(case: Input, row: dict[str, list[int | None]]) -> bool:
+        (kind, to, at), (_, n, _) = case.args
+        return row[f"g:{LIMIT.name}"] == [0x92, 0x10, 0, 0] and kind == "p" and case.buffers[to].kind == "g:text" and at + n <= 8
+    assert sum(map(meets, plan.cases, held)) > 60
+
+    # The native build gets both from the files that define them, and Lean starts with the same contents.
+    assert asked.comparer.variables([plan]) == rows and asked.comparer.linked_units(UNIT, [plan]) == ["src/text.c"]
+    result = search(asked, FEW)
+    assert result.counterexample is not None
+    assert {"limit", "text"} <= set(re.findall(r"(\w+)(?:@\S+)? = bytes", next(
+        v.value for v in result.counterexample.inputs if v.name == "variables")))
+    driver = (asked.comparer.build.folder / "CounterexampleDriver.lean").read_text()
+    assert all(f'"{name}"' in line for name, line in zip(
+        sorted(rows), re.findall(r".*: List Storage\)\.map Storage\.zeroed", driver), strict=False))
+
+
+def test_the_types_of_another_file_say_what_its_variable_can_hold(tmp_path: Path) -> None:
+    def held(name: str, *needs: str) -> list[tuple[int, int, int, bool]]:
+        """The number, the truth value and the mode in each changed input, and whether it has a pointer."""
+        asked = naming(tmp_path / name, *needs)
+        states = [next(b for b in case.buffers if b.kind == "g:state")
+                  for case in C.planned(asked.comparer, asked.start, 200, 1).cases[1::2]]
+        return [(int.from_bytes(bytes(b.data[:4]), "little"), b.data[4], b.data[8], 16 in b.links) for b in states]
+
+    met = held("met", "u32(variable(state)) = 4242", "u8(variable(state) + 4) = 1", "u32(variable(state) + 8) = 9",
+               "ptr(variable(state) + 16) = null")
+    assert met.count((4242, 1, 9, False)) > 60
+    # No program has such a truth value or mode. Where the pointer leads is not known here.
+    never = held("never", "u8(variable(state) + 4) = 77 \\/ u32(variable(state) + 8) = 5 \\/ ptr(variable(state) + 16) = row")
+    assert len(never) == 100 and not any(on == 77 or kind == 5 for _, on, kind, _ in never)
+
+
+def test_a_variable_that_only_a_confirmation_needs_is_in_every_input(tmp_path: Path) -> None:
+    asked = naming(tmp_path, "readable(row, 1)", confirms="in_variable(row, variable(text))")
+    assert set(C.beside(asked.comparer, asked.start)) == {"text"}
+
+
+#: The type of ``text``, for either file.
+CHARS = DESCRIBED.replace("!80", "!90").replace("!81", "!91") % ("text", 92, "false") + """
+!92 = !DICompositeType(tag: DW_TAG_array_type, baseType: !93, size: 64, elements: !94)
+!93 = !DIBasicType(name: "char", size: 8, encoding: DW_ATE_signed_char)
+!94 = !{!95}
+!95 = !DISubrange(count: 8)
+"""
+
+
+@pytest.mark.parametrize("own", (True, False), ids=("own file", "other file"))
+def test_what_a_pointer_into_an_array_variable_finds_there_can_change(tmp_path: Path, own: bool) -> None:
+    line = "@text = dso_local global [8 x i8] zeroinitializer, align 1"
+    typed = f"{line}, !dbg !90"
+    here = {"ir": IR.replace("define", f"{typed}\n\ndefine", 1) + CHARS, "away": AWAY.replace(line, "")}
+    there = {"away": AWAY.replace(line, typed) + CHARS}
+    asked = naming(tmp_path, "in_variable(row, variable(text)) /\\ readable(row, n.toNat)", "u8(row) = 77",
+                   **(here if own else there))
+
+    def meets(case: Input) -> bool:
+        (kind, to, at), (_, n, _) = case.args
+        return kind == "p" and case.buffers[to].kind == "g:text" and at + n <= 8 and case.buffers[to].data[at:at + 1] == [77]
+    assert sum(map(meets, C.planned(asked.comparer, asked.start, 200, 1).cases)) > 40
+
+
+@pytest.mark.parametrize("need", ("readable(row, 4)", "not_in_variable(row) \\/ in_variable(row, variable(text))",
+                                  "readable(variable(large), 9000)"), ids=("none", "only allowed", "too large"))
+def test_other_variables_are_not_in_the_inputs(tmp_path: Path, need: str) -> None:
+    asked = naming(tmp_path, need)
+    assert C.beside(asked.comparer, asked.start) == {}
+    assert not any(b.kind.startswith("g:") for case in C.planned(asked.comparer, asked.start, 40, 1).cases
+                   for b in case.buffers)
+
+
+def test_a_description_that_names_such_a_variable_is_checked(tmp_path: Path) -> None:
+    named = Outside.read("external:peer", Signature.of("peer", "i32 (ptr, i32)"), (),
+                         f"returns; requires u32(variable({LIMIT.name})) = 4242", (LIMIT,))
+    asked = naming(tmp_path, f"u32(variable({LIMIT.name})) = 4242", ir=PEER, peer=(named,))
+    comparer, rows = asked.comparer, C.beside(asked.comparer, asked.start)
+    assert (set(C.call_checks(comparer, asked.key, rows)), set(C.call_checks(comparer, asked.key, {}))) == ({0}, set())
+    unnamed = comparer.plan(asked.key, 20, 1, 1, answers=True)
+    checked = [plan.result.described["external:peer"].not_run for plan in (C.planned(comparer, asked.start, 20, 1), unnamed)]
+    assert checked == ["", f"it names {LIMIT.name}, which the model of the function does not use"]
+
+
+@pytest.mark.parametrize("model", ("returns", "fails"))
+def test_an_input_without_the_variable_in_the_native_build_says_nothing(tmp_path: Path, model: str) -> None:
+    """An answer from the native code would then come from other contents than the model had."""
+    lacks = "a variable of the case has no address in the native build"
+    asked = naming(tmp_path, f"readable(variable({LIMIT.name}), 4)", native=lambda *_: Run("harness", lacks),
+                   lean=(lambda *_: (True, True, "ok i 0")) if model == "returns" else lean)
+    found = search(asked, FEW)
+    assert found.allowed and (found.compared, set(found.not_compared)) == (0, {lacks})
+    assert not found.disagreements and not found.unmatched and not found.differences and not found.as_claimed
+    assert found.counterexample is None or not found.counterexample.native or not found.counterexample.native.reproduced
+    assert (found.failing > 0) == (model == "fails")
 
 
 def test_a_call_through_a_pointer_runs_the_form_of_the_model_that_knows_where_it_leads(tmp_path: Path) -> None:
@@ -1439,7 +1592,7 @@ def test_only_a_broken_format_confirms_a_finding_about_one(tmp_path: Path, run: 
 
 def test_a_format_is_checked_apart_from_the_rest(tmp_path: Path) -> None:
     asked = outside(tmp_path, calling(Run("ok", values=[("i", 0)])), "0 kept", by=PRINTS)
-    checks = C.call_checks(asked.comparer, asked.key)
+    checks = C.call_checks(asked.comparer, asked.key, {})
     said = {n: [term.name for term in d.terms if term.op == "fact"] for n, d in checks.items()}
     assert set(said) == {0, 1, 2} and set(said[1]) == {"format"} and set(said[2]) == {"terminated"}
 
