@@ -11,7 +11,9 @@ from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.component import ComponentContract, ContractFunction
 from appsec_review.lean.determination.describing import LIBRARIES_DIR, expand, load_libraries
-from appsec_review.lean.determination.expressions import Scope, condition, function_names, parameters_of, truth
+from appsec_review.lean.determination.expressions import (
+    Scope, condition, function_names, parameters_of, truth, variables_of,
+)
 from appsec_review.lean.determination.library_calls import read_outside
 from appsec_review.lean.determination.library_words import LibraryWords
 from appsec_review.lean.determination.outside import PREFIX, Signature
@@ -23,7 +25,7 @@ CONTRACTS = {path.stem: ComponentContract.from_mapping(json.loads(path.read_text
 # condition (a pointer, or an integer of that many bits), and the compiled type of each outside function that the contract or
 # a library file it names describes. Functions that share a name are listed under their function ids. "in_words" lists the
 # conditions that no expression can state, each as a function id and a precondition id. Findings about those functions stay
-# undecided.
+# undecided. "variables" lists the program's variables that the conditions name.
 FACTS = {path.stem: json.loads(path.read_text(encoding="utf-8"))
          for path in sorted((Path(__file__).parent / "contract_parameters").glob("*.json"))}
 LIBRARIES, _ = load_libraries(ROOT / LIBRARIES_DIR)
@@ -43,7 +45,7 @@ def scope(contract: ComponentContract, function: ContractFunction) -> Scope:
     texts = [row.lean_expr or "" for row in (*contract.assumptions, *function.preconditions)]
     return LibraryWords.shared().scope(
         tuple((parameter, f"BitVec {kind}" if kind.isdigit() else kind) for parameter, kind in rows),
-        functions=function_names(" ".join(texts)))
+        variables=tuple(FACTS[contract.contract_id].get("variables", ())), functions=function_names(" ".join(texts)))
 
 
 def in_words(contract: ComponentContract) -> set[tuple[str, str]]:
@@ -112,7 +114,7 @@ def test_every_condition_reads_and_can_hold(contract: ComponentContract) -> None
         for need in function.preconditions:
             if need.lean_expr not in (None, "allocations_succeed"):
                 term = condition(need.lean_expr, scope(contract, function))
-                assert parameters_of(term), need.precondition_id
+                assert parameters_of(term) or variables_of(term), need.precondition_id
                 terms.append(term)
         for number, term in enumerate(terms):
             assert True in truth(term, terms[:number]), (function.function_id, number)
@@ -131,15 +133,16 @@ def test_pointers_are_never_used_without_a_condition(contract: ComponentContract
 
 @contracts
 def test_what_the_component_guarantees_can_be_restated_after_a_call(contract: ComponentContract) -> None:
-    """Such a fact is to be proved, not assumed, so it is about one object, named by one pointer."""
+    """Such a fact is to be proved, not assumed, so it is about one object, named by one pointer or as one variable."""
     own = {row.assumption_id for row in contract.assumptions if row.guarantor is V.Guarantor.COMPONENT_OWNER}
     for function in contract.functions:
         for need in function.preconditions:
             if own & set(need.assumption_ids):
                 assert set(need.assumption_ids) <= own, need.precondition_id
                 here = scope(contract, function)
-                named = parameters_of(condition(need.lean_expr, here))
-                assert sum(kind == "Ptr" and name in named for name, kind in here.parameters) == 1, need.precondition_id
+                term = condition(need.lean_expr, here)
+                pointers = {name for name, kind in here.parameters if kind == "Ptr"} & parameters_of(term)
+                assert len(pointers) + len(variables_of(term)) == 1, need.precondition_id
 
 
 @contracts

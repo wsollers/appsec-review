@@ -16,5 +16,8 @@
   "outside": {
     "strtod": "double (ptr, ptr)",
     "uncompress": "i32 (ptr, ptr, ptr, i64)"
-  }
+  },
+  "variables": [
+    "global_hooks@third_party/cjson/cJSON.c"
+  ]
 }
