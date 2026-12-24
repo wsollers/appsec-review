@@ -253,7 +253,7 @@
 \vspace{7mm}
 
 \noindent
-\statcard{60}{Registered semantic jobs\\(49 enabled in dev graph)}{evidence-accent}\hfill
+\statcard{65}{Registered semantic jobs\\(50 enabled in review graph)}{evidence-accent}\hfill
 \statcard{54}{Enabled catalog images\\(4 base, 11 build, 39 tool)}{result-accent}\hfill
 \statcard{31}{Bounded retrieval tools\\(in-process + MCP stdio)}{response-accent}\hfill
 \statcard{17}{Shipped model profiles\\(4 Claude CLI, 13 Copilot SDK)}{feedback-accent}
@@ -393,7 +393,7 @@ Engineering and security teams face two opposite failure modes when reviewing la
     \midrule
     \textbf{5. Named coverage gaps---never ``clean'' from silence} & Missing tool images, uncompiled modules, disabled scanners, expired deadlines, or rejected model routes emit structured \code{appsec-review/producer-gap/1} records to streaming \code{gaps.jsonl} and mark the instance \code{COMPLETED\_WITH\_GAPS}. Unmeasured posture axes remain \code{null} (\textbf{N/A}), never fabricated zero. & \code{job-interchange.md}, \code{runtime-\allowbreak interchange.md} \\
     \midrule
-    \textbf{6. Write-once provenance, 3-retry response contracts \& truth-audited HTML} & Target repositories, retrieved docs, scanner output, and model responses are treated strictly as data---never instructions. Every structured LLM call across all 12 model-calling jobs embeds an up-front \code{appsec-review/llm-response-contract/1} specification (\code{response\_contract.py} + \code{enum\_meanings.py} closed skeletons, per-enum meanings, and relational invariants) with a bounded 3-attempt validation-feedback repair loop. Worker prompts hash-pin under \code{runs/<run-id>/data/guidance/<bundle-sha256>/}, published job directories seal read-only (\code{chmod a-w}) via atomic \code{current -> attempt\_<NNNN>}, and \code{reporting/suite/truth\_audit.py} verifies zero placeholder/redaction drift and exact metrics parity across HTML deliverables. & \code{worker-prompt-\allowbreak contracts.md}, \code{llm-response-\allowbreak remediation.md}, \code{operations/signing.md} \\
+    \textbf{6. Write-once provenance, 3-retry response contracts \& truth-audited HTML} & Target repositories, retrieved docs, scanner output, and model responses are treated strictly as data---never instructions. Every structured LLM call across all 17 model-calling jobs embeds an up-front \code{appsec-review/llm-response-contract/1} specification (\code{response\_contract.py} + \code{enum\_meanings.py} closed skeletons, per-enum meanings, and relational invariants) with a bounded 3-attempt validation-feedback repair loop. Worker prompts hash-pin under \code{runs/<run-id>/data/guidance/<bundle-sha256>/}, published job directories seal read-only (\code{chmod a-w}) via atomic \code{current -> attempt\_<NNNN>}, and \code{reporting/suite/truth\_audit.py} verifies zero placeholder/redaction drift and exact metrics parity across HTML deliverables. & \code{worker-prompt-\allowbreak contracts.md}, \code{llm-response-\allowbreak remediation.md}, \code{operations/signing.md} \\
     \bottomrule
   \end{tabularx}
   \caption{Six architectural guarantees enforced across the \code{appsec-review} pipeline.}
@@ -408,10 +408,10 @@ Engineering and security teams face two opposite failure modes when reviewing la
 
 \subsection{Registered Job Inventory and Dispatch Boundaries}
 
-The central registry (\code{src/appsec\_review/runtime/registry.py}) and typed configuration (\code{appsec-review.toml}) register \textbf{60 semantic jobs} across three dispatch classes:
+The central registry (\code{src/appsec\_review/runtime/registry.py}) and typed configuration (\code{appsec-review.toml}) register \textbf{65 semantic jobs} across three dispatch classes:
 
 \begin{itemize}
-  \item \textbf{\code{review\_graph} (58 jobs; 49 enabled in the dev recipe, 9 opt-in):} The \code{wave1\_review} DAG follows each job's \code{Artifact} declarations and scheduling barriers. The opt-in jobs are \code{job\_cpg\_analysis}, \code{job\_svf\_alias\_analysis}, \code{job\_cbmc\_analysis} (\code{--cbmc} or \code{APPSEC\_REVIEW\_CBMC=true}), \code{job\_lean\_history}, \code{job\_lean\_claim\_intake}, \code{job\_lean\_model\_generation}, \code{job\_lean\_correspondence}, \code{job\_lean\_proposition\_freeze} and \code{job\_lean\_statement\_check}. \code{job\_esbmc\_analysis} is on by default; \code{--no-esbmc} or \code{APPSEC\_REVIEW\_ESBMC=false} leaves it out.
+  \item \textbf{\code{review\_graph} (63 jobs; 50 enabled by default, 13 opt-in):} The \code{wave1\_review} DAG follows each job's \code{Artifact} declarations and scheduling barriers. The opt-in jobs are \code{job\_cpg\_analysis}, \code{job\_svf\_alias\_analysis}, \code{job\_cbmc\_analysis} (\code{--cbmc} or \code{APPSEC\_REVIEW\_CBMC=true}), \code{job\_lean\_history}, \code{job\_lean\_claim\_intake}, \code{job\_lean\_model\_generation}, \code{job\_lean\_correspondence}, \code{job\_lean\_proposition\_freeze}, \code{job\_lean\_statement\_check}, \code{job\_lean\_fact\_proof}, \code{job\_lean\_determination}, \code{job\_lean\_round\_record} and \code{job\_lean\_coverage\_indexing}. \code{job\_esbmc\_analysis} is on by default; \code{--no-esbmc} or \code{APPSEC\_REVIEW\_ESBMC=false} leaves it out. \code{job\_source\_only\_judgment} is also on by default and is switched off with \code{enabled = false} in its settings.
   \item \textbf{\code{internal\_transaction} (1 job):} \code{job\_build\_iteration} executes bounded internal build-probe iterations on behalf of project build discovery rather than as a standalone top-level review node.
   \item \textbf{\code{maintenance} (1 job):} \code{job\_third\_party\_data\_sync} refreshes offline NVD, CISA KEV, OSV, EPSS, MITRE CWE/CAPEC/ATT\&CK, Grype, and \code{cve-bin-tool} snapshots (nightly at \code{00:00 UTC} under Dagster or on demand via \code{appsec-review run job\_third\_party\_data\_sync --trigger manual}).
 \end{itemize}

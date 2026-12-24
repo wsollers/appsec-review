@@ -307,8 +307,8 @@ The deployment and selected profile must agree on the publication prefix.
 
 With the shipped base recipe (`[jobs.job_cbmc_analysis.settings] enabled = false`), preview
 the collection directly with `scripts/review-start.sh --profile dev --collection-only --dry-run`:
-that configuration has 33 jobs through publication, versus 49 in the default review. When CBMC
-is enabled (`--cbmc`, `APPSEC_REVIEW_CBMC=true`, or `enabled = true` in TOML), the 50-job
+that configuration has 33 jobs through publication, versus 50 in the default review. When CBMC
+is enabled (`--cbmc`, `APPSEC_REVIEW_CBMC=true`, or `enabled = true` in TOML), the 51-job
 review includes `job_cbmc_analysis` and `--collection-only` refuses `job_cbmc_analysis`.
 `--collection-only` never silently disables CBMC; choose the intended CBMC setting explicitly.
 
