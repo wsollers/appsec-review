@@ -17,6 +17,7 @@ from appsec_review.lean.compare.descriptions import (
     lean_module,
     lean_modules,
     untried,
+    unwatched,
     without_place,
 )
 from appsec_review.lean.compare.judge import Case, Run, parse
@@ -61,6 +62,15 @@ def test_a_description_names_a_variable_that_the_model_does_not_use(text: str, m
     d = Outside.read("external:log", Signature.read("log, compiled as void (), is not modeled."), (), text, [count])
     assert without_place(d, {"count", "(errno)"}) == ""
     assert without_place(d, {"other"}) == (missing and f"it names {missing}, which the model of the function does not use")
+
+
+def test_a_kept_variable_that_the_model_does_not_have_is_unchecked() -> None:
+    count, log = (ModelVariable(name, name, "int", 4, False) for name in ("count", "log"))
+    d = Outside.read("external:note", Signature.read("note, compiled as void (), is not modeled."), (),
+                     "returns; keeps variable(count); keeps variable(log)", [count, log])
+    assert without_place(d, {"count"}) == ""
+    assert unwatched(d, {"count"}) == ("keeps variable(log)",)
+    assert unwatched(d, {"count", "log"}) == ()
 
 
 @pytest.mark.parametrize(

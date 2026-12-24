@@ -113,7 +113,7 @@ def from_comparison(state: DecisionState, harness: Harness, row: Described, reco
         tuple(Contradiction(record.function_id, kept_case(found.case), found.call, found.clause, printable(found.seen))
               for found in checks.contradictions),
         None, result.transcript_sha256, cost, sum(checks.undecided.values()),
-        basis_of(row.assumption, state.contract, record))
+        basis_of(row.assumption, state.contract, record), checks.unchecked)
 
 
 def outdated_answers(state: DecisionState, record: FunctionCorrespondence, rows: Mapping[str, Described],

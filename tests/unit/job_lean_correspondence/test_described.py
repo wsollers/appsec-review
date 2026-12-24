@@ -49,7 +49,7 @@ def checks(**counts: Any) -> dict[str, Any]:
     return {"described": {RECV.assumption_id: CallChecks("recv", **counts)}}
 
 
-GOOD = checks(checked=40, not_covered=2, undecided=Counter({"bytes that are not known": 3}))
+GOOD = checks(checked=40, not_covered=2, undecided=Counter({"bytes that are not known": 3}), unchecked=("keeps variable(log)",))
 WRONG = checks(checked=40, contradicted=1, contradictions=[
     Contradiction("3 0 p 4 00000000", 1, "changes", "byte 0 of object 0 was 00 and is 07")])
 ALL_GOOD = {"parse": GOOD, "serve": GOOD}
@@ -94,6 +94,7 @@ def test_each_function_that_can_make_the_call_gets_one_document() -> None:
     assert sorted(tests) == ["parse", "serve"]
     row = tests["parse"]
     assert (row.checked, row.not_covered, row.undecided, row.not_run) == (40, 2, 3, None)
+    assert row.unchecked == ("keeps variable(log)",)
     assert row.passed and row.assumption.id == RECV.assumption_id
     assert row.transcript_sha256 in fake.transcripts
     assert gaps(done) == []

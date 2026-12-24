@@ -123,6 +123,18 @@
     "basis": {
       "$ref": "#/$defs/basis",
       "description": "Left out only in tests made before it existed. Those have to be run again."
+    },
+    "unchecked": {
+      "type": "array",
+      "maxItems": 1024,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2000,
+        "pattern": "\\S"
+      },
+      "description": "Clauses that no call here could contradict, such as keeps variable(X) where the compared model has no X. Left out when empty."
     }
   },
   "$defs": {

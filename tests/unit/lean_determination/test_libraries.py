@@ -336,12 +336,15 @@ def test_calls_that_were_not_run_never_count_as_tests_of_a_description():
     assert "undecided" not in ran.to_dict()
     basis = DescriptionBasis(sha("has(o, key)"), "packet", "parse", sha("code"), None)
     assert closed(replace(ran, basis=basis)).basis == basis
+    assert "unchecked" not in ran.to_dict() and closed(replace(ran, unchecked=("keeps variable(log)",))).passed
     assert closed(replace(ran, undecided=9)).passed and not closed(replace(ran, checked=0, undecided=9)).passed
     skipped = replace(ran, native_build=None, generator=None, seed=None, checked=0, not_covered=0,
                       not_run="It opens a connection.", transcript_sha256=None)
     assert not closed(skipped).passed
     with pytest.raises(ValueError, match="have no calls"):
         DescriptionTests.from_mapping(replace(skipped, checked=1).to_dict())
+    with pytest.raises(ValueError, match="have no calls"):
+        DescriptionTests.from_mapping(replace(skipped, unchecked=("keeps variable(log)",)).to_dict())
 
 
 def test_a_tested_function_says_which_calls_were_answered_for_it():

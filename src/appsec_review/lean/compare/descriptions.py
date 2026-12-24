@@ -77,6 +77,8 @@ class CallChecks:
     contradictions: list[Contradiction] = field(default_factory=list)
     #: Why its calls say nothing about the description. Then every number is 0.
     not_run: str = ""
+    #: The clauses that no recorded call can contradict.
+    unchecked: tuple[str, ...] = ()
 
     def add(self, case: str, call: int, result: str, clause: str, seen: str) -> None:
         if result == "uncovered":
@@ -111,6 +113,13 @@ def without_place(d: Description, known: Container[str]) -> str:
         return "what the call stores depends on its result, which this check cannot use"
     strange = sorted({name for term in d.terms for name in variables_of(term) if name not in known})
     return f"it names {', '.join(strange)}, which the model of the function does not use" if strange else ""
+
+
+def unwatched(d: Description, known: Container[str]) -> tuple[str, ...]:
+    """The clauses of ``d`` about variables that a model with only the variables ``known`` does not have.
+
+    A recorded call shows what became of the memory that the model has, so it cannot contradict them."""
+    return tuple(f"keeps variable({row.name})" for row in d.frame.kept if row.name not in known)
 
 
 def argument_letters(d: Description) -> str:

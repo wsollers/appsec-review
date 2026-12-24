@@ -50,6 +50,7 @@ from .descriptions import (
     module_name,
     result_letters,
     untried,
+    unwatched,
     without_place,
 )
 from .inputs import Case as Input
@@ -471,7 +472,8 @@ class Comparer:
         result.externals = library.externals(result.key)
         rows = [self.descriptions[n] for n in applying(self.descriptions, result.externals)]
         state = self.state(library, result.key)
-        result.described = {d.assumption_id: CallChecks(d.symbol, not_run=without_place(d, state)) for d in rows}
+        result.described = {d.assumption_id: CallChecks(d.symbol, not_run=without_place(d, state), unchecked=unwatched(d, state))
+                            for d in rows}
         try:
             return outside_calls(library, result.key)
         except NotRecorded as e:
