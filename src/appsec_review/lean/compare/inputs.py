@@ -8,13 +8,15 @@ from __future__ import annotations
 
 import random
 import re
-from collections.abc import Callable, Sequence
+from collections import Counter
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
 from appsec_review.lean.extract.debuginfo import NoTypeInfo, Parameter, parameters, pointee, sizeof, strip
 from appsec_review.lean.extract.held import Held, Registers
 from appsec_review.lean.extract.llir import Function, Layout, Module
+from appsec_review.lean.extract.statics import Storage
 
 from . import floats, variables
 from .pointees import Handler, Pointees, is_polymorphic, template_types
@@ -242,9 +244,10 @@ class Generator:
                     b.data = Packed(b.data)
         return out
 
-    def saved(self, text: str) -> Case:
+    def saved(self, text: str, beside: Collection[Storage] = ()) -> Case:
         """The input that ``Case.line`` wrote, if the function can still take it. ``Unfit`` says why not.
 
+        ``beside`` are variables that the function's model does not use. The input may set them as well.
         A structure whose members moved but whose size is the same goes unnoticed."""
         case, wanted = read_case(text), len(self.params)
         # A search for a counterexample adds pointers to objects that no parameter receives.
@@ -271,8 +274,9 @@ class Generator:
                 raise Unfit(f"argument {i + 1} points to {left} bytes, and its type has {needed} now")
             if p.role == "object" and p.private:
                 case.buffers[to].private = True
-        here = [(b.kind, b.align, len(b.data)) for b in case.buffers if b.kind.startswith(variables.PREFIX)]
-        if sorted(here) != sorted((v.kind, v.storage.align, v.storage.size) for v in self.variables):
+        here = Counter((b.kind, b.align, len(b.data)) for b in case.buffers if b.kind.startswith(variables.PREFIX))
+        own = Counter((v.kind, v.storage.align, v.storage.size) for v in self.variables)
+        if own - here or here - own - Counter((variables.PREFIX + s.name, s.align, s.size) for s in beside):
             raise Unfit("the function uses other variables now")
         return case
 

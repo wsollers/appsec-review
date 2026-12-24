@@ -7,6 +7,7 @@ a proof that the model equals the C++.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -15,7 +16,7 @@ import re
 import shutil
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Container, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Container, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from pathlib import Path
@@ -31,6 +32,7 @@ from appsec_review.lean.extract.indirect import Table, print_closed
 from appsec_review.lean.extract.leanprint import LeanModule
 from appsec_review.lean.extract.library import Key, LeanBuild, Library
 from appsec_review.lean.extract.llir import IRSyntaxError, Layout, Type
+from appsec_review.lean.extract.pointed_variables import storage
 from appsec_review.lean.extract.statics import Storage, is_internal
 from appsec_review.lean.extract.translate import Refused, Translated
 from appsec_review.lean.left_files import UnusableFile, is_regular, left_file_sha256, read_left_file
@@ -54,7 +56,7 @@ from .descriptions import (
     without_place,
 )
 from .inputs import Case as Input
-from .inputs import Generator, NoGenerator, Unfit
+from .inputs import Generator, NoGenerator, Unfit, read_case
 from .judge import (
     ATOMIC,
     PRINTING,
@@ -583,7 +585,8 @@ class Comparer:
             result.reason = f"no input generator: {e}"
             return result
         saved, before = {}, {}
-        for text, case in self.repeated(generator, key, cases, again, result):
+        others = self.set_besides(key, again)
+        for text, case in self.repeated(generator, key, cases, again, result, others.values()):
             saved[len(cases)] = text
             if case.answers and not any(c.chosen for c in outside):
                 before[len(cases)], case.answers = case.answers, ""
@@ -611,17 +614,33 @@ class Comparer:
             variants = wrong_outcomes(t, module)[:controls]
         return _Plan(result, t, module, cases, variants, library, raws, outside, refused(library, key),
                      unanswered(library, key, outside), saved=saved, answered_before=before,
-                     words=tuple(generator.words), beside=beside)
+                     words=tuple(generator.words), beside={**beside, **others})
+
+    def set_besides(self, key: Key, again: Sequence[str]) -> dict[str, Storage]:
+        """The variables that saved inputs set although the function's model does not use them.
+
+        A search sets those that its statement names. Only the saved inputs set them again. An input with
+        a variable that the build no longer has is not read here, and ``Generator.saved`` refuses it."""
+        found: dict[str, Storage] = {}
+        own = self.state(self.library, key)
+        for text in again:
+            with contextlib.suppress(Unfit):
+                named = {b.kind[len(variables.PREFIX):] for b in read_case(text).buffers if b.kind.startswith(variables.PREFIX)}
+                for name in sorted(named - {*own, *found, ERRNO}):
+                    if isinstance(row := storage(self.library.project.statics, name), Storage):
+                        found[name] = row
+        return found
 
     def repeated(
-        self, generator: Generator, key: Key, cases: Sequence[Input], again: Sequence[str], result: Comparison
+        self, generator: Generator, key: Key, cases: Sequence[Input], again: Sequence[str], result: Comparison,
+        beside: Collection[Storage] = (),
     ) -> Iterable[tuple[str, Input]]:
         """The saved inputs that the function can still take. ``result`` gets the reason for each of the others."""
         statics = self.library.project.statics
         known = {*self.library.given(key), *(x[2:] for c in cases for x in c.names)}
         for text in dict.fromkeys(again):
             try:
-                case = generator.saved(text)
+                case = generator.saved(text, beside)
                 if gone := sorted(x[2:] for x in case.names if x[2:] not in known and not statics.home(x[2:])[0]):
                     raise Unfit(f"it points to {gone[0]}, which no unit defines now")
             except Unfit as e:
