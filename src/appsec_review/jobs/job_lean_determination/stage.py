@@ -48,6 +48,7 @@ class Toolbox(Protocol):
 
     def proof_checker(self) -> Tool: ...
     def tools(self, ground: Ground) -> Any: ...
+    def compiled_models(self) -> Mapping[str, Any]: ...
     def close(self) -> None: ...
 
 
@@ -177,10 +178,11 @@ def unit_work(read_settings: Callable[[Mapping[str, Any]], Limited], work: Work,
         try:
             document, gaps, numbers = work(_prepare(
                 unit, read_settings(job.config.settings), resolved, claims, infer, toolbox, meter, started))
+            compiled = toolbox.compiled_models()
         finally:
             toolbox.close()
         return {"terminal_status": (ProducerStatus.COMPLETED_WITH_GAPS if gaps else ProducerStatus.SUCCEEDED).value,
-                "sha256": canonical_json_sha256(document), **numbers, "gaps": list(gaps)}
+                "sha256": canonical_json_sha256(document), "compiled_models": compiled, **numbers, "gaps": list(gaps)}
     return run
 
 

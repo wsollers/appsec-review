@@ -290,6 +290,9 @@ class Workbench:
     def tools(self, ground: Any) -> Workbench:
         return self
 
+    def compiled_models(self) -> dict[str, Any]:
+        return {"compiled": 0, "reused": 0, "previous_unusable": None}
+
     def close(self) -> None:
         self.closed = True
 
