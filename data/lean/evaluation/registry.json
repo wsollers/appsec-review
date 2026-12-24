@@ -12,7 +12,8 @@
       "second_labels_sha256": "70ca7676b498321fb0663e1dae1243fb058be225b45631a8adc2254032932c7e",
       "answers_sha256": {
         "model_reading": "68e7894b9cf2bb8dc634ac2fb0bda91fe3afac6fab29fafb4832ee5714861ae4"
-      }
+      },
+      "baseline_files_sha256": "943dfd141a0cfa4d3a8c2e7c94c63406e209c37c64c2ba7f5fd0cffa3a925790"
     },
     {
       "list_id": "ddnet-fix-history-r0",
@@ -24,7 +25,8 @@
       "labels_sha256": "a79380f7a92667ce5b6a3edc9adb0a2a7b91a59dffff25d33e5530d26e0be2d5",
       "answers_sha256": {
         "model_reading": "23b792d09762f573eecc000935371f099c3201fa15550d3561a6ffec49c18afa"
-      }
+      },
+      "baseline_files_sha256": "e6d87f9518c273c968efbdda220132bc49e9fb9efdd01600d51be20a8f510f1a"
     },
     {
       "list_id": "smoke-cpp-hard-r0",

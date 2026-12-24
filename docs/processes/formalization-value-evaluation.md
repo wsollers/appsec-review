@@ -924,7 +924,8 @@ the entry functions.
 refused by every model, so the hash of the findings that were not tested is removed from the registry.
 
 **DDNet:** the evaluator was blocked too, while preparing the first of these sessions. An agent on the next model
-prepares them from the published list and the instructions for Smoke C++. It doesn't know the labels.
+prepared them from the published list and the instructions for Smoke C++. It doesn't know the labels. All four sessions
+have ended, and no finding was refused by every model.
 
 #### The review's automatic ESBMC job is not a baseline
 
@@ -1004,9 +1005,16 @@ findings, had not been started when that happened. These eight ran
 had finished one finding, and `gemini-4-neon` finished them. All 75 findings now have an answer whose form was checked: 13
 from `claude-opus-5.6` and 62 from `gemini-4-neon`. The tools haven't run on them yet.
 
-**On DDNet**, there is one session for each of the four versions. One starts first. The others start when it has
-finished or every model has refused it. The programs of these old versions aren't built, so every native test calls an
-entry function and none starts a whole program.
+**On DDNet**, there was one session for each of the four versions, also under the rule for refusals. `claude-opus-5.6`
+finished two of them and refused the other two, one of those after it had finished one finding. `gemini-4-neon`
+finished both. All 37 findings now have an answer whose form was checked: 14 from `claude-opus-5.6` and 23 from
+`gemini-4-neon`. The tools haven't run on them yet. The programs of these old versions aren't built, so every native
+test calls an entry function and none starts a whole program.
+
+**The files are fixed before any tool runs on them.** They stay private until the results are published. For each of the
+two lists, `registry.json` has one hash over all of them, as `baseline_files_sha256`: the SHA-256 of a list that names
+every file with its own SHA-256. If a file has to change because it doesn't work with a tool, the old one is kept, and
+the report names the change and its reason.
 
 ## GitHub's code scanning
 
@@ -1607,3 +1615,4 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | One more commit is required for every run: a saved comparison is repeated when the functions that a pointer can lead to change. The evaluator added it after another session had checked the fix. Labels, lists, outcomes and thresholds are unchanged | A refutation could rest on a comparison that no longer fits the code. No pipeline or tool result on any finding existed |
 | 2026-12-23 | The entry about contradicted descriptions whose ID differs is closed: the session that found the gap repeated its tests on `04719d687`, and all passed. Two cases that the fix doesn't cover are named beside the commit. At `afb28c41e`, no published contract describes a function with other Lean text than another one does. Labels, lists, outcomes and thresholds are unchanged | The repeated test was the condition for closing it. No pipeline or tool result on any finding existed |
 | 2026-12-23 | At the coordinator's request: one more commit is required for every run, about saved records that can't be read. A run may continue an earlier round only if every project was built in the same image. Two known limits are added: renamed functions in later rounds, and conditions that list the functions a pointer can hold. Labels, lists, outcomes and thresholds are unchanged | Each of these could let a wrong refutation stand unnoticed. No pipeline or tool result on any finding existed |
+| 2026-12-23 | The harnesses and tests for DDNet are written: all 37 findings have an answer, 23 of them from `gemini-4-neon` after `claude-opus-5.6` refused. No finding of either list is "not tested". The registry now has a hash of all these files for each list. Labels, lists, outcomes and thresholds are unchanged | The files must not change unnoticed once results are known. No pipeline or tool result on any finding existed |
