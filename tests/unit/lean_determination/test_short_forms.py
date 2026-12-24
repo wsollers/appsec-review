@@ -139,6 +139,7 @@ def test_the_text_of_a_version_has_what_it_names_of_an_earlier_one() -> None:
     own, text = (stated.text_of(short, f"{short.module}.Version{n}") for n in (0, 1))
     assert '.glob "text@src/a.cpp"' in own and set(re.findall(r'\(CxxModel\.Ptr\.loc \(\.glob "[^"]+"\) 0\)', own)) == set(
         re.findall(r'\(CxxModel\.Ptr\.loc \(\.glob "[^"]+"\) 0\)', text))
+    assert [stated.read(short, f"{short.module}.Version{n}").places for n in (0, 1)] == [{"text@src/a.cpp"}] * 2
     assert re.findall(r"^def (?:Allowed|Limits)\w* ", text, re.MULTILINE)[0] == "def Allowed "
     assert text.count("def Allowed1 ") == 1 and "(201 : Int)" in text and "Decidable (Allowed1" not in text
 
