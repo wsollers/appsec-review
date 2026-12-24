@@ -3,14 +3,26 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
-from appsec_review.lean.compare.descriptions import KEPT, CallChecks, applying, check_calls, lean_module, lean_modules, without_place
+from appsec_review.lean.compare.descriptions import (
+    KEPT,
+    CallChecks,
+    applying,
+    check_calls,
+    lean_module,
+    lean_modules,
+    untried,
+    without_place,
+)
 from appsec_review.lean.compare.judge import Case, Run, parse
-from appsec_review.lean.compare.run import read_runs
+from appsec_review.lean.compare.run import Comparer, Comparison, read_runs
 from appsec_review.lean.determination.model import ModelVariable
 from appsec_review.lean.determination.outside import Outside, Signature
+from appsec_review.lean.extract.library import Library
+from appsec_review.lean.extract.translate import Project
 
 CASE = Case(1, frozenset(), frozenset(), lambda site: site)
 CALL = "call fill pi> p 0 0 i 4 R 0 b 1 1 00 ]"
@@ -142,6 +154,62 @@ def test_a_description_applies_to_calls_with_its_own_types() -> None:
         described("void (i1)", "returns"),
     ]
     assert applying(texts, {"fill": {"i32 (ptr, i32)", "double (ptr)"}, "other": {"i32 (ptr)"}}) == [1]
+
+
+def test_a_description_applies_to_calls_with_its_own_result() -> None:
+    """Two files can declare the same arguments and another result."""
+    kinds = ("i32 (ptr)", "void (ptr)", "i1 (ptr)", "{ptr, i8} (ptr)")
+    texts = [described(kind, "returns") for kind in kinds]
+    assert [applying(texts, {"fill": {kind}}) for kind in kinds] == [[0], [1], [2], [3]]
+
+
+CODE = """target triple = "x86_64-unknown-linux-gnu"
+declare i32 @fill(ptr)
+declare double @half(double)
+define i32 @calls(ptr %p) {
+  %r = call i32 @fill(ptr %p)
+  ret i32 %r
+}
+define i32 @alone(ptr %p) {
+  %r = load i32, ptr %p
+  ret i32 %r
+}
+"""
+
+
+@pytest.mark.parametrize(("symbol", "applies"), [("calls", ["external:fill"]), ("alone", [])])
+def test_a_description_that_cannot_be_checked_leaves_the_other_functions_alone(symbol: str, applies: list[str]) -> None:
+    """No answer holds a ``double``. That is a reason for the functions that call ``half`` and for no other."""
+    project = Project(("fill", "half"))
+    project.add_unit("a.c", CODE)
+    library = Library(project)
+    kind = Signature.read("half, compiled as double (double), is not modeled.")
+    rows = (described("i32 (ptr)", "returns"), Outside.read("external:half", kind, (), "returns"))
+    nothing = cast(Any, None)
+    result = Comparison(("a.c", symbol))
+    calls = Comparer(library, nothing, nothing, nothing, Path(), rows).outside(library, result)
+    assert (len(calls), list(result.described)) == (len(applies), applies)
+
+
+@pytest.mark.parametrize(
+    ("text", "left"),
+    [
+        ("returns; changes ptr(arg1), 4", ()),
+        ("returns; changes ptr(ptr(arg1)), 4; changes arg1, 8", ("changes ptr(ptr(arg1)), 4",)),
+        ("returns or throws", ("throws",)),
+        ("returns or ends", ()),
+    ],
+)
+def test_what_no_chosen_answer_does_is_listed(text: str, left: tuple[str, ...]) -> None:
+    """The choice looks one pointer deep, and it never throws."""
+    assert untried(described("i32 (ptr)", text)) == left
+
+
+def test_a_description_whose_memory_depends_on_the_result_has_its_own_reason() -> None:
+    """Lean would only say that it does not know a name."""
+    kind = Signature.read("sscanf, compiled as i32 (ptr, ptr, ptr), is not modeled.")
+    d = Outside.read("external:sscanf", kind, (), "returns; scan arg2, arg1")
+    assert without_place(d, set()) == "what the call stores depends on its result, which this check cannot use"
 
 
 def test_two_returned_values_are_passed_on_as_a_pair() -> None:

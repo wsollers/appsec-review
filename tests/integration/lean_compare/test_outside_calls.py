@@ -158,6 +158,21 @@ int use_unset(unsigned char n) {
   }
   return sum;
 }
+// The call comes before a value that nobody sets is read, in the second one with a wrong store between them.
+int use_late(int x) {
+  int v;
+  if (x >= 3) note(x);
+  return v > 0 ? 1 : 2;
+}
+int use_late_store(int x) {
+  int v;
+  char a[3];
+  if (x >= 3) {
+    note(x);
+    a[x] = 1;
+  }
+  return v > 0 ? 1 : 2;
+}
 int use_early(int *p, unsigned char n) {
   for (int i = 0; i < n % 4; i++) look(p);
   return p[n % 8];
@@ -240,9 +255,11 @@ def descriptions() -> list[Outside]:
         if symbol == "refuse":
             texts["silent"] = "returns or ends; ensures result.toNat = arg1.toNat"
         for kind, text in texts.items():
-            code = Code(written=() if kind == "wrong" else ("seen",))
+            # Only a description of library code takes errno to stay the same.
+            silent = (kind, symbol) == ("wrong", "attempt")
+            code = Code(library=True) if silent else Code(written=() if kind == "wrong" else ("seen",))
             row = Outside.read(f"{kind}:{symbol}", signature, (), text, [SEEN], code)
-            out.append(row if (kind, symbol) == ("wrong", "attempt") else row.with_errno())
+            out.append(row if silent else row.with_errno())
     return out
 
 
@@ -327,8 +344,8 @@ def test_native_stops_where_a_pointer_leads_to_a_function_that_must_not_run(nati
 def test_native_stops_where_a_pointer_leads_to_a_call_that_no_answer_can_hold(native: dict[str, list[Run]]) -> None:
     runs = native["use_double"]
     assert {run.detail for run in runs if run.status == "refused"} == {"first_half", "first_whole"}
-    # The memory build goes on, because it may have to find a value that is not set after the call.
-    assert {run.memory.status for run in runs if run.status == "refused" and run.memory} == {"ok", "report"}
+    # The memory build stops there too. Past it, its calls could not be counted against those of the model.
+    assert {run.memory.status for run in runs if run.status == "refused" and run.memory} == {"refused"}
     assert {(run.status, len(run.calls)) for run in runs} == {("ok", 0), ("refused", 0)}
 
 
@@ -386,6 +403,29 @@ def test_a_lost_store_to_a_local_variable_shows_at_the_call_that_gets_it(each: d
     assert (each[name].reason, each[name].mismatches) == ("", [])
     assert len(each[name].wrong_models) > 3
     assert [c.name for c in each[name].wrong_models if not c.detected] == []
+
+
+LATE = ("use_late", "use_late_store")
+
+
+@pytest.fixture(scope="module")
+def late(comparer: Comparer) -> dict[str, Comparison]:
+    """With ``x > 3`` instead of ``x >= 3`` as the only wrong model."""
+    named = {c.name: c for c in CONTROLS}
+    wrong = "a signed comparison excludes equality"
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(run, "choose", lambda *_: [(wrong, printer_for(named[wrong], 0))])
+        found = comparer.compare(UNIT, LATE, count=120, seed=1)
+    return {r.key[1]: r for r in found}
+
+
+@pytest.mark.parametrize("name", LATE)
+def test_a_missing_call_before_an_unset_read_is_a_difference(late: dict[str, Comparison], name: str) -> None:
+    """The error alone is the same on both sides. A finding about the call would wrongly be refuted."""
+    r = late[name]
+    assert (r.reason, r.mismatches, dict(r.failed)) == ("", [], {})
+    assert r.errors["uninitRead"] > 40 and r.agreed > sum(r.inconclusive.values())
+    assert [(c.name, c.detected) for c in r.wrong_models] == [("a signed comparison excludes equality", True)]
 
 
 def test_a_model_that_stops_says_how_many_calls_it_made_before(results: dict[str, Comparison]) -> None:
