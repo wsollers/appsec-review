@@ -1775,6 +1775,7 @@
       "job_status",
       "job_steps",
       "job_table",
+      "job_times",
       "job_value"
     ],
     "gaps": [
