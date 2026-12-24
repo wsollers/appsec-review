@@ -135,9 +135,46 @@
         "pattern": "\\S"
       },
       "description": "Clauses that no call here could contradict, such as keeps variable(X) where the compared model has no X. Left out when nobody recorded them."
+    },
+    "repeated": {
+      "type": "array",
+      "maxItems": 32768,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/repeated_input"
+      },
+      "description": "Inputs that broke an earlier text of the description and had to run again. Left out when there are none."
     }
   },
   "$defs": {
+    "repeated_input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "input_sha256",
+        "problem"
+      ],
+      "properties": {
+        "input_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "problem": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000,
+              "pattern": "\\S"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why its calls don't show whether the text now allows them. Null if they were checked."
+        }
+      }
+    },
     "snapshot": {
       "type": "object",
       "description": "One source state. snapshot_id is a label; a content hash with its algorithm, or a full Git object ID, is required.",
