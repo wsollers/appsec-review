@@ -37,16 +37,20 @@ from ..extract.debuginfo import NoTypeInfo, Parameter, strip
 from .layout import (
     Cell,
     FIXED,
+    Held,
     Layout,
     NULL,
     NUMBER,
     PADDING,
     Pointer,
+    Tree,
     Types,
     Walk,
+    alike,
     number_at,
     passed,
     pointer,
+    trees,
 )
 from .map_keys import arrange, key_of, link_up, nodes, text_at, valid
 from .stated import CHAINS, Node, Stated
@@ -68,7 +72,7 @@ class Attempt:
     """One case while it changes. Buffers are copied when they are first written to."""
 
     def __init__(self, types: Types, rows: Sequence[Parameter | None], said: Stated, case: Case,
-                 known: Sequence[int], rng: random.Random, variables: Mapping[str, int] | None = None) -> None:
+                 known: Sequence[int], rng: random.Random, variables: Mapping[str, Held] | None = None) -> None:
         self.types, self.rows, self.said, self.known, self.rng = types, rows, said, known, rng
         self.variables, self.stored = variables or {}, places(case)
         self.case, self.own = Case(list(case.buffers), list(case.args)), set[int]()
@@ -97,10 +101,32 @@ class Attempt:
             self.own.add(b)
         return self.case.buffers[b]
 
+    def trees(self) -> list[Tree]:
+        return trees(self.types, self.case, self.rows, self.variables)
+
     def arranged(self) -> Attempt:
-        """The case with the keys of each map in order, as every program keeps them."""
-        if self.types.trees and self.layout.trees:
-            arrange(self.types, self.case, self.layout.trees, self.rng, self.buffer)
+        """The case with the keys of each map in order, as every program keeps them.
+
+        The file has only zeros where a variable has a map or a ``std::string``. The program makes an empty one
+        of them before it calls anything, so no call finds them like that."""
+        changed = False
+        for kind, held in self.variables.items():
+            b, (types, ref) = self.stored.get(kind), held if isinstance(held, tuple) else (self.types, held)
+            for c in types.cells(ref) if b is not None else ():
+                buffer = self.case.buffers[b]
+                if c.kind not in ("string", "tree") or any(buffer.data[c.at:c.at + c.size]) or any(
+                        c.at <= at < c.at + c.size for at in buffer.links):
+                    continue
+                changed = True
+                self.buffer(b).data[c.at:c.at + c.size] = bytes(c.size)
+                if c.kind == "tree":
+                    link_up((b, c.at), [], self.buffer)
+                else:
+                    self.buffer(b).links[c.at] = (b, c.at + 16)
+        if changed:
+            self.reshaped()
+        if found := self.trees():
+            arrange(self.case, found, self.rng, self.buffer)
             self.reshaped()
         return self
 
@@ -377,7 +403,7 @@ class Attempt:
                 if key(self.case, (b, NODE_LINKS)) not in known:
                     break
             known.add(key(self.case, (b, NODE_LINKS)) if b is not None else None)
-        arrange(self.types, self.case, {at: cell.of}, rng, self.buffer)
+        arrange(self.case, [(at, self.types, cell.of)], rng, self.buffer)
         self.reshaped()
         return number_at(self.case.buffers[p[0]], p[1], 8) == n
 
@@ -406,7 +432,7 @@ class Attempt:
         if cell is None and (p[0] not in self.layout.arrays or not -1 <= to[1] <= max(self.size_of(to), 0)
                              or not self.write(p, bytes(8))):
             return False
-        if cell is not None and (cell.kind != "pointer" or not self.fits(cell, to)):
+        if cell is not None and (cell.kind not in ("pointer", "away") or not self.fits(cell, to)):
             return False
         b = self.buffer(p[0])
         b.data[p[1]:p[1] + 8] = bytes(8)
@@ -433,12 +459,18 @@ class Attempt:
         """Whether a pointer of this type may lead there."""
         if to[0] < 0:
             return cell.nullable and to == NULL
+        if cell.kind == "away":
+            return False
         if self.types.numbers(cell.type):
             unit = self.types.size(cell.type) or 1
             # A variable never grows, so it is no array here, but a condition can name it.
             known = to[0] in self.layout.arrays or to[0] in self.stored.values()
             return known and 0 <= to[1] <= self.size_of(to) and to[1] % unit == 0
-        return to in self.layout.homes.get(cell.type, ())
+        if to in self.layout.homes.get(cell.type, ()):
+            return True
+        held = self.variables.get(self.case.buffers[to[0]].kind)
+        return to[1] == 0 and held is not None and alike(
+            self.types, cell.type, *(held if isinstance(held, tuple) else (self.types, held)))
 
     def grow(self, b: int, size: int) -> bool:
         more = size - len(self.case.buffers[b].data)
@@ -456,7 +488,7 @@ class Attempt:
                              if b == p[0] and at <= k < at + c.size), None)
                 if cell is None:
                     self.write((p[0], k), [self.rng.choice((0, self.rng.randrange(256)))])
-                elif cell.kind == "pointer" and p[0] not in self.layout.library:
+                elif cell.kind in ("pointer", "away") and p[0] not in self.layout.library:
                     self.write_pointer((p[0], cell.at), NULL)
                 elif cell.values:
                     self.write_number((p[0], cell.at), cell.size, self.rng.choice(cell.values))
@@ -785,7 +817,7 @@ def mentioned(t: Node) -> set[int]:
 
 
 def repaired(case: Case, said: Stated, types: Types, rows: Sequence[Parameter | None], rng: random.Random,
-             variables: Mapping[str, int] | None = None) -> Case:
+             variables: Mapping[str, Held] | None = None) -> Case:
     """The case after changes that make it meet the conditions of a statement, as far as that worked.
 
     Half of the cases also aim for the limits that a confirmation has to keep. ``variables`` has the debug
