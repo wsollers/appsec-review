@@ -1295,6 +1295,10 @@ for each finding.
   | `04719d687f9eb5c36062507f5d6b99f4333bc9f2` | A contradicted description of outside code could be missed in another contract or a later round, because the same description can have different IDs there. Two cases are not covered. If two contracts describe the same function with different Lean text, a contradiction counts only for the text it was found with. If a function gets a new linkage name, or a static one moves to another file, its description is tested again, but the old contradiction is not carried over |
   | `986c5520595068c0945037d2ccf3e47ea8c25cfb` | A saved comparison of a model with its compiled code still counted as current after the functions that a pointer can lead to had changed, or after another function had lost or got its model |
   | `6185b4c35300a6885b1236276195c2b68a6d0cbe` | The decision job ignored some saved records that it could not read, such as a contract choice. Now each one is reported as a gap and can't support a refutation |
+  | `de104a0eb782cb0809c2cb053fbd6b158cc96a26` | A recorded difference between a model and its compiled code was dropped when the code changed or a static function got another ID, although nobody had run the input again. Now it stays in force in all later rounds, for every modeled function that ran for that input |
+  | `04dd0a2c4c58a05c31a012d90266ae876925a284` | The checking agent wasn't asked whether a direct caller only hands a value on if no function above that caller was missing. Now it is always asked. If a direct caller has no source because the compiler made it or it belongs to a library, a `yes` doesn't count, and the finding stays undecided with `caller_without_source` |
+  | `73d10e02a30fed75119a6e8280250543cda1893d` | A decision could be reused although the library file with a called function had changed, because the description was tied to the image of the pipeline's tools |
+  | `239b949b4bfb4d3d59dff0d73b29762c951de720` | If a function always throws, both by its description and by its compiled code, every refutation that uses it stayed undecided, because the function was expected to end the program. This one makes more findings decidable. It closes no way to a wrong refutation |
   | `fd89b5e7387bb9f1f19a900f71da7ea06f22deb6`, `6b2312ad014a0ab107da12355f0e32572e4797a2`, `d31c2bb7a3e1e4e1d4fae4186377d580d3cf912d`, `4ee1b70cf7fa6146514384fcd56b789f9259dd3b` | Only for DDNet: its C++ build was refused, or most of its files had no syntax tree or no compiler output, so no model could be made |
   | `1d962823dfce1e15a04f189af94c2d10abf788c0` | Only for DDNet: seven descriptions in its contracts name library functions behind a function of DDNet. Those library functions had no digest, so no statement that rests on such a description could be decided |
   | `db63c7f02d603738b8d62b98717d5f9d41d9c9ad`, `5c5a38d862d752fa6f022038add821dd588aaa8f` | Only for DDNet: the analysis of its compiled C++ never got past one file, and reported neither an error nor a gap. Now it reads that file, and any file that takes too long ends as a gap of its own |
@@ -1308,16 +1312,14 @@ for each finding.
     limit that isn't shown leaves a refutation undecided and never affects a confirmation.
   - **Every run:** the fix so that a `yes` of a model that stepped in for the checking agent
     [supports no refutation](#testing-the-checking-agent).
-  - **Every run:** the fix so that the checking agent is always asked whether a direct caller only hands a value on.
-    Today it isn't asked if no function above that caller is listed as missing, or if the direct caller is code that the
-    compiler generated or library code. A plain `yes` then supports a refutation, and a caller that is added later and
-    passes a wrong value changes nothing. The entry closes when the reviewer's 17 cases pass, of which 7 fail today. A
-    refutation that is stopped because the direct caller is generated or library code gets a reason of its own. The
-    report counts it separately, like every other reason.
-  - **Every run:** the fix so that a recorded difference between a model and its compiled code is not forgotten.
-    `cdf4ea5ac` drops it in a later round if the code of the function or of one it calls has changed, or if a static
-    function got another ID although its code is the same. A finding can then be refuted wrongly. The entry closes
-    when three things hold and the failing cases have been repeated, templates and overloads included:
+  - **Every run:** the repeated test of `04dd0a2c4`, with which the checking agent is always asked whether a direct
+    caller only hands a value on. Before, a plain `yes` could support a refutation, and a caller that was added later
+    and passed a wrong value changed nothing. The session that found the gap repeats its test. The report counts
+    `caller_without_source` separately, like every other reason.
+  - **Every run:** the rest of the fix for recorded differences between a model and its compiled code. With
+    `de104a0eb` they are no longer forgotten, but none can end either, so what rests on them stays undecided. The
+    comparison doesn't run their inputs again yet. The entry closes when it does and the failing cases have been
+    repeated, templates and overloads included:
     - A difference ends only after its saved input ran again with the new model and both agreed.
     - It counts for every modeled function that ran for that input.
     - Functions are matched by symbol and code too, not only by ID.
@@ -1333,11 +1335,16 @@ for each finding.
     one with its text included (`f7f21112f`). The fix itself is contained in the commits that DDNet needs.
   - **DDNet:** the contract conditions for memory that lines of the log change.
   - **DDNet:** the fix for the limit of the object analysis, which `DDNet-Server` reaches.
+  - **DDNet:** the fix for C++ files that the target's own build generates (8 in 20.2.1). The model job leaves them out
+    without counting them as unread. So it doesn't see callers in them, and a refutation could rest on a list of
+    callers that isn't complete. Smoke C++ has no such files.
+  - **DDNet:** the fix for the 16 files that the tool `map_render` compiles a second time with other options. They
+    count as not compiled, which blocks every refutation on DDNet. That is safe, but the run would measure nothing.
 - **A contradicted model stops what rests on it, and on what ran with it.** If a model and its compiled code disagree
-  on an input, no refutation may rest on any modeled function that ran for that input. This is part of the fix above
-  that is still to come. A function that the contradicted one can call, but that didn't run for that input, has its own
-  comparison and is not stopped. A refutation that rests on it keeps its outcome, gets a remark and is counted. The
-  remark isn't built yet, and a scored run doesn't need it. Without it, the report says that this count is missing.
+  on an input, no refutation may rest on any modeled function that ran for that input. A function that the
+  contradicted one can call, but that didn't run for that input, has its own comparison and is not stopped. A
+  refutation that rests on it keeps its outcome, gets a remark and is counted. The remark isn't built yet, and a
+  scored run doesn't need it. Without it, the report says that this count is missing.
 - **The run must have reviewed the source the list is about.** The scorer refuses a run if none of the list's findings
   belongs to the source it reviewed. Such a run is no result, for the same reason as a run without contracts (below).
   Before a run counts, the evaluator also checks that it linked its source to the commit as `exact`. That covers the
@@ -1362,9 +1369,10 @@ for each finding.
   the same hash of what it read, and the scorer refuses a run where they differ. If a repair changes a contract, the
   comparison is made again and the new hash is registered before the run continues.
 - **A run may continue an earlier round only if the build images are the same.** Each project must have been built in
-  the same image, with the same system root, as in that round. The pipeline ties a library description to the image of
-  its tools and not to the image of the build, so it could reuse a decision although a library had changed. The
-  evaluator checks this before the run is named. If an image differs, the run continues no earlier round.
+  the same image, with the same system root, as in that round. The pipeline notices a changed library file, but not
+  another version of a library that this file itself uses, so it could reuse a decision that no longer holds. Models
+  made before `73d10e02a` or `239b949b4` are generated again. The evaluator checks this before the run is named. If
+  an image differs, the run continues no earlier round.
 - **Any other run is reported beside it**, marked as made after results were known. It never replaces it.
 - **Trial runs of the jobs don't use a registered list.** If one did, the report says so.
 
@@ -1616,3 +1624,4 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | The entry about contradicted descriptions whose ID differs is closed: the session that found the gap repeated its tests on `04719d687`, and all passed. Two cases that the fix doesn't cover are named beside the commit. At `afb28c41e`, no published contract describes a function with other Lean text than another one does. Labels, lists, outcomes and thresholds are unchanged | The repeated test was the condition for closing it. No pipeline or tool result on any finding existed |
 | 2026-12-23 | At the coordinator's request: one more commit is required for every run, about saved records that can't be read. A run may continue an earlier round only if every project was built in the same image. Two known limits are added: renamed functions in later rounds, and conditions that list the functions a pointer can hold. Labels, lists, outcomes and thresholds are unchanged | Each of these could let a wrong refutation stand unnoticed. No pipeline or tool result on any finding existed |
 | 2026-12-23 | The harnesses and tests for DDNet are written: all 37 findings have an answer, 23 of them from `gemini-4-neon` after `claude-opus-5.6` refused. No finding of either list is "not tested". The registry now has a hash of all these files for each list. Labels, lists, outcomes and thresholds are unchanged | The files must not change unnoticed once results are known. No pipeline or tool result on any finding existed |
+| 2026-12-23 | At the coordinator's request: four more commits are required for every run, about recorded differences between models and compiled code, direct callers, changed library files and functions that always throw. The two entries they belong to stay open until the tests have been repeated. Two fixes are added that DDNet still needs: for generated C++ files, and for files that are compiled twice. In a run that continues an earlier round, models made before two of these commits are generated again. Labels, lists, outcomes and thresholds are unchanged | A caller in a generated file is not seen today, so a finding could be refuted wrongly. No pipeline or tool result on any finding existed |

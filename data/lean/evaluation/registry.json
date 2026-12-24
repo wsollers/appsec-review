@@ -203,6 +203,18 @@
       "commit": "6185b4c35300a6885b1236276195c2b68a6d0cbe"
     },
     {
+      "commit": "de104a0eb782cb0809c2cb053fbd6b158cc96a26"
+    },
+    {
+      "commit": "04dd0a2c4c58a05c31a012d90266ae876925a284"
+    },
+    {
+      "commit": "73d10e02a30fed75119a6e8280250543cda1893d"
+    },
+    {
+      "commit": "239b949b4bfb4d3d59dff0d73b29762c951de720"
+    },
+    {
       "commit": "fd89b5e7387bb9f1f19a900f71da7ea06f22deb6",
       "target": "ddnet"
     },
@@ -244,11 +256,11 @@
     },
     {
       "commit": null,
-      "still_missing": "the fix so that the checking agent is always asked whether a direct caller only hands a value on, also when no function above it is listed as missing and when the direct caller is compiler-generated or library code"
+      "still_missing": "the repeated test of 04dd0a2c4, with which the checking agent is always asked whether a direct caller only hands a value on"
     },
     {
       "commit": null,
-      "still_missing": "the fix so that a recorded difference between model and compiled code ends only after its input ran again with the new model and both agreed, and counts for every modeled function that ran for that input"
+      "still_missing": "the part of the comparison that runs the input of a recorded difference again, without which no difference can end, and the repeated test of it and of de104a0eb"
     },
     {
       "commit": null,
@@ -272,6 +284,16 @@
       "commit": null,
       "target": "ddnet",
       "still_missing": "the fix for the limit of the object analysis that DDNet-Server reaches"
+    },
+    {
+      "commit": null,
+      "target": "ddnet",
+      "still_missing": "the fix so that the C++ files that the target's own build generates are modeled or counted as unread, because callers in them are not seen today"
+    },
+    {
+      "commit": null,
+      "target": "ddnet",
+      "still_missing": "the fix so that files that one tool of DDNet compiles a second time with other options no longer count as not compiled"
     }
   ],
   "other_projects_image": {
