@@ -24,7 +24,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 import hashlib
 import json
@@ -52,7 +52,8 @@ from appsec_review.storage.atomic import atomic_bytes, canonical_json, canonical
 
 from .. import runner as lean_runner
 from ..contracts import ALLOWED_STANDARD_AXIOMS, LEAN_TOOL_ID
-from ..extract import library as lean_library
+from ..extract import compiled_modules, library as lean_library
+from ..extract.compiled_modules import CompiledModules, load_compiled
 from ..extract.library import COMMAND_SECONDS, LeanBuild, LeanBuildError, lean_lock, support_digest, support_modules
 from ..left_files import UnusableFile, is_regular, read_left_file
 from ..proof_library import PROOF_LIBRARY_ROOT, proof_library_digest, proof_library_modules
@@ -138,11 +139,31 @@ class Refused(Exception):
 
 
 @dataclass(frozen=True, slots=True)
+class SharedModels:
+    """Compiled models for several components: what this checker compiled so far, and what the model job did.
+
+    The kernels check a proof against the compiled model. They can't see whether it says what its source says.
+    For a module of the model job, that rests on the job's list alone: it ties the digest of the compiled file
+    to the text, the imports, the options and the Lean that made it. ``index_sha256`` is the digest of that
+    list, or None if there is none. Not for use by several threads at once.
+    """
+
+    modules: CompiledModules = field(default_factory=CompiledModules)
+    index_sha256: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class CompiledModel:
-    """``folder/out`` holds the compiled modules. Without a manifest they are the support library alone."""
+    """``folder/out`` holds the compiled modules. Without a manifest they are the support library alone.
+
+    ``taken_over`` names the modules that the model job compiled, each with the SHA-256 of its compiled file,
+    and ``index_sha256`` is the list they were checked against. This checker compiled all others.
+    """
 
     manifest: ModelManifest | None
     folder: Path
+    taken_over: Mapping[str, str] = field(default_factory=dict)
+    index_sha256: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -363,6 +384,7 @@ class ProofChecker:
         self._work = self._runner.run_root / "lean-proof-checks"
         self._image: str | None = None
         self._tool: Tool | None = None
+        self._lean: Tool | None = None
         self._lock = threading.Lock()
         self._library: tuple[Path, str] | None = None
         self._modules: Path | None = None
@@ -380,7 +402,10 @@ class ProofChecker:
                 outcome = self._run(work, "version", ("/opt/lean/bin/lean", "--version"), work.folder("version"))
             if not outcome.ok:
                 raise CheckerUnavailable(f"Lean did not report its version: {outcome.error_detail}")
-            modules = (__file__, environment_export.__file__, lean_runner.__file__, lean_library.__file__)
+            assert self._image is not None
+            self._lean = Tool("lean", outcome.stdout.strip().splitlines()[0][:200], self._image.removeprefix("sha256:"))
+            modules = (__file__, compiled_modules.__file__, environment_export.__file__, lean_runner.__file__,
+                       lean_library.__file__)
             self._tool = Tool("lean-proof-checker", outcome.stdout.strip()[:200], canonical_json_sha256({
                 "code": {Path(path).name: _sha256(Path(path).read_bytes()) for path in modules},
                 "image": self._image, "flags": self._limits, "seconds": COMMAND_SECONDS,
@@ -389,9 +414,23 @@ class ProofChecker:
             }))
         return self._tool
 
-    def compile_model(self, manifest: ModelManifest, package: Path) -> CompiledModel:
+    def shared_models(self, folder: Path, index_sha256: str) -> SharedModels:
+        """The models that the model job compiled in ``folder``, for ``compile_model``.
+
+        ``index_sha256`` has to come from the accepted result of that job, not from the list that lies there.
+        Raises ValueError or OSError if the list is another one, or if another Lean image made the models.
+        """
+        assert self.tool and self._lean
+        return SharedModels(CompiledModules(load_compiled(folder, index_sha256, self._lean)), index_sha256)
+
+    def compile_model(self, manifest: ModelManifest, package: Path, shared: SharedModels | None = None) -> CompiledModel:
         """Compile the modules the manifest lists, from files that match its digests, and the support library
-        when it is the one the manifest names."""
+        when it is the one the manifest names.
+
+        A module of ``shared`` is taken instead if it was compiled from the same text and imports with the same
+        options, and if its compiled file is the listed one. If anything differs, Lean compiles it.
+        """
+        shared = shared or SharedModels()
         support = _support(manifest)
         texts = {}
         for row in manifest.modules:
@@ -409,14 +448,17 @@ class ProofChecker:
             if unknown:
                 raise UnusableQuestion(f"model module {module} imports {unknown[0]}, which the manifest does not list "
                                        "or name as its support library")
+        names = sorted({*texts, *support})
         try:
-            failed = build.compile({*texts, *support})
+            failed = shared.modules.compile(build, names)
         except LeanBuildError as error:
             raise CheckerUnavailable(str(error)) from error
         if failed:
             module, message = sorted(failed.items())[0]
             raise UnusableQuestion(f"model module {module} does not compile: {message[:DETAIL_CHARACTERS]}")
-        return CompiledModel(manifest, build.folder)
+        modules = shared.modules
+        taken = {name: modules.earlier[stamp].sha256 for name in names if (stamp := build.stamp(name)) in modules.reused}
+        return CompiledModel(manifest, build.folder, taken, shared.index_sha256)
 
     def prepare(self, model: CompiledModel, proposition: FrozenProposition | FactStatement) -> Question:
         """Compile the frozen statement and confirm that both kernels can tell a proof of it from a fake."""
@@ -780,12 +822,17 @@ def _support(manifest: ModelManifest | None) -> frozenset[str]:
 
 
 def _asked(model: CompiledModel, question: Question | None) -> dict[str, Any]:
-    """What a log says about the model and the statement."""
+    """What a log says about the model and the statement.
+
+    A model can have thousands of modules, so it gives the number and the digest of those that were taken over.
+    """
     asked: object = None
     if question is not None:
         alone = isinstance(question.proposition, LeanStatement)
         asked = question.sha256 if alone else question.proposition.ref
-    return {"model": plain(model.manifest and model.manifest.ref), "proposition": plain(asked)}
+    taken = {"index_sha256": model.index_sha256, "modules": len(model.taken_over),
+             "modules_sha256": canonical_json_sha256(model.taken_over)} if model.taken_over else None
+    return {"model": plain(model.manifest and model.manifest.ref), "taken_over": taken, "proposition": plain(asked)}
 
 
 def _check_model(manifest: ModelManifest, proposition: FrozenProposition | FactStatement) -> tuple[ModelFunction, ...]:

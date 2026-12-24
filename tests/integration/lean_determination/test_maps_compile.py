@@ -15,6 +15,7 @@ ENTRIES = "each(i, u64(r + 40), {})"
 FINITE = "(u64({0}) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64({0}) ∧ u64({0}) < 0xfff0000000000000))"
 USERS, EACH_USER, USER, OTHER = "map(r + 88, 480)", "each(i, u64(r + 128), {})", "entry(r + 88, 480, i)", "entry(r + 88, 480, j)"
 OPTIONAL, OPTION = "map(r + 136, 64)", "entry(r + 136, 64, j)"
+VECTOR = "({0}, distance({0}, {1}))"
 STATEMENTS = {name: reader(*needs).statement(NO_UB) for name, needs in {
     # The value of each entry is at most 3.
     "SMALL": ("map(r, 8)", ENTRIES.format("u64(entry(r, 8, i)) ≤ 3")),
@@ -28,6 +29,11 @@ STATEMENTS = {name: reader(*needs).statement(NO_UB) for name, needs in {
     # The last two conditions of OPTIONS in one.
     "PIECES": ("map(r, 64)", "disjoint(map(r, 64), each(i, u64(r + 40), owned(string(entry(r, 64, i), 2))))"),
     "LISTS": ("disjoint((r, 56), each(i, u64(r), every(k, 2, (ptr(ptr(r + 8 + 8 * i) + 8 * k), 4) if ptr(r + 8 + 8 * i) ≠ null)))",),
+    # Two vectors, which are at null when empty, and a piece whose size is somewhere else.
+    "VECTORS": (f"disjoint((r, 56), {VECTOR.format('ptr(r)', 'ptr(r + 8)')}, {VECTOR.format('ptr(r + 16)', 'ptr(r + 24)')}, "
+                "(ptr(r + 32), u64(ptr(r + 40))))",),
+    "BEHIND": (f"disjoint((r, 56), {VECTOR.format('ptr(ptr(r))', 'ptr(ptr(r) + 8)')})",),
+    "EACH": (f"disjoint((r, 56), each(i, u64(r), {VECTOR.format('ptr(ptr(r + 8) + 16 * i)', 'ptr(ptr(r + 8) + 16 * i + 8)')}))",),
     # With more parts than other conditions may have.
     "MANY": (f"disjoint((ptr(r + 8), 8), {', '.join(f'every(i, 2, (r + {16 * k} + 8 * i, 8) if i < u64(r))' for k in range(30))})",),
     # As long as what a contract needs for a server with a map of users, each with eleven strings, and one of options.
@@ -151,6 +157,51 @@ example : LISTS.Allowed (lists 1 (start 1) (start 4) (pair (start 3) (start 5)) 
 /-- The second list has no pointers. -/
 example : ¬ LISTS.Allowed (lists 2 (start 1) (start 4) (pair (start 3) (start 5)) (pair .null .null)) r := by
   unfold LISTS.Allowed; decide +kernel
+
+/-- Two vectors from `a` to `b` and from `c` to `d`, and a piece at `e` whose size is at `f`. -/
+def vectors (a b c d e f : Ptr) (live : Bool := true) : Mem := memory [
+  { kind := .stack, data := ([a, b, c, d, e, f].flatMap ptrBytes ++ gap 8).toArray },
+  { letters 15 with live }, letters 15, { kind := .new, data := (num 4 8).toArray }]
+example : VECTORS.Allowed (vectors (start 1) (inside 1 8) (start 2) (inside 2 8) (inside 2 8) (start 3)) r := by
+  unfold VECTORS.Allowed; decide +kernel
+/-- One or both of them are empty. At null there is nothing, whether its size can be read or not. -/
+example : VECTORS.Allowed (vectors .null .null (start 2) (inside 2 8) .null .null) r := by unfold VECTORS.Allowed; decide +kernel
+example : VECTORS.Allowed (vectors .null .null .null .null .null (start 3)) r := by unfold VECTORS.Allowed; decide +kernel
+/-- The other pieces still have nothing in common. -/
+example : ¬ VECTORS.Allowed (vectors .null .null (start 2) (inside 2 9) (inside 2 8) (start 3)) r := by
+  unfold VECTORS.Allowed; decide +kernel
+example : ¬ VECTORS.Allowed (vectors (start 1) (inside 1 8) (inside 1 7) (inside 1 9) .null .null) r := by
+  unfold VECTORS.Allowed; decide +kernel
+/-- Something is there, but no size: the end is null or in another block, the number is nowhere, or the memory was released. -/
+example : ¬ VECTORS.Allowed (vectors (start 1) .null .null .null .null .null) r := by unfold VECTORS.Allowed; decide +kernel
+example : ¬ VECTORS.Allowed (vectors (start 1) (start 2) .null .null .null .null) r := by unfold VECTORS.Allowed; decide +kernel
+example : ¬ VECTORS.Allowed (vectors .null .null .null .null (start 2) .null) r := by unfold VECTORS.Allowed; decide +kernel
+example : ¬ VECTORS.Allowed (vectors (start 1) (inside 1 8) .null .null .null .null false) r := by
+  unfold VECTORS.Allowed; decide +kernel
+/-- What the start itself is read from has to be there. -/
+example : BEHIND.Allowed (memory [{ kind := .stack, data := (ptrBytes (start 1) ++ gap 48).toArray }, pair .null .null]) r := by
+  unfold BEHIND.Allowed; decide +kernel
+example : ¬ BEHIND.Allowed (memory [{ kind := .stack, data := (ptrBytes .null ++ gap 48).toArray }]) r := by
+  unfold BEHIND.Allowed; decide +kernel
+/-- The function reads the first byte of the first vector. So a statement about it has to be false, and it is. -/
+example : VECTORS.Holds 0 (vectors (start 1) (inside 1 8) .null .null .null .null) r := by decide +kernel
+example : ¬ VECTORS.statement := by
+  intro h
+  obtain ⟨f, h⟩ := h (vectors .null .null (start 2) (inside 2 8) .null .null) r (by unfold VECTORS.Allowed; decide +kernel)
+  exact absurd h (by simp only [VECTORS.Holds, VECTORS.outcome]; decide +kernel)
+
+/-- `n` vectors in a row. -/
+def row (n : Nat) (at_ : Ptr) (one two : Block) : Mem := memory [
+  { kind := .stack, data := (num n 8 ++ ptrBytes at_ ++ gap 40).toArray },
+  { kind := .new, data := one.data ++ two.data }, letters 15, letters 15]
+example : EACH.Allowed (row 2 (start 1) (pair (start 2) (inside 2 8)) (pair (start 3) (inside 3 8))) r := by
+  unfold EACH.Allowed; decide +kernel
+example : EACH.Allowed (row 2 (start 1) (pair .null .null) (pair (start 3) (inside 3 8))) r := by unfold EACH.Allowed; decide +kernel
+example : EACH.Allowed (row 2 (start 1) (pair (start 2) (inside 2 8)) (pair .null .null)) r := by unfold EACH.Allowed; decide +kernel
+example : ¬ EACH.Allowed (row 2 (start 1) (pair .null .null) (pair (start 3) .null)) r := by unfold EACH.Allowed; decide +kernel
+example : ¬ EACH.Allowed (row 2 (start 1) (pair (start 2) (inside 2 8)) (pair (inside 2 7) (inside 2 9))) r := by
+  unfold EACH.Allowed; decide +kernel
+example : ¬ EACH.Allowed (row 2 .null (pair .null .null) (pair .null .null)) r := by unfold EACH.Allowed; decide +kernel
 
 /-- In the first or in both halves of each 16 bytes is something, and one more piece is at `p`. -/
 def many (n : Nat) (p : Ptr) : Mem := memory [

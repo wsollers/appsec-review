@@ -96,6 +96,8 @@ such a failure could be impossible.
   all, also in later rounds. The worst answer to a question counts. `lean_outside_answer_check` holds the answers of
   this run, and [`job_lean_round_record`](job_lean_round_record.md) saves each of them with every contract. A renamed
   or new contract gets the earlier answers too.
+- **Functions of the target:** An answer about one holds for its code only. When the function or anything it calls
+  changes, the next round asks again. Answers about library functions stay valid.
 
 A `yes` can only confirm a claim. It never helps to refute one.
 
@@ -207,6 +209,37 @@ no claim is refuted (`correspondence_missing`), and a gap names what was lost.
   search step with their causes. If that was every input, the claim is undecided with `inputs_not_compared`.
 - **A confirmation** never depends on these records, because the native code failed as well.
 
+### Claimed code that no comparison ran
+
+The [model comparison](job_lean_correspondence.md#which-lines-the-inputs-reached) says something about the code that its
+inputs ran and nothing about the rest. A model can be wrong there without any sign of it. A finding is therefore
+only refuted if an input on which the model and the compiled function agreed ran the code that the finding names.
+Otherwise it is undecided with `claimed_place_not_compared`, and the search for a proof doesn't start.
+
+- **Which lines count:** Every named line that has code, in every function of the statement that contains it. That
+  includes code from a header that the compiler put into the function.
+- **A finding about a whole function** needs all of the function's recorded lines. It is one that gives no lines, or
+  only lines before the first one with code. The line on which a function begins isn't enough, because every call
+  reaches it.
+- **Code that wasn't recorded** counts as not run. That is a record without `places`, a named line that has no code,
+  and code that only runs while an exception passes through.
+- **After a change elsewhere in the file** the named lines are found again as long as the function's own text is the
+  same. Code from another file can't be found again, so a finding there needs a new comparison.
+- **A bounded comparison** needs this too. A model that was proved to do the same as the compiled function doesn't.
+- **A confirmation** never depends on this, because the native code failed as well.
+
+What the comparisons left out elsewhere doesn't stop a refutation, but the result shows it:
+
+- `correspondence[].lines` lists for each function the code that no agreed input ran (`not_reached`), the lines of
+  which only a part ran (`partly_reached`), files whose lines can't be found again (`unplaced`), and how many inputs
+  returned (`returned`). It is left out if nobody recorded it.
+- `claimed_lines` is about the finding's own lines. `partly_reached` are those of which only a part ran, such as an
+  `if (a && b)` whose second condition was never evaluated. `no_code` are those without recorded code, next to others
+  that ran. The field is left out if there are none.
+
+Code that no input can reach looks the same as code that the inputs missed. A finding there stays undecided
+([T-5297](../TODO.md#t-5297-refute-findings-about-code-that-no-input-can-reach)).
+
 ### Functions that are said never to return
 
 A model stops at the call of such a function, so everything after the call counts as never reached. If the
@@ -222,6 +255,43 @@ only rest on the assumption if that code confirms it. Otherwise the claim is und
 This also applies to functions that the claimed function calls and to facts about an object, including those
 of another contract. A function without compiled code in the build, such as `abort` from the C library, has no
 such check. The independent check judges its assumption.
+
+### Compiled models
+
+A proof needs the compiled model of every function in its component. The [model generation
+job](job_lean_model_generation.md) already compiled them, so this job and `job_lean_fact_proof` take its files over
+instead of compiling them again.
+
+- **Why this is checked so strictly:** The two kernels check a proof against the compiled model. They never see
+  the source of the model, so they would accept a proof about a wrong compiled file.
+- **What has to match:** First each source text is compared with the manifest. A compiled file is then used
+  only if it was made from this text and the same imports, by the same Lean image with the same options, and its
+  SHA-256 is the one in `compiled-models.json`. The digest of that list comes from `summary.json`, not from the list
+  as it lies there.
+- **Anything else is compiled:** A missing or different file costs its own module and those that import it. If the
+  list itself does not fit, Lean compiles everything. That is not a gap.
+- **Where to see it:** `compiled_models` in the job's `result.json` counts the modules that were `compiled` and
+  `reused`. `previous_unusable` has the reason if the list did not fit. `<component>/taken-over-models.json` in
+  the tool files names each module that was taken over, with the SHA-256 of its file. The log of each proof check has the
+  digest of the list and of these names under `taken_over`, or null if nothing was taken over.
+
+### Refutations that trust third-party code
+
+Some descriptions hold only if the program never uses certain functions, such as `fopencookie`. Only the
+project's own code has to follow that. A library that does it is assumed to work as documented, and the decision
+says so in the assumption concerned:
+
+```json
+{"assumption_id": "limit:glibc-2.39/stream-buffers", "support": "searched", "...": "...",
+ "third_party": [{"kind": "linked", "name": "libbsd0", "version": "0.12.1-1build1.1",
+                  "path": "/usr/lib/x86_64-linux-gnu/libbsd.so.0.12.1",
+                  "purl": "pkg:deb/ubuntu/libbsd0@0.12.1-1build1.1", "names": ["fopencookie"]}]}
+```
+
+`kind` is `linked` for a library of the build image and `bundled` for a copy in the target's repository, which has
+no `purl`. The field is left out if no library does it. To count the refutations that trust third-party code, count
+those with this field in at least one assumption. Which uses are third-party is in
+[Uses in third-party code](job_lean_model_generation.md#uses-in-third-party-code).
 
 ### How a proof is made
 
@@ -460,7 +530,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `publish` | `publish.decisions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/stage.py#L166) |
+| `publish` | `publish.decisions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/stage.py#L167) |
 
 ### Accepted input declarations
 

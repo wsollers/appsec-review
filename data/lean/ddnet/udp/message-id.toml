@@ -23,7 +23,7 @@ kind = "caller_obligation"
 guarantor = "caller"
 statement = """UnpackMessageId gets an unpacker that was just reset with the data of one message and not used since. The data is at most
 64 KiB of initialized bytes that may be written. The unpacker, the packer and the three results are not part of it. The
-values of the bytes are not limited in any way, and there may be none."""
+values of the bytes are not limited in any way, and there may be none. Even then the pointer to them is not null."""
 why = """All four callers reset a local unpacker right before. The data is a chunk of a received packet, at most 1395 bytes in
 m_aChunkData (server.cpp:1759-1767, client.cpp:1640-1649, network.h:186), or a message from a demo file. That one lies in a
 member of 64 KiB and has the size that CVariableInt::Decompress returned (demo.cpp:675-682, demo.h:133)."""
@@ -99,8 +99,8 @@ id = "UNPACKER-USE"
 kind = "caller_obligation"
 guarantor = "caller"
 ambient = true
-statement = """The unpacker given to UnpackUuid was reset before. The buffer given to Reset is still alive, and nobody but the
-unpacker's methods changed it since."""
+statement = """The unpacker given to UnpackUuid was reset before, and not with a null pointer. The buffer given to Reset is still
+alive, and nobody but the unpacker's methods changed it since."""
 why = """The four callers of UnpackMessageId reset the unpacker right before (server.cpp:1759, client.cpp:1640 and 2797,
 demo_extract_chat.cpp:150). UnpackMessageId then only calls GetInt, UnpackUuid and Error on it (protocol_ex.cpp:20-106)."""
 refs = ["src/engine/shared/protocol_ex.cpp:20-106", "src/engine/server/server.cpp:1756-1772", "src/engine/client/client.cpp:1638-1656", "src/engine/client/client.cpp:2794-2808", "src/tools/demo_extract_chat.cpp:147-160"]
@@ -358,7 +358,8 @@ assumption = "MESSAGE-OUTPUTS"
 id = "unpacker"
 of = "UnpackMessageId"
 text = """`pUnpacker` was just reset: its position is the start of its data and its error flag is 0. The data is at most 64 KiB
-of initialized, writable bytes with any values. None of the five objects is part of it."""
+of initialized, writable bytes with any values. None of the five objects is part of it. The start, the position and the end
+are not null, not even if there is no data, because every caller resets the unpacker with a place in an array."""
 lean = """writable(pUnpacker, {CUnpacker}) ∧ aligned(pUnpacker, 8) ∧ u8(pUnpacker + {CUnpacker.m_Error}) = 0
 ∧ ptr(pUnpacker + {CUnpacker.m_pStart}) = ptr(pUnpacker + {CUnpacker.m_pCurrent})
 ∧ 0 ≤ {unread:pUnpacker} ∧ {unread:pUnpacker} ≤ 65536
@@ -394,7 +395,8 @@ assumption = "UUID-UNPACKER"
 id = "unpacker-state"
 of = "CUuidManager::UnpackUuid"
 text = """`pUnpacker` was reset, and its buffer is still alive and unchanged. So all four fields are set, and the bytes from the
-current position to the end can be unpacked. They have any values."""
+current position to the end can be unpacked. They have any values. The start, the current position and the end are not null,
+because the unpacker is the one that UnpackMessageId got, and that was reset with a place in an array."""
 lean = "{unpacker_state:pUnpacker}"
 wording = true
 assumption = ["UNPACKER-STATE", "UNPACKER-USE"]
@@ -403,7 +405,8 @@ assumption = ["UNPACKER-STATE", "UNPACKER-USE"]
 id = "result"
 of = "CUuidManager::UnpackUuid"
 with = "pOut"
-text = "`pOut` points to 16 writable bytes that are not part of the unpacker or of its remaining data."
+text = """`pOut` points to 16 writable bytes that are not part of the unpacker or of its remaining data. The unpacker's position
+and end are not null, as in the condition about its state."""
 lean = """writable(pOut, {CUuid}) ∧ separate(pOut, {CUuid}, pUnpacker, {CUnpacker})
 ∧ separate(pOut, {CUuid}, {unread_start:pUnpacker}, {unread:pUnpacker})"""
 assumption = "UUID-RESULT"
@@ -427,7 +430,8 @@ assumption = ["PACKER-MEMORY", "PACKER-USE"]
 id = "packer-position"
 of = "CUuidManager::PackUuid"
 text = """`pPacker` was reset, so its current position, its end and its error flag are set. The end is the buffer plus its size, and
-the current position is in the buffer or at its end. The error flag is 0 or 1."""
+the current position is in the buffer or at its end. The error flag is 0 or 1. None of the three pointers is null, because the
+buffer is a member of the CPacker and Reset sets the other two from it."""
 lean = "{packer_state:pPacker}"
 wording = true
 assumption = ["PACKER-STATE", "PACKER-USE"]

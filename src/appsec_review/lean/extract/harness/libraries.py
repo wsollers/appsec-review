@@ -231,7 +231,7 @@ def imports(request: dict) -> dict:
              if symbol in standard or symbol in others}
     usual = {symbol: standard.get(symbol) or (found if len(found := others.get(symbol, ())) == 1 else ())
              for symbol in request["defined"]}
-    files, digests = {}, {}
+    files, digests, packages = {}, {}, {}
     pending = deque([*whole, *(name for found in homes.values() for name in found), *filter(None, asked.values())])
     while pending:
         name = pending.popleft()
@@ -248,6 +248,10 @@ def imports(request: dict) -> dict:
                        "defines": sorted(symbol for symbol, found in usual.items() if symbol in own and name not in found),
                        "needs": sorted({file for file in needs.values() if file} - {name}),
                        "missing": sorted(soname for soname, file in needs.items() if file is None)}
+        if wanted & names:
+            if path not in packages:
+                packages[path] = package(path)
+            files[name]["package"] = packages[path]
         pending += files[name]["needs"]
     return {"always": whole, "homes": homes, "files": files, "sonames": asked}
 

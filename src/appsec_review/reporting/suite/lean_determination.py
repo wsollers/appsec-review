@@ -88,7 +88,8 @@ class Reliance:
 
     ``text`` is null when the record that has it is not part of this run. ``contract_id`` is set when
     the assumption belongs to another contract whose functions keep the same fact. ``documented`` is the
-    release whose documentation a library was described from, and ``copies`` is the code that is used.
+    release whose documentation a library was described from, and ``copies`` is the code that is used. For
+    a search of the programs, ``copies`` are the libraries whose uses were left out of the answer.
     """
 
     ground: Ground
@@ -319,7 +320,7 @@ class _View:
             of_library = ground is Ground.LIBRARY
             yield Reliance(ground, use, text, tuple(sorted({self.names.get(key, key) for key in use.callers})),
                            contract_id, self._documented(text) if of_library else None,
-                           self._copies(text) if of_library else ())
+                           self._copies(text) if of_library else self._trusted(use))
 
     def _ground(self, use: AssumptionUse, text: ExternalAssumption | None) -> Ground:
         """The heading under which a report shows an assumption.
@@ -360,6 +361,13 @@ class _View:
     def _documented(self, text: ExternalAssumption | None) -> str | None:
         use = self.contract.library(text.library.library_id) if self.contract and text and text.library else None
         return use.terms.title if use and use.terms else None
+
+    def _trusted(self, use: AssumptionUse) -> tuple[LibraryCopy, ...]:
+        """The libraries that do what a search looked for, and are assumed to do it as documented."""
+        copies = {(row.name, row.version, row.path): row for row in (self.contract.bundled if self.contract else ())}
+        return tuple(
+            LibraryCopy(file=row.path, package=Package(row.name, row.version, row.purl)) if row.purl
+            else LibraryCopy(copies.get((row.name, row.version, row.path))) for row in use.third_party)
 
     def _copies(self, text: ExternalAssumption | None) -> tuple[LibraryCopy, ...]:
         """The code behind an assumption about a library. A function without a known origin gives an empty copy."""
@@ -456,6 +464,10 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
         "The model was not compared with the code", "No current test shows that the model does what the compiled code does."),
     _R.CORRESPONDENCE_DISAGREES: ReasonText(
         "The model differs from the code", "A test gave other results for the model than for the compiled code."),
+    _R.CLAIMED_PLACE_NOT_COMPARED: ReasonText(
+        "No test ran the claimed code",
+        "The model was compared with the compiled code, but nothing shows that the comparison ran the claimed lines. A "
+        "mistake in the model could go unnoticed there."),
     _R.NO_PROOF_OR_COUNTEREXAMPLE: ReasonText(
         "No proof and no failing input", "The search ended without either."),
     _R.RESOURCE_LIMIT: ReasonText("A limit was reached", "The work stopped at its limit for time, tries or cost."),
@@ -571,6 +583,8 @@ def limits_of(result: DeterminationResult) -> tuple[str, ...]:
                       "nothing proved.")
     if result.ruled_out_inputs:
         limits.append("The code may well fail on the reported input. An agent judged that this input never arrives.")
+    if result.claimed_lines is not None:
+        limits.append("The comparison of the model with the compiled code did not show all of the claimed code to match.")
     if not result.carries_over:
         limits.append("Holds for the analysed build and does not carry over to the deployed program.")
     limits.extend(_EFFECTS.get(row) or f"Still possible: {words(row)}." for row in result.remaining_effects)

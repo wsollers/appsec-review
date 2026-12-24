@@ -13,6 +13,7 @@ from functools import partial
 
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.identity import Cost, DocumentRef, SourceLocation
+from appsec_review.lean.determination.inventory import CodeLines
 from appsec_review.lean.determination.result import NamedValue, NativeReproduction, RecordedCalls
 from appsec_review.lean.determination.reuse import UNFINISHED
 from appsec_review.lean.determination.run_record import JobState
@@ -23,6 +24,7 @@ from appsec_review.lean.determination.vocabulary import (
     AssumptionSupport,
     CheckAnswer,
     CheckSubject,
+    CorrespondenceLevel,
     DecisionBasis,
     ModelErrorKind,
     Outcome,
@@ -48,7 +50,7 @@ from ..linked_page import (
     Strong,
     Table,
 )
-from ._common import fmt_int, fmt_ms
+from ._common import fmt_dur, fmt_int, fmt_ms
 from .lean_determination import (
     CheckAnswerRow,
     FindingDecision,
@@ -61,14 +63,17 @@ from .lean_determination import (
     reason_text,
     words,
 )
+from .lean_determination_times import JobTime
 from .library_advisories import LibraryAdvisories, LookupAnswer, LookupState
 
 TITLE = "Lean decisions about the supplied findings"
 # A longer list of findings starts folded.
 _OPEN_ROWS = 12
+_RANGES = 10
 _LONG_TEXT = 800
 _NAMED_PROGRAMS = 3
 BUILD_FILES = "build-files"
+JOB_TIMES = "job-times"
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,15 +101,16 @@ Answers = Mapping[LibraryCopy, LookupAnswer]
 
 
 def decision_page(decisions: LeanDecisions, places: Places, advisories: LibraryAdvisories | None = None,
-                  ) -> tuple[Block, ...]:
+                  times: Mapping[str, JobTime] | None = None) -> tuple[Block, ...]:
     """The whole page. Raises ``LeanReportError`` unless each finding has exactly one entry on it.
 
-    ``advisories`` only add what is known about the libraries that the decisions rely on.
+    ``advisories`` only add what is known about the libraries that the decisions rely on. ``times`` has the
+    jobs in the order in which the page lists them.
     """
     lookup = advisories or LibraryAdvisories(None, None)
     answers = {copy: lookup.about(copy) for copy in decisions.libraries}
     sections: tuple[Callable[[LeanDecisions, Places], Iterable[Block]], ...] = (
-        _head, _meaning, _summary, _breakdown, _reasons, partial(_refuted, answers=answers), _confirmed, _undecided,
+        _head, _meaning, partial(_summary, times=times), _breakdown, _reasons, partial(_refuted, answers=answers), _confirmed, _undecided,
         _removed, partial(_libraries, answers=answers), _left_out, _ending)
     page = tuple(block for section in sections for block in section(decisions, places))
     shown = Counter(name for name in _anchors(page) if name.startswith("f-"))
@@ -150,6 +156,10 @@ def codes(names: Iterable[str]) -> list[Span]:
     return out or ["none"]
 
 
+def duration(milliseconds: int) -> str:
+    return fmt_ms(milliseconds) if milliseconds < 60_000 else fmt_dur(milliseconds / 1000)
+
+
 def _price(cost: Cost) -> str:
     return "unknown" if cost.cost_microusd is None else f"${cost.cost_microusd / 1_000_000:,.2f}"
 
@@ -158,7 +168,7 @@ _COST_HEAD = ("Work time", "Container time", "Model calls", "Tokens in", "Tokens
 
 
 def _cost_cells(cost: Cost) -> tuple[Line, ...]:
-    return (fmt_ms(cost.wall_ms), fmt_ms(cost.container_ms), fmt_int(cost.model_calls), fmt_int(cost.input_tokens),
+    return (duration(cost.wall_ms), duration(cost.container_ms), fmt_int(cost.model_calls), fmt_int(cost.input_tokens),
             fmt_int(cost.output_tokens), _price(cost))
 
 
@@ -247,7 +257,7 @@ def _meaning(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
                "context for a reader and were not used for any decision here.")
 
 
-def _summary(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
+def _summary(decisions: LeanDecisions, places: Places, times: Mapping[str, JobTime] | None) -> Iterator[Block]:
     counts, refuted = decisions.outcomes, decisions.refutations
     left_out = len(decisions.claims.excluded)
     input_left_out = sum(bool(row.result.ruled_out_inputs) for row in decisions.findings)
@@ -274,9 +284,43 @@ def _summary(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
     if input_left_out or refuted.not_carried_over or refuted.remaining_effects or refuted.standing_assumptions:
         yield Para("A refuted finding can be in several of the lines that begin with \"Of these\".")
     yield from _build_files(decisions, places)
+    yield from _job_times(decisions, times)
     yield Heading(3, "Cost of the run")
     yield Table(_COST_HEAD, (_cost_cells(decisions.record.cost),))
-    yield Para("Work time adds up work that ran at the same time. An unknown price is not zero.")
+    yield Para(("Work time counts only questions, proofs and container runs, and adds up those that ran at the same "
+                "time. The ", Link("time from start to end", f"#{JOB_TIMES}"), " also has everything else that the jobs "
+                "did or waited for. An unknown price is not zero."))
+
+
+def _job_times(decisions: LeanDecisions, times: Mapping[str, JobTime] | None) -> Iterator[Block]:
+    yield Heading(3, "Time from start to end", JOB_TIMES)
+    if times is None:
+        yield Para("Unknown, because this run has no log that can be read.")
+        return
+    skipped = {job.job_id for job in decisions.record.jobs
+               if job.status is None and not job.gaps and not times[job.job_id].attempts}
+    total = sum(times.values(), JobTime())
+    incomplete = total.without_end or any(not row.attempts for name, row in times.items() if name not in skipped)
+    yield Table(("Job", "Attempts", "Time from start to end"), (
+        *((Code(name), *(("none", "did not start in this run") if name in skipped else _start_to_end(row)))
+          for name, row in times.items()),
+        (Strong("Sum"), fmt_int(total.attempts), _at_least(total) if incomplete else duration(total.milliseconds))))
+    yield Para("The time of a job is that of all its attempts together. Jobs can run at the same time, and there can be "
+               "pauses between them, so the sum is not how long the run took.")
+
+
+def _start_to_end(time: JobTime) -> tuple[str, str]:
+    if not time.attempts:
+        return "unknown", ("unknown: this run's log does not show the job starting, so its result may come from an "
+                           "earlier run")
+    if time.without_end:
+        return fmt_int(time.attempts), (f"{_at_least(time)}: the log does not show the end of "
+                                        f"{many(time.without_end, 'attempt')}")
+    return fmt_int(time.attempts), duration(time.milliseconds)
+
+
+def _at_least(time: JobTime) -> str:
+    return f"at least {duration(time.milliseconds)}" if time.milliseconds else "unknown"
 
 
 def _breakdown(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
@@ -298,7 +342,7 @@ def _breakdown(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
     costs = {row.contract.id: row.cost for row in decisions.record.rounds}
     yield Table(("Component", *head, "Work time", "Model price"), tuple(
         ((Code(name), f" {decisions.titles.get(name, '')}") if name is not None else "None, or no round was saved",
-         *cells(rows), fmt_ms(cost.wall_ms), _price(cost))
+         *cells(rows), duration(cost.wall_ms), _price(cost))
         for name, rows in by_contract.items()
         for cost in (costs[name] if name is not None else decisions.uncovered_cost,)))
 
@@ -491,6 +535,12 @@ def _reliance_line(item: Reliance) -> Line:
         out.append(" Calls that throw are left out, because an exception that nothing catches ends the program.")
     if item.ground is Ground.SEARCHED and item.use.support is not AssumptionSupport.SEARCHED:
         out.append(" The search of the programs did not confirm this.")
+    if item.use.third_party:
+        out.append(" Only third-party code does this, and it is assumed to work as documented: "
+                   if item.use.support is AssumptionSupport.SEARCHED else " Third-party code does this too: ")
+        for row in item.use.third_party:
+            out += [f"{row.title} (", *codes(row.names), "), "]
+        out[-1] = ")."
     if item.use.calls is not None:
         out.append(" " + _calls_line(item.use.calls))
         if item.use.calls.unchecked:
@@ -534,7 +584,7 @@ def _assumptions(row: FindingDecision, places: Places) -> Iterator[Block]:
         ground = _GROUND_WORDS[item.ground]
         if item.judged and item.ground is not Ground.JUDGED:
             ground += ", judged by an agent"
-        if item.copies:
+        if item.copies and item.ground is Ground.LIBRARY:
             ground += f": {', '.join(copy.title for copy in item.copies)}"
         if item.documented:
             ground += f". Described from the documentation of {item.documented}."
@@ -657,6 +707,13 @@ def _evidence(row: FindingDecision, places: Places) -> Iterator[Block]:
         weakest = min(result.correspondence, key=lambda item: item.level.rank)
         lines.append(f"The model was compared with the compiled code for {many(len(result.correspondence), 'function')}. "
                      f"Weakest level: {words(weakest.level)}.")
+    if result.claimed_lines:
+        if result.claimed_lines.partly_reached:
+            lines.append(("Test inputs ran only a part of the claimed code at ",
+                          *_line_ranges(result.claimed_lines.partly_reached), "."))
+        if result.claimed_lines.no_code:
+            lines.append(("The comparison recorded no code at ", *_line_ranges(result.claimed_lines.no_code),
+                          ". There is none, or it only runs while an exception passes through."))
     if result.satisfiability:
         lines.append(("Input that meets all assumptions" + (" and reaches the claimed situation" if
                       result.satisfiability.exercised else ""), ": ", *_values(result.satisfiability.inputs), "."))
@@ -680,8 +737,39 @@ def _evidence(row: FindingDecision, places: Places) -> Iterator[Block]:
                   *((", ", places.document(row.contract_id, result.proposition, "fixed statement"))
                     if result.proposition else ()), "."))
     yield Details("Evidence and records", (Bullets(tuple(lines)),))
+    if result.outcome is Outcome.REFUTED and (left := tuple(_not_run(row))):
+        yield Details("Code that the comparison did not run", (
+            Para("A mistake in the model of this code would not have been noticed. Every claimed line with code ran at least in part."), Bullets(left)))
     if row.proposition:
         yield Details("The statement in Lean", (Listing(row.proposition.statement.source),))
+
+
+def _line_ranges(rows: Sequence[CodeLines]) -> list[Span]:
+    shown = codes(f"{row.source_path}:{row.start_line}" + (f"-{row.end_line}" if row.end_line > row.start_line else "")
+                  for row in rows[:_RANGES])
+    return [*shown, f" and {many(len(rows) - _RANGES, 'more place')}"] if len(rows) > _RANGES else shown
+
+
+def _not_run(row: FindingDecision) -> Iterator[Line]:
+    """For each function that a decision rests on, the code that no agreed input of its comparison ran."""
+    unknown = []
+    for item in row.result.correspondence:
+        if item.level is CorrespondenceLevel.PROVEN:
+            continue
+        if item.lines is None:
+            unknown.append(row.function_name(item.function_id))
+            continue
+        parts = [part for part in (
+            ["never run: ", *_line_ranges(item.lines.not_reached)] if item.lines.not_reached else [],
+            ["only partly run: ", *_line_ranges(item.lines.partly_reached)] if item.lines.partly_reached else [],
+            ["recorded in an earlier version, now on unknown lines of ", *codes(item.lines.unplaced)]
+            if item.lines.unplaced else [],
+            ["it never returned"] if item.lines.returned == 0 else []) if part]
+        if parts:
+            yield (Code(row.function_name(item.function_id)), ": ",
+                   *(span for at, part in enumerate(parts) for span in (("; ", *part) if at else part)), ".")
+    if unknown:
+        yield ("Nobody recorded which code ran: ", *codes(unknown), ".")
 
 
 def _native_lines(row: FindingDecision) -> Iterator[Line]:
@@ -833,7 +921,7 @@ def _ending(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
     for job in decisions.record.jobs:
         gaps = ", ".join(f"{words(row.code)} ({fmt_int(row.count)})" for row in job.gaps) or "none"
         rows.append((Code(job.job_id), words(job.status) if job.status else _no_ending(job), gaps,
-                     fmt_ms(job.shared_cost.wall_ms), _price(job.shared_cost)))
+                     duration(job.shared_cost.wall_ms), _price(job.shared_cost)))
     yield Table(("Job", "Ended as", "Gaps", "Shared work time", "Shared model price"), tuple(rows))
     yield Para("Shared work belongs to no single component. The price of the components above does not include it.")
     if decisions.record.previous_run:

@@ -9,54 +9,57 @@ namespace CxxMaps
 open CxxModel CxxProof
 
 section
-variable {m m' m1 m2 : Mem} {E : Ends} {b e size : Nat} {c d : BlockId} {i j k : Int} {ns own : List Nat} {D : Ptr → M Unit}
-  {P : BlockId → Int → Prop} {q : Ptr} {N : BitVec 64}
+variable {m m' m1 m2 : Mem} {E : Ends} {b e size : Nat} {c d : BlockId} {i j k : Int} {ns : List Nat} {own : List BlockId}
+  {D : Ptr → M Unit} {P : BlockId → Int → Prop} {q : Ptr} {N : BitVec 64}
 
 /-- What `erase` leaves alone when it takes the entry in node `b` out of the map at `c`, `i` with the nodes `ns`. The header of the map
 and the links of its nodes change. The node `b` and the blocks `own` of its entry are gone. The other entries stay as they are.
-For facts about local variables use `kept_newer`. -/
-@[reducible] def Kept (c : BlockId) (i : Int) (ns : List Nat) (b : Nat) (own : List Nat) (d : BlockId) (j : Int) : Prop :=
-  (d = c → j < i ∨ i + 48 ≤ j) ∧ (∀ a ∈ ns, d = .dyn a → 32 ≤ j) ∧ d ≠ .dyn b ∧ ∀ e ∈ own, d ≠ .dyn e
+`ends` has the characters of a string in `own` as `text.map BlockId.dyn`; `List.forall_mem_map` and `List.mem_map` lead from there to
+`text`. For facts about local variables use `kept_newer`. -/
+@[reducible] def Kept (c : BlockId) (i : Int) (ns : List Nat) (b : Nat) (own : List BlockId) (d : BlockId) (j : Int) :
+    Prop := (d = c → j < i ∨ i + 48 ≤ j) ∧ (∀ a ∈ ns, d = .dyn a → 32 ≤ j) ∧ d ≠ .dyn b ∧ d ∉ own
 
 /-- Everything that is newer than the memory `m` stays the same when an entry is erased, so the local variables of the caller do. -/
-theorem kept_newer (h : nodes m size (.loc c i) = some ns) (hb : b ∈ ns) (ho : ∀ e ∈ own, e < m.dyn.size)
+theorem kept_newer (h : nodes m size (.loc c i) = some ns) (hb : b ∈ ns) (ho : ∀ e ∈ own, rank e < m.dyn.size)
     (s : Same (Kept c i ns b own) m1 m2) : Same (fun d _ => (m.dyn.size : Int) ≤ rank d) m1 m2 := by
   obtain ⟨_, _, _, _, _, e, hc, _⟩ := map_block h
   cases e
   have hc := hc.rank
   have hn : ∀ a ∈ ns, (a : Int) < m.dyn.size := fun a ha => (node_block h ha).rank
-  refine s.mono fun d j _ hd => ⟨fun e => ?_, fun a ha e => ?_, fun e => ?_, fun a ha e => ?_⟩ <;> subst e
-  · omega
-  · have := hn a ha
+  refine s.mono fun d j _ hd => ⟨fun e => ?_, fun a ha e => ?_, fun e => ?_, fun he => ?_⟩
+  · subst e; omega
+  · subst e
+    have := hn a ha
     have : (m.dyn.size : Int) ≤ (a : Int) := hd
     omega
-  · have := hn b hb
+  · subst e
+    have := hn b hb
     have : (m.dyn.size : Int) ≤ (b : Int) := hd
     omega
-  · have := ho a ha
-    have : (m.dyn.size : Int) ≤ (a : Int) := hd
+  · have := ho d he
     omega
 
 /-- `D` destroys what is in node `b` from offset `k` on, and `own` are the blocks that belong to it. The entry is at 32. In every
 memory that holds these bytes and blocks as `m` does, `D` changes nothing but them and doesn't throw. -/
-structure EndsAt (D : Ptr → M Unit) (m : Mem) (b : Nat) (k : Int) (own : List Nat) : Prop where
-  run : ∀ {m1 : Mem} {F : Ends}, Same (fun d j => d = .dyn b ∧ k ≤ j ∨ ∃ e ∈ own, d = .dyn e) m m1 →
-    wp (D (.loc (.dyn b) k)) (fun _ m2 => Same (fun d j => (d = .dyn b → j < k) ∧ ∀ e ∈ own, d ≠ .dyn e) m1 m2) F m1
+structure EndsAt (D : Ptr → M Unit) (m : Mem) (b : Nat) (k : Int) (own : List BlockId) : Prop where
+  run : ∀ {m1 : Mem} {F : Ends}, Same (fun d j => d = .dyn b ∧ k ≤ j ∨ d ∈ own) m m1 →
+    wp (D (.loc (.dyn b) k)) (fun _ m2 => Same (fun d j => (d = .dyn b → j < k) ∧ d ∉ own) m1 m2) F m1
 
 /-- After a step that left these bytes and blocks alone. -/
 theorem EndsAt.keep (h : EndsAt D m b k own) (s : Same P m m') (hb : ∀ j, k ≤ j → P (.dyn b) j)
-    (ho : ∀ e ∈ own, ∀ j, P (.dyn e) j) : EndsAt D m' b k own := ⟨fun s' => by
-  have at_entry : ∀ d j, (d = .dyn b ∧ k ≤ j ∨ ∃ e ∈ own, d = .dyn e) → P d j := by
-    rintro d j (⟨rfl, hj⟩ | ⟨e, he, rfl⟩)
+    (ho : ∀ e ∈ own, ∀ j, P e j) : EndsAt D m' b k own := ⟨fun s' => by
+  have at_entry : ∀ d j, (d = .dyn b ∧ k ≤ j ∨ d ∈ own) → P d j := by
+    rintro d j (⟨rfl, hj⟩ | he)
     · exact hb j hj
-    · exact ho e he j
+    · exact ho d he j
   exact h.run (s.trans s' (fun d j _ hd => at_entry d j hd) fun _ _ _ hd => hd)⟩
 end
 
 namespace Shape
 
 section
-variable {m m' : Mem} {E : Ends} {b n size : Nat} {c d r r' : BlockId} {i j : Int} {ns l1 l2 own : List Nat} {x y : Ptr} {D : Ptr → M Unit}
+variable {m m' : Mem} {E : Ends} {b n size : Nat} {c d r r' : BlockId} {i j : Int} {ns l1 l2 : List Nat} {own : List BlockId}
+  {x y : Ptr} {D : Ptr → M Unit}
 
 /- `++it` -/
 def Next (f : Ptr → M Ptr) : Prop := ∀ ⦃m E size c i ns r j a⦄, nodes m size (.loc c i) = some ns → ns[j]? = some a →
@@ -84,19 +87,19 @@ def Put (f : Ptr → Ptr → M Unit) : Prop := ∀ ⦃m E c i b n⦄, Blk m (.dy
   wp (f (.loc c i) (start b)) (fun _ m' => Same (fun d _ => d ≠ .dyn b) m m') E m
 
 /- Destroys an entry and releases its node. -/
-def Drop (D : Ptr → M Unit) (f : Ptr → Ptr → M Unit) : Prop := ∀ ⦃m E c i b n own⦄, Blk m (.dyn b) .new 16 n → 32 ≤ n → b ∉ own →
-  EndsAt D m b 32 own → wp (f (.loc c i) (start b)) (fun _ m' => Same (fun d _ => d ≠ .dyn b ∧ ∀ e ∈ own, d ≠ .dyn e) m m') E m
+def Drop (D : Ptr → M Unit) (f : Ptr → Ptr → M Unit) : Prop := ∀ ⦃m E c i b n own⦄, Blk m (.dyn b) .new 16 n → 32 ≤ n → .dyn b ∉ own →
+  EndsAt D m b 32 own → wp (f (.loc c i) (start b)) (fun _ m' => Same (fun d _ => d ≠ .dyn b ∧ d ∉ own) m m') E m
 
 /- Takes the entry in node `b` out of the map. -/
 def TakeOut (D : Ptr → M Unit) (f : Ptr → Ptr → M Unit) : Prop := ∀ ⦃m E size c i l1 b l2 own⦄,
-  nodes m size (.loc c i) = some (l1 ++ b :: l2) → (∀ e ∈ own, e < m.dyn.size ∧ c ≠ .dyn e ∧ e ∉ l1 ++ b :: l2) → EndsAt D m b 32 own →
-  wp (f (.loc c i) (start b)) (fun _ m' => nodes m' size (.loc c i) = some (l1 ++ l2) ∧
+  nodes m size (.loc c i) = some (l1 ++ b :: l2) → (∀ e ∈ own, rank e < m.dyn.size ∧ c ≠ e ∧ ∀ a ∈ l1 ++ b :: l2, e ≠ .dyn a) →
+  EndsAt D m b 32 own → wp (f (.loc c i) (start b)) (fun _ m' => nodes m' size (.loc c i) = some (l1 ++ l2) ∧
     Same (Kept c i (l1 ++ b :: l2) b own) m m') E m
 
 /- `erase(it)` -/
 def Erase (D : Ptr → M Unit) (f : Ptr → Ptr → M Ptr) : Prop := ∀ ⦃m E size c i l1 b l2 own⦄,
-  nodes m size (.loc c i) = some (l1 ++ b :: l2) → (∀ e ∈ own, e < m.dyn.size ∧ c ≠ .dyn e ∧ e ∉ l1 ++ b :: l2) → EndsAt D m b 32 own →
-  wp (f (.loc c i) (start b)) (fun x m' => x = startOr (.loc c (i + 8)) l2.head? ∧ nodes m' size (.loc c i) = some (l1 ++ l2) ∧
+  nodes m size (.loc c i) = some (l1 ++ b :: l2) → (∀ e ∈ own, rank e < m.dyn.size ∧ c ≠ e ∧ ∀ a ∈ l1 ++ b :: l2, e ≠ .dyn a) →
+  EndsAt D m b 32 own → wp (f (.loc c i) (start b)) (fun x m' => x = startOr (.loc c (i + 8)) l2.head? ∧ nodes m' size (.loc c i) = some (l1 ++ l2) ∧
     Same (Kept c i (l1 ++ b :: l2) b own) m m') E m
 
 def next.run (site : Nat → Site) (this_ : Ptr) : M Ptr := do
@@ -241,9 +244,9 @@ theorem drop_node.ok (site : Nat → Site) {destroy_node put_node} (h1 : CallsAt
   unfold drop_node.run
   refine wp_then (h1 hn hs fun m1 F q => ?_)
   refine wp_imp (h.run (q.mono fun _ _ _ _ => trivial)) fun _ m2 s2 => ?_
-  have hn := (hn.same q).same_at (i := 0) s2 ⟨fun _ => by decide, fun e he h => hb (by cases h; exact he)⟩
+  have hn := (hn.same q).same_at (i := 0) s2 ⟨fun _ => by decide, hb⟩
   refine wp_then (wp_imp (h2 hn) fun _ m3 s3 => ?_)
-  have s := q.trans s2 (P := fun d _ => d ≠ .dyn b ∧ ∀ e ∈ own, d ≠ .dyn e) (fun _ _ _ _ => trivial) fun _ _ _ h => ⟨fun e => absurd e h.1, h.2⟩
+  have s := q.trans s2 (P := fun d _ => d ≠ .dyn b ∧ d ∉ own) (fun _ _ _ _ => trivial) fun _ _ _ h => ⟨fun e => absurd e h.1, h.2⟩
   exact s.trans s3 (fun _ _ _ h => h) fun _ _ _ h => h.1
 
 /- ## `erase` -/
@@ -283,14 +286,13 @@ theorem erase_aux.ok (site : Nat → Site) {drop_node} (h1 : Drop D drop_node) :
   cxx_step wp_erase (nodes_quiet h k) with m3 g hn s3
   replace ends := (ends.keep k (fun _ _ => trivial) fun _ _ _ => trivial).keep s3
     (fun j hj => around_of (p := .loc c i) (fun i' e => absurd (by cases e; rfl) (nc b hb)) fun _ _ _ => .inr hj)
-    fun a ha j => around_of (p := .loc c i) (fun i' e => absurd (by cases e; rfl) (far a ha).2.1) fun a' ha' e => by
-      cases e
-      exact absurd ha' (far a ha).2.2
+    fun e he j => around_of (p := .loc c i) (fun i' h => absurd (Ptr.loc.inj h).1 (far e he).2.1) fun a ha h =>
+      absurd h ((far e he).2.2 a ha)
   have s : Same (Kept c i (l1 ++ b :: l2) b own) m m3 := k.trans s3 (fun _ _ _ _ => trivial) fun d j _ hd =>
     around_of (p := .loc c i) (fun i' e => by cases e; have := hd.1 rfl; omega) fun a ha e => .inr (hd.2.1 a ha e)
-  refine wp_then (wp_imp (h1 hn (node_wide size) (fun he => (far b he).2.2 hb) ends) fun _ m4 s4 => ?_)
-  have g := g.keep s4 (fun _ _ _ => ⟨g.own, fun e he => (far e he).2.1⟩) fun a ha _ _ _ =>
-    ⟨fun e => g.gone (by cases e; exact ha), fun e he h => (far e he).2.2 (by cases h; exact old _ ha)⟩
+  refine wp_then (wp_imp (h1 hn (node_wide size) (fun he => (far _ he).2.2 b hb rfl) ends) fun _ m4 s4 => ?_)
+  have g := g.keep s4 (fun _ _ _ => ⟨g.own, fun he => (far _ he).2.1 rfl⟩) fun a ha _ _ _ =>
+    ⟨fun e => g.gone (by cases e; exact ha), fun he => (far _ he).2.2 a (old a ha) rfl⟩
   have s : Same (Kept c i (l1 ++ b :: l2) b own) m m4 := s.trans s4 (fun _ _ _ h => h) fun _ _ _ h => h.2.2
   cxx_step wp_ptrIndex
   cxx_step wp_ptrField
@@ -350,7 +352,7 @@ theorem tree_erase.ok (site : Nat → Site) {next copy erase_aux} (h1 : Next nex
   cxx_keep s7 at b1 b2 b3 v1
   cxx_step wp_loadPtr b3 v3
   have k : Quiet m m7 := quiet_then (quiet_then k s6) s7
-  cxx_step wp_imp (h3 (nodes_quiet h k) (fun e he => ⟨Nat.lt_of_lt_of_le (far e he).1 k.size, (far e he).2⟩)
+  cxx_step wp_imp (h3 (nodes_quiet h k) (fun e he => ⟨by have := (far e he).1; have := k.size; omega, (far e he).2⟩)
     (ends.keep k (fun _ _ => trivial) fun _ _ _ => trivial)) with - m8 ⟨h8, s8⟩
   have n8 := kept_newer h hb (fun e he => (far e he).1) s8
   cxx_keep n8 at b1 v1
@@ -396,7 +398,7 @@ theorem map_erase.ok (site : Nat → Site) {tree_erase} (h1 : Erase D tree_erase
   cxx_keep s5 at b1 b2 b3
   cxx_step wp_loadPtr b3 v3
   have k : Quiet m m5 := quiet_then (quiet_then (quiet_then (quiet_then s1 s2) s3) s4) s5
-  cxx_step wp_imp (h1 (nodes_quiet h k) (fun e he => ⟨Nat.lt_of_lt_of_le (far e he).1 k.size, (far e he).2⟩)
+  cxx_step wp_imp (h1 (nodes_quiet h k) (fun e he => ⟨by have := (far e he).1; have := k.size; omega, (far e he).2⟩)
     (ends.keep k (fun _ _ => trivial) fun _ _ _ => trivial)) with w m6 ⟨rfl, h6, s6⟩
   have n6 := kept_newer h hb (fun e he => (far e he).1) s6
   cxx_keep n6 at b1

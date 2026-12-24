@@ -1197,7 +1197,7 @@
     {
       "assumption_id": "crumb-list",
       "kind": "caller_obligation",
-      "statement": "crumbs is a live JSON array of 1 to 1572864 entries. The analysed build keeps a JSON value in 136 bytes, starting with its type, where 1 is an object and 2 an array. It is the member crumbs of the body or the member children of an entry, and each caller has checked that it is an array with at least one entry. The HTTP server refuses a body above 3 MiB, and an entry takes at least two of its characters. The client chooses the type and the value of every entry. The value is valid inside as well, which no expression can say.",
+      "statement": "crumbs is a live JSON array of 1 to 1572864 entries. The analysed build keeps a JSON value in 136 bytes, starting with its type, where 1 is an object and 2 an array. It is the member crumbs of the body or the member children of an entry, and each caller has checked that it is an array with at least one entry. So the two pointers to the entries are not null. The HTTP server refuses a body above 3 MiB, and an entry takes at least two of its characters. The client chooses the type and the value of every entry. The value is valid inside as well, which no expression can say.",
       "guarantor": "caller",
       "guarantor_detail": "build_crash_trace, within_depth and CrumbWriter",
       "formal_role": "hypothesis",
@@ -1752,7 +1752,7 @@
     {
       "assumption_id": "scope-events",
       "kind": "caller_obligation",
-      "statement": "events is a live JSON array of 1 to 256 entries. The analysed build keeps a JSON value in 136 bytes, starting with its type, where 1 is an object and 2 an array. build_crash_trace passes the member scopes of the body after it has checked that it is an array and how long it is. Every entry is a live JSON value. The client chooses the type and the value of every entry. The value is valid inside as well, which no expression can say.",
+      "statement": "events is a live JSON array of 1 to 256 entries. The analysed build keeps a JSON value in 136 bytes, starting with its type, where 1 is an object and 2 an array. build_crash_trace passes the member scopes of the body after it has checked that it is an array and how long it is. It calls replay_scopes only if there is an entry, so the two pointers to the entries are not null. Every entry is a live JSON value. The client chooses the type and the value of every entry. The value is valid inside as well, which no expression can say.",
       "guarantor": "caller",
       "guarantor_detail": "build_crash_trace",
       "formal_role": "hypothesis",

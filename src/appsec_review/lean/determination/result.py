@@ -23,6 +23,8 @@ from .identity import (
     read_ref,
     read_tool,
 )
+from .inventory import CodeLines
+from .libraries import ThirdPartyCode
 from .source_lists import SourceList, left_out, read_source_lists, rules_out_yes
 from .vocabulary import (
     SHOWN_BY_SOURCE,
@@ -392,6 +394,8 @@ class AssumptionUse:
     null for an assumption that no recorded call can contradict, and while nobody looked at the calls.
     ``untried`` has what the comparisons behind the decision don't show about the calls that this describes, each
     with the compared functions: that no agreed input makes one, or a clause that no chosen answer used.
+    ``third_party`` are the libraries that do what a ``searched`` one rules out for the project's own code.
+    The decision assumes that they work as documented.
     """
 
     assumption_id: str
@@ -400,6 +404,7 @@ class AssumptionUse:
     callers: tuple[str, ...]
     calls: RecordedCalls | None = optional_field(None)
     untried: tuple[str, ...] = optional_field(())
+    third_party: tuple[ThirdPartyCode, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> AssumptionUse:
@@ -407,7 +412,8 @@ class AssumptionUse:
         result = cls(read.identifier("assumption_id"), read.sha256("content_sha256"),
                      read.enum("support", AssumptionSupport), read.keys("callers"),
                      read.optional("calls", lambda name: RecordedCalls.from_mapping(read.take(name), f"{where}.{name}")),
-                     read.optional("untried", lambda name: read.scalars(name, "text")) or ())
+                     read.optional("untried", lambda name: read.scalars(name, "text")) or (),
+                     read.optional("third_party", lambda name: read.items(name, ThirdPartyCode.from_mapping)) or ())
         read.done()
         if result.callers and result.support is not AssumptionSupport.JUDGED:
             raise ValueError(f"{where} names callers, so it is judged")
@@ -589,14 +595,69 @@ class EndedDisagreement:
         return result
 
 
+def _code_lines(read: Fields, name: str) -> tuple[CodeLines, ...]:
+    rows = read.items(name, CodeLines.from_mapping, limit=MODEL_LIST_LIMIT)
+    if list(rows) != sorted(set(rows), key=lambda row: (row.source_path, row.start_line, row.end_line)):
+        raise read.fail(name, "must be sorted, each range once")
+    return rows
+
+
+@dataclass(frozen=True, slots=True)
+class ComparedLines:
+    """The code of a function that its comparison left out, by lines of the current source.
+
+    No agreed input ran any of ``not_reached``, and of ``partly_reached`` only a part ran. A range goes on across lines
+    without code. Code of the files in ``unplaced`` was recorded in an earlier snapshot, and nobody knows on which
+    lines it is now. ``returned`` counts the agreed inputs on which the function returned.
+    """
+
+    not_reached: tuple[CodeLines, ...]
+    partly_reached: tuple[CodeLines, ...]
+    unplaced: tuple[str, ...]
+    returned: int | None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> ComparedLines:
+        read = Fields(raw, where)
+        result = cls(_code_lines(read, "not_reached"), _code_lines(read, "partly_reached"),
+                     read.scalars("unplaced", "path"), read.optional("returned", read.integer))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class ClaimedLines:
+    """Claimed code that a refutation rests on although its comparison shows less than all of it.
+
+    Of ``partly_reached`` only a part ran. For ``no_code`` no comparison recorded any code: there is none, or it only
+    runs while an exception passes through.
+    """
+
+    partly_reached: tuple[CodeLines, ...]
+    no_code: tuple[CodeLines, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> ClaimedLines:
+        read = Fields(raw, where)
+        result = cls(_code_lines(read, "partly_reached"), _code_lines(read, "no_code"))
+        read.done()
+        if not result.partly_reached and not result.no_code:
+            raise ValueError(f"{where} names no line")
+        return result
+
+
 @dataclass(frozen=True, slots=True)
 class CorrespondenceUse:
-    """How well the model of a function was compared. ``ended`` are earlier disagreements that don't count now."""
+    """How well the model of a function was compared. ``ended`` are earlier disagreements that don't count now.
+
+    ``lines`` has the code that the comparison left out. It is None if no level holds or nobody recorded which code ran.
+    """
 
     function_id: str
     level: CorrespondenceLevel
     record: DocumentRef | None
     ended: tuple[EndedDisagreement, ...] = optional_field(())
+    lines: ComparedLines | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> CorrespondenceUse:
@@ -604,9 +665,12 @@ class CorrespondenceUse:
         result = cls(read.identifier("function_id"), read.enum("level", CorrespondenceLevel),
                      read.optional("record", lambda name: read_ref(read, name)),
                      read.optional("ended", lambda name: read.items(
-                         name, EndedDisagreement.from_mapping, limit=100_000)) or ())
+                         name, EndedDisagreement.from_mapping, limit=100_000)) or (),
+                     read.optional("lines", lambda name: ComparedLines.from_mapping(read.take(name), f"{where}.{name}")))
         read.done()
         unique_by(result.ended, lambda row: row.disagreement, f"{where}.ended")
+        if result.lines is not None and result.level is CorrespondenceLevel.NONE:
+            raise ValueError(f"{where} says what a comparison ran that doesn't count")
         if result.record is None and result.level is not CorrespondenceLevel.NONE:
             raise ValueError(f"{where} claims a level without a record")
         return result
@@ -753,7 +817,8 @@ class DeterminationResult(Document):
     ``standing_assumptions`` is what a refutation takes for granted because it relies on ``facts`` or
     on those under ``shared``. Nobody checks it. A confirmed result relies on no fact.
     ``unchanging`` are the members of the objects' classes for which ``facts`` needs no proof, although the
-    contract does not mention them.
+    contract does not mention them. ``claimed_lines`` is what a refutation's comparisons leave open at the claimed
+    place itself.
     """
 
     SCHEMA: ClassVar[str] = DETERMINATION_RESULT_SCHEMA
@@ -791,6 +856,7 @@ class DeterminationResult(Document):
     ruled_out_inputs: tuple[RuledOutInput, ...] | None = optional_field(None)
     standing_assumptions: tuple[StandingAssumption, ...] = optional_field(())
     unchanging: tuple[UnchangingMember, ...] = optional_field(())
+    claimed_lines: ClaimedLines | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> DeterminationResult:
@@ -823,7 +889,7 @@ class DeterminationResult(Document):
             read.optional("ruled_out_inputs", lambda name: read.items(
                 name, RuledOutInput.from_mapping, limit=64)),
             read.optional("standing_assumptions", lambda name: read.enums(name, StandingAssumption)) or (),
-            _unchanging(read),
+            _unchanging(read), part("claimed_lines", ClaimedLines),
         )
         read.done()
         _check_uses(result, "result")
@@ -856,6 +922,8 @@ class DeterminationResult(Document):
         if (result.ruled_out_inputs is None) == (result.outcome is Outcome.REFUTED):
             raise ValueError("a refutation, and nothing else, says which conditions leave out the reported input")
         _check_ruled_out(result, result.ruled_out_inputs or ())
+        if result.claimed_lines is not None and result.outcome is not Outcome.REFUTED:
+            raise ValueError("only a refutation says what its comparisons leave open at the claimed place")
         relies = result.outcome is Outcome.REFUTED and bool(result.facts or result.shared)
         if bool(result.standing_assumptions) != relies:
             raise ValueError("a refutation that relies on a fact about an object, and nothing else, says what that "

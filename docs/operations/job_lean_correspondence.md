@@ -84,6 +84,9 @@ The lines come from the address build. Clang writes down the source lines of eac
 counts, and the native program reports which parts ran and in what order. `places` is missing if that table does not
 fit the program, or if the function has too many lines. Nobody knows then what was reached.
 
+A finding is only refuted if its own lines are in `reached`. See
+[Claimed code that no comparison ran](job_lean_determination.md#claimed-code-that-no-comparison-ran).
+
 If text is inserted above a function, the function moves but its record stays as it was. The reader has to shift
 the lines by the difference between `written_at` and the present inventory. If the function's own text changed, even
 only in a comment, the job compares it again.

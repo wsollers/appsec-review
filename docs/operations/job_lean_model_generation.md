@@ -100,7 +100,7 @@ file of the manifest:
 | --- | --- |
 | `project`, `build_unit_id` | the other project |
 | `source_path`, `start_line`, `end_line`, `qualified_name` | the function there. Without lines and name, the row is about the whole file |
-| `code_elsewhere` | more lines that the function runs, such as the default value of a member |
+| `code_elsewhere` | more lines that the function runs, such as the default value of a member, and the line of its closing brace if another function begins there |
 | `function_ids` | the functions of the manifest it was compared with. Empty if the row is only about its lines, for example because only the other project has code there |
 | `result` | `same`, `different` or `not_compared` |
 | `reason` | the nearest difference, or why there was no comparison. Null for `same` |
@@ -570,12 +570,13 @@ say that. The library file names it under `limits`, and each description that ne
 "functions": [{"entry_id": "fclose", "limits": ["no-own-streams"], "...": "..."}]
 ```
 
-- **With names in `not_used`,** the limit is about the program, and code decides it. It holds only if no
-  program of the contract uses any of the names, as a function or as a variable. The names are linkage names.
-  Calling the function, taking its address and naming the variable all count. So does a use in a library that the
-  program links.
+- **With names in `not_used`,** the limit is about the program, and code decides it. It holds only if the project's
+  own code uses none of the names in any program of the contract, as a function or as a variable. The names are
+  linkage names. Calling the function, taking its address and naming the variable all count.
+- **Third-party code is assumed to work as documented,** so its uses don't count. The decision names the libraries
+  instead. See [Uses in third-party code](#uses-in-third-party-code).
 - **`except` lists builds of libraries** that somebody inspected and whose use changes nothing. Only the digest
-  counts, so another build of the same library is a use again. The program's own code can't be excepted.
+  counts, so another build of the same library is judged like any other. The program's own code can't be excepted.
 - **With names in `not_defined`,** code decides it too. It holds only if no program of the contract has a definition
   of its own for any of the names. Calling them is fine. A limit can have both lists, and then both have to hold.
 - **With neither,** the limit is about the installation. It becomes an `environment` assumption, and
@@ -625,6 +626,43 @@ found and the descriptions concerned.
 **Not covered:** a library that another library loads while the program runs, a library that the build links
 although no code that can run names anything from it, and an outside function whose name is only put together
 in assembly.
+
+#### Uses in third-party code
+
+A use doesn't count against a limit if it is in one of these:
+
+- **A library of the build image that a package of the image owns.** `package` in the row under `searches` names it.
+  A file that no package owns may belong to the project, so its use counts.
+- **A copy in the target's repository that the contract lists under `bundled`,** if somebody compared it with the
+  release. In a copy with changed functions, only uses in the unchanged functions are left out. Variables, templates
+  and shortened names can't be found in the list of changed functions, so they count.
+
+Each decision that needs the limit lists these libraries under `third_party` of the assumption, with the names they
+use. Another version of the library, or another library with such a use, reopens the decision.
+
+**Some names count in every library,** because they change what the project's own calls do:
+`std::set_new_handler`, `register_printf_function`, `register_printf_specifier`, `register_printf_modifier`,
+`register_printf_type`, `fcloseall` and `std::locale::global`. Definitions (`not_defined`) count in every library
+too, because they replace the function for the whole program.
+
+**Code loaded while the program runs** isn't covered by this. A program whose own code names `dlopen`, `dlmopen`,
+`dlsym` or `dlvsym` still can't be searched completely, even if it only loads a third-party library.
+
+**Not noticed:** A package that the project built itself and installed in the build image counts as third-party.
+
+#### Jumps
+
+`longjmp`, `_longjmp`, `siglongjmp` and `__longjmp_chk` in the project's own code count only if a signal handler
+can reach them. Descriptions rule them out because a jump out of a handler abandons the call that the signal
+interrupted. A jump from an error callback back to its `setjmp` doesn't do that. The search reads which functions
+the program passes to `signal` and what these call. The row then has `outside_handlers`. The jump still counts if
+any of this is true:
+
+- The program uses `sigaction`, `sigset`, `sigvec` or `syscall`, or keeps the address of `signal`.
+- The handler isn't written directly in the call of `signal`.
+- A handler calls through a pointer, has inline assembly, or calls an outside function other than `signal`.
+
+**Not noticed:** a library that sets a handler of its own and calls the project's code from it.
 
 **What is searched for a definition.** A definition replaces the library's in the whole program even if no code
 names it. So this search also covers code that nothing calls, and it reads what the build linked:
@@ -728,6 +766,11 @@ the object then needs no proof.
 Code outside the build is not followed. What such a function does with memory comes from a hand-written rule in
 `lean/extract/pointers.py`, also for memory it keeps and uses in a later call, such as the buffer given to `setvbuf`
 or a value that SQLite releases later. A function without a rule counts as able to change everything it can reach.
+The arguments that `main` gets in `argv` belong to the program: C keeps what the program last stored in them, so outside
+code changes them only if it is given their address. The environment (`envp`) counts as memory of the library.
+Files, directory entries, times, results of `getenv`, requests of curl, and connections and statements of SQLite are
+memory of the library too, but hold no address of the program unless the program stores it there itself. What the
+program gives a library for later, such as an option of curl, is in the rules.
 
 It is worked out once for all contracts of a build profile, and only if one of them has such a fact. An answer
 belongs to the exact text of the fact. It has `obstacles` where something could not be followed, for example a file
@@ -1112,6 +1155,10 @@ over the modules that are still the same. The setting `previous_models` names th
   rejected. `previous_unusable` has the reason if nothing could be reused.
 - **The files are copies.** The earlier run can be deleted afterwards.
 
+The jobs that prove facts and claims take over this job's modules
+[in the same way](job_lean_determination.md#compiled-models). They get the SHA-256 of the list from
+`compiled_models.index_sha256` in `summary.json`.
+
 ## Settings
 
 | Setting | Meaning |
@@ -1275,7 +1322,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L753) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L759) |
 
 ### Accepted input declarations
 
